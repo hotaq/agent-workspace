@@ -799,6 +799,20 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     expect(line()).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 1 นาที 5 วิ");
   });
 
+  test("9: starting again in a chat (after process_died) counts seconds under the transcript", async () => {
+    await ready();
+    await sendText("q");
+    await tauri.reject("chat_send", "process_died");
+    expect($(".starting")).toBeNull();
+    await click(alerts()[0].querySelector("button"));
+    expect($(".starting")!.textContent).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 0 วิ");
+    await act(async () => vi.advanceTimersByTime(3000));
+    expect($(".starting")!.textContent).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 3 วิ");
+    expect($(".col")!.lastElementChild).toBe($(".starting")); // under the last turn
+    await tauri.resolve("chat_start");
+    expect($(".starting")).toBeNull();
+  });
+
   test("10: the question of the turn being read sticks under the header once it scrolled out of view", async () => {
     await ready();
     await sendText("first question\nwith a second line");
@@ -806,24 +820,34 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     await sendText("second question");
     await tauri.resolve("chat_send", "a2");
     const [q1, q2] = [...host.querySelectorAll(".you")];
+    const [a1, a2] = [...host.querySelectorAll(".codex")];
+    /** A turn on screen: its question (30 px) at `top`, then its answer */
+    const place = (q: Element, a: Element, top: number, answer: number) => (rect(q, top, 30), rect(a, top + 30, answer));
     const ask = () => $(".ask");
-    rect($("main")!, 50, 400);
-    rect(q1, 60, 30); // both questions in view
-    rect(q2, 300, 30);
+    rect($("main")!, 50, 400); // the bar is 34 px: it covers 50..84
+    place(q1, a1, 60, 200); // both questions in view
+    place(q2, a2, 320, 200);
     await scroll();
     expect(ask()).toBeNull();
-    rect(q1, -200, 30); // the first one scrolled away, its answer is at the top
+    place(q1, a1, -200, 400); // the first one scrolled away, its answer is at the top
+    place(q2, a2, 260, 200);
     await scroll();
     expect(ask()!.textContent).toBe("first question\nwith a second line");
     expect(ask()!.getAttribute("aria-hidden")).toBe("true"); // the question is in the transcript already
-    rect(q2, 40, 30); // the second question is partly in view: nothing sticks
+    place(q1, a1, -400, 470); // the end of the first answer (its copy button) reaches the bar: nothing sticks
+    place(q2, a2, 130, 200);
     await scroll();
     expect(ask()).toBeNull();
-    rect(q2, -100, 30); // reading the second answer
+    place(q1, a1, -450, 470); // the second question is under the bar: nothing sticks, so it is never covered
+    place(q2, a2, 70, 200);
+    await scroll();
+    expect(ask()).toBeNull();
+    place(q1, a1, -600, 470); // reading the second answer
+    place(q2, a2, -100, 400);
     await scroll();
     expect(ask()!.textContent).toBe("second question");
-    rect(q1, 60, 30); // back at the top
-    rect(q2, 300, 30);
+    place(q1, a1, 60, 200); // back at the top
+    place(q2, a2, 320, 200);
     await scroll();
     expect(ask()).toBeNull();
   });
@@ -833,6 +857,7 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     await sendText("a question");
     rect($("main")!, 50, 400);
     rect($(".you")!, -500, 30);
+    rect($(".codex")!, -470, 900);
     await tauri.piece("m1", "long answer"); // pinned to the bottom: the question went out of view
     expect($(".ask")!.textContent).toBe("a question");
     rect($(".you")!, 60, 30);
@@ -876,6 +901,13 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
       await tauri.resolve("chat_send", "answer");
       await click(copies()[0]);
       await act(async () => vi.advanceTimersByTime(2000));
+      expect(copies()[0].textContent).toBe("คัดลอก");
+      await click(copies()[0]); // copied again 1.8 s after the first: the label stays 2 s after the last copy
+      await act(async () => vi.advanceTimersByTime(1800));
+      await click(copies()[0]);
+      await act(async () => vi.advanceTimersByTime(1900));
+      expect(copies()[0].textContent).toBe("คัดลอกแล้ว");
+      await act(async () => vi.advanceTimersByTime(100));
       expect(copies()[0].textContent).toBe("คัดลอก");
       writeText.mockImplementationOnce(() => Promise.reject(new Error("denied")));
       await click(copies()[0]);

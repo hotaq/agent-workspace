@@ -23,6 +23,8 @@ export type Turn = {
 
 /** Follow mode is on within this distance of the end (spec 6) */
 const FOLLOW_PX = 48;
+/** Height of the stuck question bar before it was ever measured (one line, app.css .ask) */
+const ASK_PX = 34;
 
 const STATUS: Record<Phase, string> = { starting: "กำลังเปิด", start_error: "เปิดไม่ได้", ready: "พร้อม", working: "กำลังทำงาน" };
 
@@ -53,6 +55,7 @@ export function App({ api }: { api: Api }) {
   const box = useRef<HTMLTextAreaElement>(null);
   const main = useRef<HTMLElement>(null);
   const startAction = useRef<HTMLButtonElement>(null);
+  const askHeight = useRef(ASK_PX);
 
   const setPhase = (p: Phase) => {
     phaseRef.current = p;
@@ -212,16 +215,22 @@ export function App({ api }: { api: Api }) {
   }, [counting]);
 
   // The turn you read: the last one whose question starts above the top of the view.
-  // Its question sticks under the header only once all of it is out of view.
+  // Its question sticks under the header only while all of the question is out of view and the end of its
+  // answer (the copy button) is below the bar. The next question comes after that end, so the bar never covers
+  // a question or a button.
   const findReading = () => {
     const m = main.current;
     if (!m) return;
+    const bar = m.parentElement?.querySelector(".ask")?.getBoundingClientRect().height;
+    if (bar) askHeight.current = bar;
     const top = m.getBoundingClientRect().top;
+    const under = top + askHeight.current;
     let id: number | null = null;
     for (const q of m.querySelectorAll<HTMLElement>(".you[data-turn]")) {
       const r = q.getBoundingClientRect();
       if (r.top >= top) break;
-      id = r.bottom <= top ? Number(q.dataset.turn) : null;
+      const answer = q.nextElementSibling?.getBoundingClientRect().bottom ?? Infinity;
+      id = r.bottom <= top && answer > under + askHeight.current ? Number(q.dataset.turn) : null;
     }
     setReading(id);
   };
@@ -324,6 +333,7 @@ export function App({ api }: { api: Api }) {
             {turns.map((t) => (
               <TurnView key={t.id} turn={t} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} />
             ))}
+            {phase === "starting" && <p className="after starting">{startingText(now - startedAt)}</p>}
             {startError}
           </div>
         )}
@@ -403,12 +413,17 @@ const COPIED = { idle: "คัดลอก", done: "คัดลอกแล้�
 /** Copies a finished answer (web clipboard API, no Tauri permission); says how it went for 2 s */
 function Copy({ text }: { text: string }) {
   const [result, setResult] = useState<keyof typeof COPIED>("idle");
+  const [presses, setPresses] = useState(0); // each copy shows its result for a full 2 s
   useEffect(() => {
     if (result === "idle") return;
     const timer = setTimeout(() => setResult("idle"), 2000);
     return () => clearTimeout(timer);
-  }, [result]);
-  const copy = () => copyText(text).then(() => setResult("done"), () => setResult("failed"));
+  }, [result, presses]);
+  const copy = () =>
+    copyText(text).then(
+      () => (setResult("done"), setPresses((n) => n + 1)),
+      () => (setResult("failed"), setPresses((n) => n + 1)),
+    );
   return (
     <>
       <button className="copy label" type="button" onClick={copy}>{COPIED[result]}</button>

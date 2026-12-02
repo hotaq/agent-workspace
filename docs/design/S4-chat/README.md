@@ -1,6 +1,6 @@
 # S4 chat screen design
 
-Status: **direction chosen: "1 เธรด" (round 2)**, by the owner on 2026-12-02, without mixing. The spec for Dev 2 is [`spec.md`](spec.md). Design only: no app code, nothing in `src-tauri/` or `web/` changed.
+Status: **direction chosen: "1 เธรด" (round 2)**, by the owner on 2026-12-02, without mixing. The spec for Dev 2 is [`spec.md`](spec.md). **Proposed 2026-12-02:** a Hermes Agent style theme for the same design ([`theme-hermes.md`](theme-hermes.md), mockup `v3-hermes/`, screenshots `s4-hermes-*.png`); if approved, it replaces spec section 1. Design only: no app code, nothing in `src-tauri/` or `web/` changed.
 
 - Round 1 (A สลิป, B หน้าปัด, C ขอบหน้า) was turned down: "ไม่ชอบสักอันลองไปดูของเจ้าอื่นๆแล้วเอามาปรับ" ("didn't like any of them, go look at what others do and adapt it"). It is kept below as history. Round 2 drops the themes and builds a plain working chat from patterns that shipped apps use: see [`research.md`](research.md).
 - Mockups: `v2-thread/index.html`, `v2-transcript/index.html` (round 2) and `a-slip/`, `b-panel/`, `c-margin/` (round 1). Add `?state=starting|empty|waiting|stream|stopped|error` and, for errors, `&err=not_installed|not_signed_in|process_died|timeout`.

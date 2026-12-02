@@ -98,7 +98,7 @@
   --act-tracking: .04em;
 
   /* size and spacing */
-  --frame-width: 4px;
+  --frame-width: 0; /* no window frame (owner, after S4); set 4px to bring the blue frame back */
   --column: 680px;
   --side: 20px;
   --side-narrow: 12px;

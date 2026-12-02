@@ -11,7 +11,7 @@ Status: proposed (2026-12-02). The owner asked for it: "อยากได้ th
 | Taken | Changed for us |
 |---|---|
 | Deep navy background, off-white text | the same family of values, each measured for AA |
-| Electric blue as the brand color | a 4px window frame plus your message block (`#1414c8`) and Stop (`#2b2bf2`); a little lighter than `#0000f2` so white text on it is easier to read |
+| Electric blue as the brand color | your message block (`#1414c8`) and Stop (`#2b2bf2`); a little lighter than `#0000f2` so white text on it is easier to read |
 | Primary button: off-white with blue ink | our Send |
 | Big, thin, condensed headline type | Oswald for Latin and Noto Sans Thai at 70 to 75% width for Thai, so Thai text matches the voice |
 | Square corners | 2px on everything (spec had 14/10/8/4) |
@@ -20,6 +20,7 @@ Status: proposed (2026-12-02). The owner asked for it: "อยากได้ th
 - their logo, name, and classical engraving artwork (their brand assets, and R-23);
 - the glitch / chromatic aberration effect (motion stays at none);
 - the Aeonik Fono font (a commercial trial, not OFL);
+- the blue frame around the window (the owner removed it after trying the app);
 - all-caps tracking on Thai (Thai has no capitals; only the Latin word "Codex" in labels is set condensed).
 
 ## Tokens (replace spec section 1)
@@ -32,7 +33,7 @@ Status: proposed (2026-12-02). The owner asked for it: "อยากได้ th
 | `--ink` | `#f2f2f2` | text, Send fill, focus ring |
 | `--ink-2` | `#a9a9c8` | secondary text, hints, placeholders, disabled Send icon |
 | `--edge` | `#6c6c9a` | text box border, outlined buttons |
-| `--blue` | `#2b2bf2` | window frame (4px), Stop fill; Stop hover `#4545ff` |
+| `--blue` | `#2b2bf2` | Stop fill; Stop hover `#4545ff` |
 | `--you` | `#1414c8` | your message block (white text), the ink on Send, Stop active |
 | `--err` | `#ff8f80` | error box border and error icon |
 | header rule | `#2e2e52` | 1px line under the header (decorative) |
@@ -59,7 +60,7 @@ The face's `font-weight` and `font-stretch` ranges clamp the values the CSS asks
 ### Radius and frame
 - 2px on your message, text box, buttons, error box, jump button, and inline code.
 - The stream mark is a 9px square instead of a circle, to match.
-- The 4px `--blue` frame goes around the whole window content. In Tauri, draw it as the border of the root element, not the native window.
+- No window frame. The owner asked to remove the 4px blue frame after trying the app ("ไม่เอาอันที่เป็นเส้นฟ้า ๆ ได้ไหม"). `--frame-width` is `0`; the border rule on the root element stays, so setting the width to 4px brings the frame back. The window now ends at the native title bar, with the 1px header rule and the navy background. Before and after: `docs/screenshots/s4-no-frame-*.png`.
 
 ### Fonts (OFL, bundled)
 | File | Size | License | Upstream |
@@ -82,14 +83,14 @@ That is 390,740 B together, replacing IBM Plex Sans Thai Looped (249,840 B), so 
 | text box border on bg / on surface | 3.48 / 3.11 | 3 |
 | focus ring ink on bg / on surface | 15.36 / 13.75 | 3 |
 
-Decorative, not controls: the blue frame against the background (2.24) and your message block against the background (1.61). The block is also identified by its position and its white text, and screen readers hear the "คุณ:" prefix.
+Decorative, not controls: your message block against the background (1.61). The block is also identified by its position and its white text, and screen readers hear the "คุณ:" prefix.
 
 ## antislop check (changes from the round 2 gate only)
 
 - **R-30, cloning a product:** the owner asked for this look by name. We take the palette, the type voice and the square corners, but no logo, name or artwork.
 - **R-06, typeface:** condensed type is the requested brand voice. Thai gets a real condensed width rather than a squeezed Latin font, and body text stays at normal width for reading.
 - **R-21, dark default:** the reference brand is dark, and the owner asked for it.
-- **Accent:** one brand blue: the frame, your message, Stop, and Send's ink. The R-29 palette is navy and off-white plus blue, with error red for status.
+- **Accent:** one brand blue: your message, Stop, and Send's ink. The R-29 palette is navy and off-white plus blue, with error red for status.
 - **R-25:** every text pair passes; the lowest is 6.74.
 - **R-02:** no U+2014 in this file or the mockup.
 - Everything else in the round 2 Delivery Gate (`README.md`) is unchanged and still PASS, because layout, controls, states and copy are identical. The mockup was checked by code reading and headless renders of every state, not in the app.

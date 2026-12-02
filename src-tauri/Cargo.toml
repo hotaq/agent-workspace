@@ -10,6 +10,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde_json = "1" # already in the tree through tauri; talks JSON-RPC with Codex
 serde = { version = "1", features = ["derive"] } # already in the tree through tauri; typed event payloads
+tauri-plugin-opener = "=2.7.3" # S6: opens http, https and mailto links in the browser (owner approved; scope in capabilities/main.json)
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] } # mock runtime for command tests (no extra crates)

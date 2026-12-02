@@ -6,14 +6,36 @@ mod testkit;
 use tauri::{Manager, Runtime};
 
 // One place for the app config: generate_context! may only appear once per crate on macOS
-fn context() -> tauri::Context {
+fn context<R: Runtime>() -> tauri::Context<R> {
     tauri::generate_context!()
+}
+
+/// The app's own page: `tauri://localhost` (macOS, Linux) or `http(s)://tauri.localhost` (Windows).
+/// The webview may only ever show this page (S6): a link from an answer, by any click or menu, never navigates it away.
+pub fn app_page(url: &tauri::Url) -> bool {
+    let host = url.host_str();
+    match url.scheme() {
+        "tauri" => host == Some("localhost"),
+        "http" | "https" => host == Some("tauri.localhost"),
+        _ => false,
+    }
+}
+
+/// Keeps the webview on the app's page. New windows are refused already: no new-window handler is set.
+fn stay_on_app_page<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("stay-on-app-page").on_navigation(|_, url| app_page(url)).build()
 }
 
 /// The app's commands and state on any runtime (the tests use Tauri's mock runtime).
 /// `codex` is the Codex executable.
 pub fn app<R: Runtime>(builder: tauri::Builder<R>, codex: &str) -> tauri::Builder<R> {
-    builder.manage(chat::Chat::new(codex)).invoke_handler(tauri::generate_handler![
+    builder
+        // Links in answers open in the browser only when the screen asks (S6); scope: capabilities/main.json.
+        // The plugin's own click script is off: it would open any link, not only the ones the screen checked.
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
+        .plugin(stay_on_app_page())
+        .manage(chat::Chat::new(codex))
+        .invoke_handler(tauri::generate_handler![
         chat::chat_start,
         chat::chat_send,
         chat::chat_stop,
@@ -34,10 +56,87 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    use tauri::test::{get_ipc_response, mock_builder, INVOKE_KEY};
+    use tauri::webview::InvokeRequest;
+
     #[test]
     fn one_window_titled_agent_workspace() {
-        let context = super::context();
+        let context = super::context::<tauri::Wry>();
         let titles: Vec<_> = context.config().app.windows.iter().map(|w| w.title.as_str()).collect();
         assert_eq!(titles, ["agent-workspace"]);
+    }
+
+    #[test]
+    fn the_webview_stays_on_the_app_page() {
+        let ok = |u: &str| super::app_page(&u.parse().unwrap());
+        for page in ["tauri://localhost", "tauri://localhost/index.html", "http://tauri.localhost/", "https://tauri.localhost/x"] {
+            assert!(ok(page), "{page}");
+        }
+        for away in [
+            "https://example.com/",
+            "http://localhost:1420/",
+            "tauri://evil",
+            "https://tauri.localhost.evil.com/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "about:blank",
+            "mailto:a@b.c",
+        ] {
+            assert!(!ok(away), "{away}");
+        }
+    }
+
+    /// The opener's scope in capabilities/main.json, checked by Tauri itself (the real app config, mock runtime):
+    /// only http, https and mailto URLs may be opened. Allowed URLs are not tried here: that would open a browser.
+    #[test]
+    fn the_opener_refuses_other_schemes_at_the_tauri_layer() {
+        let app = super::app(mock_builder(), "codex").build(super::context()).unwrap();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        for url in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,<script>alert(1)</script>",
+            "tel:+6612345678",
+            "ftp://example.com/x",
+            "example.com",
+            "/relative/path",
+            "vscode://file/etc/passwd",
+        ] {
+            let res = get_ipc_response(
+                &webview,
+                InvokeRequest {
+                    cmd: "plugin:opener|open_url".into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().unwrap(),
+                    body: tauri::ipc::InvokeBody::Json(serde_json::json!({ "url": url })),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.to_string(),
+                },
+            );
+            let err = res.expect_err(url);
+            assert_eq!(err, serde_json::json!(format!("Not allowed to open url {url}")), "{url}");
+        }
+        // open_path and reveal_item_in_dir are not granted at all
+        for (cmd, body) in [
+            ("plugin:opener|open_path", serde_json::json!({ "path": "/etc" })),
+            ("plugin:opener|reveal_item_in_dir", serde_json::json!({ "paths": ["/etc"] })),
+        ] {
+            let res = get_ipc_response(
+                &webview,
+                InvokeRequest {
+                    cmd: cmd.into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().unwrap(),
+                    body: tauri::ipc::InvokeBody::Json(body),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.to_string(),
+                },
+            );
+            let err = format!("{:?}", res.expect_err(cmd));
+            assert!(err.contains("not allowed"), "{cmd}: {err}");
+        }
     }
 }

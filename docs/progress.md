@@ -9,6 +9,7 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 | [S2](stories/S2-rust-codex.md) | Rust talks to Codex (`codex app-server`) | done | Dev 2 | #6, #7 | 2026-12-02 |
 | [S3](stories/S3-chat-logic.md) | Chat logic in Rust: turns, streaming, stop, Tauri commands | done | Dev 2 | #9, #10 | 2026-12-02 |
 | [S4](stories/S4-chat-screen.md) | A chat screen with streamed answers | done | UX/UI, then Dev 2 | #11, #12 (design), #13 (code), #14 | 2026-12-02 |
+| [P1](stories/P1-first-piece.md) | Time to the first piece | review | Optimize | — | 2026-12-02 |
 
 ## Waiting on the owner
 - Look at the S4 app screenshots. Next story not chosen yet (proposed S5: queue + steer while Codex is answering).

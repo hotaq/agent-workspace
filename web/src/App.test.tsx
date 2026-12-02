@@ -536,7 +536,8 @@ describe("helpers and style rules", () => {
     }
     expect(read("./App.tsx")).not.toMatch(/dangerouslySetInnerHTML|innerHTML|outerHTML|insertAdjacentHTML/);
     expect(read("./tokens.css")).toMatch(/--font-text: "Noto Sans Thai", system-ui, sans-serif;/);
-    expect(read("./tokens.css")).toMatch(/--font-display: "Oswald", "Noto Sans Thai", sans-serif;/);
+    expect(read("./tokens.css")).toMatch(/--font-display: "Oswald", "Noto Sans Thai Title", "Noto Sans Thai", sans-serif;/);
+    expect(read("./tokens.css")).toMatch(/--font-label: "Oswald", "Noto Sans Thai Label", "Noto Sans Thai", sans-serif;/);
   });
 
   test("buttons that cannot be pressed look it; icons keep the theme's square corners", () => {

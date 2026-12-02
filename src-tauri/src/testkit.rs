@@ -49,6 +49,11 @@ impl Fake {
         !self.dir.join("pids").exists()
     }
 
+    /// How many fake processes have started so far (0 before the first)
+    pub fn start_count(&self) -> usize {
+        std::fs::read_to_string(self.dir.join("pids")).unwrap_or_default().lines().count()
+    }
+
     /// Waits until the fake has started at least once
     pub fn wait_started(&self) {
         self.wait_until(|| !std::fs::read_to_string(self.dir.join("pids")).unwrap_or_default().is_empty());

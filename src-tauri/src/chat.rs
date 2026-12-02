@@ -267,10 +267,27 @@ mod tests {
         assert_eq!(invoke(&webview, "chat_send", json!({ "text": "hi" })).unwrap_err()["kind"], "not_started");
         // the app's exit path (`Chat::close`) does the same for a start that is still running
         let starting = start_in_background(&webview);
-        fake.wait_until(|| fake.started().len() == 2);
+        fake.wait_until(|| fake.start_count() == 2);
         app.state::<Chat>().close();
         assert_eq!(fake.running(), 0);
         assert_eq!(starting.join().unwrap().unwrap_err()["kind"], "closed");
+        drop(webview);
+        drop(app);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn close_during_the_restart_after_the_mcp_check_stops_it() {
+        // the fake's config has one MCP server, so a start runs Codex twice: once to read the config, then with it off
+        let fake = Fake::new("slow_start");
+        let (app, webview) = mock_app(&fake);
+        let starting = start_in_background(&webview);
+        fake.wait_until(|| fake.start_count() == 2); // the second (restarted) process is up
+        assert_eq!(invoke(&webview, "chat_close", json!({})), Ok(Value::Null));
+        assert_eq!(fake.running(), 0, "close returned with the restarted process alive");
+        assert_eq!(starting.join().unwrap().unwrap_err()["kind"], "closed");
+        assert_eq!(fake.started().len(), 2, "a process was started after close");
+        assert_eq!(fake.running(), 0);
         drop(webview);
         drop(app);
         fake.assert_none_running();

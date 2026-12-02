@@ -41,34 +41,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      # System packages: apt takes their .deb files from a cache instead of the mirrors (this step took 23 s to over 7 min).
-      # The restored files are untrusted: debs-from-cache.sh copies one into apt's folder only when its SHA-256/512
-      # matches the signed package index (apt alone would trust a file whose size matches). Others are downloaded.
-      # Only main writes the cache; PRs read main's. The key has the runner image version (shell variables, not in
-      # the `env` context), so a new image starts fresh.
-      - name: Cache key for system packages
-        id: debkey
-        run: echo "key=debs-$ImageOS-$ImageVersion-v3-libwebkit2gtk-4.1-dev-libxdo-dev" >> "$GITHUB_OUTPUT"
-      - name: Restore system packages
-        id: debs
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/debs
-          key: ${{ steps.debkey.outputs.key }}
       - name: Install Tauri Linux deps
         run: |
-          if [ -d "$HOME/debs" ]; then mv "$HOME/debs" "$HOME/debs-cache"; fi
           sudo apt-get update -qq
-          sudo .github/scripts/debs-from-cache.sh "$HOME/debs-cache" "$HOME/debs" libwebkit2gtk-4.1-dev libxdo-dev
-          sudo apt-get install -y -qq --no-install-recommends -o APT::Keep-Downloaded-Packages=true \
-            -o Dir::Cache::Archives="$HOME/debs" libwebkit2gtk-4.1-dev libxdo-dev
-          sudo rm -rf "$HOME/debs/partial" "$HOME/debs/lock" "$HOME/debs-cache"
-          sudo chown -R "$USER" "$HOME/debs"
-      - if: steps.debs.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/debs
-          key: ${{ steps.debs.outputs.cache-primary-key }}
+          sudo apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-11 (no tags; toolchain set below)
         with:
           toolchain: 1.100.1

@@ -30,7 +30,7 @@ Also: `blocked` (write why and who can unblock it) and `dropped` (write why).
 2. A story file is written before any code. Acceptance criteria must be checkable (a test, a number, or a screenshot).
 3. Each status change updates both the story file's log and `docs/progress.md`, in the same PR when possible.
 4. Numbers come from CI; Mac-only numbers (memory of the running app) are measured once and noted.
-5. Reviewers write their result in the PR and copy a one-line summary into the story's "Reviews" section.
+5. Reviewers write their result as a PR comment only (no commits to the branch). A reviewer who works read-only sends the result to the Engineering Lead, who posts it. The Engineering Lead fills the story's "Reviews" rows in the docs PR that closes the story.
 6. Only the Engineering Lead merges.
 
 ## Roles

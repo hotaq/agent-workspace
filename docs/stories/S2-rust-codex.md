@@ -1,6 +1,6 @@
 # S2: Rust talks to Codex
 
-Status: review · Owner: Dev 2 · PR: #6 · Plan step: 2
+Status: done · Owner: Dev 2 · PR: #6 · Plan step: 2
 
 ## Goal
 The Rust side of the app can start `codex app-server`, send it one message, and get the full answer back. No screen yet: this is checked with tests and one manual run.
@@ -41,6 +41,8 @@ The owner runs `codex login` once on this Mac. Agents never see or handle the si
 ## Reviews
 | Reviewer | Result | Commit | Link |
 |---|---|---|---|
+| Security | Round 1 at af71918: 4 fixes asked. Round 2: pass; one low note deferred to S3 (deadline check when events arrive nonstop) | 436a41d | [comment](https://github.com/hotaq/agent-workspace/pull/6#issuecomment-7342349617) |
+| Tester | Pass at af71918, re-checked and pass at 436a41d (22 Rust tests, timeout case, no leftover process; one real run taken from Dev 2) | 436a41d | [comment](https://github.com/hotaq/agent-workspace/pull/6#issuecomment-7342362721) |
 
 ## Log
 - 2026-12-02: created (draft); waiting for the owner to approve and sign in to Codex
@@ -48,3 +50,4 @@ The owner runs `codex login` once on this Mac. Agents never see or handle the si
 - 2026-12-02: Dev 2 started → in-progress (branch `feat/s2-rust-codex`)
 - 2026-12-02: PR #6 opened → review (Tester, Security)
 - 2026-12-02: Security asked for 4 fixes (hooks, cwd/config check, error text, blocking writes); fixed with Tester's 2 notes
+- 2026-12-02: Security and Tester passed at 436a41d; merged by Engineering Lead → done (merge 11fe51d)

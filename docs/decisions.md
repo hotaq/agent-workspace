@@ -21,3 +21,5 @@
 | 2026-12-02 | Owner | User message block: option B, pale blue `--you-soft` #24246a (contrast 12.22); not A (side stripe looked like the removed frame) | Softer than solid blue, still Hermes blue | PR #23, S5 item 12 |
 | 2026-12-02 | Owner | S6 supports GFM tables (scroll sideways when wide) | Codex often answers with comparison tables | PR #24, S6 |
 | 2026-12-02 | Engineering Lead | Agents never switch branches in the main clone; each uses its own `git worktree` | UX/UI switched branches under Dev 2's uncommitted S5 work (no loss) | team FLOW |
+| 2026-12-02 | Owner | The window opens centered at 1200×800 (was 800×600); min 420×480 kept; size not remembered yet (would need a plugin) | "เปิดมาน่าจะเล็กเกิน", asked for about 1180×800 | PR #26, S5 item 13 |
+| 2026-12-02 | Engineering Lead | UX/UI's 3 optional S5 notes go to a small follow-up, not blocking the merge | Cosmetic; both reviewers passed | PR #26 |

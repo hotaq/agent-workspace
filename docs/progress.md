@@ -12,12 +12,12 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 | [S3](stories/S3-chat-logic.md) | Chat logic in Rust: turns, streaming, stop, Tauri commands | done | Dev 2 | #9, #10 | 2026-12-02 |
 | [S4](stories/S4-chat-screen.md) | A chat screen with streamed answers | done | UX/UI, then Dev 2 | #11, #12 (design), #13 (code), #14 | 2026-12-02 |
 | [P1](stories/P1-first-piece.md) | Time to the first piece | done | Optimize | #16 | 2026-12-02 |
-| [S5](stories/S5-polish.md) | Polish the chat screen (audit items 1, 2, 4–12) | review | Dev 2, UX/UI (item 12) | #21 (audit), #23 (item 12), code PR | 2026-12-02 |
+| [S5](stories/S5-polish.md) | Polish the chat screen (audit items 1, 2, 4–13) | done | Dev 2, UX/UI (item 12) | #21 (audit), #23 (item 12), #26 (code) | 2026-12-02 |
 | [S6](stories/S6-markdown.md) | Markdown and code in answers | draft | UX/UI, then Dev 2 | — | 2026-12-02 |
 | S7 | Queue or steer while Codex answers | not written | — | — | 2026-12-02 |
 
 ## Waiting on the owner
-- Nothing right now. S5 is in review (Tester, UX/UI).
+- Look at the S5 screenshots; then S6 (Markdown) moves to ready.
 
 ## Log
 - 2026-12-02: Repo opened. First TypeScript CLI plan stopped by the owner; stack changed to Tauri 2 + Rust + Codex. Workflow and progress tracking added.
@@ -42,3 +42,4 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 - 2026-12-02: Owner: "improve ux and ui ก่อน". UX/UI audit (12 items) merged as PR #21. Owner chose all items: S5 polish (ready), S6 Markdown (draft, before S7), queue / steer renamed S7.
 - 2026-12-02: Owner chose option B for the user block (PR #23) and tables in S6; S6 spec merged (PR #24).
 - 2026-12-02: S5 code done on `feat/s5-polish` (items 1, 2, 4–12, owner's pick B for item 12) → review (Tester, UX/UI).
+- 2026-12-02: Tester and UX/UI passed at 417c19a; PR #26 merged (S5 → done). Retro: `retro/2026-12-02-s5-polish.md`.

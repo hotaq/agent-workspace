@@ -1,6 +1,6 @@
 # Plan
 
-We build in small steps. Each step is one pull request, ends with something that runs, and the owner looks at it (with a screenshot) before the next step starts. Nothing past the current step is built early.
+We build in small steps. Each step is one pull request, ends with something that runs, and the owner looks at it (with a screenshot) before the next step starts. Nothing past the current step is built early. Each step becomes a story file in `stories/`; current status is in `progress.md`; how stories move is in `workflow.md`.
 
 Stack (owner decision, see `decisions.md`): desktop app on **Tauri 2**, logic in **Rust**, screens in React + TypeScript. The model is **Codex** first: the Rust side starts `codex app-server` and talks to it over JSON-RPC on stdin/stdout. Other models come later behind the same Rust interface.
 

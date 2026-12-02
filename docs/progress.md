@@ -1,0 +1,17 @@
+# Progress
+
+Status words and rules: `workflow.md`. Update this table whenever a story changes status.
+
+| Story | Title | Status | Owner | PR | Updated |
+|---|---|---|---|---|---|
+| S0 | Planning docs and workflow | review | Engineering Lead | #1, #2, #3 | 2026-12-02 |
+| [S1](stories/S1-empty-app.md) | An empty Tauri 2 app that builds, with CI | draft | Dev 2 | — | 2026-12-02 |
+| S2 | Rust talks to Codex (`codex app-server`) | not written | — | — | — |
+| S3 | A chat screen with streamed answers | not written | — | — | — |
+
+## Waiting on the owner
+- Approve S1 (say "เริ่มขั้น 1").
+- Run `codex login` once on this Mac before S2.
+
+## Log
+- 2026-12-02: Repo opened. First TypeScript CLI plan stopped by the owner; stack changed to Tauri 2 + Rust + Codex. Workflow and progress tracking added.

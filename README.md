@@ -17,6 +17,10 @@ An agent bot workspace of our own: a small app where AI agents take requests, us
 - Work happens on a branch with a pull request; nothing is pushed straight to `main`.
 
 ## Docs
+- [docs/progress.md](docs/progress.md): **what is being worked on now** (start here)
+- [docs/workflow.md](docs/workflow.md): how a story goes from idea to merged
+- [docs/plan.md](docs/plan.md): the steps in order
+- [docs/decisions.md](docs/decisions.md): what was decided and why
 - [docs/BRIEF.md](docs/BRIEF.md): goals, scope, and open questions
 - [docs/architecture-notes.md](docs/architecture-notes.md): what we learned from reading OpenBot, in our own words
 - [docs/ideas.md](docs/ideas.md): ideas from other projects

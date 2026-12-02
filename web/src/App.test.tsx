@@ -899,9 +899,9 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     });
   });
 
-  test("12: your message block takes its colors from tokens that the owner's pick changes in one place", () => {
-    expect(rule(".you")).toMatch(/background: var\(--you-bg\);.*color: var\(--you-ink\);.*box-shadow: inset calc\(-1 \* var\(--you-edge-width\)\) 0 0 var\(--you-edge\);/);
+  test("12: your message block is the dim blue the owner chose (B), through tokens", () => {
+    expect(rule(".you")).toMatch(/background: var\(--you-bg\);.*color: var\(--you-ink\);/);
     const tokens = read("./tokens.css");
-    for (const t of ["--you-bg: var(--you);", "--you-ink: var(--on-you);", "--you-edge: transparent;", "--you-edge-width: 3px;"]) expect(tokens).toContain(t);
+    for (const t of ["--you-soft: #24246a;", "--you-bg: var(--you-soft);", "--you-ink: var(--ink);"]) expect(tokens).toContain(t);
   });
 });

@@ -51,15 +51,14 @@
   --edge: #6c6c9a;
   --blue: #2b2bf2;
   --you: #1414c8;
-  --on-you: #ffffff;
   --err: #ff8f80;
   --rule: #2e2e52; /* header line, decorative */
 
-  /* your message block. S5 item 12: the owner picks a softer block from UX/UI's options; the pick changes these four only */
-  --you-bg: var(--you);
-  --you-ink: var(--on-you);
-  --you-edge: transparent; /* a line on the block's right side */
-  --you-edge-width: 3px;
+  --you-soft: #24246a; /* your message block: a dim blue, so the answer stands out more (S5 item 12, owner chose B) */
+
+  /* your message block */
+  --you-bg: var(--you-soft);
+  --you-ink: var(--ink);
 
   /* color by role */
   --frame: var(--blue);

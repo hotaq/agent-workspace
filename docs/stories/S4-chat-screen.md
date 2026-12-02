@@ -12,7 +12,7 @@ The owner opens the app, types a message, and sees Codex's answer appear as it s
 - [x] Answer text appears as it streams (not only at the end); a visible "working" state while Codex runs; a Stop button ends the turn and the Codex process
 - [x] Clear messages for: Codex not installed, not signed in, process died, timeout; the app never shows raw Codex error text
 - [x] Codex keeps the S2 safety settings: it cannot run commands or edit files
-- [x] Uses the Tauri commands and events from S3; no new Rust logic unless S3 missed something
+- [x] Uses the Tauri commands and events from S3; no new Rust logic unless S3 missed something (S3 missed a turn number on events: added with EL's OK, see Log)
 - [x] Web tests for sending, streaming, stop, and each error message
 - [x] PR lists: app size change from S3, JS bundle size, window memory while idle and while answering, time to first streamed word, CI times; screenshots of an answer mid-stream and of one error
 
@@ -51,8 +51,8 @@ One screen, one Codex chat. `chat_send`'s promise is the only source for how a t
 - Enter while composing Thai with an IME (`isComposing`, or `keyCode` 229 in WebKit): does not send.
 - Codex text is always shown as text (never parsed as HTML).
 - The window gets narrower or the text box grows while following: the bottom stays in view; once you scrolled up, nothing pulls you down.
-- A piece of an ended turn arrives late, while the next turn runs (events and command results travel apart): its item belongs to an ended turn, so it is dropped (Tester, review of ab5e3cf).
-- "ส่งข้อความเดิมอีกครั้ง" after a timeout, when Rust had closed Codex (S3 closes it if the turn's end is not confirmed): `chat_send` rejects `closed` → `chat_start`, then the same text is sent once, after the line "เปิด Codex ใหม่แล้ว Codex จะจำบทสนทนาก่อนหน้านี้ไม่ได้" (UX/UI copy; it stays); if the start fails, only the start error shows.
+- A piece of an ended turn arrives late, while the next turn runs (events and command results travel apart): Rust gives each `chat_send` the next turn number and puts it in the result, the error and every event; the screen drops any piece whose number is not above the last ended turn (Tester, reviews of ab5e3cf and 853b28f).
+- "ส่งข้อความเดิมอีกครั้ง" after a timeout, when Rust had closed Codex (S3 closes it if the turn's end is not confirmed): `chat_send` rejects `closed` → `chat_start`, then the same text is sent once, after the line "เปิด Codex ใหม่แล้ว Codex จะจำบทสนทนาก่อนหน้านี้ไม่ได้" (UX/UI copy; it stays); if the start fails, only the start error shows. This happens once: not after Stop, not once text came (the turn ends as usual with its text), and the send after the start cannot start Codex again.
 - Send pressed with the keyboard: focus goes to the text box, never stays on Stop (spec 7).
 
 ## Tasks
@@ -70,7 +70,7 @@ Mac (Apple silicon), release build `tauri build --no-bundle`, theme Hermes. Real
 | Measure | Value | Source |
 |---|---|---|
 | App binary | 3,452,672 B (+198,128 B, +6.09% vs S3 3,254,544 B) | `ls -l target/release/agent-workspace` |
-| JS bundle | 232.60 kB (72.98 kB gzip): React 19 + Tauri API + app | `vite build` |
+| JS bundle | 232.61 kB (72.98 kB gzip): React 19 + Tauri API + app | `vite build` |
 | CSS | 6.58 kB (2.07 kB gzip) | `vite build` |
 | Fonts (WOFF2 subset, OFL) | Noto Sans Thai 94,020 B + Oswald 26,240 B = 120,260 B (TTF was 390,740 B) | `pyftsubset --flavor=woff2`, variable axes kept |
 | Memory idle (footprint) | app 29 MB, WebKit WebContent 33 MB, GPU 56 MB, Networking 4.5 MB; codex app-server 35 MB | `footprint -p` |
@@ -78,7 +78,7 @@ Mac (Apple silicon), release build `tauri build --no-bundle`, theme Hermes. Real
 | First piece on screen | 11.61 s after Send (turn 2; S3 saw 2.44 s from Rust, so this mostly is Codex time) | window frames at ~11 fps, first frame with answer text |
 | Stop (Esc) to stopped screen | ≤ 2.3 s (Stop button turned back into Send; upper bound, the exact key time was not logged) | window frames |
 | Window closed | app, WebKit and codex app-server processes all exit; none left | `ps`, `pgrep` before/after |
-| Web tests | 56 (51 screen + 5 config), all pass; no real Codex | `npm test` |
+| Web tests | 61 (56 screen + 5 config), all pass; no real Codex | `npm test` |
 | Rust tests | 42, all pass (S3 logic unchanged) | `cargo test` |
 | CI times | in the PR body | GitHub Actions |
 
@@ -95,3 +95,4 @@ Mac (Apple silicon), release build `tauri build --no-bundle`, theme Hermes. Real
 - 2026-12-02: design merged (#11); Dev 2 started the code on `feat/s4-chat-screen`, screen state machine written first
 - 2026-12-02: Hermes theme approved (#12) and used in place of spec section 1; real run on the Mac (2 turns, a long streamed answer, 1 stop); found and fixed: the view did not stay at the bottom after the window got narrower → review
 - 2026-12-02: review round 1: Security pass; UX/UI (stream screenshot taken after the end, disabled error action, Stop icon corner) and Tester (late piece in the next turn, send again after a closed timeout, focus on Stop) fixed with tests
+- 2026-12-02: review round 2: UX/UI pass (+ the line after Codex starts again); Tester found a late first piece of an ended turn and two "send again" paths. EL allowed one Rust change in this PR: a turn number on the `chat_send` result, its error and every event (S3 lock, stop, close and timer logic unchanged). Fixed with Rust and web tests

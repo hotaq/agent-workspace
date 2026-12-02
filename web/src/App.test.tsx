@@ -9,18 +9,21 @@ import { type Api, PIECE, waitingText, errorCopy, paragraphs } from "./chat.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-type Pending = { resolve: (v: unknown) => void; reject: (e: unknown) => void };
+type Pending = { resolve: (v: unknown) => void; reject: (e: unknown) => void; turn?: number };
 
-/** A fake of the two Tauri calls: every invoke waits until the test settles it. */
+/** A fake of the two Tauri calls: every invoke waits until the test settles it.
+ *  Like Rust, each chat_send gets the next turn number; its result, its error and its pieces carry it. */
 function fakeTauri() {
   const calls: [string, unknown][] = [];
   const pending: Record<string, Pending[]> = {};
   const listened: string[] = [];
   let onPiece: ((e: { payload: unknown }) => void) | null = null;
+  let turns = 0;
   const api: Api = {
     invoke: <T,>(cmd: string, args?: Record<string, unknown>) => {
       calls.push([cmd, args]);
-      return new Promise<T>((resolve, reject) => (pending[cmd] ??= []).push({ resolve: resolve as (v: unknown) => void, reject }));
+      const turn = cmd === "chat_send" ? ++turns : undefined;
+      return new Promise<T>((resolve, reject) => (pending[cmd] ??= []).push({ resolve: resolve as (v: unknown) => void, reject, turn }));
     },
     listen: async (event, handler) => {
       listened.push(event);
@@ -31,6 +34,7 @@ function fakeTauri() {
   const settle = async (cmd: string, how: "resolve" | "reject", value: unknown) => {
     const next = pending[cmd]?.shift();
     if (!next) throw new Error(`no pending ${cmd}`);
+    if (next.turn !== undefined) value = how === "resolve" ? { turn: next.turn, text: value } : { ...(value as object), turn: next.turn };
     await act(async () => next[how](value));
   };
   return {
@@ -40,7 +44,8 @@ function fakeTauri() {
     count: (cmd: string) => calls.filter(([c]) => c === cmd).length,
     resolve: (cmd: string, value: unknown = null) => settle(cmd, "resolve", value),
     reject: (cmd: string, kind: string) => settle(cmd, "reject", { kind, message: `SECRET english text for ${kind}` }),
-    piece: async (item: string, text: string) => act(async () => onPiece?.({ payload: { item, text } })),
+    /** A piece of the last chat_send, or of the given turn */
+    piece: async (item: string, text: string, turn = turns) => act(async () => onPiece?.({ payload: { turn, item, text } })),
   };
 }
 
@@ -545,7 +550,72 @@ describe("helpers and style rules", () => {
   });
 });
 
-describe("found in review (Tester, ab5e3cf)", () => {
+describe("found in review (Tester, ab5e3cf and 853b28f)", () => {
+  test("A's first piece arrives only after A ended and B started: B shows only its own text, also after B fails", async () => {
+    await ready();
+    await sendText("A");
+    await tauri.resolve("chat_send", "answer A"); // A ended before any of its pieces arrived
+    await sendText("B");
+    await tauri.piece("a1", "LATE A", 1);
+    await tauri.piece("b1", "answer B", 2);
+    await tauri.reject("chat_send", "turn_failed");
+    expect(answers()[0]).toBe("Codex: answer A");
+    expect(answers()[1]).toContain("answer B");
+    expect(answers()[1]).not.toContain("LATE A");
+    expect(status()).toBe("Codex · พร้อม"); // not stuck
+  });
+
+  test("Stop during a resend, and Rust closes Codex: the turn ends with its text, nothing starts or sends by itself", async () => {
+    await ready();
+    await sendText("hello");
+    await tauri.reject("chat_send", "turn_failed");
+    await click($(".act"));
+    await tauri.piece("m1", "partial");
+    await key(window.document.body, { key: "Escape" });
+    await tauri.reject("chat_send", "closed"); // Codex did not confirm the stop, so Rust closed it
+    expect(answers().at(-1)).toContain("partial");
+    expect(tauri.count("chat_start")).toBe(1);
+    expect(tauri.count("chat_send")).toBe(2);
+    expect(host.querySelector(".note")).toBeNull();
+  });
+
+  test("Stop during a resend before any text, and Rust closes Codex: nothing starts or sends by itself", async () => {
+    await ready();
+    await sendText("hello");
+    await tauri.reject("chat_send", "timeout");
+    await click($(".act"));
+    await key(window.document.body, { key: "Escape" });
+    await tauri.reject("chat_send", "closed");
+    expect([tauri.count("chat_start"), tauri.count("chat_send")]).toEqual([1, 2]);
+    expect(alerts().length).toBe(2);
+  });
+
+  test("a resend that showed text and then gets closed keeps its text and shows the error, no restart", async () => {
+    await ready();
+    await sendText("hello");
+    await tauri.reject("chat_send", "timeout");
+    await click($(".act"));
+    await tauri.piece("m1", "partial");
+    await tauri.reject("chat_send", "closed");
+    expect(answers().at(-1)).toContain("partial");
+    expect([tauri.count("chat_start"), tauri.count("chat_send")]).toEqual([1, 2]);
+  });
+
+  test("a resend after starting Codex again is not resent again: a second closed shows the error", async () => {
+    await ready();
+    await sendText("hello");
+    await tauri.reject("chat_send", "timeout");
+    await click($(".act"));
+    await tauri.reject("chat_send", "closed");
+    await tauri.resolve("chat_start");
+    expect(tauri.count("chat_send")).toBe(3);
+    await tauri.reject("chat_send", "closed");
+    expect(tauri.count("chat_start")).toBe(2);
+    expect(tauri.count("chat_send")).toBe(3);
+    expect(status()).toBe("Codex · พร้อม");
+    expect(alerts().length).toBe(2); // the timeout, then the closed process
+  });
+
   test("a late piece from the last turn never shows in the next turn, also when the next turn fails", async () => {
     await ready();
     await sendText("A");
@@ -553,7 +623,7 @@ describe("found in review (Tester, ab5e3cf)", () => {
     await tauri.resolve("chat_send", "answer A");
     await sendText("B");
     await tauri.piece("b1", "answer B");
-    await tauri.piece("a1", " LATE A"); // A's piece arrives after B started
+    await tauri.piece("a1", " LATE A", 1); // A's piece arrives after B started
     await tauri.reject("chat_send", "turn_failed");
     expect(answers()[1]).toContain("answer B");
     expect(answers()[1]).not.toContain("LATE A");

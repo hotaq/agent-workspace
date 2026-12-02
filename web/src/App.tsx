@@ -1,7 +1,7 @@
 // The chat screen (spec.md, direction "1 เธรด"). The state machine is in docs/stories/S4-chat-screen.md.
 // Codex text is always rendered as React text, never as HTML.
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type Api, type ErrorPayload, type PiecePayload, MAX_TEXT_BYTES, PIECE, byteLength, errorCopy, paragraphs, waitingText } from "./chat.ts";
+import { type Answer, type Api, type ErrorPayload, type PiecePayload, MAX_TEXT_BYTES, PIECE, byteLength, errorCopy, paragraphs, waitingText } from "./chat.ts";
 
 type Phase = "starting" | "start_error" | "ready" | "working";
 type TurnState = "waiting" | "stream" | "done" | "stopped" | "error";
@@ -42,8 +42,8 @@ export function App({ api }: { api: Api }) {
   const stopping = useRef(false);
   const starting = useRef(false);
   const closing = useRef(false);
-  const items = useRef(new Set<string>()); // items of the running turn
-  const oldItems = useRef(new Set<string>()); // items of turns that ended: their late pieces are dropped
+  const lastEnded = useRef(0); // Rust turn number of the last chat_send that ended: its late pieces (and older) are dropped
+  const gotPiece = useRef(false); // the running turn has shown text
   const resendAfterStart = useRef<string | null>(null);
   const retryText = useRef<string | null>(null); // the running turn's text, when an error's "send again" sent it
   const followRef = useRef(true);
@@ -65,7 +65,7 @@ export function App({ api }: { api: Api }) {
         setPhase("ready");
         const again = resendAfterStart.current;
         resendAfterStart.current = null;
-        if (again !== null) send(again, true, true);
+        if (again !== null) send(again, false, true);
       },
       (e: ErrorPayload) => {
         resendAfterStart.current = null;
@@ -76,12 +76,12 @@ export function App({ api }: { api: Api }) {
     ).finally(() => (starting.current = false));
   };
 
-  const finish = (id: number, outcome: { full: string } | { error: ErrorPayload }) => {
+  const finish = (id: number, outcome: { full: string } | { error: ErrorPayload }, turn: number | undefined) => {
+    if (turn !== undefined) lastEnded.current = Math.max(lastEnded.current, turn);
     if (currentRef.current !== id) return;
     currentRef.current = null;
+    const stopAsked = stopping.current;
     stopping.current = false;
-    for (const item of items.current) oldItems.current.add(item);
-    items.current = new Set();
     const update = (change: (t: Turn) => Turn | null) =>
       setTurns((ts) => ts.flatMap((t) => (t.id !== id ? [t] : (change(t) ?? []))));
     if ("full" in outcome) {
@@ -89,8 +89,9 @@ export function App({ api }: { api: Api }) {
     } else {
       const kind = outcome.error?.kind ?? "internal";
       if (kind === "closed" && closing.current) return; // we closed it ourselves
-      if (kind === "closed" && retryText.current !== null) {
-        // "Send again" after a timeout, but Rust had closed Codex: start it again, then send the same text once
+      if (kind === "closed" && retryText.current !== null && !stopAsked && !gotPiece.current) {
+        // "Send again" after a timeout, but Rust had closed Codex: start it again, then send the same text once.
+        // Not after Stop, not once text came (the turn ends as usual), and the send after the start is a plain one.
         resendAfterStart.current = retryText.current;
         retryText.current = null;
         update(() => null);
@@ -119,16 +120,16 @@ export function App({ api }: { api: Api }) {
     stopping.current = false;
     setPhase("working");
     setBusy(false);
-    items.current = new Set();
+    gotPiece.current = false;
     retryText.current = retry ? message : null;
     setTurns((ts) => [...ts, { id, you: message, text: "", item: null, state: "waiting", sentAt: Date.now(), restarted }]);
     setNow(Date.now());
     followRef.current = true;
     setFollow(true);
     if (document.activeElement !== box.current) box.current?.focus(); // never left on Stop (spec 7)
-    api.invoke<string>("chat_send", { text: message }).then(
-      (full) => finish(id, { full }),
-      (error: ErrorPayload) => finish(id, { error }),
+    api.invoke<Answer>("chat_send", { text: message }).then(
+      (answer) => finish(id, { full: answer.text }, answer.turn),
+      (error: ErrorPayload) => finish(id, { error }, error?.turn),
     );
     return true;
   };
@@ -141,8 +142,8 @@ export function App({ api }: { api: Api }) {
 
   const onPiece = (p: PiecePayload) => {
     const id = currentRef.current;
-    if (id === null || oldItems.current.has(p.item)) return; // late pieces after their turn ended
-    items.current.add(p.item);
+    if (id === null || p.turn <= lastEnded.current) return; // late pieces after their turn ended
+    gotPiece.current = true;
     setTurns((ts) =>
       ts.map((t) => {
         if (t.id !== id || (t.state !== "waiting" && t.state !== "stream")) return t;

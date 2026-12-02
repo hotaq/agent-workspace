@@ -1,8 +1,12 @@
 // What the screen needs from Tauri (S3 commands and events) and the Thai copy for each error kind (spec.md 5).
 
-/** `chat_*` commands reject with this (S3 `ErrorPayload`); `message` is English for logs and never shown. */
-export type ErrorPayload = { kind: string; message: string };
-export type PiecePayload = { item: string; text: string };
+/** `chat_*` commands reject with this (S3 `ErrorPayload`); `message` is English for logs and never shown.
+ *  `turn` is set when it ended a `chat_send`. */
+export type ErrorPayload = { kind: string; message: string; turn?: number };
+/** Each `chat_send` gets the next turn number from Rust (1, 2, …); its result and all its events carry it */
+export type PiecePayload = { turn: number; item: string; text: string };
+/** What `chat_send` resolves with */
+export type Answer = { turn: number; text: string };
 
 /** The two Tauri calls the screen uses; tests pass a fake. */
 export type Api = {

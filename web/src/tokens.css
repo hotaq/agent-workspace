@@ -83,12 +83,15 @@
   --font-text: "Noto Sans Thai", system-ui, sans-serif;
   --font-display: "Oswald", "Noto Sans Thai Title", "Noto Sans Thai", sans-serif; /* app name and titles */
   --font-label: "Oswald", "Noto Sans Thai Label", "Noto Sans Thai", sans-serif; /* header status, "ถึง Codex", error action */
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace; /* code in answers (S6); system fonts, nothing bundled */
   --w-regular: 400;
   --w-bold: 600;
   --text: 15.5px;
   --leading: 1.75;
   --text-small: 13px;
   --text-meta: 14px;
+  --text-code: 13px; /* code blocks (S6) */
+  --md-heading: 18px; /* # and ## in answers: answer text, never page titles (S6) */
   --name-size: 18px; /* app name (the status is what you look for) */
   --name-weight: 300;
   --title-size: 34px; /* empty and starting title, every width (S5: it sits just above the text box) */
@@ -113,6 +116,8 @@
   --control: 44px;
   --control-small: 32px; /* copy button */
   --round: 40px; /* Send, Stop and the spinner in the text box */
+  --control-code: 28px; /* copy button on a code block bar (S6) */
+  --code-bar: 32px;
   --box-max: 180px;
   --mark: 9px;
   --status-mark: 8px; /* square before the header status */

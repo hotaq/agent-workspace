@@ -13,11 +13,11 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 | [S4](stories/S4-chat-screen.md) | A chat screen with streamed answers | done | UX/UI, then Dev 2 | #11, #12 (design), #13 (code), #14 | 2026-12-02 |
 | [P1](stories/P1-first-piece.md) | Time to the first piece | done | Optimize | #16 | 2026-12-02 |
 | [S5](stories/S5-polish.md) | Polish the chat screen (audit items 1, 2, 4–13) | done | Dev 2, UX/UI (item 12) | #21 (audit), #23 (item 12), #26 (code) | 2026-12-02 |
-| [S6](stories/S6-markdown.md) | Markdown and code in answers | ready | UX/UI, then Dev 2 | — | 2026-12-02 |
+| [S6](stories/S6-markdown.md) | Markdown and code in answers | review | UX/UI, then Dev 2 | #24 (spec), this branch (code) | 2026-12-02 |
 | S7 | Queue or steer while Codex answers | not written | — | — | 2026-12-02 |
 
 ## Waiting on the owner
-- Nothing right now. S6 is with Dev 2.
+- Nothing right now. S6 is in review (Tester, Security, UX/UI).
 
 ## Log
 - 2026-12-02: Repo opened. First TypeScript CLI plan stopped by the owner; stack changed to Tauri 2 + Rust + Codex. Workflow and progress tracking added.
@@ -44,3 +44,4 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 - 2026-12-02: S5 code done on `feat/s5-polish` (items 1, 2, 4–12, owner's pick B for item 12) → review (Tester, UX/UI).
 - 2026-12-02: Tester and UX/UI passed at 417c19a; PR #26 merged (S5 → done). Retro: `retro/2026-12-02-s5-polish.md`.
 - 2026-12-02: Owner: no harness of our own (Codex is the harness), roadmap after S7 agreed; S6 → ready.
+- 2026-12-02: Owner approved `tauri-plugin-opener` for S6 links (http, https, mailto only; Security before merge). S6 code done on `feat/s6-markdown` (marked 18.4.0 Lexer → React, +18.41 kB gzip JS) → review (Tester, Security, UX/UI).

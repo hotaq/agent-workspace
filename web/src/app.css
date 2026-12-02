@@ -22,7 +22,8 @@ header h1 { font: var(--name-weight) var(--name-size) / 1.2 var(--font-display);
 .ask { position: absolute; top: 100%; left: 0; right: 0; z-index: 1; padding: 4px var(--side); background: var(--bg); border-bottom: 1px solid var(--rule); }
 .ask p { max-width: var(--column); margin: 0 auto; font-size: var(--text-meta); color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-main { flex: 1; overflow-y: auto; padding: 24px var(--side) 16px; }
+/* position: relative keeps absolute .sr text inside this scroll box (else it stretches the page, which then scrolls) */
+main { flex: 1; position: relative; overflow-y: auto; padding: 24px var(--side) 16px; }
 .col { max-width: var(--column); margin: 0 auto; }
 /* Empty and starting: the intro sits just above the text box */
 .col.blank { min-height: 100%; display: flex; flex-direction: column; justify-content: flex-end; padding-bottom: 8px; }
@@ -33,6 +34,39 @@ main { flex: 1; overflow-y: auto; padding: 24px var(--side) 16px; }
 .codex { margin: 0 0 var(--gap-answer); }
 .codex p { margin: 0 0 var(--gap-para); white-space: pre-wrap; overflow-wrap: anywhere; }
 .codex p:last-child { margin: 0; }
+
+/* Markdown in answers (S6, design/S6-markdown/spec.md). Scoped under .md so S4's error-box `code` is unchanged. */
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p { white-space: normal; } /* line breaks are <br> from the Markdown; .md.plain (too long to parse) keeps pre-wrap */
+.md.plain p { white-space: pre-wrap; }
+.md h3, .md h4 { font: var(--w-bold) var(--md-heading) / 1.5 var(--font-text); margin: 22px 0 6px; }
+.md h4 { font-size: var(--text); margin: 18px 0 4px; }
+.md strong { font-weight: var(--w-bold); }
+.md em { font-style: italic; }
+.md del { color: var(--ink-2); }
+.md ul, .md ol { margin: 0 0 var(--gap-para); padding-left: 1.5em; }
+.md li { margin: 2px 0; }
+.md li > ul, .md li > ol, .md li > p { margin: 2px 0 0; }
+.md li::marker { color: var(--ink-2); }
+.md a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--ink-2); text-underline-offset: 3px; overflow-wrap: anywhere; }
+.md a:hover { text-decoration-color: var(--ink); }
+.md :not(pre) > code { font: var(--w-regular) .9em var(--font-mono); background: var(--surface); color: var(--ink); padding: 1px 5px; border-radius: var(--r-code); overflow-wrap: anywhere; }
+.md blockquote { margin: 0 0 var(--gap-para); padding-left: 12px; border-left: 3px solid var(--edge); color: var(--ink-2); }
+.md hr { border: 0; border-top: 1px solid var(--rule); margin: 18px 0; }
+/* code block: a bar with the language and Copy, then the code; it scrolls sideways and never widens the window */
+.code { margin: 0 0 var(--gap-para); border: 1px solid var(--edge); border-radius: var(--r-control); background: var(--surface); min-width: 0; }
+.code-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px 0 12px; min-height: var(--code-bar); border-bottom: 1px solid var(--rule); }
+.code-lang { font-size: var(--text-small); color: var(--ink-2); font-family: var(--font-label); font-weight: var(--label-weight); font-stretch: var(--label-stretch); letter-spacing: var(--label-tracking); }
+.code-copy { min-height: var(--control-code); padding: 0 10px; border-radius: var(--r-action); background: transparent; color: var(--ink); font-size: var(--text-small); }
+.code-copy:hover { background: var(--outline-hover); }
+.code-copy:active { background: var(--outline-active); }
+.code pre { margin: 0; padding: 10px 12px 12px; overflow-x: auto; font: var(--w-regular) var(--text-code) / 1.6 var(--font-mono); tab-size: 4; white-space: pre; }
+.code pre code { font: inherit; background: none; padding: 0; color: var(--ink); }
+.table-wrap { margin: 0 0 var(--gap-para); overflow-x: auto; }
+.md table { border-collapse: collapse; font-size: var(--text-meta); line-height: 1.5; }
+.md th, .md td { padding: 6px 12px; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
+.md th { font-weight: var(--w-bold); border-bottom-color: var(--edge); white-space: nowrap; }
 .mark { display: inline-block; width: var(--mark); height: var(--mark); border-radius: var(--r-mark); background: var(--mark-color); margin-left: 4px; vertical-align: .05em; }
 .wait, .after { font-size: var(--text-meta); color: var(--ink-2); margin: 0; }
 .codex .after { margin-top: 10px; }

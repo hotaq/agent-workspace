@@ -60,7 +60,7 @@ const status = () => $("header .status")!.textContent;
 const answers = () =>
   [...host.querySelectorAll(".codex")].map((c) => {
     const copy = c.cloneNode(true) as Element;
-    copy.querySelectorAll("button.copy, .copy + [role=status]").forEach((e) => e.remove());
+    copy.querySelectorAll("button.copy, .copy + [role=status], button.code-copy, .code-copy + [role=status]").forEach((e) => e.remove());
     return copy.textContent;
   });
 const alerts = () => [...host.querySelectorAll('[role="alert"]')];
@@ -224,13 +224,29 @@ describe("a turn", () => {
     expect(tauri.count("chat_start")).toBe(1);
   });
 
-  test("Codex text is shown as text, never as HTML", async () => {
+  test("Codex text is Markdown, and its HTML is never HTML (S6); your text is plain text", async () => {
     await ready();
-    await sendText("<b>me</b>");
+    await sendText("<b>me</b> **plain**");
     await tauri.piece("m1", '<img src=x onerror="alert(1)"> **bold** ```code```');
     expect(host.querySelector("img, b")).toBeNull();
-    expect($(".codex p")!.textContent).toBe('<img src=x onerror="alert(1)"> **bold** ```code```');
-    expect($(".you")!.textContent).toBe("คุณ: <b>me</b>");
+    expect($(".codex p")!.textContent).toBe('<img src=x onerror="alert(1)"> bold code');
+    expect($(".codex strong")!.textContent).toBe("bold");
+    expect($(".codex p code")!.textContent).toBe("code");
+    expect($(".you")!.textContent).toBe("คุณ: <b>me</b> **plain**");
+  });
+
+  test("a link in an answer opens through the opener command with the checked URL; a refused open does nothing more (S6)", async () => {
+    await ready();
+    await sendText("q");
+    await tauri.resolve("chat_send", "see [docs](https://v2.tauri.app) and [bad](javascript:alert(1))");
+    expect(host.querySelectorAll(".codex a")).toHaveLength(1);
+    await click($(".codex a"));
+    const page = location.href;
+    expect(tauri.calls.at(-1)).toEqual(["plugin:opener|open_url", { url: "https://v2.tauri.app/" }]);
+    await tauri.reject("plugin:opener|open_url", "denied"); // no fallback: the window stays where it is
+    expect(location.href).toBe(page);
+    expect(tauri.calls.filter(([c]) => c === "plugin:opener|open_url")).toHaveLength(1);
+    expect(alerts()).toHaveLength(0);
   });
 
   test("pieces after the turn ended change nothing", async () => {

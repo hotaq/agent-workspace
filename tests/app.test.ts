@@ -18,13 +18,29 @@ test("the CSP is as strict as before", () => {
   expect(conf.app.security.csp).toBe("default-src 'self'");
 });
 
-test("the webview may only listen for events: no other permission", () => {
+test("the webview may listen for events and open http, https and mailto links outside the app (S6, owner approved): nothing else", () => {
   const dir = new URL("../src-tauri/capabilities/", import.meta.url);
   expect(readdirSync(dir)).toEqual(["main.json"]);
   const cap = JSON.parse(readFileSync(new URL("main.json", dir), "utf8"));
   expect(cap.windows).toEqual(["main"]);
-  expect(cap.permissions).toEqual(["core:event:allow-listen", "core:event:allow-unlisten"]);
+  expect(cap.permissions).toEqual([
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    { identifier: "opener:allow-open-url", allow: [{ url: "https://*" }, { url: "http://*" }, { url: "mailto:*" }] },
+  ]);
   expect(cap.remote).toBeUndefined();
+});
+
+test("the opener plugin is pinned in Rust; the screen calls its command itself (no npm package); marked is pinned", () => {
+  expect(read("src-tauri/Cargo.toml")).toMatch(/^tauri-plugin-opener = "=2\.7\.3"/m);
+  const pkg = JSON.parse(read("package.json"));
+  expect(pkg.dependencies["@tauri-apps/plugin-opener"]).toBeUndefined();
+  expect(pkg.dependencies.marked).toBe("18.4.0");
+  const lib = read("src-tauri/src/lib.rs");
+  // the plugin's own script would open any clicked link; only links the screen checked may open
+  expect(lib).toMatch(/\.plugin\(tauri_plugin_opener::Builder::new\(\)\.open_js_links_on_click\(false\)\.build\(\)\)/);
+  expect(lib).toMatch(/\.plugin\(stay_on_app_page\(\)\)/);
+  expect(lib).not.toMatch(/on_new_window/); // no handler: WebKit opens no new window
 });
 
 test("each bundled font ships with its license, and only those fonts", () => {

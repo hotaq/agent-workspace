@@ -834,12 +834,14 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     await scroll();
     expect(ask()!.textContent).toBe("first question\nwith a second line");
     expect(ask()!.getAttribute("aria-hidden")).toBe("true"); // the question is in the transcript already
-    place(q1, a1, -400, 470); // the end of the first answer (its copy button) reaches the bar: nothing sticks
+    place(q1, a1, -400, 470); // the first answer's copy button reaches the bar: nothing sticks
     place(q2, a2, 130, 200);
+    rect(a1.querySelector("button.copy")!, 68, 32);
     await scroll();
     expect(ask()).toBeNull();
     place(q1, a1, -450, 470); // the second question is under the bar: nothing sticks, so it is never covered
     place(q2, a2, 70, 200);
+    rect(a1.querySelector("button.copy")!, 18, 32); // the copy button is above the view now
     await scroll();
     expect(ask()).toBeNull();
     place(q1, a1, -600, 470); // reading the second answer
@@ -850,6 +852,48 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     place(q2, a2, 320, 200);
     await scroll();
     expect(ask()).toBeNull();
+  });
+
+  test("10: the stuck question never covers a button of its answer, such as a turn error's action (Tester, 12487ff)", async () => {
+    await ready();
+    await sendText("question");
+    await tauri.piece("m1", "a long partial answer");
+    await tauri.reject("chat_send", "timeout");
+    rect($("main")!, 50, 400); // the bar covers 50..84
+    rect($(".you")!, -400, 30);
+    rect($(".codex")!, -370, 500); // the answer ends at 130, below the bar
+    const action = $(".act")!;
+    rect(action, 70, 44); // the action is half under the bar
+    await scroll();
+    expect($(".ask")).toBeNull();
+    rect(action, 84, 44); // just below the bar
+    await scroll();
+    expect($(".ask")!.textContent).toBe("question");
+    rect(action, 20, 44); // only partly scrolled away: still covered
+    await scroll();
+    expect($(".ask")).toBeNull();
+    rect(action, -10, 44); // gone above the view: nothing to cover
+    await scroll();
+    expect($(".ask")!.textContent).toBe("question");
+  });
+
+  test("10: the stuck question never covers the start error's action in a chat", async () => {
+    await ready();
+    await sendText("question");
+    await tauri.reject("chat_send", "process_died");
+    await click($(".act"));
+    await tauri.reject("chat_start", "not_installed");
+    rect($("main")!, 50, 400);
+    rect($(".you")!, -400, 30);
+    rect($(".codex")!, -370, 500);
+    const action = alerts().at(-1)!.querySelector("button")!;
+    expect(action.closest(".codex")).toBeNull(); // the start error sits after the turns, not in an answer
+    rect(action, 60, 44);
+    await scroll();
+    expect($(".ask")).toBeNull();
+    rect(action, 300, 44);
+    await scroll();
+    expect($(".ask")!.textContent).toBe("question");
   });
 
   test("10: the stuck question also follows a resize and new text, and is one short line over the text", async () => {

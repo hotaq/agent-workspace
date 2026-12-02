@@ -215,9 +215,8 @@ export function App({ api }: { api: Api }) {
   }, [counting]);
 
   // The turn you read: the last one whose question starts above the top of the view.
-  // Its question sticks under the header only while all of the question is out of view and the end of its
-  // answer (the copy button) is below the bar. The next question comes after that end, so the bar never covers
-  // a question or a button.
+  // Its question sticks under the header only while all of the question is out of view, its answer goes on below
+  // the bar (so the next question is never under it), and no button (copy, an error's action) is under it.
   const findReading = () => {
     const m = main.current;
     if (!m) return;
@@ -229,8 +228,13 @@ export function App({ api }: { api: Api }) {
     for (const q of m.querySelectorAll<HTMLElement>(".you[data-turn]")) {
       const r = q.getBoundingClientRect();
       if (r.top >= top) break;
-      const answer = q.nextElementSibling?.getBoundingClientRect().bottom ?? Infinity;
-      id = r.bottom <= top && answer > under + askHeight.current ? Number(q.dataset.turn) : null;
+      const answer = q.nextElementSibling;
+      const covers = (e: Element) => {
+        const b = e.getBoundingClientRect();
+        return b.bottom > top && b.top < under;
+      };
+      const free = !!answer && answer.getBoundingClientRect().bottom > under && ![...m.querySelectorAll("button")].some(covers);
+      id = r.bottom <= top && free ? Number(q.dataset.turn) : null;
     }
     setReading(id);
   };

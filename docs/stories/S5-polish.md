@@ -30,7 +30,7 @@ Items are from `design/S5-polish/audit.md`; screenshots there show each proposal
 Tester, UX/UI (new UI). Security only if a change goes beyond CSS and React markup (for example the clipboard API needs a new Tauri permission).
 
 ## Tasks
-- [x] Dev 2: web tests first (16 new, 77 in all), then CSS, tokens and `App.tsx`; mutation check: 14 planted bugs, each caught by a test
+- [x] Dev 2: web tests first (18 new, 79 in all), then CSS, tokens and `App.tsx`; mutation check: 14 planted bugs, each caught by a test
 - [x] Dev 2: item 12 as tokens (`--you-soft`, `--you-bg`, `--you-ink`) with the owner's pick B
 - [x] Dev 2: before/after screenshots of every state at 800 and 420 px in WKWebView (the app's engine), shift measured there
 - [x] Dev 2: one real run on the Mac: release build, one Codex turn, copy button checked with the system clipboard
@@ -39,7 +39,7 @@ Tester, UX/UI (new UI). Security only if a change goes beyond CSS and React mark
 - Item 1: the "2 / นาที" break did not show in my WKWebView shots of `main` (the audit's `1-error-title.jpg` shows it; it may depend on when the font loads). The title is no longer a flex row, so the cause is gone either way.
 - Item 2: the button covers about one line of text at the bottom while it shows (audit risk, accepted there).
 - Item 5: the 44 px `--title-size` is now unused and removed; the title uses `--title-size-narrow` (34 px) at every width.
-- Item 10: the stuck question is a copy for the eye only (`aria-hidden`); the question itself stays in the transcript for screen readers. It shows only once the whole question is above the view and while the end of its answer (the copy button) is below the bar, so it never covers a question or a button.
+- Item 10: the stuck question is a copy for the eye only (`aria-hidden`); the question itself stays in the transcript for screen readers. It shows only once the whole question is above the view while its answer goes on below the bar, and while no button is under it (real positions), so it never covers a question or a button.
 - Item 11: "คัดลอก" shows under a done answer and under a stopped answer with text; not while waiting or streaming, not for an error turn. `navigator.clipboard.writeText` works in the Tauri window with no new permission (checked in the real app), so no Security review is needed for it.
 - Item 12: `--on-you` is no longer used and removed; `--you` stays (the Send icon and Stop's pressed colour use it).
 
@@ -53,7 +53,7 @@ Mac (Apple silicon), release build `tauri build --no-bundle`. Before = `main` df
 | CSS | 7.10 kB (2.15 kB gzip) | 8.18 kB (2.41 kB gzip), +1.08 kB (+0.26 kB gzip) | `vite build` |
 | Jump button shows: view height / text moves | −52 px / 0 px | 0 px / 0 px | WKWebView, 800×572 and 420×560 |
 | Jump button hides (scroll back to the end): view height / text moves | +52 px / 22 px | 0 px / 0 px | WKWebView, 800×572 and 420×560 |
-| Web tests | 61 | 77, all pass; no real Codex | `npm test` |
+| Web tests | 61 | 79, all pass; no real Codex | `npm test` |
 | Release build time (incremental) | 28.2 s | 26.3 s | `time tauri build --no-bundle` |
 | CI times | — | in the PR body | GitHub Actions |
 
@@ -71,3 +71,4 @@ Screenshots (before left, after right): `docs/screenshots/s5/s5-<state>-<width>.
 - 2026-12-02: Dev 2 started on `feat/s5-polish` (→ in-progress); owner chose option B for item 12 (`--you-soft` #24246a, PR #23)
 - 2026-12-02: all items done with tests, screenshots and one real run → review (Tester, UX/UI)
 - 2026-12-02: review round 1 at 7814cec: UX/UI pass. Tester found 3 bugs, each fixed with a test: no seconds counter when Codex starts again in a chat (now a line under the last turn), the stuck question covered the next question or the copy button in a short window (now it shows only while the end of its answer is below the bar), and a second copy within 2 s cut the "คัดลอกแล้ว" label short (each copy now shows it for 2 s)
+- 2026-12-02: review round 2 at 12487ff: UX/UI pass; Tester: the bar still covered half of a 44 px error action ("ส่งข้อความเดิมอีกครั้ง") in a short window. The bar now checks the real position of every button in the view (answer copy, turn error and start error actions) and hides while any is under it; 2 tests

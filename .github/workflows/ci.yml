@@ -43,6 +43,22 @@ jobs:
           time sudo apt-get install -y -q --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev
           dpkg-query -W libwebkit2gtk-4.1-dev libxdo-dev
 
+  apt-upstream:
+    name: Canonical archive measurement
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Measure Ubuntu archive
+        run: |
+          sources="$RUNNER_TEMP/ubuntu.sources"
+          awk '/^URIs:/ { print "URIs: https://archive.ubuntu.com/ubuntu/"; next } { print }' /etc/apt/sources.list.d/ubuntu.sources > "$sources"
+          grep -qw noble-security "$sources"
+          apt_args=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-)
+          time sudo apt-get "${apt_args[@]}" -o Acquire::Languages=none -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false update -q
+          time sudo apt-get "${apt_args[@]}" install -y -q --no-install-recommends libwebkit2gtk-4.1-dev
+          dpkg-query -W libwebkit2gtk-4.1-dev
+
   rust:
     name: rust (check, test)
     runs-on: ubuntu-24.04
@@ -63,8 +79,9 @@ jobs:
             apt_args=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-)
           fi
           time sudo apt-get "${apt_args[@]}" -o Acquire::Languages=none -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false update -q
-          time sudo apt-get "${apt_args[@]}" install -y -q --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev
-          dpkg-query -W libwebkit2gtk-4.1-dev libxdo-dev
+          time sudo apt-get "${apt_args[@]}" install -y -q --no-install-recommends libwebkit2gtk-4.1-dev
+          dpkg-query -W libwebkit2gtk-4.1-dev
+          ! dpkg-query -W -f='${Status}\n' libxdo-dev 2>/dev/null | grep -q 'install ok installed'
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-11 (no tags; toolchain set below)
         with:
           toolchain: 1.100.1

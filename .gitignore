@@ -22,3 +22,6 @@ logs/
 .DS_Store
 .idea/
 .vscode/
+
+# Tauri build output (regenerated on every build)
+src-tauri/gen/

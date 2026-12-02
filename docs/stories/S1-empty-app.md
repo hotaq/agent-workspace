@@ -1,6 +1,6 @@
 # S1: An empty Tauri 2 app that builds, with CI
 
-Status: ready · Owner: Dev 2 · PR: — · Plan step: 1
+Status: in-progress · Owner: Dev 2 · PR: — · Plan step: 1
 
 ## Goal
 The repo has a Tauri 2 desktop app (Rust + React/TypeScript) that opens one window on this Mac, and every pull request is built and tested on GitHub.
@@ -19,7 +19,11 @@ The repo has a Tauri 2 desktop app (Rust + React/TypeScript) that opens one wind
 - App icon, signing, installer
 
 ## Tasks
-- [ ] Filled in by Dev when work starts
+- [ ] Tests first: web test (window and page title) with `node --test`, Rust test on the generated app config
+- [ ] Tauri 2 app: `src-tauri/` (Rust), `web/index.html` (the page), no capabilities (the page gets no Tauri APIs), CSP `default-src 'self'`
+- [ ] CI: `.github/workflows/ci.yml` (web: typecheck + test; rust: check + test)
+- [ ] README: how to run in development
+- [ ] Numbers and screenshot in the PR
 
 ## Numbers
 | Measure | Value | Source |
@@ -32,3 +36,4 @@ The repo has a Tauri 2 desktop app (Rust + React/TypeScript) that opens one wind
 ## Log
 - 2026-12-02: created (draft); waiting for the owner to approve
 - 2026-12-02: owner approved → ready
+- 2026-12-02: Dev 2 started → in-progress (branch `feat/s1-empty-app`)

@@ -26,7 +26,7 @@ The owner runs `codex login` once on this Mac. Agents never see or handle the si
 ## Tasks
 - [x] Copy the generated schema files we use (Codex 0.169.0) into `src-tauri/codex-schema/0.169.0/`
 - [x] Tests first: fake app-server (`src-tauri/tests/fake-codex.py`) and Rust tests for answer, typed errors, declined approvals, safe settings, no leftover process, requests that match the schema
-- [x] `src-tauri/src/codex.rs`: `ask(program, text, timeout)`; read-only sandbox, approval `never`, shell/exec/browser/computer-use/plugins/apps/web search off, the user's MCP servers turned off, code-mode host and shell snapshot off too, any approval request declined, current UTC time passed in `developerInstructions` (Codex has no tools to read a clock)
+- [x] `src-tauri/src/codex.rs`: `ask(program, text, timeout)`; read-only sandbox, approval `never`, shell/exec/browser/computer-use/plugins/apps/web search off, the user's MCP servers turned off, code-mode host, shell snapshot and hooks off too; private 0700 work folder as cwd; effective config checked before the thread; errors carry no Codex text; writes on their own thread, messages up to 64 KB; any approval request declined, current UTC time passed in `developerInstructions` (Codex has no tools to read a clock)
 - [x] One real run on this Mac (`cargo run --example ask`), numbers, README
 
 ## Numbers
@@ -34,9 +34,9 @@ The owner runs `codex login` once on this Mac. Agents never see or handle the si
 |---|---|---|
 | CI build and test times | in the PR #6 description (no docs-only push after the PR, see the S1 retro) | CI |
 | App size change from S1 | 0 B: release binary still 3,187,616 B (the app does not call `codex::ask` until S3) | this Mac |
-| Memory with Codex running | app-server 40 MB footprint at peak (plus 31 MB for the short settings check before it, which has exited by then); caller 1.6 MB | this Mac, `footprint` every 0.2 s, once |
-| Time to answer | 18.8 s from the call to the full answer (two app-server starts + one model turn) | this Mac, one run |
-| Real run | "what time is it?" → "It's approximately **5:04 PM** in Bangkok." (Mac clock 17:04) | this Mac, `cargo run --example ask` |
+| Memory with Codex running | app-server 40 MB footprint at peak (the short first start that reads the MCP list has exited by then); caller 1.7 MB | this Mac, `footprint` every 0.2 s |
+| Time to answer | 12.8 s from the call to the full answer (two app-server starts, because this Mac's config has MCP servers, + one model turn) | this Mac, one run |
+| Real run | "what time is it?" → "It's approximately **5:14 PM in Bangkok** (10:14 AM UTC)." (Mac clock 17:14) | this Mac, `cargo run --example ask` |
 
 ## Reviews
 | Reviewer | Result | Commit | Link |
@@ -47,3 +47,4 @@ The owner runs `codex login` once on this Mac. Agents never see or handle the si
 - 2026-12-02: owner approved → ready
 - 2026-12-02: Dev 2 started → in-progress (branch `feat/s2-rust-codex`)
 - 2026-12-02: PR #6 opened → review (Tester, Security)
+- 2026-12-02: Security asked for 4 fixes (hooks, cwd/config check, error text, blocking writes); fixed with Tester's 2 notes

@@ -4,23 +4,40 @@
 //! Codex [`CODEX_VERSION`]; the files we use are in `codex-schema/0.169.0/` and the tests check
 //! every request against them.
 //!
-//! Safety: Codex runs with a read-only sandbox and approval policy `never`; its shell, exec,
-//! code-mode host, shell snapshot, browser, computer-use, image, plugin, app and web-search tools are off; every MCP server from
-//! the user's Codex config is turned off; any approval request that still arrives is declined.
-//! The sign-in stays with Codex: this module never reads or writes its auth files.
+//! Safety: Codex runs in a private empty folder with a read-only sandbox and approval policy `never`.
+//! Its hooks and its shell, exec, code-mode, shell-snapshot, browser, computer-use, image, plugin,
+//! app and web-search tools are off, and every MCP server from the user's Codex config is turned
+//! off; the effective config is read back and checked before a thread starts. Any approval request
+//! that still arrives is declined. The sign-in stays with Codex: this module never reads or writes
+//! its auth files, never reads its stderr, and never puts text from Codex into an error.
 
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 /// The Codex version whose app-server schema this module was written against.
 pub const CODEX_VERSION: &str = "0.169.0";
 /// A reasonable limit for one question.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+/// Longest message we send (UTF-8 bytes).
+pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 
+/// Codex features we turn off; `config/read` must report each one as `false` before a thread starts.
+const FEATURES_OFF: [&str; 15] = [
+    "hooks", // hooks run commands, and Codex also loads them from hooks.json
+    "shell_tool", "unified_exec", "code_mode_host",
+    "shell_snapshot", // starts the user's login shell to copy its environment
+    "browser_use", "browser_use_external", "computer_use", "in_app_browser", "image_generation",
+    "plugins", "remote_plugin", "apps", "tool_suggest",
+    "memories",
+];
+
+/// Errors never carry text from Codex (it could hold account details): only our own words,
+/// a JSON-RPC error code, or a short error code checked to be plain letters.
 #[derive(Debug, PartialEq)]
 pub enum CodexError {
     /// `codex` could not be started (not installed or not on PATH).
@@ -29,14 +46,20 @@ pub enum CodexError {
     NotSignedIn,
     /// The installed Codex is a different version from the one this code was written for.
     WrongVersion { found: String },
+    /// The message is longer than [`MAX_TEXT_BYTES`].
+    TextTooLong,
     /// The app-server exited before the answer arrived.
     ProcessDied,
     /// No answer before the time limit.
     Timeout,
-    /// The turn ended without an answer (failed or interrupted), with Codex's message.
-    TurnFailed(String),
-    /// Something we cannot work with: a JSON-RPC error, an unexpected reply, or a setting we could not turn off.
-    Protocol(String),
+    /// The turn ended without an answer; `reason` is Codex's error code (for example `usageLimitExceeded`).
+    TurnFailed { reason: String },
+    /// Codex answered one of our requests with a JSON-RPC error.
+    Rpc { method: &'static str, code: i64 },
+    /// A safety setting did not take effect, so nothing was sent to the model.
+    Unsafe(&'static str),
+    /// A reply we cannot work with.
+    Protocol(&'static str),
 }
 
 impl std::fmt::Display for CodexError {
@@ -48,10 +71,13 @@ impl std::fmt::Display for CodexError {
                 f,
                 "Codex {found} is installed, but agent-workspace was written for Codex {CODEX_VERSION}; install {CODEX_VERSION} or update the app"
             ),
+            Self::TextTooLong => write!(f, "the message is longer than {MAX_TEXT_BYTES} bytes"),
             Self::ProcessDied => write!(f, "Codex stopped before it answered"),
             Self::Timeout => write!(f, "Codex did not answer in time"),
-            Self::TurnFailed(msg) => write!(f, "Codex could not answer: {msg}"),
-            Self::Protocol(msg) => write!(f, "unexpected reply from Codex: {msg}"),
+            Self::TurnFailed { reason } => write!(f, "Codex could not answer ({reason})"),
+            Self::Rpc { method, code } => write!(f, "Codex refused `{method}` (error {code})"),
+            Self::Unsafe(what) => write!(f, "stopped before asking Codex: {what}"),
+            Self::Protocol(what) => write!(f, "unexpected reply from Codex: {what}"),
         }
     }
 }
@@ -59,24 +85,32 @@ impl std::fmt::Display for CodexError {
 impl std::error::Error for CodexError {}
 
 /// Sends `text` to a fresh Codex app-server and returns the final answer.
-/// The app-server is always stopped before this returns.
+/// Every app-server started here is stopped before this returns.
 pub fn ask(program: &str, text: &str, timeout: Duration) -> Result<String, CodexError> {
-    let deadline = Instant::now() + timeout;
-    // First start: learn which MCP servers the user's Codex config would start, so the real run can turn each one off
-    // (an empty `mcp_servers` override does not remove them). MCP servers only start with a turn, so none run here.
-    let user_mcp = {
-        let mut probe = Server::start(program, &[])?;
-        probe.handshake(deadline)?;
-        probe.enabled_mcp_servers(deadline)?
-    };
-    let mut server = Server::start(program, &user_mcp)?;
-    server.handshake(deadline)?;
-    let still_on = server.enabled_mcp_servers(deadline)?;
-    if !still_on.is_empty() {
-        return Err(CodexError::Protocol(format!("could not turn off MCP servers: {}", still_on.join(", "))));
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(CodexError::TextTooLong);
     }
-    let thread = server.request("thread/start", thread_start_params(), deadline)?;
-    let thread_id = thread["thread"]["id"].as_str().ok_or_else(|| bad("thread/start without thread.id"))?.to_owned();
+    let deadline = Instant::now() + timeout;
+    let dir = WorkDir::new()?;
+    // Learn which MCP servers the user's Codex config would start; if any, start again with each one turned off
+    // (an empty `mcp_servers` override does not remove them). MCP servers only start with a turn, so none run here.
+    let mut server = Server::start(program, &dir.0, &[])?;
+    server.handshake(deadline)?;
+    let user_mcp = server.read_config(&dir.0, deadline)?;
+    if !user_mcp.is_empty() {
+        // a name we cannot write as a plain `-c` key would make Codex reject the flag: stop with a clear error instead
+        if !user_mcp.iter().all(|n| n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')) {
+            return Err(CodexError::Unsafe("an MCP server name in the Codex config cannot be turned off from the command line"));
+        }
+        drop(server); // stopped before the next one starts
+        server = Server::start(program, &dir.0, &user_mcp)?;
+        server.handshake(deadline)?;
+        if !server.read_config(&dir.0, deadline)?.is_empty() {
+            return Err(CodexError::Unsafe("an MCP server from the Codex config could not be turned off"));
+        }
+    }
+    let thread = server.request("thread/start", thread_start_params(&dir.0), deadline)?;
+    let thread_id = thread["thread"]["id"].as_str().ok_or(CodexError::Protocol("thread/start without thread.id"))?.to_owned();
     server.request("turn/start", turn_start_params(&thread_id, text), deadline)?;
     server.answer(deadline)
 }
@@ -87,13 +121,17 @@ fn initialize_params() -> Value {
     json!({ "clientInfo": { "name": "agent-workspace", "version": env!("CARGO_PKG_VERSION") } })
 }
 
-fn thread_start_params() -> Value {
+fn config_read_params(cwd: &Path) -> Value {
+    json!({ "cwd": cwd })
+}
+
+fn thread_start_params(cwd: &Path) -> Value {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     json!({
         "approvalPolicy": "never",
         "sandbox": "read-only",
         "ephemeral": true, // nothing saved in Codex's session history
-        "cwd": std::env::temp_dir().to_string_lossy(),
+        "cwd": cwd, // the same private folder the server runs in and the config was checked for
         // Codex has no tools here, so it can only know the time if we tell it
         "developerInstructions": format!("The current time is {} UTC.", utc(now)),
     })
@@ -121,11 +159,7 @@ fn turn_start_params(thread_id: &str, text: &str) -> Value {
 /// Command-line settings for every app-server we start.
 fn safe_args(user_mcp: &[String]) -> Vec<String> {
     let mut args: Vec<String> = ["app-server", "--listen", "stdio://"].map(String::from).to_vec();
-    for feature in [
-        "shell_tool", "unified_exec", "browser_use", "browser_use_external", "computer_use", "in_app_browser",
-        "image_generation", "plugins", "remote_plugin", "apps", "tool_suggest", "code_mode_host",
-        "shell_snapshot", // starts the user's login shell to copy its environment
-    ] {
+    for feature in FEATURES_OFF {
         args.extend(["--disable".into(), feature.into()]);
     }
     for setting in [
@@ -140,6 +174,31 @@ fn safe_args(user_mcp: &[String]) -> Vec<String> {
     args
 }
 
+/// Checks a `config/read` result: every feature in [`FEATURES_OFF`] is off, and returns the MCP servers
+/// that are still on. Anything not shaped as expected stops the call.
+/// (`features` and `mcp_servers` are extra keys of `Config` in the 0.169.0 schema; the version check keeps this honest.)
+fn check_config(read: &Value) -> Result<Vec<String>, CodexError> {
+    let config = read["config"].as_object().ok_or(CodexError::Protocol("config/read without a config object"))?;
+    let features = config.get("features").and_then(Value::as_object).ok_or(CodexError::Protocol("config without features"))?;
+    if FEATURES_OFF.iter().any(|f| features.get(*f) != Some(&json!(false))) {
+        return Err(CodexError::Unsafe("a Codex feature (hooks or a tool) could not be turned off"));
+    }
+    let servers = match config.get("mcp_servers") {
+        None | Some(Value::Null) => return Ok(vec![]),
+        Some(Value::Object(servers)) => servers,
+        Some(_) => return Err(CodexError::Protocol("mcp_servers is not a table")),
+    };
+    let mut on = vec![];
+    for (name, server) in servers {
+        let server = server.as_object().ok_or(CodexError::Protocol("an MCP server entry is not a table"))?;
+        if server.get("enabled") != Some(&json!(false)) {
+            on.push(name.clone());
+        }
+    }
+    on.sort();
+    Ok(on)
+}
+
 /// The reply to an approval request: always no. Requests we do not know get a JSON-RPC error.
 fn decline(method: &str) -> Result<Value, &'static str> {
     match method {
@@ -152,15 +211,56 @@ fn decline(method: &str) -> Result<Value, &'static str> {
     }
 }
 
-fn bad(msg: &str) -> CodexError {
-    CodexError::Protocol(msg.into())
+/// A short code from Codex, kept only if it is plain letters (an enum value such as `usageLimitExceeded`).
+fn code_word(value: &Value) -> Option<String> {
+    let word = match value {
+        Value::String(s) => s.as_str(),
+        Value::Object(map) if map.len() == 1 => map.keys().next()?.as_str(),
+        _ => return None,
+    };
+    (!word.is_empty() && word.len() <= 40 && word.bytes().all(|b| b.is_ascii_alphabetic())).then(|| word.to_owned())
+}
+
+/// "agent-workspace/0.169.0 (Mac OS ...)" → "0.169.0"; anything that is not a plain version becomes "unknown"
+fn version_in(user_agent: &str) -> String {
+    let v = user_agent.split_once('/').map_or("", |(_, rest)| rest.split(' ').next().unwrap_or(""));
+    let plain = !v.is_empty() && v.len() <= 20 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    if plain { v.into() } else { "unknown".into() }
+}
+
+// ---- a private empty folder for each call ----
+
+/// `$TMPDIR/agent-workspace-codex-<pid>-<n>`, mode 0700, removed when dropped. Codex runs and reads its
+/// project config here, so no project's `.codex` folder or hooks apply.
+struct WorkDir(PathBuf);
+
+impl WorkDir {
+    fn new() -> Result<Self, CodexError> {
+        use std::os::unix::fs::DirBuilderExt;
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("agent-workspace-codex-{}-{n}", std::process::id()));
+        // create, not create_all: fails if the folder already exists, so nobody else's folder is used
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(|_| CodexError::Unsafe("could not create a private folder for Codex"))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 // ---- one app-server process ----
 
 struct Server {
     child: Child,
-    stdin: Option<ChildStdin>,
+    /// Lines for the writer thread; dropping it closes Codex's stdin
+    writer: Option<Sender<String>>,
     lines: Receiver<Value>,
     next_id: u64,
     /// Notifications that arrived while waiting for a response
@@ -168,20 +268,22 @@ struct Server {
 }
 
 impl Server {
-    fn start(program: &str, user_mcp: &[String]) -> Result<Self, CodexError> {
+    fn start(program: &str, cwd: &Path, user_mcp: &[String]) -> Result<Self, CodexError> {
         let mut child = Command::new(program)
             .args(safe_args(user_mcp))
+            .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null()) // its log can hold account details; never copied
+            .stderr(Stdio::null()) // its log can hold account details; never read
             .spawn()
             .map_err(|e| match e.kind() {
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => CodexError::NotInstalled,
-                _ => CodexError::Protocol(format!("could not start Codex: {e}")),
+                _ => CodexError::Protocol("could not start the app-server"),
             })?;
+        // Reading and writing happen on their own threads, so a Codex that stops reading or writing
+        // can never block the caller past the deadline; Drop then kills it, which ends both threads.
         let stdout = child.stdout.take().expect("stdout is piped");
         let (tx, lines) = mpsc::channel();
-        // Ends by itself when the process closes stdout
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
@@ -191,12 +293,21 @@ impl Server {
                 }
             }
         });
-        Ok(Self { stdin: child.stdin.take(), child, lines, next_id: 0, pending: VecDeque::new() })
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let (writer, to_write) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for line in to_write {
+                if stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush()).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self { child, writer: Some(writer), lines, next_id: 0, pending: VecDeque::new() })
     }
 
     fn send(&mut self, msg: Value) -> Result<(), CodexError> {
-        let stdin = self.stdin.as_mut().ok_or(CodexError::ProcessDied)?;
-        writeln!(stdin, "{msg}").and_then(|_| stdin.flush()).map_err(|_| CodexError::ProcessDied)
+        let writer = self.writer.as_ref().ok_or(CodexError::ProcessDied)?;
+        writer.send(format!("{msg}\n")).map_err(|_| CodexError::ProcessDied)
     }
 
     /// The next message from the server; approval requests are answered (declined) on the way.
@@ -220,7 +331,7 @@ impl Server {
         }
     }
 
-    fn request(&mut self, method: &str, params: Value, deadline: Instant) -> Result<Value, CodexError> {
+    fn request(&mut self, method: &'static str, params: Value, deadline: Instant) -> Result<Value, CodexError> {
         self.next_id += 1;
         let id = self.next_id;
         self.send(json!({ "id": id, "method": method, "params": params }))?;
@@ -231,20 +342,19 @@ impl Server {
                 continue;
             }
             if let Some(err) = msg.get("error") {
-                let text = err["message"].as_str().unwrap_or("error without a message");
-                return Err(CodexError::Protocol(format!("{method}: {text}")));
+                return Err(CodexError::Rpc { method, code: err["code"].as_i64().unwrap_or(0) });
             }
-            return msg.get("result").cloned().ok_or_else(|| bad("response without a result"));
+            return msg.get("result").cloned().ok_or(CodexError::Protocol("response without a result"));
         }
     }
 
     /// initialize + version check + initialized + sign-in check
     fn handshake(&mut self, deadline: Instant) -> Result<(), CodexError> {
         let init = self.request("initialize", initialize_params(), deadline)?;
-        let agent = init["userAgent"].as_str().ok_or_else(|| bad("initialize without userAgent"))?;
+        let agent = init["userAgent"].as_str().ok_or(CodexError::Protocol("initialize without userAgent"))?;
         let found = version_in(agent);
         if found != CODEX_VERSION {
-            return Err(CodexError::WrongVersion { found: found.into() });
+            return Err(CodexError::WrongVersion { found });
         }
         self.send(json!({ "method": "initialized" }))?;
         let account = self.request("account/read", json!({}), deadline)?;
@@ -254,15 +364,10 @@ impl Server {
         Ok(())
     }
 
-    /// Names of MCP servers in the effective Codex config that are not turned off.
-    /// `mcp_servers` is an untyped extra key of `Config` in the 0.169.0 schema; the version check keeps this honest.
-    fn enabled_mcp_servers(&mut self, deadline: Instant) -> Result<Vec<String>, CodexError> {
-        let read = self.request("config/read", json!({}), deadline)?;
-        let Some(servers) = read["config"]["mcp_servers"].as_object() else { return Ok(vec![]) };
-        let mut on: Vec<String> =
-            servers.iter().filter(|(_, s)| s["enabled"] != json!(false)).map(|(name, _)| name.clone()).collect();
-        on.sort();
-        Ok(on)
+    /// The effective config as seen from `cwd`, checked; returns the MCP servers that are still on.
+    fn read_config(&mut self, cwd: &Path, deadline: Instant) -> Result<Vec<String>, CodexError> {
+        let read = self.request("config/read", config_read_params(cwd), deadline)?;
+        check_config(&read)
     }
 
     /// Waits for the turn to finish; the answer is the last agent message of the turn.
@@ -280,12 +385,11 @@ impl Server {
                 }
                 Some("turn/completed") => {
                     let turn = &params["turn"];
-                    return match turn["status"].as_str() {
-                        Some("completed") => last.ok_or_else(|| CodexError::TurnFailed("no answer text".into())),
-                        _ => Err(CodexError::TurnFailed(
-                            turn["error"]["message"].as_str().unwrap_or("the turn did not complete").into(),
-                        )),
-                    };
+                    if turn["status"] == "completed" {
+                        return last.ok_or(CodexError::Protocol("the turn finished without an answer"));
+                    }
+                    let reason = code_word(&turn["error"]["codexErrorInfo"]).or_else(|| code_word(&turn["status"]));
+                    return Err(CodexError::TurnFailed { reason: reason.unwrap_or_else(|| "unknown".into()) });
                 }
                 _ => {}
             }
@@ -293,15 +397,10 @@ impl Server {
     }
 }
 
-/// "agent-workspace/0.169.0 (Mac OS ...)" → "0.169.0"
-fn version_in(user_agent: &str) -> &str {
-    user_agent.split_once('/').map_or("", |(_, rest)| rest.split(' ').next().unwrap_or(""))
-}
-
 impl Drop for Server {
     /// Always stop the process: close stdin (the app-server exits on EOF), give it a moment, then kill it.
     fn drop(&mut self) {
-        drop(self.stdin.take());
+        drop(self.writer.take());
         let until = Instant::now() + Duration::from_millis(500);
         while Instant::now() < until {
             if let Ok(Some(_)) = self.child.try_wait() {
@@ -317,7 +416,7 @@ impl Drop for Server {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     /// A small `codex` stand-in: a shell script that runs tests/fake-codex.py in one mode.
     struct Fake {
@@ -344,16 +443,22 @@ mod tests {
         }
 
         fn ask(&self, timeout: Duration) -> Result<String, CodexError> {
-            ask(self.dir.join("codex").to_str().unwrap(), "what time is it?", timeout)
+            self.ask_text("what time is it?", timeout)
         }
 
-        /// Every fake process started for this test has exited.
+        fn ask_text(&self, text: &str, timeout: Duration) -> Result<String, CodexError> {
+            ask(self.dir.join("codex").to_str().unwrap(), text, timeout)
+        }
+
+        /// Every fake process started for this test has exited and its private folder is gone.
         fn assert_none_running(&self) {
-            let pids = std::fs::read_to_string(self.dir.join("pids")).unwrap_or_default();
-            assert!(!pids.trim().is_empty(), "the fake never started");
-            for pid in pids.lines() {
+            let started = std::fs::read_to_string(self.dir.join("pids")).unwrap_or_default();
+            assert!(!started.trim().is_empty(), "the fake never started");
+            for line in started.lines() {
+                let (pid, cwd) = line.split_once(' ').unwrap();
                 let alive = Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success();
                 assert!(!alive, "fake app-server {pid} is still running");
+                assert!(!Path::new(cwd).exists(), "work folder {cwd} was left behind");
             }
         }
     }
@@ -411,11 +516,99 @@ mod tests {
         fake.assert_none_running();
     }
 
+    /// Text from Codex never reaches an error (it could hold tokens or paths): only codes
+    fn assert_no_secret(err: &CodexError) {
+        for shown in [err.to_string(), format!("{err:?}")] {
+            assert!(!shown.contains("SECRET") && !shown.contains("token") && !shown.contains("auth.json"), "{shown}");
+        }
+    }
+
     #[test]
-    fn failed_turn_gives_codex_message() {
+    fn failed_turn_gives_only_the_error_code() {
         let fake = Fake::new("fail");
-        assert_eq!(fake.ask(SHORT), Err(CodexError::TurnFailed("boom".into())));
+        let err = fake.ask(SHORT).unwrap_err();
+        assert_eq!(err, CodexError::TurnFailed { reason: "usageLimitExceeded".into() });
+        assert_no_secret(&err);
         fake.assert_none_running();
+    }
+
+    #[test]
+    fn rpc_error_gives_only_the_code() {
+        let fake = Fake::new("secret_rpc");
+        let err = fake.ask(SHORT).unwrap_err();
+        assert_eq!(err, CodexError::Rpc { method: "thread/start", code: -32603 });
+        assert_no_secret(&err);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn hooks_left_on_stops_before_the_thread() {
+        let fake = Fake::new("hooks_on");
+        assert!(matches!(fake.ask(SHORT), Err(CodexError::Unsafe(_))));
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn badly_shaped_config_stops() {
+        let fake = Fake::new("bad_config");
+        assert_eq!(fake.ask(SHORT), Err(CodexError::Protocol("mcp_servers is not a table")));
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn a_codex_that_stops_reading_cannot_block_the_caller() {
+        let fake = Fake::new("noread");
+        let started = Instant::now();
+        // a full-size message is bigger than the pipe buffer, so writing it blocks until Codex is killed
+        assert_eq!(fake.ask_text(&"x".repeat(MAX_TEXT_BYTES), Duration::from_secs(2)), Err(CodexError::Timeout));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn odd_mcp_name_stops_with_a_clear_error() {
+        let fake = Fake::new("dotted_mcp");
+        assert!(matches!(fake.ask(SHORT), Err(CodexError::Unsafe(_))));
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn no_mcp_servers_means_one_start() {
+        let fake = Fake::new("no_mcp");
+        assert!(fake.ask(SHORT).is_ok());
+        let starts = std::fs::read_to_string(fake.dir.join("pids")).unwrap().lines().count();
+        assert_eq!(starts, 1);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn too_long_text_is_refused_before_starting_codex() {
+        assert_eq!(ask("/nonexistent/codex", &"x".repeat(MAX_TEXT_BYTES + 1), SHORT), Err(CodexError::TextTooLong));
+    }
+
+    #[test]
+    fn config_check() {
+        let off: serde_json::Map<String, Value> = FEATURES_OFF.iter().map(|f| (f.to_string(), json!(false))).collect();
+        let read = |mcp: Value| json!({ "config": { "features": off, "mcp_servers": mcp } });
+        assert_eq!(check_config(&read(json!({ "a": { "enabled": false } }))), Ok(vec![]));
+        assert_eq!(check_config(&read(json!({ "b": {}, "a": { "enabled": true } }))), Ok(vec!["a".into(), "b".into()]));
+        assert_eq!(check_config(&read(Value::Null)), Ok(vec![]));
+        assert!(matches!(check_config(&read(json!({ "a": "x" }))), Err(CodexError::Protocol(_))));
+        assert!(matches!(check_config(&json!({ "config": "x" })), Err(CodexError::Protocol(_))));
+        assert!(matches!(check_config(&json!({ "config": { "mcp_servers": {} } })), Err(CodexError::Protocol(_))));
+        let mut hooks_on = off.clone();
+        hooks_on.insert("hooks".into(), json!(true));
+        let read = json!({ "config": { "features": hooks_on } });
+        assert!(matches!(check_config(&read), Err(CodexError::Unsafe(_))));
+    }
+
+    #[test]
+    fn code_words() {
+        assert_eq!(code_word(&json!("usageLimitExceeded")).as_deref(), Some("usageLimitExceeded"));
+        assert_eq!(code_word(&json!({ "httpConnectionFailed": { "httpStatusCode": 500 } })).as_deref(), Some("httpConnectionFailed"));
+        assert_eq!(code_word(&json!("token=abc")), None);
+        assert_eq!(code_word(&json!("has space")), None);
+        assert_eq!(code_word(&Value::Null), None);
     }
 
     #[test]
@@ -429,7 +622,8 @@ mod tests {
     #[test]
     fn version_parsing() {
         assert_eq!(version_in("agent-workspace/0.169.0 (Mac OS 27.2.1; arm64) unknown"), "0.169.0");
-        assert_eq!(version_in("no version"), "");
+        assert_eq!(version_in("no version"), "unknown");
+        assert_eq!(version_in("x/0.1;token=abc"), "unknown");
     }
 
     #[test]
@@ -437,7 +631,7 @@ mod tests {
         let args = safe_args(&["computer_use".into()]).join(" ");
         for part in [
             "--disable shell_tool", "--disable unified_exec", "--disable computer_use", "--disable plugins", "--disable apps",
-            "--disable code_mode_host", "--disable shell_snapshot",
+            "--disable code_mode_host", "--disable shell_snapshot", "--disable hooks",
             "-c sandbox_mode=\"read-only\"", "-c approval_policy=\"never\"", "-c notify=[]",
             "-c mcp_servers.computer_use.enabled=false",
         ] {
@@ -490,7 +684,8 @@ mod tests {
     fn requests_match_schema() {
         assert_fits(&initialize_params(), &schema("v1/InitializeParams.json"));
         assert_fits(&initialize_params()["clientInfo"], &schema("v1/InitializeParams.json")["definitions"]["ClientInfo"]);
-        assert_fits(&thread_start_params(), &schema("v2/ThreadStartParams.json"));
+        assert_fits(&thread_start_params(Path::new("/tmp/x")), &schema("v2/ThreadStartParams.json"));
+        assert_fits(&config_read_params(Path::new("/tmp/x")), &schema("v2/ConfigReadParams.json"));
         let turn = turn_start_params("t1", "hi");
         assert_fits(&turn, &schema("v2/TurnStartParams.json"));
         let text_input = &schema("v2/TurnStartParams.json")["definitions"]["UserInput"]["oneOf"][0];

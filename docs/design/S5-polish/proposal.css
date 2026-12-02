@@ -1,0 +1,31 @@
+/* Proposed changes from audit.md, drawn on top of the real app.css. Existing tokens only.
+   Each block names its audit row. This file is a design sketch for the shots, not app code. */
+
+/* #1 Error title: WebKit wrapped "Codex ไม่ตอบภายใน 2 นาที" inside a turn. Inline icon, no flex. */
+.err h2 { display: block; }
+.err h2 svg { display: inline-block; vertical-align: -3px; margin-right: 8px; }
+
+/* #2 Jump button floats above the text box instead of taking layout space (the text no longer moves) */
+footer { position: relative; }
+.jump-wrap { position: absolute; left: 0; right: 0; bottom: 100%; margin: 0 auto 8px; }
+
+/* #3 Empty and starting: the intro sits just above the text box, not in the middle of the window */
+.col.blank { justify-content: flex-end; padding-bottom: 8px; }
+.blank > h2 { font-size: var(--title-size-narrow); }
+.blank > p { font-size: var(--text-meta); }
+
+/* #4 One-row text box: textarea and button side by side; the hint moves under the box */
+.box { display: flex; align-items: flex-end; gap: 10px; padding: 8px 8px 8px 14px; }
+.box textarea { flex: 1; padding: 10px 0; }
+.below { max-width: var(--column); margin: 6px auto 0; font-size: var(--text-small); color: var(--ink-2); }
+
+/* #5 Disabled text box (starting, start error) looks disabled, not like a box you can type in */
+.box:has(textarea:disabled) { background: transparent; border-style: dashed; }
+
+/* #6 Header: the status says the state at a glance with the same square as the stream mark */
+header h1 { font-size: 18px; color: var(--ink-2); }
+.status { color: var(--ink); }
+.status::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; vertical-align: .05em; background: var(--ink-2); }
+.status[data-phase="working"]::before { background: var(--mark-color); }
+.status[data-phase="error"]::before { background: var(--err); }
+@media (max-width: 560px) { .below span { display: none; } }

@@ -1,0 +1,81 @@
+<!doctype html>
+<!-- Every S4 screen state, built with the app's real tokens.css and app.css and the same markup as web/src/App.tsx.
+     ?s=empty | starting | waiting | stream | stopped | error | start-error | long
+     ?v=after adds proposal.css and the proposed markup (docs/design/S5-polish/audit.md). The chat text is example text. -->
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>S5 polish states</title>
+<link rel="stylesheet" href="../../../web/src/tokens.css">
+<link rel="stylesheet" href="../../../web/src/app.css">
+<script>
+  const q = new URLSearchParams(location.search);
+  const S = q.get("s") || "empty";
+  const AFTER = q.get("v") === "after";
+  if (AFTER) document.write('<link rel="stylesheet" href="proposal.css"><script src="proposal.js"><\/script>');
+</script>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const you = (t) => `<p class="you"><span class="sr">คุณ: </span>${esc(t)}</p>`;
+const codex = (inner) => `<div class="codex"><span class="sr">Codex: </span>${inner}</div>`;
+const paras = (ps, mark) => ps.map((p, i) => `<p>${esc(p)}${mark && i === ps.length - 1 ? '<span class="mark" aria-hidden="true"></span>' : ""}</p>`).join("");
+const errIcon = `<svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="8" fill="var(--err)"/><rect x="8" y="4" width="2" height="6.5" fill="var(--err-glyph)"/><rect x="8" y="12" width="2" height="2" fill="var(--err-glyph)"/></svg>`;
+const errBox = (title, body, label, code) =>
+  `<div class="err" role="alert"><h2>${errIcon}${title}</h2><p>${body}${code ? ` <code>${code}</code>` : ""}</p>${label ? `<button class="act label" type="button">${label}</button>` : ""}</div>`;
+
+const Q1 = "ช่วยอธิบายว่าไฟล์ chat.rs ทำอะไรบ้าง";
+const A1 = [
+  "chat.rs เป็นตัวกลางระหว่างหน้าจอกับโปรแกรม Codex CLI มีหน้าที่หลัก 3 อย่าง",
+  "1. เปิด Codex เป็น process ลูก แล้วคุยผ่าน JSON-RPC ทาง stdin และ stdout\n2. รับข้อความจากหน้าจอผ่านคำสั่ง chat_send แล้วส่งต่อให้ Codex ทีละรอบ\n3. ส่งคำตอบกลับมาเป็นชิ้น ๆ ผ่าน event chat://piece เพื่อให้หน้าจอแสดงได้ทันที",
+  "ถ้า Codex ไม่ตอบภายใน 2 นาที หรือ process ปิดตัวไป ไฟล์นี้จะส่ง error แบบมีชนิดกลับมา หน้าจอจึงเลือกข้อความภาษาไทยที่ตรงกับปัญหาได้",
+];
+const Q2 = "แล้วถ้าอยากให้มันจำบทสนทนาหลังปิดแอปต้องแก้ตรงไหน";
+const A2part = ["ตอนนี้บทสนทนาอยู่ในหน่วยความจำของ Codex เท่านั้น ถ้าจะให้จำหลังปิดแอป ต้องเก็บ thread id ไว้"];
+
+const working = ["waiting", "stream", "long"].includes(S);
+const status = { starting: "กำลังเปิด", "start-error": "เปิดไม่ได้" }[S] || (working ? "กำลังทำงาน" : "พร้อม");
+
+let mainHtml;
+if (S === "starting") mainHtml = `<div class="col blank"><h2>กำลังเปิด Codex</h2><p>พิมพ์ได้เมื่อเปิดเสร็จ</p></div>`;
+else if (S === "empty") mainHtml = `<div class="col blank"><h2>ถาม Codex ได้เลย</h2><p>Codex ตอบเป็นข้อความอย่างเดียว ยังรันคำสั่งหรือแก้ไฟล์ในเครื่องไม่ได้</p><p>แชตนี้ไม่ถูกบันทึก ปิดแอปแล้วจะหายไป ข้อความแรกจะรอนานกว่ารอบถัดไป</p></div>`;
+else if (S === "start-error") mainHtml = `<div class="col blank">${errBox("Codex ยังไม่ได้ลงชื่อเข้าใช้", "เปิด Terminal แล้วรันคำสั่งนี้หนึ่งครั้ง จากนั้นกดลองเปิดอีกครั้ง", "ลองเปิด Codex อีกครั้ง", "codex login")}</div>`;
+else {
+  let turns = you(Q1);
+  if (S === "waiting") turns += codex(`<p class="wait" role="status">กำลังรอคำตอบ · 7 วิ</p>`);
+  else turns += codex(paras(A1, false));
+  if (S === "stream") turns += you(Q2) + codex(paras(A2part, true));
+  if (S === "stopped") turns += you(Q2) + codex(paras(A2part, false) + `<p class="after">หยุดแล้ว คำตอบที่ได้มาแล้วยังอยู่</p>`);
+  if (S === "error") turns += you(Q2) + codex(errBox("Codex ไม่ตอบภายใน 2 นาที", "รอบนี้ถูกยกเลิกแล้ว บทสนทนายังคุยต่อได้", "ส่งข้อความเดิมอีกครั้ง"));
+  if (S === "long") {
+    const many = Array.from({ length: 18 }, (_, i) => `ขั้นที่ ${i + 1}: ตรวจไฟล์ส่วนที่ ${i + 1} แล้วสรุปว่าแต่ละฟังก์ชันรับอะไร ส่งอะไรกลับ และมีจุดไหนที่ควรเขียนเทสต์เพิ่ม`);
+    turns += you(Q2) + codex(paras(many, true));
+  }
+  mainHtml = `<div class="col">${turns}</div>`;
+}
+
+const disabled = S === "starting" || S === "start-error";
+const placeholder = S === "starting" ? "รอ Codex เปิดเสร็จ" : S === "start-error" ? "ส่งได้เมื่อเปิด Codex สำเร็จ" : "พิมพ์ข้อความ";
+const hint = working ? `Esc หยุด<span> · พิมพ์ข้อความถัดไปรอไว้ได้</span>` : `Enter ส่ง<span> · Shift+Enter ขึ้นบรรทัดใหม่</span>`;
+const btn = working
+  ? `<button class="btn stop" type="button" aria-label="หยุด (Esc)" title="หยุด (Esc)"><svg viewBox="0 0 18 18" aria-hidden="true"><rect x="4" y="4" width="10" height="10" fill="currentColor"/></svg></button>`
+  : `<button class="btn send" type="button" aria-label="ส่ง (Enter)" title="ส่ง (Enter)" disabled><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V4M4 8.5L9 3.5l5 5" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>`;
+
+document.getElementById("root").innerHTML = `
+  <header><h1>agent-workspace</h1><p class="status label" role="status">Codex · ${status}</p></header>
+  <main>${mainHtml}</main>
+  <footer>
+    ${S === "long" ? `<div class="jump-wrap"><button class="jump" type="button">↓ ไปคำตอบล่าสุด</button></div>` : ""}
+    <div class="box"><textarea id="box" rows="1" placeholder="${placeholder}" ${disabled ? "disabled" : ""}></textarea>
+      <div class="row"><label class="label" for="box">ถึง Codex</label><p class="hint">${hint}</p>${btn}</div></div>
+  </footer>`;
+
+if (AFTER && window.applyProposal) window.applyProposal(S);
+const main = document.querySelector("main");
+main.scrollTop = S === "long" ? main.scrollHeight / 3 : main.scrollHeight;
+</script>
+</body>
+</html>

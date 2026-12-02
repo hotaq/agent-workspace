@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<title>Gray theme + capsule text box (static mock on the real CSS)</title>
+<!-- Real app CSS, then the new token values, then the proposed app.css changes (spec.md "app.css changes"). No script: Quick Look can render it. -->
+<link rel="stylesheet" href="../../../web/src/tokens.css">
+<link rel="stylesheet" href="../../../web/src/app.css">
+<link rel="stylesheet" href="gray.css">
+<style>
+  /* proposed app.css changes (copy of spec.md) */
+  .box { border: 0; border-radius: var(--r-box); background: var(--surface); padding: 8px; gap: 6px; }
+  .box.off { background: transparent; border: 1px dashed var(--edge); }
+  .box:focus-within { outline-offset: 2px; }
+  .box textarea { padding: 10px 6px 10px 14px; min-height: var(--round); }
+  .btn { width: var(--round); height: var(--round); border-radius: var(--r-round); }
+  .send:disabled { background: var(--soft); color: var(--ink-2); box-shadow: none; }
+  .spin { width: var(--round); height: var(--round); border-radius: var(--r-round); background: var(--soft); display: inline-grid; place-items: center; flex: none; }
+  .spin::after { content: ""; width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--ink-2); border-right-color: transparent; animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(1turn); } }
+  @media (prefers-reduced-motion: reduce) { .spin::after { animation: none; } }
+
+  /* mock page only */
+  html, body { height: auto; }
+  html { zoom: .74; } /* fits the Quick Look render; remove to view at 100% */
+  body { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; padding: 24px; width: 1338px; background: #0e0e0f; }
+  .frame { display: flex; flex-direction: column; height: 600px; background: var(--bg); overflow: hidden; }
+  .frame main { flex: 1; overflow: hidden; }
+  .cap { color: #a1a1a6; font: 13px var(--font-text); margin: 0 0 8px; }
+</style>
+</head>
+<body>
+
+<div>
+<p class="cap">800 px · กำลังตอบ (Codex is answering, the next question is typed and waiting)</p>
+<div class="frame" style="width:800px;height:560px">
+  <header>
+    <h1>agent-workspace</h1>
+    <p class="status label" data-phase="working">Codex · กำลังตอบ</p>
+  </header>
+  <main>
+    <div class="col">
+      <div class="you">ช่วยสรุปว่า chat.rs ทำอะไรบ้าง</div>
+      <div class="codex">
+        <p>chat.rs เป็นตัวกลางระหว่างหน้าจอกับโปรแกรม Codex CLI มีหน้าที่หลัก 3 อย่าง</p>
+        <p>1. เปิด Codex เป็น process ลูก แล้วคุยผ่าน JSON-RPC ทาง stdin และ stdout<br>2. รับข้อความจากหน้าจอผ่านคำสั่ง <code>chat_send</code> แล้วส่งต่อให้ Codex ทีละรอบ<br>3. ส่งคำตอบกลับมาเป็นชิ้น ๆ ผ่าน event <code>chat://piece</code></p>
+        <p>ถ้า Codex ไม่ตอบภายใน 2 นาที หรือ process ปิดตัวไป ไฟล์นี้จะส่ง error แบบมีชนิดกลับมา<span class="mark"></span></p>
+      </div>
+    </div>
+  </main>
+  <footer>
+    <div class="box">
+      <textarea rows="2" aria-label="ถึง Codex">แล้วถ้าจะเก็บ thread id ไว้ในเครื่องล่ะ
+ต้องแก้ไฟล์ไหนบ้าง</textarea>
+      <span class="spin" aria-hidden="true"></span>
+      <button class="btn stop" type="button" aria-label="หยุด (Esc)"><svg viewBox="0 0 18 18" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" fill="currentColor"/></svg></button>
+    </div>
+    <p class="hint sr">Esc หยุด · พิมพ์ข้อความถัดไปรอไว้ได้</p>
+  </footer>
+</div>
+</div>
+
+<div>
+<p class="cap">420 px · ว่าง (empty, ready)</p>
+<div class="frame" style="width:420px">
+  <header>
+    <h1>agent-workspace</h1>
+    <p class="status label" data-phase="ready">Codex · พร้อม</p>
+  </header>
+  <main>
+    <div class="col blank">
+      <h2>ถาม Codex ได้เลย</h2>
+      <p>Codex ตอบเป็นข้อความเท่านั้น ยังรันคำสั่งหรือแก้ไฟล์ในเครื่องไม่ได้</p>
+      <p>แชตนี้ไม่ถูกบันทึก ปิดแอปแล้วจะหายไป · ข้อความแรกอาจรอนานกว่าปกติ</p>
+    </div>
+  </main>
+  <footer>
+    <div class="box">
+      <textarea rows="1" placeholder="ถาม Codex" aria-label="ถึง Codex"></textarea>
+      <button class="btn send" type="button" aria-label="ส่ง (Enter)" disabled><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V4M4 8.5L9 3.5l5 5" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
+    </div>
+    <p class="hint sr">Enter ส่ง · Shift+Enter ขึ้นบรรทัดใหม่</p>
+  </footer>
+</div>
+<p class="cap" style="margin-top:16px">420 px · ข้อความยาวเกิน (a warning still shows under the box)</p>
+<div class="frame" style="width:420px;height:auto;padding-top:14px">
+  <footer>
+    <div class="box">
+      <textarea rows="1" aria-label="ถึง Codex">วางโค้ดยาวมาก ๆ …</textarea>
+      <button class="btn send" type="button" aria-label="ส่ง (Enter)" disabled><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V4M4 8.5L9 3.5l5 5" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
+    </div>
+    <p class="hint">ข้อความยาวเกินไป ลองตัดให้สั้นลง</p>
+  </footer>
+</div>
+</div>
+
+</body>
+</html>

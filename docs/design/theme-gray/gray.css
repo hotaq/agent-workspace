@@ -1,0 +1,37 @@
+/* Gray theme: the new color and radius values for web/src/tokens.css (owner chose it 2026-12-02, picture "2 · แคปซูลทึบ โทนเทากลางทั้งแอป").
+   Dev: replace the matching lines in tokens.css with these. Tokens not listed here stay as they are (fonts, sizes, spacing).
+   Contrast is in spec.md. */
+:root {
+  /* color */
+  --bg: #1c1c1e;
+  --surface: #2c2c2e;      /* text box, error box, your message block */
+  --soft: #3a3a3c;         /* NEW: round buttons in the text box (spinner, Send when off), hover on outline buttons */
+  --ink: #f2f2f2;
+  --ink-2: #a1a1a6;
+  --edge: #7c7c80;         /* outline of copy, jump, disabled action; 4.09 on bg, 3.35 on surface */
+  --err: #ff8f80;
+  --rule: #2c2c2e;         /* header line, decorative */
+  --you-soft: #2c2c2e;     /* your message block: same gray as the text box */
+  /* --blue and --you are removed: the gray theme has no blue. */
+
+  /* color by role */
+  --frame: var(--edge);    /* frame width stays 0 */
+  --primary-ink: #141414;  /* Send and the error action: off-white with near-black ink */
+  --primary-active: #d4d4d8;
+  --stop: var(--ink);      /* Stop is white, like the picture */
+  --on-stop: #141414;
+  --stop-hover: #ffffff;
+  --stop-active: #d4d4d8;
+  --outline-hover: var(--soft);
+
+  /* radius */
+  --r-write: 18px;         /* your message block */
+  --r-box: 28px;           /* NEW: the text box capsule */
+  --r-round: 50%;          /* NEW: Send, Stop and the spinner are circles */
+  --r-control: 10px;       /* copy, jump, error box */
+  --r-action: 10px;
+  --r-code: 6px;
+
+  /* size */
+  --round: 40px;           /* NEW: round buttons in the text box */
+}

@@ -1,8 +1,18 @@
 {
   "compilerOptions": {
     "target": "ES2024",
-    "module": "nodenext",
-    "types": ["node"],
+    "lib": [
+      "ES2024",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "types": [
+      "node",
+      "vite/client"
+    ],
     "strict": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
@@ -10,5 +20,9 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true
   },
-  "include": ["tests"]
+  "include": [
+    "web/src",
+    "tests",
+    "vite.config.ts"
+  ]
 }

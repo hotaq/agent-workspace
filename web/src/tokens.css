@@ -1,0 +1,69 @@
+/* Design tokens: the one place for colors, font, sizes, spacing and radius (spec.md section 1).
+   A new theme changes values here only; components use var(--…) and never a raw color or font. */
+
+/* Font: IBM Plex Sans Thai Looped, SIL Open Font License 1.1 (web/public/licenses/). Bundled, never loaded from the web. */
+@font-face {
+  font-family: "IBM Plex Sans Thai Looped";
+  src: url("./fonts/IBMPlexSansThaiLooped-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Sans Thai Looped";
+  src: url("./fonts/IBMPlexSansThaiLooped-SemiBold.woff2") format("woff2");
+  font-weight: 600;
+  font-display: swap;
+}
+
+:root {
+  /* color */
+  --bg: #fafaf8;
+  --ink: #1d1e1c;
+  --ink-2: #5d5f5a;
+  --you: #ecece7;
+  --line: #dedfd9;
+  --edge: #8a8c86;
+  --go: #1f5c48;
+  --go-hover: #174a3a;
+  --go-active: #103629;
+  --on-go: #ffffff;
+  --stop-hover: #3a3b38;
+  --stop-active: #000000;
+  --outline-active: #dcdcd6;
+  --err: #b42318;
+  --surface: #ffffff;
+
+  /* type */
+  --font: "IBM Plex Sans Thai Looped", system-ui, sans-serif;
+  --w-regular: 400;
+  --w-bold: 600;
+  --text: 15.5px;
+  --leading: 1.75;
+  --text-small: 13px;
+  --text-meta: 14px;
+  --text-title: 24px;
+  --leading-title: 1.4;
+
+  /* size and spacing */
+  --column: 680px;
+  --side: 20px;
+  --side-narrow: 12px;
+  --you-width: 80%;
+  --you-width-narrow: 92%;
+  --gap-you: 18px;
+  --gap-answer: 30px;
+  --gap-para: 12px;
+  --control: 44px;
+  --box-max: 180px;
+  --mark: 9px;
+  --icon: 18px;
+
+  /* radius */
+  --r-write: 14px;
+  --r-control: 10px;
+  --r-action: 8px;
+  --r-code: 4px;
+
+  /* focus */
+  --ring: 2px;
+}

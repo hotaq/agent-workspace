@@ -1,6 +1,6 @@
 # S1: An empty Tauri 2 app that builds, with CI
 
-Status: review · Owner: Dev 2 · PR: #4 · Plan step: 1
+Status: done · Owner: Dev 2 · PR: #4 · Plan step: 1
 
 ## Goal
 The repo has a Tauri 2 desktop app (Rust + React/TypeScript) that opens one window on this Mac, and every pull request is built and tested on GitHub.
@@ -44,3 +44,4 @@ The repo has a Tauri 2 desktop app (Rust + React/TypeScript) that opens one wind
 - 2026-12-02: owner approved → ready
 - 2026-12-02: Dev 2 started → in-progress (branch `feat/s1-empty-app`)
 - 2026-12-02: PR #4 opened, CI passed → review (Tester, Security)
+- 2026-12-02: merged by Engineering Lead → done (merge 70634de)

@@ -29,8 +29,14 @@ Safe rendering, reviewed by Security (story S6).
 ## Step 7: queue or steer while Codex answers
 Not written yet.
 
-## Later (not planned in detail yet)
-Saving chats on this computer, approving commands Codex wants to run, memory, scheduled tasks, several agents, other models, a chat channel. We pick the next one after Step 4.
+## Harness: Codex, not our own (owner, 2026-12-02)
+Codex app-server already is the agent harness: the loop, tools (shell, file edits, web search, MCP), approvals, context and thread resume. We do not write our own loop. What we build is the layer on top. Rust keeps Codex behind an `Engine` interface so Claude Agent SDK or a local model can plug in later; a small loop of our own only if a model without a harness is added.
+
+## After Step 7 (order agreed, stories not written)
+1. Save chats and open them again (Codex `thread/resume`)
+2. Pick a work folder + approve / decline cards (Codex may edit files or run commands only when the owner allows) — Security
+3. Memory and standing instructions per project
+4. Later: scheduled tasks, several agents, a chat channel (Discord or LINE), other models
 
 ## Before Step 2
 The owner signs in to Codex once on this Mac with `codex login`. Agents never see or handle the sign-in.

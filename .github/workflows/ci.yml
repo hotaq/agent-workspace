@@ -44,12 +44,16 @@ jobs:
       # System packages come from a cache of their .deb files: apt mirrors made this step take 23 s to over 7 min.
       # The key has the runner image version, so an image update starts a fresh cache instead of mixing versions.
       # PR runs may write it too: GitHub keeps a PR's caches to that PR, so main never restores them.
+      # ImageOS/ImageVersion are runner shell variables, not in the `env` context, so the key is built in the shell
+      - name: Cache key for system packages
+        id: debkey
+        run: echo "key=debs-$ImageOS-$ImageVersion-v1-libwebkit2gtk-4.1-dev-libxdo-dev" >> "$GITHUB_OUTPUT"
       - name: Restore system packages
         id: debs
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/debs
-          key: debs-${{ env.ImageOS }}-${{ env.ImageVersion }}-v1-libwebkit2gtk-4.1-dev-libxdo-dev
+          key: ${{ steps.debkey.outputs.key }}
       - name: Install Tauri Linux deps
         run: |
           if compgen -G "$HOME/debs/*.deb" > /dev/null && sudo dpkg -i "$HOME"/debs/*.deb > /dev/null; then

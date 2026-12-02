@@ -91,16 +91,20 @@ impl Chat {
 
     /// Stops the Codex process, if any, also one still starting (called when the app exits too).
     pub fn close(&self) {
-        let old = std::mem::replace(&mut *self.current.lock().unwrap(), Slot::Empty);
-        old.end();
+        let mut slot = self.current.lock().unwrap();
+        std::mem::replace(&mut *slot, Slot::Empty).end();
     }
 }
 
 #[tauri::command]
 pub async fn chat_start(chat: State<'_, Chat>) -> Result<(), ErrorPayload> {
     let handle = Arc::new(StartHandle::default());
-    let old = std::mem::replace(&mut *chat.current.lock().unwrap(), Slot::Starting(handle.clone()));
-    old.end(); // one chat: an earlier one (or an earlier start) stops
+    {
+        // one chat: an earlier one (or an earlier start) is fully stopped before the new start is published
+        let mut slot = chat.current.lock().unwrap();
+        std::mem::replace(&mut *slot, Slot::Empty).end();
+        *slot = Slot::Starting(handle.clone());
+    }
     let (program, start) = (chat.program.clone(), handle.clone());
     let started = tauri::async_runtime::spawn_blocking(move || Conversation::start_cancellable(&program, DEFAULT_TIMEOUT, &start)).await;
     let mut slot = chat.current.lock().unwrap();

@@ -44,6 +44,11 @@ impl Fake {
         ask(&self.program(), text, timeout)
     }
 
+    /// True when no fake process was ever started for this test
+    pub fn never_started(&self) -> bool {
+        !self.dir.join("pids").exists()
+    }
+
     /// Waits until the fake has started at least once
     pub fn wait_started(&self) {
         self.wait_until(|| !std::fs::read_to_string(self.dir.join("pids")).unwrap_or_default().is_empty());

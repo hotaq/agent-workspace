@@ -27,7 +27,7 @@ pub const CODEX_VERSION: &str = "0.169.0";
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Longest message we send (UTF-8 bytes).
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
-/// After a timed-out turn is interrupted, how long Codex has to confirm the turn ended before the process is closed
+/// After a turn is stopped or times out, how long Codex has to confirm the turn ended before the process is closed
 const STOP_GRACE: Duration = Duration::from_secs(1);
 
 /// Codex features we turn off; `config/read` must report each one as `false` before a thread starts.
@@ -148,9 +148,11 @@ pub struct Conversation {
     thread_id: String,
     /// The running turn's id, once Codex has given it
     turn: std::sync::Mutex<Option<String>>,
-    busy: AtomicBool,
+    /// Number of the running turn, 0 when idle (one turn at a time)
+    running: Arc<AtomicU64>,
+    turns: AtomicU64,
     stop_asked: AtomicBool,
-    closed: AtomicBool,
+    closed: Arc<AtomicBool>,
     _dir: WorkDir,
 }
 
@@ -171,8 +173,7 @@ impl Conversation {
         let dir = WorkDir::new()?;
         // Learn which MCP servers the user's Codex config would start; if any, start again with each one turned off
         // (an empty `mcp_servers` override does not remove them). MCP servers only start with a turn, so none run here.
-        let mut server = Server::start(program, &dir.0, &[])?;
-        handle.watch(&server.child)?;
+        let mut server = handle.spawn(|| Server::start(program, &dir.0, &[]))?;
         server.handshake(deadline)?;
         let user_mcp = server.read_config(&dir.0, deadline)?;
         if !user_mcp.is_empty() {
@@ -181,8 +182,7 @@ impl Conversation {
                 return Err(CodexError::Unsafe("an MCP server name in the Codex config cannot be turned off from the command line"));
             }
             drop(server); // stopped before the next one starts
-            server = Server::start(program, &dir.0, &user_mcp)?;
-            handle.watch(&server.child)?;
+            server = handle.spawn(|| Server::start(program, &dir.0, &user_mcp))?;
             server.handshake(deadline)?;
             if !server.read_config(&dir.0, deadline)?.is_empty() {
                 return Err(CodexError::Unsafe("an MCP server from the Codex config could not be turned off"));
@@ -197,9 +197,10 @@ impl Conversation {
             server: std::sync::Mutex::new(server),
             thread_id,
             turn: std::sync::Mutex::new(None),
-            busy: AtomicBool::new(false),
+            running: Arc::new(AtomicU64::new(0)),
+            turns: AtomicU64::new(0),
             stop_asked: AtomicBool::new(false),
-            closed: AtomicBool::new(false),
+            closed: Arc::new(AtomicBool::new(false)),
             _dir: dir,
         })
     }
@@ -213,10 +214,11 @@ impl Conversation {
         if self.closed.load(SeqCst) {
             return Err(CodexError::Closed);
         }
-        if self.busy.swap(true, SeqCst) {
+        let number = self.turns.fetch_add(1, SeqCst) + 1;
+        if self.running.compare_exchange(0, number, SeqCst, SeqCst).is_err() {
             return Err(CodexError::Busy);
         }
-        let _idle = ClearOnDrop(&self.busy);
+        let _idle = ClearOnDrop(&self.running);
         self.stop_asked.store(false, SeqCst);
         let deadline = Instant::now() + timeout;
         let mut server = self.server.lock().map_err(|_| CodexError::Closed)?;
@@ -251,15 +253,27 @@ impl Conversation {
     }
 
     /// Ends the running turn soon (its `send` returns [`CodexError::Stopped`]); the conversation stays usable.
+    /// If Codex does not end the turn within 1 s, the process is closed (that `send` returns [`CodexError::Closed`]).
     /// Does nothing when no turn is running.
     pub fn stop(&self) {
-        if !self.busy.load(SeqCst) {
+        let number = self.running.load(SeqCst);
+        if number == 0 {
             return;
         }
         self.stop_asked.store(true, SeqCst);
         if let Some(turn_id) = self.turn.lock().unwrap().clone() {
             self.interrupt(&turn_id);
         }
+        // If Codex does not end the turn soon (it hangs, or turn/start never answered), close the process,
+        // so the chat is not left busy until the turn's own timeout.
+        let (running, closed, child) = (self.running.clone(), self.closed.clone(), self.child.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(STOP_GRACE);
+            if running.load(SeqCst) == number {
+                closed.store(true, SeqCst);
+                kill_and_reap(&child);
+            }
+        });
     }
 
     /// Stops the process now, even in the middle of a turn (that `send` returns [`CodexError::Closed`]).
@@ -304,24 +318,25 @@ impl StartHandle {
         self.state.lock().unwrap().0
     }
 
-    /// Registers a process just started; kills it at once if the start was already cancelled.
-    fn watch(&self, child: &Arc<std::sync::Mutex<Child>>) -> Result<(), CodexError> {
+    /// Starts a process unless the start was cancelled, and registers it. The lock is held from the check to
+    /// the registration, so once `cancel` has returned no process of this start runs, now or later.
+    fn spawn(&self, start: impl FnOnce() -> Result<Server, CodexError>) -> Result<Server, CodexError> {
         let mut state = self.state.lock().unwrap();
         if state.0 {
-            kill_and_reap(child);
             return Err(CodexError::Closed);
         }
-        state.1 = Some(child.clone());
-        Ok(())
+        let server = start()?;
+        state.1 = Some(server.child.clone());
+        Ok(server)
     }
 }
 
 /// Sets the flag back to false when the turn ends, however it ends.
-struct ClearOnDrop<'a>(&'a AtomicBool);
+struct ClearOnDrop<'a>(&'a AtomicU64);
 
 impl Drop for ClearOnDrop<'_> {
     fn drop(&mut self) {
-        self.0.store(false, SeqCst);
+        self.0.store(0, SeqCst);
     }
 }
 
@@ -892,6 +907,44 @@ mod tests {
         assert_eq!(starting.join().unwrap(), Err(CodexError::Closed));
         assert!(asked.elapsed() < Duration::from_millis(500), "{:?}", asked.elapsed());
         fake.assert_none_running();
+    }
+
+    #[test]
+    fn a_start_cancelled_before_it_spawns_never_starts_a_process() {
+        let fake = Fake::new("ok");
+        let handle = StartHandle::default();
+        handle.cancel();
+        assert_eq!(Conversation::start_cancellable(&fake.program(), SHORT, &handle).map(|_| ()), Err(CodexError::Closed));
+        assert!(fake.never_started());
+    }
+
+    /// Stop is asked, but Codex never ends the turn: the process is closed within the grace time, not at the timeout
+    fn stop_unanswered_closes(mode: &str) {
+        let fake = Fake::new(mode);
+        let chat = start(&fake);
+        let turn = {
+            let chat = chat.clone();
+            std::thread::spawn(move || chat.send("what time is it?", SHORT, |_| {}))
+        };
+        std::thread::sleep(Duration::from_millis(300)); // the turn has started (and, in `hang`, has an id)
+        let asked = Instant::now();
+        chat.stop();
+        assert_eq!(turn.join().unwrap(), Err(CodexError::Closed));
+        assert!(asked.elapsed() < STOP_GRACE + Duration::from_millis(500), "{:?}", asked.elapsed());
+        fake.assert_no_process();
+        assert_eq!(chat.send("again", SHORT, |_| {}), Err(CodexError::Closed)); // not Busy
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn a_stop_codex_never_confirms_closes_the_chat() {
+        stop_unanswered_closes("hang");
+    }
+
+    #[test]
+    fn a_stop_before_the_turn_id_that_never_comes_closes_the_chat() {
+        stop_unanswered_closes("start_hang");
     }
 
     #[test]

@@ -1,0 +1,101 @@
+/* Design tokens: the one place for colors, fonts, sizes, spacing and radius.
+   Theme: Hermes (docs/design/S4-chat/theme-hermes.md, replaces spec.md section 1; owner approved 2026-12-02).
+   A new theme changes values here only; app.css and the components use var(--…) and never a raw color or font. */
+
+/* Fonts, SIL Open Font License 1.1 (web/public/licenses/). Bundled, never loaded from the web.
+   Subset to Thai + Latin + common punctuation; other characters fall back to the system font. */
+@font-face {
+  font-family: "Noto Sans Thai";
+  src: url("./fonts/NotoSansThai-subset.woff2") format("woff2");
+  font-weight: 100 900;
+  font-stretch: 62.5% 100%;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Oswald";
+  src: url("./fonts/Oswald-subset.woff2") format("woff2");
+  font-weight: 200 700;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: dark;
+
+  /* color */
+  --bg: #19192f;
+  --surface: #22223d;
+  --ink: #f2f2f2;
+  --ink-2: #a9a9c8;
+  --edge: #6c6c9a;
+  --blue: #2b2bf2;
+  --you: #1414c8;
+  --on-you: #ffffff;
+  --err: #ff8f80;
+  --rule: #2e2e52; /* header line, decorative */
+
+  /* color by role */
+  --frame: var(--blue);
+  --focus: var(--ink);
+  --mark-color: var(--ink);
+  --err-border: var(--err);
+  --err-glyph: var(--bg);
+  --code-bg: var(--bg);
+  --primary: var(--ink); /* Send and the error action: off-white with blue ink */
+  --primary-ink: var(--you);
+  --primary-hover: #ffffff;
+  --primary-active: #d6d6e6;
+  --primary-ring: transparent;
+  --stop: var(--blue);
+  --on-stop: #ffffff;
+  --stop-hover: #4545ff;
+  --stop-active: var(--you);
+  --outline-bg: var(--surface); /* jump button */
+  --outline-hover: #2c2c4c;
+  --outline-active: var(--bg);
+
+  /* type */
+  --font-text: "Noto Sans Thai", system-ui, sans-serif;
+  --font-display: "Oswald", "Noto Sans Thai", sans-serif;
+  --w-regular: 400;
+  --w-bold: 600;
+  --text: 15.5px;
+  --leading: 1.75;
+  --text-small: 13px;
+  --text-meta: 14px;
+  --name-size: 22px; /* app name */
+  --name-weight: 300;
+  --title-size: 44px; /* empty and starting title */
+  --title-size-narrow: 34px;
+  --title-weight: 300;
+  --title-leading: 1.15;
+  --title-stretch: 70%;
+  --label-weight: 500; /* header status, "ถึง Codex", error action */
+  --label-stretch: 75%;
+  --label-tracking: .06em;
+  --act-tracking: .04em;
+
+  /* size and spacing */
+  --frame-width: 4px;
+  --column: 680px;
+  --side: 20px;
+  --side-narrow: 12px;
+  --you-width: 80%;
+  --you-width-narrow: 92%;
+  --gap-you: 18px;
+  --gap-answer: 30px;
+  --gap-para: 12px;
+  --control: 44px;
+  --box-max: 180px;
+  --mark: 9px;
+  --icon: 18px;
+
+  /* radius */
+  --r-write: 2px;
+  --r-control: 2px;
+  --r-action: 2px;
+  --r-code: 2px;
+  --r-mark: 0;
+
+  /* focus */
+  --ring: 2px;
+}

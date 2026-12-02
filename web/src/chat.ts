@@ -1,0 +1,55 @@
+// What the screen needs from Tauri (S3 commands and events) and the Thai copy for each error kind (spec.md 5).
+
+/** `chat_*` commands reject with this (S3 `ErrorPayload`); `message` is English for logs and never shown.
+ *  `turn` is set when it ended a `chat_send`. */
+export type ErrorPayload = { kind: string; message: string; turn?: number };
+/** Each `chat_send` gets the next turn number from Rust (1, 2, …); its result and all its events carry it */
+export type PiecePayload = { turn: number; item: string; text: string };
+/** What `chat_send` resolves with */
+export type Answer = { turn: number; text: string };
+
+/** The two Tauri calls the screen uses; tests pass a fake. */
+export type Api = {
+  invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
+  listen<T>(event: string, handler: (event: { payload: T }) => void): Promise<() => void>;
+};
+
+export const PIECE = "chat://piece";
+/** S3 `MAX_TEXT_BYTES` */
+export const MAX_TEXT_BYTES = 64 * 1024;
+
+export const byteLength = (text: string) => new TextEncoder().encode(text).length;
+
+export type ErrorAction = "start" | "resend" | "none";
+export type ErrorCopy = { title: string; body: string; code?: string; action: ErrorAction; label?: string };
+
+const RETRY_START = "ลองเปิด Codex อีกครั้ง";
+const RESTART = "เปิด Codex ใหม่";
+const RESEND = "ส่งข้อความเดิมอีกครั้ง";
+
+const COPY: Record<string, ErrorCopy> = {
+  not_installed: { title: "ไม่พบ Codex ในเครื่องนี้", body: "แอปนี้คุยผ่านโปรแกรม Codex CLI ติดตั้ง Codex แล้วกดลองเปิดอีกครั้ง", action: "start", label: RETRY_START },
+  not_signed_in: { title: "Codex ยังไม่ได้ลงชื่อเข้าใช้", body: "เปิด Terminal แล้วรันคำสั่งนี้หนึ่งครั้ง จากนั้นกดลองเปิดอีกครั้ง", code: "codex login", action: "start", label: RETRY_START },
+  wrong_version: { title: "แอปยังไม่รองรับ Codex เวอร์ชันที่ติดตั้งอยู่", body: "อัปเดตแอปหรือเปลี่ยน Codex เป็นเวอร์ชันที่แอปรองรับ แล้วกดลองเปิดอีกครั้ง", action: "start", label: RETRY_START },
+  process_died: { title: "Codex ปิดตัวไปก่อนตอบเสร็จ", body: "ข้อความบนจอยังอยู่ครบ แต่ Codex ที่เปิดใหม่จะจำบทสนทนาก่อนหน้านี้ไม่ได้", action: "start", label: RESTART },
+  timeout: { title: "Codex ไม่ตอบภายใน 2 นาที", body: "รอบนี้ถูกยกเลิกแล้ว บทสนทนายังคุยต่อได้", action: "resend", label: RESEND },
+  turn_failed: { title: "Codex ตอบรอบนี้ไม่สำเร็จ", body: "ลองส่งอีกครั้ง ถ้ายังไม่ได้อาจถึงขีดจำกัดการใช้งานของ Codex", action: "resend", label: RESEND },
+  text_too_long: { title: "ข้อความยาวเกินไป", body: "ข้อความยาวเกิน 64 KB ลองตัดให้สั้นลงแล้วส่งใหม่", action: "none" },
+};
+const OTHER: ErrorCopy = { title: "เกิดข้อผิดพลาดระหว่างคุยกับ Codex", body: "ลองเปิด Codex ใหม่ ข้อความบนจอยังอยู่ครบ", action: "start", label: RESTART };
+
+/** Thai copy for an error kind; `closed` that the app did not cause reads as `process_died`; unknown kinds get the general copy. */
+export function errorCopy(kind: string): ErrorCopy {
+  if (kind === "closed") return COPY.process_died;
+  return Object.hasOwn(COPY, kind) ? COPY[kind] : OTHER;
+}
+
+/** "กำลังรอคำตอบ · N วิ", and from 60 s "… · M นาที S วิ" */
+export function waitingText(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const time = s < 60 ? `${s} วิ` : `${Math.floor(s / 60)} นาที ${s % 60} วิ`;
+  return `กำลังรอคำตอบ · ${time}`;
+}
+
+/** Paragraphs of an answer: split on blank lines; single line breaks stay (pre-wrap). */
+export const paragraphs = (text: string) => text.split(/\n[ \t]*\n+/).filter((p) => p !== "");

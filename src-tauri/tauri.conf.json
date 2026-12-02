@@ -4,10 +4,19 @@
   "version": "0.1.0",
   "identifier": "dev.hotaq.agentworkspace",
   "build": {
-    "frontendDist": "../web"
+    "frontendDist": "../dist",
+    "beforeBuildCommand": "npm run build"
   },
   "app": {
-    "windows": [{ "title": "agent-workspace", "width": 800, "height": 600 }],
+    "windows": [
+      {
+        "title": "agent-workspace",
+        "width": 800,
+        "height": 600,
+        "minWidth": 420,
+        "minHeight": 480
+      }
+    ],
     "security": {
       "csp": "default-src 'self'"
     }

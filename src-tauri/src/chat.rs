@@ -1,8 +1,10 @@
 //! Tauri commands for one chat with Codex (the S4 screen calls these), and the events they send.
 //!
 //! - `chat_start`: starts Codex and opens a thread (closes an earlier chat, or cancels an earlier start, first)
-//! - `chat_send { text }`: one turn; resolves with the full answer, and on the way emits
-//!   `chat://piece` ([`PiecePayload`]), then `chat://done` ([`DonePayload`]) or `chat://error` ([`ErrorPayload`])
+//! - `chat_send { text }`: one turn; resolves with the full answer ([`Answer`]), and on the way emits
+//!   `chat://piece` ([`PiecePayload`]), then `chat://done` ([`DonePayload`]) or `chat://error` ([`ErrorPayload`]).
+//!   Each send gets the next turn number (1, 2, …); its result, its error and all its events carry it, so the
+//!   screen can drop an event of an ended turn that arrives late (events and command results travel apart).
 //! - `chat_stop`: ends the running turn (its `chat_send` fails with kind `stopped`); the chat goes on
 //! - `chat_close`: stops the Codex process, also one still starting (that `chat_start` fails with kind `closed`)
 //!
@@ -11,6 +13,7 @@
 
 use crate::codex::{CodexError, Conversation, DEFAULT_TIMEOUT, StartHandle};
 use serde::Serialize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Runtime, State};
 
@@ -20,6 +23,7 @@ pub const ERROR: &str = "chat://error";
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct PiecePayload {
+    pub turn: u64,
     /// Changes when Codex starts another message in the same turn
     pub item: String,
     pub text: String,
@@ -27,6 +31,14 @@ pub struct PiecePayload {
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct DonePayload {
+    pub turn: u64,
+    pub text: String,
+}
+
+/// The result of `chat_send`
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Answer {
+    pub turn: u64,
     pub text: String,
 }
 
@@ -35,26 +47,37 @@ pub struct DonePayload {
 pub struct ErrorPayload {
     pub kind: &'static str,
     pub message: String,
+    /// The `chat_send` turn this error ended; absent for other commands
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u64>,
 }
 
 impl From<&CodexError> for ErrorPayload {
     fn from(e: &CodexError) -> Self {
-        Self { kind: e.kind(), message: e.to_string() }
+        Self { kind: e.kind(), message: e.to_string(), turn: None }
+    }
+}
+
+impl ErrorPayload {
+    fn in_turn(self, turn: u64) -> Self {
+        Self { turn: Some(turn), ..self }
     }
 }
 
 fn not_started() -> ErrorPayload {
-    ErrorPayload { kind: "not_started", message: "start a chat first".into() }
+    ErrorPayload { kind: "not_started", message: "start a chat first".into(), turn: None }
 }
 
 fn worker_failed() -> ErrorPayload {
-    ErrorPayload { kind: "internal", message: "the chat worker stopped unexpectedly".into() }
+    ErrorPayload { kind: "internal", message: "the chat worker stopped unexpectedly".into(), turn: None }
 }
 
 /// The app's one chat (several at once is out of scope).
 pub struct Chat {
     program: String,
     current: Mutex<Slot>,
+    /// The last turn number given to a `chat_send`
+    turns: AtomicU64,
 }
 
 /// The chat is set to `Starting` before Codex is started, so `chat_close`, app exit or a newer
@@ -79,7 +102,7 @@ impl Slot {
 impl Chat {
     /// `program` is the Codex executable ("codex" in the app; a fake in tests)
     pub fn new(program: &str) -> Self {
-        Self { program: program.into(), current: Mutex::new(Slot::Empty) }
+        Self { program: program.into(), current: Mutex::new(Slot::Empty), turns: AtomicU64::new(0) }
     }
 
     fn current(&self) -> Result<Arc<Conversation>, ErrorPayload> {
@@ -132,21 +155,22 @@ pub async fn chat_start(chat: State<'_, Chat>) -> Result<(), ErrorPayload> {
 }
 
 #[tauri::command]
-pub async fn chat_send<R: Runtime>(app: AppHandle<R>, chat: State<'_, Chat>, text: String) -> Result<String, ErrorPayload> {
+pub async fn chat_send<R: Runtime>(app: AppHandle<R>, chat: State<'_, Chat>, text: String) -> Result<Answer, ErrorPayload> {
     let conversation = chat.current()?;
+    let turn = chat.turns.fetch_add(1, Ordering::Relaxed) + 1;
     tauri::async_runtime::spawn_blocking(move || {
         let result = conversation.send(&text, DEFAULT_TIMEOUT, |p| {
-            let _ = app.emit(PIECE, PiecePayload { item: p.item.clone(), text: p.text.clone() });
+            let _ = app.emit(PIECE, PiecePayload { turn, item: p.item.clone(), text: p.text.clone() });
         });
         match &result {
-            Ok(text) => drop(app.emit(DONE, DonePayload { text: text.clone() })),
+            Ok(text) => drop(app.emit(DONE, DonePayload { turn, text: text.clone() })),
             Err(CodexError::Busy) => {}
-            Err(e) => drop(app.emit(ERROR, ErrorPayload::from(e))),
+            Err(e) => drop(app.emit(ERROR, ErrorPayload::from(e).in_turn(turn))),
         }
-        result.map_err(|e| ErrorPayload::from(&e))
+        result.map(|text| Answer { turn, text }).map_err(|e| ErrorPayload::from(&e).in_turn(turn))
     })
     .await
-    .map_err(|_| worker_failed())?
+    .map_err(|_| worker_failed().in_turn(turn))?
 }
 
 #[tauri::command]
@@ -207,14 +231,17 @@ mod tests {
         assert_eq!(err["kind"], "not_started");
         assert_eq!(invoke(&webview, "chat_start", json!({})), Ok(Value::Null));
 
-        // one turn: pieces, then done with the full text, which is also the command's result
+        // one turn: pieces, then done with the full text, which is also the command's result.
+        // Each send gets the next turn number; the result and every event of that send carry it.
         let answer = invoke(&webview, "chat_send", json!({ "text": "what time is it?" })).unwrap();
-        assert_eq!(answer, json!("It is 12:00. command=decline other=error"));
+        let text = "It is 12:00. command=decline other=error";
+        assert_eq!(answer, json!({ "turn": 1, "text": text }));
         wait_for(&events, |e| e.iter().any(|(n, _)| *n == DONE));
         let seen = std::mem::take(&mut *events.lock().unwrap());
+        assert!(seen.iter().all(|(_, p)| p["turn"] == 1), "{seen:?}");
         let streamed: String = seen.iter().filter(|(n, p)| *n == PIECE && p["item"] == "m1").map(|(_, p)| p["text"].as_str().unwrap()).collect();
-        assert_eq!(streamed.trim_end(), answer.as_str().unwrap());
-        assert_eq!(seen.last().unwrap(), &(DONE, json!({ "text": answer })));
+        assert_eq!(streamed.trim_end(), text);
+        assert_eq!(seen.last().unwrap(), &(DONE, json!({ "turn": 1, "text": text })));
 
         // a slow turn: a second send is busy (returned, not emitted); stop ends it with a `stopped` error event
         let slow = {
@@ -222,18 +249,24 @@ mod tests {
             std::thread::spawn(move || invoke(&webview, "chat_send", json!({ "text": "slow please" })))
         };
         wait_for(&events, |e| e.iter().any(|(n, _)| *n == PIECE));
-        assert_eq!(invoke(&webview, "chat_send", json!({ "text": "me too" })).unwrap_err()["kind"], "busy");
+        let busy = invoke(&webview, "chat_send", json!({ "text": "me too" })).unwrap_err();
+        assert_eq!((&busy["kind"], &busy["turn"]), (&json!("busy"), &json!(3))); // a send that never ran still gets its number
         let asked = Instant::now();
         assert_eq!(invoke(&webview, "chat_stop", json!({})), Ok(Value::Null));
-        assert_eq!(slow.join().unwrap().unwrap_err()["kind"], "stopped");
+        let stopped = slow.join().unwrap().unwrap_err();
+        assert_eq!((&stopped["kind"], &stopped["turn"]), (&json!("stopped"), &json!(2)));
         assert!(asked.elapsed() < Duration::from_secs(1));
         wait_for(&events, |e| e.iter().any(|(n, _)| *n == ERROR));
-        let errors: Vec<_> = events.lock().unwrap().iter().filter(|(n, _)| *n == ERROR).map(|(_, p)| p["kind"].clone()).collect();
+        let seen = std::mem::take(&mut *events.lock().unwrap());
+        assert!(seen.iter().all(|(_, p)| p["turn"] == 2), "every event of the slow send is turn 2: {seen:?}");
+        let errors: Vec<_> = seen.iter().filter(|(n, _)| *n == ERROR).map(|(_, p)| p["kind"].clone()).collect();
         assert_eq!(errors, [json!("stopped")]);
 
         // the chat goes on after a stop, in the same thread
         let again = invoke(&webview, "chat_send", json!({ "text": "again" })).unwrap();
-        assert_eq!(again, json!("Turn 3. Before this you said: slow please"));
+        assert_eq!(again, json!({ "turn": 4, "text": "Turn 3. Before this you said: slow please" }));
+        wait_for(&events, |e| e.iter().any(|(n, _)| *n == DONE));
+        assert!(events.lock().unwrap().iter().all(|(_, p)| p["turn"] == 4));
 
         assert_eq!(invoke(&webview, "chat_close", json!({})), Ok(Value::Null));
         fake.assert_no_process();
@@ -316,7 +349,9 @@ mod tests {
     fn error_payloads_are_stable_and_carry_no_codex_text() {
         let p = ErrorPayload::from(&CodexError::TurnFailed { reason: "usageLimitExceeded".into() });
         assert_eq!(serde_json::to_value(&p).unwrap(), json!({ "kind": "turn_failed", "message": "Codex could not answer (usageLimitExceeded)" }));
+        assert_eq!(serde_json::to_value(p.in_turn(7)).unwrap()["turn"], 7);
         assert_eq!(ErrorPayload::from(&CodexError::Busy).kind, "busy");
-        assert_eq!(serde_json::to_value(PiecePayload { item: "m1".into(), text: "Hi".into() }).unwrap(), json!({ "item": "m1", "text": "Hi" }));
+        let piece = PiecePayload { turn: 7, item: "m1".into(), text: "Hi".into() };
+        assert_eq!(serde_json::to_value(piece).unwrap(), json!({ "turn": 7, "item": "m1", "text": "Hi" }));
     }
 }

@@ -293,6 +293,18 @@ describe("streaming", () => {
     expect($("table")).toBeNull();
     await show("> " + table(MAX_TABLE_COLS + 1, 1).replaceAll("\n", "\n> ")); // the same cap inside a quote
     expect($("table")).toBeNull();
+    // one budget per answer (Security, a595b77): small tables that each pass but together go over the cap
+    const quarter = Math.floor(MAX_TABLE_CELLS / 4 / 4) - 1; // 4 columns: each table uses at most a quarter
+    await show(Array(5).fill(table(4, quarter)).join("\n\n"));
+    expect($$("table")).toHaveLength(4); // the fifth is over the answer's budget: shown as typed
+    expect($$("td")).toHaveLength(4 * 4 * quarter);
+    await show("> " + Array(5).fill(table(4, quarter)).join("\n\n").replaceAll("\n", "\n> ")); // nested tables share it
+    expect($$("table")).toHaveLength(4);
+    const notATable = ["| a | b |", "|---|---|---|---|", ...Array(Math.floor(MAX_TABLE_CELLS / 4) - 50).fill("| x |")].join("\n");
+    await show(notATable + "\n\n" + table(4, quarter)); // header and |---| line disagree: marked builds nothing, so it costs nothing
+    expect($$("table")).toHaveLength(1);
+    await show(table(4, quarter)); // a new answer (or the next piece of this one) starts with a full budget
+    expect($$("table")).toHaveLength(1);
     const spy = vi.spyOn(Tokenizer.prototype, "table");
     await show(table(MAX_TABLE_COLS + 1, 1));
     expect(spy).not.toHaveBeenCalled(); // marked's own table tokenizer (which pads) never runs on it

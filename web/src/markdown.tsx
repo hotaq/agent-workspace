@@ -11,20 +11,24 @@ import { paragraphs } from "./chat.ts";
 /** Longer answers are shown as plain paragraphs: the lexer runs on every piece while streaming */
 export const MAX_MARKDOWN = 100_000;
 
-/** Tables bigger than this are shown as typed: marked pads every row to the header width, one token per cell (Security) */
+/** Tables over these caps (columns per table, cells across one answer) are shown as typed: marked pads every row to the header width, one token per cell (Security) */
 export const MAX_TABLE_COLS = 30;
 export const MAX_TABLE_CELLS = 2_000;
 
-/** Refuses a big table before marked's own table tokenizer builds its cells; the lexer then reads it as a paragraph */
+/** Refuses a big table before marked's own table tokenizer builds its cells; the lexer then reads it as a paragraph.
+ *  One instance per answer: MAX_TABLE_CELLS is the budget of all its tables together, nested ones included (Security). */
 class CappedTokenizer extends Tokenizer {
+  private cells = 0;
   override table(src: string) {
     const m = this.rules.block.table.exec(src);
-    if (m) {
-      const cols = m[2].split("|").filter((c) => c.trim() !== "").length;
-      const rows = m[3]?.trim() ? m[3].trim().split("\n").length : 0;
-      if (cols > MAX_TABLE_COLS || cols * (rows + 1) > MAX_TABLE_CELLS) return undefined;
-    }
-    return super.table(src);
+    if (!m) return super.table(src);
+    const cols = m[2].split("|").filter((c) => c.trim() !== "").length;
+    const rows = m[3]?.trim() ? m[3].trim().split("\n").length : 0;
+    const cost = cols * (rows + 1);
+    if (cols > MAX_TABLE_COLS || this.cells + cost > MAX_TABLE_CELLS) return undefined;
+    const token = super.table(src);
+    if (token) this.cells += cost; // only tables marked really built count
+    return token;
   }
 }
 

@@ -36,6 +36,7 @@ The repo has a Tauri 2 desktop app (Rust + React/TypeScript) that opens one wind
 ## Reviews
 | Reviewer | Result | Commit | Link |
 |---|---|---|---|
+| Security | Pass — CI and Tauri permissions | 33fc3ec | [PR #4](https://github.com/hotaq/agent-workspace/pull/4) |
 
 ## Log
 - 2026-12-02: created (draft); waiting for the owner to approve

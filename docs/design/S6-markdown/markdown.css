@@ -1,0 +1,45 @@
+/* S6 Markdown styles (spec.md), drawn on top of the real tokens.css and app.css. Design sketch for Dev 2 to port.
+   One new token: --font-mono (system fonts only, nothing bundled). Everything else is an existing Hermes token. */
+:root { --font-mono: ui-monospace, "SF Mono", Menlo, monospace; }
+
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p { margin: 0 0 var(--gap-para); }
+
+/* headings: answer text, not page titles; never larger than 18px */
+.md h1, .md h2 { font: var(--w-bold) 18px / 1.5 var(--font-text); margin: 22px 0 6px; }
+.md h3, .md h4, .md h5, .md h6 { font: var(--w-bold) var(--text) / 1.5 var(--font-text); margin: 18px 0 4px; }
+
+.md strong { font-weight: var(--w-bold); }
+.md em { font-style: italic; }
+.md del { color: var(--ink-2); }
+
+/* lists */
+.md ul, .md ol { margin: 0 0 var(--gap-para); padding-left: 1.5em; }
+.md li { margin: 2px 0; }
+.md li > ul, .md li > ol { margin: 2px 0 0; }
+.md li::marker { color: var(--ink-2); }
+
+/* links: ink with an underline (blue on navy is 2.24, too low for text) */
+.md a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--ink-2); text-underline-offset: 3px; }
+.md a:hover { text-decoration-color: var(--ink); }
+
+/* inline code */
+.md :not(pre) > code { font: var(--w-regular) .9em var(--font-mono); background: var(--surface); color: var(--ink); padding: 1px 5px; border-radius: var(--r-code); overflow-wrap: anywhere; }
+
+/* code block: a bar with the language and Copy, then the code; scrolls sideways, never widens the window */
+.code { margin: 0 0 var(--gap-para); border: 1px solid var(--edge); border-radius: var(--r-control); background: var(--surface); }
+.code-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px 0 12px; min-height: 32px; border-bottom: 1px solid var(--rule); }
+.code-lang { font: var(--label-weight) var(--text-small) var(--font-label); font-stretch: var(--label-stretch); letter-spacing: var(--label-tracking); color: var(--ink-2); }
+.copy { min-height: 28px; padding: 0 10px; border-radius: var(--r-action); background: transparent; color: var(--ink); font-size: var(--text-small); }
+.copy:hover { background: var(--outline-hover); }
+.code pre { margin: 0; padding: 10px 12px 12px; overflow-x: auto; font: var(--w-regular) 13px / 1.6 var(--font-mono); tab-size: 4; white-space: pre; }
+.code pre code { font: inherit; background: none; padding: 0; }
+
+/* quote, rule, table */
+.md blockquote { margin: 0 0 var(--gap-para); padding-left: 12px; border-left: 3px solid var(--edge); color: var(--ink-2); }
+.md hr { border: 0; border-top: 1px solid var(--rule); margin: 18px 0; }
+.table-wrap { margin: 0 0 var(--gap-para); overflow-x: auto; }
+.md table { border-collapse: collapse; font-size: var(--text-meta); line-height: 1.5; }
+.md th, .md td { padding: 6px 12px; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
+.md th { font-weight: var(--w-bold); border-bottom-color: var(--edge); white-space: nowrap; }

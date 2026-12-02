@@ -1,0 +1,61 @@
+<!doctype html>
+<!-- S6 sample: a Codex answer with every supported Markdown element, on the real tokens.css + app.css + markdown.css.
+     ?s=done (finished answer) | stream (an unclosed code fence mid-stream). Example text, hand-written HTML (what the renderer should output). -->
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>S6 markdown sample</title>
+<link rel="stylesheet" href="../../../web/src/tokens.css">
+<link rel="stylesheet" href="../../../web/src/app.css">
+<link rel="stylesheet" href="markdown.css">
+</head>
+<body>
+<div id="root">
+  <header><h1>agent-workspace</h1><p class="status label" role="status">Codex · <span id="st">พร้อม</span></p></header>
+  <main><div class="col">
+    <p class="you"><span class="sr">คุณ: </span>ช่วยเขียนฟังก์ชันอ่าน thread id จากไฟล์ แล้วสรุปว่าต้องแก้ไฟล์ไหนบ้าง</p>
+    <div class="codex md" id="answer"><span class="sr">Codex: </span>
+      <h2>อ่าน thread id ตอนเปิดแอป</h2>
+      <p>ให้เก็บ id ไว้ใน <strong>app data directory</strong> ของแอป ไฟล์ในนั้นไม่ถูกลบตอนอัปเดต ใช้ <code>app.path().app_data_dir()</code> หา path ได้ ดูรายละเอียดที่ <a href="https://v2.tauri.app/" title="https://v2.tauri.app/">เอกสาร Tauri</a></p>
+      <div class="code"><div class="code-bar"><span class="code-lang">rust</span><button class="copy" type="button">คัดลอก</button></div><pre><code>fn read_thread_id(dir: &amp;Path) -&gt; Option&lt;String&gt; {
+    let text = std::fs::read_to_string(dir.join("thread.txt")).ok()?;
+    let id = text.trim();
+    (!id.is_empty()).then(|| id.to_string())
+}</code></pre></div>
+      <p>ไฟล์ที่ต้องแก้:</p>
+      <ol>
+        <li><code>src-tauri/src/chat.rs</code>: เรียก <code>thread/resume</code> ถ้ามี id
+          <ul><li>ถ้า resume ไม่สำเร็จ ให้เริ่ม thread ใหม่</li><li>บันทึก id ใหม่ทับไฟล์เดิม</li></ul>
+        </li>
+        <li><code>web/src/App.tsx</code>: เพิ่มปุ่ม <em>เริ่มแชตใหม่</em></li>
+      </ol>
+      <div class="table-wrap"><table>
+        <thead><tr><th>กรณี</th><th>ผลที่ได้</th><th>ไฟล์ thread.txt</th></tr></thead>
+        <tbody><tr><td>มี id และ resume ได้</td><td>คุยต่อจากเดิม</td><td>คงเดิม</td></tr><tr><td>มี id แต่ resume ไม่ได้</td><td>เริ่มใหม่</td><td>เขียนทับ</td></tr><tr><td>ไม่มีไฟล์</td><td>เริ่มใหม่</td><td>สร้างใหม่</td></tr></tbody>
+      </table></div>
+      <blockquote><p>ถ้าผู้ใช้ลบไฟล์เอง แอปจะเริ่มแชตใหม่โดยไม่ error</p></blockquote>
+      <p>ข้อความที่เป็น HTML ในคำตอบแสดงเป็นตัวหนังสือเสมอ เช่น &lt;script&gt;alert(1)&lt;/script&gt;</p>
+    </div>
+  </div></main>
+  <footer><div class="box"><textarea id="box" rows="1" placeholder="พิมพ์ข้อความ"></textarea>
+    <div class="row"><label class="label" for="box">ถึง Codex</label><p class="hint">Enter ส่ง<span> · Shift+Enter ขึ้นบรรทัดใหม่</span></p>
+    <button class="btn send" type="button" aria-label="ส่ง (Enter)" disabled><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V4M4 8.5L9 3.5l5 5" fill="none" stroke="currentColor" stroke-width="2"/></svg></button></div></div></footer>
+</div>
+<script>
+if (new URLSearchParams(location.search).get("s") === "stream") {
+  // mid-stream: the second code fence is not closed yet. It shows as a code block that grows, with no Copy button
+  // and the stream mark after the last character. Everything after the fence has not arrived.
+  document.getElementById("st").textContent = "กำลังทำงาน";
+  const a = document.getElementById("answer");
+  const blocks = [...a.children];
+  blocks.slice(blocks.findIndex((e) => e.tagName === "OL")).forEach((e) => e.remove());
+  a.insertAdjacentHTML("beforeend", `<p>บันทึก id ใหม่แบบนี้:</p><div class="code"><div class="code-bar"><span class="code-lang">rust</span></div><pre><code>fn save_thread_id(dir: &amp;Path, id: &amp;str) -&gt; std::io::Result&lt;()&gt; {
+    std::fs::create_dir_all(dir)?;<span class="mark" aria-hidden="true"></span></code></pre></div>`);
+  document.querySelector(".btn").outerHTML = `<button class="btn stop" type="button" aria-label="หยุด (Esc)"><svg viewBox="0 0 18 18" aria-hidden="true"><rect x="4" y="4" width="10" height="10" fill="currentColor"/></svg></button>`;
+  document.querySelector(".hint").innerHTML = "Esc หยุด<span> · พิมพ์ข้อความถัดไปรอไว้ได้</span>";
+}
+const m = document.querySelector("main"); m.scrollTop = new URLSearchParams(location.search).get("s") === "stream" ? m.scrollHeight : 0;
+</script>
+</body>
+</html>

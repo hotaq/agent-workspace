@@ -1,6 +1,6 @@
 # S6: Markdown and code in answers
 
-Status: review · Owner: UX/UI (styles), Dev 2 (code) · PR: (this branch, `feat/s6-markdown`) · Plan step: after S5
+Status: done · Owner: UX/UI (styles), Dev 2 (code) · PR: #24 (spec), #34 (code) · Plan step: after S5
 
 ## Goal
 Codex answers show headings, lists, bold, inline code and code blocks properly instead of raw `**`, `#` and ```` ``` ````.
@@ -69,6 +69,13 @@ Screenshots (real app, real Codex, example prompt): `docs/screenshots/s6/s6-done
 - Not checked: a link click opening the real browser (it would take the user's screen); the opener path is covered by the app test (invoke with the checked URL) and the Rust capability test.
 - Styles use tokens only (no colour values, no `--blue` / `--you`). Rebased on the gray theme (PR #33); the only conflicts were the `chat.ts` import line in `App.tsx` and neighbouring lines in `tokens.css`.
 
+## Reviews
+| Reviewer | Result | Commit | Link |
+|---|---|---|---|
+| Tester | pass in round 4 (fence in quote/list fixed) | 51831d9 | PR #34 comments |
+| Security | pass in round 4 (table cell budget per answer, port guard) | 51831d9 | PR #34 comment by Engineering Lead for Security |
+| UX/UI | pass every round | 51831d9 | PR #34 comments |
+
 ## Log
 - 2026-12-02: created (draft) from audit item 3; the owner chose to do it before S7 (queue / steer). Moves to ready when S5 is done.
 - 2026-12-02: UX/UI style spec merged (PR #24, `design/S6-markdown/spec.md`); owner chose to support tables. Still draft until S5 is done.
@@ -80,3 +87,4 @@ Screenshots (real app, real Codex, example prompt): `docs/screenshots/s6/s6-done
 - 2026-12-02: gray theme (PR #33) merged first; rebased on main 4905b06 (conflicts: `App.tsx` import line, `tokens.css` neighbours), screenshots retaken in gray, reviews asked again at the new SHA
 - 2026-12-02: review round 1 at 5c8204a: UX/UI pass (2 optional notes). Tester: an unclosed fence inside a quote or a list item showed Copy too early (nested blocks were told streaming=false) → fixed, test with 3 cases. Security: marked pads every table row to the header width before returning, so a big GFM table could hang the WebView → tables over 30 columns or 2,000 cells are refused before marked's table tokenizer runs (shown as typed), test; low note: the navigation guard accepted any port on tauri.localhost → default port only, test
 - 2026-12-02: review round 3 at a595b77: Tester pass, UX/UI pass. Security: the cell cap restarted for every table, so many small tables could still go over it → one cell budget per answer (all tables, nested ones included; only tables marked builds count), test
+- 2026-12-02: Tester, Security and UX/UI passed at 51831d9; PR #34 merged (S6 → done). Not checked by anyone: clicking a link in the real window (covered by app and Rust tests). Retro: `retro/2026-12-02-s6-markdown-gray.md`.

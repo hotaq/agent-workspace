@@ -1,6 +1,6 @@
 # S3: Chat logic in Rust (no screen)
 
-Status: review · Owner: Dev 2 · PR: #9 · Plan step: 3
+Status: done · Owner: Dev 2 · PR: #9 · Plan step: 3
 
 ## Goal
 The Rust side can hold a real conversation with Codex: several turns in one thread, answers streamed piece by piece, and a stop that ends the turn. It is exposed as Tauri commands and events so the S4 screen only has to call them.
@@ -39,14 +39,17 @@ One manual run by Dev 2 only (two turns plus one stop). Reviewers reuse it to sa
 | Time to first streamed piece | 7.71 s (turn 1, a fresh thread), 2.44 s (turn 2) | this Mac, `cargo run --example chat`, one run |
 | Stop → turn ended | 0.002 s with real Codex; under 1 s is checked in the tests | this Mac, same run |
 | Memory during a turn | app-server 41 MB footprint at peak | this Mac, `footprint` every 0.2 s |
-| App size change from S2 | +50,368 B: release binary 3,237,984 B (was 3,187,616 B) | this Mac, `tauri build --no-bundle` |
-| CI times (before/after the package cache) | in the PR #9 description (no docs-only push after the PR) | CI |
+| App size change from S2 | +66,928 B (+2.10%): release binary 3,254,544 B at a7e4d07 (was 3,187,616 B) | this Mac, Tester |
+| CI Rust job | 7m33s on main before → 1m55s at 2ae37b6; 10m23s at a7e4d07 only because apt hit a slow mirror (388 s vs 37 s). The `.deb` cache was dropped for safety, so apt time is still open | CI |
 
 ## Reviews
 | Reviewer | Result | Commit | Link |
 |---|---|---|---|
+| Security | Rounds 1–3 asked for fixes (close during start, stop not confirmed, process spawned after cancel, `.deb` cache trust, stop-timer race). Round 4: pass | a7e4d07 | [comment](https://github.com/hotaq/agent-workspace/pull/9#issuecomment-7344456954) |
+| Tester | Failed 810847c (same start/timeout bugs), pass at 2ae37b6, pass at a7e4d07 (timer of turn A never closes turn B; 42 Rust tests) | a7e4d07 | [comment](https://github.com/hotaq/agent-workspace/pull/9#issuecomment-7344468552) |
 
 ## Log
 - 2026-12-02: created; owner said logic first ("ทำงาน logic ก่อน") → ready
 - 2026-12-02: Dev 2 started → in-progress (branch `feat/s3-chat-logic`)
 - 2026-12-02: PR #9 opened → review (Tester, Security)
+- 2026-12-02: Security (round 4) and Tester passed at a7e4d07; merged by Engineering Lead → done (merge 6e6f378). CI apt time left open.

@@ -12,9 +12,12 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 | [S3](stories/S3-chat-logic.md) | Chat logic in Rust: turns, streaming, stop, Tauri commands | done | Dev 2 | #9, #10 | 2026-12-02 |
 | [S4](stories/S4-chat-screen.md) | A chat screen with streamed answers | done | UX/UI, then Dev 2 | #11, #12 (design), #13 (code), #14 | 2026-12-02 |
 | [P1](stories/P1-first-piece.md) | Time to the first piece | done | Optimize | #16 | 2026-12-02 |
+| [S5](stories/S5-polish.md) | Polish the chat screen (audit items 1, 2, 4–12) | ready | Dev 2, UX/UI (item 12) | #21 (audit) | 2026-12-02 |
+| [S6](stories/S6-markdown.md) | Markdown and code in answers | draft | UX/UI, then Dev 2 | — | 2026-12-02 |
+| S7 | Queue or steer while Codex answers | not written | — | — | 2026-12-02 |
 
 ## Waiting on the owner
-- Look at the S4 app screenshots. Next story not chosen yet (proposed S5: queue + steer while Codex is answering).
+- Pick one of UX/UI's two softer colours for your message block (S5 item 12).
 
 ## Log
 - 2026-12-02: Repo opened. First TypeScript CLI plan stopped by the owner; stack changed to Tauri 2 + Rust + Codex. Workflow and progress tracking added.
@@ -35,3 +38,5 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 - 2026-12-02: S4 code in the Hermes theme, real run on the Mac done → review (Tester, UX/UI, Security).
 - 2026-12-02: Tester, UX/UI and Security passed at 0f90e82; PR #13 merged (S4 → done). Retro: `retro/2026-12-02-s4-chat-screen.md`.
 - 2026-12-02: Optimize P1 (#16, report only: Rust→DOM 4 ms), P2 (#17, report only: memory follows piece count), P3 (#18, CI apt from the Ubuntu archive, 26 s) passed review and merged (P1–P3 → done). Mirror fallback checked from config only, not by a simulated outage.
+- 2026-12-02: Owner asked to remove the blue window frame; Tester passed; PR #20 merged.
+- 2026-12-02: Owner: "improve ux and ui ก่อน". UX/UI audit (12 items) merged as PR #21. Owner chose all items: S5 polish (ready), S6 Markdown (draft, before S7), queue / steer renamed S7.

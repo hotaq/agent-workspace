@@ -1,6 +1,6 @@
 # S2: Rust talks to Codex
 
-Status: in-progress · Owner: Dev 2 · PR: — · Plan step: 2
+Status: review · Owner: Dev 2 · PR: #6 · Plan step: 2
 
 ## Goal
 The Rust side of the app can start `codex app-server`, send it one message, and get the full answer back. No screen yet: this is checked with tests and one manual run.
@@ -24,14 +24,19 @@ The Rust side of the app can start `codex app-server`, send it one message, and 
 The owner runs `codex login` once on this Mac. Agents never see or handle the sign-in.
 
 ## Tasks
-- [ ] Copy the generated schema files we use (Codex 0.169.0) into `src-tauri/codex-schema/0.169.0/`
-- [ ] Tests first: fake app-server (`src-tauri/tests/fake-codex.py`) and Rust tests for answer, typed errors, declined approvals, safe settings, no leftover process, requests that match the schema
-- [ ] `src-tauri/src/codex.rs`: `ask(program, text, timeout)`; read-only sandbox, approval `never`, shell/exec/browser/computer-use/plugins/apps/web search off, the user's MCP servers turned off, any approval request declined
-- [ ] One real run on this Mac (`cargo run --example ask`), numbers, README
+- [x] Copy the generated schema files we use (Codex 0.169.0) into `src-tauri/codex-schema/0.169.0/`
+- [x] Tests first: fake app-server (`src-tauri/tests/fake-codex.py`) and Rust tests for answer, typed errors, declined approvals, safe settings, no leftover process, requests that match the schema
+- [x] `src-tauri/src/codex.rs`: `ask(program, text, timeout)`; read-only sandbox, approval `never`, shell/exec/browser/computer-use/plugins/apps/web search off, the user's MCP servers turned off, code-mode host and shell snapshot off too, any approval request declined, current UTC time passed in `developerInstructions` (Codex has no tools to read a clock)
+- [x] One real run on this Mac (`cargo run --example ask`), numbers, README
 
 ## Numbers
 | Measure | Value | Source |
 |---|---|---|
+| CI build and test times | in the PR #6 description (no docs-only push after the PR, see the S1 retro) | CI |
+| App size change from S1 | 0 B: release binary still 3,187,616 B (the app does not call `codex::ask` until S3) | this Mac |
+| Memory with Codex running | app-server 40 MB footprint at peak (plus 31 MB for the short settings check before it, which has exited by then); caller 1.6 MB | this Mac, `footprint` every 0.2 s, once |
+| Time to answer | 18.8 s from the call to the full answer (two app-server starts + one model turn) | this Mac, one run |
+| Real run | "what time is it?" → "It's approximately **5:04 PM** in Bangkok." (Mac clock 17:04) | this Mac, `cargo run --example ask` |
 
 ## Reviews
 | Reviewer | Result | Commit | Link |
@@ -41,3 +46,4 @@ The owner runs `codex login` once on this Mac. Agents never see or handle the si
 - 2026-12-02: created (draft); waiting for the owner to approve and sign in to Codex
 - 2026-12-02: owner approved → ready
 - 2026-12-02: Dev 2 started → in-progress (branch `feat/s2-rust-codex`)
+- 2026-12-02: PR #6 opened → review (Tester, Security)

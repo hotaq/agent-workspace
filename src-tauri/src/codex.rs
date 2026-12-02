@@ -95,6 +95,27 @@ impl std::fmt::Display for CodexError {
 
 impl std::error::Error for CodexError {}
 
+impl CodexError {
+    /// A stable name for the screen to switch on (the message is for people)
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::NotInstalled => "not_installed",
+            Self::NotSignedIn => "not_signed_in",
+            Self::WrongVersion { .. } => "wrong_version",
+            Self::TextTooLong => "text_too_long",
+            Self::ProcessDied => "process_died",
+            Self::Timeout => "timeout",
+            Self::Stopped => "stopped",
+            Self::Busy => "busy",
+            Self::Closed => "closed",
+            Self::TurnFailed { .. } => "turn_failed",
+            Self::Rpc { .. } => "rpc",
+            Self::Unsafe(_) => "unsafe",
+            Self::Protocol(_) => "protocol",
+        }
+    }
+}
+
 /// Sends `text` to a fresh Codex app-server and returns the final answer.
 /// Every app-server started here is stopped before this returns.
 pub fn ask(program: &str, text: &str, timeout: Duration) -> Result<String, CodexError> {
@@ -194,10 +215,9 @@ impl Conversation {
             }
             server.answer(&turn_id, deadline, &mut on_piece)
         })();
-        if let Some(turn_id) = self.turn.lock().unwrap().take() {
-            if result == Err(CodexError::Timeout) {
-                self.interrupt(&turn_id); // do not leave Codex working on a turn nobody waits for
-            }
+        let turn_id = self.turn.lock().unwrap().take();
+        if let (Some(turn_id), Err(CodexError::Timeout)) = (turn_id, &result) {
+            self.interrupt(&turn_id); // do not leave Codex working on a turn nobody waits for
         }
         match result {
             Err(_) if self.closed.load(SeqCst) => Err(CodexError::Closed),
@@ -566,70 +586,9 @@ impl Drop for Server {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use crate::testkit::Fake;
 
-    /// A small `codex` stand-in: a shell script that runs tests/fake-codex.py in one mode.
-    struct Fake {
-        dir: PathBuf,
-    }
-
-    impl Fake {
-        fn new(mode: &str) -> Self {
-            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("aw-fake-codex-{}-{n}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
-            let py = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-codex.py");
-            let script = format!(
-                "#!/bin/sh\nFAKE_MODE={mode} FAKE_PID_FILE='{}' exec python3 '{}' \"$@\"\n",
-                dir.join("pids").display(),
-                py.display()
-            );
-            let bin = dir.join("codex");
-            std::fs::write(&bin, script).unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-            Self { dir }
-        }
-
-        fn ask(&self, timeout: Duration) -> Result<String, CodexError> {
-            self.ask_text("what time is it?", timeout)
-        }
-
-        fn ask_text(&self, text: &str, timeout: Duration) -> Result<String, CodexError> {
-            ask(self.dir.join("codex").to_str().unwrap(), text, timeout)
-        }
-
-        /// (pid, working folder) of every fake process started for this test
-        fn started(&self) -> Vec<(String, String)> {
-            let started = std::fs::read_to_string(self.dir.join("pids")).unwrap_or_default();
-            assert!(!started.trim().is_empty(), "the fake never started");
-            started.lines().map(|l| l.split_once(' ').unwrap()).map(|(p, c)| (p.into(), c.into())).collect()
-        }
-
-        fn assert_no_process(&self) {
-            for (pid, _) in self.started() {
-                let alive = Command::new("kill").args(["-0", &pid]).stderr(Stdio::null()).status().unwrap().success();
-                assert!(!alive, "fake app-server {pid} is still running");
-            }
-        }
-
-        /// Every fake process started for this test has exited and its private folder is gone.
-        fn assert_none_running(&self) {
-            self.assert_no_process();
-            for (_, cwd) in self.started() {
-                assert!(!Path::new(&cwd).exists(), "work folder {cwd} was left behind");
-            }
-        }
-    }
-
-    impl Drop for Fake {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    const SHORT: Duration = Duration::from_secs(10);
+    const SHORT: Duration = crate::testkit::SHORT;
 
     #[test]
     fn answers_and_declines_every_approval() {
@@ -736,13 +695,13 @@ mod tests {
     fn no_mcp_servers_means_one_start() {
         let fake = Fake::new("no_mcp");
         assert!(fake.ask(SHORT).is_ok());
-        let starts = std::fs::read_to_string(fake.dir.join("pids")).unwrap().lines().count();
+        let starts = fake.started().len();
         assert_eq!(starts, 1);
         fake.assert_none_running();
     }
 
     fn start(fake: &Fake) -> Arc<Conversation> {
-        Arc::new(Conversation::start(fake.dir.join("codex").to_str().unwrap(), SHORT).unwrap())
+        Arc::new(Conversation::start(&fake.program(), SHORT).unwrap())
     }
 
     /// Runs a slow turn on another thread; returns once its first piece arrived

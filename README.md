@@ -2,7 +2,7 @@
 
 An agent bot workspace of our own: a small app where AI agents take requests, use tools, remember things, and run on a schedule. The idea comes from OpenBot, but this is smaller and built from scratch. Good ideas from other projects get added one at a time.
 
-> Status: S2, the Rust side can ask Codex one question (no chat screen yet). Stack: a Tauri 2 desktop app in Rust that uses Codex first. Work goes one small step at a time (see `docs/progress.md`).
+> Status: S3, the Rust side holds a chat with Codex (turns, streamed answers, stop) behind Tauri commands; no chat screen yet (S4). Stack: a Tauri 2 desktop app in Rust that uses Codex first. Work goes one small step at a time (see `docs/progress.md`).
 
 ## Goals
 - An agent loop with basic tools that finishes the work it is given
@@ -34,6 +34,12 @@ Layout: `web/` is the page the window shows, `src-tauri/` is the Rust app, `test
 - The effective config is read back and checked before anything is sent to the model. Any approval request is declined.
 - Errors: not installed, not signed in, wrong version, message too long (64 KB), process stopped, timeout, failed turn (with Codex's error code), refused request (with a JSON-RPC code), unsafe settings. They never include text from Codex.
 - Try it: `cd src-tauri && cargo run --example ask -- "what time is it?"`
+- Chat: `codex::Conversation` keeps one app-server and one thread for many turns. `send(text, timeout, on_piece)` streams the answer piece by piece and returns the full text. `stop()` ends the running turn; the chat goes on. `close()` stops the process. One turn at a time (a second `send` gets `Busy`). Try it: `cargo run --example chat` (two turns, then a stopped one).
+- Tauri commands for the screen (S4), in `src-tauri/src/chat.rs`:
+  - `chat_start`, `chat_send { text }` (resolves with the full answer), `chat_stop`, `chat_close`.
+  - Events: `chat://piece` `{ item, text }`, `chat://done` `{ text }`, `chat://error` `{ kind, message }`.
+  - Errors are `{ kind, message }`, where `kind` is one of: `not_started`, `busy`, `stopped`, `closed`, `timeout`, `not_installed`, `not_signed_in`, `wrong_version`, `text_too_long`, `process_died`, `turn_failed`, `rpc`, `unsafe`, `protocol`.
+  - Codex is closed when the app exits.
 - The tests use a fake app-server (`src-tauri/tests/fake-codex.py`, needs `python3`) and never call Codex.
 - Message shapes come from `codex app-server generate-json-schema --out <dir>` for 0.169.0. The files we use are in `src-tauri/codex-schema/0.169.0/`, and the tests check our requests against them. For a new Codex version: generate the schema again, copy the same files to a new folder, update `CODEX_VERSION`, and run the tests.
 

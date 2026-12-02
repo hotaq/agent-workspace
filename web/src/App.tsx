@@ -1,7 +1,7 @@
 // The chat screen (spec.md, direction "1 เธรด"). The state machine is in docs/stories/S4-chat-screen.md.
 // Codex text is always rendered as React text, never as HTML.
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type Answer, type Api, type ErrorPayload, type PiecePayload, MAX_TEXT_BYTES, PIECE, byteLength, copyText, errorCopy, paragraphs, startingText, waitingText } from "./chat.ts";
+import { type Answer, type Api, type ErrorPayload, type PiecePayload, MAX_TEXT_BYTES, PIECE, byteLength, copyText, errorCopy, paragraphs, restartingText, startingText, waitingText } from "./chat.ts";
 
 type Phase = "starting" | "start_error" | "ready" | "working";
 type TurnState = "waiting" | "stream" | "done" | "stopped" | "error";
@@ -337,7 +337,7 @@ export function App({ api }: { api: Api }) {
             {turns.map((t) => (
               <TurnView key={t.id} turn={t} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} />
             ))}
-            {phase === "starting" && <p className="after starting">{startingText(now - startedAt)}</p>}
+            {phase === "starting" && <p className="after starting">{restartingText(now - startedAt)}</p>}
             {startError}
           </div>
         )}
@@ -357,21 +357,24 @@ export function App({ api }: { api: Api }) {
             value={text}
             disabled={!canType}
             aria-describedby="hint"
-            placeholder={phase === "starting" ? "รอ Codex เปิดเสร็จ" : phase === "start_error" ? "ส่งได้เมื่อเปิด Codex สำเร็จ" : "พิมพ์ข้อความ"}
+            placeholder={phase === "starting" ? "รอ Codex เปิดเสร็จ" : phase === "start_error" ? "ส่งได้เมื่อเปิด Codex สำเร็จ" : "ถาม Codex"}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={onKeyDown}
           />
           {working ? (
-            <button className="btn stop" type="button" aria-label="หยุด (Esc)" title="หยุด (Esc)" onClick={stop}>
-              <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="4" y="4" width="10" height="10" fill="currentColor" /></svg>
-            </button>
+            <>
+              <span className="spin" aria-hidden="true" />
+              <button className="btn stop" type="button" aria-label="หยุด (Esc)" title="หยุด (Esc)" onClick={stop}>
+                <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" fill="currentColor" /></svg>
+              </button>
+            </>
           ) : (
-            <button className="btn send" type="button" aria-label="ส่ง (Enter)" title="ส่ง (Enter)" disabled={!canSend} onClick={sendFromBox}>
+            <button className="btn send" type="button" aria-label="ส่ง (Enter)" title="ส่ง (Enter) · Shift+Enter ขึ้นบรรทัดใหม่" disabled={!canSend} onClick={sendFromBox}>
               <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V4M4 8.5L9 3.5l5 5" fill="none" stroke="currentColor" strokeWidth="2" /></svg>
             </button>
           )}
         </div>
-        <p className="hint" id="hint">
+        <p className={tooLong || busy ? "hint" : "hint sr"} id="hint">
           {tooLong ? "ข้อความยาวเกินไป ลองตัดให้สั้นลง"
             : busy ? "Codex ยังตอบรอบก่อนอยู่ ส่งได้เมื่อตอบเสร็จ"
             : working ? <>Esc หยุด<span> · พิมพ์ข้อความถัดไปรอไว้ได้</span></>

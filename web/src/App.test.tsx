@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { App } from "./App.tsx";
-import { type Api, PIECE, waitingText, startingText, errorCopy, paragraphs } from "./chat.ts";
+import { type Api, PIECE, waitingText, startingText, restartingText, errorCopy, paragraphs } from "./chat.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -123,7 +123,7 @@ describe("start", () => {
     expect($("main h2")!.textContent).toBe("ถาม Codex ได้เลย");
     expect($("main")!.textContent).toContain("ยังรันคำสั่งหรือแก้ไฟล์ในเครื่องไม่ได้");
     expect(document.activeElement).toBe(box());
-    expect(box().placeholder).toBe("พิมพ์ข้อความ");
+    expect(box().placeholder).toBe("ถาม Codex");
     expect($("button.send")!.getAttribute("aria-label")).toBe("ส่ง (Enter)");
   });
 
@@ -318,6 +318,7 @@ describe("busy and long text", () => {
     expect(host.querySelectorAll(".you")).toHaveLength(0);
     expect(box().value).toBe("hello");
     expect($(".hint")!.textContent).toBe("Codex ยังตอบรอบก่อนอยู่ ส่งได้เมื่อตอบเสร็จ");
+    expect($(".hint")!.className).toBe("hint"); // a warning: shown, not screen-reader only
     expect(alerts()).toHaveLength(0);
   });
 
@@ -326,11 +327,13 @@ describe("busy and long text", () => {
     await type("ก".repeat(21846)); // 3 bytes each: 65,538 bytes
     expect($<HTMLButtonElement>("button.send")!.disabled).toBe(true);
     expect($(".hint")!.textContent).toBe("ข้อความยาวเกินไป ลองตัดให้สั้นลง");
+    expect($(".hint")!.className).toBe("hint"); // a warning: shown
     await key(box(), { key: "Enter" });
     expect(tauri.count("chat_send")).toBe(0);
     await type("ก".repeat(21845)); // 65,535 bytes: fine
     expect($<HTMLButtonElement>("button.send")!.disabled).toBe(false);
     expect($(".hint")!.textContent).toBe("Enter ส่ง · Shift+Enter ขึ้นบรรทัดใหม่");
+    expect($(".hint")!.className).toBe("hint sr"); // key hint: screen readers only
   });
 
   test("text_too_long from Rust (backup): error in the turn, no action, text back in the box", async () => {
@@ -524,6 +527,7 @@ describe("helpers and style rules", () => {
     expect(waitingText(65_000)).toBe("กำลังรอคำตอบ · 1 นาที 5 วิ");
     expect(startingText(3_400)).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 3 วิ");
     expect(startingText(61_000)).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 1 นาที 1 วิ");
+    expect(restartingText(3_400)).toBe("กำลังเปิด Codex ใหม่ · 3 วิ");
   });
 
   test("paragraphs split on blank lines and keep single line breaks", () => {
@@ -548,14 +552,15 @@ describe("helpers and style rules", () => {
     expect(read("./tokens.css")).toMatch(/--font-label: "Oswald", "Noto Sans Thai Label", "Noto Sans Thai", sans-serif;/);
   });
 
-  test("buttons that cannot be pressed look it; icons keep the theme's square corners", () => {
+  test("buttons that cannot be pressed look it; Stop is a soft square in a white circle (theme-gray)", () => {
     const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
     const css = read("./app.css");
-    for (const sel of [".send:disabled", ".act:disabled"]) {
-      const rule = css.match(new RegExp(sel.replace(".", "\\.") + "\\s*\\{([^}]*)\\}"));
-      expect(rule?.[1], sel).toMatch(/background: transparent;.*color: var\(--ink-2\);.*box-shadow: inset 0 0 0 1px var\(--edge\)/);
-    }
-    expect(read("./App.tsx")).not.toMatch(/\brx=/);
+    const rule = (sel: string) => css.match(new RegExp(sel.replaceAll(".", "\\.") + "\\s*\\{([^}]*)\\}"))?.[1];
+    expect(rule(".act:disabled"), ".act:disabled").toMatch(/background: transparent;.*color: var\(--ink-2\);.*box-shadow: inset 0 0 0 1px var\(--edge\)/);
+    expect(rule(".send:disabled"), ".send:disabled").toMatch(/background: var\(--soft\);.*color: var\(--ink-2\);/);
+    expect(rule(".btn")).toMatch(/width: var\(--round\);.*height: var\(--round\);.*border-radius: var\(--r-round\);/);
+    expect(read("./App.tsx")).toMatch(/<rect x="5" y="5" width="8" height="8" rx="1.5"/);
+    expect(css).toContain("@media (prefers-reduced-motion: reduce) { .spin::after { animation: none; } }"); // the one motion stops
   });
 });
 
@@ -731,18 +736,19 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     expect(label.textContent).toBe("ถึง Codex");
     expect(label.htmlFor).toBe(box().id);
     const hint = $(".box")!.nextElementSibling!;
-    expect(hint.className).toBe("hint");
+    expect(hint.className).toBe("hint sr"); // theme-gray: key hints are for screen readers; the button title shows them
     expect(hint.textContent).toBe("Enter ส่ง · Shift+Enter ขึ้นบรรทัดใหม่");
     expect(box().getAttribute("aria-describedby")).toBe(hint.id);
     expect(host.querySelector(".row")).toBeNull();
     await sendText("q");
-    expect([...$(".box")!.children].map((e) => e.className).at(-1)).toBe("btn stop");
+    expect([...$(".box")!.children].map((e) => e.className).slice(-2)).toEqual(["spin", "btn stop"]);
+    expect($(".spin")!.getAttribute("aria-hidden")).toBe("true"); // the header status says กำลังตอบ
     expect($(".box")!.nextElementSibling!.textContent).toBe("Esc หยุด · พิมพ์ข้อความถัดไปรอไว้ได้");
   });
 
-  test("5: empty and starting sit just above the text box; the title uses the narrow-window size", () => {
+  test("5: empty and starting sit just above the text box; one title size at every width", () => {
     expect(rule(".col.blank")).toMatch(/justify-content: flex-end;/);
-    expect(rule(".blank > h2")).toMatch(/var\(--title-size-narrow\)/);
+    expect(rule(".blank > h2")).toMatch(/var\(--title-size\)/);
   });
 
   test("6: the new empty-view copy", async () => {
@@ -763,7 +769,7 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     expect($(".box")!.className).toBe("box");
     await sendText("q");
     expect($(".box")!.className).toBe("box");
-    expect(rule(".box.off")).toMatch(/background: transparent;.*border-style: dashed;/);
+    expect(rule(".box.off")).toMatch(/background: transparent;.*border: 1px dashed var\(--edge\);/);
   });
 
   test("8: the status names its phase for the square: working = ink, start error = err, others = ink-2", async () => {
@@ -805,9 +811,9 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     await tauri.reject("chat_send", "process_died");
     expect($(".starting")).toBeNull();
     await click(alerts()[0].querySelector("button"));
-    expect($(".starting")!.textContent).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 0 วิ");
+    expect($(".starting")!.textContent).toBe("กำลังเปิด Codex ใหม่ · 0 วิ"); // no title in the chat, so the line says it (S5 note)
     await act(async () => vi.advanceTimersByTime(3000));
-    expect($(".starting")!.textContent).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 3 วิ");
+    expect($(".starting")!.textContent).toBe("กำลังเปิด Codex ใหม่ · 3 วิ");
     expect($(".col")!.lastElementChild).toBe($(".starting")); // under the last turn
     await tauri.resolve("chat_start");
     expect($(".starting")).toBeNull();
@@ -975,9 +981,9 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     });
   });
 
-  test("12: your message block is the dim blue the owner chose (B), through tokens", () => {
+  test("12: your message block is a soft block through tokens (theme-gray: the box gray)", () => {
     expect(rule(".you")).toMatch(/background: var\(--you-bg\);.*color: var\(--you-ink\);/);
     const tokens = read("./tokens.css");
-    for (const t of ["--you-soft: #24246a;", "--you-bg: var(--you-soft);", "--you-ink: var(--ink);"]) expect(tokens).toContain(t);
+    for (const t of ["--you-soft: #2c2c2e;", "--you-bg: var(--you-soft);", "--you-ink: var(--ink);"]) expect(tokens).toContain(t);
   });
 });

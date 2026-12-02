@@ -55,6 +55,8 @@ export const waitingText = (ms: number) => `กำลังรอคำตอบ
 
 /** "พิมพ์ได้เมื่อเปิดเสร็จ · N วิ" while Codex starts */
 export const startingText = (ms: number) => `พิมพ์ได้เมื่อเปิดเสร็จ · ${elapsed(ms)}`;
+/** In the chat, under the last turn: no "กำลังเปิด Codex" title there, so the line says it */
+export const restartingText = (ms: number) => `กำลังเปิด Codex ใหม่ · ${elapsed(ms)}`;
 
 /** Puts text on the clipboard (web API, no Tauri permission); rejects when the system refuses */
 export const copyText = (text: string) => navigator.clipboard.writeText(text);

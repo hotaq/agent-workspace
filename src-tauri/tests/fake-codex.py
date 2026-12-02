@@ -2,7 +2,7 @@
 """Fake `codex app-server` for the Rust tests: JSON-RPC lines on stdin/stdout, no network, no model.
 
 FAKE_MODE picks the behaviour: ok | not_signed_in | old_version | die | hang | noread | fail | secret_rpc |
-hooks_on | bad_config | dotted_mcp | no_mcp.
+hooks_on | bad_config | dotted_mcp | no_mcp | chatty.
 FAKE_PID_FILE gets this process id and its working folder appended, so tests can check nothing is left behind.
 """
 import json, os, sys, time
@@ -52,6 +52,9 @@ def turn(req):
         sys.exit(3)
     if mode == "hang":
         time.sleep(3600)
+    if mode == "chatty":
+        while True:  # pieces forever, the turn never completes
+            send({"method": "item/agentMessage/delta", "params": {"threadId": "t1", "turnId": "u1", "itemId": "m1", "delta": "la "}})
     if mode == "fail":
         error = {"message": SECRET, "additionalDetails": SECRET, "codexErrorInfo": "usageLimitExceeded"}
         send({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "u1", "status": "failed", "items": [], "error": error}}})

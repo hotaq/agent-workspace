@@ -313,11 +313,7 @@ impl Server {
     /// The next message from the server; approval requests are answered (declined) on the way.
     fn next(&mut self, deadline: Instant) -> Result<Value, CodexError> {
         loop {
-            let wait = deadline.saturating_duration_since(Instant::now());
-            let msg = self.lines.recv_timeout(wait).map_err(|e| match e {
-                RecvTimeoutError::Timeout => CodexError::Timeout,
-                RecvTimeoutError::Disconnected => CodexError::ProcessDied,
-            })?;
+            let msg = recv(&self.lines, deadline)?;
             match (msg.get("id"), msg.get("method").and_then(Value::as_str)) {
                 (Some(id), Some(method)) => {
                     let reply = match decline(method) {
@@ -395,6 +391,16 @@ impl Server {
             }
         }
     }
+}
+
+/// One message from the reader thread, or `Timeout` once the deadline has passed, even when more messages
+/// are waiting (`recv_timeout(0)` would still hand them out, so a Codex that never stops talking could run forever).
+fn recv(lines: &Receiver<Value>, deadline: Instant) -> Result<Value, CodexError> {
+    let wait = deadline.checked_duration_since(Instant::now()).ok_or(CodexError::Timeout)?;
+    lines.recv_timeout(wait).map_err(|e| match e {
+        RecvTimeoutError::Timeout => CodexError::Timeout,
+        RecvTimeoutError::Disconnected => CodexError::ProcessDied,
+    })
 }
 
 impl Drop for Server {
@@ -578,6 +584,26 @@ mod tests {
         assert!(fake.ask(SHORT).is_ok());
         let starts = std::fs::read_to_string(fake.dir.join("pids")).unwrap().lines().count();
         assert_eq!(starts, 1);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn deadline_wins_over_a_full_queue() {
+        let (tx, rx) = mpsc::channel();
+        for _ in 0..10 {
+            tx.send(json!({ "method": "item/agentMessage/delta" })).unwrap();
+        }
+        let past = Instant::now() - Duration::from_millis(1);
+        assert_eq!(recv(&rx, past), Err(CodexError::Timeout));
+        assert!(recv(&rx, Instant::now() + SHORT).is_ok());
+    }
+
+    #[test]
+    fn a_codex_that_never_stops_talking_still_times_out() {
+        let fake = Fake::new("chatty");
+        let started = Instant::now();
+        assert_eq!(fake.ask(Duration::from_secs(2)), Err(CodexError::Timeout));
+        assert!(started.elapsed() < Duration::from_secs(5));
         fake.assert_none_running();
     }
 

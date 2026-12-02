@@ -11,17 +11,25 @@ label[for] { cursor: pointer; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .label { font-family: var(--font-label); font-weight: var(--label-weight); font-stretch: var(--label-stretch); letter-spacing: var(--label-tracking); }
 
-header { display: flex; align-items: baseline; gap: 12px; padding: 10px var(--side); border-bottom: 1px solid var(--rule); }
-header h1 { font: var(--name-weight) var(--name-size) / 1.2 var(--font-display); margin: 0; }
-.status { margin: 0 0 0 auto; font-size: var(--text-small); line-height: 1.4; color: var(--ink-2); }
+header { position: relative; display: flex; align-items: baseline; gap: 12px; padding: 10px var(--side); border-bottom: 1px solid var(--rule); }
+header h1 { font: var(--name-weight) var(--name-size) / 1.2 var(--font-display); margin: 0; color: var(--ink-2); }
+/* The status is what you look for: ink, with a square like the stream mark (working = ink, start error = err, others = ink-2) */
+.status { margin: 0 0 0 auto; font-size: var(--text-small); line-height: 1.4; color: var(--ink); }
+.status::before { content: ""; display: inline-block; width: var(--status-mark); height: var(--status-mark); margin-right: 8px; vertical-align: .05em; background: var(--ink-2); }
+.status[data-phase="working"]::before { background: var(--ink); }
+.status[data-phase="start_error"]::before { background: var(--err); }
+/* The question of the turn you read, once it scrolled away: one line over the top of the text (it never pushes the text) */
+.ask { position: absolute; top: 100%; left: 0; right: 0; z-index: 1; padding: 4px var(--side); background: var(--bg); border-bottom: 1px solid var(--rule); }
+.ask p { max-width: var(--column); margin: 0 auto; font-size: var(--text-meta); color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 main { flex: 1; overflow-y: auto; padding: 24px var(--side) 16px; }
 .col { max-width: var(--column); margin: 0 auto; }
-.col.blank { min-height: 100%; display: flex; flex-direction: column; justify-content: center; }
-.blank > h2 { font: var(--title-weight) var(--title-size) / var(--title-leading) var(--font-display); font-stretch: var(--title-stretch); margin: 0 0 12px; }
-.blank > p { margin: 0 0 4px; color: var(--ink-2); }
+/* Empty and starting: the intro sits just above the text box */
+.col.blank { min-height: 100%; display: flex; flex-direction: column; justify-content: flex-end; padding-bottom: 8px; }
+.blank > h2 { font: var(--title-weight) var(--title-size-narrow) / var(--title-leading) var(--font-display); font-stretch: var(--title-stretch); margin: 0 0 12px; }
+.blank > p { margin: 0 0 4px; font-size: var(--text-meta); color: var(--ink-2); }
 
-.you { margin: 0 0 var(--gap-you) auto; width: fit-content; max-width: var(--you-width); background: var(--you); color: var(--on-you); padding: 9px 14px; border-radius: var(--r-write); white-space: pre-wrap; overflow-wrap: anywhere; }
+.you { margin: 0 0 var(--gap-you) auto; width: fit-content; max-width: var(--you-width); background: var(--you-bg); color: var(--you-ink); padding: 9px 14px; border-radius: var(--r-write); white-space: pre-wrap; overflow-wrap: anywhere; }
 .codex { margin: 0 0 var(--gap-answer); }
 .codex p { margin: 0 0 var(--gap-para); white-space: pre-wrap; overflow-wrap: anywhere; }
 .codex p:last-child { margin: 0; }
@@ -30,11 +38,15 @@ main { flex: 1; overflow-y: auto; padding: 24px var(--side) 16px; }
 .codex .after { margin-top: 10px; }
 .codex .wait:only-child, .codex .after:only-child { margin-top: 0; }
 .note { margin: 0 0 var(--gap-you); } /* Codex was started again: a line before the turn */
+.copy { min-height: var(--control-small); margin-top: 10px; padding: 0 10px; border-radius: var(--r-control); background: transparent; color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--edge); font-size: var(--text-small); }
+.copy:hover { color: var(--ink); background: var(--outline-hover); }
+.copy:active { background: var(--outline-active); }
 
 .err { border: 1px solid var(--err-border); border-radius: var(--r-control); padding: 12px 14px; background: var(--surface); margin-top: var(--gap-para); }
 .err:first-child { margin-top: 0; }
-.err h2 { display: flex; gap: 8px; align-items: center; font: var(--w-bold) var(--text) / 1.5 var(--font-text); margin: 0 0 2px; }
-.err h2 svg { width: var(--icon); height: var(--icon); flex: none; }
+/* Not a flex row: WebKit broke a flex title early ("… 2 / นาที"); the icon sits in the line instead */
+.err h2 { font: var(--w-bold) var(--text) / 1.5 var(--font-text); margin: 0 0 2px; }
+.err h2 svg { display: inline-block; width: var(--icon); height: var(--icon); margin-right: 8px; vertical-align: -3px; }
 .err p { margin: 0 0 10px; color: var(--ink-2); }
 .err p:last-child { margin: 0; }
 code { font: var(--w-bold) var(--text-meta) var(--font-text); background: var(--code-bg); padding: 1px 6px; border-radius: var(--r-code); color: var(--ink); }
@@ -43,22 +55,22 @@ code { font: var(--w-bold) var(--text-meta) var(--font-text); background: var(--
 .act:active { background: var(--primary-active); }
 .act:disabled { background: transparent; color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--edge); }
 
-footer { padding: 0 var(--side) 14px; }
-.jump-wrap { max-width: var(--column); margin: 0 auto 8px; display: flex; justify-content: center; }
-.jump-wrap[hidden] { display: none; }
-.jump { min-height: var(--control); padding: 0 14px; border-radius: var(--r-control); background: var(--outline-bg); color: var(--ink); box-shadow: inset 0 0 0 1px var(--edge); font-size: var(--text-meta); font-weight: var(--w-bold); }
+/* The jump button floats over the end of the text: it takes no space, so the text never moves when it shows */
+footer { position: relative; padding: 0 var(--side) 14px; }
+.jump-wrap { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 8px; display: flex; justify-content: center; pointer-events: none; }
+.jump { pointer-events: auto; min-height: var(--control); padding: 0 14px; border-radius: var(--r-control); background: var(--outline-bg); color: var(--ink); box-shadow: inset 0 0 0 1px var(--edge); font-size: var(--text-meta); font-weight: var(--w-bold); }
 .jump:hover { background: var(--outline-hover); }
 .jump:active { background: var(--outline-active); }
-.box { max-width: var(--column); margin: 0 auto; border: 1px solid var(--edge); border-radius: var(--r-write); background: var(--surface); padding: 8px 8px 8px 14px; }
+/* One row: text box and button; the label is for screen readers, the hint sits under the box */
+.box { display: flex; align-items: flex-end; gap: 10px; max-width: var(--column); margin: 0 auto; border: 1px solid var(--edge); border-radius: var(--r-write); background: var(--surface); padding: 8px 8px 8px 14px; }
+.box.off { background: transparent; border-style: dashed; } /* starting or start error: you cannot type yet */
 .box:focus-within { outline: var(--ring) solid var(--focus); outline-offset: 1px; }
 /* the ring is on the whole box, never on the text area inside it (beats the global :focus-visible) */
 .box textarea:focus-visible { outline: none; }
-textarea { display: block; width: 100%; font: inherit; color: var(--ink); background: transparent; border: 0; padding: 4px 0; min-height: 30px; max-height: var(--box-max); resize: none; outline: none; overflow-y: hidden; }
+textarea { display: block; flex: 1; min-width: 0; font: inherit; color: var(--ink); background: transparent; border: 0; padding: 10px 0; min-height: var(--control); max-height: var(--box-max); resize: none; outline: none; overflow-y: hidden; }
 textarea::placeholder { color: var(--ink-2); }
 textarea:disabled { cursor: not-allowed; }
-.row { display: flex; align-items: center; gap: 10px; }
-.row label { font-size: var(--text-small); color: var(--ink); }
-.hint { font-size: var(--text-small); color: var(--ink-2); margin: 0; flex: 1; }
+.hint { max-width: var(--column); margin: 6px auto 0; font-size: var(--text-small); color: var(--ink-2); }
 .btn { width: var(--control); height: var(--control); border-radius: var(--r-control); display: inline-grid; place-items: center; flex: none; }
 .btn svg { width: var(--icon); height: var(--icon); }
 .send { background: var(--primary); color: var(--primary-ink); }
@@ -70,8 +82,7 @@ textarea:disabled { cursor: not-allowed; }
 .stop:active { background: var(--stop-active); }
 
 @media (max-width: 560px) {
-  header, main, footer { padding-left: var(--side-narrow); padding-right: var(--side-narrow); }
+  header, main, footer, .ask { padding-left: var(--side-narrow); padding-right: var(--side-narrow); }
   .you { max-width: var(--you-width-narrow); }
   .hint span { display: none; }
-  .blank > h2 { font-size: var(--title-size-narrow); }
 }

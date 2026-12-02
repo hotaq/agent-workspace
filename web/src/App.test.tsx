@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { App } from "./App.tsx";
-import { type Api, PIECE, waitingText, errorCopy, paragraphs } from "./chat.ts";
+import { type Api, PIECE, waitingText, startingText, errorCopy, paragraphs } from "./chat.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -56,7 +56,13 @@ let tauri: ReturnType<typeof fakeTauri>;
 const $ = <T extends Element = HTMLElement>(sel: string) => host.querySelector<T>(sel);
 const box = () => $<HTMLTextAreaElement>("textarea")!;
 const status = () => $("header .status")!.textContent;
-const answers = () => [...host.querySelectorAll(".codex")].map((c) => c.textContent);
+/** Each answer as read, without the copy button and its status line */
+const answers = () =>
+  [...host.querySelectorAll(".codex")].map((c) => {
+    const copy = c.cloneNode(true) as Element;
+    copy.querySelectorAll("button.copy, .copy + [role=status]").forEach((e) => e.remove());
+    return copy.textContent;
+  });
 const alerts = () => [...host.querySelectorAll('[role="alert"]')];
 
 async function mount() {
@@ -512,10 +518,12 @@ describe("scrolling while streaming", () => {
 });
 
 describe("helpers and style rules", () => {
-  test("waiting time format", () => {
+  test("waiting and starting time format", () => {
     expect(waitingText(0)).toBe("กำลังรอคำตอบ · 0 วิ");
     expect(waitingText(59_999)).toBe("กำลังรอคำตอบ · 59 วิ");
     expect(waitingText(65_000)).toBe("กำลังรอคำตอบ · 1 นาที 5 วิ");
+    expect(startingText(3_400)).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 3 วิ");
+    expect(startingText(61_000)).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 1 นาที 1 วิ");
   });
 
   test("paragraphs split on blank lines and keep single line breaks", () => {
@@ -674,5 +682,302 @@ describe("found in review (Tester, ab5e3cf and 853b28f)", () => {
     await click(send);
     expect(tauri.count("chat_send")).toBe(1);
     expect(document.activeElement).toBe(box());
+  });
+});
+
+describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audit.md)", () => {
+  const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
+  /** The body of one CSS rule, by its exact selector */
+  const rule = (sel: string) => {
+    const m = read("./app.css").match(new RegExp("(?:^|\\n|\\}\\s*)" + sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*\\{([^}]*)\\}"));
+    expect(m, sel).not.toBeNull();
+    return m![1];
+  };
+  /** Gives an element a fake box on screen */
+  const rect = (el: Element, top: number, height: number) =>
+    Object.defineProperty(el, "getBoundingClientRect", { configurable: true, value: () => ({ top, bottom: top + height, height, left: 0, right: 0, width: 0, x: 0, y: top }) });
+  const scroll = async () => act(async () => $("main")!.dispatchEvent(new Event("scroll")));
+
+  test("1: the error title is not a flex row, so WebKit wraps it like text; the icon sits in the line", () => {
+    expect(rule(".err h2")).not.toMatch(/display:\s*flex/);
+    expect(rule(".err h2 svg")).toMatch(/display: inline-block;/);
+  });
+
+  test("2: the jump button floats over the footer, so showing it never moves the text (measured: docs/stories/S5-polish.md)", () => {
+    expect(rule("footer")).toMatch(/position: relative;/);
+    expect(rule(".jump-wrap")).toMatch(/position: absolute;.*bottom: 100%;/);
+    expect(rule(".jump-wrap")).toMatch(/pointer-events: none;/); // the empty sides never block a click on the text
+    expect(rule(".jump")).toMatch(/pointer-events: auto;/);
+  });
+
+  test("2: the jump button stays before the text box in Tab order", async () => {
+    await ready();
+    await sendText("q");
+    await act(async () => {
+      Object.defineProperty($("main")!, "scrollHeight", { configurable: true, get: () => 1000 });
+      Object.defineProperty($("main")!, "clientHeight", { configurable: true, get: () => 400 });
+    });
+    $("main")!.scrollTop = 0;
+    await scroll();
+    const order = [...host.querySelectorAll("footer button, footer textarea")].map((e) => e.className || e.tagName);
+    expect(order).toEqual(["jump", "TEXTAREA", "btn stop"]);
+  });
+
+  test("4: one row: text box and button together; the hint under the box; ถึง Codex is a screen reader label", async () => {
+    await ready();
+    const inBox = [...$(".box")!.children].map((e) => e.tagName + "." + e.className);
+    expect(inBox).toEqual(["LABEL.sr", "TEXTAREA.", "BUTTON.btn send"]);
+    const label = $<HTMLLabelElement>(".box label")!;
+    expect(label.textContent).toBe("ถึง Codex");
+    expect(label.htmlFor).toBe(box().id);
+    const hint = $(".box")!.nextElementSibling!;
+    expect(hint.className).toBe("hint");
+    expect(hint.textContent).toBe("Enter ส่ง · Shift+Enter ขึ้นบรรทัดใหม่");
+    expect(box().getAttribute("aria-describedby")).toBe(hint.id);
+    expect(host.querySelector(".row")).toBeNull();
+    await sendText("q");
+    expect([...$(".box")!.children].map((e) => e.className).at(-1)).toBe("btn stop");
+    expect($(".box")!.nextElementSibling!.textContent).toBe("Esc หยุด · พิมพ์ข้อความถัดไปรอไว้ได้");
+  });
+
+  test("5: empty and starting sit just above the text box; the title uses the narrow-window size", () => {
+    expect(rule(".col.blank")).toMatch(/justify-content: flex-end;/);
+    expect(rule(".blank > h2")).toMatch(/var\(--title-size-narrow\)/);
+  });
+
+  test("6: the new empty-view copy", async () => {
+    await ready();
+    expect([...host.querySelectorAll(".blank > p")].map((p) => p.textContent)).toEqual([
+      "Codex ตอบเป็นข้อความเท่านั้น ยังรันคำสั่งหรือแก้ไฟล์ในเครื่องไม่ได้",
+      "แชตนี้ไม่ถูกบันทึก ปิดแอปแล้วจะหายไป · ข้อความแรกอาจรอนานกว่าปกติ",
+    ]);
+  });
+
+  test("7: a text box you cannot type in looks it (starting, start error), not while ready or working", async () => {
+    await mount();
+    expect($(".box")!.className).toBe("box off");
+    await tauri.reject("chat_start", "not_installed");
+    expect($(".box")!.className).toBe("box off");
+    await click(alerts()[0].querySelector("button"));
+    await tauri.resolve("chat_start");
+    expect($(".box")!.className).toBe("box");
+    await sendText("q");
+    expect($(".box")!.className).toBe("box");
+    expect(rule(".box.off")).toMatch(/background: transparent;.*border-style: dashed;/);
+  });
+
+  test("8: the status names its phase for the square: working = ink, start error = err, others = ink-2", async () => {
+    await mount();
+    const phase = () => $("header .status")!.getAttribute("data-phase");
+    expect(phase()).toBe("starting");
+    await tauri.reject("chat_start", "not_installed");
+    expect(phase()).toBe("start_error");
+    await click(alerts()[0].querySelector("button"));
+    await tauri.resolve("chat_start");
+    expect(phase()).toBe("ready");
+    await sendText("q");
+    expect(phase()).toBe("working");
+    expect(rule(".status::before")).toMatch(/width: var\(--status-mark\);.*height: var\(--status-mark\);.*background: var\(--ink-2\);/);
+    expect(rule('.status[data-phase="working"]::before')).toMatch(/background: var\(--ink\);/);
+    expect(rule('.status[data-phase="start_error"]::before')).toMatch(/background: var\(--err\);/);
+    expect(rule(".status")).toMatch(/color: var\(--ink\);/);
+    expect(rule("header h1")).toMatch(/color: var\(--ink-2\);/);
+    expect(read("./tokens.css")).toMatch(/--status-mark: 8px;/);
+  });
+
+  test("9: starting counts seconds like waiting, and starts from 0 again on each start", async () => {
+    await mount();
+    const line = () => $(".blank > p")!.textContent;
+    expect(line()).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 0 วิ");
+    await act(async () => vi.advanceTimersByTime(3000));
+    expect(line()).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 3 วิ");
+    await tauri.reject("chat_start", "not_installed");
+    await act(async () => vi.advanceTimersByTime(5000));
+    await click(alerts()[0].querySelector("button"));
+    expect(line()).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 0 วิ");
+    await act(async () => vi.advanceTimersByTime(65_000));
+    expect(line()).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 1 นาที 5 วิ");
+  });
+
+  test("9: starting again in a chat (after process_died) counts seconds under the transcript", async () => {
+    await ready();
+    await sendText("q");
+    await tauri.reject("chat_send", "process_died");
+    expect($(".starting")).toBeNull();
+    await click(alerts()[0].querySelector("button"));
+    expect($(".starting")!.textContent).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 0 วิ");
+    await act(async () => vi.advanceTimersByTime(3000));
+    expect($(".starting")!.textContent).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 3 วิ");
+    expect($(".col")!.lastElementChild).toBe($(".starting")); // under the last turn
+    await tauri.resolve("chat_start");
+    expect($(".starting")).toBeNull();
+  });
+
+  test("10: the question of the turn being read sticks under the header once it scrolled out of view", async () => {
+    await ready();
+    await sendText("first question\nwith a second line");
+    await tauri.resolve("chat_send", "a1");
+    await sendText("second question");
+    await tauri.resolve("chat_send", "a2");
+    const [q1, q2] = [...host.querySelectorAll(".you")];
+    const [a1, a2] = [...host.querySelectorAll(".codex")];
+    /** A turn on screen: its question (30 px) at `top`, then its answer */
+    const place = (q: Element, a: Element, top: number, answer: number) => (rect(q, top, 30), rect(a, top + 30, answer));
+    const ask = () => $(".ask");
+    rect($("main")!, 50, 400); // the bar is 34 px: it covers 50..84
+    place(q1, a1, 60, 200); // both questions in view
+    place(q2, a2, 320, 200);
+    await scroll();
+    expect(ask()).toBeNull();
+    place(q1, a1, -200, 400); // the first one scrolled away, its answer is at the top
+    place(q2, a2, 260, 200);
+    await scroll();
+    expect(ask()!.textContent).toBe("first question\nwith a second line");
+    expect(ask()!.getAttribute("aria-hidden")).toBe("true"); // the question is in the transcript already
+    place(q1, a1, -400, 470); // the first answer's copy button reaches the bar: nothing sticks
+    place(q2, a2, 130, 200);
+    rect(a1.querySelector("button.copy")!, 68, 32);
+    await scroll();
+    expect(ask()).toBeNull();
+    place(q1, a1, -450, 470); // the second question is under the bar: nothing sticks, so it is never covered
+    place(q2, a2, 70, 200);
+    rect(a1.querySelector("button.copy")!, 18, 32); // the copy button is above the view now
+    await scroll();
+    expect(ask()).toBeNull();
+    place(q1, a1, -600, 470); // reading the second answer
+    place(q2, a2, -100, 400);
+    await scroll();
+    expect(ask()!.textContent).toBe("second question");
+    place(q1, a1, 60, 200); // back at the top
+    place(q2, a2, 320, 200);
+    await scroll();
+    expect(ask()).toBeNull();
+  });
+
+  test("10: the stuck question never covers a button of its answer, such as a turn error's action (Tester, 12487ff)", async () => {
+    await ready();
+    await sendText("question");
+    await tauri.piece("m1", "a long partial answer");
+    await tauri.reject("chat_send", "timeout");
+    rect($("main")!, 50, 400); // the bar covers 50..84
+    rect($(".you")!, -400, 30);
+    rect($(".codex")!, -370, 500); // the answer ends at 130, below the bar
+    const action = $(".act")!;
+    rect(action, 70, 44); // the action is half under the bar
+    await scroll();
+    expect($(".ask")).toBeNull();
+    rect(action, 84, 44); // just below the bar
+    await scroll();
+    expect($(".ask")!.textContent).toBe("question");
+    rect(action, 20, 44); // only partly scrolled away: still covered
+    await scroll();
+    expect($(".ask")).toBeNull();
+    rect(action, -10, 44); // gone above the view: nothing to cover
+    await scroll();
+    expect($(".ask")!.textContent).toBe("question");
+  });
+
+  test("10: the stuck question never covers the start error's action in a chat", async () => {
+    await ready();
+    await sendText("question");
+    await tauri.reject("chat_send", "process_died");
+    await click($(".act"));
+    await tauri.reject("chat_start", "not_installed");
+    rect($("main")!, 50, 400);
+    rect($(".you")!, -400, 30);
+    rect($(".codex")!, -370, 500);
+    const action = alerts().at(-1)!.querySelector("button")!;
+    expect(action.closest(".codex")).toBeNull(); // the start error sits after the turns, not in an answer
+    rect(action, 60, 44);
+    await scroll();
+    expect($(".ask")).toBeNull();
+    rect(action, 300, 44);
+    await scroll();
+    expect($(".ask")!.textContent).toBe("question");
+  });
+
+  test("10: the stuck question also follows a resize and new text, and is one short line over the text", async () => {
+    await ready();
+    await sendText("a question");
+    rect($("main")!, 50, 400);
+    rect($(".you")!, -500, 30);
+    rect($(".codex")!, -470, 900);
+    await tauri.piece("m1", "long answer"); // pinned to the bottom: the question went out of view
+    expect($(".ask")!.textContent).toBe("a question");
+    rect($(".you")!, 60, 30);
+    await act(async () => window.dispatchEvent(new Event("resize")));
+    expect($(".ask")).toBeNull();
+    expect(rule(".ask")).toMatch(/position: absolute;.*top: 100%;/); // over the text: it never pushes the text down
+    expect(rule(".ask p")).toMatch(/white-space: nowrap;.*overflow: hidden;.*text-overflow: ellipsis;/);
+    expect(rule("header")).toMatch(/position: relative;/);
+  });
+
+  describe("11: copy", () => {
+    let writeText: ReturnType<typeof vi.fn>;
+    beforeEach(() => {
+      writeText = vi.fn(() => Promise.resolve());
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    });
+    const copies = () => [...host.querySelectorAll<HTMLButtonElement>(".codex button.copy")];
+
+    test("not while waiting or streaming; under each finished answer; copies the whole answer", async () => {
+      await ready();
+      await sendText("q");
+      expect(copies()).toHaveLength(0);
+      await tauri.piece("m1", "Hello");
+      expect(copies()).toHaveLength(0);
+      await tauri.resolve("chat_send", "Hello\n\nworld");
+      await sendText("q2");
+      await tauri.resolve("chat_send", "second");
+      expect(copies().map((b) => b.textContent)).toEqual(["คัดลอก", "คัดลอก"]);
+      await click(copies()[0]);
+      expect(writeText).toHaveBeenCalledWith("Hello\n\nworld");
+      expect(copies()[0].textContent).toBe("คัดลอกแล้ว");
+      expect(copies()[1].textContent).toBe("คัดลอก");
+      expect($(".codex .sr[role=status]")!.textContent).toBe("คัดลอกแล้ว");
+      expect(tauri.calls.filter(([c]) => !["chat_start", "chat_send"].includes(c))).toEqual([]); // no Tauri command
+    });
+
+    test("the label goes back after 2 s; a refused copy says so", async () => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
+      await ready();
+      await sendText("q");
+      await tauri.resolve("chat_send", "answer");
+      await click(copies()[0]);
+      await act(async () => vi.advanceTimersByTime(2000));
+      expect(copies()[0].textContent).toBe("คัดลอก");
+      await click(copies()[0]); // copied again 1.8 s after the first: the label stays 2 s after the last copy
+      await act(async () => vi.advanceTimersByTime(1800));
+      await click(copies()[0]);
+      await act(async () => vi.advanceTimersByTime(1900));
+      expect(copies()[0].textContent).toBe("คัดลอกแล้ว");
+      await act(async () => vi.advanceTimersByTime(100));
+      expect(copies()[0].textContent).toBe("คัดลอก");
+      writeText.mockImplementationOnce(() => Promise.reject(new Error("denied")));
+      await click(copies()[0]);
+      expect(copies()[0].textContent).toBe("คัดลอกไม่ได้");
+    });
+
+    test("a stopped answer with text can be copied; a stop with no text, an error or busy has no copy", async () => {
+      await ready();
+      await sendText("a");
+      await tauri.piece("m1", "part");
+      await key(document.body, { key: "Escape" });
+      await tauri.reject("chat_send", "stopped");
+      expect(copies()).toHaveLength(1);
+      await sendText("b");
+      await key(document.body, { key: "Escape" });
+      await tauri.reject("chat_send", "stopped");
+      await sendText("c");
+      await tauri.piece("m1", "partial");
+      await tauri.reject("chat_send", "turn_failed");
+      expect(copies()).toHaveLength(1);
+    });
+  });
+
+  test("12: your message block is the dim blue the owner chose (B), through tokens", () => {
+    expect(rule(".you")).toMatch(/background: var\(--you-bg\);.*color: var\(--you-ink\);/);
+    const tokens = read("./tokens.css");
+    for (const t of ["--you-soft: #24246a;", "--you-bg: var(--you-soft);", "--you-ink: var(--ink);"]) expect(tokens).toContain(t);
   });
 });

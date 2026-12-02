@@ -14,11 +14,14 @@ A Rust module that starts `codex app-server`, sends one message, and returns the
 
 Done when: tests pass in CI; one real run on this Mac answers "what time is it?"; Tester and Security sign off.
 
-## Step 3: a chat screen
-Type a message, see Codex's answer appear as it streams in.
+## Step 3: chat logic in Rust (no screen)
+Multi-turn conversations with Codex, answers streamed as events, a stop that ends the turn, and Tauri commands and events that a screen can use later. Checked with tests and a small command-line example.
+
+## Step 4: a chat screen
+UX/UI designs it first; then type a message and see Codex's answer appear as it streams in, using the S3 commands.
 
 ## Later (not planned in detail yet)
-Saving chats on this computer, approving commands Codex wants to run, memory, scheduled tasks, several agents, other models, a chat channel. We pick the next one after Step 3.
+Saving chats on this computer, approving commands Codex wants to run, memory, scheduled tasks, several agents, other models, a chat channel. We pick the next one after Step 4.
 
 ## Before Step 2
 The owner signs in to Codex once on this Mac with `codex login`. Agents never see or handle the sign-in.

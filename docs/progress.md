@@ -8,10 +8,10 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 | [S1](stories/S1-empty-app.md) | An empty Tauri 2 app that builds, with CI | done | Dev 2 | #4, #5 | 2026-12-02 |
 | [S2](stories/S2-rust-codex.md) | Rust talks to Codex (`codex app-server`) | done | Dev 2 | #6, #7 | 2026-12-02 |
 | [S3](stories/S3-chat-logic.md) | Chat logic in Rust: turns, streaming, stop, Tauri commands | done | Dev 2 | #9, #10 | 2026-12-02 |
-| [S4](stories/S4-chat-screen.md) | A chat screen with streamed answers | draft | UX/UI, then Dev 2 | — | 2026-12-02 |
+| [S4](stories/S4-chat-screen.md) | A chat screen with streamed answers | in-progress | UX/UI, then Dev 2 | design draft | 2026-12-02 |
 
 ## Waiting on the owner
-- Approve S4 (chat screen): say "เริ่ม S4".
+- Pick one of 3 chat screen directions (A สลิป, B หน้าปัด, C ขอบหน้า): `design/S4-chat/README.md`.
 
 ## Log
 - 2026-12-02: Repo opened. First TypeScript CLI plan stopped by the owner; stack changed to Tauri 2 + Rust + Codex. Workflow and progress tracking added.
@@ -26,3 +26,4 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 - 2026-12-02: Dev 2 started S3 (S3 → in-progress).
 - 2026-12-02: S3 PR #9 opened (S3 → review).
 - 2026-12-02: Security (round 4) and Tester passed at a7e4d07; PR #9 merged (S3 → done). Open: CI apt time (the .deb cache was dropped for safety) → Optimize later. Retro: `retro/2026-12-02-s3-chat-logic.md`.
+- 2026-12-02: owner approved design start for S4 (S4 → in-progress); UX/UI drew 3 directions on `design/s4-chat`.

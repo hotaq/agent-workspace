@@ -1,6 +1,6 @@
 # S4: A chat screen with streamed answers
 
-Status: draft · Owner: UX/UI (design), then Dev 2 · PR: — · Plan step: 4
+Status: in-progress · Owner: UX/UI (design), then Dev 2 · PR: design draft (this branch) · Plan step: 4
 
 ## Goal
 The owner opens the app, types a message, and sees Codex's answer appear as it streams in. One conversation, nothing saved yet.
@@ -22,7 +22,10 @@ The owner opens the app, types a message, and sees Codex's answer appear as it s
 - Settings screen, themes, other models
 
 ## Tasks
-- [ ] Filled in when work starts
+- [x] UX/UI: 3 directions with mockups for every state, screenshots, contrast and Delivery Gate (`docs/design/S4-chat/README.md`)
+- [ ] Owner picks a direction
+- [ ] UX/UI: full spec for the chosen direction
+- [ ] Dev 2: build the screen
 
 ## Numbers
 | Measure | Value | Source |
@@ -35,3 +38,4 @@ The owner opens the app, types a message, and sees Codex's answer appear as it s
 ## Log
 - 2026-12-02: created (draft); waiting for the owner to approve
 - 2026-12-02: moved from S3 to S4; owner wants the logic first (S3), screens after
+- 2026-12-02: owner approved design start ("ออกแบบเลย") → in-progress (UX/UI, branch `design/s4-chat`); 3 directions waiting for the owner to pick one

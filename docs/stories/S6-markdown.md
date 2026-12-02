@@ -1,6 +1,6 @@
 # S6: Markdown and code in answers
 
-Status: draft · Owner: UX/UI (styles), Dev 2 (code) · PR: — · Plan step: after S5
+Status: ready · Owner: UX/UI (styles), Dev 2 (code) · PR: — · Plan step: after S5
 
 ## Goal
 Codex answers show headings, lists, bold, inline code and code blocks properly instead of raw `**`, `#` and ```` ``` ````.
@@ -23,3 +23,4 @@ Tester, Security, UX/UI.
 ## Log
 - 2026-12-02: created (draft) from audit item 3; the owner chose to do it before S7 (queue / steer). Moves to ready when S5 is done.
 - 2026-12-02: UX/UI style spec merged (PR #24, `design/S6-markdown/spec.md`); owner chose to support tables. Still draft until S5 is done.
+- 2026-12-02: owner saw S5 and said "s6 ต่อเลย" (S6 → ready).

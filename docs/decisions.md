@@ -23,3 +23,6 @@
 | 2026-12-02 | Engineering Lead | Agents never switch branches in the main clone; each uses its own `git worktree` | UX/UI switched branches under Dev 2's uncommitted S5 work (no loss) | team FLOW |
 | 2026-12-02 | Owner | The window opens centered at 1200×800 (was 800×600); min 420×480 kept; size not remembered yet (would need a plugin) | "เปิดมาน่าจะเล็กเกิน", asked for about 1180×800 | PR #26, S5 item 13 |
 | 2026-12-02 | Engineering Lead | UX/UI's 3 optional S5 notes go to a small follow-up, not blocking the merge | Cosmetic; both reviewers passed | PR #26 |
+| 2026-12-02 | Owner | No harness of our own: Codex app-server is the agent loop and tools; we build the layer on top (saved chats, work folder + approvals, memory, scheduler, agents, channels). Codex sits behind an `Engine` interface in Rust for other models later | Codex already has loop, tools, approvals and resume; writing our own needs a paid API key and weeks of work for less | plan.md |
+| 2026-12-02 | Owner | Order after S7: saved chats → work folder + approvals → memory → scheduler, agents, channel, other models | Agreed roadmap | plan.md |
+| 2026-12-02 | Owner | Start S6 (Markdown) after seeing S5 | "s6 ต่อเลย" | S6 |

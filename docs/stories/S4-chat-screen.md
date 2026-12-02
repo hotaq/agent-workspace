@@ -23,6 +23,7 @@ The owner opens the app, types a message, and sees Codex's answer appear as it s
 
 ## Tasks
 - [x] UX/UI: 3 directions with mockups for every state, screenshots, contrast and Delivery Gate (`docs/design/S4-chat/README.md`)
+- [x] Round 1 turned down by the owner; round 2 research + 2 directions
 - [ ] Owner picks a direction
 - [ ] UX/UI: full spec for the chosen direction
 - [ ] Dev 2: build the screen
@@ -39,3 +40,4 @@ The owner opens the app, types a message, and sees Codex's answer appear as it s
 - 2026-12-02: created (draft); waiting for the owner to approve
 - 2026-12-02: moved from S3 to S4; owner wants the logic first (S3), screens after
 - 2026-12-02: owner approved design start ("ออกแบบเลย") → in-progress (UX/UI, branch `design/s4-chat`); 3 directions waiting for the owner to pick one
+- 2026-12-02: owner turned down A, B, C ("ไม่ชอบสักอัน… เอามาปรับ"); round 2: research of shipped chat apps (`docs/design/S4-chat/research.md`) and 2 plain directions, waiting for the owner to pick

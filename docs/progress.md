@@ -11,7 +11,7 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 | [S4](stories/S4-chat-screen.md) | A chat screen with streamed answers | in-progress | UX/UI, then Dev 2 | design draft | 2026-12-02 |
 
 ## Waiting on the owner
-- Pick one of 3 chat screen directions (A สลิป, B หน้าปัด, C ขอบหน้า): `design/S4-chat/README.md`.
+- Pick one of 2 chat screen directions from round 2 (1 เธรด, 2 ทรานสคริปต์): `design/S4-chat/README.md`.
 
 ## Log
 - 2026-12-02: Repo opened. First TypeScript CLI plan stopped by the owner; stack changed to Tauri 2 + Rust + Codex. Workflow and progress tracking added.

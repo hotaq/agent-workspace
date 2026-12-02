@@ -1,0 +1,6 @@
+/* Audit row 12: two lighter options for your message block, on top of the real app.css. Design sketch, not app code.
+   A: no new token. Surface fill, ink text, a 3px blue edge on the right (the side the block sits on).
+   B: one new token. A dim blue fill with ink text. */
+.you-a .you { background: var(--surface); color: var(--ink); box-shadow: inset -3px 0 0 var(--blue); }
+.you-b { --you-soft: #24246a; }
+.you-b .you { background: var(--you-soft); color: var(--ink); }

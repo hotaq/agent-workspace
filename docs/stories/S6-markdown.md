@@ -22,7 +22,7 @@ Tester, Security, UX/UI.
 
 ## Tasks
 - [x] Dev 2: library choice, measured in a Vite build next to React 19 (Security saw the comparison and passed it with conditions)
-- [x] Dev 2: web tests first, then `markdown.tsx` (marked Lexer → React elements), `Copy.tsx`, styles from `design/S6-markdown/markdown.css` ported onto tokens; mutation check: 15 planted bugs, each caught by a test
+- [x] Dev 2: web tests first, then `markdown.tsx` (marked Lexer → React elements), `Copy.tsx`, styles from `design/S6-markdown/markdown.css` ported onto tokens; mutation check: 22 planted bugs, each caught by a test
 - [x] Dev 2: links open in the system browser through `tauri-plugin-opener` (owner approved), refused schemes tested at the Tauri layer; the webview stays on the app page
 - [x] Dev 2: one real run on the Mac: release build, two Codex turns, screenshots at 800 and 420 px (retaken in the gray theme after the rebase), first piece timed from window frames
 
@@ -40,8 +40,8 @@ Pinned versions: `marked` `18.4.0` (npm, exact), `tauri-plugin-opener` `=2.7.3` 
 ## How it stays safe
 - marked only turns the answer into tokens (`new Lexer({ gfm: true, breaks: true }).lex`); `markdown.tsx` alone makes React elements from them. No HTML string anywhere in `web/src` (a test reads every source file). Raw HTML tokens and tokens the renderer does not know are shown as the text that was typed. Entities are decoded in text only, never in code.
 - Links: only `http:`, `https:` and `mailto:` (`new URL(href)`); the app sends exactly `new URL(href).href`, the value it checked and shows in the title, to the opener. Anything else (`javascript:`, `file:`, `data:`, `tel:`, relative, no scheme) is plain text. Click and middle click open the browser; right click and other buttons do nothing; a failed open does nothing more (no in-app navigation).
-- Tauri: the opener is built with `open_js_links_on_click(false)`; the capability allows only `opener:allow-open-url` for `http://*`, `https://*`, `mailto:*` (no preset set, no `app`, no `with`). A Rust test calls `plugin:opener|open_url` through the real capability and gets "Not allowed to open url" for `javascript:`, `file:`, `data:`, `tel:`, `ftp:`, `vscode:`, a bare host and a relative path; `open_path` and `reveal_item_in_dir` are refused. A navigation guard keeps the webview on `tauri://localhost` / `http(s)://tauri.localhost`; no new-window handler, so WKWebView opens no window.
-- Streaming: answers over 100,000 characters, or a lexer error, show as plain paragraphs. An unclosed fence is a code block from its first line (no flash of raw ```` ``` ````), with the stream mark at its end and no Copy until the fence closes.
+- Tauri: the opener is built with `open_js_links_on_click(false)`; the capability allows only `opener:allow-open-url` for `http://*`, `https://*`, `mailto:*` (no preset set, no `app`, no `with`). A Rust test calls `plugin:opener|open_url` through the real capability and gets "Not allowed to open url" for `javascript:`, `file:`, `data:`, `tel:`, `ftp:`, `vscode:`, a bare host and a relative path; `open_path` and `reveal_item_in_dir` are refused. A navigation guard keeps the webview on `tauri://localhost` / `http(s)://tauri.localhost` on the default port only; no new-window handler, so WKWebView opens no window.
+- Streaming: answers over 100,000 characters, or a lexer error, show as plain paragraphs. Tables over 30 columns or 2,000 cells are refused before marked's table tokenizer pads the rows (they show as typed): a 70,000-character table took marked past 4 GB and out of memory in Node; with the cap it lexes in 15 ms, 6 MB. An unclosed fence is a code block from its first line (no flash of raw ```` ``` ````), with the stream mark at its end and no Copy until the fence closes.
 
 ## Numbers
 Mac (Apple silicon), release build `tauri build --no-bundle`. Before = `main` 4905b06 (S5 + gray theme), after = this branch rebased on it.
@@ -53,7 +53,7 @@ Mac (Apple silicon), release build `tauri build --no-bundle`. Before = `main` 49
 | App binary | 3,452,672 B (S5 build; the gray theme changed only CSS/JS) | 3,552,176 B, +99,504 B (+2.9%, the opener plugin and the new JS) | `ls -l target/release/agent-workspace` |
 | First piece on screen | 11.61 s (S4, turn 2) | 2.80–2.98 s (turn 2; first frame with answer text 3,416 ms after the start of capture, Send between frames at 435 and 618 ms) | window frames at ~11.8 fps, one run |
 | Release build time | 26.3 s (S5, incremental) | 37.1 s (first S6 build, new crate); 29.0 s after the rebase (incremental) | `time tauri build --no-bundle` |
-| Web tests | 79 | 108, all pass | `npm test` |
+| Web tests | 79 | 110, all pass | `npm test` |
 | Rust tests | 42 | 44, all pass | `cargo test` |
 | CI times | — | in the PR body | GitHub Actions |
 
@@ -78,3 +78,4 @@ Screenshots (real app, real Codex, example prompt): `docs/screenshots/s6/s6-done
 - 2026-12-02: Security passed the plan with conditions (Lexer only, checked URL sent as is, no `app`/`with`, `open_js_links_on_click(false)`, no in-app navigation, tests in the DOM and at the Tauri layer); all done
 - 2026-12-02: code, tests, real run and screenshots done → review (Tester, Security, UX/UI)
 - 2026-12-02: gray theme (PR #33) merged first; rebased on main 4905b06 (conflicts: `App.tsx` import line, `tokens.css` neighbours), screenshots retaken in gray, reviews asked again at the new SHA
+- 2026-12-02: review round 1 at 5c8204a: UX/UI pass (2 optional notes). Tester: an unclosed fence inside a quote or a list item showed Copy too early (nested blocks were told streaming=false) → fixed, test with 3 cases. Security: marked pads every table row to the header width before returning, so a big GFM table could hang the WebView → tables over 30 columns or 2,000 cells are refused before marked's table tokenizer runs (shown as typed), test; low note: the navigation guard accepted any port on tauri.localhost → default port only, test

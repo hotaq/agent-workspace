@@ -3,7 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
-import { MAX_MARKDOWN, Markdown, safeUrl } from "./markdown.tsx";
+import { Tokenizer } from "marked";
+import { MAX_MARKDOWN, MAX_TABLE_CELLS, MAX_TABLE_COLS, Markdown, safeUrl } from "./markdown.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -221,6 +222,22 @@ describe("streaming", () => {
     expect($("button.code-copy")).not.toBeNull(); // the fence closed
   });
 
+  test("an unclosed fence inside a quote or the last list item has no Copy until it closes (Tester, 5c8204a)", async () => {
+    for (const [open, closed] of [
+      ["> ```js\n> let a = 1", "> ```js\n> let a = 1\n> ```"],
+      ["- item\n\n  ```js\n  let a = 1", "- item\n\n  ```js\n  let a = 1\n  ```"],
+      ["- a\n- b\n\n  ```js\n  let a = 1", "- a\n- b\n\n  ```js\n  let a = 1\n  ```"],
+    ]) {
+      await show(open, true);
+      expect($(".code pre code")!.textContent, open).toBe("let a = 1");
+      expect($("button.code-copy"), open).toBeNull();
+      await show(closed, true);
+      expect($("button.code-copy"), closed).not.toBeNull();
+    }
+    await show("- ```js\n  let a = 1\n- next", true); // an earlier item's fence is finished: it has Copy
+    expect($("button.code-copy")).not.toBeNull();
+  });
+
   test("a fence at the end of a finished answer that never closed still gets Copy", async () => {
     await show("```sh\nls", false);
     expect($("button.code-copy")).not.toBeNull();
@@ -260,6 +277,28 @@ describe("streaming", () => {
     expect($$("td").map((td) => td.textContent)).toEqual(["1", ""]);
   });
 
+  test("a table over the column or cell cap is plain text, decided before marked pads the rows (Security, 5c8204a)", async () => {
+    const table = (cols: number, rows: number) =>
+      ["|" + " h |".repeat(cols), "|" + "---|".repeat(cols), ...Array(rows).fill("| x |")].join("\n");
+    await show(table(MAX_TABLE_COLS, 2));
+    expect($$("th")).toHaveLength(MAX_TABLE_COLS);
+    expect($$("td")).toHaveLength(MAX_TABLE_COLS * 2); // short rows are padded to the header: the cost the cap bounds
+    await show(table(MAX_TABLE_COLS + 1, 1));
+    expect($("table")).toBeNull();
+    expect($(".md")!.textContent).toContain("| h | h |");
+    const rows = Math.floor(MAX_TABLE_CELLS / 4) - 1; // 4 columns: header + rows = cells
+    await show(table(4, rows));
+    expect($$("td")).toHaveLength(4 * rows);
+    await show(table(4, rows + 1));
+    expect($("table")).toBeNull();
+    await show("> " + table(MAX_TABLE_COLS + 1, 1).replaceAll("\n", "\n> ")); // the same cap inside a quote
+    expect($("table")).toBeNull();
+    const spy = vi.spyOn(Tokenizer.prototype, "table");
+    await show(table(MAX_TABLE_COLS + 1, 1));
+    expect(spy).not.toHaveBeenCalled(); // marked's own table tokenizer (which pads) never runs on it
+    spy.mockRestore();
+  });
+
   test("more than MAX_MARKDOWN characters: plain text paragraphs (no Markdown)", async () => {
     const big = "**x** ".repeat(Math.ceil(MAX_MARKDOWN / 6) + 1);
     await show(big, true);
@@ -297,7 +336,7 @@ describe("style and source rules", () => {
     for (const f of files) {
       expect(readFileSync(`web/src/${f}`, "utf8"), f).not.toMatch(/dangerouslySetInnerHTML|innerHTML|outerHTML|insertAdjacentHTML|document\.write|marked\.parse|\bparse\(/);
     }
-    expect(read("./markdown.tsx")).toMatch(/import \{ Lexer, type Token, type Tokens \} from "marked";/); // the lexer only, never marked's HTML renderer
+    expect(read("./markdown.tsx")).toMatch(/import \{ Lexer, Tokenizer, type Token, type Tokens \} from "marked";/); // the lexer only, never marked's HTML renderer
     expect(read("./app.css")).not.toMatch(/monospace|Menlo|SF Mono/);
     expect(read("./tokens.css")).toMatch(/--font-mono: ui-monospace, "SF Mono", Menlo, monospace;/);
   });

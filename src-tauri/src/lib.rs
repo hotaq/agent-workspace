@@ -14,6 +14,9 @@ fn context<R: Runtime>() -> tauri::Context<R> {
 /// The webview may only ever show this page (S6): a link from an answer, by any click or menu, never navigates it away.
 pub fn app_page(url: &tauri::Url) -> bool {
     let host = url.host_str();
+    if url.port().is_some() {
+        return false; // Tauri serves the page on the default port only (Security: no other port on tauri.localhost)
+    }
     match url.scheme() {
         "tauri" => host == Some("localhost"),
         "http" | "https" => host == Some("tauri.localhost"),
@@ -77,6 +80,9 @@ mod tests {
             "http://localhost:1420/",
             "tauri://evil",
             "https://tauri.localhost.evil.com/",
+            "http://tauri.localhost:8080/",
+            "https://tauri.localhost:1/",
+            "tauri://localhost:1420/",
             "file:///etc/passwd",
             "javascript:alert(1)",
             "data:text/html,x",

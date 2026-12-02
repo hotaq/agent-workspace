@@ -4,12 +4,29 @@
 // tokens this file does not know are shown as text. Links: only http, https and mailto, checked with new URL(), and
 // the app opens exactly the checked URL outside the window (the webview never follows a link itself).
 import { memo, type ReactNode } from "react";
-import { Lexer, type Token, type Tokens } from "marked";
+import { Lexer, Tokenizer, type Token, type Tokens } from "marked";
 import { Copy } from "./Copy.tsx";
 import { paragraphs } from "./chat.ts";
 
 /** Longer answers are shown as plain paragraphs: the lexer runs on every piece while streaming */
 export const MAX_MARKDOWN = 100_000;
+
+/** Tables bigger than this are shown as typed: marked pads every row to the header width, one token per cell (Security) */
+export const MAX_TABLE_COLS = 30;
+export const MAX_TABLE_CELLS = 2_000;
+
+/** Refuses a big table before marked's own table tokenizer builds its cells; the lexer then reads it as a paragraph */
+class CappedTokenizer extends Tokenizer {
+  override table(src: string) {
+    const m = this.rules.block.table.exec(src);
+    if (m) {
+      const cols = m[2].split("|").filter((c) => c.trim() !== "").length;
+      const rows = m[3]?.trim() ? m[3].trim().split("\n").length : 0;
+      if (cols > MAX_TABLE_COLS || cols * (rows + 1) > MAX_TABLE_CELLS) return undefined;
+    }
+    return super.table(src);
+  }
+}
 
 const SCHEMES = new Set(["http:", "https:", "mailto:"]);
 
@@ -57,7 +74,7 @@ export const Markdown = memo(function Markdown({ text, streaming, onOpen }: { te
 function lex(text: string): Token[] | null {
   if (text.length > MAX_MARKDOWN) return null;
   try {
-    return new Lexer({ gfm: true, breaks: true }).lex(text);
+    return new Lexer({ gfm: true, breaks: true, tokenizer: new CappedTokenizer() }).lex(text);
   } catch {
     return null;
   }
@@ -88,11 +105,11 @@ function block(t: Token, key: number, ctx: Ctx, mark: boolean, last: boolean): R
     case "code":
       return <CodeBlock key={key} token={t as Tokens.Code} mark={mark} open={last && unclosed(t as Tokens.Code)} />;
     case "blockquote":
-      return <blockquote key={key}>{blocks((t as Tokens.Blockquote).tokens, ctx, mark, false)}</blockquote>;
+      return <blockquote key={key}>{blocks((t as Tokens.Blockquote).tokens, ctx, mark, last)}</blockquote>;
     case "list": {
       const l = t as Tokens.List;
       const items = l.items.map((item, i) => (
-        <li key={i}>{blocks(item.tokens, ctx, mark && i === l.items.length - 1, false)}</li>
+        <li key={i}>{blocks(item.tokens, ctx, mark && i === l.items.length - 1, last && i === l.items.length - 1)}</li>
       ));
       return l.ordered ? <ol key={key} start={l.start === "" ? undefined : Number(l.start)}>{items}</ol> : <ul key={key}>{items}</ul>;
     }

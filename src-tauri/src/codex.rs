@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -146,13 +146,8 @@ pub struct Conversation {
     child: Arc<std::sync::Mutex<Child>>,
     ids: Arc<AtomicU64>,
     thread_id: String,
-    /// The running turn's id, once Codex has given it
-    turn: std::sync::Mutex<Option<String>>,
-    /// Number of the running turn, 0 when idle (one turn at a time)
-    running: Arc<AtomicU64>,
-    turns: AtomicU64,
-    stop_asked: AtomicBool,
-    closed: Arc<AtomicBool>,
+    /// Starting, ending, stopping and closing a turn all change this under its one lock
+    turn: Arc<std::sync::Mutex<TurnState>>,
     _dir: WorkDir,
 }
 
@@ -196,11 +191,7 @@ impl Conversation {
             ids: server.ids.clone(),
             server: std::sync::Mutex::new(server),
             thread_id,
-            turn: std::sync::Mutex::new(None),
-            running: Arc::new(AtomicU64::new(0)),
-            turns: AtomicU64::new(0),
-            stop_asked: AtomicBool::new(false),
-            closed: Arc::new(AtomicBool::new(false)),
+            turn: Arc::default(),
             _dir: dir,
         })
     }
@@ -211,27 +202,34 @@ impl Conversation {
         if text.len() > MAX_TEXT_BYTES {
             return Err(CodexError::TextTooLong);
         }
-        if self.closed.load(SeqCst) {
-            return Err(CodexError::Closed);
+        {
+            let mut turn = self.turn.lock().unwrap();
+            if turn.closed {
+                return Err(CodexError::Closed);
+            }
+            if turn.running != 0 {
+                return Err(CodexError::Busy);
+            }
+            turn.count += 1;
+            turn.running = turn.count;
+            turn.id = None;
+            turn.stop_asked = false;
         }
-        let number = self.turns.fetch_add(1, SeqCst) + 1;
-        if self.running.compare_exchange(0, number, SeqCst, SeqCst).is_err() {
-            return Err(CodexError::Busy);
-        }
-        let _idle = ClearOnDrop(&self.running);
-        self.stop_asked.store(false, SeqCst);
+        let _idle = EndTurnOnDrop(&self.turn);
         let deadline = Instant::now() + timeout;
         let mut server = self.server.lock().map_err(|_| CodexError::Closed)?;
         let result = (|| {
             let started = server.request("turn/start", turn_start_params(&self.thread_id, text), deadline)?;
             let turn_id = started["turn"]["id"].as_str().ok_or(CodexError::Protocol("turn/start without turn.id"))?.to_owned();
-            *self.turn.lock().unwrap() = Some(turn_id.clone());
-            if self.stop_asked.load(SeqCst) {
+            let mut turn = self.turn.lock().unwrap();
+            turn.id = Some(turn_id.clone());
+            if turn.stop_asked {
                 self.interrupt(&turn_id); // stop came while turn/start was on its way
             }
+            drop(turn);
             server.answer(&turn_id, deadline, &mut on_piece)
         })();
-        let turn_id = self.turn.lock().unwrap().take();
+        let turn_id = self.turn.lock().unwrap().id.take();
         // Is the turn known to be over? If not, Codex may still be working on it: close the process.
         let over = match (&result, &turn_id) {
             (Ok(_) | Err(CodexError::Stopped | CodexError::TurnFailed { .. } | CodexError::Rpc { .. }), _) => true,
@@ -243,7 +241,7 @@ impl Conversation {
             _ => false, // no turn id yet (turn/start may have arrived), or the process failed
         };
         let result = match result {
-            Err(_) if self.closed.load(SeqCst) => Err(CodexError::Closed),
+            Err(_) if self.turn.lock().unwrap().closed => Err(CodexError::Closed),
             other => other,
         };
         if !over {
@@ -256,21 +254,25 @@ impl Conversation {
     /// If Codex does not end the turn within 1 s, the process is closed (that `send` returns [`CodexError::Closed`]).
     /// Does nothing when no turn is running.
     pub fn stop(&self) {
-        let number = self.running.load(SeqCst);
-        if number == 0 {
-            return;
+        let mut turn = self.turn.lock().unwrap();
+        if turn.running == 0 || turn.stop_asked {
+            return; // nothing running, or this turn already has its timer
         }
-        self.stop_asked.store(true, SeqCst);
-        if let Some(turn_id) = self.turn.lock().unwrap().clone() {
-            self.interrupt(&turn_id);
+        turn.stop_asked = true;
+        if let Some(turn_id) = &turn.id {
+            self.interrupt(turn_id); // the id of this very turn: read under the same lock
         }
+        let number = turn.running;
+        drop(turn);
         // If Codex does not end the turn soon (it hangs, or turn/start never answered), close the process,
-        // so the chat is not left busy until the turn's own timeout.
-        let (running, closed, child) = (self.running.clone(), self.closed.clone(), self.child.clone());
+        // so the chat is not left busy until the turn's own timeout. One timer per turn.
+        let (state, child) = (self.turn.clone(), self.child.clone());
         std::thread::spawn(move || {
             std::thread::sleep(STOP_GRACE);
-            if running.load(SeqCst) == number {
-                closed.store(true, SeqCst);
+            let mut turn = state.lock().unwrap();
+            // check and close under one lock: a next turn cannot start in between
+            if turn.running == number {
+                turn.closed = true;
                 kill_and_reap(&child);
             }
         });
@@ -278,7 +280,7 @@ impl Conversation {
 
     /// Stops the process now, even in the middle of a turn (that `send` returns [`CodexError::Closed`]).
     pub fn close(&self) {
-        self.closed.store(true, SeqCst);
+        self.turn.lock().unwrap().closed = true;
         kill_and_reap(&self.child);
     }
 
@@ -331,12 +333,28 @@ impl StartHandle {
     }
 }
 
-/// Sets the flag back to false when the turn ends, however it ends.
-struct ClearOnDrop<'a>(&'a AtomicU64);
+/// The turn state of a [`Conversation`]
+#[derive(Default)]
+struct TurnState {
+    /// Turns started so far
+    count: u64,
+    /// Number of the running turn, 0 when idle (one turn at a time)
+    running: u64,
+    /// The running turn's id, once Codex has given it
+    id: Option<String>,
+    stop_asked: bool,
+    closed: bool,
+}
 
-impl Drop for ClearOnDrop<'_> {
+/// Marks the turn as ended when `send` returns, however it returns.
+struct EndTurnOnDrop<'a>(&'a std::sync::Mutex<TurnState>);
+
+impl Drop for EndTurnOnDrop<'_> {
     fn drop(&mut self) {
-        self.0.store(0, SeqCst);
+        if let Ok(mut turn) = self.0.lock() {
+            turn.running = 0;
+            turn.id = None;
+        }
     }
 }
 
@@ -933,6 +951,25 @@ mod tests {
         assert!(asked.elapsed() < STOP_GRACE + Duration::from_millis(500), "{:?}", asked.elapsed());
         fake.assert_no_process();
         assert_eq!(chat.send("again", SHORT, |_| {}), Err(CodexError::Closed)); // not Busy
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn the_timer_of_a_stopped_turn_never_touches_the_next_turn() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let a = slow_turn(&chat);
+        chat.stop();
+        chat.stop(); // a second stop of the same turn: no second timer
+        assert_eq!(a.join().unwrap(), Err(CodexError::Stopped)); // turn A ended within its grace time
+        let b = slow_turn(&chat); // turn B starts while A's timer still waits
+        std::thread::sleep(STOP_GRACE + Duration::from_millis(300)); // A's timer has fired by now
+        assert_eq!(fake.running(), 1, "A's timer killed the process running turn B");
+        assert!(!b.is_finished(), "turn B was ended by A's timer");
+        chat.stop(); // B gets its own stop and timer
+        assert_eq!(b.join().unwrap(), Err(CodexError::Stopped));
+        assert_eq!(chat.send("again", SHORT, |_| {}).unwrap(), "Turn 3. Before this you said: slow please");
         drop(chat);
         fake.assert_none_running();
     }

@@ -1,6 +1,6 @@
 # Brief
 
-Status: planning (opened 2026-12-02). No agent code until the MVP scope is agreed with the owner (brainstorming first, then a written plan, then test-first work).
+Status: planning (opened 2026-12-02). Answered on 2026-12-02: interface = desktop app (Tauri 2), language = Rust, model = Codex first, pace = one small step at a time. The other questions below are still open. Plan: `plan.md`.
 
 ## Goal (owner's words, translated)
 "Build a bot like OpenBot myself, and keep adding good things from other people's projects over time."

@@ -2,7 +2,7 @@
 
 An agent bot workspace of our own: a small app where AI agents take requests, use tools, remember things, and run on a schedule. The idea comes from OpenBot, but this is smaller and built from scratch. Good ideas from other projects get added one at a time.
 
-> Status: planning. There is no runnable code yet. The MVP scope is still being agreed (see `docs/BRIEF.md`).
+> Status: planning. There is no runnable code yet. Stack agreed: a Tauri 2 desktop app in Rust that uses Codex first. Work goes one small step at a time (see `docs/plan.md`).
 
 ## Goals
 - An agent loop with basic tools that finishes the work it is given

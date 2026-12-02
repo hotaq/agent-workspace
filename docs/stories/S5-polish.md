@@ -1,6 +1,6 @@
 # S5: Polish the chat screen
 
-Status: review · Owner: Dev 2 (code), UX/UI (item 12 design) · PR: #21 (audit), #23 (item 12 options), code PR on `feat/s5-polish` · Plan step: after 4
+Status: done · Owner: Dev 2 (code), UX/UI (item 12 design) · PR: #21 (audit), #23 (item 12 options), #26 (code) · Plan step: after 4
 
 ## Goal
 The chat screen from S4 feels finished: no layout bugs, a lighter text box, a clear status, and small conveniences (sticky question, copy). Same "1 thread" layout and Hermes theme.
@@ -66,6 +66,9 @@ Screenshots (before left, after right): `docs/screenshots/s5/s5-<state>-<width>.
 ## Reviews
 | Reviewer | Result | Commit | Link |
 |---|---|---|---|
+| UX/UI | pass (rounds at 7814cec, 12487ff, 417c19a) | 417c19a | PR #26 comments |
+| Tester | pass in round 3 (rounds 1–2 found 4 bugs, all fixed with tests) | 417c19a | https://github.com/hotaq/agent-workspace/pull/26#issuecomment-7350236956 |
+| Security | not needed: CSS/React only, clipboard through `navigator.clipboard`, no new Tauri permission, no Rust change | — | — |
 
 ## Log
 - 2026-12-02: owner asked "improve ux and ui ก่อน"; UX/UI audit in PR #21 (12 items).
@@ -75,3 +78,4 @@ Screenshots (before left, after right): `docs/screenshots/s5/s5-<state>-<width>.
 - 2026-12-02: review round 1 at 7814cec: UX/UI pass. Tester found 3 bugs, each fixed with a test: no seconds counter when Codex starts again in a chat (now a line under the last turn), the stuck question covered the next question or the copy button in a short window (now it shows only while the end of its answer is below the bar), and a second copy within 2 s cut the "คัดลอกแล้ว" label short (each copy now shows it for 2 s)
 - 2026-12-02: review round 2 at 12487ff: UX/UI pass; Tester: the bar still covered half of a 44 px error action ("ส่งข้อความเดิมอีกครั้ง") in a short window. The bar now checks the real position of every button in the view (answer copy, turn error and start error actions) and hides while any is under it; 2 tests
 - 2026-12-02: owner (via Engineering Lead): the window opens too small → item 13: opens centered at 1200×800 (min 420×480 kept, size not remembered yet); checked in the real app with one Codex turn
+- 2026-12-02: Tester and UX/UI passed at 417c19a; PR #26 merged (S5 → done). UX/UI's 3 optional notes (rename `--title-size-narrow`, sticky bar in `--you-bg`/`--you-ink`, "กำลังเปิด Codex ใหม่ · N วิ") go to a small follow-up, not blocking. Retro: `retro/2026-12-02-s5-polish.md`.

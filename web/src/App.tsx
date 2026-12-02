@@ -1,7 +1,9 @@
 // The chat screen (spec.md, direction "1 เธรด"). The state machine is in docs/stories/S4-chat-screen.md.
 // Codex text is always rendered as React text, never as HTML.
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type Answer, type Api, type ErrorPayload, type PiecePayload, MAX_TEXT_BYTES, PIECE, byteLength, copyText, errorCopy, paragraphs, restartingText, startingText, waitingText } from "./chat.ts";
+import { type Answer, type Api, type ErrorPayload, type PiecePayload, MAX_TEXT_BYTES, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText } from "./chat.ts";
+import { Copy } from "./Copy.tsx";
+import { Markdown } from "./markdown.tsx";
 
 type Phase = "starting" | "start_error" | "ready" | "working";
 type TurnState = "waiting" | "stream" | "done" | "stopped" | "error";
@@ -278,6 +280,9 @@ export function App({ api }: { api: Api }) {
     pin();
   }, [text]);
 
+  // A checked link from an answer (markdown.tsx) opens in the browser; if that fails nothing else happens (no navigation)
+  const openLink = useCallback((url: string) => void api.invoke("plugin:opener|open_url", { url }).catch(() => {}), [api]);
+
   const act = useCallback((t: Turn) => {
     if (t.used || phaseRef.current !== "ready") return;
     const action = errorCopy(t.kind ?? "internal").action;
@@ -335,7 +340,7 @@ export function App({ api }: { api: Api }) {
         ) : (
           <div className="col">
             {turns.map((t) => (
-              <TurnView key={t.id} turn={t} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} />
+              <TurnView key={t.id} turn={t} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} />
             ))}
             {phase === "starting" && <p className="after starting">{restartingText(now - startedAt)}</p>}
             {startError}
@@ -386,22 +391,16 @@ export function App({ api }: { api: Api }) {
 }
 
 /** One turn. Memoized: a piece re-renders only the running turn, not the whole list. */
-const TurnView = memo(function TurnView({ turn: t, now, canAct, onAct }: { turn: Turn; now: number; canAct: boolean; onAct: (t: Turn) => void }) {
-  const paras = paragraphs(t.text);
+const TurnView = memo(function TurnView({ turn: t, now, canAct, onAct, onOpen }: { turn: Turn; now: number; canAct: boolean; onAct: (t: Turn) => void; onOpen: (url: string) => void }) {
+  const streaming = t.state === "stream";
   let body: React.ReactNode;
   if (t.state === "waiting") body = <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>;
   else {
     body = (
       <>
-        {paras.map((p, i) => (
-          <p key={i}>
-            {p}
-            {t.state === "stream" && i === paras.length - 1 && <span className="mark" aria-hidden="true" />}
-          </p>
-        ))}
-        {t.state === "stream" && paras.length === 0 && <p><span className="mark" aria-hidden="true" /></p>}
-        {t.state === "stopped" && <p className="after">{paras.length ? "หยุดแล้ว คำตอบที่ได้มาแล้วยังอยู่" : "หยุดแล้ว"}</p>}
-        {(t.state === "done" || t.state === "stopped") && t.text !== "" && <Copy text={t.text} />}
+        {(t.text !== "" || streaming) && <Markdown text={t.text} streaming={streaming} onOpen={onOpen} />}
+        {t.state === "stopped" && <p className="after">{t.text.trim() !== "" ? "หยุดแล้ว คำตอบที่ได้มาแล้วยังอยู่" : "หยุดแล้ว"}</p>}
+        {(t.state === "done" || t.state === "stopped") && t.text !== "" && <Copy text={t.text} className="copy label" />}
         {t.state === "error" && <ErrorBox kind={t.kind ?? "internal"} used={t.used} canAct={canAct} onAct={() => onAct(t)} />}
       </>
     );
@@ -414,30 +413,6 @@ const TurnView = memo(function TurnView({ turn: t, now, canAct, onAct }: { turn:
     </>
   );
 });
-
-const COPIED = { idle: "คัดลอก", done: "คัดลอกแล้ว", failed: "คัดลอกไม่ได้" };
-
-/** Copies a finished answer (web clipboard API, no Tauri permission); says how it went for 2 s */
-function Copy({ text }: { text: string }) {
-  const [result, setResult] = useState<keyof typeof COPIED>("idle");
-  const [presses, setPresses] = useState(0); // each copy shows its result for a full 2 s
-  useEffect(() => {
-    if (result === "idle") return;
-    const timer = setTimeout(() => setResult("idle"), 2000);
-    return () => clearTimeout(timer);
-  }, [result, presses]);
-  const copy = () =>
-    copyText(text).then(
-      () => (setResult("done"), setPresses((n) => n + 1)),
-      () => (setResult("failed"), setPresses((n) => n + 1)),
-    );
-  return (
-    <>
-      <button className="copy label" type="button" onClick={copy}>{COPIED[result]}</button>
-      <span className="sr" role="status">{result === "idle" ? "" : COPIED[result]}</span>
-    </>
-  );
-}
 
 function ErrorBox({ kind, used, canAct, onAct, actionRef }: { kind: string; used?: boolean; canAct: boolean; onAct: () => void; actionRef?: React.Ref<HTMLButtonElement> }) {
   const c = errorCopy(kind);

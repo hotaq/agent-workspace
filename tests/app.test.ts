@@ -31,10 +31,11 @@ test("the webview may listen for events and open http, https and mailto links ou
   expect(cap.remote).toBeUndefined();
 });
 
-test("the opener plugin is pinned in Rust and npm, at the same version", () => {
+test("the opener plugin is pinned in Rust; the screen calls its command itself (no npm package); marked is pinned", () => {
   expect(read("src-tauri/Cargo.toml")).toMatch(/^tauri-plugin-opener = "=2\.7\.3"/m);
   const pkg = JSON.parse(read("package.json"));
-  expect(pkg.dependencies["@tauri-apps/plugin-opener"]).toBe("2.7.3");
+  expect(pkg.dependencies["@tauri-apps/plugin-opener"]).toBeUndefined();
+  expect(pkg.dependencies.marked).toBe("18.4.0");
   const lib = read("src-tauri/src/lib.rs");
   // the plugin's own script would open any clicked link; only links the screen checked may open
   expect(lib).toMatch(/\.plugin\(tauri_plugin_opener::Builder::new\(\)\.open_js_links_on_click\(false\)\.build\(\)\)/);

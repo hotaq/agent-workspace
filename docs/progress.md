@@ -6,6 +6,7 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 |---|---|---|---|---|---|
 | S0 | Planning docs and workflow | done | Engineering Lead | #1, #2, #3 | 2026-12-02 |
 | [S1](stories/S1-empty-app.md) | An empty Tauri 2 app that builds, with CI | done | Dev 2 | #4, #5 | 2026-12-02 |
+| [P3](stories/P3-ci-apt.md) | Ubuntu package installation in CI | in-progress | Optimize | — | 2026-12-02 |
 | [S2](stories/S2-rust-codex.md) | Rust talks to Codex (`codex app-server`) | done | Dev 2 | #6, #7 | 2026-12-02 |
 | [S3](stories/S3-chat-logic.md) | Chat logic in Rust: turns, streaming, stop, Tauri commands | done | Dev 2 | #9, #10 | 2026-12-02 |
 | [S4](stories/S4-chat-screen.md) | A chat screen with streamed answers | done | UX/UI, then Dev 2 | #11, #12 (design), #13 (code), #14 | 2026-12-02 |

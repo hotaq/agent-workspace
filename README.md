@@ -34,12 +34,12 @@ Layout: `web/` is the page the window shows, `src-tauri/` is the Rust app, `test
 - The effective config is read back and checked before anything is sent to the model. Any approval request is declined.
 - Errors: not installed, not signed in, wrong version, message too long (64 KB), process stopped, timeout, failed turn (with Codex's error code), refused request (with a JSON-RPC code), unsafe settings. They never include text from Codex.
 - Try it: `cd src-tauri && cargo run --example ask -- "what time is it?"`
-- Chat: `codex::Conversation` keeps one app-server and one thread for many turns. `send(text, timeout, on_piece)` streams the answer piece by piece and returns the full text. `stop()` ends the running turn; the chat goes on. `close()` stops the process. One turn at a time (a second `send` gets `Busy`). Try it: `cargo run --example chat` (two turns, then a stopped one).
+- Chat: `codex::Conversation` keeps one app-server and one thread for many turns. `send(text, timeout, on_piece)` streams the answer piece by piece and returns the full text. `stop()` ends the running turn; the chat goes on. `close()` stops the process. One turn at a time (a second `send` gets `Busy`). After a timeout the turn is interrupted; if Codex does not confirm it ended within 1 s (or the turn had no id yet), the process is closed and later sends get `Closed`. Try it: `cargo run --example chat` (two turns, then a stopped one).
 - Tauri commands for the screen (S4), in `src-tauri/src/chat.rs`:
   - `chat_start`, `chat_send { text }` (resolves with the full answer), `chat_stop`, `chat_close`.
   - Events: `chat://piece` `{ item, text }`, `chat://done` `{ text }`, `chat://error` `{ kind, message }`.
   - Errors are `{ kind, message }`, where `kind` is one of: `not_started`, `busy`, `stopped`, `closed`, `timeout`, `not_installed`, `not_signed_in`, `wrong_version`, `text_too_long`, `process_died`, `turn_failed`, `rpc`, `unsafe`, `protocol`.
-  - Codex is closed when the app exits.
+  - Codex is closed when the app exits. `chat_close`, app exit or a second `chat_start` also stop a chat that is still starting (that `chat_start` fails with `closed`).
 - The tests use a fake app-server (`src-tauri/tests/fake-codex.py`, needs `python3`) and never call Codex.
 - Message shapes come from `codex app-server generate-json-schema --out <dir>` for 0.169.0. The files we use are in `src-tauri/codex-schema/0.169.0/`, and the tests check our requests against them. For a new Codex version: generate the schema again, copy the same files to a new folder, update `CODEX_VERSION`, and run the tests.
 

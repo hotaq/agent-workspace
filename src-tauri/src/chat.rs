@@ -1,15 +1,15 @@
 //! Tauri commands for one chat with Codex (the S4 screen calls these), and the events they send.
 //!
-//! - `chat_start`: starts Codex and opens a thread (closes an earlier chat first)
+//! - `chat_start`: starts Codex and opens a thread (closes an earlier chat, or cancels an earlier start, first)
 //! - `chat_send { text }`: one turn; resolves with the full answer, and on the way emits
 //!   `chat://piece` ([`PiecePayload`]), then `chat://done` ([`DonePayload`]) or `chat://error` ([`ErrorPayload`])
 //! - `chat_stop`: ends the running turn (its `chat_send` fails with kind `stopped`); the chat goes on
-//! - `chat_close`: stops the Codex process
+//! - `chat_close`: stops the Codex process, also one still starting (that `chat_start` fails with kind `closed`)
 //!
 //! Every command error is an [`ErrorPayload`]. A `busy` error is only returned, not emitted, because the
 //! turn that is running keeps sending its own events.
 
-use crate::codex::{CodexError, Conversation, DEFAULT_TIMEOUT};
+use crate::codex::{CodexError, Conversation, DEFAULT_TIMEOUT, StartHandle};
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Runtime, State};
@@ -54,38 +54,77 @@ fn worker_failed() -> ErrorPayload {
 /// The app's one chat (several at once is out of scope).
 pub struct Chat {
     program: String,
-    current: Mutex<Option<Arc<Conversation>>>,
+    current: Mutex<Slot>,
+}
+
+/// The chat is set to `Starting` before Codex is started, so `chat_close`, app exit or a newer
+/// `chat_start` can always find the process and stop it, even mid-start.
+enum Slot {
+    Empty,
+    Starting(Arc<StartHandle>),
+    Ready(Arc<Conversation>),
+}
+
+impl Slot {
+    /// Stops whatever the slot held: closes a chat, or cancels a start (killing its process).
+    fn end(self) {
+        match self {
+            Slot::Ready(chat) => chat.close(),
+            Slot::Starting(start) => start.cancel(),
+            Slot::Empty => {}
+        }
+    }
 }
 
 impl Chat {
     /// `program` is the Codex executable ("codex" in the app; a fake in tests)
     pub fn new(program: &str) -> Self {
-        Self { program: program.into(), current: Mutex::new(None) }
+        Self { program: program.into(), current: Mutex::new(Slot::Empty) }
     }
 
     fn current(&self) -> Result<Arc<Conversation>, ErrorPayload> {
-        self.current.lock().unwrap().clone().ok_or_else(not_started)
+        match &*self.current.lock().unwrap() {
+            Slot::Ready(chat) => Ok(chat.clone()),
+            _ => Err(not_started()),
+        }
     }
 
-    /// Stops the Codex process, if any (also called when the app exits).
+    /// Stops the Codex process, if any, also one still starting (called when the app exits too).
     pub fn close(&self) {
-        if let Some(chat) = self.current.lock().unwrap().take() {
-            chat.close();
-        }
+        let old = std::mem::replace(&mut *self.current.lock().unwrap(), Slot::Empty);
+        old.end();
     }
 }
 
 #[tauri::command]
 pub async fn chat_start(chat: State<'_, Chat>) -> Result<(), ErrorPayload> {
-    let program = chat.program.clone();
-    let started = tauri::async_runtime::spawn_blocking(move || Conversation::start(&program, DEFAULT_TIMEOUT))
-        .await
-        .map_err(|_| worker_failed())?
-        .map_err(|e| ErrorPayload::from(&e))?;
-    if let Some(old) = chat.current.lock().unwrap().replace(Arc::new(started)) {
-        old.close();
+    let handle = Arc::new(StartHandle::default());
+    let old = std::mem::replace(&mut *chat.current.lock().unwrap(), Slot::Starting(handle.clone()));
+    old.end(); // one chat: an earlier one (or an earlier start) stops
+    let (program, start) = (chat.program.clone(), handle.clone());
+    let started = tauri::async_runtime::spawn_blocking(move || Conversation::start_cancellable(&program, DEFAULT_TIMEOUT, &start)).await;
+    let mut slot = chat.current.lock().unwrap();
+    let ours = matches!(&*slot, Slot::Starting(h) if Arc::ptr_eq(h, &handle));
+    match started {
+        Ok(Ok(started)) if ours => {
+            *slot = Slot::Ready(Arc::new(started));
+            Ok(())
+        }
+        Ok(Ok(started)) => {
+            drop(slot);
+            started.close(); // closed or replaced while it started
+            Err(ErrorPayload::from(&CodexError::Closed))
+        }
+        failed => {
+            if ours {
+                *slot = Slot::Empty;
+            }
+            Err(match failed {
+                Ok(Err(e)) => ErrorPayload::from(&e),
+                _ => worker_failed(),
+            })
+        }
     }
-    Ok(())
 }
 
 #[tauri::command]
@@ -123,7 +162,7 @@ mod tests {
     use crate::testkit::Fake;
     use serde_json::{Value, json};
     use std::time::{Duration, Instant};
-    use tauri::Listener;
+    use tauri::{Listener, Manager};
     use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
 
     type Events = Arc<Mutex<Vec<(&'static str, Value)>>>;
@@ -195,6 +234,58 @@ mod tests {
         assert_eq!(invoke(&webview, "chat_close", json!({})), Ok(Value::Null));
         fake.assert_no_process();
         assert_eq!(invoke(&webview, "chat_send", json!({ "text": "x" })).unwrap_err()["kind"], "not_started");
+        drop(webview);
+        drop(app);
+        fake.assert_none_running();
+    }
+
+    fn mock_app(fake: &Fake) -> (tauri::App<MockRuntime>, tauri::WebviewWindow<MockRuntime>) {
+        let app = crate::app(mock_builder(), &fake.program()).build(mock_context(noop_assets())).unwrap();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        (app, webview)
+    }
+
+    fn start_in_background(webview: &tauri::WebviewWindow<MockRuntime>) -> std::thread::JoinHandle<Result<Value, Value>> {
+        let webview = webview.clone();
+        std::thread::spawn(move || invoke(&webview, "chat_start", json!({})))
+    }
+
+    #[test]
+    fn close_while_starting_stops_the_process_and_no_chat_comes_back() {
+        let fake = Fake::new("slow_start");
+        let (app, webview) = mock_app(&fake);
+        let starting = start_in_background(&webview);
+        fake.wait_started();
+        assert_eq!(invoke(&webview, "chat_close", json!({})), Ok(Value::Null));
+        assert_eq!(fake.running(), 0, "close returned with the starting process alive");
+        assert_eq!(starting.join().unwrap().unwrap_err()["kind"], "closed");
+        assert_eq!(fake.running(), 0);
+        assert_eq!(invoke(&webview, "chat_send", json!({ "text": "hi" })).unwrap_err()["kind"], "not_started");
+        // the app's exit path (`Chat::close`) does the same for a start that is still running
+        let starting = start_in_background(&webview);
+        fake.wait_until(|| fake.started().len() == 2);
+        app.state::<Chat>().close();
+        assert_eq!(fake.running(), 0);
+        assert_eq!(starting.join().unwrap().unwrap_err()["kind"], "closed");
+        drop(webview);
+        drop(app);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn starts_at_the_same_time_leave_one_chat_and_one_process() {
+        let fake = Fake::new("slow_start");
+        let (app, webview) = mock_app(&fake);
+        let first = start_in_background(&webview);
+        fake.wait_started();
+        let second = start_in_background(&webview);
+        let mut kinds: Vec<_> = [first, second].map(|s| s.join().unwrap().map_or_else(|e| e["kind"].clone(), |_| json!("ok"))).into();
+        kinds.sort_by_key(|k| k.to_string());
+        assert_eq!(kinds, [json!("closed"), json!("ok")]);
+        assert_eq!(fake.running(), 1);
+        assert!(invoke(&webview, "chat_send", json!({ "text": "what time is it?" })).is_ok());
+        assert_eq!(invoke(&webview, "chat_close", json!({})), Ok(Value::Null));
+        assert_eq!(fake.running(), 0);
         drop(webview);
         drop(app);
         fake.assert_none_running();

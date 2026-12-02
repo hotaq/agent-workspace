@@ -2,7 +2,7 @@
 """Fake `codex app-server` for the Rust tests: JSON-RPC lines on stdin/stdout, no network, no model.
 
 FAKE_MODE picks the behaviour: ok | not_signed_in | old_version | die | hang | noread | fail | secret_rpc |
-hooks_on | bad_config | dotted_mcp | no_mcp | chatty.
+hooks_on | bad_config | dotted_mcp | no_mcp | chatty | start_hang | slow_start.
 FAKE_PID_FILE gets this process id and its working folder appended, so tests can check nothing is left behind.
 """
 import json, os, queue, sys, threading, time
@@ -77,6 +77,8 @@ def turn(req):
     history.append(req["params"]["input"][0]["text"])
     n = len(history)
     tid = f"u{n}"
+    if mode == "start_hang":
+        time.sleep(3600)  # took turn/start but never answers it, so the client has no turn id
     reply(req, {"turn": {"id": tid, "status": "inProgress", "items": []}})
     if mode == "die":
         sys.exit(3)
@@ -120,6 +122,8 @@ while True:
     req = read()
     method = req.get("method")
     if method == "initialize":
+        if mode == "slow_start":
+            time.sleep(1)  # time for the tests to close or replace a chat that is still starting
         version = "0.150.0" if mode == "old_version" else "0.169.0"
         reply(req, {"userAgent": f"agent-workspace/{version} (fake)", "codexHome": "/nonexistent", "platformFamily": "unix", "platformOs": "fake"})
     elif method == "account/read":

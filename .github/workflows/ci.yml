@@ -41,13 +41,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      # System packages come from a cache of their .deb files: apt mirrors made this step take 23 s to over 7 min.
-      # The key has the runner image version, so an image update starts a fresh cache instead of mixing versions.
-      # PR runs may write it too: GitHub keeps a PR's caches to that PR, so main never restores them.
-      # ImageOS/ImageVersion are runner shell variables, not in the `env` context, so the key is built in the shell
+      # System packages: apt reads their .deb files from a cache instead of the mirrors (this step took 23 s to over 7 min).
+      # apt still checks every cached file against the signed package index (apt-get update), and fetches any that
+      # do not match, so a bad cache can only cost time. Only main writes the cache; PRs read main's.
+      # The key has the runner image version (shell variables, not in the `env` context), so a new image starts fresh.
       - name: Cache key for system packages
         id: debkey
-        run: echo "key=debs-$ImageOS-$ImageVersion-v1-libwebkit2gtk-4.1-dev-libxdo-dev" >> "$GITHUB_OUTPUT"
+        run: echo "key=debs-$ImageOS-$ImageVersion-v2-libwebkit2gtk-4.1-dev-libxdo-dev" >> "$GITHUB_OUTPUT"
       - name: Restore system packages
         id: debs
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -56,17 +56,14 @@ jobs:
           key: ${{ steps.debkey.outputs.key }}
       - name: Install Tauri Linux deps
         run: |
-          if compgen -G "$HOME/debs/*.deb" > /dev/null && sudo dpkg -i "$HOME"/debs/*.deb > /dev/null; then
-            echo "installed $(ls "$HOME"/debs/*.deb | wc -l) packages from the cache"
-          else
-            sudo apt-get update -qq
-            mkdir -p "$HOME/debs/partial"
-            sudo apt-get install -y -qq --no-install-recommends -o APT::Keep-Downloaded-Packages=true \
-              -o Dir::Cache::Archives="$HOME/debs" libwebkit2gtk-4.1-dev libxdo-dev
-            sudo rm -rf "$HOME/debs/partial" "$HOME/debs/lock"
-            sudo chown -R "$USER" "$HOME/debs"
-          fi
-      - if: steps.debs.outputs.cache-hit != 'true'
+          echo "$(ls "$HOME"/debs/*.deb 2> /dev/null | wc -l) .deb files in the cache"
+          sudo apt-get update -qq
+          mkdir -p "$HOME/debs/partial"
+          sudo apt-get install -y -qq --no-install-recommends -o APT::Keep-Downloaded-Packages=true \
+            -o Dir::Cache::Archives="$HOME/debs" libwebkit2gtk-4.1-dev libxdo-dev
+          sudo rm -rf "$HOME/debs/partial" "$HOME/debs/lock"
+          sudo chown -R "$USER" "$HOME/debs"
+      - if: steps.debs.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/debs

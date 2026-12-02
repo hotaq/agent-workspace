@@ -44,6 +44,25 @@ impl Fake {
         ask(&self.program(), text, timeout)
     }
 
+    /// Waits until the fake has started at least once
+    pub fn wait_started(&self) {
+        self.wait_until(|| !std::fs::read_to_string(self.dir.join("pids")).unwrap_or_default().is_empty());
+    }
+
+    pub fn wait_until(&self, done: impl Fn() -> bool) {
+        let until = std::time::Instant::now() + SHORT;
+        while !done() {
+            assert!(std::time::Instant::now() < until, "timed out waiting for the fake");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// How many fake processes are running now
+    pub fn running(&self) -> usize {
+        let alive = |pid: &str| Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success();
+        self.started().iter().filter(|(pid, _)| alive(pid)).count()
+    }
+
     /// (pid, working folder) of every fake process started for this test
     pub fn started(&self) -> Vec<(String, String)> {
         let started = std::fs::read_to_string(self.dir.join("pids")).unwrap_or_default();

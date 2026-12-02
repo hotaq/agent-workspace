@@ -38,7 +38,7 @@ Also: `blocked` (write why and who can unblock it) and `dropped` (write why).
 |---|---|
 | Owner | Approves stories, decides open questions, reviews screenshots |
 | Engineering Lead | Writes stories, keeps `progress.md` and `decisions.md` current, merges |
-| UX/UI | Screens and flows for stories with UI |
-| Dev 2 | Builds the story on a branch, fills in tasks and numbers |
+| UX/UI | Screens and flows for stories with UI; also writes visual-only code (CSS, tokens, colours, spacing, Thai copy, markup without logic) in its own PRs. Reviewed by Tester + Dev 2 (code) + owner (screenshots); never reviews its own code |
+| Dev 2 | Builds the story on a branch, fills in tasks and numbers; owns state, events, logic tests, Rust and app permissions. Mixed work: Dev 2 does the logic first, UX/UI styles it in the next PR |
 | Tester | Checks acceptance criteria and numbers; performance regressions count as bugs |
 | Security | Reviews stories that touch files, permissions, processes, or outside data |

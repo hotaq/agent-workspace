@@ -1,6 +1,6 @@
 # S2: Rust talks to Codex
 
-Status: draft · Owner: Dev 2 · PR: — · Plan step: 2
+Status: in-progress · Owner: Dev 2 · PR: — · Plan step: 2
 
 ## Goal
 The Rust side of the app can start `codex app-server`, send it one message, and get the full answer back. No screen yet: this is checked with tests and one manual run.
@@ -24,7 +24,10 @@ The Rust side of the app can start `codex app-server`, send it one message, and 
 The owner runs `codex login` once on this Mac. Agents never see or handle the sign-in.
 
 ## Tasks
-- [ ] Filled in by Dev when work starts
+- [ ] Copy the generated schema files we use (Codex 0.169.0) into `src-tauri/codex-schema/0.169.0/`
+- [ ] Tests first: fake app-server (`src-tauri/tests/fake-codex.py`) and Rust tests for answer, typed errors, declined approvals, safe settings, no leftover process, requests that match the schema
+- [ ] `src-tauri/src/codex.rs`: `ask(program, text, timeout)`; read-only sandbox, approval `never`, shell/exec/browser/computer-use/plugins/apps/web search off, the user's MCP servers turned off, any approval request declined
+- [ ] One real run on this Mac (`cargo run --example ask`), numbers, README
 
 ## Numbers
 | Measure | Value | Source |
@@ -36,3 +39,5 @@ The owner runs `codex login` once on this Mac. Agents never see or handle the si
 
 ## Log
 - 2026-12-02: created (draft); waiting for the owner to approve and sign in to Codex
+- 2026-12-02: owner approved → ready
+- 2026-12-02: Dev 2 started → in-progress (branch `feat/s2-rust-codex`)

@@ -46,6 +46,16 @@ Status: proposed (2026-12-02). The owner asked for it: "อยากได้ th
 | Body: messages, answer, text box, hints | Noto Sans Thai | 15.5px / 1.75 / 400, normal width |
 | Error title | Noto Sans Thai | 15.5px / 600 |
 
+### Thai with Oswald
+At the same weight and width, Thai in Noto Sans Thai looks smaller and lighter than Oswald. In "ถึง Codex" the word "ถึง" read as a size smaller than "Codex" (owner feedback after S4). The two rows above that mix the fonts therefore get their own Thai face in `tokens.css`. Both use the same font file, apply to Thai letters only (`unicode-range: U+0E00-0E7F`), and set `size-adjust: 108%`.
+
+| Role | Token | Oswald | Thai |
+|---|---|---|---|
+| Titles | `--font-display` ("Noto Sans Thai Title") | 300 / 70% | 350 / 75% |
+| Labels | `--font-label` ("Noto Sans Thai Label") | 500 / 75% | 650 / 87.5% |
+
+The face's `font-weight` and `font-stretch` ranges clamp the values the CSS asks for, so the label and title tokens stay as they are. Chrome and WebKit (WKWebView) render this the same. Before and after: `docs/screenshots/s4-label-fonts-*.png`, made from `label-fonts.html`.
+
 ### Radius and frame
 - 2px on your message, text box, buttons, error box, jump button, and inline code.
 - The stream mark is a 9px square instead of a circle, to match.

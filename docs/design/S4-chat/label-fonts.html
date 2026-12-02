@@ -1,0 +1,32 @@
+<!doctype html>
+<!-- Every place where Thai and Latin share the display font, with the app's real tokens.css and app.css.
+     Open with ?s=ready | starting | working | error. Used for the before and after shots of fix/s4-label-fonts. -->
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>S4 label fonts</title>
+<link rel="stylesheet" href="../../../web/src/tokens.css">
+<link rel="stylesheet" href="../../../web/src/app.css">
+</head>
+<body>
+<div id="root"></div>
+<script>
+const s = new URLSearchParams(location.search).get("s") || "ready";
+const status = { ready: "พร้อม", starting: "กำลังเปิด", working: "กำลังทำงาน", error: "เปิดไม่สำเร็จ" }[s];
+const blank = {
+  ready: `<h2>ถาม Codex ได้เลย</h2><p>Codex ตอบเป็นข้อความอย่างเดียว ยังรันคำสั่งหรือแก้ไฟล์ในเครื่องไม่ได้</p>`,
+  starting: `<h2>กำลังเปิด Codex</h2><p>พิมพ์ได้เมื่อเปิดเสร็จ</p>`,
+  working: `<h2>ถาม Codex ได้เลย</h2><p>Codex ตอบเป็นข้อความอย่างเดียว ยังรันคำสั่งหรือแก้ไฟล์ในเครื่องไม่ได้</p>`,
+  error: `<div class="err" role="alert"><h2>Codex ยังไม่ได้ลงชื่อเข้าใช้</h2><p>เปิด Terminal แล้วรันคำสั่งนี้หนึ่งครั้ง จากนั้นกดลองเปิดอีกครั้ง <code>codex login</code></p><button class="act label" type="button">ลองเปิด Codex อีกครั้ง</button></div>
+          <div class="err" role="alert"><h2>Codex ไม่ตอบภายใน 2 นาที</h2><p>รอบนี้ถูกยกเลิกแล้ว บทสนทนายังคุยต่อได้</p><button class="act label" type="button">ส่งข้อความเดิมอีกครั้ง</button></div>`,
+}[s];
+document.getElementById("root").innerHTML = `
+  <header><h1>agent-workspace</h1><p class="status label" role="status">Codex · ${status}</p></header>
+  <main><div class="col blank">${blank}</div></main>
+  <footer><div class="box"><textarea id="box" rows="1" placeholder="พิมพ์ข้อความ"></textarea>
+    <div class="row"><label class="label" for="box">ถึง Codex</label><p class="hint">Enter ส่ง<span> · Shift+Enter ขึ้นบรรทัดใหม่</span></p>
+    <button class="btn send" type="button" aria-label="ส่ง (Enter)"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V4M4 8.5L9 3.5l5 5" fill="none" stroke="currentColor" stroke-width="2"/></svg></button></div></div></footer>`;
+</script>
+</body>
+</html>

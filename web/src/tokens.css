@@ -11,6 +11,28 @@
   font-stretch: 62.5% 100%;
   font-display: swap;
 }
+/* Thai next to Oswald (docs/design/S4-chat/theme-hermes.md, "Thai with Oswald").
+   Same file, Thai letters only. At the same weight and width Noto Sans Thai looks smaller and lighter than Oswald,
+   so these faces make Thai 8% larger and clamp its weight and width: a font-weight or font-stretch outside
+   the face's range uses the nearest end of the range. */
+@font-face {
+  font-family: "Noto Sans Thai Title"; /* titles: Oswald 300, 70% → Thai 350, 75% */
+  src: url("./fonts/NotoSansThai-subset.woff2") format("woff2");
+  font-weight: 350 900;
+  font-stretch: 75% 100%;
+  size-adjust: 108%;
+  unicode-range: U+0E00-0E7F;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Noto Sans Thai Label"; /* labels: Oswald 500, 75% → Thai 650, 87.5% */
+  src: url("./fonts/NotoSansThai-subset.woff2") format("woff2");
+  font-weight: 650 900;
+  font-stretch: 87.5% 100%;
+  size-adjust: 108%;
+  unicode-range: U+0E00-0E7F;
+  font-display: swap;
+}
 @font-face {
   font-family: "Oswald";
   src: url("./fonts/Oswald-subset.woff2") format("woff2");
@@ -55,7 +77,8 @@
 
   /* type */
   --font-text: "Noto Sans Thai", system-ui, sans-serif;
-  --font-display: "Oswald", "Noto Sans Thai", sans-serif;
+  --font-display: "Oswald", "Noto Sans Thai Title", "Noto Sans Thai", sans-serif; /* app name and titles */
+  --font-label: "Oswald", "Noto Sans Thai Label", "Noto Sans Thai", sans-serif; /* header status, "ถึง Codex", error action */
   --w-regular: 400;
   --w-bold: 600;
   --text: 15.5px;

@@ -9,7 +9,7 @@ button:disabled { cursor: not-allowed; }
 label[for] { cursor: pointer; }
 :focus-visible { outline: var(--ring) solid var(--focus); outline-offset: var(--ring); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.label { font-family: var(--font-display); font-weight: var(--label-weight); font-stretch: var(--label-stretch); letter-spacing: var(--label-tracking); }
+.label { font-family: var(--font-label); font-weight: var(--label-weight); font-stretch: var(--label-stretch); letter-spacing: var(--label-tracking); }
 
 header { display: flex; align-items: baseline; gap: 12px; padding: 10px var(--side); border-bottom: 1px solid var(--rule); }
 header h1 { font: var(--name-weight) var(--name-size) / 1.2 var(--font-display); margin: 0; }

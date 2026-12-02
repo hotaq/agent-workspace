@@ -15,3 +15,6 @@
 | 2026-12-02 | Owner | S4 uses the Hermes-style theme (`design/S4-chat/theme-hermes.md`) on the thread layout | Owner asked for it after seeing the mockup | PR #12 |
 | 2026-12-02 | Engineering Lead | Add a turn number to the `chat_send` result and every chat event; the screen drops events from ended turns | Late pieces from a stopped turn mixed into the next one (Tester) | PR #13 |
 | 2026-12-02 | Owner | Remove the blue frame around the window (`--frame-width: 0`); blue stays on your message, Stop and Send | "ไม่เอาอันที่เป็นเส้นฟ้า ๆ ได้ไหม" after trying the app | fix/s4-no-frame |
+| 2026-12-02 | Owner | Polish the chat screen before new features: all 12 audit items | "improve ux and ui ก่อน"; audit found 2 layout bugs and raw Markdown | PR #21, S5 |
+| 2026-12-02 | Owner | Markdown and code in answers (S6) before queue / steer (now S7) | Codex answers are mostly Markdown; raw `**` and fences hurt reading most | S6 |
+| 2026-12-02 | Owner | Make the user message block softer than the solid Hermes blue; UX/UI draws options, owner picks | The solid block pulls the eye away from the answer | S5 item 12 |

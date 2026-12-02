@@ -20,6 +20,15 @@ Multi-turn conversations with Codex, answers streamed as events, a stop that end
 ## Step 4: a chat screen
 UX/UI designs it first; then type a message and see Codex's answer appear as it streams in, using the S3 commands.
 
+## Step 5: polish the chat screen
+Audit items from `design/S5-polish/audit.md` (story S5).
+
+## Step 6: Markdown and code in answers
+Safe rendering, reviewed by Security (story S6).
+
+## Step 7: queue or steer while Codex answers
+Not written yet.
+
 ## Later (not planned in detail yet)
 Saving chats on this computer, approving commands Codex wants to run, memory, scheduled tasks, several agents, other models, a chat channel. We pick the next one after Step 4.
 

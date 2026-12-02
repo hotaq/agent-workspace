@@ -1,6 +1,6 @@
 # S1: An empty Tauri 2 app that builds, with CI
 
-Status: in-progress · Owner: Dev 2 · PR: — · Plan step: 1
+Status: review · Owner: Dev 2 · PR: #4 · Plan step: 1
 
 ## Goal
 The repo has a Tauri 2 desktop app (Rust + React/TypeScript) that opens one window on this Mac, and every pull request is built and tested on GitHub.
@@ -19,15 +19,19 @@ The repo has a Tauri 2 desktop app (Rust + React/TypeScript) that opens one wind
 - App icon, signing, installer
 
 ## Tasks
-- [ ] Tests first: web test (window and page title) with `node --test`, Rust test on the generated app config
-- [ ] Tauri 2 app: `src-tauri/` (Rust), `web/index.html` (the page), no capabilities (the page gets no Tauri APIs), CSP `default-src 'self'`
-- [ ] CI: `.github/workflows/ci.yml` (web: typecheck + test; rust: check + test)
-- [ ] README: how to run in development
-- [ ] Numbers and screenshot in the PR
+- [x] Tests first: web test (window and page title) with `node --test`, Rust test on the generated app config
+- [x] Tauri 2 app: `src-tauri/` (Rust), `web/index.html` (the page), no capabilities (the page gets no Tauri APIs), CSP `default-src 'self'`
+- [x] CI: `.github/workflows/ci.yml` (web: typecheck + test; rust: check + test)
+- [x] README: how to run in development
+- [x] Numbers and screenshot in the PR
 
 ## Numbers
 | Measure | Value | Source |
 |---|---|---|
+| Release app size | 3.19 MB (3,187,616 B, arm64 binary, no bundle) | this Mac, `tauri build --no-bundle` |
+| CI build time | rust job 4 min 2 s (`cargo check` 101 s + `cargo test` build 101 s, cold cache); web job 12 s | CI run 46849329069 |
+| CI test time | Rust 1 test 0.00 s; web 2 tests 0.43 s (`node --test`) | CI run 46849329069 |
+| Memory of the open window | 63 MB footprint (app 26 + WebKit 18 + 14 + 4.6) | this Mac, `footprint`, once |
 
 ## Reviews
 | Reviewer | Result | Commit | Link |
@@ -37,3 +41,4 @@ The repo has a Tauri 2 desktop app (Rust + React/TypeScript) that opens one wind
 - 2026-12-02: created (draft); waiting for the owner to approve
 - 2026-12-02: owner approved → ready
 - 2026-12-02: Dev 2 started → in-progress (branch `feat/s1-empty-app`)
+- 2026-12-02: PR #4 opened, CI passed → review (Tester, Security)

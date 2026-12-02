@@ -1,0 +1,24 @@
+# dependencies and builds
+node_modules/
+dist/
+build/
+target/
+.venv/
+__pycache__/
+*.pyc
+
+# local data and secrets
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-*
+*.db
+data/
+logs/
+*.log
+
+# editors and OS
+.DS_Store
+.idea/
+.vscode/

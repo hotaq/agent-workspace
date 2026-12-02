@@ -6,8 +6,8 @@ import { readFileSync, readdirSync } from "node:fs";
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const conf = JSON.parse(read("src-tauri/tauri.conf.json"));
 
-test("one window titled agent-workspace, 800×600, no smaller than 420×480", () => {
-  expect(conf.app.windows).toEqual([{ title: "agent-workspace", width: 800, height: 600, minWidth: 420, minHeight: 480 }]);
+test("one window titled agent-workspace, opens centered at 1200×800 (owner, S5), no smaller than 420×480", () => {
+  expect(conf.app.windows).toEqual([{ title: "agent-workspace", width: 1200, height: 800, center: true, minWidth: 420, minHeight: 480 }]);
 });
 
 test("the page title says agent-workspace", () => {

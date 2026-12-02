@@ -18,6 +18,7 @@ Items are from `design/S5-polish/audit.md`; screenshots there show each proposal
 - [x] 10. The question of the turn being read sticks under the header as one short line; works in a short window
 - [x] 11. A small "คัดลอก" button under each finished answer; not shown while streaming
 - [x] 12. Softer user message block. UX/UI draws 2 options with existing tokens, the owner picks one, then Dev 2 applies it as tokens
+- [x] 13. The window opens centered at 1200×800 (owner: "too small", wants about 1180×800); minimum stays 420×480; size is not remembered yet (that needs a plugin); screenshot `docs/screenshots/s5/s5-window-1200x800.jpg`
 - [x] Web tests cover 2, 4, 9, 10, 11; contrast for any new colour pair ≥ 4.5 (text) / 3 (edges)
 - [x] PR lists: JS bundle size change, app size change, CI times; before/after screenshots of every changed state at 800 and 420 px
 
@@ -49,10 +50,11 @@ Mac (Apple silicon), release build `tauri build --no-bundle`. Before = `main` df
 | Measure | Before | After | Source |
 |---|---|---|---|
 | App binary | 3,452,672 B | 3,452,672 B (±0: the 1.7 kB of new JS/CSS fits in the same pages; the files differ) | `ls -l target/release/agent-workspace`, `cmp` |
-| JS bundle | 232.61 kB (72.98 kB gzip) | 233.90 kB (73.40 kB gzip), +1.29 kB (+0.42 kB gzip) | `vite build` |
+| JS bundle | 232.61 kB (72.98 kB gzip) | 234.34 kB (73.53 kB gzip), +1.73 kB (+0.55 kB gzip) | `vite build` |
 | CSS | 7.10 kB (2.15 kB gzip) | 8.18 kB (2.41 kB gzip), +1.08 kB (+0.26 kB gzip) | `vite build` |
 | Jump button shows: view height / text moves | −52 px / 0 px | 0 px / 0 px | WKWebView, 800×572 and 420×560 |
 | Jump button hides (scroll back to the end): view height / text moves | +52 px / 22 px | 0 px / 0 px | WKWebView, 800×572 and 420×560 |
+| Window on first open | 800×600 | 1200×800, centered; the chat column stays at most 680 px (`--column`) | `tauri.conf.json`, real app |
 | Web tests | 61 | 79, all pass; no real Codex | `npm test` |
 | Release build time (incremental) | 28.2 s | 26.3 s | `time tauri build --no-bundle` |
 | CI times | — | in the PR body | GitHub Actions |
@@ -72,3 +74,4 @@ Screenshots (before left, after right): `docs/screenshots/s5/s5-<state>-<width>.
 - 2026-12-02: all items done with tests, screenshots and one real run → review (Tester, UX/UI)
 - 2026-12-02: review round 1 at 7814cec: UX/UI pass. Tester found 3 bugs, each fixed with a test: no seconds counter when Codex starts again in a chat (now a line under the last turn), the stuck question covered the next question or the copy button in a short window (now it shows only while the end of its answer is below the bar), and a second copy within 2 s cut the "คัดลอกแล้ว" label short (each copy now shows it for 2 s)
 - 2026-12-02: review round 2 at 12487ff: UX/UI pass; Tester: the bar still covered half of a 44 px error action ("ส่งข้อความเดิมอีกครั้ง") in a short window. The bar now checks the real position of every button in the view (answer copy, turn error and start error actions) and hides while any is under it; 2 tests
+- 2026-12-02: owner (via Engineering Lead): the window opens too small → item 13: opens centered at 1200×800 (min 420×480 kept, size not remembered yet); checked in the real app with one Codex turn

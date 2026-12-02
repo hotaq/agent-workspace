@@ -40,6 +40,10 @@ export function App({ api }: { api: Api }) {
   const stopping = useRef(false);
   const starting = useRef(false);
   const closing = useRef(false);
+  const items = useRef(new Set<string>()); // items of the running turn
+  const oldItems = useRef(new Set<string>()); // items of turns that ended: their late pieces are dropped
+  const resendAfterStart = useRef<string | null>(null);
+  const retryText = useRef<string | null>(null); // the running turn's text, when an error's "send again" sent it
   const followRef = useRef(true);
   const box = useRef<HTMLTextAreaElement>(null);
   const main = useRef<HTMLElement>(null);
@@ -55,8 +59,14 @@ export function App({ api }: { api: Api }) {
     starting.current = true;
     setPhase("starting");
     api.invoke("chat_start").then(
-      () => setPhase("ready"),
+      () => {
+        setPhase("ready");
+        const again = resendAfterStart.current;
+        resendAfterStart.current = null;
+        if (again !== null) send(again, true);
+      },
       (e: ErrorPayload) => {
+        resendAfterStart.current = null;
         if (closing.current) return;
         setStartKind(e?.kind ?? "internal");
         setPhase("start_error");
@@ -68,6 +78,8 @@ export function App({ api }: { api: Api }) {
     if (currentRef.current !== id) return;
     currentRef.current = null;
     stopping.current = false;
+    for (const item of items.current) oldItems.current.add(item);
+    items.current = new Set();
     const update = (change: (t: Turn) => Turn | null) =>
       setTurns((ts) => ts.flatMap((t) => (t.id !== id ? [t] : (change(t) ?? []))));
     if ("full" in outcome) {
@@ -75,6 +87,15 @@ export function App({ api }: { api: Api }) {
     } else {
       const kind = outcome.error?.kind ?? "internal";
       if (kind === "closed" && closing.current) return; // we closed it ourselves
+      if (kind === "closed" && retryText.current !== null) {
+        // "Send again" after a timeout, but Rust had closed Codex: start it again, then send the same text once
+        resendAfterStart.current = retryText.current;
+        retryText.current = null;
+        update(() => null);
+        setPhase("ready");
+        start();
+        return;
+      }
       if (kind === "stopped") update((t) => ({ ...t, state: "stopped" }));
       else if (kind === "busy") {
         let back = "";
@@ -89,17 +110,20 @@ export function App({ api }: { api: Api }) {
     setPhase("ready");
   };
 
-  const send = (message: string) => {
+  const send = (message: string, retry = false) => {
     if (phaseRef.current !== "ready" || message.trim() === "" || byteLength(message) > MAX_TEXT_BYTES) return false;
     const id = ++nextId.current;
     currentRef.current = id;
     stopping.current = false;
     setPhase("working");
     setBusy(false);
+    items.current = new Set();
+    retryText.current = retry ? message : null;
     setTurns((ts) => [...ts, { id, you: message, text: "", item: null, state: "waiting", sentAt: Date.now() }]);
     setNow(Date.now());
     followRef.current = true;
     setFollow(true);
+    if (document.activeElement !== box.current) box.current?.focus(); // never left on Stop (spec 7)
     api.invoke<string>("chat_send", { text: message }).then(
       (full) => finish(id, { full }),
       (error: ErrorPayload) => finish(id, { error }),
@@ -115,7 +139,8 @@ export function App({ api }: { api: Api }) {
 
   const onPiece = (p: PiecePayload) => {
     const id = currentRef.current;
-    if (id === null) return; // late pieces after the turn ended
+    if (id === null || oldItems.current.has(p.item)) return; // late pieces after their turn ended
+    items.current.add(p.item);
     setTurns((ts) =>
       ts.map((t) => {
         if (t.id !== id || (t.state !== "waiting" && t.state !== "stream")) return t;
@@ -219,7 +244,7 @@ export function App({ api }: { api: Api }) {
     if (action === "none") return;
     setTurns((ts) => ts.map((x) => (x.id === t.id ? { ...x, used: true } : x)));
     if (action === "start") latest.current.start();
-    else send(t.you); // eslint-disable-line -- send reads refs only
+    else send(t.you, true); // eslint-disable-line -- send reads refs only
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const working = phase === "working";
@@ -301,7 +326,7 @@ export function App({ api }: { api: Api }) {
             </p>
             {working ? (
               <button className="btn stop" type="button" aria-label="หยุด (Esc)" title="หยุด (Esc)" onClick={stop}>
-                <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="4" y="4" width="10" height="10" rx="1.5" fill="currentColor" /></svg>
+                <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="4" y="4" width="10" height="10" fill="currentColor" /></svg>
               </button>
             ) : (
               <button className="btn send" type="button" aria-label="ส่ง (Enter)" title="ส่ง (Enter)" disabled={!canSend} onClick={sendFromBox}>

@@ -533,4 +533,70 @@ describe("helpers and style rules", () => {
     expect(read("./tokens.css")).toMatch(/--font-text: "Noto Sans Thai", system-ui, sans-serif;/);
     expect(read("./tokens.css")).toMatch(/--font-display: "Oswald", "Noto Sans Thai", sans-serif;/);
   });
+
+  test("buttons that cannot be pressed look it; icons keep the theme's square corners", () => {
+    const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
+    const css = read("./app.css");
+    for (const sel of [".send:disabled", ".act:disabled"]) {
+      const rule = css.match(new RegExp(sel.replace(".", "\\.") + "\\s*\\{([^}]*)\\}"));
+      expect(rule?.[1], sel).toMatch(/background: transparent;.*color: var\(--ink-2\);.*box-shadow: inset 0 0 0 1px var\(--edge\)/);
+    }
+    expect(read("./App.tsx")).not.toMatch(/\brx=/);
+  });
+});
+
+describe("found in review (Tester, ab5e3cf)", () => {
+  test("a late piece from the last turn never shows in the next turn, also when the next turn fails", async () => {
+    await ready();
+    await sendText("A");
+    await tauri.piece("a1", "answer A");
+    await tauri.resolve("chat_send", "answer A");
+    await sendText("B");
+    await tauri.piece("b1", "answer B");
+    await tauri.piece("a1", " LATE A"); // A's piece arrives after B started
+    await tauri.reject("chat_send", "turn_failed");
+    expect(answers()[1]).toContain("answer B");
+    expect(answers()[1]).not.toContain("LATE A");
+    expect(answers()[0]).toBe("Codex: answer A");
+  });
+
+  test("resend after a timeout that closed Codex: starts Codex again and sends the same text once", async () => {
+    await ready();
+    await sendText("hello");
+    await tauri.reject("chat_send", "timeout");
+    await click($(".act"));
+    expect(tauri.count("chat_send")).toBe(2);
+    await tauri.reject("chat_send", "closed"); // Rust closed the process after the timeout
+    expect(alerts()).toHaveLength(1); // no second error box
+    expect(status()).toBe("Codex · กำลังเปิด");
+    expect(tauri.count("chat_start")).toBe(2);
+    await tauri.resolve("chat_start");
+    expect(tauri.count("chat_send")).toBe(3);
+    expect(tauri.calls.at(-1)).toEqual(["chat_send", { text: "hello" }]);
+    expect(status()).toBe("Codex · กำลังทำงาน");
+    await tauri.resolve("chat_send", "hi");
+    expect(host.querySelectorAll(".you")).toHaveLength(2); // the failed turn and the one that worked
+    expect(answers().at(-1)).toBe("Codex: hi");
+  });
+
+  test("resend after a timeout, and Codex cannot start again: the start error shows, nothing is sent", async () => {
+    await ready();
+    await sendText("hello");
+    await tauri.reject("chat_send", "timeout");
+    await click($(".act"));
+    await tauri.reject("chat_send", "closed");
+    await tauri.reject("chat_start", "not_installed");
+    expect(status()).toBe("Codex · เปิดไม่ได้");
+    expect(tauri.count("chat_send")).toBe(2);
+  });
+
+  test("Send pressed with the keyboard: focus goes back to the text box, not to Stop", async () => {
+    await ready();
+    await type("hello");
+    const send = $<HTMLButtonElement>(".send")!;
+    send.focus();
+    await click(send);
+    expect(tauri.count("chat_send")).toBe(1);
+    expect(document.activeElement).toBe(box());
+  });
 });

@@ -51,6 +51,9 @@ One screen, one Codex chat. `chat_send`'s promise is the only source for how a t
 - Enter while composing Thai with an IME (`isComposing`, or `keyCode` 229 in WebKit): does not send.
 - Codex text is always shown as text (never parsed as HTML).
 - The window gets narrower or the text box grows while following: the bottom stays in view; once you scrolled up, nothing pulls you down.
+- A piece of an ended turn arrives late, while the next turn runs (events and command results travel apart): its item belongs to an ended turn, so it is dropped (Tester, review of ab5e3cf).
+- "ส่งข้อความเดิมอีกครั้ง" after a timeout, when Rust had closed Codex (S3 closes it if the turn's end is not confirmed): `chat_send` rejects `closed` → `chat_start`, then the same text is sent once; if the start fails, the start error shows.
+- Send pressed with the keyboard: focus goes to the text box, never stays on Stop (spec 7).
 
 ## Tasks
 - [x] UX/UI: 3 directions with mockups for every state, screenshots, contrast and Delivery Gate (`docs/design/S4-chat/README.md`)
@@ -67,15 +70,15 @@ Mac (Apple silicon), release build `tauri build --no-bundle`, theme Hermes. Real
 | Measure | Value | Source |
 |---|---|---|
 | App binary | 3,452,672 B (+198,128 B, +6.09% vs S3 3,254,544 B) | `ls -l target/release/agent-workspace` |
-| JS bundle | 231.89 kB (72.81 kB gzip): React 19 + Tauri API + app | `vite build` |
-| CSS | 6.46 kB (2.06 kB gzip) | `vite build` |
+| JS bundle | 232.36 kB (72.94 kB gzip): React 19 + Tauri API + app | `vite build` |
+| CSS | 6.55 kB (2.06 kB gzip) | `vite build` |
 | Fonts (WOFF2 subset, OFL) | Noto Sans Thai 94,020 B + Oswald 26,240 B = 120,260 B (TTF was 390,740 B) | `pyftsubset --flavor=woff2`, variable axes kept |
 | Memory idle (footprint) | app 29 MB, WebKit WebContent 33 MB, GPU 56 MB, Networking 4.5 MB; codex app-server 35 MB | `footprint -p` |
-| Memory while answering | app 29 MB, WebContent 62 MB, GPU 65 MB, Networking 5.4 MB; codex 42 MB | `footprint -p`, mid-stream at line 36 of 200 |
+| Memory while answering | app 30 MB, WebContent 132 MB, GPU 72 MB, Networking 5.4 MB; codex 39 MB | `footprint -p`, mid-stream at line 257 of a long answer |
 | First piece on screen | 11.61 s after Send (turn 2; S3 saw 2.44 s from Rust, so this mostly is Codex time) | window frames at ~11 fps, first frame with answer text |
 | Stop (Esc) to stopped screen | ≤ 2.3 s (Stop button turned back into Send; upper bound, the exact key time was not logged) | window frames |
 | Window closed | app, WebKit and codex app-server processes all exit; none left | `ps`, `pgrep` before/after |
-| Web tests | 51 (46 screen + 5 config), all pass; no real Codex | `npm test` |
+| Web tests | 56 (51 screen + 5 config), all pass; no real Codex | `npm test` |
 | Rust tests | 42, all pass (S3 logic unchanged) | `cargo test` |
 | CI times | in the PR body | GitHub Actions |
 
@@ -91,3 +94,4 @@ Mac (Apple silicon), release build `tauri build --no-bundle`, theme Hermes. Real
 - 2026-12-02: owner chose "1 เธรด"; spec written (`docs/design/S4-chat/spec.md`); design PR #11 ready for review
 - 2026-12-02: design merged (#11); Dev 2 started the code on `feat/s4-chat-screen`, screen state machine written first
 - 2026-12-02: Hermes theme approved (#12) and used in place of spec section 1; real run on the Mac (2 turns, a long streamed answer, 1 stop); found and fixed: the view did not stay at the bottom after the window got narrower → review
+- 2026-12-02: review round 1: Security pass; UX/UI (stream screenshot taken after the end, disabled error action, Stop icon corner) and Tester (late piece in the next turn, send again after a closed timeout, focus on Stop) fixed with tests

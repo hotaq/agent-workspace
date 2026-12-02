@@ -1,6 +1,6 @@
 # S4 chat screen design
 
-Status: **round 2, waiting for the owner to pick one of two directions** (2026-12-02). Design only: no app code, nothing in `src-tauri/` or `web/` changed. After the pick, UX/UI writes the real spec for Dev 2 (the S4 story asks for it in `docs/design/S3-chat.md`; we suggest keeping it in this folder instead).
+Status: **direction chosen: "1 เธรด" (round 2)**, by the owner on 2026-12-02, without mixing. The spec for Dev 2 is [`spec.md`](spec.md). Design only: no app code, nothing in `src-tauri/` or `web/` changed.
 
 - Round 1 (A สลิป, B หน้าปัด, C ขอบหน้า) was turned down: "ไม่ชอบสักอันลองไปดูของเจ้าอื่นๆแล้วเอามาปรับ" ("didn't like any of them, go look at what others do and adapt it"). It is kept below as history. Round 2 drops the themes and builds a plain working chat from patterns that shipped apps use: see [`research.md`](research.md).
 - Mockups: `v2-thread/index.html`, `v2-transcript/index.html` (round 2) and `a-slip/`, `b-panel/`, `c-margin/` (round 1). Add `?state=starting|empty|waiting|stream|stopped|error` and, for errors, `&err=not_installed|not_signed_in|process_died|timeout`.
@@ -10,11 +10,13 @@ Status: **round 2, waiting for the owner to pick one of two directions** (2026-1
 - All conversation text on screen is sample text and says so (`mockup · ข้อความตัวอย่าง`). The seconds in the timers are sample values too; "first answer after 7.7 s / 2.4 s" are the S3 numbers from this Mac.
 - antislop mode: **during** (session choice: the owner asked for antislop on this design, relayed by the Engineering Lead).
 
-## Round 2
+## Chosen: 1 เธรด (round 2)
 
-Both directions keep the behaviour in "What every direction does the same way" further down (states, keys, error copy); it applies to both rounds. They differ in layout and density. Neither uses a visual theme or metaphor.
+The build spec is [`spec.md`](spec.md); this section records where each part came from. The contrast table and Delivery Gate below also keep the Transcript rows from the same round, for the record.
 
-### Direction 1: เธรด (Thread)
+States, keys and error copy are fixed in [`spec.md`](spec.md), which replaces the round 1 shared-behaviour notes further down. They differ in layout and density. Neither uses a visual theme or metaphor.
+
+### 1 เธรด (Thread)
 
 **Design Read:** Reading this as: a personal desktop chat with Codex for one owner, in the familiar layout of consumer chat apps but quieter and Thai-first, dial **ENERGY 1 / RHYTHM 1 / MOTION 1**.
 
@@ -32,23 +34,6 @@ Both directions keep the behaviour in "What every direction does the same way" f
 - **Type:** IBM Plex Sans Thai Looped (Regular 125 KB, SemiBold 125 KB, OFL). Looped Thai is the most familiar reading form for Thai users, and it is clear at 13 to 16 px.
 - **Radius:** 14 px only on your message and the text box (the two things you wrote or will write); buttons 10 px; error box 10 px.
 - Full stream screen: `s4-v2-thread-stream.png`.
-
-### Direction 2: ทรานสคริปต์ (Transcript)
-
-**Design Read:** Reading this as: the same chat set out like a developer tool's transcript, for an owner who already lives in terminals and editors, in a dense left-aligned layout with a status line, dial **ENERGY 1 / RHYTHM 1 / MOTION 1**.
-
-| Part | From | What we changed |
-|---|---|---|
-| Left-aligned transcript; your prompt as a full-width block, the answer streams below it | Warp ("streams into the transcript below your prompt"), Zed (memory for layout) | labelled "คุณ" and "Codex" in small text; 760 px max line length |
-| Your prompt sticks to the top while you scroll its answer | Copilot "sticky prompts" | only the current turn's prompt sticks |
-| One status line above the text box: state, seconds, and the keys that work now | Codex CLI footer ("? for shortcuts"), Warp "Thought for …" | Thai words; green only while Codex works |
-| Key names on the buttons ("ส่ง Enter", "หยุด Esc") | Raycast shortcut hints | hidden at narrow widths, where the button text is enough |
-| Errors inline, one sentence plus one button | Claude error messages | red outline box inside the turn |
-
-- **Color:** graphite `#1b1c1f` / blocks `#26282c`, ink `#e9e8e4`. One accent, green `#86c9a5`, meaning "Codex is working now" (status word, stream block, and Send when ready). Error red `#ff8f80`.
-- **Why dark:** it is meant to sit beside terminals and editors, which the owner runs dark. It flips to light easily (no texture or effect depends on dark), and that can be decided in the spec.
-- **Type:** Anuphan (variable, 232 KB, OFL). Plain, loopless Thai that stays even at a dense 15 px.
-- Full stream screen: `s4-v2-transcript-stream.png`.
 
 ### Round 2 contrast (WCAG AA, measured with `contrast-check.py`)
 
@@ -124,9 +109,32 @@ Both directions keep the behaviour in "What every direction does the same way" f
 - R-30: Thread is close to ChatGPT and Claude in layout by the owner's request ("look at others and adapt"). It differs in having no avatars, no model picker, the green accent, and Thai-first type. If it reads too much like them, Transcript is the less familiar option.
 - R-31: reasons are written above.
 
-## Round 1 (turned down, kept as history)
+## ไม่ได้เลือก (not chosen, kept as history)
 
-## What every direction does the same way
+The owner chose 1 เธรด. The directions below were not chosen. They are kept, not deleted, so the reasons stay traceable.
+
+### Round 2, direction 2: ทรานสคริปต์ (not chosen)
+
+
+**Design Read:** Reading this as: the same chat set out like a developer tool's transcript, for an owner who already lives in terminals and editors, in a dense left-aligned layout with a status line, dial **ENERGY 1 / RHYTHM 1 / MOTION 1**.
+
+| Part | From | What we changed |
+|---|---|---|
+| Left-aligned transcript; your prompt as a full-width block, the answer streams below it | Warp ("streams into the transcript below your prompt"), Zed (memory for layout) | labelled "คุณ" and "Codex" in small text; 760 px max line length |
+| Your prompt sticks to the top while you scroll its answer | Copilot "sticky prompts" | only the current turn's prompt sticks |
+| One status line above the text box: state, seconds, and the keys that work now | Codex CLI footer ("? for shortcuts"), Warp "Thought for …" | Thai words; green only while Codex works |
+| Key names on the buttons ("ส่ง Enter", "หยุด Esc") | Raycast shortcut hints | hidden at narrow widths, where the button text is enough |
+| Errors inline, one sentence plus one button | Claude error messages | red outline box inside the turn |
+
+- **Color:** graphite `#1b1c1f` / blocks `#26282c`, ink `#e9e8e4`. One accent, green `#86c9a5`, meaning "Codex is working now" (status word, stream block, and Send when ready). Error red `#ff8f80`.
+- **Why dark:** it is meant to sit beside terminals and editors, which the owner runs dark. It flips to light easily (no texture or effect depends on dark), and that can be decided in the spec.
+- **Type:** Anuphan (variable, 232 KB, OFL). Plain, loopless Thai that stays even at a dense 15 px.
+- Full stream screen: `s4-v2-transcript-stream.png`.
+
+### Round 1: A สลิป, B หน้าปัด, C ขอบหน้า (turned down)
+
+
+#### What every direction does the same way
 
 These come from S3 and the S4 scope, so they are not part of the choice.
 
@@ -155,7 +163,7 @@ For Dev, not drawn: S3 also has `text_too_long`, `wrong_version`, `turn_failed`,
 - **Left out on purpose (S4 scope):** saved chats, several conversations, settings, themes, approving commands. No space is drawn for them. Each direction ships one theme and says why (R-21); a light/dark toggle is a later story.
 - **No logo:** the app name is set as text. There is no icon or mark until the owner asks for one (R-23).
 
-## Direction A: สลิป (Slip)
+#### Direction A: สลิป (Slip)
 
 **Design Read:** Reading this as: a personal desktop chat with one coding model, for one owner who reads answers while working, in a printed-slip style (one paper roll, a printer at the bottom), dial **ENERGY 2 / RHYTHM 2 / MOTION 1**.
 
@@ -165,7 +173,7 @@ For Dev, not drawn: S3 also has `text_too_long`, `wrong_version`, `turn_failed`,
 - **Working state:** three square "print head" ticks step once a second while waiting, then a solid ink block marks where the next piece will print.
 - Screens: `s4-a-*.png`.
 
-## Direction B: หน้าปัด (Panel)
+#### Direction B: หน้าปัด (Panel)
 
 **Design Read:** Reading this as: the same chat seen as an instrument, for an owner who wants to know what Codex is doing and for how long, in a dark panel style with one dot-matrix readout, dial **ENERGY 2 / RHYTHM 1 / MOTION 2**.
 
@@ -176,7 +184,7 @@ For Dev, not drawn: S3 also has `text_too_long`, `wrong_version`, `turn_failed`,
 - **Motion:** a dot ring inside Stop steps once every 125 ms while a turn runs. It stops with the turn (Stop is its pause control) and is static under reduced motion.
 - Screens: `s4-b-*.png`.
 
-## Direction C: ขอบหน้า (Margin)
+#### Direction C: ขอบหน้า (Margin)
 
 **Design Read:** Reading this as: the chat as a page to read, for an owner who mostly reads long answers, in an editorial style with a margin column for notes, dial **ENERGY 1 / RHYTHM 2 / MOTION 1**.
 
@@ -186,7 +194,7 @@ For Dev, not drawn: S3 also has `text_too_long`, `wrong_version`, `turn_failed`,
 - **Type:** Trirong for Codex's answers (Regular 198 KB, SemiBold 185 KB, OFL): a Thai serif for long reading that separates Codex's words from yours. IBM Plex Sans Thai Looped for your messages and the interface (Regular 125 KB, SemiBold 125 KB, OFL): looped Thai, clear at 13 to 16 px.
 - Screens: `s4-c-*.png`.
 
-## Where the ideas come from (memorabl.es/explore/interface)
+#### Where the ideas come from (memorabl.es/explore/interface)
 
 We took one idea from each item, wrote our own version, and copied no artwork, code, or layout. Each row is also logged in `docs/ideas.md`.
 
@@ -204,7 +212,7 @@ We took one idea from each item, wrote our own version, and copied no artwork, c
 
 Not taken: glowing orbs, liquid glass, and particle "thinking" visuals (Generative UI, Siri Glow, Usage Limit Drain). They are the generic AI-chat look the owner rejected.
 
-## Contrast (WCAG AA, measured with `contrast-check.py`)
+#### Contrast (WCAG AA, measured with `contrast-check.py`)
 
 Text needs 4.5:1, and non-text parts of controls need 3:1.
 
@@ -236,7 +244,7 @@ Text needs 4.5:1, and non-text parts of controls need 3:1.
 - **A's Stop against the printer bar** is 2.25. The button is identified by its white label (6.54:1), so WCAG 1.4.11 is met. If the owner picks A, the spec will add a light edge anyway.
 - **Focus ring:** ink on light surfaces (15.98 / 14.91), and light ink on dark ones (13.97 for A's bar; 13.18 or more for B).
 
-## Delivery Gate (antislop), all three directions
+#### Delivery Gate (antislop), all three directions
 
 **Block 1, Hard Gate: every answer is no**
 - R-02 PASS: no em dash in any mockup text or in this README outside rule names (searched for U+2014: 0 in `a-slip`, `b-panel`, `c-margin`, `shared.js`, `sheet.html`).
@@ -271,5 +279,5 @@ Text needs 4.5:1, and non-text parts of controls need 3:1.
 - C-1 to C-5: every decision has a reason above; no dead control; every element maps to an S3 state; all states, 420 px and keyboard use are covered; nothing is invented.
 - R-05: not a chat template. There are no bubbles or avatars, and the left/right split is replaced by roll, ledger, or margin. R-11: square corners on purpose (paper, instrument, page); no pills. R-15: actions say what they do (ลองเปิด Codex อีกครั้ง, ส่งข้อความเดิมอีกครั้ง, เปิด Codex ใหม่). R-16: no buzzwords. R-20: swap the name and each one still reads as its own object. R-21: themes are chosen with a reason. R-29: each has 2 core colors, 1 accent, and an error color in B only. R-30: not a ChatGPT, Claude, or OpenBot clone (no centered bubbles, sidebar, or purple). R-31: reasons are written above.
 
-## Open question for the owner
-Which round 2 direction: 1 เธรด or 2 ทรานสคริปต์? Parts can be mixed.
+## Decision
+2026-12-02: the owner chose "1 เธรด", without mixing (`docs/decisions.md`).

@@ -6,7 +6,7 @@ Status: in-progress · Owner: UX/UI (design), then Dev 2 · PR: design draft (th
 The owner opens the app, types a message, and sees Codex's answer appear as it streams in. One conversation, nothing saved yet.
 
 ## Acceptance criteria
-- [ ] UX/UI writes a short spec and wireframe in `docs/design/S3-chat.md` before any UI code; the owner sees it first
+- [x] UX/UI writes a short spec and wireframe in `docs/design/S4-chat/` (`spec.md`) before any UI code; the owner sees it first
 - [ ] Screens move to React + TypeScript + Vite (left out of S1 on purpose)
 - [ ] One window: message list, text box, send button; Enter sends, Shift+Enter adds a new line
 - [ ] Answer text appears as it streams (not only at the end); a visible "working" state while Codex runs; a Stop button ends the turn and the Codex process
@@ -24,8 +24,8 @@ The owner opens the app, types a message, and sees Codex's answer appear as it s
 ## Tasks
 - [x] UX/UI: 3 directions with mockups for every state, screenshots, contrast and Delivery Gate (`docs/design/S4-chat/README.md`)
 - [x] Round 1 turned down by the owner; round 2 research + 2 directions
-- [ ] Owner picks a direction
-- [ ] UX/UI: full spec for the chosen direction
+- [x] Owner picks a direction: "1 เธรด"
+- [x] UX/UI: full spec for the chosen direction (`docs/design/S4-chat/spec.md`)
 - [ ] Dev 2: build the screen
 
 ## Numbers
@@ -41,3 +41,4 @@ The owner opens the app, types a message, and sees Codex's answer appear as it s
 - 2026-12-02: moved from S3 to S4; owner wants the logic first (S3), screens after
 - 2026-12-02: owner approved design start ("ออกแบบเลย") → in-progress (UX/UI, branch `design/s4-chat`); 3 directions waiting for the owner to pick one
 - 2026-12-02: owner turned down A, B, C ("ไม่ชอบสักอัน… เอามาปรับ"); round 2: research of shipped chat apps (`docs/design/S4-chat/research.md`) and 2 plain directions, waiting for the owner to pick
+- 2026-12-02: owner chose "1 เธรด"; spec written (`docs/design/S4-chat/spec.md`); design PR #11 ready for review

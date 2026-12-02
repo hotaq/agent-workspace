@@ -11,7 +11,7 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 | [S4](stories/S4-chat-screen.md) | A chat screen with streamed answers | in-progress | UX/UI, then Dev 2 | design draft | 2026-12-02 |
 
 ## Waiting on the owner
-- Pick one of 2 chat screen directions from round 2 (1 เธรด, 2 ทรานสคริปต์): `design/S4-chat/README.md`.
+- Nothing for S4 design: the owner chose "1 เธรด"; spec in `design/S4-chat/spec.md`.
 
 ## Log
 - 2026-12-02: Repo opened. First TypeScript CLI plan stopped by the owner; stack changed to Tauri 2 + Rust + Codex. Workflow and progress tracking added.
@@ -27,3 +27,4 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 - 2026-12-02: S3 PR #9 opened (S3 → review).
 - 2026-12-02: Security (round 4) and Tester passed at a7e4d07; PR #9 merged (S3 → done). Open: CI apt time (the .deb cache was dropped for safety) → Optimize later. Retro: `retro/2026-12-02-s3-chat-logic.md`.
 - 2026-12-02: owner approved design start for S4 (S4 → in-progress); UX/UI drew 3 directions on `design/s4-chat`.
+- 2026-12-02: owner chose S4 direction "1 เธรด"; UX/UI wrote the spec (`design/S4-chat/spec.md`); design PR #11 ready.

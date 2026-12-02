@@ -16,7 +16,9 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The Codex version whose app-server schema this module was written against.
@@ -52,6 +54,12 @@ pub enum CodexError {
     ProcessDied,
     /// No answer before the time limit.
     Timeout,
+    /// The turn was stopped with [`Conversation::stop`].
+    Stopped,
+    /// A turn is already running in this conversation (one at a time, no queue).
+    Busy,
+    /// The conversation was closed.
+    Closed,
     /// The turn ended without an answer; `reason` is Codex's error code (for example `usageLimitExceeded`).
     TurnFailed { reason: String },
     /// Codex answered one of our requests with a JSON-RPC error.
@@ -74,6 +82,9 @@ impl std::fmt::Display for CodexError {
             Self::TextTooLong => write!(f, "the message is longer than {MAX_TEXT_BYTES} bytes"),
             Self::ProcessDied => write!(f, "Codex stopped before it answered"),
             Self::Timeout => write!(f, "Codex did not answer in time"),
+            Self::Stopped => write!(f, "the answer was stopped"),
+            Self::Busy => write!(f, "Codex is still answering the last message"),
+            Self::Closed => write!(f, "the conversation is closed"),
             Self::TurnFailed { reason } => write!(f, "Codex could not answer ({reason})"),
             Self::Rpc { method, code } => write!(f, "Codex refused `{method}` (error {code})"),
             Self::Unsafe(what) => write!(f, "stopped before asking Codex: {what}"),
@@ -91,28 +102,144 @@ pub fn ask(program: &str, text: &str, timeout: Duration) -> Result<String, Codex
         return Err(CodexError::TextTooLong);
     }
     let deadline = Instant::now() + timeout;
-    let dir = WorkDir::new()?;
-    // Learn which MCP servers the user's Codex config would start; if any, start again with each one turned off
-    // (an empty `mcp_servers` override does not remove them). MCP servers only start with a turn, so none run here.
-    let mut server = Server::start(program, &dir.0, &[])?;
-    server.handshake(deadline)?;
-    let user_mcp = server.read_config(&dir.0, deadline)?;
-    if !user_mcp.is_empty() {
-        // a name we cannot write as a plain `-c` key would make Codex reject the flag: stop with a clear error instead
-        if !user_mcp.iter().all(|n| n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')) {
-            return Err(CodexError::Unsafe("an MCP server name in the Codex config cannot be turned off from the command line"));
-        }
-        drop(server); // stopped before the next one starts
-        server = Server::start(program, &dir.0, &user_mcp)?;
+    let chat = Conversation::start(program, timeout)?;
+    chat.send(text, deadline.saturating_duration_since(Instant::now()), |_| {})
+}
+
+/// One piece of an answer as it streams in. `item` changes when Codex starts a new message in the same turn.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Piece {
+    pub item: String,
+    pub text: String,
+}
+
+/// One app-server and one thread for many turns. One turn at a time; [`Conversation::stop`] and
+/// [`Conversation::close`] may be called from other threads while a turn runs. Dropping it stops the process.
+pub struct Conversation {
+    // field order = drop order: our copy of the writer goes first so the server's drop closes stdin at once,
+    // and the server stops before its folder is removed
+    writer: Sender<String>,
+    server: std::sync::Mutex<Server>,
+    child: Arc<std::sync::Mutex<Child>>,
+    ids: Arc<AtomicU64>,
+    thread_id: String,
+    /// The running turn's id, once Codex has given it
+    turn: std::sync::Mutex<Option<String>>,
+    busy: AtomicBool,
+    stop_asked: AtomicBool,
+    closed: AtomicBool,
+    _dir: WorkDir,
+}
+
+impl Conversation {
+    /// Starts Codex with the safe settings (see the module docs) and opens one thread.
+    pub fn start(program: &str, timeout: Duration) -> Result<Self, CodexError> {
+        let deadline = Instant::now() + timeout;
+        let dir = WorkDir::new()?;
+        // Learn which MCP servers the user's Codex config would start; if any, start again with each one turned off
+        // (an empty `mcp_servers` override does not remove them). MCP servers only start with a turn, so none run here.
+        let mut server = Server::start(program, &dir.0, &[])?;
         server.handshake(deadline)?;
-        if !server.read_config(&dir.0, deadline)?.is_empty() {
-            return Err(CodexError::Unsafe("an MCP server from the Codex config could not be turned off"));
+        let user_mcp = server.read_config(&dir.0, deadline)?;
+        if !user_mcp.is_empty() {
+            // a name we cannot write as a plain `-c` key would make Codex reject the flag: stop with a clear error instead
+            if !user_mcp.iter().all(|n| n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')) {
+                return Err(CodexError::Unsafe("an MCP server name in the Codex config cannot be turned off from the command line"));
+            }
+            drop(server); // stopped before the next one starts
+            server = Server::start(program, &dir.0, &user_mcp)?;
+            server.handshake(deadline)?;
+            if !server.read_config(&dir.0, deadline)?.is_empty() {
+                return Err(CodexError::Unsafe("an MCP server from the Codex config could not be turned off"));
+            }
+        }
+        let thread = server.request("thread/start", thread_start_params(&dir.0), deadline)?;
+        let thread_id = thread["thread"]["id"].as_str().ok_or(CodexError::Protocol("thread/start without thread.id"))?.to_owned();
+        Ok(Self {
+            child: server.child.clone(),
+            writer: server.writer.clone().ok_or(CodexError::ProcessDied)?,
+            ids: server.ids.clone(),
+            server: std::sync::Mutex::new(server),
+            thread_id,
+            turn: std::sync::Mutex::new(None),
+            busy: AtomicBool::new(false),
+            stop_asked: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            _dir: dir,
+        })
+    }
+
+    /// Sends one message in this thread; `on_piece` gets the answer as it streams in, and the full answer
+    /// (the turn's last agent message) is returned at the end.
+    pub fn send(&self, text: &str, timeout: Duration, mut on_piece: impl FnMut(&Piece)) -> Result<String, CodexError> {
+        if text.len() > MAX_TEXT_BYTES {
+            return Err(CodexError::TextTooLong);
+        }
+        if self.closed.load(SeqCst) {
+            return Err(CodexError::Closed);
+        }
+        if self.busy.swap(true, SeqCst) {
+            return Err(CodexError::Busy);
+        }
+        let _idle = ClearOnDrop(&self.busy);
+        self.stop_asked.store(false, SeqCst);
+        let deadline = Instant::now() + timeout;
+        let mut server = self.server.lock().map_err(|_| CodexError::Closed)?;
+        let result = (|| {
+            let started = server.request("turn/start", turn_start_params(&self.thread_id, text), deadline)?;
+            let turn_id = started["turn"]["id"].as_str().ok_or(CodexError::Protocol("turn/start without turn.id"))?.to_owned();
+            *self.turn.lock().unwrap() = Some(turn_id.clone());
+            if self.stop_asked.load(SeqCst) {
+                self.interrupt(&turn_id); // stop came while turn/start was on its way
+            }
+            server.answer(&turn_id, deadline, &mut on_piece)
+        })();
+        if let Some(turn_id) = self.turn.lock().unwrap().take() {
+            if result == Err(CodexError::Timeout) {
+                self.interrupt(&turn_id); // do not leave Codex working on a turn nobody waits for
+            }
+        }
+        match result {
+            Err(_) if self.closed.load(SeqCst) => Err(CodexError::Closed),
+            other => other,
         }
     }
-    let thread = server.request("thread/start", thread_start_params(&dir.0), deadline)?;
-    let thread_id = thread["thread"]["id"].as_str().ok_or(CodexError::Protocol("thread/start without thread.id"))?.to_owned();
-    server.request("turn/start", turn_start_params(&thread_id, text), deadline)?;
-    server.answer(deadline)
+
+    /// Ends the running turn soon (its `send` returns [`CodexError::Stopped`]); the conversation stays usable.
+    /// Does nothing when no turn is running.
+    pub fn stop(&self) {
+        if !self.busy.load(SeqCst) {
+            return;
+        }
+        self.stop_asked.store(true, SeqCst);
+        if let Some(turn_id) = self.turn.lock().unwrap().clone() {
+            self.interrupt(&turn_id);
+        }
+    }
+
+    /// Stops the process now, even in the middle of a turn (that `send` returns [`CodexError::Closed`]).
+    pub fn close(&self) {
+        self.closed.store(true, SeqCst);
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait(); // reaped now, not left as a zombie until the Conversation is dropped
+        }
+    }
+
+    fn interrupt(&self, turn_id: &str) {
+        let id = self.ids.fetch_add(1, SeqCst) + 1;
+        let msg = json!({ "id": id, "method": "turn/interrupt", "params": turn_interrupt_params(&self.thread_id, turn_id) });
+        let _ = self.writer.send(format!("{msg}\n"));
+    }
+}
+
+/// Sets the flag back to false when the turn ends, however it ends.
+struct ClearOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for ClearOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, SeqCst);
+    }
 }
 
 // ---- requests (shapes from codex-schema/0.169.0) ----
@@ -154,6 +281,10 @@ fn utc(secs: u64) -> String {
 
 fn turn_start_params(thread_id: &str, text: &str) -> Value {
     json!({ "threadId": thread_id, "input": [{ "type": "text", "text": text }] })
+}
+
+fn turn_interrupt_params(thread_id: &str, turn_id: &str) -> Value {
+    json!({ "threadId": thread_id, "turnId": turn_id })
 }
 
 /// Command-line settings for every app-server we start.
@@ -258,11 +389,11 @@ impl Drop for WorkDir {
 // ---- one app-server process ----
 
 struct Server {
-    child: Child,
+    child: Arc<std::sync::Mutex<Child>>,
     /// Lines for the writer thread; dropping it closes Codex's stdin
     writer: Option<Sender<String>>,
     lines: Receiver<Value>,
-    next_id: u64,
+    ids: Arc<AtomicU64>,
     /// Notifications that arrived while waiting for a response
     pending: VecDeque<Value>,
 }
@@ -302,7 +433,8 @@ impl Server {
                 }
             }
         });
-        Ok(Self { child, writer: Some(writer), lines, next_id: 0, pending: VecDeque::new() })
+        let child = Arc::new(std::sync::Mutex::new(child));
+        Ok(Self { child, writer: Some(writer), lines, ids: Arc::new(AtomicU64::new(0)), pending: VecDeque::new() })
     }
 
     fn send(&mut self, msg: Value) -> Result<(), CodexError> {
@@ -328,8 +460,7 @@ impl Server {
     }
 
     fn request(&mut self, method: &'static str, params: Value, deadline: Instant) -> Result<Value, CodexError> {
-        self.next_id += 1;
-        let id = self.next_id;
+        let id = self.ids.fetch_add(1, SeqCst) + 1;
         self.send(json!({ "id": id, "method": method, "params": params }))?;
         loop {
             let msg = self.next(deadline)?;
@@ -366,8 +497,9 @@ impl Server {
         check_config(&read)
     }
 
-    /// Waits for the turn to finish; the answer is the last agent message of the turn.
-    fn answer(&mut self, deadline: Instant) -> Result<String, CodexError> {
+    /// Waits for turn `turn_id` to finish, passing its answer pieces on; the answer is the turn's last agent
+    /// message. Events of other turns (a stopped or timed-out one finishing late) are skipped.
+    fn answer(&mut self, turn_id: &str, deadline: Instant, on_piece: &mut impl FnMut(&Piece)) -> Result<String, CodexError> {
         let mut last = None;
         loop {
             let msg = match self.pending.pop_front() {
@@ -375,12 +507,22 @@ impl Server {
                 None => self.next(deadline)?,
             };
             let params = &msg["params"];
+            let this_turn = params["turnId"] == turn_id || params["turn"]["id"] == turn_id;
             match msg["method"].as_str() {
+                _ if !this_turn => {}
+                Some("item/agentMessage/delta") => {
+                    if let (Some(item), Some(text)) = (params["itemId"].as_str(), params["delta"].as_str()) {
+                        on_piece(&Piece { item: item.into(), text: text.into() });
+                    }
+                }
                 Some("item/completed") if params["item"]["type"] == "agentMessage" => {
                     last = params["item"]["text"].as_str().map(String::from);
                 }
                 Some("turn/completed") => {
                     let turn = &params["turn"];
+                    if turn["status"] == "interrupted" {
+                        return Err(CodexError::Stopped);
+                    }
                     if turn["status"] == "completed" {
                         return last.ok_or(CodexError::Protocol("the turn finished without an answer"));
                     }
@@ -409,13 +551,15 @@ impl Drop for Server {
         drop(self.writer.take());
         let until = Instant::now() + Duration::from_millis(500);
         while Instant::now() < until {
-            if let Ok(Some(_)) = self.child.try_wait() {
+            if let Ok(Ok(Some(_))) = self.child.lock().map(|mut c| c.try_wait()) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -456,15 +600,25 @@ mod tests {
             ask(self.dir.join("codex").to_str().unwrap(), text, timeout)
         }
 
-        /// Every fake process started for this test has exited and its private folder is gone.
-        fn assert_none_running(&self) {
+        /// (pid, working folder) of every fake process started for this test
+        fn started(&self) -> Vec<(String, String)> {
             let started = std::fs::read_to_string(self.dir.join("pids")).unwrap_or_default();
             assert!(!started.trim().is_empty(), "the fake never started");
-            for line in started.lines() {
-                let (pid, cwd) = line.split_once(' ').unwrap();
-                let alive = Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success();
+            started.lines().map(|l| l.split_once(' ').unwrap()).map(|(p, c)| (p.into(), c.into())).collect()
+        }
+
+        fn assert_no_process(&self) {
+            for (pid, _) in self.started() {
+                let alive = Command::new("kill").args(["-0", &pid]).stderr(Stdio::null()).status().unwrap().success();
                 assert!(!alive, "fake app-server {pid} is still running");
-                assert!(!Path::new(cwd).exists(), "work folder {cwd} was left behind");
+            }
+        }
+
+        /// Every fake process started for this test has exited and its private folder is gone.
+        fn assert_none_running(&self) {
+            self.assert_no_process();
+            for (_, cwd) in self.started() {
+                assert!(!Path::new(&cwd).exists(), "work folder {cwd} was left behind");
             }
         }
     }
@@ -584,6 +738,79 @@ mod tests {
         assert!(fake.ask(SHORT).is_ok());
         let starts = std::fs::read_to_string(fake.dir.join("pids")).unwrap().lines().count();
         assert_eq!(starts, 1);
+        fake.assert_none_running();
+    }
+
+    fn start(fake: &Fake) -> Arc<Conversation> {
+        Arc::new(Conversation::start(fake.dir.join("codex").to_str().unwrap(), SHORT).unwrap())
+    }
+
+    /// Runs a slow turn on another thread; returns once its first piece arrived
+    fn slow_turn(chat: &Arc<Conversation>) -> std::thread::JoinHandle<Result<String, CodexError>> {
+        let (first, got_first) = mpsc::channel();
+        let chat = chat.clone();
+        let turn = std::thread::spawn(move || chat.send("slow please", SHORT, |_| { let _ = first.send(()); }));
+        got_first.recv_timeout(SHORT).expect("a first piece");
+        turn
+    }
+
+    #[test]
+    fn one_thread_many_turns_streamed() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let mut pieces = vec![];
+        let first = chat.send("what time is it?", SHORT, |p| pieces.push(p.clone())).unwrap();
+        assert_eq!(first, "It is 12:00. command=decline other=error");
+        // the pieces of the final message add up to the full answer
+        let streamed: String = pieces.iter().filter(|p| p.item == "m1").map(|p| p.text.as_str()).collect();
+        assert_eq!(streamed.trim_end(), first);
+        assert_eq!(pieces[0], Piece { item: "m0".into(), text: "Let me".into() });
+        // the second turn is in the same thread: it knows the first message
+        let second = chat.send("and now?", SHORT, |_| {}).unwrap();
+        assert_eq!(second, "Turn 2. Before this you said: what time is it?");
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn stop_ends_the_turn_fast_and_the_chat_goes_on() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        chat.stop(); // nothing running: no effect
+        let turn = slow_turn(&chat);
+        let asked = Instant::now();
+        chat.stop();
+        assert_eq!(turn.join().unwrap(), Err(CodexError::Stopped));
+        assert!(asked.elapsed() < Duration::from_secs(1), "stop took {:?}", asked.elapsed());
+        assert_eq!(chat.send("again", SHORT, |_| {}).unwrap(), "Turn 2. Before this you said: slow please");
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn one_turn_at_a_time() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let turn = slow_turn(&chat);
+        assert_eq!(chat.send("me too", SHORT, |_| {}), Err(CodexError::Busy));
+        chat.stop();
+        assert_eq!(turn.join().unwrap(), Err(CodexError::Stopped));
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn close_stops_the_process_even_mid_turn() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let turn = slow_turn(&chat);
+        let asked = Instant::now();
+        chat.close();
+        assert_eq!(turn.join().unwrap(), Err(CodexError::Closed));
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        assert_eq!(chat.send("hello?", SHORT, |_| {}), Err(CodexError::Closed));
+        fake.assert_no_process(); // gone at close, before the Conversation itself is dropped
+        drop(chat);
         fake.assert_none_running();
     }
 
@@ -719,7 +946,8 @@ mod tests {
         let start = schema("v2/ThreadStartParams.json");
         assert!(enums(&start["definitions"]["SandboxMode"]).contains(&"read-only".into()));
         assert!(enums(&start["definitions"]["AskForApproval"]).contains(&"never".into()));
-        for m in ["initialize", "account/read", "config/read", "thread/start", "turn/start"] {
+        assert_fits(&turn_interrupt_params("t1", "u1"), &schema("v2/TurnInterruptParams.json"));
+        for m in ["initialize", "account/read", "config/read", "thread/start", "turn/start", "turn/interrupt"] {
             assert!(methods("ClientRequest.json").contains(&m.into()), "{m}");
         }
         assert!(methods("ClientNotification.json").contains(&"initialized".into()));
@@ -771,6 +999,12 @@ mod tests {
         assert!(agent["required"].as_array().unwrap().contains(&json!("text")));
         let done = schema("v2/TurnCompletedNotification.json");
         assert!(enums(&done["definitions"]["TurnStatus"]).contains(&"completed".into()));
+        assert!(enums(&done["definitions"]["TurnStatus"]).contains(&"interrupted".into()));
+        let delta = schema("v2/AgentMessageDeltaNotification.json")["required"].clone();
+        for field in ["delta", "itemId", "turnId"] {
+            assert!(delta.as_array().unwrap().contains(&json!(field)), "{field}");
+        }
+        assert!(schema("v2/ItemCompletedNotification.json")["required"].as_array().unwrap().contains(&json!("turnId")));
         assert!(done["definitions"]["TurnError"]["required"].as_array().unwrap().contains(&json!("message")));
         // `mcp_servers` is not a typed field: Config allows extra keys, and 0.169.0 puts the servers there
         assert_eq!(schema("v2/ConfigReadResponse.json")["definitions"]["Config"]["additionalProperties"], json!(true));

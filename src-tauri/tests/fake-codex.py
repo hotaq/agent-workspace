@@ -5,7 +5,7 @@ FAKE_MODE picks the behaviour: ok | not_signed_in | old_version | die | hang | n
 hooks_on | bad_config | dotted_mcp | no_mcp | chatty.
 FAKE_PID_FILE gets this process id and its working folder appended, so tests can check nothing is left behind.
 """
-import json, os, sys, time
+import json, os, queue, sys, threading, time
 
 mode = os.environ.get("FAKE_MODE", "ok")
 if os.environ.get("FAKE_PID_FILE"):
@@ -35,11 +35,38 @@ def send(msg):
     sys.stdout.flush()
 
 
-def read():
-    line = sys.stdin.readline()
-    if not line:
-        sys.exit(0)  # stdin closed: exit like the real app-server
-    return json.loads(line)
+inbox = queue.Queue()
+
+
+def _reader():
+    for line in sys.stdin:
+        inbox.put(json.loads(line))
+    inbox.put(None)  # stdin closed
+
+
+if mode != "noread":  # noread must stop reading stdin for real, so it reads on the main thread only
+    threading.Thread(target=_reader, daemon=True).start()
+
+
+def read(timeout=None):
+    if mode == "noread":
+        line = sys.stdin.readline()
+        return json.loads(line) if line else os._exit(0)
+    msg = inbox.get(timeout=timeout)
+    if msg is None:
+        os._exit(0)  # stdin closed: exit like the real app-server
+    return msg
+
+
+history = []  # what the user said, turn by turn (one thread)
+
+
+def answer(tid, n, text):
+    """Stream `text` as pieces, then the full message and the end of the turn"""
+    for word in text.split(" "):
+        send({"method": "item/agentMessage/delta", "params": {"threadId": "t1", "turnId": tid, "itemId": f"m{n}", "delta": word + " "}})
+    send({"method": "item/completed", "params": {"threadId": "t1", "turnId": tid, "completedAtMs": 0, "item": {"type": "agentMessage", "id": f"m{n}", "text": text}}})
+    send({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": tid, "status": "completed", "items": []}}})
 
 
 def reply(req, result):
@@ -47,28 +74,46 @@ def reply(req, result):
 
 
 def turn(req):
-    reply(req, {"turn": {"id": "u1", "status": "inProgress", "items": []}})
+    history.append(req["params"]["input"][0]["text"])
+    n = len(history)
+    tid = f"u{n}"
+    reply(req, {"turn": {"id": tid, "status": "inProgress", "items": []}})
     if mode == "die":
         sys.exit(3)
     if mode == "hang":
         time.sleep(3600)
     if mode == "chatty":
         while True:  # pieces forever, the turn never completes
-            send({"method": "item/agentMessage/delta", "params": {"threadId": "t1", "turnId": "u1", "itemId": "m1", "delta": "la "}})
+            send({"method": "item/agentMessage/delta", "params": {"threadId": "t1", "turnId": tid, "itemId": "m1", "delta": "la "}})
     if mode == "fail":
         error = {"message": SECRET, "additionalDetails": SECRET, "codexErrorInfo": "usageLimitExceeded"}
-        send({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "u1", "status": "failed", "items": [], "error": error}}})
+        send({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": tid, "status": "failed", "items": [], "error": error}}})
         return
-    # Ask to run a command; the answer reports which decision came back
-    send({"id": 100, "method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "c1", "command": "date"}})
+    if "slow" in history[-1]:
+        # a piece every 20 ms for up to 10 s, until turn/interrupt arrives
+        for _ in range(500):
+            send({"method": "item/agentMessage/delta", "params": {"threadId": "t1", "turnId": tid, "itemId": f"m{n}", "delta": "tick "}})
+            try:
+                msg = read(timeout=0.02)
+            except queue.Empty:
+                continue
+            if msg.get("method") == "turn/interrupt" and msg["params"] == {"threadId": "t1", "turnId": tid}:
+                reply(msg, {})
+                send({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": tid, "status": "interrupted", "items": []}}})
+                return
+        answer(tid, n, "slow answer finished")
+        return
+    if n > 1:
+        answer(tid, n, f"Turn {n}. Before this you said: {history[-2]}")
+        return
+    # First turn: ask to run a command; the answer reports which decision came back
+    send({"id": 100, "method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": tid, "itemId": "c1", "command": "date"}})
     decision = read()["result"]["decision"]
-    send({"id": 101, "method": "item/tool/requestUserInput", "params": {"threadId": "t1", "turnId": "u1", "itemId": "q1", "questions": []}})
+    send({"id": 101, "method": "item/tool/requestUserInput", "params": {"threadId": "t1", "turnId": tid, "itemId": "q1", "questions": []}})
     other = "error" if "error" in read() else "answered"
-    send({"method": "item/agentMessage/delta", "params": {"threadId": "t1", "turnId": "u1", "itemId": "m0", "delta": "Let me"}})
-    send({"method": "item/completed", "params": {"threadId": "t1", "turnId": "u1", "completedAtMs": 0, "item": {"type": "agentMessage", "id": "m0", "text": "Let me check."}}})
-    text = f"It is 12:00. command={decision} other={other}"
-    send({"method": "item/completed", "params": {"threadId": "t1", "turnId": "u1", "completedAtMs": 0, "item": {"type": "agentMessage", "id": "m1", "text": text}}})
-    send({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "u1", "status": "completed", "items": []}}})
+    send({"method": "item/agentMessage/delta", "params": {"threadId": "t1", "turnId": tid, "itemId": "m0", "delta": "Let me"}})
+    send({"method": "item/completed", "params": {"threadId": "t1", "turnId": tid, "completedAtMs": 0, "item": {"type": "agentMessage", "id": "m0", "text": "Let me check."}}})
+    answer(tid, n, f"It is 12:00. command={decision} other={other}")
 
 
 while True:
@@ -110,6 +155,8 @@ while True:
     elif method == "turn/start":
         assert req["params"]["threadId"] == "t1"
         turn(req)
+    elif method == "turn/interrupt":
+        reply(req, {})  # no turn running: nothing to stop
     elif "id" not in req:
         pass  # notifications such as `initialized`
     else:

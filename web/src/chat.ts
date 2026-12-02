@@ -44,12 +44,20 @@ export function errorCopy(kind: string): ErrorCopy {
   return Object.hasOwn(COPY, kind) ? COPY[kind] : OTHER;
 }
 
-/** "กำลังรอคำตอบ · N วิ", and from 60 s "… · M นาที S วิ" */
-export function waitingText(ms: number): string {
+/** "N วิ", and from 60 s "M นาที S วิ" */
+function elapsed(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
-  const time = s < 60 ? `${s} วิ` : `${Math.floor(s / 60)} นาที ${s % 60} วิ`;
-  return `กำลังรอคำตอบ · ${time}`;
+  return s < 60 ? `${s} วิ` : `${Math.floor(s / 60)} นาที ${s % 60} วิ`;
 }
+
+/** "กำลังรอคำตอบ · N วิ" while a turn waits for its first piece */
+export const waitingText = (ms: number) => `กำลังรอคำตอบ · ${elapsed(ms)}`;
+
+/** "พิมพ์ได้เมื่อเปิดเสร็จ · N วิ" while Codex starts */
+export const startingText = (ms: number) => `พิมพ์ได้เมื่อเปิดเสร็จ · ${elapsed(ms)}`;
+
+/** Puts text on the clipboard (web API, no Tauri permission); rejects when the system refuses */
+export const copyText = (text: string) => navigator.clipboard.writeText(text);
 
 /** Paragraphs of an answer: split on blank lines; single line breaks stay (pre-wrap). */
 export const paragraphs = (text: string) => text.split(/\n[ \t]*\n+/).filter((p) => p !== "");

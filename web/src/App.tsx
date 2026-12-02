@@ -1,7 +1,7 @@
 // The chat screen (spec.md, direction "1 เธรด"). The state machine is in docs/stories/S4-chat-screen.md.
 // Codex text is always rendered as React text, never as HTML.
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type Answer, type Api, type ErrorPayload, type PiecePayload, MAX_TEXT_BYTES, PIECE, byteLength, errorCopy, paragraphs, waitingText } from "./chat.ts";
+import { type Answer, type Api, type ErrorPayload, type PiecePayload, MAX_TEXT_BYTES, PIECE, byteLength, copyText, errorCopy, paragraphs, startingText, waitingText } from "./chat.ts";
 
 type Phase = "starting" | "start_error" | "ready" | "working";
 type TurnState = "waiting" | "stream" | "done" | "stopped" | "error";
@@ -34,6 +34,9 @@ export function App({ api }: { api: Api }) {
   const [busy, setBusy] = useState(false);
   const [follow, setFollow] = useState(true);
   const [now, setNow] = useState(() => Date.now());
+  const [startedAt, setStartedAt] = useState(() => Date.now());
+  /** The turn whose question scrolled out of view above the text you read (it sticks under the header) */
+  const [reading, setReading] = useState<number | null>(null);
 
   // Refs hold what event handlers must read right away (before React renders again)
   const phaseRef = useRef<Phase>("starting");
@@ -60,6 +63,8 @@ export function App({ api }: { api: Api }) {
     if (starting.current) return;
     starting.current = true;
     setPhase("starting");
+    setStartedAt(Date.now());
+    setNow(Date.now());
     api.invoke("chat_start").then(
       () => {
         setPhase("ready");
@@ -154,8 +159,8 @@ export function App({ api }: { api: Api }) {
   };
 
   // The handlers above change with each render; the listeners below call the latest one
-  const latest = useRef({ onPiece, start, stop });
-  latest.current = { onPiece, start, stop };
+  const latest = useRef({ onPiece, start, stop, pin: () => {} });
+  latest.current = { onPiece, start, stop, pin: () => {} };
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -198,30 +203,49 @@ export function App({ api }: { api: Api }) {
     }
   }, [phase]);
 
-  // The waiting line counts seconds
-  const waiting = turns.some((t) => t.state === "waiting");
+  // The waiting line and the starting line count seconds
+  const counting = phase === "starting" || turns.some((t) => t.state === "waiting");
   useEffect(() => {
-    if (!waiting) return;
+    if (!counting) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [waiting]);
+  }, [counting]);
+
+  // The turn you read: the last one whose question starts above the top of the view.
+  // Its question sticks under the header only once all of it is out of view.
+  const findReading = () => {
+    const m = main.current;
+    if (!m) return;
+    const top = m.getBoundingClientRect().top;
+    let id: number | null = null;
+    for (const q of m.querySelectorAll<HTMLElement>(".you[data-turn]")) {
+      const r = q.getBoundingClientRect();
+      if (r.top >= top) break;
+      id = r.bottom <= top ? Number(q.dataset.turn) : null;
+    }
+    setReading(id);
+  };
 
   // Follow mode: pinned to the bottom while on; never pulls you down once you scrolled up (spec 6).
   // New text, a resized window and a taller text box all keep the bottom in view.
   const pin = () => {
     const m = main.current;
     if (m && followRef.current) m.scrollTop = m.scrollHeight;
+    findReading();
   };
+  latest.current.pin = pin;
   useLayoutEffect(pin, [turns]);
   useEffect(() => {
-    window.addEventListener("resize", pin);
-    return () => window.removeEventListener("resize", pin);
+    const onResize = () => latest.current.pin();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
   }, []);
   const onScroll = () => {
     const m = main.current!;
     const near = m.scrollHeight - m.scrollTop - m.clientHeight <= FOLLOW_PX;
     followRef.current = near;
     setFollow(near);
+    findReading();
   };
   const jump = () => {
     const m = main.current!;
@@ -268,12 +292,14 @@ export function App({ api }: { api: Api }) {
     <ErrorBox kind={startKind} canAct onAct={() => latest.current.start()} actionRef={startAction} />
   );
   const blank = turns.length === 0;
+  const asked = reading === null ? undefined : turns.find((t) => t.id === reading);
 
   return (
     <>
       <header>
         <h1>agent-workspace</h1>
-        <p className="status label" role="status">Codex · {STATUS[phase]}</p>
+        <p className="status label" role="status" data-phase={phase}>Codex · {STATUS[phase]}</p>
+        {asked && <div className="ask" aria-hidden="true"><p>{asked.you}</p></div>}
       </header>
       <main ref={main} onScroll={onScroll}>
         {blank ? (
@@ -281,14 +307,14 @@ export function App({ api }: { api: Api }) {
             {phase === "starting" && (
               <>
                 <h2>กำลังเปิด Codex</h2>
-                <p>พิมพ์ได้เมื่อเปิดเสร็จ</p>
+                <p>{startingText(now - startedAt)}</p>
               </>
             )}
             {(phase === "ready" || working) && (
               <>
                 <h2>ถาม Codex ได้เลย</h2>
-                <p>Codex ตอบเป็นข้อความอย่างเดียว ยังรันคำสั่งหรือแก้ไฟล์ในเครื่องไม่ได้</p>
-                <p>แชตนี้ไม่ถูกบันทึก ปิดแอปแล้วจะหายไป ข้อความแรกจะรอนานกว่ารอบถัดไป</p>
+                <p>Codex ตอบเป็นข้อความเท่านั้น ยังรันคำสั่งหรือแก้ไฟล์ในเครื่องไม่ได้</p>
+                <p>แชตนี้ไม่ถูกบันทึก ปิดแอปแล้วจะหายไป · ข้อความแรกอาจรอนานกว่าปกติ</p>
               </>
             )}
             {startError}
@@ -308,36 +334,35 @@ export function App({ api }: { api: Api }) {
             <button className="jump" type="button" onClick={jump}>↓ ไปคำตอบล่าสุด</button>
           </div>
         )}
-        <div className="box">
+        <div className={canType ? "box" : "box off"}>
+          <label className="sr" htmlFor="box">ถึง Codex</label>
           <textarea
             id="box"
             ref={box}
             rows={1}
             value={text}
             disabled={!canType}
+            aria-describedby="hint"
             placeholder={phase === "starting" ? "รอ Codex เปิดเสร็จ" : phase === "start_error" ? "ส่งได้เมื่อเปิด Codex สำเร็จ" : "พิมพ์ข้อความ"}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={onKeyDown}
           />
-          <div className="row">
-            <label className="label" htmlFor="box">ถึง Codex</label>
-            <p className="hint">
-              {tooLong ? "ข้อความยาวเกินไป ลองตัดให้สั้นลง"
-                : busy ? "Codex ยังตอบรอบก่อนอยู่ ส่งได้เมื่อตอบเสร็จ"
-                : working ? <>Esc หยุด<span> · พิมพ์ข้อความถัดไปรอไว้ได้</span></>
-                : <>Enter ส่ง<span> · Shift+Enter ขึ้นบรรทัดใหม่</span></>}
-            </p>
-            {working ? (
-              <button className="btn stop" type="button" aria-label="หยุด (Esc)" title="หยุด (Esc)" onClick={stop}>
-                <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="4" y="4" width="10" height="10" fill="currentColor" /></svg>
-              </button>
-            ) : (
-              <button className="btn send" type="button" aria-label="ส่ง (Enter)" title="ส่ง (Enter)" disabled={!canSend} onClick={sendFromBox}>
-                <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V4M4 8.5L9 3.5l5 5" fill="none" stroke="currentColor" strokeWidth="2" /></svg>
-              </button>
-            )}
-          </div>
+          {working ? (
+            <button className="btn stop" type="button" aria-label="หยุด (Esc)" title="หยุด (Esc)" onClick={stop}>
+              <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="4" y="4" width="10" height="10" fill="currentColor" /></svg>
+            </button>
+          ) : (
+            <button className="btn send" type="button" aria-label="ส่ง (Enter)" title="ส่ง (Enter)" disabled={!canSend} onClick={sendFromBox}>
+              <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V4M4 8.5L9 3.5l5 5" fill="none" stroke="currentColor" strokeWidth="2" /></svg>
+            </button>
+          )}
         </div>
+        <p className="hint" id="hint">
+          {tooLong ? "ข้อความยาวเกินไป ลองตัดให้สั้นลง"
+            : busy ? "Codex ยังตอบรอบก่อนอยู่ ส่งได้เมื่อตอบเสร็จ"
+            : working ? <>Esc หยุด<span> · พิมพ์ข้อความถัดไปรอไว้ได้</span></>
+            : <>Enter ส่ง<span> · Shift+Enter ขึ้นบรรทัดใหม่</span></>}
+        </p>
       </footer>
     </>
   );
@@ -359,6 +384,7 @@ const TurnView = memo(function TurnView({ turn: t, now, canAct, onAct }: { turn:
         ))}
         {t.state === "stream" && paras.length === 0 && <p><span className="mark" aria-hidden="true" /></p>}
         {t.state === "stopped" && <p className="after">{paras.length ? "หยุดแล้ว คำตอบที่ได้มาแล้วยังอยู่" : "หยุดแล้ว"}</p>}
+        {(t.state === "done" || t.state === "stopped") && t.text !== "" && <Copy text={t.text} />}
         {t.state === "error" && <ErrorBox kind={t.kind ?? "internal"} used={t.used} canAct={canAct} onAct={() => onAct(t)} />}
       </>
     );
@@ -366,11 +392,30 @@ const TurnView = memo(function TurnView({ turn: t, now, canAct, onAct }: { turn:
   return (
     <>
       {t.restarted && <p className="after note" role="status">เปิด Codex ใหม่แล้ว Codex จะจำบทสนทนาก่อนหน้านี้ไม่ได้</p>}
-      <p className="you"><span className="sr">คุณ: </span>{t.you}</p>
+      <p className="you" data-turn={t.id}><span className="sr">คุณ: </span>{t.you}</p>
       <div className="codex"><span className="sr">Codex: </span>{body}</div>
     </>
   );
 });
+
+const COPIED = { idle: "คัดลอก", done: "คัดลอกแล้ว", failed: "คัดลอกไม่ได้" };
+
+/** Copies a finished answer (web clipboard API, no Tauri permission); says how it went for 2 s */
+function Copy({ text }: { text: string }) {
+  const [result, setResult] = useState<keyof typeof COPIED>("idle");
+  useEffect(() => {
+    if (result === "idle") return;
+    const timer = setTimeout(() => setResult("idle"), 2000);
+    return () => clearTimeout(timer);
+  }, [result]);
+  const copy = () => copyText(text).then(() => setResult("done"), () => setResult("failed"));
+  return (
+    <>
+      <button className="copy label" type="button" onClick={copy}>{COPIED[result]}</button>
+      <span className="sr" role="status">{result === "idle" ? "" : COPIED[result]}</span>
+    </>
+  );
+}
 
 function ErrorBox({ kind, used, canAct, onAct, actionRef }: { kind: string; used?: boolean; canAct: boolean; onAct: () => void; actionRef?: React.Ref<HTMLButtonElement> }) {
   const c = errorCopy(kind);

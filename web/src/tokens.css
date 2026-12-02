@@ -55,6 +55,12 @@
   --err: #ff8f80;
   --rule: #2e2e52; /* header line, decorative */
 
+  /* your message block. S5 item 12: the owner picks a softer block from UX/UI's options; the pick changes these four only */
+  --you-bg: var(--you);
+  --you-ink: var(--on-you);
+  --you-edge: transparent; /* a line on the block's right side */
+  --you-edge-width: 3px;
+
   /* color by role */
   --frame: var(--blue);
   --focus: var(--ink);
@@ -85,10 +91,9 @@
   --leading: 1.75;
   --text-small: 13px;
   --text-meta: 14px;
-  --name-size: 22px; /* app name */
+  --name-size: 18px; /* app name (the status is what you look for) */
   --name-weight: 300;
-  --title-size: 44px; /* empty and starting title */
-  --title-size-narrow: 34px;
+  --title-size-narrow: 34px; /* empty and starting title, every width (S5: it sits just above the text box) */
   --title-weight: 300;
   --title-leading: 1.15;
   --title-stretch: 70%;
@@ -108,8 +113,10 @@
   --gap-answer: 30px;
   --gap-para: 12px;
   --control: 44px;
+  --control-small: 32px; /* copy button */
   --box-max: 180px;
   --mark: 9px;
+  --status-mark: 8px; /* square before the header status */
   --icon: 18px;
 
   /* radius */

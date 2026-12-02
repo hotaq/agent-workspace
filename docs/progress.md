@@ -4,6 +4,7 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 
 | Story | Title | Status | Owner | PR | Updated |
 |---|---|---|---|---|---|
+| [P2](stories/P2-webcontent.md) | Streaming WebContent footprint | review | Optimize | — | 2026-12-02 |
 | S0 | Planning docs and workflow | done | Engineering Lead | #1, #2, #3 | 2026-12-02 |
 | [S1](stories/S1-empty-app.md) | An empty Tauri 2 app that builds, with CI | done | Dev 2 | #4, #5 | 2026-12-02 |
 | [S2](stories/S2-rust-codex.md) | Rust talks to Codex (`codex app-server`) | done | Dev 2 | #6, #7 | 2026-12-02 |

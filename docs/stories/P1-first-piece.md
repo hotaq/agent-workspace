@@ -1,6 +1,6 @@
 # P1: Time to the first piece
 
-Status: review · Owner: Optimize · Base: ce3d472
+Status: done · Owner: Optimize · Base: ce3d472
 
 The S4 screen recorded 11.61 s on turn 2 by sampling frames at ~11 fps. The S3 Rust example recorded 7.71 s on turn 1 and 2.44 s on turn 2 in another session. Subtracting these samples cannot isolate the screen's cost.
 
@@ -32,3 +32,4 @@ The screen enables Send only after chat_start resolves. MCP checks, the optional
 ## Log
 
 - 2026-12-02 — Isolated the first-piece stages. Submitted the measurements for review. No runtime change.
+- 2026-12-02: reviews passed; merged by Engineering Lead (#16) → done

@@ -1,6 +1,6 @@
 # S4: A chat screen with streamed answers
 
-Status: review · Owner: UX/UI (design, done), Dev 2 (code) · PR: #11 (design), code PR on `feat/s4-chat-screen` · Plan step: 4
+Status: done · Owner: UX/UI (design), Dev 2 (code) · PR: #11, #12 (design), #13 (code) · Plan step: 4
 
 ## Goal
 The owner opens the app, types a message, and sees Codex's answer appear as it streams in. One conversation, nothing saved yet.
@@ -85,6 +85,9 @@ Mac (Apple silicon), release build `tauri build --no-bundle`, theme Hermes. Real
 ## Reviews
 | Reviewer | Result | Commit | Link |
 |---|---|---|---|
+| Security | Pass at ab5e3cf (CSP, React text only, OFL fonts, no npm advisories; low note: limit event names and commands per window before a second WebView). Re-review of the turn-number change: pass | 0f90e82 | [comment](https://github.com/hotaq/agent-workspace/pull/13#issuecomment-7346627620) |
+| Tester | Failed 853b28f (late piece from an old turn mixed into the new one; 2 retry bugs). Pass at 0f90e82 | 0f90e82 | [comment](https://github.com/hotaq/agent-workspace/pull/13#issuecomment-7346636343) |
+| UX/UI | Pass (round 3) against spec + Hermes theme | 0f90e82 | [comment](https://github.com/hotaq/agent-workspace/pull/13#issuecomment-7346612934) |
 
 ## Log
 - 2026-12-02: created (draft); waiting for the owner to approve
@@ -96,3 +99,5 @@ Mac (Apple silicon), release build `tauri build --no-bundle`, theme Hermes. Real
 - 2026-12-02: Hermes theme approved (#12) and used in place of spec section 1; real run on the Mac (2 turns, a long streamed answer, 1 stop); found and fixed: the view did not stay at the bottom after the window got narrower → review
 - 2026-12-02: review round 1: Security pass; UX/UI (stream screenshot taken after the end, disabled error action, Stop icon corner) and Tester (late piece in the next turn, send again after a closed timeout, focus on Stop) fixed with tests
 - 2026-12-02: review round 2: UX/UI pass (+ the line after Codex starts again); Tester found a late first piece of an ended turn and two "send again" paths. EL allowed one Rust change in this PR: a turn number on the `chat_send` result, its error and every event (S3 lock, stop, close and timer logic unchanged). Fixed with Rust and web tests
+- 2026-12-02: Engineering Lead approved a Rust change: turn number on the `chat_send` result and every event (S3 logic unchanged)
+- 2026-12-02: all three reviewers passed at 0f90e82; merged by Engineering Lead → done (merge c60751f)

@@ -24,7 +24,7 @@ Tester, Security, UX/UI.
 - [x] Dev 2: library choice, measured in a Vite build next to React 19 (Security saw the comparison and passed it with conditions)
 - [x] Dev 2: web tests first, then `markdown.tsx` (marked Lexer → React elements), `Copy.tsx`, styles from `design/S6-markdown/markdown.css` ported onto tokens; mutation check: 15 planted bugs, each caught by a test
 - [x] Dev 2: links open in the system browser through `tauri-plugin-opener` (owner approved), refused schemes tested at the Tauri layer; the webview stays on the app page
-- [x] Dev 2: one real run on the Mac: release build, two Codex turns, screenshots at 1200, 800 and 420 px, first piece timed from window frames
+- [x] Dev 2: one real run on the Mac: release build, two Codex turns, screenshots at 800 and 420 px (retaken in the gray theme after the rebase), first piece timed from window frames
 
 ## Library choice
 Measured as `vite build` of React 19 + the library, gzip increase over React alone:
@@ -44,22 +44,22 @@ Pinned versions: `marked` `18.4.0` (npm, exact), `tauri-plugin-opener` `=2.7.3` 
 - Streaming: answers over 100,000 characters, or a lexer error, show as plain paragraphs. An unclosed fence is a code block from its first line (no flash of raw ```` ``` ````), with the stream mark at its end and no Copy until the fence closes.
 
 ## Numbers
-Mac (Apple silicon), release build `tauri build --no-bundle`. Before = `main` 8dae0f8 (S5), after = this branch.
+Mac (Apple silicon), release build `tauri build --no-bundle`. Before = `main` 4905b06 (S5 + gray theme), after = this branch rebased on it.
 
 | Measure | Before | After | Source |
 |---|---|---|---|
-| JS bundle | 234.34 kB (73.53 kB gzip) | 294.05 kB (91.94 kB gzip), +59.71 kB (+18.41 kB gzip) | `vite build` |
-| CSS | 8.18 kB (2.41 kB gzip) | 10.71 kB (2.95 kB gzip), +2.53 kB (+0.54 kB gzip) | `vite build` |
-| App binary | 3,452,672 B | 3,552,176 B, +99,504 B (+2.9%, the opener plugin and the new JS) | `ls -l target/release/agent-workspace` |
+| JS bundle | 234.56 kB (73.56 kB gzip) | 294.27 kB (91.98 kB gzip), +59.71 kB (+18.42 kB gzip) | `vite build` |
+| CSS | 8.56 kB (2.50 kB gzip) | 11.09 kB (3.06 kB gzip), +2.53 kB (+0.56 kB gzip) | `vite build` |
+| App binary | 3,452,672 B (S5 build; the gray theme changed only CSS/JS) | 3,552,176 B, +99,504 B (+2.9%, the opener plugin and the new JS) | `ls -l target/release/agent-workspace` |
 | First piece on screen | 11.61 s (S4, turn 2) | 2.80–2.98 s (turn 2; first frame with answer text 3,416 ms after the start of capture, Send between frames at 435 and 618 ms) | window frames at ~11.8 fps, one run |
-| Release build time | 26.3 s (S5, incremental) | 37.1 s (first S6 build, new crate) / 52.6 s (rebuild after the CSS fix, load ≈ 4.4) | `time tauri build --no-bundle` |
+| Release build time | 26.3 s (S5, incremental) | 37.1 s (first S6 build, new crate); 29.0 s after the rebase (incremental) | `time tauri build --no-bundle` |
 | Web tests | 79 | 108, all pass | `npm test` |
 | Rust tests | 42 | 44, all pass | `cargo test` |
 | CI times | — | in the PR body | GitHub Actions |
 
 The first-piece time is mostly Codex: one sample each, with different prompts, so it does not show a speed-up from S6; it shows that Markdown does not delay the first piece.
 
-Screenshots (real app, real Codex, example prompt): `docs/screenshots/s6/s6-done-800.jpg` (heading, bold, inline code, link, code block with Copy), `s6-code-420.jpg` (a long code line scrolls inside its box), `s6-table-420.jpg` (list, table, quote, `<script>` shown as text), `s6-stream-420.jpg` and `s6-stream-1200.jpg` (mid-stream, unclosed fence: a growing code block with the mark at its end, no Copy yet).
+Screenshots (real app, real Codex, example prompt): `docs/screenshots/s6/s6-done-800.jpg` (heading, bold, inline code, link, code block with Copy), `s6-code-420.jpg` (a long code line scrolls inside its box), `s6-table-420.jpg` (list, table, quote, `<script>` shown as text), `s6-stream-420.jpg` (mid-stream, unclosed fence: a growing code block with the mark at its end, no Copy yet). All in the gray theme, taken after the rebase.
 
 ## Notes for review
 - Found in the real run at 420 px: a hidden screen-reader span (`.sr`, `position: absolute`) deep in a long answer had no positioned ancestor inside `main`, so it stretched the page; a wheel scroll then moved the header off and lifted the text box. `main` is now `position: relative` (test in `markdown.test.tsx`); checked again in the rebuilt app.
@@ -67,7 +67,7 @@ Screenshots (real app, real Codex, example prompt): `docs/screenshots/s6/s6-done
 - Images are never loaded: an image shows its alt text as a link (same link rules).
 - Task list items show `[ ]` / `[x]` as text (no inputs in answers).
 - Not checked: a link click opening the real browser (it would take the user's screen); the opener path is covered by the app test (invoke with the checked URL) and the Rust capability test.
-- Styles use tokens only (no colour values, no `--blue` / `--you`), so the gray theme (PR #31) can land first; whoever merges second rebases.
+- Styles use tokens only (no colour values, no `--blue` / `--you`). Rebased on the gray theme (PR #33); the only conflicts were the `chat.ts` import line in `App.tsx` and neighbouring lines in `tokens.css`.
 
 ## Log
 - 2026-12-02: created (draft) from audit item 3; the owner chose to do it before S7 (queue / steer). Moves to ready when S5 is done.
@@ -77,3 +77,4 @@ Screenshots (real app, real Codex, example prompt): `docs/screenshots/s6/s6-done
 - 2026-12-02: owner approved `tauri-plugin-opener` (via Engineering Lead): the Rust crate and the permission `opener:allow-open-url` for http, https and mailto only; Security must pass it before merge
 - 2026-12-02: Security passed the plan with conditions (Lexer only, checked URL sent as is, no `app`/`with`, `open_js_links_on_click(false)`, no in-app navigation, tests in the DOM and at the Tauri layer); all done
 - 2026-12-02: code, tests, real run and screenshots done → review (Tester, Security, UX/UI)
+- 2026-12-02: gray theme (PR #33) merged first; rebased on main 4905b06 (conflicts: `App.tsx` import line, `tokens.css` neighbours), screenshots retaken in gray, reviews asked again at the new SHA

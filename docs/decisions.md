@@ -11,3 +11,4 @@
 | 2026-12-02 | Engineering Lead | Earlier defaults (TypeScript CLI, Claude Agent SDK only) are **replaced** by the rows above | Owner chose a different stack | — |
 | 2026-12-02 | Owner | Use our own story workflow (`workflow.md`, `progress.md`, `stories/`); start S1 | Track progress and work in order | PR #3 |
 | 2026-12-02 | Owner | Build the chat logic first (S3), the chat screen after (S4) | Get the logic solid before UI work | PR #8 |
+| 2026-12-02 | Owner | S4 chat screen uses direction "1 เธรด" (round 2); not round 1 A/B/C, not Transcript | Round 1 themes were turned down ("ไม่ชอบสักอัน… เอามาปรับ"); 1 เธรด is built from patterns of shipped chat apps (`design/S4-chat/research.md`) | PR #11 |

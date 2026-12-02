@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>S4 แชต · รอบ 2 ทิศทาง 2 ทรานสคริปต์</title>
+<style>
+@font-face { font-family: "Anuphan"; src: url(../fonts/Anuphan-wght.ttf); font-weight: 100 700; }
+:root {
+  --bg: #1b1c1f; --block: #26282c; --bar: #222427; --ink: #e9e8e4; --ink-2: #a5a5a0; --line: #34363b; --edge: #75777d;
+  --go: #86c9a5; --on-go: #13201a; --err: #ff8f80;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { font: 400 15px/1.7 "Anuphan", sans-serif; color: var(--ink); background: var(--bg); display: flex; flex-direction: column; }
+button { font: inherit; cursor: pointer; border: 0; }
+button:disabled { cursor: not-allowed; }
+label[for] { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+header { display: flex; align-items: baseline; padding: 8px 20px; border-bottom: 1px solid var(--line); }
+header h1 { font-size: 14px; font-weight: 600; margin: 0; }
+
+main { flex: 1; overflow-y: auto; padding: 0 20px 20px; }
+.turn { max-width: 760px; }
+/* Your prompt is a full-width block; it sticks to the top while you scroll its answer */
+.prompt { position: sticky; top: 0; z-index: 1; background: var(--block); margin: 16px 0 10px; padding: 8px 12px; border-radius: 6px; box-shadow: 0 -16px 0 var(--bg); }
+.who { font-size: 12.5px; color: var(--ink-2); font-weight: 600; margin: 0; }
+.prompt p:last-child { margin: 0; font-weight: 500; white-space: pre-wrap; }
+.answer { padding: 0 12px; }
+.answer p { margin: 0 0 10px; } .answer p:last-child { margin: 0; }
+.caret { display: inline-block; width: .5em; height: 1.1em; background: var(--go); vertical-align: -.18em; margin-left: 2px; }
+.note { font-size: 13.5px; color: var(--ink-2); margin: 8px 0 0; }
+.err { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--err); border-radius: 6px; }
+.err h2 { font-size: 15px; font-weight: 600; color: var(--err); margin: 0 0 2px; }
+.err p { margin: 0 0 10px; }
+code { font: 500 14px "Anuphan", sans-serif; background: var(--block); padding: 0 6px; border-radius: 4px; }
+.act { min-height: 44px; padding: 0 14px; border-radius: 6px; background: var(--ink); color: var(--bg); font-weight: 600; }
+.act:hover { background: #fff; } .act:active { background: #cfcec9; }
+.blank { max-width: 760px; padding: 40px 12px 0; }
+.blank h2 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
+.blank p { margin: 0 0 4px; color: var(--ink-2); }
+
+/* One status line says what Codex is doing and which key does what (like a terminal footer) */
+footer { background: var(--bar); border-top: 1px solid var(--line); padding: 6px 20px 12px; }
+.state { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--ink-2); margin: 0 0 6px; min-height: 22px; }
+.state b { color: var(--ink); font-weight: 600; }
+.state .on { color: var(--go); }
+.state .keys { margin-left: auto; }
+.feed { display: flex; gap: 8px; align-items: flex-end; }
+.feed label { align-self: center; font-size: 13px; font-weight: 600; color: var(--ink-2); width: 62px; flex: none; }
+textarea { flex: 1; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--edge); border-radius: 6px; padding: 9px 12px; min-height: 44px; max-height: 160px; resize: none; }
+textarea::placeholder { color: var(--ink-2); }
+textarea:disabled { border-style: dashed; cursor: not-allowed; }
+.btn { min-height: 44px; padding: 0 12px; border-radius: 6px; font-weight: 600; display: inline-flex; align-items: center; gap: 8px; }
+kbd { font: 500 12px "Anuphan", sans-serif; padding: 0 5px; border-radius: 4px; border: 1px solid currentColor; opacity: .85; }
+.send { background: var(--go); color: var(--on-go); }
+.send:hover { background: #9ad6b6; } .send:active { background: #6fb08d; }
+.send:disabled { background: transparent; color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--edge); }
+.stop { background: var(--ink); color: var(--bg); }
+.stop:hover { background: #fff; } .stop:active { background: #cfcec9; }
+.sample-tag { margin: 18px 0 0; font-size: 12px; color: var(--ink-2); }
+@media (max-width: 560px) {
+  header, main, footer { padding-left: 10px; padding-right: 10px; }
+  .feed { flex-wrap: wrap; } .feed label { width: 100%; }
+  .state .keys { display: none; }
+  .btn kbd { display: none; }
+}
+</style>
+</head>
+<body>
+<header><h1>agent-workspace</h1></header>
+<main id="main"></main>
+<footer>
+  <p class="state" id="state" role="status"></p>
+  <div class="feed">
+    <label for="box">ถึง Codex</label>
+    <textarea id="box" rows="1" placeholder="พิมพ์ข้อความ"></textarea>
+    <span id="btn"></span>
+  </div>
+</footer>
+<script src="../shared.js"></script>
+<script>
+const { state, E, turns, partial, startErr, working, canType, paras, esc } = S;
+
+const err = (e) => `<div class="err" role="alert"><h2>${e.title}</h2><p>${e.body}${e.cmd ? ` <code>${e.cmd}</code>` : ""}</p><button class="act" data-go="${e.next}">${e.action}</button></div>`;
+const turn = (t, n, body) => `<section class="turn" aria-label="รอบที่ ${n}"><div class="prompt"><p class="who">คุณ</p><p>${esc(t.you)}</p></div><div class="answer"><p class="who">Codex</p>${body}</div></section>`;
+
+let html = "";
+if (state === "starting") html = `<div class="blank"><h2>กำลังเปิด Codex</h2><p>พิมพ์ได้เมื่อบรรทัดสถานะด้านล่างขึ้นว่าพร้อม</p></div>`;
+else if (state === "empty") html = `<div class="blank"><h2>ถาม Codex ได้เลย</h2><p>Codex ตอบเป็นข้อความอย่างเดียว ยังรันคำสั่งหรือแก้ไฟล์ในเครื่องไม่ได้</p><p>แชตนี้ไม่ถูกบันทึก ปิดแอปแล้วจะหายไป ข้อความแรกจะรอนานกว่ารอบถัดไป</p></div>`;
+else if (startErr) html = `<div class="blank">${err(E)}</div>`;
+else {
+  let body;
+  if (state === "waiting") body = `<p class="note">ยังไม่มีคำตอบ</p>`;
+  else if (state === "stream") body = paras(partial).replace(/<\/p>$/, `<span class="caret" aria-hidden="true"></span></p>`);
+  else if (state === "stopped") body = paras(partial) + `<p class="note">หยุดแล้ว (คุณกดหยุด) คำตอบที่ได้มาแล้วยังอยู่</p>`;
+  else body = (E.partial ? paras(partial) : "") + err(E);
+  html = turn(turns[0], 1, paras(turns[0].codex)) + turn(turns[1], 2, body);
+}
+document.getElementById("main").innerHTML = html + S.tag();
+const mainEl = document.getElementById("main"); mainEl.scrollTop = mainEl.scrollHeight;
+
+// Status line: state in words, seconds of this turn (sample values), and the keys that work now.
+const ST = {
+  starting: ["", "กำลังเปิด Codex", ""], empty: ["", "พร้อม", ""],
+  waiting: ["on", "กำลังรอคำตอบแรก", "3 วิ"], stream: ["on", "Codex กำลังตอบ", "9 วิ"],
+  stopped: ["", "หยุดแล้ว", "รอบนี้ 11 วิ"], error: ["", startErr ? "เปิด Codex ไม่ได้" : "รอบนี้ไม่สำเร็จ", ""],
+}[state];
+document.getElementById("state").innerHTML = `<b class="${ST[0]}">${ST[1]}</b>${ST[2] ? `<span>${ST[2]}</span>` : ""}<span class="keys">${working ? "Esc หยุด · พิมพ์ข้อความถัดไปรอไว้ได้" : canType ? "Enter ส่ง · Shift+Enter ขึ้นบรรทัดใหม่" : ""}</span>`;
+
+const box = document.getElementById("box");
+box.disabled = !canType;
+if (!canType) box.placeholder = startErr ? "ส่งได้เมื่อเปิด Codex สำเร็จ" : "รอ Codex เปิดเสร็จ";
+document.getElementById("btn").innerHTML = working
+  ? `<button class="btn stop" id="stop">หยุด <kbd>Esc</kbd></button>`
+  : `<button class="btn send" id="send" disabled>ส่ง <kbd>Enter</kbd></button>`;
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && working && e.target !== box) S.go("stopped"); });
+S.wire({ box, send: document.getElementById("send"), stop: document.getElementById("stop") });
+</script>
+</body>
+</html>

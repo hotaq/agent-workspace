@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>S4 แชต · ทิศทาง A สลิป</title>
+<style>
+@font-face { font-family: "Bai Jamjuree"; src: url(../fonts/BaiJamjuree-Regular.ttf); font-weight: 400; }
+@font-face { font-family: "Bai Jamjuree"; src: url(../fonts/BaiJamjuree-SemiBold.ttf); font-weight: 600; }
+:root {
+  --desk: #e4e0d6; --paper: #fbf9f4; --ink: #1f1d1a; --ink-2: #5c574f; --rule: #8a847a;
+  --press: #2a2825; --on-press: #fbf9f4; --on-press-2: #c9c3b8; --stamp: #b3261e; --on-stamp: #ffffff;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { font: 400 16px/1.65 "Bai Jamjuree", sans-serif; color: var(--ink); background: var(--desk); display: flex; flex-direction: column; }
+button { font: inherit; cursor: pointer; border: 0; }
+button:disabled { cursor: not-allowed; }
+label[for] { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+header { display: flex; align-items: baseline; gap: 12px; padding: 10px 20px; }
+header h1 { font-size: 15px; font-weight: 600; margin: 0; }
+.status { margin-left: auto; font-size: 14px; color: var(--ink-2); }
+.status b { color: var(--ink); font-weight: 600; }
+
+main { flex: 1; overflow-y: auto; padding: 0 20px 24px; }
+/* The roll: one strip of paper for the whole conversation */
+.roll { max-width: 640px; margin: 0 auto; background: var(--paper); padding: 4px 0 0; }
+.turn { position: relative; padding: 18px 28px 22px; }
+/* Perforation between turns: dashed line with punched notches at both edges */
+.turn + .turn { border-top: 2px dashed var(--rule); }
+.turn + .turn::before, .turn + .turn::after { content: ""; position: absolute; top: -9px; width: 16px; height: 16px; border-radius: 50%; background: var(--desk); }
+.turn + .turn::before { left: -8px; } .turn + .turn::after { right: -8px; }
+.who { display: flex; gap: 10px; align-items: baseline; font-size: 13px; color: var(--ink-2); margin: 0 0 2px; }
+.who b { color: var(--ink); font-weight: 600; letter-spacing: .02em; }
+.you { font-weight: 600; font-size: 17px; margin: 0 0 14px; }
+.answer p { margin: 0 0 10px; }
+.answer p:last-child { margin-bottom: 0; }
+/* Print head: where the next piece of the answer will land */
+.head { display: inline-block; width: .55em; height: 1.05em; background: var(--ink); vertical-align: -.15em; margin-left: 2px; }
+.wait { display: flex; align-items: center; gap: 10px; color: var(--ink-2); font-size: 15px; }
+.ticks { display: inline-flex; gap: 4px; }
+.ticks i { width: 8px; height: 8px; background: var(--ink); opacity: .2; animation: tick 1.2s steps(1) infinite; }
+.ticks i:nth-child(2) { animation-delay: .4s; } .ticks i:nth-child(3) { animation-delay: .8s; }
+@keyframes tick { 0%, 33% { opacity: 1; } 34%, 100% { opacity: .2; } }
+@media (prefers-reduced-motion: reduce) { .ticks i { animation: none; opacity: 1; } }
+/* Stopped: the slip is torn off where the answer stopped */
+.torn { height: 12px; background: var(--paper); clip-path: polygon(0 0,100% 0,100% 40%,95% 100%,90% 40%,85% 100%,80% 40%,75% 100%,70% 40%,65% 100%,60% 40%,55% 100%,50% 40%,45% 100%,40% 40%,35% 100%,30% 40%,25% 100%,20% 40%,15% 100%,10% 40%,5% 100%,0 40%); }
+.cutnote { max-width: 640px; margin: 10px auto 0; color: var(--stamp); font-weight: 600; font-size: 14px; }
+/* Stamp: errors are stamped onto the slip */
+.stamp { border: 2px solid var(--stamp); padding: 12px 14px; margin-top: 14px; }
+.stamp h2 { font-size: 16px; color: var(--stamp); margin: 0 0 2px; }
+.stamp p { margin: 0 0 10px; }
+code { font: 600 15px "Bai Jamjuree", sans-serif; background: var(--desk); padding: 1px 6px; }
+.act { background: var(--ink); color: var(--paper); padding: 8px 14px; min-height: 44px; font-weight: 600; }
+.act:hover { background: #3a3732; } .act:active { background: #000; }
+
+.blank { max-width: 640px; margin: 0 auto; background: var(--paper); padding: 28px; }
+.blank h2 { font-size: 22px; margin: 0 0 6px; }
+.blank p { margin: 0 0 8px; color: var(--ink-2); }
+.blank .stamp p { color: var(--ink); }
+
+/* The printer: composer that feeds the roll */
+footer { background: var(--press); color: var(--on-press); padding: 12px 20px 10px; }
+.feed { max-width: 640px; margin: 0 auto; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: flex-end; }
+footer label { flex-basis: 100%; font-size: 13px; color: var(--on-press-2); }
+textarea { flex: 1; font: inherit; color: var(--ink); background: var(--paper); border: 0; padding: 10px 12px; min-height: 44px; max-height: 160px; resize: none; }
+textarea::placeholder { color: var(--ink-2); }
+textarea:disabled { background: #d8d3c8; cursor: not-allowed; }
+footer :focus-visible { outline-color: var(--on-press); }
+.send, .stop { min-width: 88px; min-height: 44px; padding: 0 16px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.send { background: var(--paper); color: var(--ink); }
+.send:hover { background: #fff; } .send:active { background: #e9e5dc; }
+.send:disabled { background: transparent; color: var(--on-press-2); box-shadow: inset 0 0 0 2px #858077; }
+.stop { background: var(--stamp); color: var(--on-stamp); }
+.stop:hover { background: #9a1f18; } .stop:active { background: #7e1913; }
+.stop svg { width: 12px; height: 12px; fill: currentColor; }
+.hint { max-width: 640px; margin: 6px auto 0; font-size: 13px; color: var(--on-press-2); }
+.sample-tag { max-width: 640px; margin: 10px auto 0; font-size: 12px; color: var(--ink-2); }
+@media (max-width: 560px) {
+  header, main, footer { padding-left: 10px; padding-right: 10px; }
+  .turn { padding: 16px 18px 18px; } .blank { padding: 20px; }
+  .send, .stop { min-width: 64px; }
+}
+</style>
+</head>
+<body>
+<header><h1>agent-workspace</h1><p class="status" id="status" role="status"></p></header>
+<main id="main"></main>
+<footer>
+  <div class="feed">
+    <label for="box">ข้อความถึง Codex</label>
+    <textarea id="box" rows="1" placeholder="พิมพ์ข้อความถึง Codex"></textarea>
+    <span id="btn"></span>
+  </div>
+  <p class="hint" id="hint"></p>
+</footer>
+<script src="../shared.js"></script>
+<script>
+const { state, E, turns, partial, startErr, working, canType, paras, esc } = S;
+const st = { starting: "กำลังเปิด", empty: "พร้อม", waiting: "กำลังทำงาน", stream: "กำลังทำงาน", stopped: "พร้อม", error: startErr ? "เปิดไม่ได้" : "พร้อม" }[state];
+document.getElementById("status").innerHTML = `Codex · <b>${st}</b>`;
+
+const who = (name, n) => `<p class="who"><b>${name}</b>${n ? `<span>รอบที่ ${n}</span>` : ""}</p>`;
+const turn = (t, n, body) => `<section class="turn" aria-label="รอบที่ ${n}">${who("คุณ", n)}<p class="you">${esc(t.you)}</p>${who("Codex")}<div class="answer">${body}</div></section>`;
+const stamp = (e) => `<div class="stamp" role="alert"><h2>${e.title}</h2><p>${e.body}${e.cmd ? ` <code>${e.cmd}</code>` : ""}</p><button class="act" data-go="${e.next}">${e.action}</button></div>`;
+
+let html = "";
+if (state === "starting") html = `<div class="blank"><div class="wait" role="status"><span class="ticks" aria-hidden="true"><i></i><i></i><i></i></span>กำลังเปิด Codex</div></div>`;
+else if (state === "empty") html = `<div class="blank"><h2>ถาม Codex ได้เลย</h2><p>Codex ตอบเป็นข้อความอย่างเดียว ยังรันคำสั่งหรือแก้ไฟล์ในเครื่องไม่ได้</p><p>แชตนี้ไม่ถูกบันทึก ปิดแอปแล้วจะหายไป ข้อความแรกจะรอนานกว่ารอบถัดไป</p></div>`;
+else if (startErr) html = `<div class="blank">${stamp(E)}</div>`;
+else {
+  const t2 = turns[1];
+  let body;
+  if (state === "waiting") body = `<div class="wait" role="status"><span class="ticks" aria-hidden="true"><i></i><i></i><i></i></span>กำลังรอคำตอบ 3 วิ</div>`;
+  else if (state === "stream") body = paras(partial).replace(/<\/p>$/, `<span class="head" aria-hidden="true"></span></p>`);
+  else if (state === "stopped") body = paras(partial);
+  else body = (E.partial ? paras(partial) : "") + stamp(E);
+  html = `<div class="roll">${turn(turns[0], 1, paras(turns[0].codex))}${turn(t2, 2, body)}</div>`;
+  if (state === "stopped") html += `<div class="roll torn" aria-hidden="true"></div><p class="cutnote" style="max-width:640px">หยุดตรงนี้ · คุณกดหยุด คำตอบที่ได้มาแล้วยังอยู่</p>`;
+}
+document.getElementById("main").innerHTML = html + S.tag();
+const mainEl = document.getElementById("main"); mainEl.scrollTop = mainEl.scrollHeight;
+
+const box = document.getElementById("box");
+box.disabled = !canType;
+if (!canType) box.placeholder = startErr ? "ส่งได้เมื่อเปิด Codex สำเร็จ" : "รอ Codex เปิดเสร็จ";
+document.getElementById("btn").innerHTML = working
+  ? `<button class="stop" id="stop"><svg viewBox="0 0 10 10" aria-hidden="true"><rect width="10" height="10"/></svg>หยุด</button>`
+  : `<button class="send" id="send" disabled>ส่ง</button>`;
+document.getElementById("hint").textContent = working
+  ? "กด Esc หรือปุ่มหยุดเพื่อหยุดคำตอบ · พิมพ์ข้อความถัดไปรอไว้ได้ ส่งได้เมื่อ Codex ตอบเสร็จ"
+  : "Enter ส่ง · Shift+Enter ขึ้นบรรทัดใหม่";
+S.wire({ box, send: document.getElementById("send"), stop: document.getElementById("stop") });
+</script>
+</body>
+</html>

@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>S4 แชต · ทิศทาง B หน้าปัด</title>
+<style>
+@font-face { font-family: "Anuphan"; src: url(../fonts/Anuphan-wght.ttf); font-weight: 100 700; }
+:root {
+  --bg: #17181a; --panel: #212327; --ink: #ecebe6; --ink-2: #a8a7a1; --rule: #3a3c41; --edge: #75777d;
+  --amber: #f2a93b; --on-amber: #17181a; --off: #3b3528; --err: #ff8f80;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { font: 400 15.5px/1.7 "Anuphan", sans-serif; color: var(--ink); background: var(--bg); display: flex; flex-direction: column; }
+button { font: inherit; cursor: pointer; border: 0; }
+button:disabled { cursor: not-allowed; }
+label[for] { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+/* Readout: the one live instrument. Amber only appears while Codex is working. */
+header { display: flex; align-items: center; gap: 16px; padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--rule); }
+header h1 { font-size: 15px; font-weight: 600; margin: 0; }
+.readout { margin-left: auto; display: flex; align-items: center; gap: 12px; }
+.readout .label { font-size: 14px; color: var(--ink-2); text-align: right; }
+.readout .label b { display: block; color: var(--ink); font-weight: 600; line-height: 1.3; }
+.dm { display: block; height: 28px; }
+.dm circle { fill: var(--off); }
+.dm circle.on { fill: var(--ink); }
+.live .dm circle.on { fill: var(--amber); }
+.err .dm circle.on { fill: var(--err); }
+
+main { flex: 1; overflow-y: auto; padding: 8px 20px 24px; }
+/* Ledger: who and timing in the gutter, text in the column */
+.turn { display: grid; grid-template-columns: 116px minmax(0, 62ch); column-gap: 20px; padding: 14px 0; border-top: 1px solid var(--rule); }
+.turn:first-child { border-top: 0; }
+.g { font-size: 13px; color: var(--ink-2); line-height: 1.5; padding-top: 3px; }
+.g b { display: block; color: var(--ink); font-size: 14px; font-weight: 600; }
+.t p { margin: 0 0 10px; } .t p:last-child { margin: 0; }
+.you { font-weight: 500; }
+.row + .row { margin-top: 14px; }
+.row { display: contents; }
+.caret { display: inline-block; width: .5em; height: 1.1em; background: var(--amber); vertical-align: -.18em; margin-left: 2px; }
+.wait { color: var(--ink-2); }
+.stopnote { margin-top: 10px; font-size: 14px; color: var(--ink-2); border-top: 1px dashed var(--edge); padding-top: 6px; }
+.alert { margin-top: 12px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--err); }
+.alert h2 { font-size: 16px; color: var(--err); margin: 0 0 2px; }
+.alert p { margin: 0 0 10px; }
+code { font: 500 14.5px "Anuphan", sans-serif; background: var(--bg); border: 1px solid var(--rule); padding: 0 6px; }
+.act { background: var(--ink); color: var(--bg); padding: 8px 14px; min-height: 44px; font-weight: 600; }
+.act:hover { background: #fff; } .act:active { background: #cfcec8; }
+.blank { max-width: 62ch; margin: 48px auto 0; }
+.blank h2 { font-size: 22px; margin: 0 0 6px; font-weight: 600; }
+.blank p { margin: 0 0 8px; color: var(--ink-2); }
+
+footer { background: var(--panel); border-top: 1px solid var(--rule); padding: 12px 20px 10px; }
+.feed { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: flex-end; }
+footer label { flex-basis: 100%; font-size: 13px; color: var(--ink-2); }
+textarea { flex: 1; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--edge); padding: 9px 12px; min-height: 44px; max-height: 160px; resize: none; }
+textarea::placeholder { color: var(--ink-2); }
+textarea:disabled { border-style: dashed; cursor: not-allowed; }
+.send, .stop { min-width: 92px; min-height: 44px; padding: 0 14px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.send { background: var(--ink); color: var(--bg); }
+.send:hover { background: #fff; } .send:active { background: #cfcec8; }
+.send:disabled { background: transparent; color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--edge); }
+.stop { background: var(--amber); color: var(--on-amber); }
+.stop:hover { background: #ffbd57; } .stop:active { background: #d9921f; }
+/* Dot ring inside Stop: one dot steps round while the turn runs */
+.ring { width: 16px; height: 16px; }
+.ring circle { fill: var(--on-amber); opacity: .25; }
+.ring circle.on { opacity: 1; }
+.hint { margin: 6px 0 0; font-size: 13px; color: var(--ink-2); }
+.sample-tag { margin: 24px 0 0; font-size: 12px; color: var(--ink-2); }
+@media (max-width: 560px) {
+  header, main, footer { padding-left: 12px; padding-right: 12px; }
+  .turn { grid-template-columns: minmax(0, 1fr); }
+  .g { display: flex; gap: 8px; align-items: baseline; padding: 0; }
+  .g b { display: inline; }
+  .readout .label span { display: none; }
+}
+</style>
+</head>
+<body>
+<header><h1>agent-workspace</h1><div class="readout" id="readout" role="status"></div></header>
+<main id="main"></main>
+<footer>
+  <div class="feed">
+    <label for="box">ข้อความถึง Codex</label>
+    <textarea id="box" rows="1" placeholder="พิมพ์ข้อความถึง Codex"></textarea>
+    <span id="btn"></span>
+  </div>
+  <p class="hint" id="hint"></p>
+</footer>
+<script src="../shared.js"></script>
+<script>
+const { state, E, turns, partial, startErr, working, canType, paras, esc } = S;
+
+// 5x7 dot-matrix glyphs, drawn as SVG dots (no font file needed).
+const G = { "0":"01110100011001110101110011000101110","1":"00100011000010000100001000010001110","2":"01110100010000100010001000100011111","3":"11111000100010000010000011000101110","4":"00010001100101010010111110001000010","5":"11111100001111000001000011000101110","6":"00110010001000011110100011000101110","7":"11111000010001000100010000100001000","8":"01110100011000101110100011000101110","9":"01110100011000101111000010001001100",":":"00000011000110000000011000110000000","-":"00000000000000011111000000000000000" };
+const dm = (s) => { let x = 0, dots = ""; for (const ch of s) { const g = G[ch]; for (let i = 0; i < 35; i++) dots += `<circle cx="${x + (i % 5) * 4 + 2}" cy="${Math.floor(i / 5) * 4 + 2}" r="1.5"${g[i] === "1" ? ' class="on"' : ""}/>`; x += 24; } return `<svg class="dm" viewBox="0 0 ${x - 4} 28" width="${x - 4}" aria-hidden="true">${dots}</svg>`; };
+
+// Readout: what Codex is doing and for how long (sample seconds in this mockup).
+const R = {
+  starting: ["", "กำลังเปิด Codex", "--:--"], empty: ["", "พร้อม", "--:--"],
+  waiting: ["live", "รอคำตอบแรก", "00:03"], stream: ["live", "กำลังตอบ", "00:09"],
+  stopped: ["", "หยุดแล้ว", "00:11"], error: ["err", startErr ? "เปิด Codex ไม่ได้" : "รอบนี้ไม่สำเร็จ", startErr ? "--:--" : (S.err === "timeout" ? "02:00" : "00:06")],
+}[state];
+const ro = document.getElementById("readout");
+ro.className = "readout " + R[0];
+ro.innerHTML = `<p class="label"><b>${R[1]}</b><span>${working ? "เวลาในรอบนี้" : state === "stopped" || state === "error" && !startErr ? "รอบล่าสุดใช้เวลา" : "Codex"}</span></p>${dm(R[2])}`;
+
+const row = (g, t) => `<div class="g">${g}</div><div class="t">${t}</div>`;
+const turn = (t, n, body, meta) => `<section class="turn" aria-label="รอบที่ ${n}">${row(`<b>คุณ</b>รอบที่ ${n}`, `<p class="you">${esc(t.you)}</p>`)}<div class="g" style="margin-top:14px"><b>Codex</b>${meta}</div><div class="t" style="margin-top:14px">${body}</div></section>`;
+const alert = (e) => `<div class="alert" role="alert"><h2>${e.title}</h2><p>${e.body}${e.cmd ? ` <code>${e.cmd}</code>` : ""}</p><button class="act" data-go="${e.next}">${e.action}</button></div>`;
+
+let html = "";
+if (state === "starting") html = `<div class="blank"><h2>กำลังเปิด Codex</h2><p>พิมพ์ได้เมื่อหน้าปัดขึ้นว่าพร้อม</p></div>`;
+else if (state === "empty") html = `<div class="blank"><h2>ถาม Codex ได้เลย</h2><p>Codex ตอบเป็นข้อความอย่างเดียว ยังรันคำสั่งหรือแก้ไฟล์ในเครื่องไม่ได้</p><p>แชตนี้ไม่ถูกบันทึก ปิดแอปแล้วจะหายไป ข้อความแรกจะรอนานกว่ารอบถัดไป หน้าปัดมุมขวาบนนับเวลาให้ระหว่างรอ</p></div>`;
+else if (startErr) html = `<div class="blank">${alert(E)}</div>`;
+else {
+  let body, meta = "";
+  if (state === "waiting") { body = `<p class="wait">ยังไม่มีคำตอบ</p>`; }
+  else if (state === "stream") { body = paras(partial).replace(/<\/p>$/, `<span class="caret" aria-hidden="true"></span></p>`); meta = `คำตอบแรก ${turns[1].first} วิ`; }
+  else if (state === "stopped") { body = paras(partial) + `<p class="stopnote">หยุดตรงนี้ คุณกดหยุดที่ 00:11 คำตอบที่ได้มาแล้วยังอยู่</p>`; meta = `คำตอบแรก ${turns[1].first} วิ`; }
+  else { body = (E.partial ? paras(partial) : "") + alert(E); meta = E.partial ? `คำตอบแรก ${turns[1].first} วิ` : ""; }
+  html = turn(turns[0], 1, paras(turns[0].codex), `คำตอบแรก ${turns[0].first} วิ`) + turn(turns[1], 2, body, meta);
+}
+document.getElementById("main").innerHTML = html + S.tag();
+const mainEl = document.getElementById("main"); mainEl.scrollTop = mainEl.scrollHeight;
+
+const box = document.getElementById("box");
+box.disabled = !canType;
+if (!canType) box.placeholder = startErr ? "ส่งได้เมื่อเปิด Codex สำเร็จ" : "รอ Codex เปิดเสร็จ";
+const ring = `<svg class="ring" viewBox="0 0 16 16" aria-hidden="true">${[...Array(8)].map((_, i) => { const a = i * Math.PI / 4; return `<circle cx="${8 + 6 * Math.sin(a)}" cy="${8 - 6 * Math.cos(a)}" r="1.6"${i === 0 ? ' class="on"' : ""}/>`; }).join("")}</svg>`;
+document.getElementById("btn").innerHTML = working ? `<button class="stop" id="stop">${ring}หยุด</button>` : `<button class="send" id="send" disabled>ส่ง</button>`;
+document.getElementById("hint").textContent = working
+  ? "กด Esc หรือปุ่มหยุดเพื่อหยุดคำตอบ · พิมพ์ข้อความถัดไปรอไว้ได้ ส่งได้เมื่อ Codex ตอบเสร็จ"
+  : "Enter ส่ง · Shift+Enter ขึ้นบรรทัดใหม่";
+// Step the lit dot once every 125 ms while working; stops with the turn, and not at all under reduced motion.
+if (working && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  const dots = document.querySelectorAll(".ring circle"); let k = 0;
+  setInterval(() => { dots[k].classList.remove("on"); k = (k + 1) % 8; dots[k].classList.add("on"); }, 125);
+}
+S.wire({ box, send: document.getElementById("send"), stop: document.getElementById("stop") });
+</script>
+</body>
+</html>

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<title>S4 แชต · แผ่นรวมสถานะ</title>
+<!-- ?dir=a-slip|b-panel|c-margin|v2-thread|v2-transcript &mode=errors|narrow|compare|v2compare · each frame is the real mockup in an iframe at half size -->
+<style>
+body { margin: 0; padding: 16px 20px; font: 600 14px -apple-system, sans-serif; background: #cfcbc2; color: #16171a; }
+h1 { font-size: 16px; margin: 0 0 10px; }
+.row { display: flex; gap: 14px; flex-wrap: wrap; }
+figure { margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.f { width: 400px; height: 300px; overflow: hidden; border: 1px solid #8f8b83; }
+.f iframe { width: 800px; height: 600px; border: 0; transform: scale(.5); transform-origin: 0 0; }
+</style>
+</head>
+<body>
+<main id="m"></main>
+<script>
+const q = new URLSearchParams(location.search), dir = q.get("dir") || "a-slip", mode = q.get("mode") || "errors";
+const fig = (src, cap) => `<figure><figcaption>${cap}</figcaption><div class="f"><iframe src="${src}" title="${cap}"></iframe></div></figure>`;
+const raw = (src, cap, w, h) => `<figure><figcaption>${cap}</figcaption><iframe src="${src}" title="${cap}" width="${w}" height="${h}" style="border:1px solid #8f8b83"></iframe></figure>`;
+const names = { "a-slip": "A สลิป", "b-panel": "B หน้าปัด", "c-margin": "C ขอบหน้า" };
+const v2 = { "v2-thread": "รอบ 2 · 1 เธรด", "v2-transcript": "รอบ 2 · 2 ทรานสคริปต์" };
+Object.assign(names, v2);
+let h;
+if (mode === "errors") h = `<h1>${names[dir]}: error ทั้ง 4 แบบ (ข้อความของแอปเอง ไม่ใช่ข้อความดิบจาก Codex)</h1><div class="row">${[["not_installed", "ไม่ได้ติดตั้ง Codex"], ["not_signed_in", "ยังไม่ login"], ["process_died", "Codex ตายกลางคำตอบ"], ["timeout", "timeout 2 นาที"]].map(([e, c]) => fig(`${dir}/index.html?state=error&err=${e}`, c)).join("")}</div>`;
+else if (mode === "narrow") h = `<h1>${names[dir]}: หน้าต่างแคบ 420 px</h1><div class="row">${["empty", "stream", "stopped", "error&err=process_died"].map((s) => raw(`${dir}/index.html?state=${s}`, s.replace("&err=", " · "), 420, 600)).join("")}</div>`;
+else if (mode === "v2compare") h = `<h1>รอบ 2: เทียบ 2 ทิศทาง ตอนกำลังตอบ (stream) และหยุดแล้ว · หน้าต่าง 800×600 ย่อครึ่ง</h1>${Object.keys(v2).map((d) => `<div class="row" style="margin-bottom:12px">${fig(`${d}/index.html?state=stream`, names[d] + " · กำลังตอบ")}${fig(`${d}/index.html?state=stopped`, names[d] + " · หยุดแล้ว")}</div>`).join("")}`;
+else h = `<h1>เทียบ 3 ทิศทาง กลางคำตอบ (stream) และหยุดแล้ว · หน้าต่าง 800×600 ย่อครึ่ง</h1>${["a-slip","b-panel","c-margin"].map((d) => `<div class="row" style="margin-bottom:12px">${fig(`${d}/index.html?state=stream`, names[d] + " · กำลังตอบ")}${fig(`${d}/index.html?state=stopped`, names[d] + " · หยุดแล้ว")}${fig(`${d}/index.html?state=empty`, names[d] + " · ว่าง")}</div>`).join("")}`;
+document.getElementById("m").innerHTML = h;
+</script>
+</body>
+</html>

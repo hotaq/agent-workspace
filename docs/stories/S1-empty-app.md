@@ -1,6 +1,6 @@
 # S1: An empty Tauri 2 app that builds, with CI
 
-Status: draft · Owner: Dev 2 · PR: — · Plan step: 1
+Status: ready · Owner: Dev 2 · PR: — · Plan step: 1
 
 ## Goal
 The repo has a Tauri 2 desktop app (Rust + React/TypeScript) that opens one window on this Mac, and every pull request is built and tested on GitHub.
@@ -31,3 +31,4 @@ The repo has a Tauri 2 desktop app (Rust + React/TypeScript) that opens one wind
 
 ## Log
 - 2026-12-02: created (draft); waiting for the owner to approve
+- 2026-12-02: owner approved → ready

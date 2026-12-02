@@ -7,10 +7,11 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 | S0 | Planning docs and workflow | done | Engineering Lead | #1, #2, #3 | 2026-12-02 |
 | [S1](stories/S1-empty-app.md) | An empty Tauri 2 app that builds, with CI | done | Dev 2 | #4, #5 | 2026-12-02 |
 | [S2](stories/S2-rust-codex.md) | Rust talks to Codex (`codex app-server`) | done | Dev 2 | #6, #7 | 2026-12-02 |
-| [S3](stories/S3-chat-screen.md) | A chat screen with streamed answers | draft | UX/UI, then Dev 2 | — | 2026-12-02 |
+| [S3](stories/S3-chat-logic.md) | Chat logic in Rust: turns, streaming, stop, Tauri commands | ready | Dev 2 | — | 2026-12-02 |
+| [S4](stories/S4-chat-screen.md) | A chat screen with streamed answers | draft | UX/UI, then Dev 2 | — | 2026-12-02 |
 
 ## Waiting on the owner
-- Look at S2 and approve S3 (say "เริ่มขั้น 3").
+- Approve S4 (chat screen) after S3 is done.
 
 ## Log
 - 2026-12-02: Repo opened. First TypeScript CLI plan stopped by the owner; stack changed to Tauri 2 + Rust + Codex. Workflow and progress tracking added.
@@ -21,3 +22,4 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 - 2026-12-02: Owner approved S2 (S2 → ready); Dev 2 started S2 (S2 → in-progress).
 - 2026-12-02: S2 PR #6 opened (S2 → review).
 - 2026-12-02: Security (round 2) and Tester passed at 436a41d; PR #6 merged (S2 → done). S3 written as draft. Retro: `retro/2026-12-02-s2-rust-codex.md`.
+- 2026-12-02: Owner: logic first, screens after. S3 is now chat logic (ready); the chat screen moved to S4 (draft).

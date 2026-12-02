@@ -10,3 +10,4 @@
 | 2026-12-02 | Engineering Lead, **default until the owner confirms** | All data stays on this computer | Private by default | plan.md |
 | 2026-12-02 | Engineering Lead | Earlier defaults (TypeScript CLI, Claude Agent SDK only) are **replaced** by the rows above | Owner chose a different stack | — |
 | 2026-12-02 | Owner | Use our own story workflow (`workflow.md`, `progress.md`, `stories/`); start S1 | Track progress and work in order | PR #3 |
+| 2026-12-02 | Owner | Build the chat logic first (S3), the chat screen after (S4) | Get the logic solid before UI work | PR #8 |

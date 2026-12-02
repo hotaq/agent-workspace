@@ -18,3 +18,6 @@
 | 2026-12-02 | Owner | Polish the chat screen before new features: all 12 audit items | "improve ux and ui ก่อน"; audit found 2 layout bugs and raw Markdown | PR #21, S5 |
 | 2026-12-02 | Owner | Markdown and code in answers (S6) before queue / steer (now S7) | Codex answers are mostly Markdown; raw `**` and fences hurt reading most | S6 |
 | 2026-12-02 | Owner | Make the user message block softer than the solid Hermes blue; UX/UI draws options, owner picks | The solid block pulls the eye away from the answer | S5 item 12 |
+| 2026-12-02 | Owner | User message block: option B, pale blue `--you-soft` #24246a (contrast 12.22); not A (side stripe looked like the removed frame) | Softer than solid blue, still Hermes blue | PR #23, S5 item 12 |
+| 2026-12-02 | Owner | S6 supports GFM tables (scroll sideways when wide) | Codex often answers with comparison tables | PR #24, S6 |
+| 2026-12-02 | Engineering Lead | Agents never switch branches in the main clone; each uses its own `git worktree` | UX/UI switched branches under Dev 2's uncommitted S5 work (no loss) | team FLOW |

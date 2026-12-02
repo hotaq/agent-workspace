@@ -284,6 +284,13 @@ describe("style and source rules", () => {
     expect(rule(".md :not(pre) > code")).toMatch(/overflow-wrap: anywhere;/);
   });
 
+  test("hidden screen-reader text stays inside the answers' scroll box, so the page itself never scrolls", () => {
+    // Real run at 420 px: a .sr span (position: absolute) deep in a long answer had no positioned ancestor in main,
+    // so it stretched the page; a wheel scroll then moved the header off and lifted the text box.
+    expect(rule(".sr")).toMatch(/position: absolute;/);
+    expect(rule("main")).toMatch(/position: relative;/);
+  });
+
   test("no file in web/src builds HTML from a string; the mono font is a token", () => {
     const files = readdirSync("web/src").filter((f) => /\.tsx?$/.test(f) && !f.includes(".test."));
     expect(files).toContain("markdown.tsx");

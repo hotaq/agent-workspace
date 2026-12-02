@@ -22,7 +22,8 @@ header h1 { font: var(--name-weight) var(--name-size) / 1.2 var(--font-display);
 .ask { position: absolute; top: 100%; left: 0; right: 0; z-index: 1; padding: 4px var(--side); background: var(--bg); border-bottom: 1px solid var(--rule); }
 .ask p { max-width: var(--column); margin: 0 auto; font-size: var(--text-meta); color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-main { flex: 1; overflow-y: auto; padding: 24px var(--side) 16px; }
+/* position: relative keeps absolute .sr text inside this scroll box (else it stretches the page, which then scrolls) */
+main { flex: 1; position: relative; overflow-y: auto; padding: 24px var(--side) 16px; }
 .col { max-width: var(--column); margin: 0 auto; }
 /* Empty and starting: the intro sits just above the text box */
 .col.blank { min-height: 100%; display: flex; flex-direction: column; justify-content: flex-end; padding-bottom: 8px; }

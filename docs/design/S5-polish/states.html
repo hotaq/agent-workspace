@@ -1,6 +1,7 @@
 <!doctype html>
 <!-- Every S4 screen state, built with the app's real tokens.css and app.css and the same markup as web/src/App.tsx.
-     ?s=empty | starting | waiting | stream | stopped | error | start-error | long
+     ?s=empty | starting | waiting | stream | stopped | error | start-error | long | chat
+     ?you=a | b draws the two lighter options for your message block (you-options.css, audit row 12)
      ?v=after adds proposal.css and the proposed markup (docs/design/S5-polish/audit.md). The chat text is example text. -->
 <html lang="th">
 <head>
@@ -13,6 +14,8 @@
   const q = new URLSearchParams(location.search);
   const S = q.get("s") || "empty";
   const AFTER = q.get("v") === "after";
+  const YOU = q.get("you");
+  if (YOU) { document.write('<link rel="stylesheet" href="you-options.css">'); document.documentElement.className = "you-" + YOU; }
   if (AFTER) document.write('<link rel="stylesheet" href="proposal.css"><script src="proposal.js"><\/script>');
 </script>
 </head>
@@ -54,6 +57,11 @@ else {
     const many = Array.from({ length: 18 }, (_, i) => `ขั้นที่ ${i + 1}: ตรวจไฟล์ส่วนที่ ${i + 1} แล้วสรุปว่าแต่ละฟังก์ชันรับอะไร ส่งอะไรกลับ และมีจุดไหนที่ควรเขียนเทสต์เพิ่ม`);
     turns += you(Q2) + codex(paras(many, true));
   }
+  if (S === "chat") {
+    turns += you(Q2) + codex(paras([A2part[0] + " แล้วตอนเปิดแอปใหม่ให้เรียก thread/resume ด้วย id นั้น Codex จะโหลดบทสนทนาเดิมกลับมา", "จุดที่ต้องแก้มี 2 ที่: chat.rs ตอนเริ่ม thread และไฟล์ตั้งค่าที่เก็บ id ไว้ในเครื่อง"], false));
+    turns += you("เก็บ id ไว้ที่ไหนดี ไม่อยากให้มันหายตอนอัปเดตแอป") + codex(paras(["เก็บในโฟลเดอร์ข้อมูลของแอป (app data directory) ไฟล์ในนั้นไม่ถูกลบตอนอัปเดต และ Tauri มีฟังก์ชันหา path นี้ให้อยู่แล้ว"], false));
+    turns += you("โอเค ช่วยเขียนขั้นตอนสั้น ๆ ให้หน่อย") + codex(paras(["1. ตอนเริ่ม thread ให้บันทึก thread id ลงไฟล์\n2. ตอนเปิดแอป ถ้ามีไฟล์นี้ให้ resume ก่อน ถ้า resume ไม่ได้ค่อยเริ่มใหม่\n3. เพิ่มปุ่มเริ่มแชตใหม่ที่ลบไฟล์นี้"], false));
+  }
   mainHtml = `<div class="col">${turns}</div>`;
 }
 
@@ -75,7 +83,7 @@ document.getElementById("root").innerHTML = `
 
 if (AFTER && window.applyProposal) window.applyProposal(S);
 const main = document.querySelector("main");
-main.scrollTop = S === "long" ? main.scrollHeight / 3 : main.scrollHeight;
+main.scrollTop = S === "long" ? main.scrollHeight / 3 : S === "chat" ? main.scrollHeight * 0.3 : main.scrollHeight;
 </script>
 </body>
 </html>

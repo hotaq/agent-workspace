@@ -4,14 +4,14 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 
 | Story | Title | Status | Owner | PR | Updated |
 |---|---|---|---|---|---|
-| [P2](stories/P2-webcontent.md) | Streaming WebContent footprint | review | Optimize | — | 2026-12-02 |
+| [P2](stories/P2-webcontent.md) | Streaming WebContent footprint | done | Optimize | #17 | 2026-12-02 |
 | S0 | Planning docs and workflow | done | Engineering Lead | #1, #2, #3 | 2026-12-02 |
 | [S1](stories/S1-empty-app.md) | An empty Tauri 2 app that builds, with CI | done | Dev 2 | #4, #5 | 2026-12-02 |
-| [P3](stories/P3-ci-apt.md) | Ubuntu package installation in CI | review | Optimize | #18 | 2026-12-02 |
+| [P3](stories/P3-ci-apt.md) | Ubuntu package installation in CI | done | Optimize | #18 | 2026-12-02 |
 | [S2](stories/S2-rust-codex.md) | Rust talks to Codex (`codex app-server`) | done | Dev 2 | #6, #7 | 2026-12-02 |
 | [S3](stories/S3-chat-logic.md) | Chat logic in Rust: turns, streaming, stop, Tauri commands | done | Dev 2 | #9, #10 | 2026-12-02 |
 | [S4](stories/S4-chat-screen.md) | A chat screen with streamed answers | done | UX/UI, then Dev 2 | #11, #12 (design), #13 (code), #14 | 2026-12-02 |
-| [P1](stories/P1-first-piece.md) | Time to the first piece | review | Optimize | — | 2026-12-02 |
+| [P1](stories/P1-first-piece.md) | Time to the first piece | done | Optimize | #16 | 2026-12-02 |
 
 ## Waiting on the owner
 - Look at the S4 app screenshots. Next story not chosen yet (proposed S5: queue + steer while Codex is answering).
@@ -34,3 +34,4 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 - 2026-12-02: Dev 2 started the S4 code (screen state machine first, in the story).
 - 2026-12-02: S4 code in the Hermes theme, real run on the Mac done → review (Tester, UX/UI, Security).
 - 2026-12-02: Tester, UX/UI and Security passed at 0f90e82; PR #13 merged (S4 → done). Retro: `retro/2026-12-02-s4-chat-screen.md`.
+- 2026-12-02: Optimize P1 (#16, report only: Rust→DOM 4 ms), P2 (#17, report only: memory follows piece count), P3 (#18, CI apt from the Ubuntu archive, 26 s) passed review and merged (P1–P3 → done). Mirror fallback checked from config only, not by a simulated outage.

@@ -1,6 +1,6 @@
 # P2: WebContent footprint while streaming
 
-Status: review · Owner: Optimize · Base: ce3d472
+Status: done · Owner: Optimize · Base: ce3d472
 
 S4 measured 33 MB idle and 132 MB at line 257 of one real reply. Its delta trace was not recorded. A controlled replay through the actual Tauri release screen shows that footprint increases during a reply. Text length alone does not predict it.
 
@@ -33,3 +33,4 @@ At fixed text and approximate line rate, emitting whole lines instead of eight p
 ## Log
 
 - 2026-12-02 — Measured response length and event-frequency controls. Discarded both experimental renderers after the paired measurements.
+- 2026-12-02: reviews passed; merged by Engineering Lead (#17) → done

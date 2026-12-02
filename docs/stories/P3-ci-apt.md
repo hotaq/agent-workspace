@@ -1,6 +1,6 @@
 # P3: Time spent installing Linux dependencies
 
-Status: review · Owner: Optimize · PR: #18
+Status: done · Owner: Optimize · PR: #18
 
 The Rust job prefers the Ubuntu archive already present in the GitHub runner's mirror list. It keeps the runner's other mirrors for failover. It reads the Ubuntu source file when it includes noble-security and skips translation indexes. The job installs libwebkit2gtk-4.1-dev through APT. The locked Tauri build uses no libxdo crate; Rust checked and all 42 tests passed on a runner with libxdo-dev absent.
 
@@ -29,3 +29,4 @@ The experiment jobs were removed. Ubuntu signing keys, package hash verification
 ## Log
 
 - 2026-12-02 — Compared the current configuration, index filtering, package removal and an alternate official mirror on hosted runners. Submitted the mirror preference and smaller install for review.
+- 2026-12-02: reviews passed; merged by Engineering Lead (#18) → done

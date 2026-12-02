@@ -22,3 +22,4 @@ Tester, Security, UX/UI.
 
 ## Log
 - 2026-12-02: created (draft) from audit item 3; the owner chose to do it before S7 (queue / steer). Moves to ready when S5 is done.
+- 2026-12-02: UX/UI style spec merged (PR #24, `design/S6-markdown/spec.md`); owner chose to support tables. Still draft until S5 is done.

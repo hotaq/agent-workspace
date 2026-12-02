@@ -2,7 +2,7 @@
 
 An agent bot workspace of our own: a small app where AI agents take requests, use tools, remember things, and run on a schedule. The idea comes from OpenBot, but this is smaller and built from scratch. Good ideas from other projects get added one at a time.
 
-> Status: S1, an empty Tauri 2 window that builds, with CI. Stack: a Tauri 2 desktop app in Rust that uses Codex first. Work goes one small step at a time (see `docs/progress.md`).
+> Status: S2, the Rust side can ask Codex one question (no chat screen yet). Stack: a Tauri 2 desktop app in Rust that uses Codex first. Work goes one small step at a time (see `docs/progress.md`).
 
 ## Goals
 - An agent loop with basic tools that finishes the work it is given
@@ -24,6 +24,18 @@ npm run tauri build -- --no-bundle   # release build: src-tauri/target/release/a
 ```
 
 Layout: `web/` is the page the window shows, `src-tauri/` is the Rust app, `tests/` holds the web tests.
+
+## Codex
+`src-tauri/src/codex.rs` starts `codex app-server`, sends one message and returns the answer (`codex::ask`). It is written for **Codex 0.169.0** (`CODEX_VERSION`). Another version stops with a clear error: "Codex X is installed, but agent-workspace was written for Codex 0.169.0".
+
+- Sign in once with `codex login`. The app never reads or writes Codex's sign-in files.
+- Codex runs read-only in a private empty folder (mode 0700, deleted afterwards) and can't run commands or change files.
+- Its hooks and its shell, exec, code-mode, shell-snapshot, browser, computer-use, image, plugin, app and web-search tools are off. MCP servers from your `~/.codex/config.toml` are turned off for our runs.
+- The effective config is read back and checked before anything is sent to the model. Any approval request is declined.
+- Errors: not installed, not signed in, wrong version, message too long (64 KB), process stopped, timeout, failed turn (with Codex's error code), refused request (with a JSON-RPC code), unsafe settings. They never include text from Codex.
+- Try it: `cd src-tauri && cargo run --example ask -- "what time is it?"`
+- The tests use a fake app-server (`src-tauri/tests/fake-codex.py`, needs `python3`) and never call Codex.
+- Message shapes come from `codex app-server generate-json-schema --out <dir>` for 0.169.0. The files we use are in `src-tauri/codex-schema/0.169.0/`, and the tests check our requests against them. For a new Codex version: generate the schema again, copy the same files to a new folder, update `CODEX_VERSION`, and run the tests.
 
 ## Rules for this project
 - **Write all code ourselves.** We may read other projects to learn the ideas, but we do not copy their code. OpenBot uses the PolyForm Noncommercial license, so its code must not come into this repo.

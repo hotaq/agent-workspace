@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Fake `codex app-server` for the Rust tests: JSON-RPC lines on stdin/stdout, no network, no model.
+
+FAKE_MODE picks the behaviour: ok | not_signed_in | old_version | die | hang | noread | fail | secret_rpc |
+hooks_on | bad_config | dotted_mcp | no_mcp.
+FAKE_PID_FILE gets this process id and its working folder appended, so tests can check nothing is left behind.
+"""
+import json, os, sys, time
+
+mode = os.environ.get("FAKE_MODE", "ok")
+if os.environ.get("FAKE_PID_FILE"):
+    with open(os.environ["FAKE_PID_FILE"], "a") as f:
+        f.write(f"{os.getpid()} {os.getcwd()}\n")
+args = sys.argv[1:]
+here = os.path.realpath(os.getcwd())
+SECRET = "SECRET-SENTINEL token=abc123 /Users/someone/.codex/auth.json"
+# the working folder must be private and empty
+assert oct(os.stat(here).st_mode & 0o777) == "0o700" and os.listdir(here) == [], "work folder not private/empty"
+
+
+def same_dir(path):
+    return path is not None and os.path.realpath(path) == here
+
+
+def disabled():
+    """Features turned off on our command line, the way config/read reports them"""
+    off = {args[i + 1] for i, a in enumerate(args[:-1]) if a == "--disable"}
+    if mode == "hooks_on":
+        off.discard("hooks")
+    return {name: False for name in off}
+
+
+def send(msg):
+    sys.stdout.write(json.dumps(msg) + "\n")
+    sys.stdout.flush()
+
+
+def read():
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit(0)  # stdin closed: exit like the real app-server
+    return json.loads(line)
+
+
+def reply(req, result):
+    send({"id": req["id"], "result": result})
+
+
+def turn(req):
+    reply(req, {"turn": {"id": "u1", "status": "inProgress", "items": []}})
+    if mode == "die":
+        sys.exit(3)
+    if mode == "hang":
+        time.sleep(3600)
+    if mode == "fail":
+        error = {"message": SECRET, "additionalDetails": SECRET, "codexErrorInfo": "usageLimitExceeded"}
+        send({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "u1", "status": "failed", "items": [], "error": error}}})
+        return
+    # Ask to run a command; the answer reports which decision came back
+    send({"id": 100, "method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "c1", "command": "date"}})
+    decision = read()["result"]["decision"]
+    send({"id": 101, "method": "item/tool/requestUserInput", "params": {"threadId": "t1", "turnId": "u1", "itemId": "q1", "questions": []}})
+    other = "error" if "error" in read() else "answered"
+    send({"method": "item/agentMessage/delta", "params": {"threadId": "t1", "turnId": "u1", "itemId": "m0", "delta": "Let me"}})
+    send({"method": "item/completed", "params": {"threadId": "t1", "turnId": "u1", "completedAtMs": 0, "item": {"type": "agentMessage", "id": "m0", "text": "Let me check."}}})
+    text = f"It is 12:00. command={decision} other={other}"
+    send({"method": "item/completed", "params": {"threadId": "t1", "turnId": "u1", "completedAtMs": 0, "item": {"type": "agentMessage", "id": "m1", "text": text}}})
+    send({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "u1", "status": "completed", "items": []}}})
+
+
+while True:
+    req = read()
+    method = req.get("method")
+    if method == "initialize":
+        version = "0.150.0" if mode == "old_version" else "0.169.0"
+        reply(req, {"userAgent": f"agent-workspace/{version} (fake)", "codexHome": "/nonexistent", "platformFamily": "unix", "platformOs": "fake"})
+    elif method == "account/read":
+        account = None if mode == "not_signed_in" else {"type": "chatgpt", "email": None, "planType": "plus"}
+        reply(req, {"account": account, "requiresOpenaiAuth": True})
+    elif method == "config/read":
+        if not same_dir(req["params"].get("cwd")):
+            send({"id": req["id"], "error": {"code": -32602, "message": "config/read for another folder"}})
+            continue
+        # One MCP server in the "user's config"; it counts as off only when we passed the flag to turn it off
+        off = "mcp_servers.demo.enabled=false" in args
+        servers = {"demo": {"command": "demo-mcp", "enabled": not off}}
+        if mode == "bad_config":
+            servers = ["not", "a", "table"]
+        elif mode == "dotted_mcp":
+            servers = {"my.server": {"command": "x"}}
+        elif mode == "no_mcp":
+            servers = {}
+        reply(req, {"config": {"features": disabled(), "mcp_servers": servers}, "origins": {}})
+    elif method == "thread/start":
+        p = req["params"]
+        if mode == "secret_rpc":
+            send({"id": req["id"], "error": {"code": -32603, "message": SECRET}})
+            continue
+        safe = p.get("sandbox") == "read-only" and p.get("approvalPolicy") == "never" and p.get("ephemeral") is True
+        safe = safe and same_dir(p.get("cwd")) and "--disable" in args
+        if safe:
+            reply(req, {"thread": {"id": "t1"}})
+            if mode == "noread":
+                time.sleep(3600)  # stops reading: the turn/start line (64 KB) fills the pipe and the write blocks
+        else:
+            send({"id": req["id"], "error": {"code": -32600, "message": "unsafe settings"}})
+    elif method == "turn/start":
+        assert req["params"]["threadId"] == "t1"
+        turn(req)
+    elif "id" not in req:
+        pass  # notifications such as `initialized`
+    else:
+        send({"id": req["id"], "error": {"code": -32601, "message": f"unknown method {method}"}})

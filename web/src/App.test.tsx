@@ -576,7 +576,11 @@ describe("found in review (Tester, ab5e3cf)", () => {
     expect(status()).toBe("Codex · กำลังทำงาน");
     await tauri.resolve("chat_send", "hi");
     expect(host.querySelectorAll(".you")).toHaveLength(2); // the failed turn and the one that worked
-    expect(answers().at(-1)).toBe("Codex: hi");
+    expect(answers().at(-1)).toBe("Codex: hi");    const notes = [...host.querySelectorAll(".note")];
+    expect(notes.map((n) => n.textContent)).toEqual(["เปิด Codex ใหม่แล้ว Codex จะจำบทสนทนาก่อนหน้านี้ไม่ได้"]); // UX/UI: one line, before the resent turn, stays
+    expect(notes[0].getAttribute("role")).toBe("status");
+    expect(notes[0].nextElementSibling?.className).toBe("you");
+    expect(host.querySelectorAll(".you")[1].previousElementSibling).toBe(notes[0]);
   });
 
   test("resend after a timeout, and Codex cannot start again: the start error shows, nothing is sent", async () => {
@@ -588,6 +592,7 @@ describe("found in review (Tester, ab5e3cf)", () => {
     await tauri.reject("chat_start", "not_installed");
     expect(status()).toBe("Codex · เปิดไม่ได้");
     expect(tauri.count("chat_send")).toBe(2);
+    expect(host.querySelector(".note")).toBeNull(); // the start error says it instead
   });
 
   test("Send pressed with the keyboard: focus goes back to the text box, not to Stop", async () => {

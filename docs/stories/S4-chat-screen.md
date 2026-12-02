@@ -52,7 +52,7 @@ One screen, one Codex chat. `chat_send`'s promise is the only source for how a t
 - Codex text is always shown as text (never parsed as HTML).
 - The window gets narrower or the text box grows while following: the bottom stays in view; once you scrolled up, nothing pulls you down.
 - A piece of an ended turn arrives late, while the next turn runs (events and command results travel apart): its item belongs to an ended turn, so it is dropped (Tester, review of ab5e3cf).
-- "ส่งข้อความเดิมอีกครั้ง" after a timeout, when Rust had closed Codex (S3 closes it if the turn's end is not confirmed): `chat_send` rejects `closed` → `chat_start`, then the same text is sent once; if the start fails, the start error shows.
+- "ส่งข้อความเดิมอีกครั้ง" after a timeout, when Rust had closed Codex (S3 closes it if the turn's end is not confirmed): `chat_send` rejects `closed` → `chat_start`, then the same text is sent once, after the line "เปิด Codex ใหม่แล้ว Codex จะจำบทสนทนาก่อนหน้านี้ไม่ได้" (UX/UI copy; it stays); if the start fails, only the start error shows.
 - Send pressed with the keyboard: focus goes to the text box, never stays on Stop (spec 7).
 
 ## Tasks
@@ -70,8 +70,8 @@ Mac (Apple silicon), release build `tauri build --no-bundle`, theme Hermes. Real
 | Measure | Value | Source |
 |---|---|---|
 | App binary | 3,452,672 B (+198,128 B, +6.09% vs S3 3,254,544 B) | `ls -l target/release/agent-workspace` |
-| JS bundle | 232.36 kB (72.94 kB gzip): React 19 + Tauri API + app | `vite build` |
-| CSS | 6.55 kB (2.06 kB gzip) | `vite build` |
+| JS bundle | 232.60 kB (72.98 kB gzip): React 19 + Tauri API + app | `vite build` |
+| CSS | 6.58 kB (2.07 kB gzip) | `vite build` |
 | Fonts (WOFF2 subset, OFL) | Noto Sans Thai 94,020 B + Oswald 26,240 B = 120,260 B (TTF was 390,740 B) | `pyftsubset --flavor=woff2`, variable axes kept |
 | Memory idle (footprint) | app 29 MB, WebKit WebContent 33 MB, GPU 56 MB, Networking 4.5 MB; codex app-server 35 MB | `footprint -p` |
 | Memory while answering | app 30 MB, WebContent 132 MB, GPU 72 MB, Networking 5.4 MB; codex 39 MB | `footprint -p`, mid-stream at line 257 of a long answer |

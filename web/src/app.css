@@ -29,6 +29,7 @@ main { flex: 1; overflow-y: auto; padding: 24px var(--side) 16px; }
 .wait, .after { font-size: var(--text-meta); color: var(--ink-2); margin: 0; }
 .codex .after { margin-top: 10px; }
 .codex .wait:only-child, .codex .after:only-child { margin-top: 0; }
+.note { margin: 0 0 var(--gap-you); } /* Codex was started again: a line before the turn */
 
 .err { border: 1px solid var(--err-border); border-radius: var(--r-control); padding: 12px 14px; background: var(--surface); margin-top: var(--gap-para); }
 .err:first-child { margin-top: 0; }

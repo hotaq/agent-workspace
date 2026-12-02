@@ -17,6 +17,8 @@ export type Turn = {
   /** The error's action was used (it shows once) */
   used?: boolean;
   sentAt: number;
+  /** Codex was started again just before this turn (it forgets earlier turns) */
+  restarted?: boolean;
 };
 
 /** Follow mode is on within this distance of the end (spec 6) */
@@ -63,7 +65,7 @@ export function App({ api }: { api: Api }) {
         setPhase("ready");
         const again = resendAfterStart.current;
         resendAfterStart.current = null;
-        if (again !== null) send(again, true);
+        if (again !== null) send(again, true, true);
       },
       (e: ErrorPayload) => {
         resendAfterStart.current = null;
@@ -110,7 +112,7 @@ export function App({ api }: { api: Api }) {
     setPhase("ready");
   };
 
-  const send = (message: string, retry = false) => {
+  const send = (message: string, retry = false, restarted = false) => {
     if (phaseRef.current !== "ready" || message.trim() === "" || byteLength(message) > MAX_TEXT_BYTES) return false;
     const id = ++nextId.current;
     currentRef.current = id;
@@ -119,7 +121,7 @@ export function App({ api }: { api: Api }) {
     setBusy(false);
     items.current = new Set();
     retryText.current = retry ? message : null;
-    setTurns((ts) => [...ts, { id, you: message, text: "", item: null, state: "waiting", sentAt: Date.now() }]);
+    setTurns((ts) => [...ts, { id, you: message, text: "", item: null, state: "waiting", sentAt: Date.now(), restarted }]);
     setNow(Date.now());
     followRef.current = true;
     setFollow(true);
@@ -362,6 +364,7 @@ const TurnView = memo(function TurnView({ turn: t, now, canAct, onAct }: { turn:
   }
   return (
     <>
+      {t.restarted && <p className="after note" role="status">เปิด Codex ใหม่แล้ว Codex จะจำบทสนทนาก่อนหน้านี้ไม่ได้</p>}
       <p className="you"><span className="sr">คุณ: </span>{t.you}</p>
       <div className="codex"><span className="sr">Codex: </span>{body}</div>
     </>

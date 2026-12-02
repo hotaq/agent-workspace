@@ -41,7 +41,6 @@ export function App({ api }: { api: Api }) {
   const starting = useRef(false);
   const closing = useRef(false);
   const followRef = useRef(true);
-  const sentPerf = useRef(0);
   const box = useRef<HTMLTextAreaElement>(null);
   const main = useRef<HTMLElement>(null);
   const startAction = useRef<HTMLButtonElement>(null);
@@ -101,7 +100,6 @@ export function App({ api }: { api: Api }) {
     setNow(Date.now());
     followRef.current = true;
     setFollow(true);
-    sentPerf.current = performance.now();
     api.invoke<string>("chat_send", { text: message }).then(
       (full) => finish(id, { full }),
       (error: ErrorPayload) => finish(id, { error }),
@@ -121,9 +119,6 @@ export function App({ api }: { api: Api }) {
     setTurns((ts) =>
       ts.map((t) => {
         if (t.id !== id || (t.state !== "waiting" && t.state !== "stream")) return t;
-        if (t.state === "waiting" && import.meta.env.VITE_MEASURE) {
-          requestAnimationFrame(() => (document.title = `agent-workspace · first piece ${Math.round(performance.now() - sentPerf.current)} ms`));
-        }
         const gap = t.item !== null && t.item !== p.item && t.text !== "" ? "\n\n" : "";
         return { ...t, state: "stream", item: p.item, text: t.text + gap + p.text };
       }),
@@ -183,11 +178,17 @@ export function App({ api }: { api: Api }) {
     return () => clearInterval(timer);
   }, [waiting]);
 
-  // Follow mode: pinned to the bottom while on; never pulls you down once you scrolled up (spec 6)
-  useLayoutEffect(() => {
+  // Follow mode: pinned to the bottom while on; never pulls you down once you scrolled up (spec 6).
+  // New text, a resized window and a taller text box all keep the bottom in view.
+  const pin = () => {
     const m = main.current;
     if (m && followRef.current) m.scrollTop = m.scrollHeight;
-  }, [turns]);
+  };
+  useLayoutEffect(pin, [turns]);
+  useEffect(() => {
+    window.addEventListener("resize", pin);
+    return () => window.removeEventListener("resize", pin);
+  }, []);
   const onScroll = () => {
     const m = main.current!;
     const near = m.scrollHeight - m.scrollTop - m.clientHeight <= FOLLOW_PX;
@@ -209,6 +210,7 @@ export function App({ api }: { api: Api }) {
     const max = parseFloat(getComputedStyle(el).maxHeight) || Infinity;
     el.style.height = `${Math.min(el.scrollHeight, max)}px`;
     el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
+    pin();
   }, [text]);
 
   const act = useCallback((t: Turn) => {
@@ -243,7 +245,7 @@ export function App({ api }: { api: Api }) {
     <>
       <header>
         <h1>agent-workspace</h1>
-        <p className="status" role="status">Codex · {STATUS[phase]}</p>
+        <p className="status label" role="status">Codex · {STATUS[phase]}</p>
       </header>
       <main ref={main} onScroll={onScroll}>
         {blank ? (
@@ -290,7 +292,7 @@ export function App({ api }: { api: Api }) {
             onKeyDown={onKeyDown}
           />
           <div className="row">
-            <label htmlFor="box">ถึง Codex</label>
+            <label className="label" htmlFor="box">ถึง Codex</label>
             <p className="hint">
               {tooLong ? "ข้อความยาวเกินไป ลองตัดให้สั้นลง"
                 : busy ? "Codex ยังตอบรอบก่อนอยู่ ส่งได้เมื่อตอบเสร็จ"
@@ -348,8 +350,8 @@ function ErrorBox({ kind, used, canAct, onAct, actionRef }: { kind: string; used
       <h2>
         <svg viewBox="0 0 18 18" aria-hidden="true">
           <circle cx="9" cy="9" r="8" fill="var(--err)" />
-          <rect x="8" y="4" width="2" height="6.5" fill="var(--surface)" />
-          <rect x="8" y="12" width="2" height="2" fill="var(--surface)" />
+          <rect x="8" y="4" width="2" height="6.5" fill="var(--err-glyph)" />
+          <rect x="8" y="12" width="2" height="2" fill="var(--err-glyph)" />
         </svg>
         {c.title}
       </h2>
@@ -358,7 +360,7 @@ function ErrorBox({ kind, used, canAct, onAct, actionRef }: { kind: string; used
         {c.code && <> <code>{c.code}</code></>}
       </p>
       {c.action !== "none" && !used && (
-        <button ref={actionRef} className="act" type="button" disabled={!canAct} onClick={onAct}>{c.label}</button>
+        <button ref={actionRef} className="act label" type="button" disabled={!canAct} onClick={onAct}>{c.label}</button>
       )}
     </div>
   );

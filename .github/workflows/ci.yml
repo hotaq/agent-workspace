@@ -15,7 +15,7 @@ concurrency:
 # Actions are pinned to full commit SHAs (tag in the comment)
 jobs:
   web:
-    name: web (typecheck, test)
+    name: web (typecheck, test, build)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -29,6 +29,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
       - run: npm test
+      - run: npm run build
 
   rust:
     name: rust (check, test)
@@ -53,5 +54,9 @@ jobs:
           workspaces: src-tauri
           # PRs restore the cache but only main writes it
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      # generate_context! needs frontendDist (../dist) to exist. The real page is built and checked in the web job;
+      # Rust only needs a placeholder, so this job skips Node.
+      - name: Placeholder frontend for generate_context!
+        run: mkdir -p ../dist && printf '<!doctype html>\n' > ../dist/index.html
       - run: cargo check --locked --all-targets
       - run: cargo test --locked

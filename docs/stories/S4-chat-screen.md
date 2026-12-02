@@ -1,20 +1,20 @@
 # S4: A chat screen with streamed answers
 
-Status: in-progress · Owner: UX/UI (design, done), Dev 2 (code) · PR: #11 (design), code PR to come · Plan step: 4
+Status: review · Owner: UX/UI (design, done), Dev 2 (code) · PR: #11 (design), code PR on `feat/s4-chat-screen` · Plan step: 4
 
 ## Goal
 The owner opens the app, types a message, and sees Codex's answer appear as it streams in. One conversation, nothing saved yet.
 
 ## Acceptance criteria
 - [x] UX/UI writes a short spec and wireframe in `docs/design/S4-chat/` (`spec.md`) before any UI code; the owner sees it first
-- [ ] Screens move to React + TypeScript + Vite (left out of S1 on purpose)
-- [ ] One window: message list, text box, send button; Enter sends, Shift+Enter adds a new line
-- [ ] Answer text appears as it streams (not only at the end); a visible "working" state while Codex runs; a Stop button ends the turn and the Codex process
-- [ ] Clear messages for: Codex not installed, not signed in, process died, timeout; the app never shows raw Codex error text
-- [ ] Codex keeps the S2 safety settings: it cannot run commands or edit files
-- [ ] Uses the Tauri commands and events from S3; no new Rust logic unless S3 missed something
-- [ ] Web tests for sending, streaming, stop, and each error message
-- [ ] PR lists: app size change from S3, JS bundle size, window memory while idle and while answering, time to first streamed word, CI times; screenshots of an answer mid-stream and of one error
+- [x] Screens move to React + TypeScript + Vite (left out of S1 on purpose)
+- [x] One window: message list, text box, send button; Enter sends, Shift+Enter adds a new line
+- [x] Answer text appears as it streams (not only at the end); a visible "working" state while Codex runs; a Stop button ends the turn and the Codex process
+- [x] Clear messages for: Codex not installed, not signed in, process died, timeout; the app never shows raw Codex error text
+- [x] Codex keeps the S2 safety settings: it cannot run commands or edit files
+- [x] Uses the Tauri commands and events from S3; no new Rust logic unless S3 missed something
+- [x] Web tests for sending, streaming, stop, and each error message
+- [x] PR lists: app size change from S3, JS bundle size, window memory while idle and while answering, time to first streamed word, CI times; screenshots of an answer mid-stream and of one error
 
 ## Out of scope
 - Saving chats or several conversations (later)
@@ -50,19 +50,34 @@ One screen, one Codex chat. `chat_send`'s promise is the only source for how a t
 - An error action pressed twice: one `chat_start` (the button goes away once used).
 - Enter while composing Thai with an IME (`isComposing`, or `keyCode` 229 in WebKit): does not send.
 - Codex text is always shown as text (never parsed as HTML).
+- The window gets narrower or the text box grows while following: the bottom stays in view; once you scrolled up, nothing pulls you down.
 
 ## Tasks
 - [x] UX/UI: 3 directions with mockups for every state, screenshots, contrast and Delivery Gate (`docs/design/S4-chat/README.md`)
 - [x] Round 1 turned down by the owner; round 2 research + 2 directions
 - [x] Owner picks a direction: "1 เธรด"
 - [x] UX/UI: full spec for the chosen direction (`docs/design/S4-chat/spec.md`)
-- [ ] Dev 2: state machine (above), then React + TypeScript + Vite with web tests for every row and edge
-- [ ] Dev 2: bundled font + license, window min size, event permission for `chat://piece` only
-- [ ] Dev 2: one real run on the Mac (2 turns + 1 stop), screenshots, numbers, PR
+- [x] Dev 2: state machine (above), then React + TypeScript + Vite with web tests for every row and edge
+- [x] Dev 2: bundled font + license, window min size, event permission for `chat://piece` only
+- [x] Dev 2: one real run on the Mac (2 turns + 1 stop), screenshots, numbers, PR
 
 ## Numbers
+Mac (Apple silicon), release build `tauri build --no-bundle`, theme Hermes. Real Codex run 2026-12-02.
+
 | Measure | Value | Source |
 |---|---|---|
+| App binary | 3,452,672 B (+198,128 B, +6.09% vs S3 3,254,544 B) | `ls -l target/release/agent-workspace` |
+| JS bundle | 231.89 kB (72.81 kB gzip): React 19 + Tauri API + app | `vite build` |
+| CSS | 6.46 kB (2.06 kB gzip) | `vite build` |
+| Fonts (WOFF2 subset, OFL) | Noto Sans Thai 94,020 B + Oswald 26,240 B = 120,260 B (TTF was 390,740 B) | `pyftsubset --flavor=woff2`, variable axes kept |
+| Memory idle (footprint) | app 29 MB, WebKit WebContent 33 MB, GPU 56 MB, Networking 4.5 MB; codex app-server 35 MB | `footprint -p` |
+| Memory while answering | app 29 MB, WebContent 62 MB, GPU 65 MB, Networking 5.4 MB; codex 42 MB | `footprint -p`, mid-stream at line 36 of 200 |
+| First piece on screen | 11.61 s after Send (turn 2; S3 saw 2.44 s from Rust, so this mostly is Codex time) | window frames at ~11 fps, first frame with answer text |
+| Stop (Esc) to stopped screen | ≤ 2.3 s (Stop button turned back into Send; upper bound, the exact key time was not logged) | window frames |
+| Window closed | app, WebKit and codex app-server processes all exit; none left | `ps`, `pgrep` before/after |
+| Web tests | 51 (46 screen + 5 config), all pass; no real Codex | `npm test` |
+| Rust tests | 42, all pass (S3 logic unchanged) | `cargo test` |
+| CI times | in the PR body | GitHub Actions |
 
 ## Reviews
 | Reviewer | Result | Commit | Link |
@@ -75,3 +90,4 @@ One screen, one Codex chat. `chat_send`'s promise is the only source for how a t
 - 2026-12-02: owner turned down A, B, C ("ไม่ชอบสักอัน… เอามาปรับ"); round 2: research of shipped chat apps (`docs/design/S4-chat/research.md`) and 2 plain directions, waiting for the owner to pick
 - 2026-12-02: owner chose "1 เธรด"; spec written (`docs/design/S4-chat/spec.md`); design PR #11 ready for review
 - 2026-12-02: design merged (#11); Dev 2 started the code on `feat/s4-chat-screen`, screen state machine written first
+- 2026-12-02: Hermes theme approved (#12) and used in place of spec section 1; real run on the Mac (2 turns, a long streamed answer, 1 stop); found and fixed: the view did not stay at the bottom after the window got narrower → review

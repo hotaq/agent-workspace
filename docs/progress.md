@@ -8,7 +8,7 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 | [S1](stories/S1-empty-app.md) | An empty Tauri 2 app that builds, with CI | done | Dev 2 | #4, #5 | 2026-12-02 |
 | [S2](stories/S2-rust-codex.md) | Rust talks to Codex (`codex app-server`) | done | Dev 2 | #6, #7 | 2026-12-02 |
 | [S3](stories/S3-chat-logic.md) | Chat logic in Rust: turns, streaming, stop, Tauri commands | done | Dev 2 | #9, #10 | 2026-12-02 |
-| [S4](stories/S4-chat-screen.md) | A chat screen with streamed answers | in-progress | UX/UI, then Dev 2 | #11 (design) | 2026-12-02 |
+| [S4](stories/S4-chat-screen.md) | A chat screen with streamed answers | review | UX/UI, then Dev 2 | #11 (design), code PR on `feat/s4-chat-screen` | 2026-12-02 |
 
 ## Waiting on the owner
 - Nothing for S4 design: the owner chose "1 เธรด"; spec in `design/S4-chat/spec.md`.
@@ -29,3 +29,4 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 - 2026-12-02: owner approved design start for S4 (S4 → in-progress); UX/UI drew 3 directions on `design/s4-chat`.
 - 2026-12-02: owner chose S4 direction "1 เธรด"; UX/UI wrote the spec (`design/S4-chat/spec.md`); design PR #11 ready.
 - 2026-12-02: Dev 2 started the S4 code (screen state machine first, in the story).
+- 2026-12-02: S4 code in the Hermes theme, real run on the Mac done → review (Tester, UX/UI, Security).

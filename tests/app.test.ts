@@ -1,7 +1,7 @@
 // @vitest-environment node
 // App config: window, CSP, permissions and bundled files (S1 + S4)
 import { expect, test } from "vitest";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const conf = JSON.parse(read("src-tauri/tauri.conf.json"));
@@ -27,9 +27,9 @@ test("the webview may only listen for events: no other permission", () => {
   expect(cap.remote).toBeUndefined();
 });
 
-test("the bundled font ships with its license", () => {
-  for (const f of ["web/src/fonts/IBMPlexSansThaiLooped-Regular.woff2", "web/src/fonts/IBMPlexSansThaiLooped-SemiBold.woff2"]) {
-    expect(existsSync(new URL(`../${f}`, import.meta.url)), f).toBe(true);
+test("each bundled font ships with its license, and only those fonts", () => {
+  expect(readdirSync(new URL("../web/src/fonts/", import.meta.url)).sort()).toEqual(["NotoSansThai-subset.woff2", "Oswald-subset.woff2"]);
+  for (const name of ["NotoSansThai", "Oswald"]) {
+    expect(read(`web/public/licenses/OFL-${name}.txt`)).toMatch(/SIL OPEN FONT LICENSE Version 1\.1/);
   }
-  expect(read("web/public/licenses/OFL-IBMPlexSansThaiLooped.txt")).toMatch(/SIL OPEN FONT LICENSE Version 1\.1/);
 });

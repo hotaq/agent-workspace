@@ -487,6 +487,23 @@ describe("scrolling while streaming", () => {
     await sendText("b");
     expect(m.scrollTop).toBe(1300);
   });
+
+  test("a narrower window or a taller text box keeps the bottom in view while following, never when scrolled up", async () => {
+    await ready();
+    const m = layout(1000);
+    await sendText("q");
+    await tauri.resolve("chat_send", "x");
+    layout(1400, 300); // narrower window: the same text wraps into more lines
+    await act(async () => window.dispatchEvent(new Event("resize")));
+    expect(m.scrollTop).toBe(1400);
+    layout(1450, 250); // the text box grew, the transcript got shorter
+    await type("line 1\nline 2\nline 3");
+    expect(m.scrollTop).toBe(1450);
+    await scrollTo(m, 0);
+    layout(1600, 300);
+    await act(async () => window.dispatchEvent(new Event("resize")));
+    expect(m.scrollTop).toBe(0); // scrolled up: a resize never pulls you down
+  });
 });
 
 describe("helpers and style rules", () => {
@@ -510,9 +527,10 @@ describe("helpers and style rules", () => {
     for (const f of ["./app.css", "./App.tsx"]) {
       const src = read(f);
       expect(src, f).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
-      expect(src, f).not.toMatch(/font-family|Plex|system-ui/);
+      expect(src, f).not.toMatch(/Noto|Oswald|Plex|system-ui|sans-serif/);
     }
     expect(read("./App.tsx")).not.toMatch(/dangerouslySetInnerHTML|innerHTML|outerHTML|insertAdjacentHTML/);
-    expect(read("./tokens.css")).toMatch(/--font: "IBM Plex Sans Thai Looped", system-ui, sans-serif;/);
+    expect(read("./tokens.css")).toMatch(/--font-text: "Noto Sans Thai", system-ui, sans-serif;/);
+    expect(read("./tokens.css")).toMatch(/--font-display: "Oswald", "Noto Sans Thai", sans-serif;/);
   });
 });

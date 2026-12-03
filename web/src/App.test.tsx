@@ -55,6 +55,8 @@ function fakeTauri() {
 let root: Root;
 let host: HTMLDivElement;
 let tauri: ReturnType<typeof fakeTauri>;
+/** Set by `mount`: tests that only read CSS never mount, and must not clean up an earlier test's screen */
+let mounted = false;
 
 const $ = <T extends Element = HTMLElement>(sel: string) => host.querySelector<T>(sel);
 const box = () => $<HTMLTextAreaElement>("textarea")!;
@@ -73,6 +75,7 @@ async function mount() {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
+  mounted = true;
   await act(async () => root.render(<App api={tauri.api} />));
 }
 async function ready() {
@@ -103,8 +106,11 @@ async function sendText(text: string) {
 
 beforeEach(() => vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] }));
 afterEach(async () => {
-  await act(async () => root.unmount());
-  host.remove();
+  if (mounted) {
+    mounted = false;
+    await act(async () => root.unmount());
+    host.remove();
+  }
   vi.useRealTimers();
 });
 

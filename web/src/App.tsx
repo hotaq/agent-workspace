@@ -84,9 +84,10 @@ export function App({ api }: { api: Api }) {
   const currentRust = useRef(0);
   /** Steers refused with `stopping` while their turn still runs: they go back with the queue when the turn ends */
   const held = useRef<{ id: number; texts: Map<number, string> } | null>(null);
-  /** A turn that ended without `done` (or after Stop): its queue and steers go back in the box together, once all
-   *  of its steers settled, in a fixed order (steers in the order sent, then the queue), whatever order results came */
-  const back = useRef<{ id: number; texts: Map<number, string>; queue: string | null } | null>(null);
+  /** Turns that ended without `done` (or after Stop), by turn: each one's queue and steers go back in the box once
+   *  all of its steers settled, in a fixed order (steers in the order sent, then the queue), whatever order results
+   *  came. Kept per turn, so a later turn that ends first never overwrites an earlier one's text. */
+  const back = useRef(new Map<number, { texts: Map<number, string>; queue: string | null }>());
 
   const setPhase = (p: Phase) => {
     phaseRef.current = p;
@@ -102,15 +103,22 @@ export function App({ api }: { api: Api }) {
     setTurns((ts) => ts.flatMap((t) => (t.id !== id ? [t] : (change(t) ?? []))));
 
   const inFlight = (id: number) => [...steers.current.values()].some((s) => s.id === id);
-  /** Puts an ended turn's steers and queue back in the box, once none of its steers is in flight */
+  /** Puts ended turns' steers and queues back in the box. A turn waits while one of its steers is in flight; the
+   *  others go back at once. Text that comes back goes to the front, and a waiting turn is always older than the
+   *  ones that went back before it, so the box always reads oldest turn first. */
   const flushBack = () => {
-    const b = back.current;
-    if (!b || inFlight(b.id)) return;
-    back.current = null;
-    const steered = [...b.texts.entries()].sort(([a], [z]) => a - z).map(([, t]) => t);
-    const all = [...steered, ...(b.queue === null ? [] : [b.queue])];
+    const all: string[] = [];
+    let queued = false;
+    for (const id of [...back.current.keys()]) {
+      if (inFlight(id)) continue;
+      const b = back.current.get(id)!;
+      back.current.delete(id);
+      all.push(...[...b.texts.entries()].sort(([a], [z]) => a - z).map(([, t]) => t));
+      if (b.queue !== null) all.push(b.queue);
+      queued ||= b.queue !== null;
+    }
     if (all.length > 0) backToBox(all.join("\n\n"));
-    if (b.queue !== null) setNotice("queue_back");
+    if (queued) setNotice("queue_back");
   };
 
   /** After `done`, once no steer of that turn is in flight: send the queued message as the next turn */
@@ -161,7 +169,7 @@ export function App({ api }: { api: Api }) {
     held.current = null;
     /** Stop, timeout, a failed turn or a closed Codex: the queue is never sent by itself; it goes back in the box */
     const giveBack = () => {
-      back.current = { id, texts: heldTexts, queue: queueRef.current };
+      back.current.set(id, { texts: heldTexts, queue: queueRef.current });
       setQueue(null);
       flushBack();
     };
@@ -265,8 +273,9 @@ export function App({ api }: { api: Api }) {
       updateTurn(s.id, (t) => ({ ...t, segs: t.segs.filter((g) => !(g.kind === "steer" && g.key === key)) }));
       const running = currentRef.current === s.id;
       const done = ended.current?.id === s.id && ended.current.done;
-      if (back.current?.id === s.id) {
-        back.current.texts.set(key, s.text); // goes back with the queue, in order
+      const waiting = back.current.get(s.id);
+      if (waiting) {
+        waiting.texts.set(key, s.text); // goes back with that turn's queue, in order
       } else if (running && (kind === "stopping" || stopping.current)) {
         if (held.current?.id !== s.id) held.current = { id: s.id, texts: new Map() };
         held.current.texts.set(key, s.text); // Stop won; it goes back when the turn ends, before the queue

@@ -1411,6 +1411,42 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     });
   }
 
+  test("A stopped with a slow steer, then B stopped first: neither queue is lost; A's text comes before B's (Security round 2)", async () => {
+    await working();
+    await type("queue A");
+    await key(box(), { key: "Tab" });
+    await sendText("steer A");
+    await key(box(), { key: "Escape" });
+    await tauri.reject("chat_send", "stopped"); // A ends; its steer has not answered yet
+    expect(status()).toBe("Codex · พร้อม");
+    expect(box().value).toBe("");
+    await sendText("question B");
+    await type("queue B");
+    await key(box(), { key: "Tab" });
+    await key(box(), { key: "Escape" });
+    await tauri.reject("chat_send", "stopped"); // B ends before A's steer answers
+    expect(box().value).toBe("queue B"); // B goes back at once; A's text will go in front of it
+    await tauri.reject("chat_steer", "stopping"); // A's steer finally answers
+    expect(box().value).toBe("steer A\n\nqueue A\n\nqueue B");
+    expect(strip()).toBeNull();
+    expect(tauri.count("chat_send")).toBe(2);
+  });
+
+  test("A stopped with a slow steer, then B fails: B's queue waits for A and nothing is overwritten", async () => {
+    await working();
+    await type("queue A");
+    await key(box(), { key: "Tab" });
+    await sendText("steer A");
+    await key(box(), { key: "Escape" });
+    await tauri.reject("chat_send", "stopped");
+    await sendText("question B");
+    await type("queue B");
+    await key(box(), { key: "Tab" });
+    await tauri.reject("chat_send", "timeout");
+    await tauri.resolve("chat_steer", { turn: 1, after: 1 }); // A's steer was accepted after all: nothing of it comes back
+    expect(box().value).toBe("queue A\n\nqueue B");
+  });
+
   test("two steers back after Stop keep the order they were sent in, whatever order they settle", async () => {
     await working();
     await sendText("one");

@@ -34,6 +34,9 @@ While Codex is still answering, the owner can type the next message and either *
 - Checked in the rebuilt app on real Codex: a steer in the second turn (so the turn number is not 1) was accepted and placed after the text before it; the bubble now lines up with its label (`docs/screenshots/s7/s7-turn2-steer-800.jpg`).
 - UX/UI: the steer bubble lines up with its label (`.steer .you`), a narrow-window cap for `.steer`, and a gray disabled ↳ on the strip.
 
+## Review round 3 (Security at f243e9e)
+- After Stop, turn A could wait for a slow steer while the screen was ready again. If turn B then stopped or failed first, B's queue overwrote A's. Text waiting to go back is now kept per turn (A→B tests for both orders, and a mutation check that brings back the single slot fails).
+
 ## Numbers
 | Measure | main (e9b23fe) | this branch | Source |
 |---|---|---|---|
@@ -42,7 +45,7 @@ While Codex is still answering, the owner can type the next message and either *
 | App binary (release) | 3,552,176 B (the S6 build) | 3,568,784 B | `ls -l target/release/agent-workspace` |
 | Release build | — | 42 s wall, peak RSS 1.06 GB (incremental) | `/usr/bin/time -l` |
 | Rust tests | 44 | 64 | `cargo test` |
-| Web tests | 110 | 153 | `vitest run` |
+| Web tests | 110 | 155 | `vitest run` |
 | Mutation checks | — | Rust 15/15, web 23/24 killed (the one left is equivalent: see PR) | see PR |
 
 ## Tasks
@@ -173,7 +176,7 @@ New screen state (in refs, so the order of results never depends on when React r
 | `chat_steer` resolves | | the block stays (`data-pending` removed); the answer goes on below it in a new part | — |
 | `chat_steer` rejects `not_running` | the turn still runs, or it ended `done` | the block is removed; its text goes to the **front** of the queue (new line) | — |
 | `chat_steer` rejects `stopping` (or anything after Stop) while the turn runs | | the block is removed; the text is held until the turn ends | — |
-| the turn ends stopped / error / done-after-Stop | | once none of its steers is in flight: steers (in the order sent), then the queue, then what the box held, blank lines between | — |
+| the turn ends stopped / error / done-after-Stop | | once none of its steers is in flight: steers (in the order sent), then the queue, then what the box held, blank lines between. Kept per turn: a later turn that ends first goes back at once and never overwrites an earlier turn's text; the earlier turn's text goes in front of it later | — |
 | `chat_steer` rejects another kind (`rpc`, `timeout`, `process_died`, …) | the turn runs or ended `done` | as above, plus the hint "แทรกไม่ได้ ข้อความกลับมาอยู่ในกล่องแล้ว"; the queue is untouched | — |
 | Tab | `working`, box has text, no Shift, not composing, the joined queue ≤ 64 KB | the text joins the queue on a new line; box cleared; status says "ต่อคิวแล้ว" to screen readers | — |
 | Tab | otherwise | focus moves as usual (no trap) | — |

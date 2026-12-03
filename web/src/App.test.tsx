@@ -1691,7 +1691,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
       };
       const stripNow = () => (strip() ? tokens($(".q-edit")!.textContent!.replace("รอส่ง · ", "")) : []);
       const userSent = new Set<string>(); // tokens you sent yourself (not by the app)
-      const busySends = new Set<number>(); // chat_send calls (by index) that got busy
+      const busySends = new Set<number>(); // chat_send calls (by index) that got busy, or queued sends that failed (S8: their text went back to the box)
       const accepted = new Set<string>(); // texts of accepted steers
       const later: { text: string; result: string; after: number }[] = [];
       const sends = () => tauri.calls.filter(([c]) => c === "chat_send").map(([, a]) => (a as { text: string }).text);
@@ -1718,6 +1718,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
       };
       for (let i = 0; i < N; i++) {
         const p = plans[i];
+        const byQueue = status() !== "Codex · พร้อม"; // the app sent the queue as this turn
         if (status() === "Codex · พร้อม") {
           // you send turn i; what came back into the box goes with it (your choice, so it is yours)
           const before = box().value;
@@ -1759,7 +1760,10 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
         else if (p.end === "busy") {
           busySends.add(call);
           await tauri.reject("chat_send", "busy");
-        } else await tauri.reject("chat_send", p.end);
+        } else {
+          if (byQueue && p.end !== "stopped") busySends.add(call); // S8 table: a failed queued send gives its text back
+          await tauri.reject("chat_send", p.end);
+        }
         await deliverAfter(i);
       }
       for (const x of later.filter((x) => x.after >= N)) await settleSteer(x.text, x.result);

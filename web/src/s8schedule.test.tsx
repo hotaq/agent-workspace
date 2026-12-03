@@ -54,7 +54,7 @@ describe("S8 seeded orders", () => {
       for (const t of turns) {
         const mine = steps.filter((x) => "turn" in x && x.turn === t);
         expect((mine[0] as { what: string }).what).toBe("send");
-        expect(mine.filter((x) => x.kind === "rust" && ["done", "error", "stopped"].includes(x.what))).toHaveLength(1);
+        expect(mine.filter((x) => x.kind === "rust" && ["done", "error", "stopped", "stop_late", "stop_slow"].includes(x.what))).toHaveLength(1);
       }
     }
   });

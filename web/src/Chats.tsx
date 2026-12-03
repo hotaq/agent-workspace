@@ -67,13 +67,19 @@ function PaneHost({ api, pane, active, toolbar, made, hooks }: { api: Api; pane:
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 
-export function App({ api }: { api: Api }) {
+/** `maxPanes`: the cap (tests use a smaller one) */
+export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number }) {
   const [rows, setRows] = useState<ChatRow[]>([]);
   const [next, setNext] = useState<string | null>(null);
   const [listState, setListState] = useState<"loading" | "ok" | ErrorPayload>("loading");
   const [panes, setPanes] = useState<Pane[]>([]);
   const [open, setOpen] = useState<string | null>(null);
   const [phases, setPhases] = useState<Record<string, Phase>>({});
+  /** Panes that may be dropped now (see PaneHooks.onQuiet) */
+  const [quiet, setQuiet] = useState<Record<string, boolean>>({});
+  /** Panes with nothing running or about to send (see PaneHooks.onIdle), and panes whose Stop waits for Codex */
+  const [idle, setIdle] = useState<Record<string, boolean>>({});
+  const [halting, setHalting] = useState<Record<string, boolean>>({});
   const [endings, setEndings] = useState<Record<string, Ending>>({});
   const [seen, setSeen] = useState<Record<string, number>>({});
   const narrowQuery = typeof window.matchMedia === "function" ? window.matchMedia(NARROW) : null;
@@ -132,13 +138,7 @@ export function App({ api }: { api: Api }) {
       const pane: Pane = { key, chat, opening: chat === null ? undefined : (title ?? ""), draft: chat === null ? "" : (drafts.current.get(chat) ?? ""), sent: false, used: now };
       list = [...list, pane];
       if (chat !== null) chatOfKey.current.set(key, chat);
-      // the cap: drop the least recently opened chat that is idle and not the one we open
-      while (list.length > MAX_PANES) {
-        const idle = list.filter((p) => p.key !== key && phases[p.key] !== "working" && phases[p.key] !== "starting").sort((a, b) => a.used - b.used)[0];
-        if (!idle) break;
-        list = list.filter((p) => p !== idle);
-        if (idle.chat !== null) api.invoke("chat_release", { chat: idle.chat }).catch(() => {});
-      }
+      list = trim(list, key);
     }
     setPanes(list);
     setOpen(key);
@@ -148,6 +148,37 @@ export function App({ api }: { api: Api }) {
   };
   const latest = useRef(show);
   latest.current = show;
+
+  /** Pane keys Codex was told to let go of (unloaded while hidden and idle, or dropped by the cap) */
+  const released = useRef(new Set<string>());
+  /** The cap: while more than MAX_PANES, drop the least recently opened quiet chat that is not `keep` */
+  const trim = (list: Pane[], keep: string | null) => {
+    while (list.length > maxPanes) {
+      const drop = list.filter((p) => p.key !== keep && quiet[p.key] === true).sort((a, b) => a.used - b.used)[0];
+      if (!drop) break; // every other chat still has work or text in flight: it goes once one is quiet
+      list = list.filter((p) => p !== drop);
+      if (drop.chat !== null && !released.current.has(drop.key)) api.invoke("chat_release", { chat: drop.chat }).catch(() => {});
+      released.current.add(drop.key);
+    }
+    return list;
+  };
+  // A chat became quiet while there were too many (they were all busy when the last one opened): drop one now
+  useEffect(() => {
+    if (panes.length <= maxPanes) return;
+    const trimmed = trim(panes, open);
+    if (trimmed.length < panes.length) setPanes(trimmed);
+  });
+  // Unloading (story: "a chat is closed in Codex when it is idle and not open"): a hidden chat that is idle is
+  // released once; the screen keeps its turns and box text, and its next send opens it in Codex again
+  useEffect(() => {
+    for (const p of panes) {
+      const off = p.key !== open && idle[p.key] === true && p.chat !== null;
+      if (off && !released.current.has(p.key)) {
+        released.current.add(p.key);
+        api.invoke("chat_release", { chat: p.chat }).catch(() => {});
+      } else if (!off) released.current.delete(p.key);
+    }
+  });
 
   // Launch: the list, and a new empty chat (decision 3: nothing is resumed)
   useEffect(() => {
@@ -220,6 +251,9 @@ export function App({ api }: { api: Api }) {
   /** Hooks of one pane. They change state by the pane's key and never read `open`. */
   const hooksFor = (key: string) => ({
     onPhase: (p: Phase) => setPhases((ps) => ({ ...ps, [key]: p })),
+    onQuiet: (q: boolean) => setQuiet((qs) => ({ ...qs, [key]: q })),
+    onIdle: (q: boolean) => setIdle((qs) => ({ ...qs, [key]: q })),
+    onStopping: (q: boolean) => setHalting((qs) => ({ ...qs, [key]: q })),
     onEnding: (kind: "done" | "error") => {
       const pane = paneOf(key);
       const id = pane ? idOf(pane) : key;
@@ -260,7 +294,12 @@ export function App({ api }: { api: Api }) {
     const e = endings[id];
     return e && id !== openId && e.seq > (seen[id] ?? 0) ? e.kind : null;
   };
-  const anyMark = rows.some((r) => markOf(r.chat) !== null && phases[paneByChat.get(r.chat)?.key ?? ""] !== "working");
+  const shownMarks = new Set(rows.filter((r) => phases[paneByChat.get(r.chat)?.key ?? ""] !== "working").map((r) => markOf(r.chat)));
+  const anyMark = shownMarks.has("done") || shownMarks.has("error");
+  // the button says which marks wait, as the rows do (● ตอบเสร็จ, ■ ตอบไม่สำเร็จ)
+  const listLabel =
+    "แชตที่บันทึกไว้" +
+    (shownMarks.has("done") && shownMarks.has("error") ? " · มีแชตที่ตอบเสร็จและแชตที่ตอบไม่สำเร็จ" : shownMarks.has("error") ? " · มีแชตที่ตอบไม่สำเร็จ" : shownMarks.has("done") ? " · มีแชตที่ตอบเสร็จ" : "");
   const groups: [string, ChatRow[]][] = [];
   for (const r of rows) {
     const g = chatGroup(r.updatedAt, now);
@@ -272,7 +311,7 @@ export function App({ api }: { api: Api }) {
   const toolbar = (
     <>
       {(!listShown || narrow) && (
-        <button type="button" className="icon list-toggle" aria-label={anyMark ? "แชตที่บันทึกไว้ · มีแชตที่ตอบเสร็จ" : "แชตที่บันทึกไว้"} aria-expanded={listShown} onClick={() => setListShown((v) => !v)} title="แชตที่บันทึกไว้ (⌘\)">
+        <button type="button" className="icon list-toggle" aria-label={listLabel} aria-expanded={listShown} onClick={() => setListShown((v) => !v)} title="แชตที่บันทึกไว้ (⌘\)">
           <span aria-hidden="true">☰</span>
           {anyMark && <span className="dot" aria-hidden="true" />}
         </button>
@@ -308,7 +347,7 @@ export function App({ api }: { api: Api }) {
               <button type="button" className="act" onClick={() => loadList()}>ลองอีกครั้ง</button>
             </div>
           )}
-          {listState === "ok" && rows.length === 0 && !tempRow && <p className="list-note">{EMPTY_LIST}</p>}
+          {listState === "ok" && rows.length === 0 && <p className="list-note">{EMPTY_LIST}</p>}
           {groups.map(([g, rs]) => (
             <section key={g} aria-label={g}>
               <h3 className="group label">{g}</h3>
@@ -325,7 +364,7 @@ export function App({ api }: { api: Api }) {
                         <span className="meta">
                           {working ? (
                             <>
-                              <span className="row-mark working" aria-hidden="true">■</span> กำลังทำงาน
+                              <span className="row-mark working" aria-hidden="true">■</span> {pane && halting[pane.key] ? "กำลังหยุด" : "กำลังทำงาน"}
                             </>
                           ) : mark ? (
                             <>

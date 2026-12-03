@@ -22,6 +22,9 @@ export type Rust =
   | "done"
   | "error"
   | "stopped"
+  | "stop_late"
+  | "stop_slow"
+  | "queued_busy"
   | "steer_ok"
   | "steer_not_running"
   | "steer_stopping"
@@ -62,10 +65,17 @@ export function chatScript(r: Rand, chat: string): Step[] {
     for (const x of before) rust(x, t);
     if (end === "stop") {
       own("stop", t);
-      rust("stopped", t);
+      // Codex confirms the Stop at once, or only later (the turn's pieces still come while the chat is stopping), and
+      // an event of the turn may come after its end. A Stop Codex never confirms ends as a crash (any crash after it).
+      const s = r();
+      rust(s < 0.25 ? "stop_late" : s < 0.5 ? "stop_slow" : "stopped", t);
     } else rust(end, t);
     for (const x of results.slice(before.length)) rust(x, t);
-    if (queued && end === "done" && r() < 0.3) rust("queued_send_failed", t);
+    if (queued && end === "done") {
+      const q = r();
+      if (q < 0.3) rust("queued_send_failed", t);
+      else if (q < 0.45) rust("queued_busy", t); // S7: the strip keeps waiting; not an ending
+    }
   }
   return out;
 }
@@ -132,7 +142,7 @@ export function marksAtEnd(order: Step[], chats: string[]): Set<string> {
     else if (s.kind === "crash") {
       for (const c of running) ending.set(c, n), c === open && seen.set(c, n);
       running.clear();
-    } else if (s.kind === "rust" && s.what === "stopped") running.delete(s.chat);
+    } else if (s.kind === "rust" && (s.what === "stopped" || s.what === "stop_late" || s.what === "stop_slow")) running.delete(s.chat);
     else if (s.kind === "owner" && s.what === "send") running.add(s.chat);
     else if (isEnding(s)) {
       if (s.what !== "queued_send_failed") running.delete(s.chat);

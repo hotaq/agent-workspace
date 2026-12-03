@@ -146,9 +146,15 @@ pub struct Chats {
     /// The chats folder (checked by [`codex::app_folder`] before every Codex start)
     folder: PathBuf,
     hub: Mutex<Slot>,
+    /// How many times the hub was closed. Changed only with `hub` locked. A command notes it when it comes in
+    /// ([`Chats::epoch`]); if a close came since, the command never starts Codex (it would outlive the close).
+    closes: AtomicU64,
     /// Held while a hub starts, so two commands never start two
     opening: Mutex<()>,
     chats: Mutex<HashMap<String, Arc<Entry>>>,
+    /// One lock per Codex thread id, held while that thread is opened (resumed), so it is never opened twice at once
+    /// (a second lane would replace the first and leave a conversation with no route)
+    opens: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 /// The hub is set to `Starting` before Codex is started, so `chat_close` and app exit can always find the process and
@@ -164,7 +170,8 @@ enum Slot {
 /// stands in for it).
 struct Entry {
     thread: Mutex<String>,
-    conv: Mutex<Option<Arc<Conversation>>>,
+    /// Its conversation and the epoch ([`Chats::epoch`]) of the hub it lives in
+    conv: Mutex<Option<(Arc<Conversation>, u64)>>,
     /// The last turn number this chat gave a `chat_send`
     turns: AtomicU64,
     /// A message was sent in it (so Codex has saved it)
@@ -172,34 +179,83 @@ struct Entry {
 }
 
 impl Entry {
-    fn new(thread: &str, conv: Option<Arc<Conversation>>) -> Arc<Self> {
+    fn new(thread: &str, conv: Option<(Arc<Conversation>, u64)>) -> Arc<Self> {
         Arc::new(Self { thread: Mutex::new(thread.into()), conv: Mutex::new(conv), turns: AtomicU64::new(0), sent: AtomicBool::new(false) })
     }
 
     /// Its conversation, if it is open in a running Codex
     fn live(&self) -> Option<Arc<Conversation>> {
-        self.conv.lock().unwrap().clone().filter(|c| c.alive())
+        self.conv.lock().unwrap().clone().map(|(c, _)| c).filter(|c| c.alive())
+    }
+
+    /// [`Entry::live`] for a command that came in at `since`: a conversation of a hub opened after a close since
+    /// then is not this command's (a send from before the close never goes out in the new hub): `Closed`.
+    fn live_since(&self, since: u64) -> Result<Option<Arc<Conversation>>, CodexError> {
+        match self.conv.lock().unwrap().clone() {
+            Some((c, epoch)) if c.alive() => if epoch == since { Ok(Some(c)) } else { Err(CodexError::Closed) },
+            _ => Ok(None),
+        }
     }
 }
 
 impl Chats {
     /// `program` is the Codex executable ("codex" in the app; a fake in tests); `folder` the app's chats folder
     pub fn new(program: &str, folder: PathBuf) -> Self {
-        Self { program: program.into(), folder, hub: Mutex::new(Slot::Empty), opening: Mutex::new(()), chats: Mutex::default() }
+        Self {
+            program: program.into(),
+            folder,
+            hub: Mutex::new(Slot::Empty),
+            closes: AtomicU64::new(0),
+            opening: Mutex::new(()),
+            chats: Mutex::default(),
+            opens: Mutex::default(),
+        }
     }
 
-    /// The running hub, or a new one (the folder is checked first; nothing starts if it is not safe).
-    /// Blocking: call it from a worker.
-    fn hub(&self) -> Result<Arc<Hub>, CodexError> {
+    /// What a command notes when it comes in, for [`Chats::hub`]
+    pub fn epoch(&self) -> u64 {
+        self.closes.load(Ordering::SeqCst)
+    }
+
+    /// The lock that orders openings of the Codex thread `thread`
+    fn open_lock(&self, thread: &str) -> Arc<Mutex<()>> {
+        self.opens.lock().unwrap().entry(thread.to_owned()).or_default().clone()
+    }
+
+    /// The key the screen knows for `chat`: itself, or the chat a new thread stands in for (see [`Entry`])
+    fn key_of(&self, chat: &str) -> String {
+        let map = self.chats.lock().unwrap();
+        if map.contains_key(chat) {
+            return chat.to_owned();
+        }
+        map.iter().find(|(_, e)| *e.thread.lock().unwrap() == chat).map_or_else(|| chat.to_owned(), |(k, _)| k.clone())
+    }
+
+    /// The running hub, or a new one (the folder is checked first; nothing starts if it is not safe). `since` is
+    /// [`Chats::epoch`] when the command came in: after a close since then, it fails with `Closed` and starts nothing,
+    /// also when it waited for another start. Blocking: call it from a worker.
+    fn hub(&self, since: u64) -> Result<Arc<Hub>, CodexError> {
         let _one = self.opening.lock().unwrap();
-        if let Slot::Ready(hub) = &*self.hub.lock().unwrap()
-            && hub.alive()
         {
-            return Ok(hub.clone());
+            let slot = self.hub.lock().unwrap();
+            if self.epoch() != since {
+                return Err(CodexError::Closed);
+            }
+            if let Slot::Ready(hub) = &*slot
+                && hub.alive()
+            {
+                return Ok(hub.clone());
+            }
         }
         let folder = codex::app_folder(&self.folder)?;
         let handle = Arc::new(StartHandle::default());
-        *self.hub.lock().unwrap() = Slot::Starting(handle.clone());
+        {
+            let mut slot = self.hub.lock().unwrap();
+            if self.epoch() != since {
+                return Err(CodexError::Closed); // closed while the folder was checked
+            }
+            *slot = Slot::Starting(handle.clone());
+        }
         let started = Hub::open(&self.program, &folder, DEFAULT_TIMEOUT, &handle);
         let mut slot = self.hub.lock().unwrap();
         let ours = matches!(&*slot, Slot::Starting(h) if Arc::ptr_eq(h, &handle));
@@ -231,13 +287,20 @@ impl Chats {
         self.chats.lock().unwrap().get(chat).cloned()
     }
 
-    /// The chat's conversation, opened again (Codex resumed) if Codex stopped since. Blocking.
-    fn conversation(&self, entry: &Entry) -> Result<Arc<Conversation>, CodexError> {
-        if let Some(conv) = entry.live() {
+    /// The chat's conversation, opened again (Codex resumed) if Codex stopped since. Only one of the hub of the
+    /// command's epoch (`since`): after a close since then it is `Closed`, even when a new hub has the chat open.
+    /// Blocking.
+    fn conversation(&self, entry: &Entry, since: u64) -> Result<Arc<Conversation>, CodexError> {
+        if let Some(conv) = entry.live_since(since)? {
             return Ok(conv);
         }
-        let hub = self.hub()?;
         let thread = entry.thread.lock().unwrap().clone();
+        let lock = self.open_lock(&thread);
+        let _one = lock.lock().unwrap();
+        if let Some(conv) = entry.live_since(since)? {
+            return Ok(conv); // opened while this waited
+        }
+        let hub = self.hub(since)?;
         let conv = match hub.open_chat(&thread, DEFAULT_TIMEOUT) {
             Ok((conv, _)) => conv,
             // a new chat Codex never saved (no message yet): a new thread stands in for it
@@ -249,13 +312,17 @@ impl Chats {
             Err(e) => return Err(e),
         };
         let conv = Arc::new(conv);
-        *entry.conv.lock().unwrap() = Some(conv.clone());
+        *entry.conv.lock().unwrap() = Some((conv.clone(), since));
         Ok(conv)
     }
 
     /// Stops Codex, if it runs, also one still starting (called when the window closes and when the app exits).
     pub fn close(&self) {
-        let slot = std::mem::replace(&mut *self.hub.lock().unwrap(), Slot::Empty);
+        let slot = {
+            let mut slot = self.hub.lock().unwrap();
+            self.closes.fetch_add(1, Ordering::SeqCst);
+            std::mem::replace(&mut *slot, Slot::Empty)
+        };
         match slot {
             Slot::Ready(hub) => hub.close(),
             Slot::Starting(start) => start.cancel(),
@@ -276,27 +343,20 @@ fn chats(state: &State<'_, Arc<Chats>>) -> Arc<Chats> {
     state.inner().clone()
 }
 
-#[tauri::command]
-pub async fn chat_new(state: State<'_, Arc<Chats>>) -> Result<NewChat, ErrorPayload> {
-    let chats = chats(&state);
-    work(move || {
-        let hub = chats.hub().map_err(|e| ErrorPayload::from(&e))?;
+impl Chats {
+    fn new_chat(&self, since: u64) -> Result<NewChat, ErrorPayload> {
+        let hub = self.hub(since).map_err(|e| ErrorPayload::from(&e))?;
         let conv = hub.new_chat(DEFAULT_TIMEOUT).map_err(|e| ErrorPayload::from(&e))?;
         let chat = conv.thread_id().to_owned();
-        chats.chats.lock().unwrap().insert(chat.clone(), Entry::new(&chat, Some(Arc::new(conv))));
+        self.chats.lock().unwrap().insert(chat.clone(), Entry::new(&chat, Some((Arc::new(conv), since))));
         Ok(NewChat { chat })
-    })
-    .await
-}
+    }
 
-#[tauri::command]
-pub async fn chat_list(state: State<'_, Arc<Chats>>, cursor: Option<String>) -> Result<ChatPage, ErrorPayload> {
-    let chats = chats(&state);
-    work(move || {
-        let hub = chats.hub().map_err(|e| ErrorPayload::from(&e))?;
-        let (mut list, next) = hub.list(cursor.as_deref(), DEFAULT_TIMEOUT).map_err(|e| ErrorPayload::from(&e))?;
+    fn list(&self, cursor: Option<&str>, since: u64) -> Result<ChatPage, ErrorPayload> {
+        let hub = self.hub(since).map_err(|e| ErrorPayload::from(&e))?;
+        let (mut list, next) = hub.list(cursor, DEFAULT_TIMEOUT).map_err(|e| ErrorPayload::from(&e))?;
         // a chat that stands in for another (see `Entry`) shows under the id the screen knows
-        let stand_ins: HashMap<String, String> = chats
+        let stand_ins: HashMap<String, String> = self
             .chats
             .lock()
             .unwrap()
@@ -312,46 +372,76 @@ pub async fn chat_list(state: State<'_, Arc<Chats>>, cursor: Option<String>) -> 
             }
         }
         Ok(ChatPage { chats: list, next })
-    })
-    .await
+    }
+
+    /// Opens a saved chat. One thread is opened by one command at a time (also through the id of a chat it stands
+    /// in for); a second one waits and then finds it open.
+    fn open(&self, chat: &str, since: u64) -> Result<Opened, ErrorPayload> {
+        let key = self.key_of(chat);
+        let loaded = |entry: &Entry| Opened { chat: key.clone(), loaded: true, turns: vec![], last_turn: entry.turns.load(Ordering::SeqCst) };
+        let open_in = |entry: &Entry| entry.live_since(since).map_err(|e| ErrorPayload::from(&e).in_chat(&key)).map(|c| c.is_some());
+        if let Some(entry) = self.entry(&key)
+            && open_in(&entry)?
+        {
+            return Ok(loaded(&entry));
+        }
+        let thread = self.entry(&key).map_or_else(|| key.clone(), |e| e.thread.lock().unwrap().clone());
+        let lock = self.open_lock(&thread);
+        let _one = lock.lock().unwrap();
+        if let Some(entry) = self.entry(&key)
+            && open_in(&entry)?
+        {
+            return Ok(loaded(&entry)); // opened while this waited
+        }
+        let hub = self.hub(since).map_err(|e| ErrorPayload::from(&e))?;
+        let (conv, turns) = hub.open_chat(&thread, DEFAULT_TIMEOUT).map_err(|e| ErrorPayload::from(&e).in_chat(&key))?;
+        let conv = Arc::new(conv);
+        let mut map = self.chats.lock().unwrap();
+        let last_turn = match map.get(&key) {
+            Some(entry) => {
+                *entry.conv.lock().unwrap() = Some((conv, since));
+                entry.turns.load(Ordering::SeqCst)
+            }
+            None => {
+                let entry = Entry::new(&thread, Some((conv, since)));
+                entry.sent.store(true, Ordering::SeqCst); // saved: it was in the list
+                map.insert(key.clone(), entry);
+                0
+            }
+        };
+        Ok(Opened { chat: key, loaded: false, turns, last_turn })
+    }
+}
+
+#[tauri::command]
+pub async fn chat_new(state: State<'_, Arc<Chats>>) -> Result<NewChat, ErrorPayload> {
+    let chats = chats(&state);
+    let since = chats.epoch();
+    work(move || chats.new_chat(since)).await
+}
+
+#[tauri::command]
+pub async fn chat_list(state: State<'_, Arc<Chats>>, cursor: Option<String>) -> Result<ChatPage, ErrorPayload> {
+    let chats = chats(&state);
+    let since = chats.epoch();
+    work(move || chats.list(cursor.as_deref(), since)).await
 }
 
 #[tauri::command]
 pub async fn chat_open(state: State<'_, Arc<Chats>>, chat: String) -> Result<Opened, ErrorPayload> {
     let chats = chats(&state);
-    work(move || {
-        if let Some(entry) = chats.entry(&chat).filter(|e| e.live().is_some()) {
-            return Ok(Opened { chat, loaded: true, turns: vec![], last_turn: entry.turns.load(Ordering::SeqCst) });
-        }
-        let hub = chats.hub().map_err(|e| ErrorPayload::from(&e))?;
-        let thread = chats.entry(&chat).map_or_else(|| chat.clone(), |e| e.thread.lock().unwrap().clone());
-        let (conv, turns) = hub.open_chat(&thread, DEFAULT_TIMEOUT).map_err(|e| ErrorPayload::from(&e).in_chat(&chat))?;
-        let conv = Arc::new(conv);
-        let mut map = chats.chats.lock().unwrap();
-        let last_turn = match map.get(&chat) {
-            Some(entry) => {
-                *entry.conv.lock().unwrap() = Some(conv);
-                entry.turns.load(Ordering::SeqCst)
-            }
-            None => {
-                let entry = Entry::new(&thread, Some(conv));
-                entry.sent.store(true, Ordering::SeqCst); // saved: it was in the list
-                map.insert(chat.clone(), entry);
-                0
-            }
-        };
-        Ok(Opened { chat, loaded: false, turns, last_turn })
-    })
-    .await
+    let since = chats.epoch();
+    work(move || chats.open(&chat, since)).await
 }
 
 #[tauri::command]
 pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, chat: String, text: String) -> Result<Answer, ErrorPayload> {
     let chats = chats(&state);
+    let since = chats.epoch();
     let entry = chats.entry(&chat).ok_or_else(|| not_open().in_chat(&chat))?;
     let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
     work(move || {
-        let result = chats.conversation(&entry).and_then(|conv| {
+        let result = chats.conversation(&entry, since).and_then(|conv| {
             entry.sent.store(true, Ordering::SeqCst);
             conv.send_turn(turn, &text, DEFAULT_TIMEOUT, |p| {
                 let _ = app.emit(PIECE, PiecePayload { chat: chat.clone(), turn, item: p.item.clone(), text: p.text.clone() });
@@ -392,14 +482,20 @@ pub fn chat_stop(state: State<'_, Arc<Chats>>, chat: String) -> Result<(), Error
 /// answering stays open.
 #[tauri::command]
 pub fn chat_release(state: State<'_, Arc<Chats>>, chat: String) {
-    let chats = chats(&state);
-    let Some(entry) = chats.entry(&chat) else { return };
-    let mut conv = entry.conv.lock().unwrap();
-    if conv.as_ref().is_some_and(|c| c.running()) {
-        return;
-    }
-    if let (Some(c), Slot::Ready(hub)) = (conv.take(), &*chats.hub.lock().unwrap()) {
-        hub.release(c.thread_id());
+    chats(&state).release(&chat);
+}
+
+impl Chats {
+    fn release(&self, chat: &str) {
+        let Some(entry) = self.entry(chat) else { return };
+        let mut conv = entry.conv.lock().unwrap();
+        if conv.as_ref().is_some_and(|(c, _)| c.running()) {
+            return;
+        }
+        // its own opening only: the route goes and Codex is told only if that route is still this one's
+        if let Some((c, _)) = conv.take() {
+            c.close();
+        }
     }
 }
 
@@ -496,8 +592,13 @@ mod tests {
         wait_for(&t.events, |e| e.iter().filter(|(n, _)| *n == DONE).count() == 2);
         let seen = t.events.lock().unwrap().clone();
         for (chat, answer) in [(&a, &ra), (&b, &rb)] {
-            let mine: String = seen.iter().filter(|(n, p)| *n == PIECE && p["chat"] == **chat).map(|(_, p)| p["text"].as_str().unwrap()).collect();
-            assert_eq!(mine.trim(), answer["text"]);
+            // as a set: Tauri hands an event to a Rust listener later when another thread is emitting at that moment
+            // (listener.rs emit_filter try_lock), so this test listener may see two chats' pieces swapped
+            let mut mine: Vec<&str> = seen.iter().filter(|(n, p)| *n == PIECE && p["chat"] == **chat).map(|(_, p)| p["text"].as_str().unwrap().trim()).collect();
+            let mut want: Vec<&str> = answer["text"].as_str().unwrap().split(' ').collect();
+            mine.sort_unstable();
+            want.sort_unstable();
+            assert_eq!(mine, want);
             assert!(seen.iter().any(|(n, p)| *n == DONE && p["chat"] == **chat && p["turn"] == 1));
         }
         // both are saved now, newest first, titled by their first question
@@ -639,6 +740,339 @@ mod tests {
         assert_eq!(fake.running(), 0);
         assert_eq!(starting.join().unwrap().unwrap_err()["kind"], "closed");
         assert_eq!(fake.started().len(), 3, "a process was started after close");
+    }
+
+    /// `Chats` on its own (no window), with its folder in a temp folder removed on drop
+    struct Bare {
+        chats: Arc<Chats>,
+        data: PathBuf,
+    }
+    impl Bare {
+        fn new(fake: &HubFake) -> Self {
+            static N: AtomicU64 = AtomicU64::new(0);
+            let data = std::env::temp_dir().join(format!("aw-bare-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+            std::fs::create_dir_all(&data).unwrap();
+            Self { chats: Arc::new(Chats::new(&fake.program(), data.join("chats"))), data }
+        }
+    }
+    impl Drop for Bare {
+        fn drop(&mut self) {
+            self.chats.close();
+            let _ = std::fs::remove_dir_all(&self.data);
+        }
+    }
+    fn idle(chats: &Chats) -> bool {
+        matches!(*chats.hub.lock().unwrap(), Slot::Empty)
+    }
+
+    #[test]
+    fn a_link_for_the_chats_folder_stops_every_command_before_codex_starts() {
+        use std::os::unix::fs::{DirBuilderExt, symlink};
+        let fake = HubFake::new("ok", (1, 0), &[]);
+        let t = TestApp::new(&fake.program());
+        let target = t.data.join("elsewhere");
+        std::fs::DirBuilder::new().mode(0o700).create(&target).unwrap();
+        symlink(&target, t.data.join("chats")).unwrap();
+        for (cmd, body) in [("chat_new", json!({})), ("chat_list", json!({})), ("chat_open", json!({ "chat": hub_seed_id(0) }))] {
+            assert_eq!(t.call(cmd, body).unwrap_err()["kind"], "unsafe_folder", "{cmd}");
+        }
+        assert!(fake.methods().is_empty(), "Codex never started: {:?}", fake.methods());
+        fake.assert_no_process();
+    }
+
+    #[test]
+    fn a_close_before_a_command_starts_codex_wins_also_for_a_command_that_waited() {
+        let fake = HubFake::new("ok", (1, 0), &[]);
+        let b = Bare::new(&fake);
+        // came in, then the window closed before its worker ran
+        let since = b.chats.epoch();
+        b.chats.close();
+        assert_eq!(b.chats.new_chat(since).unwrap_err().kind, "closed");
+        assert_eq!(b.chats.list(None, since).unwrap_err().kind, "closed");
+        assert_eq!(b.chats.open(&hub_seed_id(0), since).unwrap_err().kind, "closed");
+        // came in, waited behind another start, and the close came meanwhile
+        let since = b.chats.epoch();
+        let held = b.chats.opening.lock().unwrap();
+        let waiting = {
+            let chats = b.chats.clone();
+            std::thread::spawn(move || chats.new_chat(since).map(|n| n.chat))
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        b.chats.close();
+        drop(held);
+        assert_eq!(waiting.join().unwrap().unwrap_err().kind, "closed");
+        assert!(idle(&b.chats));
+        assert!(fake.methods().is_empty(), "nothing started after the close: {:?}", fake.methods());
+        fake.assert_no_process();
+        // a command that comes in after the close starts Codex as usual
+        assert!(b.chats.new_chat(b.chats.epoch()).is_ok());
+    }
+
+    #[test]
+    fn one_saved_chat_opened_many_times_at_once_is_resumed_once_and_still_answers() {
+        let fake = HubFake::new("ok", (2, 0), &[]);
+        let b = Bare::new(&fake);
+        let id = hub_seed_id(0);
+        // a key whose thread is the second seeded one (a chat that stands in for another): its id opens the same thread
+        b.chats.chats.lock().unwrap().insert("stand-in".into(), Entry::new(&hub_seed_id(1), None));
+        let since = b.chats.epoch();
+        let opens: Vec<_> = [&id, &id, &id, &hub_seed_id(1), "stand-in", &id]
+            .into_iter()
+            .map(|c| {
+                let (chats, c) = (b.chats.clone(), c.to_owned());
+                std::thread::spawn(move || chats.open(&c, since))
+            })
+            .collect();
+        let opened: Vec<Opened> = opens.into_iter().map(|h| h.join().unwrap().unwrap()).collect();
+        assert_eq!(opened.iter().filter(|o| o.chat == id && !o.loaded).count(), 1, "{opened:?}");
+        assert_eq!(opened.iter().filter(|o| o.chat == "stand-in" && !o.loaded).count(), 1, "{opened:?}");
+        assert!(opened.iter().all(|o| o.chat == id || o.chat == "stand-in"), "an alias opens under the key the screen knows");
+        let resumes = fake.methods().iter().filter(|m| *m == "thread/resume").count();
+        assert_eq!(resumes, 2, "each thread resumed once");
+        for key in [id.as_str(), "stand-in"] {
+            let entry = b.chats.entry(key).unwrap();
+            let conv = b.chats.conversation(&entry, since).unwrap();
+            assert!(!conv.send_turn(1, "still here?", SHORT, |_| {}).unwrap().is_empty(), "{key} has its route");
+        }
+        assert!(b.chats.hub(since).unwrap().alive());
+    }
+
+    /// Starts `text` in `chat` on a worker, for a command that came in at `since`
+    fn send_on(chats: &Arc<Chats>, chat: &str, since: u64, label: u64, text: &'static str, timeout: Duration) -> std::thread::JoinHandle<Result<Vec<String>, CodexError>> {
+        let (chats, chat) = (chats.clone(), chat.to_owned());
+        std::thread::spawn(move || {
+            let entry = chats.entry(&chat).unwrap();
+            chats.conversation(&entry, since).and_then(|c| c.send_turn(label, text, timeout, |_| {}))
+        })
+    }
+
+    fn wait_running(chats: &Chats, keys: &[&str]) {
+        let until = Instant::now() + SHORT;
+        while !keys.iter().all(|k| chats.entry(k).unwrap().live().is_some_and(|c| c.running())) {
+            assert!(Instant::now() < until, "never started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100)); // turn/start answered: the turns have ids
+    }
+
+    #[test]
+    fn a_stop_stays_stopping_until_codex_confirms_and_no_turn_starts_in_that_chat_meanwhile() {
+        // Codex 0.169.0 goes on with a turn after thread/unsubscribe, and steers a turn/start into the active turn
+        // (the fake does both), so the chat must wait for Codex's own end of the turn (Security, #53)
+        let fake = HubFake::new("ok", (0, 0), &[]);
+        let b = Bare::new(&fake);
+        let since = b.chats.epoch();
+        let (a, other) = (b.chats.new_chat(since).unwrap().chat, b.chats.new_chat(since).unwrap().chat);
+        let (deaf, slow) = (send_on(&b.chats, &a, since, 1, "deaf to stop", SHORT), send_on(&b.chats, &other, since, 1, "slow answer", SHORT));
+        wait_running(&b.chats, &[&a, &other]);
+        let conv = |chat: &str| b.chats.entry(chat).unwrap().live().unwrap();
+        let starts = || fake.methods().iter().filter(|m| *m == "turn/start").count();
+        let stopped_at = Instant::now();
+        conv(&a).stop();
+        std::thread::sleep(Duration::from_millis(1_200));
+        assert!(!deaf.is_finished(), "reported before Codex confirmed");
+        assert!(conv(&a).running(), "still stopping");
+        let before = starts();
+        assert!(matches!(conv(&a).send_turn(2, "too soon", SHORT, |_| {}), Err(CodexError::Busy)), "no turn while stopping");
+        assert_eq!(starts(), before, "no turn/start went out (Codex would steer it into the old turn)");
+        assert!(matches!(deaf.join().unwrap(), Err(CodexError::Stopped)), "Codex confirmed: stopped");
+        assert!(stopped_at.elapsed() >= Duration::from_millis(1_400), "{:?}", stopped_at.elapsed());
+        // the process and the other chat went on; nothing was cut off or unsubscribed
+        assert!(b.chats.hub(since).unwrap().alive());
+        assert!(conv(&other).running(), "the other chat still answers");
+        assert!(!fake.methods().contains(&"thread/unsubscribe".to_owned()));
+        conv(&other).stop();
+        assert!(matches!(slow.join().unwrap(), Err(CodexError::Stopped)));
+        assert!(!send_on(&b.chats, &a, since, 3, "are you back?", SHORT).join().unwrap().unwrap().is_empty());
+        fake.assert_no_process_but_one();
+    }
+
+    #[test]
+    fn a_stop_codex_never_confirms_stops_the_shared_process_after_the_wait_and_every_running_chat_sees_codex_die() {
+        let fake = HubFake::new("ok", (0, 0), &[]);
+        let b = Bare::new(&fake);
+        let since = b.chats.epoch();
+        let (a, other) = (b.chats.new_chat(since).unwrap().chat, b.chats.new_chat(since).unwrap().chat);
+        // a's own timeout comes first: the wait after Stop still runs to its end
+        let (numb, slow) = (send_on(&b.chats, &a, since, 1, "numb to stop", Duration::from_secs(1)), send_on(&b.chats, &other, since, 1, "slow answer", SHORT));
+        wait_running(&b.chats, &[&a, &other]);
+        let stopped_at = Instant::now();
+        b.chats.entry(&a).unwrap().live().unwrap().stop();
+        let numb = numb.join().unwrap();
+        assert!(matches!(numb, Err(CodexError::ProcessDied)), "never stopped, never a timeout: {numb:?}");
+        assert!(stopped_at.elapsed() >= Duration::from_millis(2_900), "waited for the full stop wait: {:?}", stopped_at.elapsed());
+        let slow = slow.join().unwrap();
+        assert!(matches!(slow, Err(CodexError::ProcessDied)), "the other chat sees Codex die too: {slow:?}");
+        fake.assert_no_process();
+        // the next use starts Codex again and resumes the chat
+        assert!(send_on(&b.chats, &a, since, 2, "again", SHORT).join().unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_request_codex_never_answers_stops_the_shared_process_and_every_chat_sees_codex_die() {
+        let fake = HubFake::new("ok", (0, 0), &[]);
+        let b = Bare::new(&fake);
+        let since = b.chats.epoch();
+        let (a, other) = (b.chats.new_chat(since).unwrap().chat, b.chats.new_chat(since).unwrap().chat);
+        let slow = send_on(&b.chats, &other, since, 1, "slow answer", SHORT);
+        wait_running(&b.chats, &[&other]);
+        let mute = send_on(&b.chats, &a, since, 1, "mute please", Duration::from_millis(600)).join().unwrap();
+        assert!(matches!(mute, Err(CodexError::ProcessDied)), "the chat that waited sees Codex die as the others do: {mute:?}");
+        let slow = slow.join().unwrap();
+        assert!(matches!(slow, Err(CodexError::ProcessDied)), "the other chat sees Codex die: {slow:?}");
+        fake.assert_no_process();
+        assert!(send_on(&b.chats, &other, since, 2, "again", SHORT).join().unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_send_from_before_a_close_never_goes_out_in_the_hub_opened_after_it() {
+        let fake = HubFake::new("ok", (0, 0), &[]);
+        let b = Bare::new(&fake);
+        let old = b.chats.epoch();
+        let a = b.chats.new_chat(old).unwrap().chat;
+        assert!(send_on(&b.chats, &a, old, 1, "saved", SHORT).join().unwrap().is_ok());
+        // a chat_send came in (epoch `old`); its worker has not run yet. The window closes, a new hub opens a.
+        b.chats.close();
+        let new = b.chats.epoch();
+        assert!(b.chats.open(&a, new).is_ok());
+        let entry = b.chats.entry(&a).unwrap();
+        assert!(entry.live().is_some(), "a is open in the new hub");
+        let starts = || fake.methods().iter().filter(|m| *m == "turn/start").count();
+        let before = starts();
+        // the old worker goes on now: both ways to its conversation refuse it
+        assert!(matches!(b.chats.conversation(&entry, old), Err(CodexError::Closed)));
+        assert_eq!(b.chats.open(&a, old).unwrap_err().kind, "closed");
+        assert!(matches!(send_on(&b.chats, &a, old, 2, "old text", SHORT).join().unwrap(), Err(CodexError::Closed)));
+        assert_eq!(starts(), before, "no turn/start from before the close");
+        // a send that came in after the close goes out
+        assert!(send_on(&b.chats, &a, new, 3, "new text", SHORT).join().unwrap().is_ok());
+    }
+
+    /// xorshift: a fixed seed gives the same choices (the seed is in every message)
+    fn rng(seed: u64) -> impl FnMut(u64) -> u64 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        move |n| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        }
+    }
+
+    /// One random command (by `pick`) on `chats`, noted `since` when it came in
+    fn random_command(chats: &Chats, pick: u64, since: u64) {
+        let key = |i: u64| if i == 3 { "stand-in".to_owned() } else { hub_seed_id(i.into()) };
+        let chat = key(pick / 8 % 4);
+        match pick % 8 {
+            0 => drop(chats.new_chat(since)),
+            1 => drop(chats.list(None, since)),
+            2..=5 => drop(chats.open(&chat, since)), // opens most: two threads opening one chat is the risky order
+            6 => chats.release(&chat),
+            _ => {
+                if let Some(entry) = chats.entry(&chat) {
+                    let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+                    drop(chats.conversation(&entry, since).and_then(|c| c.send_turn(turn, "hi", SHORT, |_| {})));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn seeded_orders_of_start_open_release_send_and_close_across_threads() {
+        let runs: u64 = std::env::var("S8_RUST_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+        for seed in 0..runs {
+            let fake = HubFake::new("ok", (3, 0), &[]);
+            let b = Bare::new(&fake);
+            b.chats.chats.lock().unwrap().insert("stand-in".into(), Entry::new(&hub_seed_id(2), None));
+            let mut r = rng(seed + 1);
+            // 1: commands from 6 threads at once, in a random order with random gaps
+            let plans: Vec<Vec<(u64, u64)>> = (0..6).map(|_| (0..6).map(|_| (r(1_000), r(3))).collect()).collect();
+            let go = Arc::new(std::sync::Barrier::new(6));
+            let threads: Vec<_> = plans
+                .into_iter()
+                .map(|plan| {
+                    let (chats, go) = (b.chats.clone(), go.clone());
+                    std::thread::spawn(move || {
+                        go.wait(); // all at once
+                        for (pick, gap) in plan {
+                            std::thread::sleep(Duration::from_millis(gap));
+                            random_command(&chats, pick, chats.epoch());
+                        }
+                    })
+                })
+                .collect();
+            threads.into_iter().for_each(|t| t.join().unwrap());
+            // every chat that is open has its route, and the shared hub is still alive
+            let since = b.chats.epoch();
+            let open: Vec<(String, Arc<Entry>)> = b.chats.chats.lock().unwrap().iter().map(|(k, e)| (k.clone(), e.clone())).collect();
+            for (key, entry) in open {
+                if let Some(conv) = entry.live() {
+                    let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+                    assert!(conv.send_turn(turn, "check", SHORT, |_| {}).is_ok(), "seed {seed}: {key} lost its route");
+                }
+            }
+            assert!(b.chats.hub(since).unwrap().alive(), "seed {seed}: the hub was closed by a broken chat");
+            fake.assert_no_process_but_one();
+            // 2: commands while the window closes. A command that came in before the close never leaves Codex running.
+            let stop = Arc::new(AtomicBool::new(false));
+            let plans: Vec<Vec<(u64, u64)>> = (0..3).map(|_| (0..6).map(|_| (r(1_000), r(20))).collect()).collect();
+            let close_at = r(60);
+            let mut threads: Vec<_> = plans
+                .into_iter()
+                .map(|plan| {
+                    let (chats, stop) = (b.chats.clone(), stop.clone());
+                    std::thread::spawn(move || {
+                        for (pick, gap) in plan {
+                            std::thread::sleep(Duration::from_millis(gap));
+                            let since = chats.epoch(); // noted first, then the stop flag (the closer sets it first)
+                            if stop.load(Ordering::SeqCst) {
+                                return;
+                            }
+                            random_command(&chats, pick, since);
+                        }
+                    })
+                })
+                .collect();
+            threads.push({
+                let (chats, stop) = (b.chats.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(close_at));
+                    stop.store(true, Ordering::SeqCst);
+                    chats.close();
+                })
+            });
+            threads.into_iter().for_each(|t| t.join().unwrap());
+            assert!(idle(&b.chats), "seed {seed}: a command started Codex after the close");
+            fake.assert_no_process();
+            // 3: commands that came in before a close run on while a new hub opens and is used: none of them is
+            // served by the new hub (each fails `closed`), whatever the order
+            let stale = b.chats.epoch();
+            b.chats.close();
+            let plans: Vec<Vec<(u64, u64, bool)>> = (0..4).map(|_| (0..6).map(|_| (r(1_000), r(15), r(2) == 0)).collect()).collect();
+            let threads: Vec<_> = plans
+                .into_iter()
+                .map(|plan| {
+                    let chats = b.chats.clone();
+                    std::thread::spawn(move || {
+                        for (pick, gap, old) in plan {
+                            std::thread::sleep(Duration::from_millis(gap));
+                            if !old {
+                                random_command(&chats, pick, chats.epoch());
+                                continue;
+                            }
+                            let chat = if pick % 4 == 3 { "stand-in".to_owned() } else { hub_seed_id((pick % 4).into()) };
+                            let entry = chats.entry(&chat);
+                            let sent = entry.map(|e| chats.conversation(&e, stale).and_then(|c| c.send_turn(99, "from before the close", SHORT, |_| {})));
+                            assert!(matches!(sent, None | Some(Err(CodexError::Closed))), "seed {seed}: a send from before the close went out: {sent:?}");
+                            assert_eq!(chats.open(&chat, stale).map(|o| o.chat).map_err(|e| e.kind), Err("closed"), "seed {seed}");
+                        }
+                    })
+                })
+                .collect();
+            threads.into_iter().for_each(|t| t.join().unwrap());
+            b.chats.close();
+            fake.assert_no_process();
+        }
     }
 
     #[test]

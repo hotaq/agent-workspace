@@ -9,8 +9,13 @@ It copies what the S8 probes saw on real Codex 0.169.0 (docs/probes/s8-*.log):
 - a thread whose file is gone: -32600 on resume, and it drops out of the list
 - a turn that was running when the process died is saved as `interrupted` with only its userMessage
 - an interrupted turn keeps only its userMessage; a steer is saved as a userMessage in the same turn
+- as upstream 0.169.0: `thread/unsubscribe` never ends a running turn (it runs on and is saved; its events are no
+  longer sent), and `turn/start` while a turn is active steers the text into that turn (start_or_steer_turn) and
+  answers with the active turn's id
 
-A turn's text picks its behaviour: "slow" runs until turn/interrupt (at most 10 s), "crash" kills the process after
+A turn's text picks its behaviour: "slow" runs until turn/interrupt (at most 10 s), "deaf" confirms turn/interrupt
+1.5 s late, "numb" ignores turn/interrupt and runs 20 s (a Stop Codex never confirms), "mute" never answers turn/start
+(the process answers nothing more for that request), "crash" kills the process after
 two pieces; anything else answers in 5 pieces. Several turns run at once and their pieces are sent round robin.
 
 FAKE_MODE: ok | unsafe_resume (resume answers approval "on-request") | list_fail (page 2 of thread/list fails).
@@ -68,6 +73,7 @@ def save():
 
 save()
 loaded = {}  # thread id -> thread (also threads not saved yet)
+muted = set()  # threads unsubscribed while a turn ran: their events are no longer sent
 running = {}  # thread id -> {turn, left, slow_until, crash, n}
 clock = [1_800_000_000]
 
@@ -140,6 +146,11 @@ def tick():
     """One piece for every running turn, round robin, so the threads' events interleave."""
     for tid, r in list(running.items()):
         t, tr = loaded[tid], r["turn"]
+        if r.get("end_at") is not None:
+            if time.monotonic() >= r["end_at"]:
+                r["turn"]["items"] = [i for i in r["turn"]["items"] if i["type"] == "userMessage"]
+                end_turn(tid, "interrupted")
+            continue
         if r["slow_until"] is not None:
             if time.monotonic() < r["slow_until"]:
                 piece(tid, r, "tick ")
@@ -152,23 +163,31 @@ def tick():
             continue
         text = r["text"].strip()
         tr["items"].append({"type": "agentMessage", "text": text})
-        send({"method": "item/completed", "params": {"threadId": tid, "turnId": tr["id"], "completedAtMs": 0,
+        event(tid, {"method": "item/completed", "params": {"threadId": tid, "turnId": tr["id"], "completedAtMs": 0,
                                                      "item": {"type": "agentMessage", "id": r["item"], "text": text}}})
         end_turn(tid, "completed")
 
 
+def event(tid, msg):
+    if tid not in muted:
+        send(msg)
+
+
 def piece(tid, r, delta):
     r["text"] += delta
-    send({"method": "item/agentMessage/delta", "params": {"threadId": tid, "turnId": r["turn"]["id"], "itemId": r["item"], "delta": delta}})
+    event(tid, {"method": "item/agentMessage/delta", "params": {"threadId": tid, "turnId": r["turn"]["id"], "itemId": r["item"], "delta": delta}})
 
 
 def end_turn(tid, status):
     r = running.pop(tid)
     r["turn"]["status"] = status
     t = loaded[tid]
+    if tid in muted:  # unsubscribed while it ran: unloaded once it ends
+        muted.discard(tid)
+        loaded.pop(tid, None)
     t["updatedAt"] = now()
     save()
-    send({"method": "turn/completed", "params": {"threadId": tid, "turn": {"id": r["turn"]["id"], "status": status, "items": []}}})
+    event(tid, {"method": "turn/completed", "params": {"threadId": tid, "turn": {"id": r["turn"]["id"], "status": status, "items": []}}})
 
 
 def handle(req):
@@ -211,6 +230,7 @@ def handle(req):
         t["cwd"] = os.path.realpath(p["cwd"])  # resume rewrites the saved cwd, as on real Codex
         save()
         loaded[t["id"]] = t
+        muted.discard(t["id"])
         turns = [] if p.get("excludeTurns") else [wire_turn(tr) for tr in t["turns"]]
         reply(req, {"thread": {**meta(t), "turns": turns}, **effective(t["cwd"])})
     elif method == "thread/turns/list":
@@ -226,17 +246,26 @@ def handle(req):
         tid = p.get("threadId")
         status = "notLoaded" if tid not in loaded else "unsubscribed"
         if tid in running:
-            end_turn(tid, "interrupted")
-        loaded.pop(tid, None)
+            muted.add(tid)  # the turn runs on (upstream thread_unsubscribe.rs); only its events stop
+        else:
+            loaded.pop(tid, None)
         reply(req, {"status": status})
     elif method == "turn/start":
         tid = p.get("threadId")
         t = loaded.get(tid)
         if t is None:
             return error(req, -32600, f"thread not loaded: {tid}")
-        if tid in running:
-            return error(req, -32600, "a turn is already running")
         text = p["input"][0]["text"]
+        if tid in running:  # upstream start_or_steer_turn: the text joins the active turn
+            r = running[tid]
+            k = len(r["turn"]["items"])
+            r["turn"]["items"].append({"type": "userMessage", "text": text})
+            reply(req, {"turn": {"id": r["turn"]["id"], "status": "inProgress", "items": []}})
+            event(tid, {"method": "item/started", "params": {"threadId": tid, "turnId": r["turn"]["id"], "startedAtMs": 0, "item": {
+                "type": "userMessage", "id": f"{r['turn']['id']}-i{k}", "content": [{"type": "text", "text": text}], "clientId": None}}})
+            return
+        if "mute" in text:
+            return  # no reply, no events
         if not t["turns"]:
             t["preview"] = text
             saved[tid] = t  # saved from the first turn on
@@ -249,11 +278,14 @@ def handle(req):
         send({"method": "item/started", "params": {"threadId": tid, "turnId": tr["id"], "startedAtMs": 0, "item": {
             "type": "userMessage", "id": f"{tr['id']}-i0", "content": [{"type": "text", "text": text}], "clientId": None}}})
         running[tid] = {"turn": tr, "left": 5, "text": "", "item": f"{tr['id']}-m",
-                        "slow_until": time.monotonic() + 10 if "slow" in text else None, "crash": "crash" in text}
+                        "slow_until": time.monotonic() + (20 if "numb" in text else 10) if any(w in text for w in ("slow", "deaf", "numb")) else None,
+                        "crash": "crash" in text, "deaf": "deaf" in text, "numb": "numb" in text}
     elif method == "turn/interrupt":
         r = running.get(p.get("threadId"))
         reply(req, {})
-        if r and r["turn"]["id"] == p.get("turnId"):
+        if r and r["turn"]["id"] == p.get("turnId") and r.get("deaf"):
+            r.setdefault("end_at", time.monotonic() + 1.5)
+        elif r and r["turn"]["id"] == p.get("turnId") and not r.get("numb"):
             r["turn"]["items"] = [i for i in r["turn"]["items"] if i["type"] == "userMessage"]
             end_turn(p["threadId"], "interrupted")
     elif method == "turn/steer":

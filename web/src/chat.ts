@@ -115,6 +115,12 @@ function elapsed(ms: number): string {
 /** "กำลังรอคำตอบ · N วิ" while a turn waits for its first piece */
 export const waitingText = (ms: number) => `กำลังรอคำตอบ · ${elapsed(ms)}`;
 
+/** Under the box right after Stop, until Codex confirms the turn ended (S8, Security #53; copy UX/UI) */
+export const STOPPING_HINT = "กำลังหยุด ส่งได้เมื่อหยุดเสร็จ";
+/** From 5 s after Stop, while Codex has not confirmed yet */
+export const STOPPING_LONG_MS = 5000;
+export const stoppingLongText = (ms: number) => `ยังรอ Codex หยุด · ${elapsed(ms)} · ข้อความในกล่องยังอยู่`;
+
 /** "พิมพ์ได้เมื่อเปิดเสร็จ · N วิ" while Codex starts */
 export const startingText = (ms: number) => `พิมพ์ได้เมื่อเปิดเสร็จ · ${elapsed(ms)}`;
 /** In the chat, under the last turn: no "กำลังเปิด Codex" title there, so the line says it */

@@ -30,7 +30,7 @@ Chats are saved on this Mac. A list on the left shows past chats; clicking one o
 
 ## Acceptance criteria
 - [x] **Probe first:** two threads answering at the same time in one app-server, events kept apart by threadId; plus `thread/items/list` item kinds and Codex dying mid-turn (PR #50: all work).
-- [ ] **One fixed empty folder** for all app chats, mode 0700, in app data. It replaces today's new temp folder per start. Every thread uses its realpath as `cwd`.
+- [ ] **One fixed empty folder** for all app chats, mode 0700, in app data. It replaces today's new temp folder per start. Every thread uses its realpath as `cwd`. The folder itself must be a real folder, not a link, directly inside the app data folder, owned by this user (`getuid`); otherwise `unsafe_folder` before Codex starts (Security, #53).
 - [ ] Threads start with `ephemeral: false`. Every `thread/start` and `thread/resume` sends sandbox read-only, approval never and no config override. Rust checks the effective values returned and refuses a thread if they differ.
 - [ ] **Only the app's own chats:**
   - The list asks only for `cwd` = the app folder.
@@ -49,7 +49,9 @@ Chats are saved on this Mac. A list on the left shows past chats; clicking one o
 - [ ] **Open a chat:**
   - Opening shows the old turns, rendered with the S6 Markdown.
   - While loading: "กำลังเปิดแชต “<name>”" (only after 300 ms); the box is off with "รอเปิดแชตเสร็จ".
-  - If the chat cannot be opened: "เปิดแชตนี้ไม่ได้" with ลองอีกครั้ง; the box is off with "ส่งได้เมื่อเปิดแชตสำเร็จ"; the list still works; a missing file also drops the chat from the list.
+  - If the chat cannot be opened: "เปิดแชตนี้ไม่ได้" and the reason; the box is off with "ส่งได้เมื่อเปิดแชตสำเร็จ"; the list still works; a missing file also drops the chat from the list.
+    - `missing`, `not_ours`, `bad_id`, `unsafe`: no button (trying again fails the same way; UX/UI and Engineering Lead, #53).
+    - Other kinds (`timeout`, `process_died`, …): "แชตยังอยู่ในเครื่อง กดลองอีกครั้งได้" with ลองอีกครั้ง.
   - Focus goes to the box.
 - [ ] **Background answering:**
   - Each chat has its own state: turn, stream, S7 queue and steers, give-back text and draft.
@@ -118,10 +120,12 @@ Today each `Conversation` owns its own app-server and folder, and `send` reads t
   5. Then `thread/turns/list itemsView=full`, paged oldest-first, up to 200 turns. Longer chats show the latest 200 in S8.
 - **A chat that is already loaded** (it answers in the background, or was opened before) is never resumed again. Its state is already in the screen.
 - **Unloading:** a chat is closed in Codex (`thread/unsubscribe`) when it is idle and not open. The hub then keeps at most the open chat plus the chats that are answering.
+  - The screen calls `chat_release` once for a hidden chat as soon as it is idle (no turn, no queue, no steer in flight), and again after each later time it went busy and idle while hidden. The screen keeps its turns, draft and give-back text (the screen cap is separate); its next send opens it in Codex again (Tester, #53).
+  - `thread/unsubscribe` is sent only for the chat's own opening (its route generation): a release from an older opening never unsubscribes a newer one.
 - **Screen cap:** the screen also keeps the turns of at most **5** chats.
-  - Beyond that, the least recently opened chat that is idle and not open drops its turns and becomes `loaded: false`; the next open reloads it from Codex.
-  - Dropping never loses the owner's text: draft, queue, give-back blocks and the last error stay in its state.
-  - A chat that is answering is never dropped.
+  - Beyond that, the least recently opened **quiet** chat that is not open drops its turns and becomes `loaded: false`; the next open reloads it from Codex. Its box text is kept and comes back.
+  - Quiet: idle, no queue, no steer waiting for its result, no text held to give back, and its last turn did not end in an error. So dropping never loses the owner's text, queue, give-back blocks or last error (Tester, #53).
+  - A chat that is not quiet is never dropped. When none can go, the screen keeps more than 5 for a while; the cap is checked again each time a chat becomes quiet (Tester, #53).
   - The PR measures memory (app + Codex) with 1, 3 and 6 chats opened.
 
 New and changed commands. Every event and result carries `chat` (the thread id) and `turn`; turn numbers are unique across the app, so a late event can never land in another chat:
@@ -137,6 +141,8 @@ New and changed commands. Every event and result carries `chat` (the thread id) 
 `chat_start` goes away. **At launch** the screen calls `chat_list` and opens a new empty chat (`chat_new`). Nothing is resumed until the owner picks a row (decision 3).
 
 **Codex dies:**
+- Causes: the process exits, or Codex never confirms the end of a turn Rust waits on: `turn/start` gets no reply in time, a timed-out turn is not confirmed within 1 s of its interrupt, or a Stop is not confirmed within the stop wait (150 s, longer than a turn's own timeout). The process is shared, so one turn is never ended on its own: Rust stops the process. These are the only times Rust stops it besides `chat_close` (Engineering Lead and Security, #53).
+- Every running chat gets `process_died`, also the one whose turn was not confirmed (never `timeout` or `stopped`), so every chat gets its text back and the same copy.
 - Every chat with a running turn gets `process_died` (one `chat://error` each).
 - Every chat is marked "not loaded".
 - The next `chat_send` or `chat_open` in any chat restarts the hub, then resumes that one chat (checks as above) before sending.
@@ -157,7 +163,7 @@ New and changed commands. Every event and result carries `chat` (the thread id) 
   - `seenSeq`, set only on the **drawing / opening side**:
     - when the owner opens the chat: `seenSeq = ending.seq`
     - when the open chat is drawn after a new `ending`: `seenSeq = ending.seq`
-  - The row shows the mark when `ending.seq > seenSeq` and the chat is not open. This is worked out only while drawing: ● (ink) for `done`, ■ (`--err`) for `error`. A dot shows on the list button when the list is hidden or the screen is 420 px and any chat has a mark.
+  - The row shows the mark when `ending.seq > seenSeq` and the chat is not open. This is worked out only while drawing: ● (ink) for `done`, ■ (`--err`) for `error`. A dot shows on the list button when the list is hidden or the screen is 420 px and any chat has a mark. The button's label names the marks as the rows do: "แชตที่บันทึกไว้ · มีแชตที่ตอบเสร็จ", "· มีแชตที่ตอบไม่สำเร็จ", or "· มีแชตที่ตอบเสร็จและแชตที่ตอบไม่สำเร็จ" (Tester, #53).
   - Neither field is kept across app starts.
 - **Rule: no handler reads `open`; only drawing and focus do (that includes `seenSeq`).** That is what makes switching safe.
 
@@ -170,7 +176,8 @@ X is the chat the event belongs to; Y is any other chat. "Open" or "background" 
 | `chat://piece` | S7: text added to X's turn part; drawn | the same change in X's state; not drawn; the row shows ■ กำลังทำงาน | unchanged |
 | `chat://done` | S7 `parts` rule; X `ready`; then X's queue sends (S7) | the same: **X's queue sends in the background** (the owner queued it for X); the row's time updates and moves to the top. In both columns the handler sets `ending = { done, next seq }`; open: drawing sets `seenSeq`, so no mark; background: ● at draw | unchanged |
 | `chat://error` (timeout, turn_failed) | S4/S7: error box; queued and steer text back into X's box | the same, in X's draft. In both columns `ending = { error, next seq }`; background: ■ at draw | unchanged |
-| stop (Esc / ■ in X) | S7: X `stopped`, text back in the box | — (only the open chat) | unchanged |
+| stop (Esc / ■ in X) | X is **stopping** until Codex confirms the turn ended (`turn/completed`, usually `interrupted`); only then `stopped` (S7: text back in the box). While stopping: header "Codex · กำลังหยุด", hint "กำลังหยุด ส่งได้เมื่อหยุดเสร็จ" (from 5 s: "ยังรอ Codex หยุด · {เวลา} · ข้อความในกล่องยังอยู่"), placeholder "รอหยุดเสร็จ", ■ and แทรก disabled ("กำลังหยุด"); Enter and Tab do nothing, typed text waits in the box. Rust starts no turn in X meanwhile (`busy`): Codex 0.169.0 would steer a `turn/start` into the still active turn (start_or_steer_turn). Pieces of the turn still show until it ends | the same, in X's state; the row shows ■ กำลังหยุด | unchanged: Y keeps answering |
+| **stop that Codex never confirms** | after the stop wait (150 s from Stop, also past the turn's own timeout) Rust takes the shared process as hung and stops it: "Codex dies" below, X too gets `process_died`. X is never reported `stopped` before Codex confirms, and is never cut off alone (`thread/unsubscribe` does not end a running turn in Codex 0.169.0, upstream thread_unsubscribe.rs) | the same, in X's state | Y running: `process_died` (Codex dies). Y idle: not loaded (Engineering Lead and Security, #53) |
 | steer sent / resolves / `not_running` / `stopping` | S7 rules, in X | the result may land after the owner switched away: the same S7 rule in X's state (`not_running` → front of X's queue; it sends after X's `done`, in the background) | unchanged |
 | queue (Tab in X) | S7 | — | unchanged |
 | **switch X → Y** (click a row, ⌘N for a new one) | X's draft text and give-back blocks stay in X; nothing is sent, stopped or dropped. Then Y opens: if `loaded`, drawn from state at once; else `chat_open` | — | — |
@@ -178,10 +185,15 @@ X is the chat the event belongs to; Y is any other chat. "Open" or "background" 
 | `chat_open` resolves | turns drawn (a turn with no saved answer gets the `.after` line); box on; focus box; `seenSeq = ending.seq` | stored as `loaded`; drawn when opened | unchanged |
 | open X (loaded) | `seenSeq = ending.seq` (the mark goes); drawn from state | — | unchanged |
 | `chat_open` fails `missing` | "เปิดแชตนี้ไม่ได้"; the row is removed | the row is removed | unchanged |
-| `chat_open` fails (other) | "เปิดแชตนี้ไม่ได้" + ลองอีกครั้ง | not drawn | unchanged |
+| `chat_open` fails `not_ours`, `bad_id`, `unsafe` | "เปิดแชตนี้ไม่ได้" and the reason, no button | not drawn | unchanged |
+| `chat_open` fails (other: `timeout`, `process_died`, …) | "เปิดแชตนี้ไม่ได้", "แชตยังอยู่ในเครื่อง กดลองอีกครั้งได้" + ลองอีกครั้ง | not drawn | unchanged |
+| window closes while a command waits to start Codex | the command fails `closed` and starts nothing: each command notes the close count when it comes in (Security, #53) | — | — |
+| window closes, a new hub opens X, then a command from before the close goes on | the command fails `closed`: every way to X's conversation (also when X is already open) checks that it belongs to the hub of the command's close count, so text sent before the close never goes out in the new hub (Security, #53) | — | — |
+| two opens of one chat at once (also through a stand-in's id) | one resumes it; the other waits, then finds it open (`loaded: true`) (Security, #53) | — | — |
 | **Codex dies** (`process_died` on each running chat) | decision 4 copy; text back in X's box | the same in X's state; the row's ■ กำลังทำงาน ends; `ending = { error, next seq }` (in both columns) | Y running: the same. Y idle: becomes `loaded: false`; the next open or send resumes it |
 | app starts | a new empty chat is open; the list is loaded; nothing is resumed | — | — |
-| X's queued send fails after `done` (`busy`, `process_died`, or any other error) | the queued text goes back into X's box with the S7 notice | the same, into X's draft with the S7 notice, shown when the owner opens X; `ending = { error, next seq }` (in both columns) | unchanged |
+| X's queued send fails after `done` (`process_died`, or any other error but `busy`) | the queued text goes back into X's box with the S7 notice; the turn shows its error with no action button (the text is already back) | the same, into X's draft with the S7 notice, shown when the owner opens X; `ending = { error, next seq }` (in both columns): ■, never ● | unchanged |
+| X's queued send gets `busy` | S7: the queue strip keeps waiting; no new ending (the `done` before it stands: ●). Rust cannot give it in S8: `Busy` comes only from `send_turn` while that conversation has a running turn, a chat runs one `chat_send` at a time, and `EndTurnOnDrop` ends the turn before `chat_send` emits `done` (lines in the PR) | the same | unchanged |
 | send in X after Codex died | Rust restarts the hub, resumes X, then sends: one `chat_send` from the screen; it waits as `waiting` | — | Y stays not loaded until opened |
 | new chat X, no message, switch away | X is dropped from `chats` (Codex never saved it) | — | — |
 | window closes / app quits | `chat_close`: running turns are saved by Codex as `interrupted`; queue and drafts are lost (as S4/S7) | the same | the same |
@@ -197,7 +209,7 @@ X is the chat the event belongs to; Y is any other chat. "Open" or "background" 
   - the queue never sends after a non-`done` ending
   - a failed queued send puts its text back into that chat's draft, never into another chat's
 - **Property 3:** a payload for chat X never changes Y; an unknown chat is dropped.
-- **Property 4 (cap):** at most 5 chats keep turns. A dropped chat still has its draft, queue, give-back blocks and error, and reopening it shows Codex's saved turns.
+- **Property 4 (cap):** at most 5 chats keep turns once enough of them are quiet; only a quiet chat is dropped (so no draft, queue, steer, give-back text or error is lost), and reopening it shows Codex's saved turns. The capped run (cap 1) checks: a dropped chat was quiet, the cap holds whenever a hidden chat is quiet, and a reopened chat's box equals its solo replay.
 - **Property 5 (marks):**
   - `ending` takes part in property 1: it must be the same whether the chat was open or not when its events came, because the handler never reads `open`.
   - Only `seenSeq` may depend on switching, so it is left out of property 1.

@@ -17,6 +17,95 @@ While Codex is still answering, the owner can type the next message and either *
 5. How does a steer message show in the thread (as its own bubble inside the same turn)?
 6. What does `turn/steer` need and return in 0.169.0, and what if the turn ends just before the steer arrives?
 
+## Logic notes (Dev 2, answers to questions 3, 4 and 6; no code yet)
+Sources: `codex app-server generate-json-schema` of the pinned Codex 0.169.0 (`v2/TurnSteerParams.json`, `v2/TurnSteerResponse.json`), and one real run against Codex 0.169.0 on the Mac (2026-12-03), with the app's own safe settings: `docs/probes/s7-steer-probe.py`, output in `docs/probes/s7-steer-probe.log` (6 turns, 17 s, no process left).
+
+### Question 6: `turn/steer` in 0.169.0
+| | What we found | From |
+|---|---|---|
+| Params | `threadId`, `expectedTurnId` (required: must be the turn that is running now), `input` (the same `UserInput[]` as `turn/start`), optional `clientUserMessageId` | schema |
+| Response | `{ "turnId": "<the same turn id>" }`, about 0–60 ms after the request | schema + run A, E |
+| Accepted steer | Codex adds it to the running turn: a `userMessage` item with the steer text arrives with the same `turnId` (≈ 60 ms later), then the answer goes on in a **new** `agentMessage` item, then `turn/completed` `completed` as usual | run A |
+| Turn already over | JSON-RPC error `-32600` "no active turn to steer" | run B |
+| Wrong turn id | `-32600` "expected active turn id `X` but found `Y`"; the running turn goes on untouched | run C |
+| Steer right after `turn/interrupt` | the interrupt wins: `turn/completed` `interrupted`, then the steer fails with `-32600` "no active turn to steer" | run D |
+| Two steers in a row | both accepted, both shown as `userMessage` items, answered together in one new agent message | run E |
+| The turn after steers | a normal turn | run F |
+| Same piece / turn number? | **Yes.** Every event after the steer keeps the same `turnId`, so Rust keeps the same turn number and `chat://piece` needs no change. The new `agentMessage` item has a new `itemId`, so the screen already starts a new paragraph for it | run A, E |
+
+Not seen in the run, so handle it anyway: a steer that was accepted, but the turn ends before its `userMessage` item comes. Treat it like "turn already over": the steer counts as delivered only when its `userMessage` item comes.
+
+**Rule for the app:** any `-32600` answer to `turn/steer` means "the steer did not reach this turn". Do not match the message text: it can change in another Codex version. Rust returns it as one error kind, `not_running`.
+
+### Question 3: how many queued messages
+- From the logic side, any small number is safe. The queue lives only in the screen. Rust stays "one turn at a time" (`busy` stays as it is). Each queued message already has the 65,536-byte limit, checked when it is queued.
+- **Recommendation: one queued message.** If you type more while one is queued, the text goes into that same message. Each queued message becomes its own turn, and Codex answers it after the answer before it. With several, Codex may answer old questions after the answer has already changed them. Each extra item also needs its own edit, remove and error case.
+- If UX/UI wants a list, cap it at 5. The logic below is first-in, first-out either way.
+- The queue is not saved: closing the window drops it, like the chat itself (S4).
+
+### Question 4: the queue when a turn ends
+One rule: **send the queue by itself only after `done`; any other ending pauses it; never drop it silently.**
+
+| Turn ends with | Queue | Steers that were sent but not shown yet |
+|---|---|---|
+| `done` | the first queued message is sent as the next `chat_send`, right after the turn resolves; one at a time | text goes to the front of the queue and is sent as the next turn (the owner wanted Codex to get it) |
+| `stopped` (Stop / Esc) | paused: stays queued with a send action; Stop means "hold on" | text back in the box (Stop wins over a steer, as in run D) |
+| `timeout`, `turn_failed` | paused: the error box keeps "ส่งข้อความเดิมอีกครั้ง"; sending the queue first would skip the failed message | text back in the box |
+| `process_died`, `closed` | paused, never sent by itself: after `chat_start` Codex no longer remembers the chat (S4 line "เปิด Codex ใหม่แล้ว…"), so the owner decides | text back in the box |
+| `busy` (should not happen: the queue only sends in `ready`) | the message stays first in the queue | — |
+| `text_too_long` | cannot happen: checked when queued and when steered | — |
+
+### State machine: only what changes from S4
+New in the screen state: `queue` (0 or 1 message, see above), and per turn an ordered list of **parts**: answer text and steer bubbles, in arrival order.
+
+| Phase / turn | Enter when | Text box, Enter and steer | Commands called |
+|---|---|---|---|
+| `working` (`waiting` or `stream`) | as S4 | on. **Enter = queue** (or the key UX/UI picks). **Steer** sends the box text into the running turn. Steer is off until Rust knows the turn id: that is a few ms after Send, and Rust waits for it (below) | queue: none. Steer: `chat_steer { text }` |
+| steer `sending` | steer pressed | box cleared; a pending steer bubble shows in the turn | — |
+| steer `accepted` | `chat_steer` resolves `{ turn }` with this turn's number (Rust resolves it only once Codex shows the steer in the turn) | the bubble becomes a normal steer bubble; the answer goes on in a new paragraph (new `item`) | — |
+| steer `not_running` | `chat_steer` rejects `not_running` | the turn is ending: the text goes to the front of the queue (it is sent after `done`; it goes back in the box after any other ending, see question 4) | — |
+| steer other errors | `stopping` (Stop was already pressed): text back in the box. `text_too_long`: text back in the box. `closed`, `process_died`, `timeout`: text back in the box; the turn's own error shows as in S4 | | — |
+| turn `done` → `ready` | `chat_send` resolves | **S4 rule changes:** today the shown text is replaced by the resolved text when they differ (`App.tsx` line 98). After a steer, the resolved text is only Codex's last agent message, so this would erase the answer written before the steer. New rule: `Answer` carries `parts`, one per agent message, in order, and the screen replaces each answer part by its index; steer bubbles are kept. Then, if `queue` is not empty: `chat_send` the first message | `chat_send` (queued) |
+| turn `stopped` / `error` → `ready` | as S4 | the queue is paused (question 4) and shows a send action | — |
+
+New edges to test: a steer and the turn's end cross (`not_running` → queue → sent after `done`); Stop and steer cross (stop wins, text back in the box); two steers fast (both bubbles, one answer part); a steer before the turn id is known (Rust waits); `done` after a steer keeps the answer part from before the steer; a queued message is never sent after `stopped`, an error or a restart.
+
+### Rust and Tauri changes
+- `chat_steer { text } → Result<{ turn }, ErrorPayload>`. Errors:
+  - `not_started`
+  - `not_running`: no turn, the turn already ended, or any `-32600` from Codex
+  - `stopping`: Stop was asked for this turn
+  - `text_too_long`: the same 65,536-byte limit
+  - `closed`, `process_died`
+  - `timeout`: no answer to `turn/steer` within 5 s; Codex may still add the steer later, so the screen treats it like `not_running`
+
+  A steer never ends the turn and never emits `chat://error`: the turn's own `chat_send` still decides how the turn ends.
+- `Conversation::steer(text)`:
+  - Under the turn lock, check: a turn is running, its id is known, and no stop was asked.
+  - If `turn/start` has not answered yet, wait for the turn id, at most 2 s.
+  - Then send `turn/steer` with `expectedTurnId` = that id (`codex-schema/0.169.0/v2/TurnSteerParams.json` is added with the code). Input: one `text` item, like `turn/start`.
+  - `steer` returns once Codex shows the steer: the next `userMessage` item of this turn after the reply (steers are shown in the order they were sent, run E). If the turn ends first, it returns `not_running`. This also covers an accepted steer that Codex never uses.
+- **Main code change: replies to requests sent in the middle of a turn.**
+  - Today `send` holds the server for the whole turn, and its loop reads every line. `turn/interrupt` is sent without reading its reply.
+  - A steer needs its reply. The reader thread will hand a reply whose `id` was registered to that waiting caller (a map from id to a channel) before it queues lines for the turn loop. Then a reply that comes after the turn loop has finished still reaches `steer`.
+- The `answer` loop keeps every agent message of the turn, in order (`parts`), not only the last one. `Answer` and `DonePayload` get `parts: string[]`; `text` stays as all parts joined with a blank line, so nothing else breaks.
+- No change: `chat://piece` (same turn number, new `item`), `chat_send`, `chat_stop`, `busy`.
+- Security: one new request sent to Codex (`turn/steer`), text input only; no new Tauri permission. The new command is the app's own, like `chat_send`.
+
+### Size and risk
+**Size: M.**
+- Rust is about 200–300 lines with tests: `steer`, reply routing in the reader thread, `parts`. The fake app-server learns `turn/steer` for 3 cases: accepted, after the end, during stop.
+- Web is about 300 lines with tests: the queue, steer bubbles, the parts list, and the new `done` rule.
+- No new dependency.
+
+| Risk | Level | Why / what keeps it small |
+|---|---|---|
+| Reply routing in the reader thread (concurrency) | medium | a new path in S3 code that is tested now; covered by fake-server tests for a reply before or after the turn ends, and for a missing reply (timeout) |
+| The `done` rule erasing the answer from before a steer | high if missed, small to fix | found while reading `App.tsx`; the fix is `parts` (above) plus a test |
+| Steer and turn end crossing | low | behaviour seen in the real run (B, D); it is mapped to `not_running` → queue |
+| Accepted steer that Codex never uses | low, not seen | `chat_steer` resolves only when Codex shows the steer; if the turn ends first, it returns `not_running` → queue |
+| Another Codex version changing the error text | low | the app checks only the `-32600` code, never the text |
+
 ## Acceptance criteria (filled after the owner approves the design)
 - [ ] UX/UI spec + wireframe in `design/S7-queue-steer/`, owner sees it first
 - [ ] Rust: steer command using `turn/steer` with shapes from `codex-schema/0.169.0`; a fake app-server test for steer accepted, steer after the turn ended, and steer while stopping
@@ -29,3 +118,4 @@ Tester, UX/UI, Security (new request sent to the Codex process).
 
 ## Log
 - 2026-12-03: created (draft) after the owner saw S6 and said "ต่อ". Design questions sent to UX/UI and Dev 2 separately.
+- 2026-12-03: Dev 2 logic notes (questions 3, 4, 6), a state machine draft and one real `turn/steer` run against Codex 0.169.0 (`docs/probes/`)

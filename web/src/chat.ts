@@ -141,6 +141,9 @@ export function edited(box: BoxState, value: string): BoxState {
   return { text: value, returned: kept };
 }
 
+/** `seq` of queue lines: after every steer of their turn (steer keys count up from 1) */
+export const QUEUE_SEQ = 2 ** 40;
+
 /** A line block of the one queued message and the turn it came from (the strip shows the blocks joined by "\n") */
 export type QueuePart = { turn: number; text: string };
 

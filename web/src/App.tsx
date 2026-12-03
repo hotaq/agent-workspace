@@ -2,7 +2,7 @@
 // queue and steer while Codex answers (S7, option B) in docs/stories/S7-queue-steer.md.
 // Codex text is always rendered as React text, never as HTML.
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, MAX_TEXT_BYTES, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText } from "./chat.ts";
+import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText } from "./chat.ts";
 import { Copy } from "./Copy.tsx";
 import { Markdown } from "./markdown.tsx";
 
@@ -114,9 +114,12 @@ export function App({ api }: { api: Api }) {
   };
   /** The box was sent, steered or queued: empty, and nothing counts as put back any more */
   const clearBox = () => setBoxState(emptyBox);
-  /** The only way text comes back into the box: by the turn it belongs to (spec 4, `putBack` in chat.ts) */
-  const backToBox = (back: string, turn: number, first = false) =>
-    setBoxState(putBack(boxState.current, back, turn, first ? 0 : ++backSeq.current)); // `first`: the turn's own message
+  /** The only way text comes back into the box: by (turn, `seq`) (spec 4, `putBack` in chat.ts). Within a turn: its
+   *  own message (`seq` 0), then its steers by the order you sent them (`seq` = the steer key), then its queue lines. */
+  const backToBox = (back: string, turn: number, seq: number) => setBoxState(putBack(boxState.current, back, turn, seq));
+  const queueToBox = (parts: QueuePart[]) => {
+    for (const x of parts) backToBox(x.text, x.turn, QUEUE_SEQ + ++backSeq.current); // each under the turn it came from
+  };
   const updateTurn = (id: number, change: (t: Turn) => Turn | null) =>
     setTurns((ts) => ts.flatMap((t) => (t.id !== id ? [t] : (change(t) ?? []))));
 
@@ -130,9 +133,8 @@ export function App({ api }: { api: Api }) {
       if (inFlight(id)) continue;
       const b = back.current.get(id)!;
       back.current.delete(id);
-      const all = [...b.texts.entries()].sort(([a], [z]) => a - z).map(([, t]) => t);
-      if (all.length > 0) backToBox(all.join("\n\n"), id);
-      for (const x of b.queue) backToBox(x.text, x.turn); // after this turn's steers, or under an older turn
+      for (const [key, t] of b.texts) backToBox(t, id, key); // each steer by the order you sent it
+      queueToBox(b.queue); // after this turn's steers, or under an older turn
       queued ||= b.queue.length > 0;
     }
     if (queued) setNotice("queue_back");
@@ -147,7 +149,7 @@ export function App({ api }: { api: Api }) {
     const parts = queueParts.current;
     clearQueue();
     if (send(q, false, false, true)) queuedFrom.current = parts;
-    else for (const x of parts) backToBox(x.text, x.turn);
+    else queueToBox(parts);
   };
 
   const start = () => {
@@ -225,11 +227,11 @@ export function App({ api }: { api: Api }) {
         update(() => null);
         if (fromQueue) addToQueue(queuedFrom.current, true); // the strip keeps waiting
         else {
-          backToBox(you, id, true); // your message is older than anything else of its turn
+          backToBox(you, id, 0); // your message is older than anything else of its turn
           setBusy(true);
         }
       } else {
-        if (kind === "text_too_long" && boxState.current.text === "") backToBox(you, id, true);
+        if (kind === "text_too_long" && boxState.current.text === "") backToBox(you, id, 0);
         update((t) => ({ ...t, state: "error", kind }));
       }
     }
@@ -307,7 +309,7 @@ export function App({ api }: { api: Api }) {
         addToQueue([{ turn: s.id, text: s.text }], true);
       } else {
         // Stop won, the turn failed, or Codex refused it: back in the box, never dropped
-        backToBox(s.text, s.id);
+        backToBox(s.text, s.id, key);
         if (kind !== "not_running" && kind !== "stopping" && (running || done)) setNotice("steer_back");
       }
     }
@@ -502,7 +504,7 @@ export function App({ api }: { api: Api }) {
     if (q === null) return;
     const parts = queueParts.current;
     clearQueue();
-    for (const x of parts) backToBox(x.text, x.turn); // each line under the turn it came from
+    queueToBox(parts);
     box.current?.focus();
   };
   const steerQueue = () => {

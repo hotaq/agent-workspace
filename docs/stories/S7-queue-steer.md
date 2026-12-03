@@ -48,6 +48,11 @@ While Codex is still answering, the owner can type the next message and either *
 - Security's low note: put-back text you edit drops out of the list at once (`edited`), along with everything after it. Typing after it keeps the list.
 - Seeded test covering every order of events: 2–3 turns, each with a queue, a steer and a strip ↳. The results are ok, `not_running`, `stopping` or `rpc`, delivered during the turn, after a later turn, or at the end. Each turn ends done, stopped, done after Stop, timeout or `busy`. 250 seeds run in CI (fixed start seed; a failure prints its seed and plan). 20,000 seeds were run once on the Mac. The one rule checked: put-back text is in turn order, nothing is lost, nothing is sent by itself, and the draft is last.
 
+## Review round 6 (Tester at cd7b343)
+- Two steers in one turn: the second was refused (`rpc`) before Stop, and the first settled `stopping` after the turn ended. The box read second, first. Text was numbered when it came back, not when it was sent.
+- Every block now goes back by (turn, place in the turn). The place is the turn's own message first, then its steers by the order you sent them (the steer key), then its queue lines. The draft stays last.
+- The seeded test now sends 0–3 steers per turn. Results that come during a turn arrive in random order, and the test checks order by (turn, place). It catches each of the four ways to break this (both steer paths ordered by arrival, queue lines mixed with steers, the message not first). 250 seeds run in CI; 20,000 were run once on the Mac.
+
 ## Numbers
 | Measure | main (e9b23fe) | this branch | Source |
 |---|---|---|---|
@@ -56,8 +61,8 @@ While Codex is still answering, the owner can type the next message and either *
 | App binary (release) | 3,552,176 B (the S6 build) | 3,568,784 B | `ls -l target/release/agent-workspace` |
 | Release build | — | 42 s wall, peak RSS 1.06 GB (incremental) | `/usr/bin/time -l` |
 | Rust tests | 44 | 64 | `cargo test` |
-| Web tests | 110 | 167 (one is the seeded test: 250 orders per run) | `vitest run` |
-| Mutation checks | — | Rust 15/15, web 23/24 killed (the one left is equivalent: see PR); round 5: 14/16 killed (2 equivalent: a `not_running` steer's turn is always the latest one there, and a queue send that fails can't happen after the checks before it) | see PR |
+| Web tests | 110 | 168 (one is the seeded test: 250 orders per run) | `vitest run` |
+| Mutation checks | — | Rust 15/15, web 23/24 killed (the one left is equivalent: see PR); round 6: 4/4 killed; round 5: 14/16 killed (2 equivalent: a `not_running` steer's turn is always the latest one there, and a queue send that fails can't happen after the checks before it) | see PR |
 
 ## Tasks
 - [x] Rust: `Conversation::steer`, reply routing in the reader thread, `parts`, `TurnSteer*` schema files, fake app-server `turn/steer`
@@ -187,7 +192,7 @@ New screen state (in refs, so the order of results never depends on when React r
 | `chat_steer` resolves | | the block stays (`data-pending` removed); the answer goes on below it in a new part | — |
 | `chat_steer` rejects `not_running` | the turn still runs, or it ended `done` | the block is removed; its text goes to the **front** of the queue (new line) | — |
 | `chat_steer` rejects `stopping` (or anything after Stop) while the turn runs | | the block is removed; the text is held until the turn ends | — |
-| the turn ends stopped / error / done-after-Stop | | once none of its steers is in flight: steers (in the order sent), then the queue, then what the box held, blank lines between. Kept per turn: a later turn that ends first goes back at once and never overwrites an earlier turn's text. Each turn's text is placed by turn number (after text already put back for earlier turns, before later ones), so the box always reads oldest turn first, then the draft, whatever order results came in. If you edited or sent that text, it no longer counts and new text simply goes first | — |
+| the turn ends stopped / error / done-after-Stop | | once none of its steers is in flight: steers (in the order sent), then the queue, then what the box held, blank lines between. Kept per turn: a later turn that ends first goes back at once and never overwrites an earlier turn's text. Each block is placed by (turn, place in the turn: its message, then its steers by the order sent, then its queue lines), whatever order results came in, so the box always reads oldest turn first, then the draft, whatever order results came in. If you edited or sent that text, it no longer counts and new text simply goes first | — |
 | `chat_steer` rejects another kind (`rpc`, `timeout`, `process_died`, …) | the turn runs or ended `done` | as above, plus the hint "แทรกไม่ได้ ข้อความกลับมาอยู่ในกล่องแล้ว"; the queue is untouched | — |
 | Tab | `working`, box has text, no Shift, not composing, the joined queue ≤ 64 KB | the text joins the queue on a new line; box cleared; status says "ต่อคิวแล้ว" to screen readers | — |
 | Tab | otherwise | focus moves as usual (no trap) | — |

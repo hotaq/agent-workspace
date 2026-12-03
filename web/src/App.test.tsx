@@ -1598,7 +1598,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     expect(q).toEqual([{ turn: 1, text: "S1\nQ1" }, { turn: 2, text: "Q2" }]);
   });
 
-  test("every order of events in 2–3 turns (seeded): put-back text in turn order, nothing lost, nothing sent by itself", async () => {
+  test("every order of events in 2–3 turns (seeded): put-back text by (turn, order sent), nothing lost, nothing sent by itself", async () => {
     // mulberry32: a fixed seed, so a failure always comes back the same way (the seed is in the message)
     const random = (seed: number) => () => {
       seed = (seed + 0x6d2b79f5) | 0;
@@ -1613,7 +1613,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
       const N = 2 + Math.floor(r() * 2);
       const plans = Array.from({ length: N }, () => ({
         queue: r() < 0.6,
-        steer: pick([null, "ok", "not_running", "stopping", "rpc"] as const),
+        steers: Array.from({ length: pick([0, 1, 2, 2, 3]) }, () => pick(["ok", "not_running", "stopping", "rpc"] as const)),
         strip: pick([null, null, "ok", "not_running", "rpc"] as const),
         end: pick(["done", "stopped", "stopDone", "timeout", "busy"] as const),
       }));
@@ -1624,6 +1624,16 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
       }
       await ready();
       const origin = new Map<string, number>(); // token → the turn it was typed in
+      // token → its place within the turn: 0 the turn's message, 1 a steer (`rank` = the order sent), 2 a queue line
+      const kind = new Map<string, number>();
+      const rank = new Map<string, number>();
+      let sentCount = 0;
+      const tokens = (text: string) => text.split(/\n+/).filter(Boolean);
+      const mark = (text: string, turn: number, k: number) => {
+        const n = ++sentCount;
+        for (const t of tokens(text)) (origin.set(t, turn), kind.set(t, k), rank.set(t, k === 1 ? n : 0));
+      };
+      const stripNow = () => (strip() ? tokens($(".q-edit")!.textContent!.replace("รอส่ง · ", "")) : []);
       const userSent = new Set<string>(); // tokens you sent yourself (not by the app)
       const busySends = new Set<number>(); // chat_send calls (by index) that got busy
       const accepted = new Set<string>(); // texts of accepted steers
@@ -1637,11 +1647,14 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
           accepted.add(text);
           await act(async () => list.splice(at, 1)[0].resolve({ turn: 1, after: 1 }));
         } else await tauri.reject("chat_steer", result, at);
+        const queued = stripNow();
+        for (const t of tokens(text)) if (queued.includes(t)) (kind.set(t, 2), rank.set(t, 0)); // went to the queue
       };
+      let during: { text: string; result: string }[] = [];
       const steerNow = async (text: string, result: string, i: number) => {
-        // delivered during the turn, after it, or at the very end
+        // delivered during the turn (in any order, before it ends), after a later turn, or at the very end
         const when = Math.floor(r() * (N - i + 1)) - 1; // -1 = during
-        if (when < 0) await settleSteer(text, result);
+        if (when < 0) during.push({ text, result });
         else later.push({ text, result, after: i + when });
       };
       const deliverAfter = async (i: number) => {
@@ -1652,29 +1665,37 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
         if (status() === "Codex · พร้อม") {
           // you send turn i; what came back into the box goes with it (your choice, so it is yours)
           const before = box().value;
-          before.split(/\n+/).filter(Boolean).forEach((t) => (userSent.add(t), origin.set(t, i))); // now part of turn i
-          origin.set(`U${i}`, i);
+          tokens(before).forEach((t) => userSent.add(t)); // now part of turn i's message
+          mark(`${before}\nU${i}`, i, 0);
           await type(before === "" ? `U${i}` : `${before}\n\nU${i}`);
           await key(box(), { key: "Enter" });
         }
         if (status() !== "Codex · กำลังทำงาน") continue;
         await tauri.piece("m1", "x");
         if (p.queue && box().value === "") {
-          origin.set(`Q${i}`, i);
+          mark(`Q${i}`, i, 2);
           await type(`Q${i}`);
           await key(box(), { key: "Tab" });
         }
         if (p.strip && strip() && !$<HTMLButtonElement>(".q-act")!.disabled) {
           const text = $(".q-edit")!.textContent!.replace("รอส่ง · ", "");
-          text.split(/\n+/).filter(Boolean).forEach((t) => origin.set(t, i)); // you sent it into turn i: part of it now
+          mark(text, i, 1); // you sent it into turn i as a steer: part of it now
           await click($(".q-act"));
           await steerNow(text, p.strip, i);
         }
-        if (p.steer && box().value === "") {
-          origin.set(`S${i}`, i);
-          await type(`S${i}`);
+        for (const [n, result] of p.steers.entries()) {
+          if (box().value !== "") break;
+          const text = `S${i}${"abc"[n]}`;
+          mark(text, i, 1);
+          await type(text);
           await key(box(), { key: "Enter" });
-          await steerNow(`S${i}`, p.steer, i);
+          await steerNow(text, result, i);
+        }
+        const now = during;
+        during = [];
+        while (now.length > 0) {
+          const x = now.splice(Math.floor(r() * now.length), 1)[0];
+          await settleSteer(x.text, x.result);
         }
         const call = sends().length - 1;
         if (p.end === "stopped" || p.end === "stopDone") await key(box(), { key: "Escape" });
@@ -1704,11 +1725,28 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
         if (token.startsWith("U") || userSent.has(token) || !["stopped", "stopDone", "timeout"].includes(end)) continue;
         expect(sent.includes(token), `${token} was sent by itself after its turn ended ${end} · ${why}`).toBe(false);
       }
-      const back = boxTokens.filter((t) => t !== "D").map((t) => origin.get(t) ?? -1);
-      expect(back, `box order ${boxTokens.join(" | ")} · ${why}`).toEqual([...back].sort((a, z) => a - z));
+      const at = (t: string) => [origin.get(t) ?? -1, kind.get(t) ?? -1, rank.get(t) ?? -1];
+      const back = boxTokens.filter((t) => t !== "D").map(at);
+      const byOrder = (a: number[], z: number[]) => a[0] - z[0] || a[1] - z[1] || a[2] - z[2];
+      expect(back, `box order ${boxTokens.join(" | ")} · ${why}`).toEqual([...back].sort(byOrder));
       if (boxTokens.includes("D")) expect(boxTokens.at(-1), why).toBe("D");
     }
   }, 120_000);
+
+  test("second steer refused (rpc) before Stop, first settles stopping after the turn ended: first, second, queue, draft (Tester round 5)", async () => {
+    await working();
+    await type("queue");
+    await key(box(), { key: "Tab" });
+    await sendText("first");
+    await sendText("second");
+    await type("draft");
+    await tauri.reject("chat_steer", "rpc", 1); // the second comes back first
+    expect(box().value).toBe("second\n\ndraft");
+    await key(box(), { key: "Escape" });
+    await tauri.reject("chat_send", "stopped");
+    await tauri.reject("chat_steer", "stopping");
+    expect(box().value).toBe("first\n\nsecond\n\nqueue\n\ndraft");
+  });
 
   test("two steers back after Stop keep the order they were sent in, whatever order they settle", async () => {
     await working();

@@ -103,16 +103,26 @@ Today each `Conversation` owns its own app-server and folder, and `send` reads t
     - a `threadId` with no chat → dropped
 - **Chat** (one per open thread, keyed by thread id): today's turn state (one turn at a time per chat), with send, steer and stop unchanged. Many chats can run turns at once.
 - **Folder:** `<app data>/codex-chats` with mode 0700.
-  - On every start it is created if missing. Its realpath must be a folder owned by the user, with mode 0700 and **empty**; otherwise the app refuses to start.
+  - On every start it is created if missing. Its realpath must be a folder owned by the user, with mode 0700 and **empty**.
+  - Otherwise the hub does not start: error kind `unsafe_folder`, with `path` (the folder) and a fix the owner can do, for example "โฟลเดอร์ … ต้องว่าง ย้ายไฟล์ในนั้นออกแล้วเปิดแอปใหม่" (wording: UX/UI). The check runs before Codex starts.
+  - Rust test: a file in the folder → `unsafe_folder`, and the fake app-server receives no `thread/*` request (not even a start).
   - Every `thread/start`, `thread/resume` and `thread/list` uses that realpath.
 - **Opening an id from the screen:**
   1. The id must be a UUID (`^[0-9a-f]{8}-…$`, lower case).
   2. It must be in `thread/list cwd=<folder>`. This list is always checked first and is never skipped. It avoids reading or resuming another thread: because resume rewrites the cwd, resuming a CLI thread would pull it into our list.
+     - Rust pages through `thread/list` (100 a page, following `nextCursor`) until it finds the id or there are no more pages. It never decides "not ours" from page 1 alone.
+     - It never decides "ours" from a list read before this app start. A fresh scan runs on every `chat_open` of a chat that is not loaded. The only memory it may use is the ids this hub made itself with `thread/start` in this run.
+     - Fake-server test: 120 chats in the app folder plus CLI chats elsewhere. The oldest chat (page 2) opens; a CLI id is `not_ours` after all pages; a page that fails gives `timeout`/`process_died`, never `not_ours`.
   3. Then `thread/resume { threadId, cwd, sandbox: "read-only", approvalPolicy: "never", excludeTurns: true }`, with no `config`.
   4. Rust checks the response: `approvalPolicy == "never"`, sandbox `readOnly` with no network, and `cwd` == folder. Anything else closes the thread and returns `unsafe`.
   5. Then `thread/turns/list itemsView=full`, paged oldest-first, up to 200 turns. Longer chats show the latest 200 in S8.
 - **A chat that is already loaded** (it answers in the background, or was opened before) is never resumed again. Its state is already in the screen.
 - **Unloading:** a chat is closed in Codex (`thread/unsubscribe`) when it is idle and not open. The hub then keeps at most the open chat plus the chats that are answering.
+- **Screen cap:** the screen also keeps the turns of at most **5** chats.
+  - Beyond that, the least recently opened chat that is idle and not open drops its turns and becomes `loaded: false`; the next open reloads it from Codex.
+  - Dropping never loses the owner's text: draft, queue, give-back blocks and the last error stay in its state.
+  - A chat that is answering is never dropped.
+  - The PR measures memory (app + Codex) with 1, 3 and 6 chats opened.
 
 New and changed commands. Every event and result carries `chat` (the thread id) and `turn`; turn numbers are unique across the app, so a late event can never land in another chat:
 
@@ -159,6 +169,7 @@ X is the chat the event belongs to; Y is any other chat. "Open" or "background" 
 | `chat_open` fails `missing` | "เปิดแชตนี้ไม่ได้"; the row is removed | the row is removed | unchanged |
 | `chat_open` fails (other) | "เปิดแชตนี้ไม่ได้" + ลองอีกครั้ง | not drawn | unchanged |
 | **Codex dies** (`process_died` on each running chat) | S4 copy; text back in X's box | the same in X's state; the row's ■ ends | Y running: the same. Y idle: becomes `loaded: false`; the next open or send resumes it |
+| X's queued send fails after `done` (`busy`, `process_died`, or any other error) | the queued text goes back into X's box with the S7 notice | the same, into X's draft with the S7 notice, shown when the owner opens X; the row shows X's error mark (open question 1) | unchanged |
 | send in X after Codex died | Rust restarts the hub, resumes X, then sends: one `chat_send` from the screen; it waits as `waiting` | — | Y stays not loaded until opened |
 | new chat X, no message, switch away | X is dropped from `chats` (Codex never saved it) | — | — |
 | window closes / app quits | `chat_close`: running turns are saved by Codex as `interrupted`; queue and drafts are lost (as S4/S7) | the same | the same |
@@ -172,11 +183,15 @@ X is the chat the event belongs to; Y is any other chat. "Open" or "background" 
 - **Property 2 (S7 invariants, per chat):**
   - every typed text ends in exactly one place: sent, queue, box or shown steer
   - the queue never sends after a non-`done` ending
+  - a failed queued send puts its text back into that chat's draft, never into another chat's
 - **Property 3:** a payload for chat X never changes Y; an unknown chat is dropped.
+- **Property 4 (cap):** at most 5 chats keep turns. A dropped chat still has its draft, queue, give-back blocks and error, and reopening it shows Codex's saved turns.
 - Rounds: 250 in CI, 20,000 on the Mac. Round 1 runs from the first commit, as asked.
 - Rust: fake app-server tests for the hub:
   - two threads' lines interleaved go to the right chats
   - a crash ends every running chat once
+  - `unsafe_folder` sends no `thread/*` request
+  - the ownership scan follows `nextCursor` over 120 chats
   - `chat_open` refuses a bad id, a foreign id (a CLI thread made by the fake: its cwd is elsewhere), a missing file, and an unsafe resume reply
 
 ### Open questions for UX/UI or the owner

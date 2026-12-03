@@ -43,7 +43,7 @@ While Codex is still answering, the owner can type the next message and either *
 | Release build | — | 42 s wall, peak RSS 1.06 GB (incremental) | `/usr/bin/time -l` |
 | Rust tests | 44 | 64 | `cargo test` |
 | Web tests | 110 | 153 | `vitest run` |
-| Mutation checks | — | Rust 15/15, web 25/26 killed (one equivalent: see PR) | see PR |
+| Mutation checks | — | Rust 15/15, web 23/24 killed (the one left is equivalent: see PR) | see PR |
 
 ## Tasks
 - [x] Rust: `Conversation::steer`, reply routing in the reader thread, `parts`, `TurnSteer*` schema files, fake app-server `turn/steer`

@@ -260,7 +260,7 @@ export function App({ api }: { api: Api }) {
     const e = endings[id];
     return e && id !== openId && e.seq > (seen[id] ?? 0) ? e.kind : null;
   };
-  const anyMark = rows.some((r) => markOf(r.chat) !== null);
+  const anyMark = rows.some((r) => markOf(r.chat) !== null && phases[paneByChat.get(r.chat)?.key ?? ""] !== "working");
   const groups: [string, ChatRow[]][] = [];
   for (const r of rows) {
     const g = chatGroup(r.updatedAt, now);
@@ -272,9 +272,9 @@ export function App({ api }: { api: Api }) {
   const toolbar = (
     <>
       {(!listShown || narrow) && (
-        <button type="button" className="icon list-toggle" aria-label="รายการแชต" aria-expanded={listShown} onClick={() => setListShown((v) => !v)} title="รายการแชต (⌘\)">
+        <button type="button" className="icon list-toggle" aria-label={anyMark ? "แชตที่บันทึกไว้ · มีแชตที่ตอบเสร็จ" : "แชตที่บันทึกไว้"} aria-expanded={listShown} onClick={() => setListShown((v) => !v)} title="แชตที่บันทึกไว้ (⌘\)">
           <span aria-hidden="true">☰</span>
-          {anyMark && <span className="dot"><span className="sr">มีแชตที่มีคำตอบใหม่</span></span>}
+          {anyMark && <span className="dot" aria-hidden="true" />}
         </button>
       )}
       {(!listShown || narrow) && (
@@ -321,10 +321,20 @@ export function App({ api }: { api: Api }) {
                     <li key={r.chat}>
                       <button type="button" className="row" aria-current={r.chat === openId ? "true" : undefined} onClick={() => show(r.chat, r.title)}>
                         <span className="title">{r.title || "แชต"}</span>
+                        {/* design/S8-saved-chats/answers.md 1: answering wins over a mark (a queue sending in the background) */}
                         <span className="meta">
-                          {working ? <span className="working">■ กำลังทำงาน</span> : <span className="time">{chatTime(r.updatedAt, now)}</span>}
-                          {mark === "done" && <span className="row-mark done" aria-label="มีคำตอบใหม่">●</span>}
-                          {mark === "error" && <span className="row-mark error" aria-label="ตอบไม่สำเร็จ">■</span>}
+                          {working ? (
+                            <>
+                              <span className="row-mark working" aria-hidden="true">■</span> กำลังทำงาน
+                            </>
+                          ) : mark ? (
+                            <>
+                              <span className={`row-mark ${mark}`} aria-hidden="true">{mark === "done" ? "●" : "■"}</span>{" "}
+                              <span className={`why ${mark}`}>{mark === "done" ? "ตอบเสร็จ" : "ตอบไม่สำเร็จ"}</span> · <span className="time">{chatTime(r.updatedAt, now)}</span>
+                            </>
+                          ) : (
+                            <span className="time">{chatTime(r.updatedAt, now)}</span>
+                          )}
                         </span>
                       </button>
                     </li>

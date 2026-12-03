@@ -100,7 +100,11 @@ function dom(host: HTMLElement) {
   const rowOf = (title: string) => rowsShown().find((b) => b.querySelector(".title")?.textContent === title) ?? null;
   const pane = (chat?: string) => (chat === undefined ? $("section.pane:not([hidden])") : $(`section.pane[data-chat="${chat}"]`));
   const boxOf = (chat?: string) => pane(chat)!.querySelector("textarea")!;
-  const marks = () => rowsShown().flatMap((b) => (b.querySelector(".row-mark") ? [`${b.querySelector(".title")!.textContent}:${b.querySelector(".row-mark")!.textContent}`] : []));
+  /** Rows with ● or ■ ตอบไม่สำเร็จ (not ■ กำลังทำงาน) */
+  const marks = () => rowsShown().flatMap((b) => {
+    const m = b.querySelector(".row-mark.done, .row-mark.error");
+    return m ? [`${b.querySelector(".title")!.textContent}:${m.textContent}`] : [];
+  });
   return { $, rowsShown, rowOf, pane, boxOf, marks };
 }
 
@@ -288,7 +292,7 @@ describe("background answering and marks", () => {
     await hub.resolve("chat_send", "a", "answer A");
     expect(marks()).toEqual(["a:●"]);
     expect(rowOf("a")!.textContent).not.toContain("กำลังทำงาน");
-    expect(rowOf("a")!.querySelector(".row-mark")!.getAttribute("aria-label")).toBe("มีคำตอบใหม่");
+    expect(rowOf("a")!.querySelector(".meta")!.textContent).toBe("● ตอบเสร็จ · 15:00"); // words, not only a mark (answers.md 1)
     await click(rowOf("a"));
     expect(hub.count("chat_open")).toBe(2); // loaded: no second open
     expect(marks()).toEqual([]);
@@ -303,6 +307,7 @@ describe("background answering and marks", () => {
     await hub.resolve("chat_open", "b");
     await hub.reject("chat_send", "a", "turn_failed");
     expect(marks()).toEqual(["a:■"]);
+    expect(rowOf("a")!.querySelector(".meta")!.textContent).toBe("■ ตอบไม่สำเร็จ · 15:00"); // sent at 15:00
     await click(rowOf("a"));
     await send(boxOf("a"), "q2");
     await click(boxOf("a").parentElement!.querySelector("button.stop"));
@@ -344,7 +349,7 @@ describe("background answering and marks", () => {
   });
 
   test("process_died in a background chat: its text goes back to its own box; the dot on the list button when the list is hidden", async () => {
-    const { hub, rowOf, boxOf, marks, $ } = await twoChats();
+    const { hub, rowOf, boxOf, marks, pane, $ } = await twoChats();
     await send(boxOf("a"), "lost question");
     await click(rowOf("b"));
     await hub.resolve("chat_open", "b");
@@ -354,7 +359,8 @@ describe("background answering and marks", () => {
     expect(marks()).toEqual(["a:■"]);
     await key(window, { key: "\\", metaKey: true });
     expect($("nav")).toBeNull();
-    expect($("header .list-toggle .dot")).not.toBeNull();
+    expect(pane()!.querySelector("header .list-toggle .dot")).not.toBeNull();
+    expect(pane()!.querySelector("header .list-toggle")!.getAttribute("aria-label")).toBe("แชตที่บันทึกไว้ · มีแชตที่ตอบเสร็จ");
     await click($("header .list-toggle"));
     expect($("nav")).not.toBeNull();
   });
@@ -624,7 +630,12 @@ describe("S8 seeded orders on the screen", () => {
         expect(shown(all, c)).not.toContain("GHOST");
       }
       // property 5: marks exactly as the rule says, on the order that really happened
-      const want = [...marksAtEnd(all.log, chats)].sort();
+      // a chat answering again (its queue sent in the background) shows ■ กำลังทำงาน instead (answers.md 1)
+      const want = [...marksAtEnd(all.log, chats)].filter((c) => !all.hub.has("chat_send", c)).sort();
+      for (const c of chats) {
+        const meta = dom(all.host).rowOf(c)?.querySelector(".meta")?.textContent ?? "";
+        expect(meta.includes("กำลังทำงาน"), why(order.length, `working ${c}`)).toBe(all.hub.has("chat_send", c) && dom(all.host).rowOf(c) !== null);
+      }
       const got = dom(all.host).marks().map((m) => m.split(":")[0]).sort();
       expect(got, why(order.length, `marks; log ${JSON.stringify(all.log)}`)).toEqual(want);
       marked += want.length;

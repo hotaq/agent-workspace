@@ -158,14 +158,14 @@ textarea:disabled { cursor: not-allowed; }
 .row[aria-current="true"] { background: var(--surface); }
 .row .title { width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .meta { display: flex; gap: 6px; font-size: var(--text-small); color: var(--ink-2); }
-.row-mark.done { color: var(--ink); }
+.row-mark.done, .why.done { color: var(--ink); }
 .row-mark.error { color: var(--err); }
 .list-note { margin: 14px 10px; font-size: var(--text-meta); color: var(--ink-2); }
 .list-note p { margin: 0 0 8px; }
 .chats .more { margin: 12px 10px; }
 header .icon { align-self: center; width: var(--control); height: var(--control); flex: none; border-radius: var(--r-action); background: transparent; color: var(--ink); position: relative; }
 header .icon:hover { background: var(--outline-hover); }
-header .dot { position: absolute; top: 9px; right: 9px; width: var(--status-mark); height: var(--status-mark); border-radius: 50%; background: var(--ink); }
+header .dot { position: absolute; top: 7px; right: 7px; width: var(--status-mark); height: var(--status-mark); border-radius: var(--r-round); background: var(--ink); box-shadow: 0 0 0 2px var(--bg); }
 .chat-name { min-width: 0; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .opening { color: var(--ink-2); }
 /* ≤ 560 px: the list is a drawer over the chat */

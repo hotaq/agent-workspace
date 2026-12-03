@@ -31,6 +31,31 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  e2e:
+    # Layout checks in a real engine (WebKit, the engine of the app's webview): the built page with a fake Tauri bridge
+    name: e2e (WebKit layout)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Playwright version (pinned in package.json)
+        id: pw
+        run: echo "version=$(node -p "require('./package.json').devDependencies['@playwright/test']")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-webkit-${{ runner.os }}-${{ steps.pw.outputs.version }}
+      # the browser comes from the cache when it hits; its system libraries are installed every run
+      - run: npx playwright install --with-deps webkit
+      - run: npm run e2e
+
   rust:
     name: rust (check, test)
     runs-on: ubuntu-24.04

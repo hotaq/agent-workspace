@@ -25,3 +25,7 @@ logs/
 
 # Tauri build output (regenerated on every build)
 src-tauri/gen/
+
+# Playwright output
+test-results/
+playwright-report/

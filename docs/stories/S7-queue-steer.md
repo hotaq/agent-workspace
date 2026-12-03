@@ -1,6 +1,6 @@
 # S7: Queue or steer while Codex answers
 
-Status: review · Owner: UX/UI (interaction design), Dev 2 (logic and working markup) · PR: #37 (design), #38 (logic notes), code PR below · Plan step: 7
+Status: done · Owner: UX/UI (interaction design), Dev 2 (logic and working markup) · PR: #37 (design), #38 (logic notes), #40 (code) · Plan step: 7
 
 ## Goal
 While Codex is still answering, the owner can type the next message and either **queue** it (sent by itself when the current answer ends) or **steer** the current answer (added to the turn that is running, through Codex `turn/steer`). Today Enter does nothing while Codex works.
@@ -71,6 +71,13 @@ While Codex is still answering, the owner can type the next message and either *
 - [x] Mutation checks: Rust and web (numbers in the PR)
 - [x] Real run on the Mac and screenshots at 800 and 420 px
 - [ ] Reviews: Tester, Security, UX/UI (results go to Engineering Lead)
+
+## Reviews
+| Reviewer | Result | Commit | Link |
+|---|---|---|---|
+| Tester | pass in round 6 (rounds 1–5 found ordering and lost-queue bugs, all fixed with tests) | 1e3fe63 | PR #40 comment 7369118724 |
+| Security | pass in round 6 (rounds 1–2: stop vs done, turn-bound steer, overwritten give-back) | 1e3fe63 | PR #40 comments by Engineering Lead for Security |
+| UX/UI | pass at f243e9e; later rounds changed no CSS, classes, aria or titles | f243e9e | PR #40 comments |
 
 ## Logic notes (Dev 2, answers to questions 3, 4 and 6; no code yet)
 Sources: `codex app-server generate-json-schema` of the pinned Codex 0.169.0 (`v2/TurnSteerParams.json`, `v2/TurnSteerResponse.json`), and one real run against Codex 0.169.0 on the Mac (2026-12-03), with the app's own safe settings: `docs/probes/s7-steer-probe.py`, output in `docs/probes/s7-steer-probe.log` (6 turns, 17 s, no process left).
@@ -225,3 +232,4 @@ Tester, UX/UI, Security (new request sent to the Codex process).
 - 2026-12-03: Dev 2 logic notes (questions 3, 4, 6), a state machine draft and one real `turn/steer` run against Codex 0.169.0 (`docs/probes/`)
 - 2026-12-03: owner chose option B, one queue, back to the box on stop; one-line queued strip with a bare ↳ steer icon (PR #37 at 6558b60). S7 → ready. Dev 2 builds logic + working markup; UX/UI styles in the next PR.
 - 2026-12-03: code (Rust, Tauri, screen) with tests and mutation checks → review
+- 2026-12-03: Tester and Security passed at 1e3fe63, UX/UI review at f243e9e still holds; PR #40 merged (S7 → done). Retro: `retro/2026-12-03-s7-queue-steer.md`.

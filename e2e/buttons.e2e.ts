@@ -71,16 +71,19 @@ async function checkRound(page: Page, sel: string, what: string) {
       const e = document.elementFromPoint(x, y);
       return !!e && (e === el || el.contains(e));
     };
-    const ring = Array.from({ length: 16 }, (_, i) => hits(cx + (r.width / 2 - 3) * Math.cos((i * Math.PI) / 8), cy + (r.height / 2 - 3) * Math.sin((i * Math.PI) / 8)));
-    const corners = [[r.left + 2, r.top + 2], [r.right - 2, r.top + 2], [r.left + 2, r.bottom - 2], [r.right - 2, r.bottom - 2]].map(([x, y]) => hits(x, y));
+    // the circle's own edge, all the way round: 1.5 px inside takes clicks, 1.5 px outside does not. Between a circle
+    // and any other shape in the same 40×40 box (a rounded square, a smaller circle) one of the two rings differs.
+    const ring = (d: number) => Array.from({ length: 16 }, (_, i) => hits(cx + d * Math.cos((i * Math.PI) / 8), cy + d * Math.sin((i * Math.PI) / 8)));
+    const inside = ring(r.width / 2 - 1.5);
+    const outside = ring(r.width / 2 + 1.5);
     const past = [[cx, r.top - 1], [cx, r.bottom + 1], [r.left - 1, cy], [r.right + 1, cy]].map(([x, y]) => hits(x, y));
-    return { w: r.width, h: r.height, center: hits(cx, cy), ring, corners, past };
+    return { w: r.width, h: r.height, center: hits(cx, cy), inside, outside, past };
   });
   expect(Math.abs(m.w - SIZE), `${what}: width ${m.w}`).toBeLessThanOrEqual(NEAR);
   expect(Math.abs(m.h - SIZE), `${what}: height ${m.h}`).toBeLessThanOrEqual(NEAR);
   expect(m.center, `${what}: the center takes the click`).toBe(true);
-  expect(m.ring, `${what}: all of the circle takes clicks`).toEqual(Array(16).fill(true));
-  expect(m.corners, `${what}: the corners outside the circle do not (it is round)`).toEqual([false, false, false, false]);
+  expect(m.inside, `${what}: all of the circle takes clicks, right to its edge`).toEqual(Array(16).fill(true));
+  expect(m.outside, `${what}: nothing just outside the circle does (it is a circle, not a rounded square)`).toEqual(Array(16).fill(false));
   expect(m.past, `${what}: nothing past its edge takes its clicks`).toEqual([false, false, false, false]);
 }
 

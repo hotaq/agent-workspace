@@ -5,8 +5,52 @@
 export type ErrorPayload = { kind: string; message: string; turn?: number };
 /** Each `chat_send` gets the next turn number from Rust (1, 2, …); its result and all its events carry it */
 export type PiecePayload = { turn: number; item: string; text: string };
-/** What `chat_send` resolves with */
-export type Answer = { turn: number; text: string };
+/** What `chat_send` resolves with: `parts` are the turn's agent messages in order (S7: more than one after a
+ *  steer); `text` is the last one */
+export type Answer = { turn: number; text: string; parts?: string[] };
+
+/** A turn's content in order: one answer part per Codex agent message (`item`), and your steers where you sent them */
+export type Seg = { kind: "answer"; item: string; text: string } | { kind: "steer"; key: number; text: string; pending: boolean; after?: number };
+
+/** A piece is a delta of its item; a new item starts a new part */
+export function addPiece(segs: Seg[], item: string, text: string): Seg[] {
+  for (let i = segs.length - 1; i >= 0; i--) {
+    const s = segs[i];
+    if (s.kind === "answer" && s.item === item) return segs.map((x, j) => (j === i ? { ...s, text: s.text + text } : x));
+  }
+  return [...segs, { kind: "answer", item, text }];
+}
+
+/** At `done`: the answer becomes Rust's parts, in Rust's order (pieces may have come late, or not at all).
+ *  A steer goes before part `after` (Rust's count of messages before it); a steer Rust has not placed yet keeps
+ *  its place among the shown text. */
+export function applyParts(segs: Seg[], parts: string[]): Seg[] {
+  const steers: { s: Seg; at: number }[] = [];
+  let shown = 0;
+  for (const s of segs) {
+    if (s.kind === "answer") shown += s.text === "" ? 0 : 1;
+    else steers.push({ s, at: Math.min(s.after ?? shown, parts.length) });
+  }
+  const out: Seg[] = [];
+  for (let i = 0; i <= parts.length; i++) {
+    for (const x of steers) if (x.at === i) out.push(x.s);
+    if (i < parts.length) {
+      const old = segs.find((s) => s.kind === "answer" && s.item === `part-${i}` && s.text === parts[i]);
+      out.push(old ?? { kind: "answer", item: `part-${i}`, text: parts[i] });
+    }
+  }
+  return out;
+}
+
+/** The answer texts of a turn, in order (after `done`: Rust's parts) */
+export const answerParts = (segs: Seg[]) => segs.flatMap((s) => (s.kind === "answer" && s.text !== "" ? [s.text] : []));
+
+/** Codex's text of a turn (no steers): what Copy copies */
+export const answerText = (segs: Seg[]) =>
+  segs.flatMap((s) => (s.kind === "answer" && s.text !== "" ? [s.text] : [])).join("\n\n");
+
+/** `front` then `rest`, with `sep` between when both have text */
+export const joinBack = (front: string, rest: string, sep: string) => (front === "" ? rest : rest === "" ? front : `${front}${sep}${rest}`);
 
 /** The two Tauri calls the screen uses; tests pass a fake. */
 export type Api = {
@@ -63,3 +107,54 @@ export const copyText = (text: string) => navigator.clipboard.writeText(text);
 
 /** Paragraphs of an answer: split on blank lines; single line breaks stay (pre-wrap). */
 export const paragraphs = (text: string) => text.split(/\n[ \t]*\n+/).filter((p) => p !== "");
+
+/** Text put back into the text box for a turn (S7 spec 4). `seq` orders text of the same turn by when it came. */
+export type Returned = { turn: number; seq: number; text: string };
+/** The text box: put-back text first, in turn order, then what you typed. `returned` always leads `text` as typed. */
+export type BoxState = { text: string; returned: Returned[] };
+export const emptyBox: BoxState = { text: "", returned: [] };
+
+const BLANK = "\n\n";
+const joined = (r: Returned[]) => r.map((x) => x.text).join(BLANK);
+const byTurn = (a: Returned, z: Returned) => a.turn - z.turn || a.seq - z.seq;
+
+/** The one way text comes back into the box: placed by turn number among the text already put back, before
+ *  what you typed, whatever order results came in. */
+export function putBack(box: BoxState, text: string, turn: number, seq: number): BoxState {
+  if (text === "") return box;
+  const head = joined(box.returned);
+  const draft = head === "" ? box.text : box.text.slice(head.length).replace(/^\n\n/, "");
+  const returned = [...box.returned, { turn, seq, text }].sort(byTurn);
+  return { text: joinBack(joined(returned), draft, BLANK), returned };
+}
+
+/** You changed the box: put-back text you edited (and anything after it) is yours now, like what you typed. */
+export function edited(box: BoxState, value: string): BoxState {
+  const kept: Returned[] = [];
+  let head = "";
+  for (const r of box.returned) {
+    const next = joinBack(head, r.text, BLANK);
+    if (!(value === next || value.startsWith(next + BLANK))) break;
+    kept.push(r);
+    head = next;
+  }
+  return { text: value, returned: kept };
+}
+
+/** `seq` of queue lines: after every steer of their turn (steer keys count up from 1) */
+export const QUEUE_SEQ = 2 ** 40;
+
+/** A line block of the one queued message and the turn it came from (the strip shows the blocks joined by "\n") */
+export type QueuePart = { turn: number; text: string };
+
+/** `a` then `b`; blocks of the same turn next to each other become one */
+export function queueLines(a: QueuePart[], b: QueuePart[]): QueuePart[] {
+  const out: QueuePart[] = [];
+  for (const x of [...a, ...b]) {
+    if (x.text === "") continue;
+    const last = out.at(-1);
+    if (last?.turn === x.turn) out[out.length - 1] = { turn: x.turn, text: `${last.text}\n${x.text}` };
+    else out.push(x);
+  }
+  return out;
+}

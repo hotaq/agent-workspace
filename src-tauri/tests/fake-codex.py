@@ -69,6 +69,81 @@ def answer(tid, n, text):
     send({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": tid, "status": "completed", "items": []}}})
 
 
+def user_item(tid, item_id, text, client_id):
+    item = {"type": "userMessage", "id": item_id, "content": [{"type": "text", "text": text}], "clientId": client_id}
+    send({"method": "item/started", "params": {"threadId": "t1", "turnId": tid, "startedAtMs": 0, "item": item}})
+
+
+def no_turn(msg):
+    send({"id": msg["id"], "error": {"code": -32600, "message": "no active turn to steer " + SECRET}})
+
+
+def slow_turn(tid, n):
+    """A piece every 20 ms for up to 10 s, until turn/interrupt arrives. turn/steer is handled like Codex 0.169.0
+    (docs/probes/s7-steer-probe.log); a steer's text picks a test case: "ends first", "late reply", "no echo",
+    "other turn", "no reply", "odd error", "die"; any other text is accepted, shown and answered in a new agent message."""
+    steers, finish_at, ticks = [], None, ""
+    for _ in range(500):
+        if finish_at is None:
+            ticks += "tick "
+            send({"method": "item/agentMessage/delta", "params": {"threadId": "t1", "turnId": tid, "itemId": f"m{n}", "delta": "tick "}})
+        elif time.monotonic() >= finish_at:
+            break
+        try:
+            msg = read(timeout=0.02)
+        except queue.Empty:
+            continue
+        method, p = msg.get("method"), msg.get("params", {})
+        if method == "turn/interrupt" and p == {"threadId": "t1", "turnId": tid}:
+            reply(msg, {})
+            send({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": tid, "status": "interrupted", "items": []}}})
+            return
+        if method != "turn/steer":
+            continue
+        assert p["threadId"] == "t1" and p["input"][0]["type"] == "text", p
+        text = p["input"][0]["text"]
+        if p.get("expectedTurnId") != tid:
+            send({"id": msg["id"], "error": {"code": -32600, "message": f"expected active turn id `{p.get('expectedTurnId')}` but found `{tid}`"}})
+        elif text == "ends first":  # the turn ends before the steer arrives
+            finish(tid, n, ticks, [])
+            no_turn(msg)
+            return
+        elif text == "late reply":  # the reply comes after the turn ended, with no item: the steer was not used
+            finish(tid, n, ticks, [])
+            reply(msg, {"turnId": tid})
+            return
+        elif text == "other turn":  # a reply that names another turn (never seen; the app must not trust it)
+            reply(msg, {"turnId": "other"})
+        elif text == "no echo":  # accepted, never shown
+            reply(msg, {"turnId": tid})
+            finish(tid, n, ticks, [])
+            return
+        elif text == "no reply":
+            pass
+        elif text == "odd error":
+            send({"id": msg["id"], "error": {"code": -32603, "message": SECRET}})
+        elif text == "die":
+            os._exit(3)
+        else:
+            reply(msg, {"turnId": tid})
+            user_item(tid, f"s{len(steers) + 1}", text, p.get("clientUserMessageId"))
+            steers.append(text)
+            # time for a second steer; "take your time" keeps the turn going 2 s (a steer must return when shown)
+            finish_at = finish_at or time.monotonic() + (2.0 if text == "take your time" else 0.2)
+    finish(tid, n, ticks, steers)
+
+
+def finish(tid, n, ticks, steers):
+    """Ends the slow turn: the ticks as one agent message, then one more answering the steers, if any.
+    Like Codex 0.169.0, the message a steer cut off is never completed: only its deltas came."""
+    if not steers:
+        send({"method": "item/completed", "params": {"threadId": "t1", "turnId": tid, "completedAtMs": 0, "item": {"type": "agentMessage", "id": f"m{n}", "text": ticks.strip() or "slow answer"}}})
+    if steers:
+        answer(tid, f"{n}s", "steered: " + " + ".join(steers))
+    else:
+        send({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": tid, "status": "completed", "items": []}}})
+
+
 def reply(req, result):
     send({"id": req["id"], "result": result})
 
@@ -79,7 +154,10 @@ def turn(req):
     tid = f"u{n}"
     if mode == "start_hang":
         time.sleep(3600)  # took turn/start but never answers it, so the client has no turn id
+    if "late id" in history[-1]:
+        time.sleep(0.5)  # turn/start answers late: a steer sent meanwhile must wait for the turn id
     reply(req, {"turn": {"id": tid, "status": "inProgress", "items": []}})
+    user_item(tid, f"i{n}", history[-1], None)  # like Codex: the turn's own message comes back as an item
     if mode == "die":
         sys.exit(3)
     if mode == "hang":
@@ -91,19 +169,8 @@ def turn(req):
         error = {"message": SECRET, "additionalDetails": SECRET, "codexErrorInfo": "usageLimitExceeded"}
         send({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": tid, "status": "failed", "items": [], "error": error}}})
         return
-    if "slow" in history[-1]:
-        # a piece every 20 ms for up to 10 s, until turn/interrupt arrives
-        for _ in range(500):
-            send({"method": "item/agentMessage/delta", "params": {"threadId": "t1", "turnId": tid, "itemId": f"m{n}", "delta": "tick "}})
-            try:
-                msg = read(timeout=0.02)
-            except queue.Empty:
-                continue
-            if msg.get("method") == "turn/interrupt" and msg["params"] == {"threadId": "t1", "turnId": tid}:
-                reply(msg, {})
-                send({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": tid, "status": "interrupted", "items": []}}})
-                return
-        answer(tid, n, "slow answer finished")
+    if "slow" in history[-1] or "late id" in history[-1]:
+        slow_turn(tid, n)
         return
     if n > 1:
         answer(tid, n, f"Turn {n}. Before this you said: {history[-2]}")
@@ -161,6 +228,8 @@ while True:
         turn(req)
     elif method == "turn/interrupt":
         reply(req, {})  # no turn running: nothing to stop
+    elif method == "turn/steer":
+        no_turn(req)  # no turn running: nothing to steer
     elif "id" not in req:
         pass  # notifications such as `initialized`
     else:

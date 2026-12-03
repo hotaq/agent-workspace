@@ -1,13 +1,14 @@
 // The chat screen (spec.md, direction "1 เธรด"). The state machine is in docs/stories/S4-chat-screen.md;
 // queue and steer while Codex answers (S7, option B) in docs/stories/S7-queue-steer.md.
 // Codex text is always rendered as React text, never as HTML.
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText } from "./chat.ts";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "./chat.ts";
 import { Copy } from "./Copy.tsx";
 import { Markdown } from "./markdown.tsx";
 
-type Phase = "starting" | "start_error" | "ready" | "working";
-type TurnState = "waiting" | "stream" | "done" | "stopped" | "error";
+export type Phase = "starting" | "start_error" | "ready" | "working";
+/** `unsaved`: a saved turn opened again that has no answer (stopped, failed, or Codex stopped) */
+type TurnState = "waiting" | "stream" | "done" | "stopped" | "error" | "unsaved";
 export type Turn = {
   id: number;
   you: string;
@@ -19,8 +20,44 @@ export type Turn = {
   /** The error's action was used (it shows once) */
   used?: boolean;
   sentAt: number;
-  /** Codex was started again just before this turn (it forgets earlier turns) */
+  /** Codex was started again just before this turn (S8: it still remembers the chat) */
   restarted?: boolean;
+};
+
+/** A saved chat's turns as the screen shows them (S8): steers where they were sent, then the answer */
+export function fromHistory(turns: HistoryTurn[]): Turn[] {
+  return turns.map((h, i) => {
+    let key = 0;
+    const segs: Seg[] = h.items.flatMap((it): Seg[] =>
+      it.kind === "steer" ? [{ kind: "steer", key: -++key, text: it.text, pending: false }] : it.kind === "answer" ? [{ kind: "answer", item: `h${i}-${key}`, text: it.text }] : [],
+    );
+    const answered = segs.some((g) => g.kind === "answer");
+    return { id: i + 1, you: h.items.find((it) => it.kind === "user")?.text ?? "", segs, state: answered ? "done" : "unsaved", sentAt: 0 };
+  });
+}
+
+/** What the chat list (S8) learns from one chat. Handlers call these; none of them reads which chat is open. */
+export type PaneHooks = {
+  /** Its phase changed (the list shows ■ กำลังทำงาน while `working`) */
+  onPhase?: (p: Phase) => void;
+  /** Stop was asked and Codex has not confirmed the turn ended yet (the list shows ■ กำลังหยุด) */
+  onStopping?: (stopping: boolean) => void;
+  /** Idle with nothing about to send (no queue, no steer in flight): Codex may unload it while it is not open */
+  onIdle?: (idle: boolean) => void;
+  /** A turn, or the queued send after it, ended: `done` or an error (not Stop, not busy) */
+  onEnding?: (kind: "done" | "error") => void;
+  /** A message was sent */
+  onSent?: (text: string) => void;
+  /** Codex took a turn of this chat (a piece came, or it ended done, stopped or failed): Codex has saved the chat,
+   *  so a new chat gets its row now (Security, #53 final round) */
+  onSaved?: () => void;
+  /** It goes away (the screen keeps a few chats only): what is in its box */
+  onKeep?: (draft: string) => void;
+  /** Whether it may go away now with nothing lost but its box text (kept by `onKeep`): idle, no queue, no steer
+   *  waiting for its result, no text held to give back, and its last turn did not end in an error */
+  onQuiet?: (quiet: boolean) => void;
+  /** It could not be opened */
+  onOpenError?: (kind: string) => void;
 };
 
 /** Follow mode is on within this distance of the end (spec 6) */
@@ -39,15 +76,25 @@ type Notice = keyof typeof NOTICE | null;
 
 const STATUS: Record<Phase, string> = { starting: "กำลังเปิด", start_error: "เปิดไม่ได้", ready: "พร้อม", working: "กำลังทำงาน" };
 
-export function App({ api }: { api: Api }) {
+/**
+ * One chat (S4 + S7). `api` is scoped to this chat: `chat_start` opens it (a new chat, or a saved one, whose saved turns
+ * come back), and every command and piece is this chat's only. `active`: it is the chat on screen; only focus and keys
+ * read it. `opening`: the name of a saved chat while it opens; `draft`: the box text it had when it last went away.
+ */
+export function ChatPane({ api, active = true, opening, draft = "", toolbar, hooks }: { api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks }) {
   const [phase, setPhaseState] = useState<Phase>("starting");
   const [startKind, setStartKind] = useState("internal");
+  const [startPath, setStartPath] = useState<string | undefined>();
+  const [slowOpen, setSlowOpen] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
-  const [text, setText] = useState("");
+  const [text, setText] = useState(draft);
+  const uid = useId(); // the window keeps several chats: ids must differ
   const [busy, setBusy] = useState(false);
   const [follow, setFollow] = useState(true);
   const [now, setNow] = useState(() => Date.now());
   const [startedAt, setStartedAt] = useState(() => Date.now());
+  /** When Stop was asked for the running turn; null when none waits for Codex to confirm */
+  const [stopAt, setStopAt] = useState<number | null>(null);
   /** The turn whose question scrolled out of view above the text you read (it sticks under the header) */
   const [reading, setReading] = useState<number | null>(null);
   /** The one queued message (S7): sent by itself after `done`; back in the box after any other ending */
@@ -92,7 +139,14 @@ export function App({ api }: { api: Api }) {
    *  came. Kept per turn, so a later turn that ends first never overwrites an earlier one's text. */
   const back = useRef(new Map<number, { texts: Map<number, string>; queue: QueuePart[] }>());
 
+  const hooksRef = useRef(hooks);
+  hooksRef.current = hooks;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  /** The next send follows a Codex that stopped: Rust starts it again and resumes the chat first */
+  const restartNext = useRef(false);
   const setPhase = (p: Phase) => {
+    if (phaseRef.current !== p) hooksRef.current?.onPhase?.(p);
     phaseRef.current = p;
     setPhaseState(p);
   };
@@ -106,7 +160,7 @@ export function App({ api }: { api: Api }) {
   const addToQueue = (add: QueuePart[], front = false) =>
     setQueueParts(front ? queueLines(add, queueParts.current) : queueLines(queueParts.current, add));
   /** The box and the text put back into it, read right away by handlers (results can come before React renders) */
-  const boxState = useRef<BoxState>(emptyBox);
+  const boxState = useRef<BoxState>(draft === "" ? emptyBox : { ...emptyBox, text: draft });
   const backSeq = useRef(0);
   const setBoxState = (b: BoxState) => {
     boxState.current = b;
@@ -158,8 +212,17 @@ export function App({ api }: { api: Api }) {
     setPhase("starting");
     setStartedAt(Date.now());
     setNow(Date.now());
-    api.invoke("chat_start").then(
-      () => {
+    api.invoke<Opened | null>("chat_start").then(
+      (opened) => {
+        if (opened && Array.isArray(opened.turns) && opened.turns.length > 0) {
+          const saved = fromHistory(opened.turns);
+          // the saved turns, unless this chat already shows turns (Codex was started again for it)
+          setTurns((ts) => (ts.length > 0 ? ts : saved));
+          nextId.current = Math.max(nextId.current, saved.length);
+        }
+        if (opened && typeof opened.lastTurn === "number" && opened.lastTurn > rustTurns.current) {
+          rustTurns.current = lastEnded.current = opened.lastTurn; // Rust numbers this chat's sends on from here
+        }
         setPhase("ready");
         const again = resendAfterStart.current;
         resendAfterStart.current = null;
@@ -169,7 +232,9 @@ export function App({ api }: { api: Api }) {
         resendAfterStart.current = null;
         if (closing.current) return;
         setStartKind(e?.kind ?? "internal");
+        setStartPath(e?.path);
         setPhase("start_error");
+        hooksRef.current?.onOpenError?.(e?.kind ?? "internal");
       },
     ).finally(() => (starting.current = false));
   };
@@ -183,6 +248,7 @@ export function App({ api }: { api: Api }) {
     currentRef.current = null;
     const stopAsked = stopping.current;
     stopping.current = false;
+    setStopAt(null);
     const update = (change: (t: Turn) => Turn | null) => updateTurn(id, change);
     const fromQueue = queuedSend.current === id;
     queuedSend.current = null;
@@ -197,6 +263,8 @@ export function App({ api }: { api: Api }) {
     if ("parts" in outcome) {
       // S7: one part per agent message, in Rust's order; steers sit where Rust saw them, so the whole answer stays
       update((t) => ({ ...t, state: "done", segs: applyParts(t.segs, outcome.parts) }));
+      hooksRef.current?.onSaved?.();
+      hooksRef.current?.onEnding?.("done");
       // Stop was pressed but the answer finished first: the answer shows, but the Stop still holds the queue
       ended.current = { id, done: !stopAsked };
       setPhase("ready");
@@ -207,6 +275,8 @@ export function App({ api }: { api: Api }) {
       const kind = outcome.error?.kind ?? "internal";
       if (kind === "closed" && closing.current) return; // we closed it ourselves
       ended.current = { id, done: false };
+      if (kind === "stopped" || kind === "turn_failed") hooksRef.current?.onSaved?.(); // Codex had the turn
+      if (kind !== "stopped" && kind !== "not_sent" && kind !== "busy") hooksRef.current?.onEnding?.("error");
       if (kind !== "busy") giveBack();
       else if (heldTexts.size > 0) {
         back.current.set(id, { texts: heldTexts, queue: [] }); // held steers go back; the queue keeps waiting
@@ -222,7 +292,30 @@ export function App({ api }: { api: Api }) {
         start();
         return;
       }
-      if (kind === "stopped") update((t) => ({ ...t, state: "stopped" }));
+      // S8 table: a queued send that fails (any error but Stop and busy) gives its text back to this chat's box with
+      // the S7 notice; the turn shows the error with no action (the text is already in the box)
+      if (kind === "not_sent") {
+        // Stop came before Codex got the message: nothing was sent and nothing is saved, so the turn goes and its
+        // text goes back in the box (oldest first), never only on screen (Security and Tester, #53 round 2)
+        update(() => null);
+        if (fromQueue) {
+          queueToBox(queuedFrom.current);
+          setNotice("queue_back");
+        } else backToBox(you, id, 0);
+        setPhase("ready");
+        return;
+      }
+      const queuedBack = fromQueue && kind !== "stopped" && kind !== "busy";
+      if (queuedBack) {
+        queueToBox(queuedFrom.current);
+        setNotice("queue_back");
+      }
+      if (kind === "process_died" || kind === "closed") {
+        // S8 (decision 4): the message goes back in the box; the next send starts Codex again and resumes this chat
+        if (!queuedBack) backToBox(you, id, 0);
+        restartNext.current = true;
+        update((t) => ({ ...t, state: "error", kind: "process_died", used: queuedBack }));
+      } else if (kind === "stopped") update((t) => ({ ...t, state: "stopped" }));
       else if (kind === "busy") {
         update(() => null);
         if (fromQueue) addToQueue(queuedFrom.current, true); // the strip keeps waiting
@@ -231,8 +324,8 @@ export function App({ api }: { api: Api }) {
           setBusy(true);
         }
       } else {
-        if (kind === "text_too_long" && boxState.current.text === "") backToBox(you, id, 0);
-        update((t) => ({ ...t, state: "error", kind }));
+        if (kind === "text_too_long" && boxState.current.text === "" && !queuedBack) backToBox(you, id, 0);
+        update((t) => ({ ...t, state: "error", kind, used: queuedBack }));
       }
     }
     setPhase("ready");
@@ -241,11 +334,14 @@ export function App({ api }: { api: Api }) {
   const send = (message: string, retry = false, restarted = false, queued = false) => {
     if (phaseRef.current !== "ready" || message.trim() === "" || byteLength(message) > MAX_TEXT_BYTES) return false;
     const id = ++nextId.current;
+    restarted ||= restartNext.current;
+    restartNext.current = false;
     currentRef.current = id;
     currentRust.current = ++rustTurns.current;
     queuedSend.current = queued ? id : null;
     ended.current = null;
     stopping.current = false;
+    setStopAt(null);
     setPhase("working");
     setBusy(false);
     setNotice(null);
@@ -256,7 +352,8 @@ export function App({ api }: { api: Api }) {
     setNow(Date.now());
     followRef.current = true;
     setFollow(true);
-    if (document.activeElement !== box.current) box.current?.focus(); // never left on Stop (spec 7)
+    if (activeRef.current && document.activeElement !== box.current) box.current?.focus(); // never left on Stop (spec 7)
+    hooksRef.current?.onSent?.(message);
     api.invoke<Answer>("chat_send", { text: message }).then(
       (answer) => finish(id, message, { parts: answer.parts ?? [answer.text] }, answer.turn),
       (error: ErrorPayload) => finish(id, message, { error }, error?.turn),
@@ -320,12 +417,17 @@ export function App({ api }: { api: Api }) {
   const stop = () => {
     if (phaseRef.current !== "working" || stopping.current) return; // one chat_stop per turn
     stopping.current = true;
-    api.invoke("chat_stop").catch(() => {});
+    const at = Date.now();
+    setStopAt(at);
+    setNow(at);
+    // names the turn: Rust keeps a Stop that comes in before its send (the two commands run on different threads)
+    api.invoke("chat_stop", { turn: currentRust.current }).catch(() => {});
   };
 
   const onPiece = (p: PiecePayload) => {
     const id = currentRef.current;
     if (id === null || p.turn <= lastEnded.current) return; // late pieces after their turn ended
+    if (!gotPiece.current) hooksRef.current?.onSaved?.();
     gotPiece.current = true;
     if (p.turn > currentRust.current) currentRust.current = rustTurns.current = p.turn; // Rust's number wins
     setTurns((ts) =>
@@ -348,12 +450,13 @@ export function App({ api }: { api: Api }) {
       (off) => (gone ? off() : ((unlisten = off), begin())),
       begin, // without pieces the answer still shows when the turn ends
     );
+    const keep = boxState;
     const onHide = () => {
       closing.current = true;
       api.invoke("chat_close").catch(() => {});
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && phaseRef.current === "working") {
+      if (e.key === "Escape" && activeRef.current && phaseRef.current === "working") {
         e.preventDefault();
         latest.current.stop();
       }
@@ -363,6 +466,7 @@ export function App({ api }: { api: Api }) {
     return () => {
       gone = true;
       unlisten?.();
+      hooksRef.current?.onKeep?.(keep.current.text);
       window.removeEventListener("pagehide", onHide);
       window.removeEventListener("keydown", onKey);
     };
@@ -373,6 +477,7 @@ export function App({ api }: { api: Api }) {
   useEffect(() => {
     const before = prevPhase.current;
     prevPhase.current = phase;
+    if (!activeRef.current) return; // focus moves only in the chat on screen
     if (phase === "start_error") startAction.current?.focus();
     else if (phase === "ready" && before === "starting") box.current?.focus();
     else if (phase === "ready" && before === "working") {
@@ -381,8 +486,46 @@ export function App({ api }: { api: Api }) {
     }
   }, [phase]);
 
+  // Tell the list whether this chat may be dropped (after every render: steers and held text live in refs, and
+  // every change to them also changes what is drawn)
+  const quietSaid = useRef<boolean | null>(null);
+  const idleSaid = useRef<boolean | null>(null);
+  const stoppingSaid = useRef(false);
+  useEffect(() => {
+    const idle = phase === "ready" || phase === "start_error";
+    const quiet = idle && queueRef.current === null && steers.current.size === 0 && back.current.size === 0 && held.current === null && turns.at(-1)?.state !== "error";
+    if (quiet !== quietSaid.current) {
+      quietSaid.current = quiet;
+      hooksRef.current?.onQuiet?.(quiet);
+    }
+    const free = idle && queueRef.current === null && steers.current.size === 0;
+    if (free !== idleSaid.current) {
+      idleSaid.current = free;
+      hooksRef.current?.onIdle?.(free);
+    }
+    const halting = phase === "working" && stopAt !== null;
+    if (halting !== stoppingSaid.current) {
+      stoppingSaid.current = halting;
+      hooksRef.current?.onStopping?.(halting);
+    }
+  });
+
+  // Opened (made the chat on screen): focus goes to the box
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (active && !wasActive.current && (phaseRef.current === "ready" || phaseRef.current === "working")) box.current?.focus();
+    wasActive.current = active;
+  }, [active]);
+
+  // "กำลังเปิดแชต …" shows only when opening takes longer than 300 ms
+  useEffect(() => {
+    if (phase !== "starting" || !opening) return setSlowOpen(false);
+    const timer = setTimeout(() => setSlowOpen(true), 300);
+    return () => clearTimeout(timer);
+  }, [phase, opening]);
+
   // The waiting line and the starting line count seconds
-  const counting = phase === "starting" || turns.some((t) => t.state === "waiting");
+  const counting = phase === "starting" || stopAt !== null || turns.some((t) => t.state === "waiting");
   useEffect(() => {
     if (!counting) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -467,6 +610,8 @@ export function App({ api }: { api: Api }) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const working = phase === "working";
+  /** Stop was asked; until Codex confirms, nothing is sent, steered or queued in this chat (S8, Security #53) */
+  const halting = working && stopAt !== null;
   const canType = phase === "ready" || working;
   const tooLong = byteLength(text) > MAX_TEXT_BYTES;
   const canSend = phase === "ready" && text.trim() !== "" && !tooLong;
@@ -479,7 +624,7 @@ export function App({ api }: { api: Api }) {
   };
   /** Tab while Codex answers and the box has text: the text joins the one queued message on a new line */
   const queueFromBox = () => {
-    if (!working || !hasText) return false;
+    if (!working || halting || !hasText) return false;
     const q = joinBack(queueRef.current ?? "", text, "\n");
     if (byteLength(q) > MAX_TEXT_BYTES) return false;
     addToQueue([{ turn: currentRef.current ?? nextId.current, text }]); // you queued it in the turn that runs
@@ -491,8 +636,9 @@ export function App({ api }: { api: Api }) {
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     const composing = e.nativeEvent.isComposing || e.keyCode === 229; // Enter or Tab that confirms Thai IME text
     if (e.key === "Tab") {
-      // only while Codex answers and the box has text; otherwise (and Shift+Tab always) focus moves as usual
-      if (!e.shiftKey && !composing && queueFromBox()) e.preventDefault();
+      // only while Codex answers and the box has text; otherwise (and Shift+Tab always) focus moves as usual.
+      // While stopping it does nothing (as while working: focus stays).
+      if (!e.shiftKey && !composing && (halting ? hasText : queueFromBox())) e.preventDefault();
       return;
     }
     if (e.key !== "Enter" || e.shiftKey || composing) return;
@@ -518,7 +664,7 @@ export function App({ api }: { api: Api }) {
   };
 
   const startError = phase === "start_error" && (
-    <ErrorBox kind={startKind} canAct onAct={() => latest.current.start()} actionRef={startAction} />
+    <ErrorBox kind={startKind} path={startPath} canAct start opening={opening !== undefined} onAct={() => latest.current.start()} actionRef={startAction} />
   );
   const blank = turns.length === 0;
   const steerHint = working && hasText && !tooLong; // S7 risk 2: the one key hint the gray theme shows
@@ -527,24 +673,26 @@ export function App({ api }: { api: Api }) {
   return (
     <>
       <header>
+        {toolbar}
         <h1>agent-workspace</h1>
-        <p className="status label" role="status" data-phase={phase}>Codex · {STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
+        <p className="status label" role="status" data-phase={phase}>Codex · {halting ? "กำลังหยุด" : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
         {asked && <div className="ask" aria-hidden="true"><p>{asked.you}</p></div>}
       </header>
       <main ref={main} onScroll={onScroll}>
         {blank ? (
           <div className="col blank">
-            {phase === "starting" && (
+            {phase === "starting" && !opening && (
               <>
                 <h2>กำลังเปิด Codex</h2>
                 <p>{startingText(now - startedAt)}</p>
               </>
             )}
+            {phase === "starting" && opening !== undefined && slowOpen && <h2 className="opening" role="status">กำลังเปิดแชต “{opening}”</h2>}
             {(phase === "ready" || working) && (
               <>
                 <h2>ถาม Codex ได้เลย</h2>
                 <p>Codex ตอบเป็นข้อความเท่านั้น ยังรันคำสั่งหรือแก้ไฟล์ในเครื่องไม่ได้</p>
-                <p>แชตนี้ไม่ถูกบันทึก ปิดแอปแล้วจะหายไป · ข้อความแรกอาจรอนานกว่าปกติ</p>
+                <p>แชตนี้บันทึกไว้ในเครื่อง ปิดแอปแล้วเปิดกลับมาคุยต่อได้ · ข้อความแรกอาจรอนานกว่าปกติ</p>
               </>
             )}
             {startError}
@@ -570,26 +718,32 @@ export function App({ api }: { api: Api }) {
             <button className="q-edit" type="button" title="คลิกเพื่อแก้" aria-label={`แก้ข้อความที่รอส่ง: ${queue}`} onClick={editQueue}>
               <span className="q-label">รอส่ง · </span>{queue}
             </button>
-            <button className="q-act" type="button" aria-label={STEER_LABEL} title={STEER_LABEL} disabled={!working} onClick={steerQueue}>{STEER_ICON}</button>
+            <button className="q-act" type="button" aria-label={halting ? "กำลังหยุด" : STEER_LABEL} title={halting ? "กำลังหยุด" : STEER_LABEL} disabled={!working || halting} onClick={steerQueue}>{STEER_ICON}</button>
             <button className="q-x" type="button" aria-label="ลบข้อความที่รอส่ง" onClick={dropQueue}>
               <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.8" /></svg>
             </button>
           </div>
         )}
         <div className={canType ? "box" : "box off"}>
-          <label className="sr" htmlFor="box">ถึง Codex</label>
+          <label className="sr" htmlFor={`box${uid}`}>ถึง Codex</label>
           <textarea
-            id="box"
+            id={`box${uid}`}
             ref={box}
             rows={1}
             value={text}
             disabled={!canType}
-            aria-describedby="hint"
-            placeholder={phase === "starting" ? "รอ Codex เปิดเสร็จ" : phase === "start_error" ? "ส่งได้เมื่อเปิด Codex สำเร็จ" : working ? "ถาม Codex · Enter แทรก" : "ถาม Codex"}
+            aria-describedby={`hint${uid}`}
+            placeholder={halting ? "รอหยุดเสร็จ" : phase === "starting" ? (opening !== undefined ? "รอเปิดแชตเสร็จ" : "รอ Codex เปิดเสร็จ") : phase === "start_error" ? (opening !== undefined ? "ส่งได้เมื่อเปิดแชตสำเร็จ" : "ส่งได้เมื่อเปิด Codex สำเร็จ") : working ? "ถาม Codex · Enter แทรก" : "ถาม Codex"}
             onChange={(e) => setBoxState(edited(boxState.current, e.target.value))}
             onKeyDown={onKeyDown}
           />
-          {working && hasText ? (
+          {halting ? (
+            <>
+              {!hasText && <span className="spin" aria-hidden="true" />}
+              <button className={hasText ? "btn stop soft" : "btn stop"} type="button" aria-label="กำลังหยุด" title="กำลังหยุด" disabled>{STOP_ICON}</button>
+              {hasText && <button className="btn steer-btn" type="button" aria-label="กำลังหยุด" title="กำลังหยุด" disabled>{STEER_ICON}</button>}
+            </>
+          ) : working && hasText ? (
             <>
               <button className="btn stop soft" type="button" aria-label="หยุด (Esc)" title="หยุด (Esc)" onClick={stop}>{STOP_ICON}</button>
               <button className="btn steer-btn" type="button" aria-label={STEER_LABEL} title={`${STEER_LABEL} · Tab ต่อคิว`} disabled={tooLong} onClick={steerFromBox}>{STEER_ICON}</button>
@@ -605,8 +759,9 @@ export function App({ api }: { api: Api }) {
             </button>
           )}
         </div>
-        <p className={tooLong || busy || notice || steerHint ? "hint" : "hint sr"} id="hint">
+        <p className={tooLong || busy || notice || steerHint || halting ? "hint" : "hint sr"} id={`hint${uid}`}>
           {tooLong ? "ข้อความยาวเกินไป ลองตัดให้สั้นลง"
+            : halting ? (now - (stopAt ?? now) >= STOPPING_LONG_MS ? stoppingLongText(now - (stopAt ?? now)) : STOPPING_HINT)
             : busy ? "Codex ยังตอบรอบก่อนอยู่ ส่งได้เมื่อตอบเสร็จ"
             : notice ? NOTICE[notice]
             : steerHint ? <>Enter แทรกเข้าไปในคำตอบนี้ · <span className="key">Tab</span> ต่อคิวไว้ส่งทีหลัง</>
@@ -624,6 +779,7 @@ const TurnView = memo(function TurnView({ turn: t, now, canAct, onAct, onOpen }:
   const text = answerText(t.segs); // Copy copies Codex's text only, not your steers
   let body: React.ReactNode;
   if (t.state === "waiting" && t.segs.length === 0) body = <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>;
+  else if (t.state === "unsaved" && t.segs.length === 0) body = <p className="after">{NOT_SAVED}</p>;
   else {
     const blocks = groups(t.segs);
     const last = blocks.at(-1);
@@ -642,6 +798,7 @@ const TurnView = memo(function TurnView({ turn: t, now, canAct, onAct, onOpen }:
         {streaming && last?.kind !== "answer" && <Markdown text="" streaming onOpen={onOpen} />}
         {t.state === "waiting" && <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>}
         {t.state === "stopped" && <p className="after">{text.trim() !== "" ? "หยุดแล้ว คำตอบที่ได้มาแล้วยังอยู่" : "หยุดแล้ว"}</p>}
+        {t.state === "unsaved" && <p className="after">{NOT_SAVED}</p>}
         {(t.state === "done" || t.state === "stopped") && text !== "" && <Copy text={text} className="copy label" />}
         {t.state === "error" && <ErrorBox kind={t.kind ?? "internal"} used={t.used} canAct={canAct} onAct={() => onAct(t)} />}
       </>
@@ -649,7 +806,7 @@ const TurnView = memo(function TurnView({ turn: t, now, canAct, onAct, onOpen }:
   }
   return (
     <>
-      {t.restarted && <p className="after note" role="status">เปิด Codex ใหม่แล้ว Codex จะจำบทสนทนาก่อนหน้านี้ไม่ได้</p>}
+      {t.restarted && <p className="after note" role="status">{RESTARTED}</p>}
       <p className="you" data-turn={t.id}><span className="sr">คุณ: </span>{t.you}</p>
       <div className="codex"><span className="sr">Codex: </span>{body}</div>
     </>
@@ -669,8 +826,11 @@ function groups(segs: Seg[]) {
   return out;
 }
 
-function ErrorBox({ kind, used, canAct, onAct, actionRef }: { kind: string; used?: boolean; canAct: boolean; onAct: () => void; actionRef?: React.Ref<HTMLButtonElement> }) {
-  const c = errorCopy(kind);
+function ErrorBox({ kind, path, used, canAct, start, opening, onAct, actionRef }: { kind: string; path?: string; used?: boolean; canAct: boolean; start?: boolean; opening?: boolean; onAct: () => void; actionRef?: React.Ref<HTMLButtonElement> }) {
+  const copy = errorCopy(kind, opening);
+  // starting Codex that failed can be tried again (process_died has no button inside a chat: the next send restarts)
+  // a saved chat that cannot be opened for good (missing, not ours, unsafe) keeps no button
+  const c = start && !opening && copy.action === "none" ? { ...copy, action: "start" as const, label: "ลองอีกครั้ง" } : copy;
   return (
     <div className="err" role="alert">
       <h2>
@@ -684,6 +844,7 @@ function ErrorBox({ kind, used, canAct, onAct, actionRef }: { kind: string; used
       <p>
         {c.body}
         {c.code && <> <code>{c.code}</code></>}
+        {path && <> <code className="path">{path}</code></>}
       </p>
       {c.action !== "none" && !used && (
         <button ref={actionRef} className="act label" type="button" disabled={!canAct} onClick={onAct}>{c.label}</button>

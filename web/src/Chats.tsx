@@ -1,0 +1,462 @@
+// S8: the window. A list of saved chats (layout A) and one ChatPane per chat the screen keeps (at most 5).
+// Each pane is today's S4/S7 chat, unchanged, given an Api scoped to its chat: so every rule of S4/S7 runs in
+// one chat only, and a piece for another chat never reaches it. The list learns from the panes through hooks;
+// no hook reads which chat is open (only drawing and focus do), see "Screen state" in docs/stories/S8-saved-chats.md.
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ChatPane, type Phase } from "./App.tsx";
+import { type Api, type ChatRow, type ErrorPayload, chatGroup, chatTime, titleOf } from "./chat.ts";
+
+/** The screen keeps the turns of at most this many chats (S8 "Screen cap") */
+export const MAX_PANES = 5;
+export const NEW_ROW = "แชตใหม่ · ยังไม่มีข้อความ";
+export const EMPTY_LIST = "ยังไม่มีแชตที่บันทึก แชตใหม่จะขึ้นที่นี่หลังส่งข้อความแรก";
+const NARROW = "(max-width: 560px)";
+
+type Pane = {
+  /** Stable for the pane's life: the chat id, or `new-N` for a chat that is not made yet */
+  key: string;
+  /** The chat id, once Codex made it (a new chat) or from its row (a saved chat) */
+  chat: string | null;
+  /** A saved chat: its row's title while it opens */
+  opening?: string;
+  /** Its box text when it last went away (the cap dropped it) */
+  draft: string;
+  /** A new chat with a sent message: it stays when you leave it */
+  sent: boolean;
+  /** Codex has saved it (a row opened it, or Codex took one of its turns): then it has a row, and the cap may drop
+   *  it. Before that it shows as a temporary row, and the cap never drops it: Codex could not open it again
+   *  (Security, #53 final round) */
+  saved: boolean;
+  /** When it was last opened, for the cap */
+  used: number;
+};
+type Ending = { kind: "done" | "error"; seq: number };
+
+/**
+ * The Api one pane sees. `chat_start` makes the chat (`chat_new`) or opens it (`chat_open`); every other command
+ * gets `chat`; pieces of other chats are dropped. `chat_close` is the window's, not a pane's (see App).
+ */
+export function scopedApi(api: Api, pane: { chat: string | null }, made: (chat: string) => void): Api {
+  return {
+    invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+      if (cmd === "chat_close") return Promise.resolve(undefined as T);
+      if (cmd === "chat_start") {
+        if (pane.chat !== null) return api.invoke<T>("chat_open", { chat: pane.chat });
+        return api.invoke<{ chat: string }>("chat_new").then((r) => {
+          pane.chat = r.chat;
+          made(r.chat);
+          return null as T;
+        });
+      }
+      return api.invoke<T>(cmd, { ...args, chat: pane.chat });
+    },
+    listen<T>(event: string, handler: (e: { payload: T }) => void) {
+      return api.listen<T>(event, (e) => {
+        const chat = (e.payload as { chat?: unknown } | null)?.chat;
+        if (pane.chat !== null && chat === pane.chat) handler(e);
+      });
+    },
+  };
+}
+
+/** One pane: its scoped Api lives as long as it does */
+function PaneHost({ api, pane, active, toolbar, made, hooks }: { api: Api; pane: Pane; active: boolean; toolbar: React.ReactNode; made: (key: string, chat: string) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"] }) {
+  const [scoped] = useState(() => scopedApi(api, { chat: pane.chat }, (chat) => made(pane.key, chat)));
+  return (
+    <section className="pane" hidden={!active} data-chat={pane.chat ?? undefined}>
+      <ChatPane api={scoped} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} />
+    </section>
+  );
+}
+
+const nowSec = () => Math.floor(Date.now() / 1000);
+
+/** `maxPanes`: the cap (tests use a smaller one) */
+export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number }) {
+  const [rows, setRows] = useState<ChatRow[]>([]);
+  const [next, setNext] = useState<string | null>(null);
+  const [listState, setListState] = useState<"loading" | "ok" | ErrorPayload>("loading");
+  const [panes, setPanes] = useState<Pane[]>([]);
+  const [open, setOpen] = useState<string | null>(null);
+  const [phases, setPhases] = useState<Record<string, Phase>>({});
+  /** Panes that may be dropped now (see PaneHooks.onQuiet) */
+  const [quiet, setQuiet] = useState<Record<string, boolean>>({});
+  /** Panes with nothing running or about to send (see PaneHooks.onIdle), and panes whose Stop waits for Codex */
+  const [idle, setIdle] = useState<Record<string, boolean>>({});
+  const [halting, setHalting] = useState<Record<string, boolean>>({});
+  const [endings, setEndings] = useState<Record<string, Ending>>({});
+  const [seen, setSeen] = useState<Record<string, number>>({});
+  const narrowQuery = typeof window.matchMedia === "function" ? window.matchMedia(NARROW) : null;
+  const [narrow, setNarrow] = useState(() => narrowQuery?.matches ?? false);
+  const [listShown, setListShown] = useState(() => !(narrowQuery?.matches ?? false));
+  const seq = useRef(0);
+  const newCount = useRef(0);
+  const panesRef = useRef(panes);
+  panesRef.current = panes;
+  const drafts = useRef(new Map<string, string>());
+  /** pane key → chat id; kept after a pane goes, for its last `onKeep` */
+  const chatOfKey = useRef(new Map<string, string>());
+  /** pane key → the latest message sent in a new chat Codex has not saved: its row's title once Codex takes that
+   *  turn (Tester, #53: a message stopped before Codex took it never names the row) */
+  const sentText = useRef(new Map<string, string>());
+  const listRef = useRef<HTMLElement>(null);
+
+  /** A pane's id for marks and rows: its chat once known */
+  const idOf = (p: Pane) => p.chat ?? p.key;
+  const paneOf = (key: string) => panesRef.current.find((p) => p.key === key);
+
+  const loadList = useCallback(
+    (cursor?: string) => {
+      if (!cursor) setListState("loading");
+      api.invoke<{ chats: ChatRow[]; next: string | null }>("chat_list", cursor ? { cursor } : {}).then(
+        (page) => {
+          setRows((rs) => {
+            const have = new Set(rs.map((r) => r.chat));
+            return [...rs, ...page.chats.filter((r) => !have.has(r.chat))];
+          });
+          setNext(page.next ?? null);
+          setListState("ok");
+        },
+        (e: ErrorPayload) => setListState(e ?? { kind: "internal", message: "" }),
+      );
+    },
+    [api],
+  );
+
+  /** Opens `chat` (a row) or a new chat (`null`) */
+  const show = (chat: string | null, title?: string) => {
+    let list = panesRef.current;
+    const here = list.find((p) => p.key === open);
+    if (chat === null && here && !here.sent && here.opening === undefined) return; // already a new chat
+    const now = performance.now() + list.length; // strictly later than any earlier use
+    // an unsent new chat goes away when you leave it (Codex never saved it)
+    const leaving = list.find((p) => p.key === open);
+    const target = chat === null ? undefined : list.find((p) => p.chat === chat);
+    if (leaving && leaving !== target && !leaving.sent && leaving.opening === undefined && phases[leaving.key] !== "working") {
+      list = list.filter((p) => p !== leaving);
+      drop(leaving);
+    }
+    let key: string;
+    if (target) {
+      key = target.key;
+      list = list.map((p) => (p === target ? { ...p, used: now } : p));
+    } else {
+      key = chat ?? `new-${++newCount.current}`;
+      const pane: Pane = { key, chat, opening: chat === null ? undefined : (title ?? ""), draft: chat === null ? "" : (drafts.current.get(chat) ?? ""), sent: false, saved: chat !== null, used: now };
+      list = [...list, pane];
+      if (chat !== null) chatOfKey.current.set(key, chat);
+      list = trim(list, key);
+    }
+    panesRef.current = list; // read at once by `made` and the next `show`, also before React renders (same batch)
+    setPanes(list);
+    setOpen(key);
+    const id = chat ?? key;
+    setSeen((s) => ({ ...s, [id]: endings[id]?.seq ?? 0 }));
+    if (narrow) setListShown(false);
+  };
+  const latest = useRef(show);
+  latest.current = show;
+
+  /** Pane keys Codex was told to let go of (unloaded while hidden and idle, or dropped by the cap) */
+  const released = useRef(new Set<string>());
+  /** Pane keys taken off the screen: a `chat_new` that answers for one later is released at once */
+  const gone = useRef(new Set<string>());
+  /** A pane leaves the screen: Codex lets its chat go, once. Its chat id is read from refs, not from the rendered
+   *  pane, so a `chat_new` that answered in the same React batch is still released (Tester, #53 round 2). */
+  const drop = (p: Pane) => {
+    gone.current.add(p.key);
+    const chat = p.chat ?? chatOfKey.current.get(p.key);
+    if (chat !== undefined && !released.current.has(p.key)) api.invoke("chat_release", { chat }).catch(() => {});
+    if (chat !== undefined) released.current.add(p.key);
+  };
+  /** The cap: while more than MAX_PANES, drop the least recently opened quiet chat that is not `keep` */
+  const trim = (list: Pane[], keep: string | null) => {
+    while (list.length > maxPanes) {
+      const old = list.filter((p) => p.key !== keep && p.saved && quiet[p.key] === true).sort((a, b) => a.used - b.used)[0];
+      if (!old) break; // every other chat still has work or text in flight: it goes once one is quiet
+      list = list.filter((p) => p !== old);
+      drop(old);
+    }
+    return list;
+  };
+  // A chat became quiet while there were too many (they were all busy when the last one opened): drop one now
+  useEffect(() => {
+    if (panes.length <= maxPanes) return;
+    const trimmed = trim(panes, open);
+    if (trimmed.length < panes.length) setPanes(trimmed);
+  });
+  // Unloading (story: "a chat is closed in Codex when it is idle and not open"): a hidden chat that is idle is
+  // released once; the screen keeps its turns and box text, and its next send opens it in Codex again
+  useEffect(() => {
+    for (const p of panes) {
+      const off = p.key !== open && idle[p.key] === true && p.chat !== null;
+      if (off && !released.current.has(p.key)) {
+        released.current.add(p.key);
+        api.invoke("chat_release", { chat: p.chat }).catch(() => {});
+      } else if (!off) released.current.delete(p.key);
+    }
+  });
+
+  // Launch: the list, and a new empty chat (decision 3: nothing is resumed)
+  useEffect(() => {
+    loadList();
+    latest.current(null);
+    const onHide = () => api.invoke("chat_close").catch(() => {});
+    window.addEventListener("pagehide", onHide);
+    return () => window.removeEventListener("pagehide", onHide);
+  }, [api, loadList]);
+
+  useEffect(() => {
+    if (!narrowQuery) return;
+    const onChange = () => {
+      setNarrow(narrowQuery.matches);
+      setListShown(!narrowQuery.matches);
+    };
+    narrowQuery.addEventListener("change", onChange);
+    return () => narrowQuery.removeEventListener("change", onChange);
+  }, [narrowQuery]);
+
+  // ⌘N new chat, ⌘\ the list. Esc closes the drawer only, before the chat sees it (capture), so one Esc never also stops.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && !e.shiftKey && !e.altKey && (e.key === "n" || e.key === "N")) {
+        e.preventDefault();
+        latest.current(null);
+      } else if (mod && e.key === "\\") {
+        e.preventDefault();
+        setListShown((v) => !v);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && narrowRef.current && shownRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        setListShown(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onEsc, true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onEsc, true);
+    };
+  }, []);
+  const narrowRef = useRef(narrow);
+  narrowRef.current = narrow;
+  const shownRef = useRef(listShown);
+  shownRef.current = listShown;
+
+  // Drawing the open chat after a new ending: it was seen (the only place, with `show`, that reads `open`)
+  const openId = (() => {
+    const p = panes.find((x) => x.key === open);
+    return p ? idOf(p) : null;
+  })();
+  useLayoutEffect(() => {
+    if (openId === null) return;
+    const e = endings[openId];
+    if (e && e.seq > (seen[openId] ?? 0)) setSeen((s) => ({ ...s, [openId]: e.seq }));
+  }, [openId, endings, seen]);
+
+  // The drawer opened: focus the open row (else the first button in it)
+  useEffect(() => {
+    if (!narrow || !listShown) return;
+    const nav = listRef.current;
+    (nav?.querySelector<HTMLElement>("[aria-current='true']") ?? nav?.querySelector<HTMLElement>("button"))?.focus();
+  }, [narrow, listShown]);
+
+  /** Hooks of one pane. They change state by the pane's key and never read `open`. */
+  const hooksFor = (key: string) => ({
+    onPhase: (p: Phase) => setPhases((ps) => ({ ...ps, [key]: p })),
+    onQuiet: (q: boolean) => setQuiet((qs) => ({ ...qs, [key]: q })),
+    onIdle: (q: boolean) => setIdle((qs) => ({ ...qs, [key]: q })),
+    onStopping: (q: boolean) => setHalting((qs) => ({ ...qs, [key]: q })),
+    onEnding: (kind: "done" | "error") => {
+      const pane = paneOf(key);
+      const id = pane ? idOf(pane) : key;
+      const s = ++seq.current;
+      setEndings((es) => ({ ...es, [id]: { kind, seq: s } }));
+      if (kind === "done") setRows((rs) => touch(rs, id));
+    },
+    onSent: (text: string) => {
+      const pane = paneOf(key);
+      if (!pane || pane.chat === null) return;
+      const chat = pane.chat;
+      if (!pane.saved) sentText.current.set(key, text); // the latest send names the row (an earlier one may be not_sent)
+      if (!pane.sent) setPane(key, { sent: true });
+      setRows((rs) => touch(rs, chat));
+    },
+    onSaved: () => {
+      const pane = paneOf(key);
+      if (!pane || pane.chat === null || pane.saved) return;
+      const chat = pane.chat;
+      const title = titleOf(sentText.current.get(key) ?? "");
+      sentText.current.delete(key);
+      setPane(key, { saved: true });
+      setRows((rs) => (rs.some((r) => r.chat === chat) ? touch(rs, chat) : [{ chat, title, createdAt: nowSec(), updatedAt: nowSec() }, ...rs]));
+    },
+    onKeep: (draft: string) => {
+      const chat = chatOfKey.current.get(key);
+      if (chat) drafts.current.set(chat, draft);
+    },
+    onOpenError: (kind: string) => {
+      const pane = paneOf(key);
+      if (kind === "missing" && pane?.chat) {
+        const chat = pane.chat;
+        setRows((rs) => rs.filter((r) => r.chat !== chat));
+      }
+    },
+  });
+  /** Changes one pane, also in the ref (read at once by other hooks, before React renders) */
+  const setPane = (key: string, change: Partial<Pane>) => {
+    panesRef.current = panesRef.current.map((p) => (p.key === key ? { ...p, ...change } : p));
+    setPanes((ps) => ps.map((p) => (p.key === key ? { ...p, ...change } : p)));
+  };
+  const made = (key: string, chat: string) => {
+    chatOfKey.current.set(key, chat);
+    if (gone.current.has(key)) {
+      // the new chat was left before Codex made it: nothing on screen keeps it, so Codex lets it go (Tester, #53)
+      if (!released.current.has(key)) api.invoke("chat_release", { chat }).catch(() => {});
+      released.current.add(key);
+      return;
+    }
+    setPane(key, { chat });
+  };
+
+  // Drawing
+  const now = Date.now();
+  const openPane = panes.find((p) => p.key === open);
+  // new chats Codex has not saved: the open one, and any that has been sent in (its turn was stopped before Codex
+  // took it, or is on its way); each is a temporary row until Codex saves it
+  const tempRows = panes.filter((p) => !p.saved && p.opening === undefined && (p.key === open || p.sent));
+  const paneByChat = new Map(panes.flatMap((p) => (p.chat ? [[p.chat, p] as const] : [])));
+  const markOf = (id: string): Ending["kind"] | null => {
+    const e = endings[id];
+    return e && id !== openId && e.seq > (seen[id] ?? 0) ? e.kind : null;
+  };
+  // the marks that wait: on rows, and on temporary rows (a new chat whose first send failed while hidden; Tester, #53)
+  const shownMarks = new Set([
+    ...rows.filter((r) => phases[paneByChat.get(r.chat)?.key ?? ""] !== "working").map((r) => markOf(r.chat)),
+    ...tempRows.filter((p) => phases[p.key] !== "working").map((p) => markOf(idOf(p))),
+  ]);
+  const anyMark = shownMarks.has("done") || shownMarks.has("error");
+  // the button says which marks wait, as the rows do (● ตอบเสร็จ, ■ ตอบไม่สำเร็จ)
+  const listLabel =
+    "แชตที่บันทึกไว้" +
+    (shownMarks.has("done") && shownMarks.has("error") ? " · มีแชตที่ตอบเสร็จและแชตที่ตอบไม่สำเร็จ" : shownMarks.has("error") ? " · มีแชตที่ตอบไม่สำเร็จ" : shownMarks.has("done") ? " · มีแชตที่ตอบเสร็จ" : "");
+  const groups: [string, ChatRow[]][] = [];
+  for (const r of rows) {
+    const g = chatGroup(r.updatedAt, now);
+    const last = groups.at(-1);
+    if (last?.[0] === g) last[1].push(r);
+    else groups.push([g, [r]]);
+  }
+
+  const toolbar = (
+    <>
+      {(!listShown || narrow) && (
+        <button type="button" className="icon list-toggle" aria-label={listLabel} aria-expanded={listShown} onClick={() => setListShown((v) => !v)} title="แชตที่บันทึกไว้ (⌘\)">
+          <span aria-hidden="true">☰</span>
+          {anyMark && <span className="dot" aria-hidden="true" />}
+        </button>
+      )}
+      {(!listShown || narrow) && (
+        <button type="button" className="icon" aria-label="แชตใหม่" onClick={() => show(null)} title="แชตใหม่ (⌘N)">
+          <span aria-hidden="true">+</span>
+        </button>
+      )}
+      {!listShown && !narrow && <span className="chat-name">{rows.find((r) => r.chat === openPane?.chat)?.title ?? openPane?.opening ?? "แชตใหม่"}</span>}
+    </>
+  );
+
+  return (
+    <div className="shell" data-narrow={narrow || undefined}>
+      {listShown && narrow && <div className="scrim" aria-hidden="true" onClick={() => setListShown(false)} />}
+      {listShown && (
+        <nav className={narrow ? "chats drawer" : "chats"} aria-label="แชตที่บันทึก" ref={listRef}>
+          <button type="button" className="new-chat" onClick={() => show(null)}>+ แชตใหม่</button>
+          {tempRows.length > 0 && (
+            <ul>
+              {tempRows.map((p) => (
+                <li key={p.key}>
+                  {/* its own chat, also when it is the open one (null would make another new chat; Tester, #53) */}
+                  <button type="button" className="row" aria-current={p.key === open ? "true" : undefined} onClick={() => show(p.chat)}>
+                    <span className="title">{NEW_ROW}</span>
+                    {phases[p.key] === "working" ? (
+                      <span className="meta">
+                        <span className="row-mark working" aria-hidden="true">■</span> {halting[p.key] ? "กำลังหยุด" : "กำลังทำงาน"}
+                      </span>
+                    ) : (
+                      markOf(idOf(p)) && (
+                        <span className="meta">
+                          <span className={`row-mark ${markOf(idOf(p))}`} aria-hidden="true">{markOf(idOf(p)) === "done" ? "●" : "■"}</span>{" "}
+                          <span className={`why ${markOf(idOf(p))}`}>{markOf(idOf(p)) === "done" ? "ตอบเสร็จ" : "ตอบไม่สำเร็จ"}</span>
+                        </span>
+                      )
+                    )}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {listState === "loading" && rows.length === 0 && <p className="list-note">กำลังโหลดรายการแชต</p>}
+          {typeof listState === "object" && (
+            <div className="list-note" role="alert">
+              <p>โหลดรายการแชตไม่ได้{listState.path && <> <code className="path">{listState.path}</code></>}</p>
+              <button type="button" className="act" onClick={() => loadList()}>ลองอีกครั้ง</button>
+            </div>
+          )}
+          {listState === "ok" && rows.length === 0 && <p className="list-note">{EMPTY_LIST}</p>}
+          {groups.map(([g, rs]) => (
+            <section key={g} aria-label={g}>
+              <h3 className="group label">{g}</h3>
+              <ul>
+                {rs.map((r) => {
+                  const pane = paneByChat.get(r.chat);
+                  const working = pane ? phases[pane.key] === "working" : false;
+                  const mark = markOf(r.chat);
+                  return (
+                    <li key={r.chat}>
+                      <button type="button" className="row" aria-current={r.chat === openId ? "true" : undefined} onClick={() => show(r.chat, r.title)}>
+                        <span className="title">{r.title || "แชต"}</span>
+                        {/* design/S8-saved-chats/answers.md 1: answering wins over a mark (a queue sending in the background) */}
+                        <span className="meta">
+                          {working ? (
+                            <>
+                              <span className="row-mark working" aria-hidden="true">■</span> {pane && halting[pane.key] ? "กำลังหยุด" : "กำลังทำงาน"}
+                            </>
+                          ) : mark ? (
+                            <>
+                              <span className={`row-mark ${mark}`} aria-hidden="true">{mark === "done" ? "●" : "■"}</span>{" "}
+                              <span className={`why ${mark}`}>{mark === "done" ? "ตอบเสร็จ" : "ตอบไม่สำเร็จ"}</span> · <span className="time">{chatTime(r.updatedAt, now)}</span>
+                            </>
+                          ) : (
+                            <span className="time">{chatTime(r.updatedAt, now)}</span>
+                          )}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ))}
+          {next !== null && (
+            <button type="button" className="act more" onClick={() => loadList(next)}>
+              ดูแชตก่อนหน้านี้
+            </button>
+          )}
+        </nav>
+      )}
+      {panes.map((p) => (
+        <PaneHost key={p.key} api={api} pane={p} active={p.key === open} toolbar={p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} />
+      ))}
+    </div>
+  );
+}
+
+/** `chat` changed now: its time updates and it moves to the top */
+function touch(rows: ChatRow[], chat: string): ChatRow[] {
+  const row = rows.find((r) => r.chat === chat);
+  return row ? [{ ...row, updatedAt: nowSec() }, ...rows.filter((r) => r !== row)] : rows;
+}

@@ -132,6 +132,10 @@
   --r-code: 6px;
   --r-mark: 0;
 
+  /* S8 chat list (layout A) */
+  --nav-width: 272px;
+  --scrim: rgb(0 0 0 / .55); /* under the drawer at ≤ 560 px */
+
   /* focus */
   --ring: 2px;
 }

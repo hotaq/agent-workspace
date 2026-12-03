@@ -29,22 +29,38 @@ fn stay_on_app_page<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri::plugin::Builder::new("stay-on-app-page").on_navigation(|_, url| app_page(url)).build()
 }
 
-/// The app's commands and state on any runtime (the tests use Tauri's mock runtime).
-/// `codex` is the Codex executable.
-pub fn app<R: Runtime>(builder: tauri::Builder<R>, codex: &str) -> tauri::Builder<R> {
+fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder
         // Links in answers open in the browser only when the screen asks (S6); scope: capabilities/main.json.
         // The plugin's own click script is off: it would open any link, not only the ones the screen checked.
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(stay_on_app_page())
-        .manage(chat::Chat::new(codex))
         .invoke_handler(tauri::generate_handler![
-        chat::chat_start,
-        chat::chat_send,
-        chat::chat_steer,
-        chat::chat_stop,
-        chat::chat_close
-    ])
+            chat::chat_new,
+            chat::chat_list,
+            chat::chat_open,
+            chat::chat_send,
+            chat::chat_steer,
+            chat::chat_stop,
+            chat::chat_release,
+            chat::chat_close
+        ])
+}
+
+/// The app's commands and state on any runtime. `codex` is the Codex executable; the chats folder is
+/// `<app data>/codex-chats` (S8).
+pub fn app<R: Runtime>(builder: tauri::Builder<R>, codex: &str) -> tauri::Builder<R> {
+    let codex = codex.to_owned();
+    with_commands(builder).setup(move |app| {
+        let folder = app.path().app_data_dir()?.join("codex-chats");
+        app.manage(std::sync::Arc::new(chat::Chats::new(&codex, folder)));
+        Ok(())
+    })
+}
+
+/// [`app`] with the chats folder given (tests)
+pub fn app_in<R: Runtime>(builder: tauri::Builder<R>, codex: &str, folder: std::path::PathBuf) -> tauri::Builder<R> {
+    with_commands(builder).manage(std::sync::Arc::new(chat::Chats::new(codex, folder)))
 }
 
 pub fn run() {
@@ -52,8 +68,10 @@ pub fn run() {
         .build(context())
         .expect("error while building agent-workspace")
         .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
-                app.state::<chat::Chat>().close(); // never leave Codex running after the app
+            if let tauri::RunEvent::Exit = event
+                && let Some(chats) = app.try_state::<std::sync::Arc<chat::Chats>>()
+            {
+                chats.close(); // never leave Codex running after the app
             }
         });
 }

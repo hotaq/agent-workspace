@@ -2,7 +2,7 @@
 
 /** `chat_*` commands reject with this (S3 `ErrorPayload`); `message` is English for logs and never shown.
  *  `turn` is set when it ended a `chat_send`. */
-export type ErrorPayload = { kind: string; message: string; turn?: number };
+export type ErrorPayload = { kind: string; message: string; turn?: number; chat?: string; path?: string };
 /** Each `chat_send` gets the next turn number from Rust (1, 2, …); its result and all its events carry it */
 export type PiecePayload = { turn: number; item: string; text: string };
 /** What `chat_send` resolves with: `parts` are the turn's agent messages in order (S7: more than one after a
@@ -70,20 +70,38 @@ export type ErrorCopy = { title: string; body: string; code?: string; action: Er
 const RETRY_START = "ลองเปิด Codex อีกครั้ง";
 const RESTART = "เปิด Codex ใหม่";
 const RESEND = "ส่งข้อความเดิมอีกครั้ง";
+const RETRY = "ลองอีกครั้ง";
 
 const COPY: Record<string, ErrorCopy> = {
   not_installed: { title: "ไม่พบ Codex ในเครื่องนี้", body: "แอปนี้คุยผ่านโปรแกรม Codex CLI ติดตั้ง Codex แล้วกดลองเปิดอีกครั้ง", action: "start", label: RETRY_START },
   not_signed_in: { title: "Codex ยังไม่ได้ลงชื่อเข้าใช้", body: "เปิด Terminal แล้วรันคำสั่งนี้หนึ่งครั้ง จากนั้นกดลองเปิดอีกครั้ง", code: "codex login", action: "start", label: RETRY_START },
   wrong_version: { title: "แอปยังไม่รองรับ Codex เวอร์ชันที่ติดตั้งอยู่", body: "อัปเดตแอปหรือเปลี่ยน Codex เป็นเวอร์ชันที่แอปรองรับ แล้วกดลองเปิดอีกครั้ง", action: "start", label: RETRY_START },
-  process_died: { title: "Codex ปิดตัวไปก่อนตอบเสร็จ", body: "ข้อความบนจอยังอยู่ครบ แต่ Codex ที่เปิดใหม่จะจำบทสนทนาก่อนหน้านี้ไม่ได้", action: "start", label: RESTART },
+  // S8 (decision 4): the next send starts Codex again and resumes the chat, so there is nothing to press
+  process_died: { title: "Codex ปิดตัวไปก่อนตอบเสร็จ", body: "ข้อความกลับมาอยู่ในกล่องแล้ว ส่งอีกครั้งได้เลย Codex จะเปิดใหม่และยังจำแชตนี้ได้ ยกเว้นคำตอบที่ค้างอยู่", action: "none" },
+  unsafe_folder: { title: "โฟลเดอร์แชตต้องว่าง", body: "ย้ายไฟล์ในโฟลเดอร์นี้ไปไว้ที่อื่น แล้วกดลองอีกครั้ง", action: "start", label: RETRY },
   timeout: { title: "Codex ไม่ตอบภายใน 2 นาที", body: "รอบนี้ถูกยกเลิกแล้ว บทสนทนายังคุยต่อได้", action: "resend", label: RESEND },
   turn_failed: { title: "Codex ตอบรอบนี้ไม่สำเร็จ", body: "ลองส่งอีกครั้ง ถ้ายังไม่ได้อาจถึงขีดจำกัดการใช้งานของ Codex", action: "resend", label: RESEND },
   text_too_long: { title: "ข้อความยาวเกินไป", body: "ข้อความยาวเกิน 64 KB ลองตัดให้สั้นลงแล้วส่งใหม่", action: "none" },
 };
 const OTHER: ErrorCopy = { title: "เกิดข้อผิดพลาดระหว่างคุยกับ Codex", body: "ลองเปิด Codex ใหม่ ข้อความบนจอยังอยู่ครบ", action: "start", label: RESTART };
 
-/** Thai copy for an error kind; `closed` that the app did not cause reads as `process_died`; unknown kinds get the general copy. */
-export function errorCopy(kind: string): ErrorCopy {
+export const OPEN_AGAIN = "แชตยังอยู่ในเครื่อง กดลองอีกครั้งได้";
+/** S8: opening a saved chat failed for one of these. No button: trying again gives the same answer (UX/UI, #53) */
+const OPEN: Record<string, ErrorCopy> = {
+  missing: { title: "เปิดแชตนี้ไม่ได้", body: "ไม่พบไฟล์ของแชตนี้ในเครื่องแล้ว", action: "none" },
+  not_ours: { title: "เปิดแชตนี้ไม่ได้", body: "แชตนี้ไม่ใช่แชตของแอปนี้", action: "none" },
+  bad_id: { title: "เปิดแชตนี้ไม่ได้", body: "แชตนี้ไม่ใช่แชตของแอปนี้", action: "none" },
+  unsafe: { title: "เปิดแชตนี้ไม่ได้", body: "Codex ไม่รับการตั้งค่าที่ปลอดภัยของแอปสำหรับแชตนี้", action: "none" },
+};
+
+/**
+ * Thai copy for an error kind; `closed` that the app did not cause reads as `process_died`; unknown kinds get the
+ * general copy. `opening`: the error came from opening a saved chat.
+ */
+export function errorCopy(kind: string, opening = false): ErrorCopy {
+  if (opening && Object.hasOwn(OPEN, kind)) return OPEN[kind];
+  // other kinds (timeout, Codex stopped, …) while opening: the chat is still on this Mac; try again
+  if (opening) return { title: "เปิดแชตนี้ไม่ได้", body: OPEN_AGAIN, action: "start", label: RETRY };
   if (kind === "closed") return COPY.process_died;
   return Object.hasOwn(COPY, kind) ? COPY[kind] : OTHER;
 }
@@ -96,6 +114,12 @@ function elapsed(ms: number): string {
 
 /** "กำลังรอคำตอบ · N วิ" while a turn waits for its first piece */
 export const waitingText = (ms: number) => `กำลังรอคำตอบ · ${elapsed(ms)}`;
+
+/** Under the box right after Stop, until Codex confirms the turn ended (S8, Security #53; copy UX/UI) */
+export const STOPPING_HINT = "กำลังหยุด ส่งได้เมื่อหยุดเสร็จ";
+/** From 5 s after Stop, while Codex has not confirmed yet */
+export const STOPPING_LONG_MS = 5000;
+export const stoppingLongText = (ms: number) => `ยังรอ Codex หยุด · ${elapsed(ms)} · ข้อความในกล่องยังอยู่`;
 
 /** "พิมพ์ได้เมื่อเปิดเสร็จ · N วิ" while Codex starts */
 export const startingText = (ms: number) => `พิมพ์ได้เมื่อเปิดเสร็จ · ${elapsed(ms)}`;
@@ -158,3 +182,29 @@ export function queueLines(a: QueuePart[], b: QueuePart[]): QueuePart[] {
   }
   return out;
 }
+
+/** Saved chats (S8) */
+export type ChatRow = { chat: string; title: string; createdAt: number; updatedAt: number };
+export type HistoryTurn = { status: string; items: { kind: "user" | "steer" | "answer"; text: string }[] };
+export type Opened = { chat: string; loaded: boolean; turns: HistoryTurn[]; lastTurn: number };
+export const NOT_SAVED = "ไม่ได้บันทึกคำตอบ เพราะรอบนี้หยุดก่อนตอบเสร็จ";
+export const RESTARTED = "เปิด Codex ใหม่แล้ว Codex ยังจำแชตนี้ได้ ยกเว้นคำตอบที่ค้างอยู่ตอนปิดตัว";
+
+const MONTHS = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+
+/** Which group a chat goes in by its last change (seconds), seen from `now` (ms): วันนี้, เมื่อวาน or ก่อนหน้านี้ */
+export function chatGroup(updatedAt: number, now: number): "วันนี้" | "เมื่อวาน" | "ก่อนหน้านี้" {
+  const days = Math.round((day(new Date(now)) - day(new Date(updatedAt * 1000))) / 86_400_000);
+  return days <= 0 ? "วันนี้" : days === 1 ? "เมื่อวาน" : "ก่อนหน้านี้";
+}
+
+/** Today and yesterday: "HH:MM"; older: "28 พ.ย." */
+export function chatTime(updatedAt: number, now: number): string {
+  const d = new Date(updatedAt * 1000);
+  if (chatGroup(updatedAt, now) !== "ก่อนหน้านี้") return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}`;
+}
+
+/** The first line of a question, as a chat's title */
+export const titleOf = (text: string) => text.split("\n").map((l) => l.trim()).find((l) => l !== "") ?? "";

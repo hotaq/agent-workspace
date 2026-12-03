@@ -1,0 +1,1196 @@
+// S8 web tests: the chat list, the drawer, marks, the cap, and the seeded test that replays random orders of events
+// across 2–3 chats (docs/stories/S8-saved-chats.md "Seeded test"). A fake Tauri stands in for Rust; never real Codex.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { App, EMPTY_LIST, MAX_PANES, NEW_ROW, scopedApi } from "./Chats.tsx";
+import { type Api, type ChatRow, type HistoryTurn, NOT_SAVED, PIECE } from "./chat.ts";
+import { marksAtEnd, project, random, round, type Step } from "./s8schedule.ts";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const RUNS = Number(process.env.S8_RUNS ?? 250);
+
+type Call = { cmd: string; args: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: unknown) => void; turn?: number };
+
+/** Rust for many chats: every command waits until the test settles it; `chat_send` numbers turns per chat. */
+function fakeHub() {
+  const calls: [string, Record<string, unknown> | undefined][] = [];
+  const pending: Call[] = [];
+  const handlers = new Set<(e: { payload: unknown }) => void>();
+  const turns = new Map<string, number>();
+  /** chat_send calls per chat so far (what Rust's `lastTurn` would say) */
+  const turnsOf = (chat: string) => turns.get(chat) ?? 0;
+  let made = 0;
+  const api: Api = {
+    invoke: <T,>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push([cmd, args]);
+      if (cmd === "chat_release" || cmd === "chat_close") return Promise.resolve(undefined as T);
+      let turn: number | undefined;
+      if (cmd === "chat_send") {
+        const chat = String(args?.chat);
+        turn = (turns.get(chat) ?? 0) + 1;
+        turns.set(chat, turn);
+      }
+      return new Promise<T>((resolve, reject) => pending.push({ cmd, args: args ?? {}, resolve: resolve as (v: unknown) => void, reject, turn }));
+    },
+    listen: async (event, handler) => {
+      if (event !== PIECE) return () => {};
+      const h = handler as (e: { payload: unknown }) => void;
+      handlers.add(h);
+      return () => handlers.delete(h);
+    },
+  };
+  const find = (cmd: string, chat?: string) => pending.find((p) => p.cmd === cmd && (chat === undefined || p.args.chat === chat));
+  const take = (cmd: string, chat?: string) => {
+    const p = find(cmd, chat);
+    if (!p) throw new Error(`no pending ${cmd} ${chat ?? ""}`);
+    pending.splice(pending.indexOf(p), 1);
+    return p;
+  };
+  const err = (kind: string, extra: object = {}) => ({ kind, message: `SECRET english text for ${kind}`, ...extra });
+  return {
+    api,
+    calls,
+    pending,
+    count: (cmd: string) => calls.filter(([c]) => c === cmd).length,
+    has: (cmd: string, chat?: string) => find(cmd, chat) !== undefined,
+    turnOf: (chat: string) => find("chat_send", chat)?.turn,
+    turnsOf,
+    resolve: async (cmd: string, chat?: string, value?: unknown) => {
+      const p = take(cmd, chat);
+      if (cmd === "chat_send") {
+        const parts = Array.isArray(value) ? value : [value ?? "answer"];
+        value = { turn: p.turn, text: parts.at(-1), parts };
+      } else if (cmd === "chat_new") value ??= { chat: `made-${++made}` };
+      else if (cmd === "chat_open") value ??= { chat, loaded: false, turns: [], lastTurn: 0 };
+      else if (cmd === "chat_list") value ??= { chats: [], next: null };
+      await act(async () => p.resolve(value));
+    },
+    reject: async (cmd: string, chat: string | undefined, kind: string, extra: object = {}) => {
+      const p = take(cmd, chat);
+      await act(async () => p.reject(err(kind, p.turn === undefined ? extra : { ...extra, turn: p.turn, chat })));
+    },
+    piece: async (payload: Record<string, unknown>) => act(async () => handlers.forEach((h) => h({ payload }))),
+  };
+}
+type Hub = ReturnType<typeof fakeHub>;
+
+const roots: { root: Root; host: HTMLElement }[] = [];
+async function mountShell(hub: Hub, maxPanes = MAX_PANES) {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  roots.push({ root, host });
+  await act(async () => root.render(<App api={hub.api} maxPanes={maxPanes} />));
+  return host;
+}
+const at = (x: number, h = 12) => Math.floor(new Date(2026, 11, 3, h, 0).getTime() / 1000) - x * 86_400; // x days before 3 Dec 2026
+const row = (chat: string, days = 0, title = chat): ChatRow => ({ chat, title, createdAt: at(days), updatedAt: at(days) });
+
+/** The window with a list of `rows`, the new chat made, the list loaded */
+async function shell(rows: ChatRow[] = []) {
+  const hub = fakeHub();
+  const host = await mountShell(hub);
+  await hub.resolve("chat_list", undefined, { chats: rows, next: null });
+  await hub.resolve("chat_new");
+  return { hub, host, ...dom(host) };
+}
+
+function dom(host: HTMLElement) {
+  const $ = <T extends Element = HTMLElement>(sel: string) => host.querySelector<T>(sel);
+  const rowsShown = () => [...host.querySelectorAll<HTMLButtonElement>("nav button.row")];
+  const rowOf = (title: string) => rowsShown().find((b) => b.querySelector(".title")?.textContent === title) ?? null;
+  const pane = (chat?: string) => (chat === undefined ? $("section.pane:not([hidden])") : $(`section.pane[data-chat="${chat}"]`));
+  const boxOf = (chat?: string) => pane(chat)!.querySelector("textarea")!;
+  /** Rows with ● or ■ ตอบไม่สำเร็จ (not ■ กำลังทำงาน) */
+  const marks = () => rowsShown().flatMap((b) => {
+    const m = b.querySelector(".row-mark.done, .row-mark.error");
+    return m ? [`${b.querySelector(".title")!.textContent}:${m.textContent}`] : [];
+  });
+  return { $, rowsShown, rowOf, pane, boxOf, marks };
+}
+
+async function click(el: Element | null) {
+  expect(el).not.toBeNull();
+  await act(async () => (el as HTMLElement).click());
+}
+async function key(target: EventTarget, init: KeyboardEventInit) {
+  const e = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+  await act(async () => target.dispatchEvent(e));
+  return e;
+}
+async function type(box: HTMLTextAreaElement, value: string) {
+  const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  await act(async () => {
+    set.call(box, value);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+async function send(box: HTMLTextAreaElement, text: string) {
+  await type(box, text);
+  await key(box, { key: "Enter" });
+}
+
+let narrowNow = false;
+beforeEach(() => {
+  vi.useFakeTimers({ now: new Date(2026, 11, 3, 15, 0) });
+  narrowNow = false;
+  window.matchMedia = ((q: string) => ({ matches: narrowNow && q.includes("560"), media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+});
+afterEach(async () => {
+  for (const { root, host } of roots.splice(0)) {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+  vi.useRealTimers();
+});
+
+describe("the list", () => {
+  test("launch: the list and a new empty chat; nothing is resumed; the new chat is a temporary open row", async () => {
+    const hub = fakeHub();
+    const host = await mountShell(hub);
+    expect(hub.calls.map(([c]) => c).sort()).toEqual(["chat_list", "chat_new"]);
+    await hub.resolve("chat_list", undefined, { chats: [], next: null });
+    await hub.resolve("chat_new");
+    const { rowsShown, $ } = dom(host);
+    expect(rowsShown().map((b) => b.textContent)).toEqual([NEW_ROW]);
+    expect(rowsShown()[0].getAttribute("aria-current")).toBe("true");
+    expect($("nav")!.textContent).toContain(EMPTY_LIST); // no saved chat yet: said under the new chat's row
+    expect(hub.count("chat_open")).toBe(0);
+    expect($("main")!.textContent).toContain("แชตนี้บันทึกไว้ในเครื่อง ปิดแอปแล้วเปิดกลับมาคุยต่อได้");
+  });
+
+  test("rows: first question, time, groups วันนี้ / เมื่อวาน / ก่อนหน้านี้ in Rust's order; plain buttons", async () => {
+    const { rowsShown, host } = await shell([row("a", 0, "วันนี้ถาม"), row("b", 1, "เมื่อวานถาม"), row("c", 5, "เก่า")]);
+    expect([...host.querySelectorAll("nav h3")].map((h) => h.textContent)).toEqual(["วันนี้", "เมื่อวาน", "ก่อนหน้านี้"]);
+    expect(rowsShown().map((b) => b.textContent)).toEqual([NEW_ROW, "วันนี้ถาม12:00", "เมื่อวานถาม12:00", "เก่า28 พ.ย."]);
+    expect(rowsShown().every((b) => b.type === "button" && b.tabIndex === 0)).toBe(true);
+  });
+
+  test("the empty list says so under the new chat's row, and not once a chat is saved", async () => {
+    const { hub, host, rowOf } = await shell([]);
+    expect(host.querySelector("nav .list-note")!.textContent).toBe(EMPTY_LIST);
+    expect(rowOf(NEW_ROW)).not.toBeNull();
+    expect(hub.count("chat_list")).toBe(1);
+    const { host: full } = await shell([row("a", 0, "ถาม")]);
+    expect(full.querySelector("nav")!.textContent).not.toContain(EMPTY_LIST);
+  });
+
+  test("the list fails: it says so with ลองอีกครั้ง, which loads it again; unsafe_folder shows its path", async () => {
+    const hub = fakeHub();
+    const host = await mountShell(hub);
+    await hub.reject("chat_list", undefined, "unsafe_folder", { path: "/Users/x/Library/codex-chats" });
+    const note = host.querySelector("nav [role=alert]")!;
+    expect(note.textContent).toContain("/Users/x/Library/codex-chats");
+    expect(note.textContent).not.toContain("SECRET");
+    await click(note.querySelector("button"));
+    expect(hub.count("chat_list")).toBe(2);
+    await hub.resolve("chat_list", undefined, { chats: [], next: null });
+    await hub.reject("chat_new", undefined, "unsafe_folder", { path: "/Users/x/Library/codex-chats" });
+    const { pane } = dom(host);
+    expect(pane()!.querySelector("[role=alert] h2")!.textContent).toBe("โฟลเดอร์แชตต้องว่าง");
+    expect(pane()!.querySelector("[role=alert] code.path")!.textContent).toBe("/Users/x/Library/codex-chats");
+    expect(host.querySelector("nav")!.textContent).toContain(EMPTY_LIST); // the list still works
+  });
+
+  test("more pages: ดูแชตก่อนหน้านี้ asks for the next page and adds its rows", async () => {
+    const hub = fakeHub();
+    const host = await mountShell(hub);
+    await hub.resolve("chat_list", undefined, { chats: [row("a")], next: "c2" });
+    await click(host.querySelector("nav button.more"));
+    expect(hub.calls.at(-1)).toEqual(["chat_list", { cursor: "c2" }]);
+    await hub.resolve("chat_list", undefined, { chats: [row("b", 3)], next: null });
+    expect(dom(host).rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual([NEW_ROW, "a", "b"]);
+    expect(host.querySelector("nav button.more")).toBeNull();
+  });
+
+  test("a new chat gets its row at the top once Codex takes its first turn; switching away from an unsent new chat drops it", async () => {
+    const { hub, rowsShown, rowOf, boxOf, $ } = await shell([row("a")]);
+    await click(rowOf("a"));
+    expect(rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual(["a"]); // the new chat is gone
+    expect(hub.calls.filter(([c]) => c === "chat_release")).toEqual([["chat_release", { chat: "made-1" }]]);
+    await hub.resolve("chat_open", "a");
+    await click($("nav button.new-chat"));
+    await hub.resolve("chat_new");
+    expect(rowsShown()[0].textContent).toBe(NEW_ROW);
+    await send(boxOf(), "คำถามแรก\nบรรทัดสอง");
+    expect(hub.calls.at(-1)).toEqual(["chat_send", { text: "คำถามแรก\nบรรทัดสอง", chat: "made-2" }]);
+    // Codex has not taken it yet: still the temporary row (Security, #53 final round)
+    expect(rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual([NEW_ROW, "a"]);
+    await hub.piece({ chat: "made-2", turn: 1, item: "m1", text: "ตอบ" });
+    expect(rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual(["คำถามแรก", "a"]);
+    expect(rowsShown()[0].getAttribute("aria-current")).toBe("true");
+    await click(rowOf("a"));
+    expect(rowOf("คำถามแรก")).not.toBeNull(); // sent: it stays
+  });
+
+  test("open a saved chat: กำลังเปิดแชต after 300 ms, its turns with Markdown, NOT_SAVED for a turn with no answer, focus in the box", async () => {
+    const { hub, rowOf, pane, boxOf } = await shell([row("a", 0, "เรื่อง A")]);
+    await click(rowOf("เรื่อง A"));
+    expect(hub.calls.at(-1)).toEqual(["chat_open", { chat: "a" }]);
+    expect(pane("a")!.querySelector(".opening")).toBeNull();
+    expect(boxOf("a").disabled).toBe(true);
+    expect(boxOf("a").placeholder).toBe("รอเปิดแชตเสร็จ");
+    await act(async () => vi.advanceTimersByTime(300));
+    expect(pane("a")!.querySelector(".opening")!.textContent).toBe("กำลังเปิดแชต “เรื่อง A”");
+    const turns: HistoryTurn[] = [
+      { status: "completed", items: [{ kind: "user", text: "q1" }, { kind: "answer", text: "**bold**" }] },
+      { status: "interrupted", items: [{ kind: "user", text: "q2" }] },
+      { status: "completed", items: [{ kind: "user", text: "q3" }, { kind: "steer", text: "s3" }, { kind: "answer", text: "a3" }] },
+    ];
+    await hub.resolve("chat_open", "a", { chat: "a", loaded: false, turns, lastTurn: 0 });
+    const p = pane("a")!;
+    expect([...p.querySelectorAll(".you")].map((y) => y.textContent!.replace(/^คุณ: /, ""))).toEqual(["q1", "q2", "q3", "คุณแทรก: s3"]);
+    expect(p.querySelector(".codex strong")!.textContent).toBe("bold");
+    expect([...p.querySelectorAll(".after")].map((x) => x.textContent)).toEqual([NOT_SAVED]);
+    expect(p.textContent).toContain("s3");
+    expect(document.activeElement).toBe(boxOf("a"));
+    await send(boxOf("a"), "more");
+    expect(hub.calls.at(-1)).toEqual(["chat_send", { text: "more", chat: "a" }]);
+  });
+
+  test("a chat that cannot be opened: เปิดแชตนี้ไม่ได้ + ลองอีกครั้ง, the box is off; a missing file drops the row", async () => {
+    const { hub, rowOf, pane, boxOf } = await shell([row("a"), row("b")]);
+    await click(rowOf("a"));
+    await hub.reject("chat_open", "a", "timeout");
+    const alert = pane("a")!.querySelector("[role=alert]")!;
+    expect(alert.querySelector("h2")!.textContent).toBe("เปิดแชตนี้ไม่ได้");
+    expect(alert.querySelector("button")!.textContent).toBe("ลองอีกครั้ง");
+    expect(boxOf("a").placeholder).toBe("ส่งได้เมื่อเปิดแชตสำเร็จ");
+    await click(alert.querySelector("button"));
+    expect(hub.calls.at(-1)).toEqual(["chat_open", { chat: "a" }]);
+    await hub.reject("chat_open", "a", "missing");
+    expect(pane("a")!.querySelector("[role=alert] h2")!.textContent).toBe("เปิดแชตนี้ไม่ได้");
+    expect(pane("a")!.querySelector("[role=alert] button")).toBeNull(); // trying again would fail the same way
+    expect(rowOf("a")).toBeNull();
+    expect(rowOf("b")).not.toBeNull(); // the list still works
+    await click(rowOf("b"));
+    expect(hub.calls.at(-1)).toEqual(["chat_open", { chat: "b" }]);
+  });
+
+  test.each([
+    ["missing", "ไม่พบไฟล์ของแชตนี้ในเครื่องแล้ว"],
+    ["not_ours", "แชตนี้ไม่ใช่แชตของแอปนี้"],
+    ["bad_id", "แชตนี้ไม่ใช่แชตของแอปนี้"],
+    ["unsafe", "Codex ไม่รับการตั้งค่าที่ปลอดภัยของแอปสำหรับแชตนี้"],
+  ])("opening fails with %s: cannot open, its reason, no button; the box stays off; other kinds keep ลองอีกครั้ง", async (kind, body) => {
+    const { hub, rowOf, pane, boxOf } = await shell([row("a"), row("b")]);
+    await click(rowOf("a"));
+    await hub.reject("chat_open", "a", kind);
+    const alert = pane("a")!.querySelector("[role=alert]")!;
+    expect(alert.querySelector("h2")!.textContent).toBe("เปิดแชตนี้ไม่ได้");
+    expect(alert.textContent).toContain(body);
+    expect(alert.querySelector("button")).toBeNull();
+    expect(boxOf("a").disabled).toBe(true);
+    await click(rowOf("b"));
+    await hub.reject("chat_open", "b", "process_died");
+    expect(pane("b")!.querySelector("[role=alert]")!.textContent).toContain("แชตยังอยู่ในเครื่อง กดลองอีกครั้งได้");
+    expect(pane("b")!.querySelector("[role=alert] button")!.textContent).toBe("ลองอีกครั้ง");
+  });
+
+  test("a CLI chat cannot be opened by id: the screen only opens rows, and Rust's not_ours shows as cannot open", async () => {
+    const { hub, rowOf, pane } = await shell([row("cli-id")]);
+    await click(rowOf("cli-id"));
+    await hub.reject("chat_open", "cli-id", "not_ours");
+    expect(pane("cli-id")!.querySelector("[role=alert] h2")!.textContent).toBe("เปิดแชตนี้ไม่ได้");
+    expect(pane("cli-id")!.textContent).not.toContain("SECRET");
+  });
+});
+
+describe("background answering and marks", () => {
+  async function twoChats() {
+    const t = await shell([row("a"), row("b")]);
+    await click(t.rowOf("a"));
+    await t.hub.resolve("chat_open", "a");
+    return t;
+  }
+
+  test("A answers while B is open: A's pieces stay in A, the row shows ■ กำลังทำงาน, then ● after done; opening A clears it", async () => {
+    const { hub, rowOf, pane, boxOf, marks } = await twoChats();
+    await send(boxOf("a"), "question A");
+    await click(rowOf("b"));
+    await hub.resolve("chat_open", "b");
+    expect(rowOf("a")!.textContent).toContain("■ กำลังทำงาน");
+    expect(pane()!.querySelector("header .status")!.textContent).toBe("Codex · พร้อม"); // the open chat's status
+    expect(pane("a")!.hidden).toBe(true);
+    await hub.piece({ chat: "a", turn: 1, item: "m1", text: "partial A" });
+    expect(pane("a")!.textContent).toContain("partial A");
+    expect(pane("b")!.textContent).not.toContain("partial A");
+    await hub.resolve("chat_send", "a", "answer A");
+    expect(marks()).toEqual(["a:●"]);
+    expect(rowOf("a")!.textContent).not.toContain("กำลังทำงาน");
+    expect(rowOf("a")!.querySelector(".meta")!.textContent).toBe("● ตอบเสร็จ · 15:00"); // words, not only a mark (answers.md 1)
+    await click(rowOf("a"));
+    expect(hub.count("chat_open")).toBe(2); // loaded: no second open
+    expect(marks()).toEqual([]);
+    expect(pane("a")!.querySelector(".codex")!.textContent).toContain("answer A");
+    expect(document.activeElement).toBe(boxOf("a"));
+  });
+
+  test("an error in the background shows ■; Stop is the owner's own act and shows nothing", async () => {
+    const { hub, rowOf, boxOf, marks } = await twoChats();
+    await send(boxOf("a"), "q");
+    await click(rowOf("b"));
+    await hub.resolve("chat_open", "b");
+    await hub.reject("chat_send", "a", "turn_failed");
+    expect(marks()).toEqual(["a:■"]);
+    expect(rowOf("a")!.querySelector(".meta")!.textContent).toBe("■ ตอบไม่สำเร็จ · 15:00"); // sent at 15:00
+    await click(rowOf("a"));
+    await send(boxOf("a"), "q2");
+    await click(boxOf("a").parentElement!.querySelector("button.stop"));
+    await click(rowOf("b"));
+    await hub.reject("chat_send", "a", "stopped");
+    expect(marks()).toEqual([]);
+  });
+
+  test("an ending drawn while its chat is open shows no mark later", async () => {
+    const { hub, rowOf, boxOf, marks } = await twoChats();
+    await send(boxOf("a"), "q");
+    await hub.resolve("chat_send", "a", "done");
+    await click(rowOf("b"));
+    expect(marks()).toEqual([]);
+  });
+
+  test("Tester: A open, done arrives, switch to B before it is drawn: A shows ● (ending/seenSeq rule)", async () => {
+    const { hub, rowOf, boxOf, marks } = await twoChats();
+    await send(boxOf("a"), "q");
+    const p = hub.pending.find((c) => c.cmd === "chat_send" && c.args.chat === "a")!;
+    hub.pending.splice(hub.pending.indexOf(p), 1);
+    await act(async () => {
+      p.resolve({ turn: p.turn, text: "done", parts: ["done"] });
+      await Promise.resolve(); // the handler runs; React has not drawn yet
+      await Promise.resolve();
+      rowOf("b")!.click(); // the owner switches before the draw
+    });
+    await hub.resolve("chat_open", "b");
+    expect(marks()).toEqual(["a:●"]);
+  });
+
+  test("a payload for an unknown chat, or with no chat, changes nothing", async () => {
+    const { hub, boxOf, pane } = await twoChats();
+    await send(boxOf("a"), "q");
+    const before = pane("a")!.innerHTML;
+    await hub.piece({ chat: "zzz", turn: 1, item: "m1", text: "ghost" });
+    await hub.piece({ turn: 1, item: "m1", text: "ghost" });
+    expect(pane("a")!.innerHTML).toBe(before);
+  });
+
+  test("process_died in a background chat: its text goes back to its own box; the dot on the list button when the list is hidden", async () => {
+    const { hub, rowOf, boxOf, marks, pane, $ } = await twoChats();
+    await send(boxOf("a"), "lost question");
+    await click(rowOf("b"));
+    await hub.resolve("chat_open", "b");
+    await hub.reject("chat_send", "a", "process_died");
+    expect(boxOf("a").value).toBe("lost question");
+    expect(boxOf("b").value).toBe("");
+    expect(marks()).toEqual(["a:■"]);
+    await key(window, { key: "\\", metaKey: true });
+    expect($("nav")).toBeNull();
+    expect(pane()!.querySelector("header .list-toggle .dot")).not.toBeNull();
+    expect(pane()!.querySelector("header .list-toggle")!.getAttribute("aria-label")).toBe("แชตที่บันทึกไว้ · มีแชตที่ตอบไม่สำเร็จ"); // the mark is ■ ตอบไม่สำเร็จ (Tester, #53)
+    await click($("header .list-toggle"));
+    expect($("nav")).not.toBeNull();
+  });
+});
+
+test("a queued send stopped before Codex got it: the queued text goes back with the S7 notice, no error mark (#53 round 2)", async () => {
+  const { hub, rowOf, boxOf, pane, marks } = await shell([row("a")]);
+  await click(rowOf("a"));
+  await hub.resolve("chat_open", "a");
+  await send(boxOf("a"), "question A");
+  await type(boxOf("a"), "queued A");
+  await key(boxOf("a"), { key: "Tab" });
+  await hub.resolve("chat_send", "a", "answer A"); // the queue is sent
+  expect(hub.calls.at(-1)).toEqual(["chat_send", { text: "queued A", chat: "a" }]);
+  await key(window, { key: "Escape" });
+  expect(hub.calls.at(-1)).toEqual(["chat_stop", { turn: 2, chat: "a" }]);
+  await hub.reject("chat_send", "a", "not_sent");
+  expect(boxOf("a").value).toBe("queued A");
+  expect(pane("a")!.querySelector(".hint")!.textContent).toBe("ข้อความที่รอส่งกลับมาอยู่ในกล่องแล้ว");
+  expect(pane("a")!.querySelectorAll("[role=alert]")).toHaveLength(0);
+  expect(marks()).toEqual([]);
+});
+
+describe("a queued send that fails in the background (S8 table; Tester 2)", () => {
+  // every kind a queued chat_send can get: the turn's own, and those of opening Codex or the chat again on the way
+  test.each(["timeout", "turn_failed", "process_died", "closed", "not_open", "not_started", "protocol", "rpc", "unsafe", "internal", "text_too_long", "missing", "not_ours", "unsafe_folder", "not_installed", "not_signed_in", "wrong_version"])(
+    "%s: the queued text goes back into that chat's box with the S7 notice, the row shows ■ ตอบไม่สำเร็จ, no other chat changes",
+    async (kind) => {
+      const { hub, rowOf, boxOf, pane, marks } = await shell([row("a"), row("b")]);
+      await click(rowOf("a"));
+      await hub.resolve("chat_open", "a");
+      await send(boxOf("a"), "question A");
+      await type(boxOf("a"), "queued A");
+      await key(boxOf("a"), { key: "Tab" });
+      await type(boxOf("a"), "draft A");
+      await click(rowOf("b"));
+      await hub.resolve("chat_open", "b");
+      await hub.resolve("chat_send", "a", "answer A"); // the queue is sent in the background
+      expect(hub.calls.at(-1)).toEqual(["chat_send", { text: "queued A", chat: "a" }]);
+      expect(rowOf("a")!.textContent).toContain("กำลังทำงาน");
+      await hub.reject("chat_send", "a", kind);
+      expect(marks()).toEqual(["a:■"]);
+      expect(rowOf("a")!.querySelector(".meta")!.textContent).toContain("ตอบไม่สำเร็จ");
+      expect(boxOf("b").value).toBe("");
+      await click(rowOf("a"));
+      expect(boxOf("a").value).toBe("queued A\n\ndraft A");
+      expect(pane("a")!.querySelector(".hint")!.textContent).toBe("ข้อความที่รอส่งกลับมาอยู่ในกล่องแล้ว");
+      expect(pane("a")!.querySelector(".queued")).toBeNull();
+      const alerts = pane("a")!.querySelectorAll("[role=alert]");
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0].querySelector("button")).toBeNull(); // the text is in the box: no second way to send it
+      expect(hub.count("chat_send")).toBe(2); // nothing sent by itself
+    },
+  );
+});
+
+describe("the list button and unloading (Tester, #53)", () => {
+  test("the list button says which marks wait: ตอบเสร็จ, ตอบไม่สำเร็จ, or both", async () => {
+    const { hub, rowOf, boxOf, pane, $ } = await shell([row("a"), row("b"), row("c")]);
+    for (const c of ["a", "b"]) {
+      await click(rowOf(c));
+      await hub.resolve("chat_open", c);
+      await send(boxOf(c), `q ${c}`);
+    }
+    await click(rowOf("c"));
+    await hub.resolve("chat_open", "c");
+    await key(window, { key: "\\", metaKey: true });
+    const label = () => pane()!.querySelector("header .list-toggle")!.getAttribute("aria-label");
+    expect(label()).toBe("แชตที่บันทึกไว้");
+    await hub.resolve("chat_send", "a", "answer");
+    expect(label()).toBe("แชตที่บันทึกไว้ · มีแชตที่ตอบเสร็จ");
+    await hub.reject("chat_send", "b", "turn_failed");
+    expect(label()).toBe("แชตที่บันทึกไว้ · มีแชตที่ตอบเสร็จและแชตที่ตอบไม่สำเร็จ");
+    expect($("nav")).toBeNull();
+  });
+
+  test("a hidden chat is let go in Codex once it is idle; the screen keeps its turns and draft, and its next send works", async () => {
+    const { hub, rowOf, boxOf, pane } = await shell([row("a"), row("b"), row("c")]);
+    const released = (c: string) => hub.calls.filter(([cmd, x]) => cmd === "chat_release" && x?.chat === c).length;
+    await click(rowOf("a"));
+    await hub.resolve("chat_open", "a");
+    await type(boxOf("a"), "draft A");
+    await click(rowOf("b"));
+    await hub.resolve("chat_open", "b");
+    expect(released("a")).toBe(1); // hidden and idle: Codex lets it go
+    expect(pane("a")).not.toBeNull(); // the screen keeps it (the cap is separate)
+    expect(released("b")).toBe(0); // open: kept
+    // a chat that answers is let go only after it ends
+    await send(boxOf("b"), "q b");
+    await click(rowOf("c"));
+    await hub.resolve("chat_open", "c");
+    expect(released("b")).toBe(0);
+    await hub.resolve("chat_send", "b", "answer b");
+    expect(released("b")).toBe(1);
+    // back to a: nothing is opened again on screen; its next send goes out (Rust opens it in Codex again)
+    await click(rowOf("a"));
+    expect(hub.count("chat_open")).toBe(3);
+    expect(boxOf("a").value).toBe("draft A");
+    await key(boxOf("a"), { key: "Enter" });
+    expect(hub.calls.at(-1)).toEqual(["chat_send", { text: "draft A", chat: "a" }]);
+    expect(released("a")).toBe(1); // once per time it went idle while hidden
+    await click(rowOf("c"));
+    expect(released("a")).toBe(1); // answering: not yet
+  });
+});
+
+describe("a new chat made after it was left (Tester, #53)", () => {
+  test("chat_new answers after the owner opened another chat: Codex lets that new chat go at once", async () => {
+    const hub = fakeHub();
+    const host = await mountShell(hub);
+    await hub.resolve("chat_list", undefined, { chats: [row("b")], next: null });
+    await click(dom(host).rowOf("b")); // left before Codex made it
+    await hub.resolve("chat_open", "b");
+    expect(hub.count("chat_release")).toBe(0);
+    await hub.resolve("chat_new");
+    expect(hub.calls.filter(([c]) => c === "chat_release")).toEqual([["chat_release", { chat: "made-1" }]]);
+    expect(dom(host).pane("b")).not.toBeNull();
+    expect(dom(host).rowsShown().map((r) => r.querySelector(".title")!.textContent)).toEqual(["b"]);
+  });
+});
+
+/** `chat_new` answers and the owner clicks `target` in one React batch: the answer first (`answerFirst`), or the click */
+async function sameBatch(hub: Hub, target: HTMLElement, answerFirst: boolean) {
+  const p = hub.pending.find((x) => x.cmd === "chat_new")!;
+  hub.pending.splice(hub.pending.indexOf(p), 1);
+  await act(async () => {
+    if (!answerFirst) target.click();
+    p.resolve({ chat: "made-1" });
+    for (let i = 0; i < 5; i++) await Promise.resolve(); // the answer's then() runs, still inside this batch
+    if (answerFirst) target.click();
+  });
+}
+
+describe("a new chat made in the same React batch as the switch (Tester, #53 round 2)", () => {
+  for (const answerFirst of [true, false]) {
+    test(`chat_new answers ${answerFirst ? "just before" : "just after"} the click on another chat: Codex lets it go once`, async () => {
+      const hub = fakeHub();
+      const host = await mountShell(hub);
+      await hub.resolve("chat_list", undefined, { chats: [row("b")], next: null });
+      await sameBatch(hub, dom(host).rowOf("b")!, answerFirst);
+      await hub.resolve("chat_open", "b");
+      expect(hub.calls.filter(([c]) => c === "chat_release")).toEqual([["chat_release", { chat: "made-1" }]]);
+      expect(dom(host).pane("made-1")).toBeNull();
+      expect(dom(host).pane("b")).not.toBeNull();
+    });
+  }
+});
+
+describe("stopping until Codex confirms (Security, #53; copy UX/UI)", () => {
+  test("after Stop: กำลังหยุด in the header, the row and the hint; Enter and Tab do nothing; after 5 s it says how long", async () => {
+    const { hub, rowOf, boxOf, pane } = await shell([row("a"), row("b")]);
+    await click(rowOf("a"));
+    await hub.resolve("chat_open", "a");
+    await send(boxOf("a"), "question A");
+    await key(window, { key: "Escape" });
+    expect(hub.count("chat_stop")).toBe(1);
+    const a = pane("a")!;
+    expect(a.querySelector("header .status")!.textContent).toBe("Codex · กำลังหยุด");
+    expect(a.querySelector(".hint")!.textContent).toBe("กำลังหยุด ส่งได้เมื่อหยุดเสร็จ");
+    expect(a.querySelector(".hint")!.classList.contains("sr")).toBe(false);
+    expect(boxOf("a").placeholder).toBe("รอหยุดเสร็จ");
+    const stopBtn = a.querySelector<HTMLButtonElement>("button.stop")!;
+    expect([stopBtn.disabled, stopBtn.getAttribute("aria-label")]).toEqual([true, "กำลังหยุด"]);
+    expect(a.querySelector(".spin")).not.toBeNull();
+    // typed text waits in the box: Enter does not steer, Tab does not queue (and keeps focus)
+    await type(boxOf("a"), "next one");
+    const steerBtn = a.querySelector<HTMLButtonElement>("button.steer-btn")!;
+    expect([steerBtn.disabled, steerBtn.getAttribute("aria-label")]).toEqual([true, "กำลังหยุด"]);
+    const enter = await key(boxOf("a"), { key: "Enter" });
+    const tab = await key(boxOf("a"), { key: "Tab" });
+    expect([enter.defaultPrevented, tab.defaultPrevented]).toEqual([true, true]);
+    expect(hub.count("chat_steer")).toBe(0);
+    expect(a.querySelector(".queued")).toBeNull();
+    expect(a.querySelector(".hint")!.textContent).toBe("กำลังหยุด ส่งได้เมื่อหยุดเสร็จ");
+    expect(boxOf("a").value).toBe("next one");
+    await key(window, { key: "Escape" });
+    expect(hub.count("chat_stop")).toBe(1); // once
+    await act(async () => vi.advanceTimersByTime(5000));
+    expect(a.querySelector(".hint")!.textContent).toBe("ยังรอ Codex หยุด · 5 วิ · ข้อความในกล่องยังอยู่");
+    await act(async () => vi.advanceTimersByTime(60_000));
+    expect(a.querySelector(".hint")!.textContent).toBe("ยังรอ Codex หยุด · 1 นาที 5 วิ · ข้อความในกล่องยังอยู่");
+    // the other chat works meanwhile; the list shows ■ กำลังหยุด for a
+    await click(rowOf("b"));
+    await hub.resolve("chat_open", "b");
+    expect(rowOf("a")!.textContent).toContain("■ กำลังหยุด");
+    await send(boxOf("b"), "in B");
+    expect(hub.calls.at(-1)).toEqual(["chat_send", { text: "in B", chat: "b" }]);
+    // Codex confirms: a is stopped, its text is still in the box and can be sent
+    await hub.reject("chat_send", "a", "stopped");
+    expect(rowOf("a")!.textContent).not.toContain("กำลังหยุด");
+    await click(rowOf("a"));
+    expect(pane("a")!.querySelector("header .status")!.textContent).toBe("Codex · พร้อม");
+    expect(boxOf("a").value).toBe("next one");
+    await key(boxOf("a"), { key: "Enter" });
+    expect(hub.calls.at(-1)).toEqual(["chat_send", { text: "next one", chat: "a" }]);
+  });
+
+  test("a queued message waits while stopping: its steer button is off and says so (Tester, #53)", async () => {
+    const { hub, rowOf, boxOf, pane } = await shell([row("a")]);
+    await click(rowOf("a"));
+    await hub.resolve("chat_open", "a");
+    await send(boxOf("a"), "question A");
+    await type(boxOf("a"), "queued A");
+    await key(boxOf("a"), { key: "Tab" });
+    const q = () => pane("a")!.querySelector<HTMLButtonElement>(".queued .q-act")!;
+    expect(q().disabled).toBe(false);
+    await key(window, { key: "Escape" });
+    expect([q().disabled, q().getAttribute("aria-label")]).toEqual([true, "กำลังหยุด"]);
+    await click(q());
+    expect(hub.count("chat_steer")).toBe(0);
+    expect(pane("a")!.querySelector(".queued")).not.toBeNull();
+  });
+
+  test("Codex never confirms: Rust stops it after its wait and the chat ends as Codex died, its text back in the box", async () => {
+    const { hub, rowOf, boxOf, pane } = await shell([row("a")]);
+    await click(rowOf("a"));
+    await hub.resolve("chat_open", "a");
+    await send(boxOf("a"), "question A");
+    await key(window, { key: "Escape" });
+    await hub.reject("chat_send", "a", "process_died");
+    expect(pane("a")!.querySelector("header .status")!.textContent).toBe("Codex · พร้อม");
+    expect(pane("a")!.querySelector("[role=alert] h2")!.textContent).toBe("Codex ปิดตัวไปก่อนตอบเสร็จ");
+    expect(boxOf("a").value).toBe("question A");
+  });
+});
+
+describe("keys and the drawer", () => {
+  test("⌘N opens a new chat (once: a new chat stays the one), ⌘\\ hides and shows the list", async () => {
+    const { hub, rowOf, rowsShown, $ } = await shell([row("a")]);
+    await click(rowOf("a"));
+    await hub.resolve("chat_open", "a");
+    await key(window, { key: "n", metaKey: true });
+    expect(hub.count("chat_new")).toBe(2);
+    await hub.resolve("chat_new");
+    expect(rowsShown()[0].textContent).toBe(NEW_ROW);
+    await key(window, { key: "n", metaKey: true });
+    expect(hub.count("chat_new")).toBe(2);
+    await key(window, { key: "\\", metaKey: true });
+    expect($("nav")).toBeNull();
+    expect($("header .chat-name")!.textContent).toBe("แชตใหม่");
+    await key(window, { key: "\\", metaKey: true });
+    expect($("nav")).not.toBeNull();
+  });
+
+  test("drawer (≤ 560 px): hidden at first; Esc closes the drawer only, never also stops; picking a chat closes it", async () => {
+    narrowNow = true;
+    const { hub, $, boxOf, rowOf } = await shell([row("a")]);
+    expect($("nav")).toBeNull();
+    await send(boxOf(), "q");
+    await click($("header .list-toggle"));
+    expect($("nav.drawer")).not.toBeNull();
+    expect($(".scrim")).not.toBeNull();
+    expect(document.activeElement?.closest("nav")).not.toBeNull(); // focus in the drawer
+    await key(boxOf(), { key: "Escape" });
+    expect($("nav")).toBeNull();
+    expect(hub.count("chat_stop")).toBe(0);
+    await key(boxOf(), { key: "Escape" });
+    expect(hub.count("chat_stop")).toBe(1); // no drawer: Esc stops (S5)
+    await click($("header .list-toggle"));
+    await click($(".scrim"));
+    expect($("nav")).toBeNull();
+    await click($("header .list-toggle"));
+    await click(rowOf("a"));
+    expect($("nav")).toBeNull();
+  });
+
+  test("Esc in a hidden chat never stops it", async () => {
+    const { hub, rowOf, boxOf } = await shell([row("a"), row("b")]);
+    await click(rowOf("a"));
+    await hub.resolve("chat_open", "a");
+    await send(boxOf("a"), "q");
+    await click(rowOf("b"));
+    await hub.resolve("chat_open", "b");
+    await key(boxOf("b"), { key: "Escape" });
+    expect(hub.count("chat_stop")).toBe(0);
+  });
+});
+
+describe("the cap", () => {
+  test(`at most ${MAX_PANES} chats keep turns: the least recently opened idle one goes (chat_release), keeps its draft, reopens from Codex`, async () => {
+    const chats = ["c1", "c2", "c3", "c4", "c5", "c6"];
+    const { hub, rowOf, boxOf, host } = await shell(chats.map((c) => row(c)));
+    for (const c of chats.slice(0, 5)) {
+      await click(rowOf(c));
+      await hub.resolve("chat_open", c);
+    }
+    await type(boxOf("c1"), "draft of c1");
+    await send(boxOf("c5"), "c5 runs"); // answering: never dropped
+    await click(rowOf("c2")); // c2 used again: c1 is now the oldest
+    await click(rowOf("c6"));
+    expect(host.querySelectorAll("section.pane")).toHaveLength(MAX_PANES);
+    expect(hub.calls.filter(([c, a]) => c === "chat_release" && a?.chat === "c1")).toHaveLength(1); // let go once: hidden and idle
+    expect(dom(host).pane("c1")).toBeNull();
+    await hub.resolve("chat_open", "c6");
+    await click(rowOf("c1"));
+    expect(hub.calls.at(-1)).toEqual(["chat_open", { chat: "c1" }]);
+    await hub.resolve("chat_open", "c1", { chat: "c1", loaded: false, turns: [{ status: "completed", items: [{ kind: "user", text: "old" }, { kind: "answer", text: "old answer" }] }], lastTurn: 0 });
+    expect(boxOf("c1").value).toBe("draft of c1");
+    expect(dom(host).pane("c1")!.textContent).toContain("old answer");
+    expect(dom(host).pane("c5")).not.toBeNull();
+  });
+});
+
+describe("the cap keeps text in flight (Tester, ed7490d)", () => {
+  test("a chat with a steer waiting for its result is never dropped; once it settles, the steer, the queue and the draft come back in that order", async () => {
+    const chats = ["a", "b", "c", "d", "e", "f", "g"];
+    const { hub, rowOf, boxOf, pane, host } = await shell(chats.map((c) => row(c)));
+    await click(rowOf("a"));
+    await hub.resolve("chat_open", "a");
+    await send(boxOf("a"), "question A");
+    await type(boxOf("a"), "queued A");
+    await key(boxOf("a"), { key: "Tab" });
+    await send(boxOf("a"), "pending steer A");
+    await type(boxOf("a"), "draft A");
+    await click(pane("a")!.querySelector("button.stop"));
+    await hub.reject("chat_send", "a", "stopped"); // the steer's result has not come yet
+    for (const c of ["b", "c", "d", "e", "f"]) {
+      await click(rowOf(c));
+      await hub.resolve("chat_open", c);
+    }
+    expect(pane("a")).not.toBeNull(); // still waiting for its steer: kept
+    expect(host.querySelectorAll("section.pane")).toHaveLength(MAX_PANES);
+    expect(hub.calls.some(([c, x]) => c === "chat_release" && x?.chat === "a")).toBe(false);
+    await hub.reject("chat_steer", "a", "stopping");
+    await click(rowOf("g")); // now a is the oldest quiet chat
+    await hub.resolve("chat_open", "g");
+    expect(pane("a")).toBeNull();
+    expect(hub.calls.filter(([c, x]) => c === "chat_release" && x?.chat === "a")).toHaveLength(1);
+    await click(rowOf("a"));
+    await hub.resolve("chat_open", "a");
+    expect(boxOf("a").value).toBe("pending steer A\n\nqueued A\n\ndraft A");
+  });
+
+  test("six chats answering, then one ends while another is open: the cap drops it at once", async () => {
+    const chats = ["a", "b", "c", "d", "e", "f"];
+    const { hub, rowOf, boxOf, pane, host } = await shell(chats.map((c) => row(c)));
+    for (const c of chats) {
+      await click(rowOf(c));
+      await hub.resolve("chat_open", c);
+      await send(boxOf(c), `question ${c}`);
+    }
+    expect(host.querySelectorAll("section.pane")).toHaveLength(6); // all answering: none may go
+    await hub.resolve("chat_send", "a", "answer a");
+    expect(host.querySelectorAll("section.pane")).toHaveLength(MAX_PANES);
+    expect(pane("a")).toBeNull();
+    expect(hub.calls.filter(([c, x]) => c === "chat_release" && x?.chat === "a")).toHaveLength(1);
+    expect(pane("f")).not.toBeNull();
+  });
+
+  test("a chat whose last turn failed is not dropped (its error stays on screen)", async () => {
+    const chats = ["a", "b", "c", "d", "e", "f"];
+    const { hub, rowOf, boxOf, pane } = await shell(chats.map((c) => row(c)));
+    await click(rowOf("a"));
+    await hub.resolve("chat_open", "a");
+    await send(boxOf("a"), "q");
+    await hub.reject("chat_send", "a", "turn_failed");
+    for (const c of chats.slice(1)) {
+      await click(rowOf(c));
+      await hub.resolve("chat_open", c);
+    }
+    expect(pane("a")!.querySelector("[role=alert]")).not.toBeNull();
+    expect(pane("b")).toBeNull(); // the oldest quiet one went instead
+  });
+});
+
+describe("scopedApi", () => {
+  test("adds the chat to every command, opens or makes the chat on chat_start, drops other chats' pieces", async () => {
+    const seen: [string, unknown][] = [];
+    let h: ((e: { payload: unknown }) => void) | null = null;
+    const api: Api = {
+      invoke: async <T,>(cmd: string, args?: Record<string, unknown>) => (seen.push([cmd, args]), (cmd === "chat_new" ? { chat: "n1" } : null) as T),
+      listen: async (_e, handler) => ((h = handler as typeof h), () => {}),
+    };
+    const made: string[] = [];
+    const pane = { chat: null as string | null };
+    const s = scopedApi(api, pane, (c) => made.push(c));
+    const got: unknown[] = [];
+    await s.listen(PIECE, (e) => got.push(e.payload));
+    h!({ payload: { chat: "n1", text: "early" } }); // before the chat exists: no chat is this one
+    await s.invoke("chat_start");
+    await s.invoke("chat_send", { text: "x" });
+    await s.invoke("chat_close");
+    await s.invoke("chat_start");
+    expect(seen).toEqual([["chat_new", undefined], ["chat_send", { text: "x", chat: "n1" }], ["chat_open", { chat: "n1" }]]);
+    expect(made).toEqual(["n1"]);
+    h!({ payload: { chat: "n1", text: "mine" } });
+    h!({ payload: { chat: "n2", text: "other" } });
+    h!({ payload: null });
+    expect(got).toEqual([{ chat: "n1", text: "mine" }]);
+  });
+});
+
+// ---------- the seeded test ----------
+
+/** One screen driven by a round: the full window (all chats) or one chat alone (`solo`) */
+type Env = { hub: Hub; host: HTMLElement; solo: string | null; typed: Map<string, string[]>; log: Step[]; n: Map<string, number> };
+
+/** `lateNew`: the window leaves its new chat before Codex has made it: chat_new answers after the switch (`after`),
+ *  or in the same React batch as the switch, before or after the click (`batch`, `batch-first`) */
+async function envFor(chats: string[], solo: string | null, maxPanes = MAX_PANES, lateNew: false | "after" | "batch" | "batch-first" = false): Promise<Env> {
+  const hub = fakeHub();
+  const host = await mountShell(hub, maxPanes);
+  await hub.resolve("chat_list", undefined, { chats: (solo ? [solo] : chats).map((c) => row(c)), next: null });
+  if (!lateNew || solo !== null) await hub.resolve("chat_new");
+  const env: Env = { hub, host, solo, typed: new Map(), log: [], n: new Map() };
+  if (lateNew && lateNew !== "after" && solo === null) await sameBatch(hub, dom(host).rowOf(chats[0])!, lateNew === "batch-first");
+  // the first chat starts open; a chat alone opens when the window first switches to it
+  else if (solo === null || solo === chats[0]) await click(dom(host).rowOf(chats[0]));
+  if (lateNew && solo === null) {
+    if (lateNew === "after") await hub.resolve("chat_new");
+    // the new chat the window left, made late or not, is let go in Codex once (Tester, #53)
+    expect(hub.calls.filter(([c, x]) => c === "chat_release" && x?.chat === "made-1"), "the left new chat").toHaveLength(1);
+    expect(dom(host).pane("made-1")).toBeNull();
+  }
+  return env;
+}
+
+const answerOf = (chat: string, turn: number) => `answer ${chat} ${turn}`;
+
+/** Does `step` the way Rust and the owner would, on whatever the screen has asked for so far */
+async function apply(env: Env, step: Step, chats: string[]) {
+  const { hub, host } = env;
+  const d = dom(host);
+  const mine = (chat: string) => env.solo === null || env.solo === chat;
+  /** numbers per chat, so a chat types the same texts alone and in the window */
+  const next = (chat: string) => (env.n.set(chat, (env.n.get(chat) ?? 0) + 1), env.n.get(chat)!);
+  const ending = (chat: string, what: "done" | "error") => env.log.push({ kind: "rust", chat, what, turn: 0 });
+  if (step.kind === "switch") {
+    if (env.solo !== null) {
+      if (step.to === env.solo && !dom(host).pane(env.solo)) await click(dom(host).rowOf(env.solo));
+      return;
+    }
+    const r = d.rowOf(step.to);
+    if (!r) return; // its file went missing: no row to click
+    await click(r);
+    env.log.push(step);
+    return;
+  }
+  if (step.kind === "crash") {
+    for (const c of chats.filter(mine)) {
+      while (hub.has("chat_send", c)) {
+        await hub.reject("chat_send", c, "process_died");
+        ending(c, "error");
+      }
+      while (hub.has("chat_steer", c)) await hub.reject("chat_steer", c, "process_died");
+      while (hub.has("chat_open", c)) await hub.reject("chat_open", c, "process_died");
+    }
+    return;
+  }
+  const chat = step.chat;
+  if (!mine(chat)) return;
+  if (step.kind === "owner") {
+    const box = d.boxOf(chat);
+    if (box.disabled) return;
+    const text = `${chat}#${next(chat)}`;
+    if (step.what === "stop") {
+      const stop = box.parentElement!.querySelector("button.stop");
+      if (stop) await click(stop);
+      return;
+    }
+    env.typed.set(chat, [...(env.typed.get(chat) ?? []), text]);
+    await type(box, box.value === "" ? text : `${box.value}\n${text}`);
+    await key(box, { key: step.what === "queue" ? "Tab" : "Enter" });
+    return;
+  }
+  switch (step.what) {
+    case "open_ok":
+    case "open_missing":
+    case "open_failed":
+      if (!hub.has("chat_open", chat)) return;
+      if (step.what === "open_ok") await hub.resolve("chat_open", chat);
+      else await hub.reject("chat_open", chat, step.what === "open_missing" ? "missing" : "timeout");
+      return;
+    case "piece": {
+      const turn = hub.turnOf(chat);
+      if (turn !== undefined) await hub.piece({ chat, turn, item: `m${turn}`, text: ` w${next(chat)}` });
+      return;
+    }
+    case "done":
+      if (!hub.has("chat_send", chat)) return;
+      await hub.resolve("chat_send", chat, answerOf(chat, hub.turnOf(chat)!));
+      ending(chat, "done");
+      return;
+    case "error":
+    case "queued_send_failed":
+      if (!hub.has("chat_send", chat)) return;
+      await hub.reject("chat_send", chat, "turn_failed");
+      ending(chat, "error");
+      return;
+    case "stopped":
+      if (hub.has("chat_send", chat)) await hub.reject("chat_send", chat, "stopped");
+      return;
+    case "not_sent":
+      // stopped before Codex took it: the turn goes and its message goes back in the box
+      if (hub.has("chat_send", chat)) await hub.reject("chat_send", chat, "not_sent");
+      return;
+    case "stop_slow": {
+      // Codex confirms the Stop late: the turn's pieces still come while the chat is stopping, then it ends stopped
+      const turn = hub.turnOf(chat);
+      if (turn === undefined) return;
+      await hub.piece({ chat, turn, item: `m${turn}`, text: " SLOW" });
+      await hub.reject("chat_send", chat, "stopped");
+      return;
+    }
+    case "stop_late": {
+      // an event of the stopped turn comes after its end: it must never show
+      const turn = hub.turnOf(chat);
+      if (turn === undefined) return;
+      await hub.reject("chat_send", chat, "stopped");
+      await hub.piece({ chat, turn, item: `m${turn}`, text: " LATE" });
+      return;
+    }
+    case "queued_busy":
+      if (hub.has("chat_send", chat)) await hub.reject("chat_send", chat, "busy"); // S7: the strip keeps waiting
+      return;
+    case "steer_ok":
+    case "steer_not_running":
+    case "steer_stopping": {
+      const s = hub.pending.find((p) => p.cmd === "chat_steer" && p.args.chat === chat);
+      if (!s) return;
+      if (step.what === "steer_ok") await hub.resolve("chat_steer", chat, { turn: s.args.turn, after: 0 });
+      else await hub.reject("chat_steer", chat, step.what.slice(6));
+      return;
+    }
+  }
+}
+
+/** What chat `chat` shows, wherever it is in the window (ids differ between windows) */
+function view(env: Env, chat: string): string {
+  const p = dom(env.host).pane(chat);
+  if (!p) return "(none)";
+  const main = p.querySelector("main")!.innerHTML.replace(/ (id|for|aria-describedby|aria-controls|aria-labelledby)="[^"]*"/g, "");
+  const box = p.querySelector("textarea")!;
+  return JSON.stringify([main, box.value, box.disabled, box.placeholder, p.querySelector(".status")!.textContent, p.querySelector(".hint")!.textContent, p.querySelector(".queued")?.textContent ?? null]);
+}
+
+/** The order of a round, with a switch to each chat before its first event (the screen asks to open it then), and
+ *  a switch back before an owner step in a chat that is not the open one (the owner acts only in the open chat) */
+function withOpens(mixed: Step[], chats: string[]): Step[] {
+  const opened = new Set([chats[0]]);
+  let open = chats[0];
+  const to = (c: string): Step[] => (c === open ? [] : ((open = c), opened.add(c), [{ kind: "switch", to: c }]));
+  return mixed.flatMap((s): Step[] => {
+    if (s.kind === "switch") return to(s.to);
+    if (s.kind === "rust" && !opened.has(s.chat)) return [...to(s.chat), s];
+    if (s.kind === "owner") return [...to(s.chat), s];
+    return [s];
+  });
+}
+
+/** May the cap drop this chat now, as far as the screen shows: idle, no queue, no steer in flight, last turn no error */
+/** Nothing running or about to send: what lets Codex unload a hidden chat */
+function idleOnScreen(p: Element): boolean {
+  const phase = p.querySelector(".status")!.getAttribute("data-phase");
+  return (phase === "ready" || phase === "start_error") && !p.querySelector(".queued") && !p.querySelector("[data-pending]");
+}
+
+function quietOnScreen(p: Element): boolean {
+  const phase = p.querySelector(".status")!.getAttribute("data-phase");
+  const last = [...p.querySelectorAll("main .codex")].at(-1);
+  return (phase === "ready" || phase === "start_error") && !p.querySelector(".queued") && !p.querySelector("[data-pending]") && !last?.querySelector(".err");
+}
+
+describe("a new chat Codex has not saved is never dropped by the cap (Security, #53 final round)", () => {
+  const others = ["c1", "c2", "c3", "c4", "c5", "c6"];
+  const tempRow = (host: HTMLElement) => dom(host).rowsShown().find((b) => b.querySelector(".title")?.textContent === NEW_ROW) ?? null;
+
+  test("new chat → Stop before Codex took it (not_sent) → open 6 other chats → back: the message and the draft are in the box", async () => {
+    const { hub, host, rowOf, boxOf } = await shell(others.map((c) => row(c)));
+    await send(boxOf(), "first question");
+    await key(window, { key: "Escape" });
+    await hub.reject("chat_send", "made-1", "not_sent");
+    await type(boxOf(), `${boxOf().value}\n\nand a draft`);
+    expect(dom(host).rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual([NEW_ROW, ...others]); // no history row
+    for (const c of others) {
+      await click(rowOf(c));
+      await hub.resolve("chat_open", c);
+    }
+    expect(tempRow(host)).not.toBeNull(); // still there, while hidden
+    await click(tempRow(host));
+    expect(boxOf().value).toBe("first question\n\nand a draft");
+    expect(hub.calls.filter(([c, x]) => c === "chat_open" && x?.chat === "made-1")).toEqual([]); // never opened from Codex
+    // the next send goes out in the same chat; once Codex takes it, it gets its row
+    await send(boxOf(), boxOf().value);
+    await hub.piece({ chat: "made-1", turn: 2, item: "m1", text: "ok" });
+    expect(dom(host).rowsShown()[0].querySelector(".title")!.textContent).toBe("first question");
+  });
+
+  test("a new chat's first send fails with process_died while hidden: ■ ตอบไม่สำเร็จ on its temporary row, and the dot and label on the list button", async () => {
+    const { hub, host, rowOf, boxOf, marks, pane, $ } = await shell([row("b")]);
+    await send(boxOf(), "lost question");
+    await click(rowOf("b"));
+    await hub.resolve("chat_open", "b");
+    await hub.reject("chat_send", "made-1", "process_died");
+    expect(marks()).toEqual([`${NEW_ROW}:■`]);
+    expect(boxOf("made-1").value).toBe("lost question");
+    await key(window, { key: "\\", metaKey: true });
+    expect($("nav")).toBeNull();
+    expect(pane()!.querySelector("header .list-toggle .dot")).not.toBeNull();
+    expect(pane()!.querySelector("header .list-toggle")!.getAttribute("aria-label")).toBe("แชตที่บันทึกไว้ · มีแชตที่ตอบไม่สำเร็จ");
+    await key(window, { key: "\\", metaKey: true });
+    await click(tempRow(host));
+    expect(marks()).toEqual([]); // seen
+    expect(boxOf().value).toBe("lost question");
+  });
+
+  test("the open temporary row, after not_sent, in the drawer: picking it closes the drawer and stays in that chat", async () => {
+    narrowNow = true;
+    const { hub, host, $, boxOf } = await shell([row("b")]);
+    await send(boxOf(), "first question");
+    await key(boxOf(), { key: "Escape" });
+    await hub.reject("chat_send", "made-1", "not_sent");
+    await click($("header .list-toggle"));
+    await click(tempRow(host));
+    expect($("nav")).toBeNull();
+    expect(hub.count("chat_new")).toBe(1); // no other new chat
+    expect(boxOf().value).toBe("first question");
+  });
+
+  test("the row is named by the message Codex took, not by one stopped before it took it", async () => {
+    const { hub, boxOf, rowsShown } = await shell([row("b")]);
+    await send(boxOf(), "question A");
+    await key(window, { key: "Escape" });
+    await hub.reject("chat_send", "made-1", "not_sent");
+    await send(boxOf(), "question B"); // written over the message that came back
+    await hub.resolve("chat_send", "made-1", "answer B");
+    expect(rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual(["question B", "b"]);
+  });
+
+  test("seeded: a new chat ends not_sent, stopped or done, then 0–7 other chats open under caps of 1–5; nothing it had is lost", async () => {
+    for (let run = 0; run < 60; run++) {
+      const r = random(9000 + run);
+      const cap = 1 + Math.floor(r() * 5);
+      const end = (["not_sent", "not_sent", "stopped", "done"] as const)[Math.floor(r() * 4)];
+      const visits = Math.floor(r() * 8);
+      const why = `run ${run}: cap ${cap}, ${end}, ${visits} other chats`;
+      const hub = fakeHub();
+      const host = await mountShell(hub, cap);
+      await hub.resolve("chat_list", undefined, { chats: others.map((c) => row(c)), next: null });
+      await hub.resolve("chat_new");
+      const d = dom(host);
+      await send(d.boxOf(), "first question");
+      if (end !== "not_sent") await hub.piece({ chat: "made-1", turn: 1, item: "m1", text: "partial" });
+      if (end === "done") await hub.resolve("chat_send", "made-1", "partial answer");
+      else {
+        await key(window, { key: "Escape" });
+        await hub.reject("chat_send", "made-1", end);
+      }
+      await type(d.boxOf(), d.boxOf().value === "" ? "a draft" : `${d.boxOf().value}\n\na draft`);
+      const box = d.boxOf().value;
+      for (let i = 0; i < visits; i++) {
+        const c = others[Math.floor(r() * others.length)];
+        if (d.pane(c)?.hidden === false) continue;
+        await click(d.rowOf(c));
+        if (hub.has("chat_open", c)) await hub.resolve("chat_open", c);
+      }
+      const saved = end !== "not_sent";
+      if (!saved) {
+        expect(d.pane("made-1"), why).not.toBeNull(); // the cap never dropped it
+        if (visits > 0 && tempRow(host) && d.pane("made-1")!.hidden) await click(tempRow(host));
+      } else {
+        expect(d.rowOf("first question"), why).not.toBeNull(); // saved: it has its row
+        if (d.pane("made-1")?.hidden !== false) await click(d.rowOf("first question"));
+        if (hub.has("chat_open", "made-1")) await hub.resolve("chat_open", "made-1");
+      }
+      expect(d.boxOf("made-1").value, why).toBe(box);
+      if (!saved) expect(hub.calls.filter(([c, x]) => c === "chat_open" && x?.chat === "made-1"), why).toEqual([]);
+      await act(async () => roots.pop()!.root.unmount());
+    }
+  });
+});
+
+describe("S8 seeded orders on the screen", () => {
+  test(`${RUNS} rounds with a cap of 1 chat (property 4): only quiet chats go, the cap holds once one is quiet, a dropped chat keeps its box`, async () => {
+    let dropped = 0;
+    let reopened = 0;
+    let unloaded = 0;
+    for (let run = 0; run < RUNS; run++) {
+      const { seed, chats, order: mixed } = round(20261203 + run);
+      const order = withOpens(mixed, chats);
+      const why = (n: number, extra = "") => `seed ${seed}, step ${n} ${JSON.stringify(order[n] ?? null)} ${extra}`;
+      const all = await envFor(chats, null, 1, ([false, "after", "batch", "batch-first"] as const)[run % 4]);
+      const solos = new Map<string, Env>();
+      for (const c of chats) solos.set(c, await envFor(chats, c));
+      const gone = new Set<string>(); // dropped at least once
+      // reopened once: the fake Codex gives no saved turns back, so from here on it may differ from the chat alone
+      const diverged = new Set<string>();
+      let releases = 0;
+      for (const [n, step] of order.entries()) {
+        const wasThere = step.kind === "switch" && dom(all.host).pane(step.to) !== null;
+        const kept = chats.filter((c) => dom(all.host).pane(c) !== null);
+        await apply(all, step, chats);
+        if (step.kind === "switch" && !wasThere && gone.has(step.to) && all.hub.has("chat_open", step.to)) {
+          // reopened after the cap dropped it: Codex gives it back; the box has what it had
+          await all.hub.resolve("chat_open", step.to, { chat: step.to, loaded: false, turns: [], lastTurn: all.hub.turnsOf(step.to) });
+          if (!diverged.has(step.to)) {
+            expect(dom(all.host).boxOf(step.to).value, why(n, `the box of ${step.to} after it came back`)).toBe(dom(solos.get(step.to)!.host).boxOf(step.to).value);
+            reopened++;
+          }
+          diverged.add(step.to);
+        }
+        const touched = step.kind === "crash" ? chats : step.kind === "switch" ? [step.to] : [step.chat];
+        for (const c of touched) await apply(solos.get(c)!, step, chats);
+        // every chat the window let go of was quiet then (the same chat alone shows it)
+        for (const c of kept) {
+          if (dom(all.host).pane(c) !== null) continue;
+          const p = dom(solos.get(c)!.host).pane(c);
+          if (!diverged.has(c) && p) expect(quietOnScreen(p), why(n, `${c} dropped while not quiet: ${view(solos.get(c)!, c)}`)).toBe(true);
+          gone.add(c);
+          dropped++;
+        }
+        // unloading: Codex is told to let go only of a chat that is gone from the screen, or hidden and idle
+        const calls = all.hub.calls.filter(([cmd]) => cmd === "chat_release");
+        for (const [, args] of calls.slice(releases)) {
+          const c = String(args?.chat);
+          if (!chats.includes(c)) continue; // the unsent new chat of the start
+          const p = dom(all.host).pane(c);
+          if (p) expect(p.hasAttribute("hidden") && idleOnScreen(p), why(n, `${c} released while open or busy`)).toBe(true);
+          unloaded++;
+        }
+        releases = calls.length;
+        // the cap holds as soon as a chat other than the open one is quiet
+        const panes = [...all.host.querySelectorAll("section.pane")];
+        // (a steer in flight is not on screen when its turn went with not_sent: its text comes back to the box later)
+        const steering = (p: Element) => all.hub.has("chat_steer", p.getAttribute("data-chat") ?? "");
+        if (panes.length > 1) for (const p of panes.filter((x) => x.hasAttribute("hidden"))) expect(quietOnScreen(p) && !steering(p), why(n, "over the cap with a quiet chat")).toBe(false);
+        // chats never dropped still equal themselves alone
+        for (const c of touched) if (step.kind !== "switch" && !gone.has(c)) expect(view(all, c), why(n, `chat ${c}`)).toBe(view(solos.get(c)!, c));
+      }
+      for (const { root, host } of roots.splice(0)) {
+        await act(async () => root.unmount());
+        host.remove();
+      }
+    }
+    if (RUNS >= 250) {
+      expect(dropped).toBeGreaterThan(RUNS / 2);
+      expect(unloaded).toBeGreaterThan(dropped);
+      expect(reopened).toBeGreaterThan(RUNS / 10);
+    }
+  }, 600_000);
+
+  test(`${RUNS} rounds of 2–3 chats: each chat as if alone (1, 3), nothing lost (2), marks (5)`, async () => {
+    let compared = 0;
+    let marked = 0;
+    for (let run = 0; run < RUNS; run++) {
+      const { seed, chats, order: mixed } = round(20261203 + run);
+      const order = withOpens(mixed, chats);
+      const r = random(seed ^ 0x5eed);
+      const why = (n: number, extra = "") => `seed ${seed}, step ${n} ${JSON.stringify(order[n] ?? null)} ${extra}`;
+      const all = await envFor(chats, null, MAX_PANES, ([false, "after", "batch", "batch-first"] as const)[run % 4]);
+      const solos = new Map<string, Env>();
+      for (const c of chats) solos.set(c, await envFor(chats, c));
+      for (const [n, step] of order.entries()) {
+        await apply(all, step, chats);
+        // property 3: payloads for no chat or an unknown chat (only the window gets them; the solos must still match)
+        if (r() < 0.15) await all.hub.piece({ chat: r() < 0.5 ? "ghost" : undefined, turn: 1, item: "m1", text: "GHOST" });
+        const touched = step.kind === "crash" ? chats : step.kind === "switch" ? [step.to] : [step.chat];
+        for (const c of touched) {
+          const solo = solos.get(c)!;
+          await apply(solo, step, chats);
+          if (step.kind === "switch") continue; // a switch changes nothing in the chat (it only opens it the first time)
+          // property 1: the chat equals the same chat replayed alone, open all the time
+          expect(view(all, c), why(n, `chat ${c}`)).toBe(view(solo, c));
+          compared++;
+        }
+      }
+      // Rust answers every steer in the end (S7 waits for them before it gives text back): the rest are not_running
+      for (const env of [all, ...solos.values()]) {
+        for (const c of chats) while ((env.solo ?? c) === c && env.hub.has("chat_steer", c)) await env.hub.reject("chat_steer", c, "not_running");
+      }
+      for (const c of chats) {
+        const solo = solos.get(c)!;
+        expect(project(order, c).length, why(order.length)).toBeGreaterThan(0);
+        expect(view(all, c), why(order.length, `end, chat ${c}`)).toBe(view(solo, c));
+        // property 2: every text typed in this chat is still shown in it, and in no other chat
+        const shown = (env: Env, x: string) => {
+          const p = dom(env.host).pane(x);
+          return p ? `${p.querySelector("main")!.textContent}\n${p.querySelector("textarea")!.value}\n${p.querySelector(".queued")?.textContent ?? ""}` : "";
+        };
+        for (const t of all.typed.get(c) ?? []) {
+          expect(shown(all, c), why(order.length, `typed ${t}`)).toContain(t);
+          for (const o of chats) if (o !== c) expect(shown(all, o), why(order.length, `typed ${t} in ${o}`)).not.toContain(t);
+        }
+        expect(shown(all, c)).not.toContain("GHOST");
+        expect(shown(all, c), why(order.length, "an event of a stopped turn came late")).not.toContain("LATE");
+      }
+      // property 5: marks exactly as the rule says, on the order that really happened
+      // a chat answering again (its queue sent in the background) shows ■ กำลังทำงาน instead (answers.md 1)
+      const want = [...marksAtEnd(all.log, chats)].filter((c) => !all.hub.has("chat_send", c)).sort();
+      for (const c of chats) {
+        const meta = dom(all.host).rowOf(c)?.querySelector(".meta")?.textContent ?? "";
+        expect(meta.includes("กำลังทำงาน"), why(order.length, `working ${c}`)).toBe(all.hub.has("chat_send", c) && dom(all.host).rowOf(c) !== null);
+      }
+      const got = dom(all.host).marks().map((m) => m.split(":")[0]).sort();
+      expect(got, why(order.length, `marks; log ${JSON.stringify(all.log)}`)).toEqual(want);
+      marked += want.length;
+      for (const { root, host } of roots.splice(0)) {
+        await act(async () => root.unmount());
+        host.remove();
+      }
+    }
+    expect(compared).toBeGreaterThan(RUNS * 5);
+    if (RUNS >= 250) expect(marked).toBeGreaterThan(RUNS / 10);
+  }, 600_000);
+});

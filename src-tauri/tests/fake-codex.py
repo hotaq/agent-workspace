@@ -218,7 +218,8 @@ while True:
         safe = p.get("sandbox") == "read-only" and p.get("approvalPolicy") == "never" and p.get("ephemeral") is True
         safe = safe and same_dir(p.get("cwd")) and "--disable" in args
         if safe:
-            reply(req, {"thread": {"id": "t1"}})
+            # like Codex 0.169.0: the effective settings come back with the thread (the app checks them)
+            reply(req, {"thread": {"id": "t1"}, "approvalPolicy": "never", "sandbox": {"type": "readOnly", "networkAccess": False}, "cwd": here})
             if mode == "noread":
                 time.sleep(3600)  # stops reading: the turn/start line (64 KB) fills the pipe and the write blocks
         else:

@@ -16,7 +16,8 @@ async function open(page: Page, width: number) {
   await fakeTauri(page);
   await page.setViewportSize({ width, height: 700 });
   await page.goto("/");
-  await settle(page, "chat_start", true);
+  await settle(page, "chat_list", true, { chats: [], next: null });
+  await settle(page, "chat_new", true, { chat: "c1" });
   await expect(page.locator("textarea")).toBeEnabled();
 }
 const box = (page: Page) => page.locator("textarea");

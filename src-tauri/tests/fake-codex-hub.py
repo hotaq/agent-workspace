@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Fake `codex app-server` for the S8 tests: many saved threads in one process, no network, no model.
+
+It copies what the S8 probes saw on real Codex 0.169.0 (docs/probes/s8-*.log):
+- turns in several threads run at the same time, their events interleaved, each carrying its threadId
+- a thread is saved (in FAKE_STORE, standing in for ~/.codex) only once its first turn starts
+- `thread/list` filters by exact cwd, newest first, in pages (`nextCursor`)
+- `thread/resume` rewrites the thread's cwd and answers with the effective settings
+- a thread whose file is gone: -32600 on resume, and it drops out of the list
+- a turn that was running when the process died is saved as `interrupted` with only its userMessage
+- an interrupted turn keeps only its userMessage; a steer is saved as a userMessage in the same turn
+- as upstream 0.169.0: `thread/unsubscribe` never ends a running turn (it runs on and is saved; its events are no
+  longer sent), and `turn/start` while a turn is active steers the text into that turn (start_or_steer_turn) and
+  answers with the active turn's id
+
+A turn's text picks its behaviour: "slow" runs until turn/interrupt (at most 10 s), "deaf" confirms turn/interrupt
+1.5 s late, "numb" ignores turn/interrupt and runs 20 s (a Stop Codex never confirms), "late" ignores turn/interrupt
+and completes 2 s after it started (a steer keeps it going), "stay" is "slow" that a steer keeps going, "brief" is "late" in 0.6 s, "mute" never answers turn/start (nothing saved), "hush"
+saves the thread and its turn but never answers turn/start; a steer with "unseen" is taken but never shown in the turn
+(the process answers nothing more for that request), "crash" kills the process after
+two pieces; anything else answers in 5 pieces. Several turns run at once and their pieces are sent round robin.
+
+FAKE_MODE: ok | unsafe_resume (resume answers approval "on-request") | list_fail (page 2 of thread/list fails).
+FAKE_STORE: the JSON file holding the saved threads; FAKE_SEED="<ours>,<cli>" fills an empty store with that many
+threads in this folder and in another folder; FAKE_MISSING="<i>,…" marks seeded threads whose file is gone. FAKE_LOG: every method received is appended, one per line.
+FAKE_PID_FILE: this process id and its folder are appended, as in fake-codex.py.
+"""
+import json, os, queue, sys, threading, time, uuid
+
+mode = os.environ.get("FAKE_MODE", "ok")
+STORE = os.environ["FAKE_STORE"]
+LOG = os.environ.get("FAKE_LOG")
+if os.environ.get("FAKE_PID_FILE"):
+    with open(os.environ["FAKE_PID_FILE"], "a") as f:
+        f.write(f"{os.getpid()} {os.getcwd()}\n")
+args = sys.argv[1:]
+here = os.path.realpath(os.getcwd())
+CLI_DIR = "/elsewhere/cli-project"
+# the app folder must be private and empty, as the hub checks before it starts us
+assert oct(os.stat(here).st_mode & 0o777) == "0o700" and os.listdir(here) == [], "app folder not private/empty"
+
+
+def load():
+    try:
+        with open(STORE) as f:
+            threads = json.load(f)
+    except FileNotFoundError:
+        threads = {}
+        ours, cli = (int(x) for x in os.environ.get("FAKE_SEED", "0,0").split(","))
+        missing = {int(x) for x in os.environ.get("FAKE_MISSING", "").split(",") if x}
+        for i in range(ours + cli):
+            tid = str(uuid.UUID(int=0x01A23C00_0000_7000_8000_000000000000 + i))
+            text = f"seeded question {i}"
+            threads[tid] = {"id": tid, "cwd": here if i < ours else CLI_DIR, "createdAt": 1_700_000_000 + i,
+                            "updatedAt": 1_700_000_000 + i, "preview": text, "missing": i in missing,
+                            "turns": [{"id": f"{tid}-t1", "status": "completed",
+                                       "items": [{"type": "userMessage", "text": text},
+                                                 {"type": "agentMessage", "text": f"seeded answer {i}"}]}]}
+    for t in threads.values():  # Codex after a crash: a turn that was running is saved as interrupted
+        for tr in t["turns"]:
+            if tr["status"] == "inProgress":
+                tr["status"] = "interrupted"
+                tr["items"] = [i for i in tr["items"] if i["type"] == "userMessage"]
+    return threads
+
+
+saved = load()
+
+
+def save():
+    with open(STORE + ".tmp", "w") as f:
+        json.dump(saved, f)
+    os.replace(STORE + ".tmp", STORE)
+
+
+save()
+loaded = {}  # thread id -> thread (also threads not saved yet)
+muted = set()  # threads unsubscribed while a turn ran: their events are no longer sent
+running = {}  # thread id -> {turn, left, slow_until, crash, n}
+clock = [1_800_000_000]
+
+
+def send(msg):
+    sys.stdout.write(json.dumps(msg) + "\n")
+    sys.stdout.flush()
+
+
+def reply(req, result):
+    send({"id": req["id"], "result": result})
+
+
+def error(req, code, message):
+    send({"id": req["id"], "error": {"code": code, "message": message}})
+
+
+inbox = queue.Queue()
+
+
+def _reader():
+    for line in sys.stdin:
+        inbox.put(json.loads(line))
+    inbox.put(None)
+
+
+threading.Thread(target=_reader, daemon=True).start()
+
+
+def now():
+    clock[0] += 1
+    return clock[0]
+
+
+def meta(t):
+    return {"id": t["id"], "cwd": t["cwd"], "createdAt": t["createdAt"], "updatedAt": t["updatedAt"],
+            "preview": t["preview"], "name": None, "ephemeral": False, "source": "vscode",
+            "status": {"type": "idle" if t["id"] in loaded else "notLoaded"}, "turns": []}
+
+
+def wire_turn(tr):
+    items = []
+    for i, it in enumerate(tr["items"]):
+        if it["type"] == "userMessage":
+            items.append({"type": "userMessage", "id": f"{tr['id']}-i{i}", "content": [{"type": "text", "text": it["text"]}]})
+        else:
+            items.append({"type": "agentMessage", "id": f"{tr['id']}-i{i}", "text": it["text"]})
+    return {"id": tr["id"], "status": tr["status"], "items": items}
+
+
+def effective(cwd):
+    approval = "on-request" if mode == "unsafe_resume" else "never"
+    return {"approvalPolicy": approval, "sandbox": {"type": "readOnly", "networkAccess": False}, "cwd": cwd}
+
+
+def safe(p):
+    return p.get("sandbox") == "read-only" and p.get("approvalPolicy") == "never" and not p.get("config") \
+        and os.path.realpath(p.get("cwd") or "/") == here and "--disable" in args
+
+
+def page(items, cursor, limit):
+    start = int(cursor or 0)
+    limit = max(1, min(int(limit or 25), 100))
+    rest = items[start:start + limit]
+    nxt = str(start + limit) if start + limit < len(items) else None
+    return rest, nxt
+
+
+def tick():
+    """One piece for every running turn, round robin, so the threads' events interleave."""
+    for tid, r in list(running.items()):
+        t, tr = loaded[tid], r["turn"]
+        if r.get("end_at") is not None:
+            if time.monotonic() >= r["end_at"]:
+                r["turn"]["items"] = [i for i in r["turn"]["items"] if i["type"] == "userMessage"]
+                end_turn(tid, "interrupted")
+            continue
+        if r["slow_until"] is not None:
+            if time.monotonic() < r["slow_until"]:
+                piece(tid, r, "tick ")
+                continue
+        elif r["left"] > 0:
+            r["left"] -= 1
+            piece(tid, r, f"w{5 - r['left']} ")
+            if r["crash"] and r["left"] <= 3:
+                os._exit(9)
+            continue
+        text = r["text"].strip()
+        tr["items"].append({"type": "agentMessage", "text": text})
+        event(tid, {"method": "item/completed", "params": {"threadId": tid, "turnId": tr["id"], "completedAtMs": 0,
+                                                     "item": {"type": "agentMessage", "id": r["item"], "text": text}}})
+        end_turn(tid, "completed")
+
+
+def event(tid, msg):
+    if tid not in muted:
+        send(msg)
+
+
+def piece(tid, r, delta):
+    r["text"] += delta
+    event(tid, {"method": "item/agentMessage/delta", "params": {"threadId": tid, "turnId": r["turn"]["id"], "itemId": r["item"], "delta": delta}})
+
+
+def end_turn(tid, status):
+    r = running.pop(tid)
+    r["turn"]["status"] = status
+    t = loaded[tid]
+    t["updatedAt"] = now()
+    save()
+    event(tid, {"method": "turn/completed", "params": {"threadId": tid, "turn": {"id": r["turn"]["id"], "status": status, "items": []}}})
+    if tid in muted:  # unsubscribed while it ran: its end is not sent either, and it is unloaded now
+        muted.discard(tid)
+        loaded.pop(tid, None)
+
+
+def handle(req):
+    method, p = req.get("method"), req.get("params") or {}
+    if LOG and method:
+        with open(LOG, "a") as f:
+            f.write(method + "\n")
+    if method == "initialize":
+        reply(req, {"userAgent": "agent-workspace/0.169.0 (fake hub)", "codexHome": "/nonexistent", "platformFamily": "unix", "platformOs": "fake"})
+    elif method == "account/read":
+        reply(req, {"account": {"type": "chatgpt", "email": None, "planType": "plus"}, "requiresOpenaiAuth": True})
+    elif method == "config/read":
+        off = {args[i + 1]: False for i, a in enumerate(args[:-1]) if a == "--disable"}
+        reply(req, {"config": {"features": off, "mcp_servers": {}}, "origins": {}})
+    elif method == "thread/start":
+        if not safe(p) or p.get("ephemeral") is not False:
+            return error(req, -32600, "unsafe settings")
+        tid = str(uuid.uuid4())
+        t = {"id": tid, "cwd": here, "createdAt": now(), "updatedAt": clock[0], "preview": "", "missing": False, "turns": []}
+        loaded[tid] = t
+        reply(req, {"thread": meta(t), **effective(here)})
+    elif method == "thread/list":
+        cwds = p.get("cwd")
+        cwds = [cwds] if isinstance(cwds, str) else cwds
+        if mode == "list_fail" and p.get("cursor"):
+            return error(req, -32603, "list failed")
+        items = sorted((t for t in saved.values() if not t["missing"] and (cwds is None or t["cwd"] in cwds)),
+                       key=lambda t: t["createdAt"], reverse=True)
+        rest, nxt = page(items, p.get("cursor"), p.get("limit"))
+        reply(req, {"data": [meta(t) for t in rest], "nextCursor": nxt})
+    elif method == "thread/resume":
+        t = saved.get(p.get("threadId"))
+        if t is None or t["missing"]:
+            if t is not None:
+                del saved[t["id"]]  # like Codex: the state db drops it
+                save()
+            return error(req, -32600, f"no rollout found for thread id {p.get('threadId')}")
+        if not safe(p):
+            return error(req, -32600, "unsafe settings")
+        t["cwd"] = os.path.realpath(p["cwd"])  # resume rewrites the saved cwd, as on real Codex
+        save()
+        loaded[t["id"]] = t
+        muted.discard(t["id"])
+        turns = [] if p.get("excludeTurns") else [wire_turn(tr) for tr in t["turns"]]
+        reply(req, {"thread": {**meta(t), "turns": turns}, **effective(t["cwd"])})
+    elif method == "thread/turns/list":
+        t = loaded.get(p.get("threadId")) or saved.get(p.get("threadId"))
+        if t is None:
+            return error(req, -32600, "thread not found")
+        turns = [wire_turn(tr) for tr in t["turns"]]
+        if p.get("sortDirection") != "asc":
+            turns.reverse()
+        rest, nxt = page(turns, p.get("cursor"), p.get("limit"))
+        reply(req, {"data": rest, "nextCursor": nxt})
+    elif method == "thread/unsubscribe":
+        tid = p.get("threadId")
+        status = "notLoaded" if tid not in loaded else "unsubscribed"
+        if tid in running:
+            muted.add(tid)  # the turn runs on (upstream thread_unsubscribe.rs); only its events stop
+        else:
+            loaded.pop(tid, None)
+        reply(req, {"status": status})
+    elif method == "turn/start":
+        tid = p.get("threadId")
+        t = loaded.get(tid)
+        if t is None:
+            return error(req, -32600, f"thread not loaded: {tid}")
+        text = p["input"][0]["text"]
+        if tid in running:  # upstream start_or_steer_turn: the text joins the active turn
+            r = running[tid]
+            k = len(r["turn"]["items"])
+            r["turn"]["items"].append({"type": "userMessage", "text": text})
+            reply(req, {"turn": {"id": r["turn"]["id"], "status": "inProgress", "items": []}})
+            event(tid, {"method": "item/started", "params": {"threadId": tid, "turnId": r["turn"]["id"], "startedAtMs": 0, "item": {
+                "type": "userMessage", "id": f"{r['turn']['id']}-i{k}", "content": [{"type": "text", "text": text}], "clientId": None}}})
+            return
+        if "mute" in text:
+            return  # no reply, no events, nothing saved
+        if not t["turns"]:
+            t["preview"] = text
+            saved[tid] = t  # saved from the first turn on
+        n = len(t["turns"]) + 1
+        tr = {"id": f"{tid[:8]}-u{n}", "status": "inProgress", "items": [{"type": "userMessage", "text": text}]}
+        t["turns"].append(tr)
+        save()
+        if "hush" in text:
+            return  # saved (with its turn, as Codex does before it answers), then no reply and no events
+        reply(req, {"turn": {"id": tr["id"], "status": "inProgress", "items": []}})
+        send({"method": "turn/started", "params": {"threadId": tid, "turn": {"id": tr["id"], "status": "inProgress", "items": []}}})
+        send({"method": "item/started", "params": {"threadId": tid, "turnId": tr["id"], "startedAtMs": 0, "item": {
+            "type": "userMessage", "id": f"{tr['id']}-i0", "content": [{"type": "text", "text": text}], "clientId": None}}})
+        running[tid] = {"turn": tr, "left": 5, "text": "", "item": f"{tr['id']}-m",
+                        "slow_until": time.monotonic() + (20 if "numb" in text else 2 if "late" in text else 0.6 if "brief" in text else 10) if any(w in text for w in ("slow", "deaf", "numb", "late", "stay", "brief")) else None,
+                        "crash": "crash" in text, "deaf": "deaf" in text, "numb": any(w in text for w in ("numb", "late", "brief")), "keep": any(w in text for w in ("late", "stay", "brief"))}
+    elif method == "turn/interrupt":
+        r = running.get(p.get("threadId"))
+        reply(req, {})
+        if r and r["turn"]["id"] == p.get("turnId") and r.get("deaf"):
+            r.setdefault("end_at", time.monotonic() + 1.5)
+        elif r and r["turn"]["id"] == p.get("turnId") and not r.get("numb"):
+            r["turn"]["items"] = [i for i in r["turn"]["items"] if i["type"] == "userMessage"]
+            end_turn(p["threadId"], "interrupted")
+    elif method == "turn/steer":
+        tid = p.get("threadId")
+        r = running.get(tid)
+        if r is None:
+            return error(req, -32600, "no active turn to steer")
+        if p.get("expectedTurnId") != r["turn"]["id"]:
+            return error(req, -32600, f"expected active turn id `{p.get('expectedTurnId')}` but found `{r['turn']['id']}`")
+        text = p["input"][0]["text"]
+        reply(req, {"turnId": r["turn"]["id"]})
+        if "unseen" in text:
+            return  # taken, never shown in the turn (Codex may do so)
+        k = len(r["turn"]["items"])
+        r["turn"]["items"].append({"type": "userMessage", "text": text})
+        send({"method": "item/started", "params": {"threadId": tid, "turnId": r["turn"]["id"], "startedAtMs": 0, "item": {
+            "type": "userMessage", "id": f"{r['turn']['id']}-i{k}", "content": [{"type": "text", "text": text}],
+            "clientId": p.get("clientUserMessageId")}}})
+        # like Codex: the message the steer cut off is never completed; the answer goes on in a new item
+        r["item"], r["text"] = f"{r['turn']['id']}-m{k}", ""
+        if r["slow_until"] is not None and not r.get("keep"):
+            r["slow_until"], r["left"] = None, 2
+    elif "id" not in req:
+        pass
+    else:
+        error(req, -32601, f"unknown method {method}")
+
+
+while True:
+    try:
+        req = inbox.get(timeout=0.005 if running else None)
+    except queue.Empty:
+        tick()
+        continue
+    if req is None:
+        os._exit(0)
+    handle(req)
+    if running:
+        tick()

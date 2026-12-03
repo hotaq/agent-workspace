@@ -323,8 +323,8 @@ export function App({ api }: { api: Api }) {
                         <span className="title">{r.title || "แชต"}</span>
                         <span className="meta">
                           {working ? <span className="working">■ กำลังทำงาน</span> : <span className="time">{chatTime(r.updatedAt, now)}</span>}
-                          {mark === "done" && <span className="mark done" aria-label="มีคำตอบใหม่">●</span>}
-                          {mark === "error" && <span className="mark error" aria-label="ตอบไม่สำเร็จ">■</span>}
+                          {mark === "done" && <span className="row-mark done" aria-label="มีคำตอบใหม่">●</span>}
+                          {mark === "error" && <span className="row-mark error" aria-label="ตอบไม่สำเร็จ">■</span>}
                         </span>
                       </button>
                     </li>

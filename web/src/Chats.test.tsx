@@ -100,7 +100,7 @@ function dom(host: HTMLElement) {
   const rowOf = (title: string) => rowsShown().find((b) => b.querySelector(".title")?.textContent === title) ?? null;
   const pane = (chat?: string) => (chat === undefined ? $("section.pane:not([hidden])") : $(`section.pane[data-chat="${chat}"]`));
   const boxOf = (chat?: string) => pane(chat)!.querySelector("textarea")!;
-  const marks = () => rowsShown().flatMap((b) => (b.querySelector(".mark") ? [`${b.querySelector(".title")!.textContent}:${b.querySelector(".mark")!.textContent}`] : []));
+  const marks = () => rowsShown().flatMap((b) => (b.querySelector(".row-mark") ? [`${b.querySelector(".title")!.textContent}:${b.querySelector(".row-mark")!.textContent}`] : []));
   return { $, rowsShown, rowOf, pane, boxOf, marks };
 }
 
@@ -288,7 +288,7 @@ describe("background answering and marks", () => {
     await hub.resolve("chat_send", "a", "answer A");
     expect(marks()).toEqual(["a:●"]);
     expect(rowOf("a")!.textContent).not.toContain("กำลังทำงาน");
-    expect(rowOf("a")!.querySelector(".mark")!.getAttribute("aria-label")).toBe("มีคำตอบใหม่");
+    expect(rowOf("a")!.querySelector(".row-mark")!.getAttribute("aria-label")).toBe("มีคำตอบใหม่");
     await click(rowOf("a"));
     expect(hub.count("chat_open")).toBe(2); // loaded: no second open
     expect(marks()).toEqual([]);

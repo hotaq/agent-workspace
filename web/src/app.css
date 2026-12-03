@@ -144,3 +144,30 @@ textarea:disabled { cursor: not-allowed; }
 .stop.soft { background: var(--soft); color: var(--ink); }
 .key { font: var(--w-bold) var(--text-small) var(--font-text); color: var(--ink); }
 @media (max-width: 560px) { .steer { max-width: var(--you-width-narrow); } } /* after .steer above, so it wins */
+
+/* S8 layout A (docs/stories/S8-saved-chats.md, design/S8-saved-chats/notes.md): working styles; UX/UI styles the rest */
+.shell { flex: 1; min-height: 0; display: flex; position: relative; }
+.pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pane[hidden] { display: none; }
+.chats { width: var(--nav-width); flex: none; overflow-y: auto; padding: 10px 8px; border-right: 1px solid var(--rule); background: var(--bg); }
+.chats ul { list-style: none; margin: 0; padding: 0; }
+.chats .group { margin: 14px 10px 4px; font-size: var(--text-small); color: var(--ink-2); }
+.new-chat { width: 100%; min-height: var(--control); border-radius: var(--r-action); background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--edge); }
+.row { width: 100%; min-height: var(--control); padding: 6px 10px; display: flex; flex-direction: column; justify-content: center; border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; }
+.new-chat:hover, .row:hover { background: var(--outline-hover); }
+.row[aria-current="true"] { background: var(--surface); }
+.row .title { width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .meta { display: flex; gap: 6px; font-size: var(--text-small); color: var(--ink-2); }
+.row-mark.done { color: var(--ink); }
+.row-mark.error { color: var(--err); }
+.list-note { margin: 14px 10px; font-size: var(--text-meta); color: var(--ink-2); }
+.list-note p { margin: 0 0 8px; }
+.chats .more { margin: 12px 10px; }
+header .icon { align-self: center; width: var(--control); height: var(--control); flex: none; border-radius: var(--r-action); background: transparent; color: var(--ink); position: relative; }
+header .icon:hover { background: var(--outline-hover); }
+header .dot { position: absolute; top: 9px; right: 9px; width: var(--status-mark); height: var(--status-mark); border-radius: 50%; background: var(--ink); }
+.chat-name { min-width: 0; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.opening { color: var(--ink-2); }
+/* ≤ 560 px: the list is a drawer over the chat */
+.chats.drawer { position: absolute; z-index: 3; top: 0; bottom: 0; left: 0; width: calc(100% - 56px); }
+.scrim { position: absolute; inset: 0; z-index: 2; background: var(--scrim); }

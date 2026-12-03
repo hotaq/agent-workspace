@@ -271,7 +271,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
       const kind = outcome.error?.kind ?? "internal";
       if (kind === "closed" && closing.current) return; // we closed it ourselves
       ended.current = { id, done: false };
-      if (kind !== "stopped" && kind !== "busy") hooksRef.current?.onEnding?.("error");
+      if (kind !== "stopped" && kind !== "not_sent" && kind !== "busy") hooksRef.current?.onEnding?.("error");
       if (kind !== "busy") giveBack();
       else if (heldTexts.size > 0) {
         back.current.set(id, { texts: heldTexts, queue: [] }); // held steers go back; the queue keeps waiting
@@ -289,6 +289,17 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
       }
       // S8 table: a queued send that fails (any error but Stop and busy) gives its text back to this chat's box with
       // the S7 notice; the turn shows the error with no action (the text is already in the box)
+      if (kind === "not_sent") {
+        // Stop came before Codex got the message: nothing was sent and nothing is saved, so the turn goes and its
+        // text goes back in the box (oldest first), never only on screen (Security and Tester, #53 round 2)
+        update(() => null);
+        if (fromQueue) {
+          queueToBox(queuedFrom.current);
+          setNotice("queue_back");
+        } else backToBox(you, id, 0);
+        setPhase("ready");
+        return;
+      }
       const queuedBack = fromQueue && kind !== "stopped" && kind !== "busy";
       if (queuedBack) {
         queueToBox(queuedFrom.current);
@@ -404,7 +415,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     const at = Date.now();
     setStopAt(at);
     setNow(at);
-    api.invoke("chat_stop").catch(() => {});
+    // names the turn: Rust keeps a Stop that comes in before its send (the two commands run on different threads)
+    api.invoke("chat_stop", { turn: currentRust.current }).catch(() => {});
   };
 
   const onPiece = (p: PiecePayload) => {

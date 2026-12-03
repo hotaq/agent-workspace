@@ -69,6 +69,8 @@ pub enum CodexError {
     Timeout,
     /// The turn was stopped with [`Conversation::stop`].
     Stopped,
+    /// Stop came before `turn/start` went out: nothing reached Codex (the screen puts the text back in the box).
+    NotSent,
     /// A turn is already running in this conversation (one at a time, no queue).
     Busy,
     /// The conversation was closed.
@@ -108,6 +110,7 @@ impl std::fmt::Display for CodexError {
             Self::ProcessDied => write!(f, "Codex stopped before it answered"),
             Self::Timeout => write!(f, "Codex did not answer in time"),
             Self::Stopped => write!(f, "the answer was stopped"),
+            Self::NotSent => write!(f, "stopped before the message was sent"),
             Self::Busy => write!(f, "Codex is still answering the last message"),
             Self::Closed => write!(f, "the conversation is closed"),
             Self::NotRunning => write!(f, "Codex is not answering a message now"),
@@ -137,6 +140,7 @@ impl CodexError {
             Self::ProcessDied => "process_died",
             Self::Timeout => "timeout",
             Self::Stopped => "stopped",
+            Self::NotSent => "not_sent",
             Self::Busy => "busy",
             Self::Closed => "closed",
             Self::NotRunning => "not_running",
@@ -223,9 +227,16 @@ struct TurnState {
     open: u64,
     /// Codex has saved the chat: one of its turns got a turn id (a hub's new chat is saved from its first turn)
     saved: bool,
-    /// Steers Codex has shown, by client id (each id is used once, so it is never cleared): how many agent
-    /// messages of the turn had text before it
+    /// Steers Codex has shown, by client id (ids are unique in the app's life, see [`steer_client_id`], so this is
+    /// never cleared): how many agent messages of the turn had text before it
     shown: HashMap<String, usize>,
+    /// The highest label begun so far
+    last_label: u64,
+    /// A Stop for a label that had not begun yet (it came in before its send): that turn begins stopped
+    stop_upto: u64,
+    /// Where the running turn was sent (its process and thread), set with `sent`: a Stop interrupts through it
+    /// under this lock, whoever calls it, so a turn id that comes in just before the Stop is never missed
+    route: Option<(Arc<Proc>, String)>,
 }
 
 impl TurnState {
@@ -249,9 +260,12 @@ impl Turns {
         t.count += 1;
         t.running = t.count;
         t.label = label;
+        t.last_label = t.last_label.max(label);
         t.sent = false;
         t.id = None;
-        t.stop_asked = false;
+        t.route = None;
+        // a Stop for this turn came in before it began: it begins stopped and nothing is sent
+        t.stop_asked = label != 0 && label <= t.stop_upto;
         t.ending = false;
         t.deadline = Some(Instant::now() + timeout);
         Ok(TurnGuard { turns: self.clone(), number: t.count })
@@ -271,13 +285,20 @@ impl Turns {
         self.state.lock().unwrap().saved = true;
     }
 
-    /// Stop: starting → stopping (the turn is never sent) or running → stopping (`interrupt` gets the turn id at
-    /// once if Codex gave it; else the send interrupts as soon as it comes). The deadline moves to `wait` from now:
-    /// later only (a hub's chat waits for Codex), or to exactly that (a private conversation closes sooner).
-    /// Nothing when idle, already stopping, or ending.
-    fn stop(&self, wait: Duration, later_only: bool, interrupt: impl FnOnce(&str)) {
+    /// Stop the turn `label` (`None`: whichever runs): starting → stopping (the turn is never sent) or running →
+    /// stopping (Codex is told at once if it gave the turn id, through the turn's own route; else the send interrupts
+    /// as soon as the id comes). A label that has not begun yet is kept: that turn begins stopped (a Stop that came
+    /// in before its send). The deadline moves to `wait` from now: later only (a hub's chat waits for Codex), or to
+    /// exactly that (a private conversation closes sooner). Nothing for a turn that ended, already stopping, or ending.
+    fn stop(&self, label: Option<u64>, wait: Duration, later_only: bool) {
         let mut t = self.state.lock().unwrap();
-        if t.running == 0 || t.stop_asked || t.ending {
+        if let Some(l) = label
+            && l > t.last_label
+        {
+            t.stop_upto = t.stop_upto.max(l); // not begun yet
+            return;
+        }
+        if t.running == 0 || label.is_some_and(|l| l != t.label) || t.stop_asked || t.ending {
             return;
         }
         t.stop_asked = true;
@@ -286,8 +307,8 @@ impl Turns {
             Some(d) if later_only => d.max(at),
             _ => at,
         });
-        if let Some(id) = &t.id {
-            interrupt(id); // the id of this very turn: read under the same lock
+        if let (Some(id), Some((proc, thread))) = (&t.id, &t.route) {
+            interrupt_on(proc, thread, id); // the id of this very turn: read under the same lock
         }
         drop(t);
         self.changed.notify_all();
@@ -324,6 +345,7 @@ impl Drop for TurnGuard {
             t.running = 0;
             t.sent = false;
             t.id = None;
+            t.route = None;
             t.stop_asked = false;
             t.ending = false;
             t.deadline = None;
@@ -447,12 +469,13 @@ impl Conversation {
                 return Err(CodexError::Timeout); // the deadline passed while the chat was being opened: nothing sent
             }
             if t.stop_asked {
-                return Err(CodexError::Stopped); // stopped before anything went to Codex
+                return Err(CodexError::NotSent); // stopped before anything went to Codex
             }
             if t.open != self.serial || !self.proc.alive() {
                 return Err(CodexError::Closed);
             }
             t.sent = true;
+            t.route = Some((self.proc.clone(), self.thread_id.clone()));
         }
         let until = || self.turns.until();
         let result = (|| {
@@ -509,8 +532,8 @@ impl Conversation {
         Err(if owner_closed { CodexError::Closed } else { CodexError::ProcessDied })
     }
 
-    /// Ends the running turn soon (its `send` returns [`CodexError::Stopped`] once Codex confirms it, or at once
-    /// when `turn/start` has not gone out yet); the conversation stays usable. If Codex does not confirm:
+    /// Ends the running turn soon (its `send` returns [`CodexError::Stopped`] once Codex confirms it, or
+    /// [`CodexError::NotSent`] at once when `turn/start` has not gone out yet); the conversation stays usable. If Codex does not confirm:
     /// - a private conversation closes its process after 1 s (that `send` returns [`CodexError::Closed`]);
     /// - a [`Hub`]'s chat keeps waiting (it is stopping: no new turn starts in it) until [`STOP_WAIT`] after the
     ///   Stop, also past the turn's own timeout; then the shared process is stopped and its `send` returns
@@ -519,16 +542,13 @@ impl Conversation {
     /// Does nothing when no turn has begun.
     pub fn stop(&self) {
         let (wait, later_only) = if self.shared { (STOP_WAIT, true) } else { (STOP_GRACE, false) };
-        self.turns.stop(wait, later_only, |id| self.interrupt(id));
+        self.turns.stop(None, wait, later_only);
     }
 
-    /// Stop for a hub's chat that may have no conversation yet (it is being opened for this turn)
-    pub fn stop_chat(turns: &Turns, conv: Option<&Conversation>) {
-        turns.stop(STOP_WAIT, true, |id| {
-            if let Some(c) = conv {
-                c.interrupt(id);
-            }
-        });
+    /// Stop for a hub's chat, for its turn `label` (`None`: whichever runs): also while it has no conversation yet
+    /// (it is being opened for this turn), and before the turn has begun (see [`Turns`])
+    pub fn stop_chat(turns: &Turns, label: Option<u64>) {
+        turns.stop(label, STOP_WAIT, true);
     }
 
     /// Ends this conversation now, even in the middle of a turn (that `send` returns [`CodexError::Closed`]):
@@ -594,7 +614,7 @@ impl Conversation {
         };
         let label = turn.label;
         let id = self.proc.next_id();
-        let client_id = format!("aw-steer-{id}"); // comes back as the clientId of the turn's new userMessage item
+        let client_id = steer_client_id(); // comes back as the clientId of the turn's new userMessage item
         let msg = json!({ "id": id, "method": "turn/steer", "params": turn_steer_params(&self.thread_id, &turn_id, text, &client_id) });
         let Some(reply) = self.proc.register(id) else { return Err(CodexError::ProcessDied) };
         if self.proc.send(&msg).is_err() {
@@ -641,9 +661,20 @@ impl Conversation {
     }
 
     fn interrupt(&self, turn_id: &str) {
-        let id = self.proc.next_id();
-        let _ = self.proc.send(&json!({ "id": id, "method": "turn/interrupt", "params": turn_interrupt_params(&self.thread_id, turn_id) }));
+        interrupt_on(&self.proc, &self.thread_id, turn_id);
     }
+}
+
+fn interrupt_on(proc: &Proc, thread: &str, turn_id: &str) {
+    let id = proc.next_id();
+    let _ = proc.send(&json!({ "id": id, "method": "turn/interrupt", "params": turn_interrupt_params(thread, turn_id) }));
+}
+
+/// A steer's client id, never used twice in the app's life: request ids start again in every Codex process, and a
+/// chat's [`TurnState::shown`] lasts across them, so an id from a request number could match an old process's steer
+pub(crate) fn steer_client_id() -> String {
+    static STEERS: AtomicU64 = AtomicU64::new(0);
+    format!("aw-steer-{}", STEERS.fetch_add(1, SeqCst) + 1)
 }
 
 /// Ends one conversation: a private one stops its process; a hub's chat (`shared`) loses its route (its waiting

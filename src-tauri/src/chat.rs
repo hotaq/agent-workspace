@@ -11,7 +11,10 @@
 //!   If Codex had stopped, it is started again and the chat resumed first (Codex still remembers it).
 //! - `chat_steer { chat, text, turn }`: adds text to that turn while it runs (Codex `turn/steer`); resolves `{ turn, after }`
 //!   once Codex shows it ([`Steered`]); kinds `not_running` (no turn, or it ended first) and `stopping`; emits nothing
-//! - `chat_stop { chat }`: ends that chat's running turn (its `chat_send` fails with kind `stopped`); the chat goes on
+//! - `chat_stop { chat, turn? }`: ends that chat's turn `turn` (the number the screen means; none: whichever runs). Its
+//!   `chat_send` fails with kind `stopped`, or `not_sent` when nothing had gone to Codex yet (also when the Stop came in
+//!   before the send: the turn is reserved by number, so the order the two commands run in does not matter). The chat
+//!   goes on.
 //! - `chat_release { chat }`: the screen no longer keeps that idle chat; Codex is told so (`thread/unsubscribe`)
 //! - `chat_close`: stops Codex, also one still starting (used when the window closes)
 //!
@@ -19,7 +22,7 @@
 //! turn that is running keeps sending its own events. The chats folder is checked before Codex starts: if it is not
 //! a private empty folder, every command fails with kind `unsafe_folder` and its `path`.
 
-use crate::codex::{self, ChatInfo, CodexError, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, Piece, STEER_TIMEOUT, StartHandle, Turns};
+use crate::codex::{self, ChatInfo, CodexError, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, Piece, STEER_TIMEOUT, StartHandle, TurnGuard, Turns};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -337,24 +340,36 @@ impl Chats {
         }
     }
 
-    /// One turn in `entry`, for a command that came in at `since`: it begins at once (idle → starting, or `busy`),
-    /// so a Stop or a release that comes while the chat is still being opened for it is decided with the turn.
-    fn send(&self, entry: &Entry, since: u64, label: u64, text: &str, on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
+    /// Reserves the turn `label` in `entry` (idle → starting, or `busy`): `chat_send` does this when the command comes
+    /// in, before any worker, so a Stop or a release that comes while the chat is still being opened for it is decided
+    /// with the turn. A too long text reserves nothing.
+    fn reserve(entry: &Entry, label: u64, text: &str) -> Result<TurnGuard, CodexError> {
         if text.len() > codex::MAX_TEXT_BYTES {
             return Err(CodexError::TextTooLong);
         }
+        entry.turn.begin(label, DEFAULT_TIMEOUT)
+    }
+
+    /// Runs the reserved `turn` in `entry`, for a command that came in at `since` (blocking)
+    fn run(&self, entry: &Entry, since: u64, turn: &TurnGuard, text: &str, on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
         if self.epoch() != since {
             return Err(CodexError::Closed); // came in before a close (checked again when its conversation is found)
         }
-        let turn = entry.turn.begin(label, DEFAULT_TIMEOUT)?;
         let conv = self.conversation(entry, since)?;
-        conv.run(&turn, text, on_piece)
+        conv.run(turn, text, on_piece)
     }
 
-    /// Stop in `entry`: also before its conversation is open for the turn (see [`Turns`])
-    fn stop(&self, entry: &Entry) {
-        let conv = entry.live();
-        Conversation::stop_chat(&entry.turn, conv.as_deref());
+    /// [`Chats::reserve`] and [`Chats::run`] at once
+    #[cfg(test)]
+    fn send(&self, entry: &Entry, since: u64, label: u64, text: &str, on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
+        let turn = Self::reserve(entry, label, text)?;
+        self.run(entry, since, &turn, text, on_piece)
+    }
+
+    /// Stop in `entry` for the turn `label` (`None`: whichever runs): also before its conversation is open for the
+    /// turn, and before the turn is reserved (see [`Turns`])
+    fn stop(&self, entry: &Entry, label: Option<u64>) {
+        Conversation::stop_chat(&entry.turn, label);
     }
 }
 
@@ -470,9 +485,13 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
     let since = chats.epoch();
     let entry = chats.entry(&chat).ok_or_else(|| not_open().in_chat(&chat))?;
     let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+    // reserved here, before the worker: a Stop that comes after this finds the turn (one before it is kept by number)
+    let reserved = Chats::reserve(&entry, turn, &text);
     work(move || {
-        let result = chats.send(&entry, since, turn, &text, |p| {
-            let _ = app.emit(PIECE, PiecePayload { chat: chat.clone(), turn, item: p.item.clone(), text: p.text.clone() });
+        let result = reserved.and_then(|guard| {
+            chats.run(&entry, since, &guard, &text, |p| {
+                let _ = app.emit(PIECE, PiecePayload { chat: chat.clone(), turn, item: p.item.clone(), text: p.text.clone() });
+            })
         });
         let result = result.map(|parts| Answer::new(turn, parts));
         match &result {
@@ -497,10 +516,10 @@ pub async fn chat_steer(state: State<'_, Arc<Chats>>, chat: String, text: String
 }
 
 #[tauri::command]
-pub fn chat_stop(state: State<'_, Arc<Chats>>, chat: String) -> Result<(), ErrorPayload> {
+pub fn chat_stop(state: State<'_, Arc<Chats>>, chat: String, turn: Option<u64>) -> Result<(), ErrorPayload> {
     let chats = chats(&state);
     let entry = chats.entry(&chat).ok_or_else(not_open)?;
-    chats.stop(&entry);
+    chats.stop(&entry, turn);
     Ok(())
 }
 
@@ -1002,10 +1021,10 @@ mod tests {
             assert!(Instant::now() < until);
             std::thread::sleep(Duration::from_millis(5));
         }
-        b.chats.stop(&entry); // no conversation yet: the Stop is kept in the turn
+        b.chats.stop(&entry, Some(1)); // no conversation yet: the Stop is kept in the turn
         assert_eq!(entry.turn.phase(), codex::Phase::Stopping);
         drop(held);
-        assert!(matches!(send.join().unwrap(), Err(CodexError::Stopped)));
+        assert!(matches!(send.join().unwrap(), Err(CodexError::NotSent)), "its own result: the screen puts the text back");
         assert_eq!(starts(), 0, "the stopped turn never went to Codex");
         assert_eq!(entry.turn.phase(), codex::Phase::Idle);
         assert!(b.chats.hub(since).unwrap().alive());
@@ -1048,6 +1067,71 @@ mod tests {
         let parts = send.join().unwrap().unwrap();
         assert_eq!(parts.len(), 2, "the part before the steer is kept: {parts:?}");
         assert!(parts[0].starts_with("tick"), "{parts:?}");
+    }
+
+    #[test]
+    fn a_stop_that_comes_in_before_its_send_is_kept_by_number_and_nothing_goes_to_codex() {
+        // the two commands run on different threads (chat_stop on the main one, chat_send's worker on the pool): the
+        // Stop can run first. It names the turn, so that turn begins stopped (Security and Tester, #53 round 2).
+        let fake = HubFake::new("ok", (0, 0), &[]);
+        let t = TestApp::new(&fake.program());
+        let a = t.new_chat();
+        let starts = || fake.methods().iter().filter(|m| *m == "turn/start").count();
+        assert_eq!(t.call("chat_stop", json!({ "chat": a, "turn": 1 })), Ok(Value::Null));
+        assert_eq!(t.call("chat_send", json!({ "chat": a, "text": "slow answer" })).unwrap_err()["kind"], "not_sent");
+        assert_eq!(starts(), 0, "nothing went to Codex");
+        // a Stop for a turn that already ended changes nothing; the next turn goes out
+        assert_eq!(t.call("chat_stop", json!({ "chat": a, "turn": 1 })), Ok(Value::Null));
+        assert_eq!(t.call("chat_send", json!({ "chat": a, "text": "hello" })).unwrap()["turn"], 2);
+        assert_eq!(starts(), 1);
+    }
+
+    #[test]
+    fn a_stop_interrupts_through_the_turn_itself_even_with_no_conversation_at_hand() {
+        // the Stop no longer picks a conversation before it takes the turn's lock: a turn id that came in just
+        // before it is interrupted through the turn's own route (Security and Tester, #53 round 2)
+        let fake = HubFake::new("ok", (0, 0), &[]);
+        let b = Bare::new(&fake);
+        let since = b.chats.epoch();
+        let a = b.chats.new_chat(since).unwrap().chat;
+        let send = send_on(&b.chats, &a, since, 1, "slow answer", SHORT);
+        wait_running(&b.chats, &[&a]);
+        let entry = b.chats.entry(&a).unwrap();
+        entry.conv.lock().unwrap().take(); // as if the Stop had looked before the conversation was there
+        let stopped_at = Instant::now();
+        b.chats.stop(&entry, Some(1));
+        assert!(matches!(send.join().unwrap(), Err(CodexError::Stopped)));
+        assert!(stopped_at.elapsed() < Duration::from_secs(2), "interrupted at once, not after the slow answer: {:?}", stopped_at.elapsed());
+        assert!(fake.methods().contains(&"turn/interrupt".to_owned()));
+    }
+
+    #[test]
+    fn a_steer_after_codex_restarts_never_takes_a_confirmation_from_the_process_before() {
+        // request ids start again in every Codex process; a chat's shown steers last across them (Tester, #53 round 2)
+        let fake = HubFake::new("ok", (0, 0), &[]);
+        let b = Bare::new(&fake);
+        let since = b.chats.epoch();
+        let a = b.chats.new_chat(since).unwrap().chat;
+        let first = send_on(&b.chats, &a, since, 1, "stay a while", SHORT);
+        wait_running(&b.chats, &[&a]);
+        let conv = b.chats.entry(&a).unwrap().live().unwrap();
+        for _ in 0..12 {
+            assert_eq!(conv.steer(1, "seen", SHORT).unwrap().turn, 1);
+        }
+        conv.stop();
+        drop(first.join().unwrap());
+        b.chats.close(); // Codex stops; the chat's turn state stays
+        let since = b.chats.epoch();
+        let send = send_on(&b.chats, &a, since, 2, "stay a while", SHORT);
+        wait_running(&b.chats, &[&a]);
+        let conv = b.chats.entry(&a).unwrap().live().unwrap();
+        // Codex takes these steers and never shows them: none may count as shown
+        for i in 0..20 {
+            let r = conv.steer(2, "unseen", Duration::from_millis(60));
+            assert!(r.is_err(), "steer {i} took an old process's confirmation: {r:?}");
+        }
+        conv.stop();
+        drop(send.join().unwrap());
     }
 
     #[test]
@@ -1113,7 +1197,7 @@ mod tests {
                             }
                         };
                         let steered = conv.is_some_and(|c| c.steer(label, "and this", SHORT).is_ok());
-                        chats.stop(&entry);
+                        chats.stop(&entry, Some(label));
                         steered
                     })
                 };
@@ -1138,7 +1222,7 @@ mod tests {
                     let (chats, entry, wait) = (chats.clone(), entry.clone(), if pick.is_multiple_of(2) { pick % 3 } else { pick % 40 });
                     std::thread::spawn(move || {
                         std::thread::sleep(Duration::from_millis(wait));
-                        chats.stop(&entry);
+                        chats.stop(&entry, Some(label));
                     })
                 };
                 let began = Instant::now();
@@ -1147,7 +1231,16 @@ mod tests {
                 drop(turn);
                 slow_stopped.lock().unwrap().push((chat, result, began.elapsed()));
             }
-            3 => chats.stop(&entry),
+            3 if pick.is_multiple_of(3) => {
+                // a Stop that comes in before its send: that send begins stopped and sends nothing
+                let label = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+                chats.stop(&entry, Some(label));
+                let began = Instant::now();
+                let result = chats.send(&entry, since, label, "hi", |_| {});
+                assert!(matches!(result, Err(CodexError::NotSent | CodexError::Busy)), "pick {pick}: a send stopped before it came in ended {result:?}");
+                sends.lock().unwrap().push((chat, result, began.elapsed()));
+            }
+            3 => chats.stop(&entry, if pick.is_multiple_of(2) { None } else { Some(entry.turns.load(Ordering::SeqCst)) }),
             4 | 5 => chats.release(&chat),
             6 => drop(chats.open(&chat, since)),
             _ => {
@@ -1191,13 +1284,13 @@ mod tests {
                 .collect();
             threads.into_iter().for_each(|t| t.join().unwrap());
             for (chat, result, took) in slow.lock().unwrap().iter() {
-                assert!(matches!(result, Err(CodexError::Stopped)), "seed {seed}: a stopped turn in {chat} ended {result:?} after {took:?}");
+                assert!(matches!(result, Err(CodexError::Stopped | CodexError::NotSent)), "seed {seed}: a stopped turn in {chat} ended {result:?} after {took:?}");
                 assert!(*took < Duration::from_secs(3), "seed {seed}: the Stop was lost until the turn ended by itself: {took:?}");
             }
             // no close and a Codex that always answers: a send ends answered, busy (another turn of the chat), or
             // stopped (a Stop move hit it); never cut off (closed), timed out or with Codex dead
             for (chat, result, took) in sends.lock().unwrap().iter() {
-                assert!(matches!(result, Ok(_) | Err(CodexError::Busy | CodexError::Stopped)), "seed {seed}: a send in {chat} ended {result:?} after {took:?}");
+                assert!(matches!(result, Ok(_) | Err(CodexError::Busy | CodexError::Stopped | CodexError::NotSent)), "seed {seed}: a send in {chat} ended {result:?} after {took:?}");
             }
             assert_eq!(fake.methods().iter().filter(|m| *m == "initialize").count(), 1, "seed {seed}: the shared process was stopped");
             assert!(b.chats.hub(since).unwrap().alive(), "seed {seed}");
@@ -1326,7 +1419,7 @@ mod tests {
                             let chat = if pick % 4 == 3 { "stand-in".to_owned() } else { hub_seed_id((pick % 4).into()) };
                             let entry = chats.entry(&chat);
                             let sent = entry.map(|e| chats.send(&e, stale, 99, "from before the close", |_| {}));
-                            assert!(matches!(sent, None | Some(Err(CodexError::Closed))), "seed {seed}: a send from before the close went out: {sent:?}");
+                            assert!(matches!(sent, None | Some(Err(CodexError::Closed | CodexError::Busy))), "seed {seed}: a send from before the close went out: {sent:?}");
                             assert_eq!(chats.open(&chat, stale).map(|o| o.chat).map_err(|e| e.kind), Err("closed"), "seed {seed}");
                         }
                     })

@@ -391,6 +391,24 @@ describe("background answering and marks", () => {
   });
 });
 
+test("a queued send stopped before Codex got it: the queued text goes back with the S7 notice, no error mark (#53 round 2)", async () => {
+  const { hub, rowOf, boxOf, pane, marks } = await shell([row("a")]);
+  await click(rowOf("a"));
+  await hub.resolve("chat_open", "a");
+  await send(boxOf("a"), "question A");
+  await type(boxOf("a"), "queued A");
+  await key(boxOf("a"), { key: "Tab" });
+  await hub.resolve("chat_send", "a", "answer A"); // the queue is sent
+  expect(hub.calls.at(-1)).toEqual(["chat_send", { text: "queued A", chat: "a" }]);
+  await key(window, { key: "Escape" });
+  expect(hub.calls.at(-1)).toEqual(["chat_stop", { turn: 2, chat: "a" }]);
+  await hub.reject("chat_send", "a", "not_sent");
+  expect(boxOf("a").value).toBe("queued A");
+  expect(pane("a")!.querySelector(".hint")!.textContent).toBe("ข้อความที่รอส่งกลับมาอยู่ในกล่องแล้ว");
+  expect(pane("a")!.querySelectorAll("[role=alert]")).toHaveLength(0);
+  expect(marks()).toEqual([]);
+});
+
 describe("a queued send that fails in the background (S8 table; Tester 2)", () => {
   // every kind a queued chat_send can get: the turn's own, and those of opening Codex or the chat again on the way
   test.each(["timeout", "turn_failed", "process_died", "closed", "not_open", "not_started", "protocol", "rpc", "unsafe", "internal", "text_too_long", "missing", "not_ours", "unsafe_folder", "not_installed", "not_signed_in", "wrong_version"])(
@@ -487,6 +505,33 @@ describe("a new chat made after it was left (Tester, #53)", () => {
     expect(dom(host).pane("b")).not.toBeNull();
     expect(dom(host).rowsShown().map((r) => r.querySelector(".title")!.textContent)).toEqual(["b"]);
   });
+});
+
+/** `chat_new` answers and the owner clicks `target` in one React batch: the answer first (`answerFirst`), or the click */
+async function sameBatch(hub: Hub, target: HTMLElement, answerFirst: boolean) {
+  const p = hub.pending.find((x) => x.cmd === "chat_new")!;
+  hub.pending.splice(hub.pending.indexOf(p), 1);
+  await act(async () => {
+    if (!answerFirst) target.click();
+    p.resolve({ chat: "made-1" });
+    for (let i = 0; i < 5; i++) await Promise.resolve(); // the answer's then() runs, still inside this batch
+    if (answerFirst) target.click();
+  });
+}
+
+describe("a new chat made in the same React batch as the switch (Tester, #53 round 2)", () => {
+  for (const answerFirst of [true, false]) {
+    test(`chat_new answers ${answerFirst ? "just before" : "just after"} the click on another chat: Codex lets it go once`, async () => {
+      const hub = fakeHub();
+      const host = await mountShell(hub);
+      await hub.resolve("chat_list", undefined, { chats: [row("b")], next: null });
+      await sameBatch(hub, dom(host).rowOf("b")!, answerFirst);
+      await hub.resolve("chat_open", "b");
+      expect(hub.calls.filter(([c]) => c === "chat_release")).toEqual([["chat_release", { chat: "made-1" }]]);
+      expect(dom(host).pane("made-1")).toBeNull();
+      expect(dom(host).pane("b")).not.toBeNull();
+    });
+  }
 });
 
 describe("stopping until Codex confirms (Security, #53; copy UX/UI)", () => {
@@ -738,17 +783,19 @@ describe("scopedApi", () => {
 /** One screen driven by a round: the full window (all chats) or one chat alone (`solo`) */
 type Env = { hub: Hub; host: HTMLElement; solo: string | null; typed: Map<string, string[]>; log: Step[]; n: Map<string, number> };
 
-/** `lateNew`: the window leaves its new chat before Codex has made it (chat_new answers after the switch) */
-async function envFor(chats: string[], solo: string | null, maxPanes = MAX_PANES, lateNew = false): Promise<Env> {
+/** `lateNew`: the window leaves its new chat before Codex has made it: chat_new answers after the switch (`after`),
+ *  or in the same React batch as the switch, before or after the click (`batch`, `batch-first`) */
+async function envFor(chats: string[], solo: string | null, maxPanes = MAX_PANES, lateNew: false | "after" | "batch" | "batch-first" = false): Promise<Env> {
   const hub = fakeHub();
   const host = await mountShell(hub, maxPanes);
   await hub.resolve("chat_list", undefined, { chats: (solo ? [solo] : chats).map((c) => row(c)), next: null });
   if (!lateNew || solo !== null) await hub.resolve("chat_new");
   const env: Env = { hub, host, solo, typed: new Map(), log: [], n: new Map() };
+  if (lateNew && lateNew !== "after" && solo === null) await sameBatch(hub, dom(host).rowOf(chats[0])!, lateNew === "batch-first");
   // the first chat starts open; a chat alone opens when the window first switches to it
-  if (solo === null || solo === chats[0]) await click(dom(host).rowOf(chats[0]));
+  else if (solo === null || solo === chats[0]) await click(dom(host).rowOf(chats[0]));
   if (lateNew && solo === null) {
-    await hub.resolve("chat_new");
+    if (lateNew === "after") await hub.resolve("chat_new");
     // the new chat the window left, made late or not, is let go in Codex once (Tester, #53)
     expect(hub.calls.filter(([c, x]) => c === "chat_release" && x?.chat === "made-1"), "the left new chat").toHaveLength(1);
     expect(dom(host).pane("made-1")).toBeNull();
@@ -907,7 +954,7 @@ describe("S8 seeded orders on the screen", () => {
       const { seed, chats, order: mixed } = round(20261203 + run);
       const order = withOpens(mixed, chats);
       const why = (n: number, extra = "") => `seed ${seed}, step ${n} ${JSON.stringify(order[n] ?? null)} ${extra}`;
-      const all = await envFor(chats, null, 1, run % 2 === 1);
+      const all = await envFor(chats, null, 1, ([false, "after", "batch", "batch-first"] as const)[run % 4]);
       const solos = new Map<string, Env>();
       for (const c of chats) solos.set(c, await envFor(chats, c));
       const gone = new Set<string>(); // dropped at least once
@@ -973,7 +1020,7 @@ describe("S8 seeded orders on the screen", () => {
       const order = withOpens(mixed, chats);
       const r = random(seed ^ 0x5eed);
       const why = (n: number, extra = "") => `seed ${seed}, step ${n} ${JSON.stringify(order[n] ?? null)} ${extra}`;
-      const all = await envFor(chats, null, MAX_PANES, run % 2 === 1);
+      const all = await envFor(chats, null, MAX_PANES, ([false, "after", "batch", "batch-first"] as const)[run % 4]);
       const solos = new Map<string, Env>();
       for (const c of chats) solos.set(c, await envFor(chats, c));
       for (const [n, step] of order.entries()) {

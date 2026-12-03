@@ -16,7 +16,7 @@ It copies what the S8 probes saw on real Codex 0.169.0 (docs/probes/s8-*.log):
 A turn's text picks its behaviour: "slow" runs until turn/interrupt (at most 10 s), "deaf" confirms turn/interrupt
 1.5 s late, "numb" ignores turn/interrupt and runs 20 s (a Stop Codex never confirms), "late" ignores turn/interrupt
 and completes 2 s after it started (a steer keeps it going), "stay" is "slow" that a steer keeps going, "brief" is "late" in 0.6 s, "mute" never answers turn/start (nothing saved), "hush"
-saves the thread and its turn but never answers turn/start
+saves the thread and its turn but never answers turn/start; a steer with "unseen" is taken but never shown in the turn
 (the process answers nothing more for that request), "crash" kills the process after
 two pieces; anything else answers in 5 pieces. Several turns run at once and their pieces are sent round robin.
 
@@ -301,6 +301,8 @@ def handle(req):
             return error(req, -32600, f"expected active turn id `{p.get('expectedTurnId')}` but found `{r['turn']['id']}`")
         text = p["input"][0]["text"]
         reply(req, {"turnId": r["turn"]["id"]})
+        if "unseen" in text:
+            return  # taken, never shown in the turn (Codex may do so)
         k = len(r["turn"]["items"])
         r["turn"]["items"].append({"type": "userMessage", "text": text})
         send({"method": "item/started", "params": {"threadId": tid, "turnId": r["turn"]["id"], "startedAtMs": 0, "item": {

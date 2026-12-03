@@ -127,7 +127,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     const target = chat === null ? undefined : list.find((p) => p.chat === chat);
     if (leaving && leaving !== target && !leaving.sent && leaving.opening === undefined && phases[leaving.key] !== "working") {
       list = list.filter((p) => p !== leaving);
-      if (leaving.chat !== null) api.invoke("chat_release", { chat: leaving.chat }).catch(() => {});
+      drop(leaving);
     }
     let key: string;
     if (target) {
@@ -140,6 +140,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
       if (chat !== null) chatOfKey.current.set(key, chat);
       list = trim(list, key);
     }
+    panesRef.current = list; // read at once by `made` and the next `show`, also before React renders (same batch)
     setPanes(list);
     setOpen(key);
     const id = chat ?? key;
@@ -151,14 +152,23 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
 
   /** Pane keys Codex was told to let go of (unloaded while hidden and idle, or dropped by the cap) */
   const released = useRef(new Set<string>());
+  /** Pane keys taken off the screen: a `chat_new` that answers for one later is released at once */
+  const gone = useRef(new Set<string>());
+  /** A pane leaves the screen: Codex lets its chat go, once. Its chat id is read from refs, not from the rendered
+   *  pane, so a `chat_new` that answered in the same React batch is still released (Tester, #53 round 2). */
+  const drop = (p: Pane) => {
+    gone.current.add(p.key);
+    const chat = p.chat ?? chatOfKey.current.get(p.key);
+    if (chat !== undefined && !released.current.has(p.key)) api.invoke("chat_release", { chat }).catch(() => {});
+    if (chat !== undefined) released.current.add(p.key);
+  };
   /** The cap: while more than MAX_PANES, drop the least recently opened quiet chat that is not `keep` */
   const trim = (list: Pane[], keep: string | null) => {
     while (list.length > maxPanes) {
-      const drop = list.filter((p) => p.key !== keep && quiet[p.key] === true).sort((a, b) => a.used - b.used)[0];
-      if (!drop) break; // every other chat still has work or text in flight: it goes once one is quiet
-      list = list.filter((p) => p !== drop);
-      if (drop.chat !== null && !released.current.has(drop.key)) api.invoke("chat_release", { chat: drop.chat }).catch(() => {});
-      released.current.add(drop.key);
+      const old = list.filter((p) => p.key !== keep && quiet[p.key] === true).sort((a, b) => a.used - b.used)[0];
+      if (!old) break; // every other chat still has work or text in flight: it goes once one is quiet
+      list = list.filter((p) => p !== old);
+      drop(old);
     }
     return list;
   };
@@ -282,11 +292,13 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   });
   const made = (key: string, chat: string) => {
     chatOfKey.current.set(key, chat);
-    if (!paneOf(key)) {
+    if (gone.current.has(key)) {
       // the new chat was left before Codex made it: nothing on screen keeps it, so Codex lets it go (Tester, #53)
-      api.invoke("chat_release", { chat }).catch(() => {});
+      if (!released.current.has(key)) api.invoke("chat_release", { chat }).catch(() => {});
+      released.current.add(key);
       return;
     }
+    panesRef.current = panesRef.current.map((p) => (p.key === key ? { ...p, chat } : p));
     setPanes((ps) => ps.map((p) => (p.key === key ? { ...p, chat } : p)));
   };
 

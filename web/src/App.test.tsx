@@ -294,6 +294,22 @@ describe("stop", () => {
     expect(answers()).toEqual(["Codex: หยุดแล้ว"]);
   });
 
+  test("Stop names its turn, and a Stop before Codex got the message gives the message back (Security and Tester, #53 round 2)", async () => {
+    await ready();
+    await sendText("first question");
+    await key(document.body, { key: "Escape" });
+    expect(tauri.calls.at(-1)).toEqual(["chat_stop", { turn: 1 }]);
+    await type("a new draft");
+    await tauri.reject("chat_send", "not_sent");
+    expect(answers()).toEqual([]); // nothing was sent, nothing is saved: no turn stays on screen only
+    expect(box().value).toBe("first question\n\na new draft"); // the message first, then what was typed since
+    expect(alerts()).toHaveLength(0);
+    expect(status()).toBe("Codex · พร้อม");
+    await sendText("second");
+    await key(document.body, { key: "Escape" });
+    expect(tauri.calls.at(-1)).toEqual(["chat_stop", { turn: 2 }]);
+  });
+
   test("Esc when nothing runs does nothing", async () => {
     await ready();
     await key(document.body, { key: "Escape" });

@@ -408,7 +408,8 @@ export function App({ api }: { api: Api }) {
         const b = e.getBoundingClientRect();
         return b.bottom > top && b.top < under;
       };
-      const free = !!answer && answer.getBoundingClientRect().bottom > under && ![...m.querySelectorAll("button")].some(covers);
+      // never over something you need to see whole: a button, or a steer you sent (S7: a question too)
+      const free = !!answer && answer.getBoundingClientRect().bottom > under && ![...m.querySelectorAll("button, .steer")].some(covers);
       id = r.bottom <= top && free ? Number(q.dataset.turn) : null;
     }
     setReading(id);

@@ -154,7 +154,8 @@ textarea:disabled { cursor: not-allowed; }
 .chats .group { margin: 14px 10px 4px; font-size: var(--text-small); color: var(--ink-2); }
 /* top of the list: "+ แชตใหม่" on the left, the hide button on the right */
 .chats-top { display: flex; align-items: center; gap: 8px; padding: 0 2px 0 0; }
-.new-chat { display: inline-flex; align-items: center; gap: 8px; min-height: var(--control); padding: 0 14px 0 10px; border-radius: var(--r-action); background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--edge); font-size: var(--text-meta); }
+/* "+ แชตใหม่" is plain like a row (owner, #56): no frame, no fill; same height and left edge as the rows; a background only on hover */
+.new-chat { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: var(--control); padding: 0 10px; border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; }
 .new-chat svg { width: var(--icon); height: var(--icon); flex: none; }
 .row { width: 100%; min-height: var(--control); padding: 6px 10px; display: flex; flex-direction: column; justify-content: center; border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; }
 .new-chat:hover, .row:hover { background: var(--outline-hover); }
@@ -171,10 +172,10 @@ textarea:disabled { cursor: not-allowed; }
 .chats .more { margin: 12px 10px; }
 /* icon buttons (list, new chat, hide): a 40 px target, a plain icon, the 26 px hover circle of the queue strip */
 .icon { width: var(--round); height: var(--round); flex: none; display: inline-grid; place-items: center; border-radius: var(--r-action); background: transparent; color: var(--ink-2); position: relative; }
-.icon:hover { color: var(--ink); background: radial-gradient(circle, var(--outline-hover) 15px, transparent 15.5px); }
+.icon:hover { color: var(--ink); background: radial-gradient(circle, var(--outline-hover) 13px, transparent 13.5px); }
 .icon svg { width: var(--icon); height: var(--icon); }
-header .icon { align-self: center; margin: -8px -6px; } /* the header keeps its height */
-header .icon:first-child { margin-left: -10px; } /* the icon lines up with the text column's edge */
+/* -6 px: the icon sits close to the header's edges, and the focus ring (2 px + 2 px offset) still has room to show (Tester, #56) */
+header .icon { align-self: center; margin: -6px; }
 .list-hide { margin-left: auto; }
 /* the dot sits on the icon's top right corner, with a ring of the page color */
 .icon .dot { position: absolute; top: 9px; right: 8px; width: var(--status-mark); height: var(--status-mark); border-radius: var(--r-round); background: var(--ink); box-shadow: 0 0 0 2px var(--bg); }

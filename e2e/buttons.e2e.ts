@@ -71,19 +71,27 @@ async function checkRound(page: Page, sel: string, what: string) {
       const e = document.elementFromPoint(x, y);
       return !!e && (e === el || el.contains(e));
     };
-    // the circle's own edge, all the way round: 1.5 px inside takes clicks, 1.5 px outside does not. Between a circle
-    // and any other shape in the same 40×40 box (a rounded square, a smaller circle) one of the two rings differs.
-    const ring = (d: number) => Array.from({ length: 16 }, (_, i) => hits(cx + d * Math.cos((i * Math.PI) / 8), cy + d * Math.sin((i * Math.PI) / 8)));
-    const inside = ring(r.width / 2 - 1.5);
-    const outside = ring(r.width / 2 + 1.5);
+    // the circle's own edge, every 15°: 2 px inside takes clicks, 2 px outside does not
+    const ring = (d: number) => Array.from({ length: 24 }, (_, i) => hits(cx + d * Math.cos((i * Math.PI) / 12), cy + d * Math.sin((i * Math.PI) / 12)));
+    const inside = ring(r.width / 2 - 2);
+    const outside = ring(r.width / 2 + 2);
+    // the radius WebKit really uses at each corner (whatever CSS set it), in px, both axes: a nearly round square
+    // (18 px on 40) passes the rings above, so the corners are read too
+    const cs = getComputedStyle(el);
+    const radii = (["TopLeft", "TopRight", "BottomRight", "BottomLeft"] as const).flatMap((c) => {
+      const [h, v = h] = cs.getPropertyValue(`border-${c.replace(/[A-Z]/g, (x) => `-${x.toLowerCase()}`).slice(1)}-radius`).split(" ");
+      const px = (s: string, side: number) => (s.endsWith("%") ? (Number.parseFloat(s) / 100) * side : Number.parseFloat(s));
+      return [px(h, r.width), px(v, r.height)];
+    });
     const past = [[cx, r.top - 1], [cx, r.bottom + 1], [r.left - 1, cy], [r.right + 1, cy]].map(([x, y]) => hits(x, y));
-    return { w: r.width, h: r.height, center: hits(cx, cy), inside, outside, past };
+    return { w: r.width, h: r.height, center: hits(cx, cy), inside, outside, past, radii };
   });
   expect(Math.abs(m.w - SIZE), `${what}: width ${m.w}`).toBeLessThanOrEqual(NEAR);
   expect(Math.abs(m.h - SIZE), `${what}: height ${m.h}`).toBeLessThanOrEqual(NEAR);
   expect(m.center, `${what}: the center takes the click`).toBe(true);
-  expect(m.inside, `${what}: all of the circle takes clicks, right to its edge`).toEqual(Array(16).fill(true));
-  expect(m.outside, `${what}: nothing just outside the circle does (it is a circle, not a rounded square)`).toEqual(Array(16).fill(false));
+  expect(m.inside, `${what}: all of the circle takes clicks, right to its edge`).toEqual(Array(24).fill(true));
+  expect(m.outside, `${what}: nothing just outside the circle does (it is a circle, not a rounded square)`).toEqual(Array(24).fill(false));
+  for (const r of m.radii) expect(r, `${what}: corner radii ${m.radii.join(", ")} px: each at least half the width`).toBeGreaterThanOrEqual(m.w / 2 - 0.01);
   expect(m.past, `${what}: nothing past its edge takes its clicks`).toEqual([false, false, false, false]);
 }
 

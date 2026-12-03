@@ -8,14 +8,14 @@ Picture: `s8-answers.jpg`, with 4 screens:
 
 In the Codex-died screens the returned text is in the box and Send is on. Made from the real `tokens.css` and `app.css` on main; the chats in it are example data.
 
-## 1. Marks on a background chat's row
+## 1. Marks on a chat's row
 The second line of a row shows one of these marks. It is the same 8 px mark as the header status (`--status-mark`), and it always comes with words, not only a color.
 
 | State of the chat | Second line | Mark |
 |---|---|---|
 | answering | ■ กำลังทำงาน | square, `--ink` (already in the story) |
-| finished while it was not open | ● ตอบเสร็จ · 14:40 | circle, `--ink`; the words are `--ink` |
-| `chat://error` or `process_died` while it was not open | ■ ตอบไม่สำเร็จ · 14:41 | square, `--err`; the words are `--ink-2` |
+| finished; the latest ending not yet seen, and the chat is not open when the list is drawn | ● ตอบเสร็จ · 14:40 | circle, `--ink`; the words are `--ink` |
+| `chat://error` or `process_died`; the latest ending not yet seen, and the chat is not open when the list is drawn | ■ ตอบไม่สำเร็จ · 14:41 | square, `--err`; the words are `--ink-2` |
 | anything else | 14:40 | none |
 
 - **How it is kept** (Engineering Lead's rule, so no handler reads `open`, as #51 requires):

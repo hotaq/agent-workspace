@@ -1,6 +1,12 @@
 # S8 · UX/UI answers to the Logic notes (PR #51)
 
-Picture: `s8-answers.jpg` (1200 px, and 420 px with the drawer and the chat). Made from the real `tokens.css` and `app.css` on main; the chats in it are example data.
+Picture: `s8-answers.jpg`, with 4 screens:
+- 1200 px: the row marks and the unsaved answer
+- 1200 px: Codex died
+- 420 px: the drawer
+- 420 px: Codex died
+
+In the Codex-died screens the returned text is in the box and Send is on. Made from the real `tokens.css` and `app.css` on main; the chats in it are example data.
 
 ## 1. Marks on a background chat's row
 The second line of a row shows one of these marks. It is the same 8 px mark as the header status (`--status-mark`), and it always comes with words, not only a color.
@@ -12,8 +18,12 @@ The second line of a row shows one of these marks. It is the same 8 px mark as t
 | `chat://error` or `process_died` while it was not open | ■ ตอบไม่สำเร็จ · 14:41 | square, `--err`; the words are `--ink-2` |
 | anything else | 14:40 | none |
 
-- **When it shows:** only when `done` or an error lands while the chat is **not** the open one. A chat that ends while you are reading it gets no mark, because you saw it end.
-- **When it goes:** when the chat is opened. It is screen state only; it is not saved and is gone after the app restarts.
+- **How it is kept** (Engineering Lead's rule, so no handler reads `open`, as #51 requires):
+  - Each chat keeps `ending: { kind: "done" | "error", seq }`. The handler always sets it, whether the chat is open or not. `seq` is one counter for the whole app that only goes up.
+  - Each chat keeps `seenSeq`. It changes only on the drawing or opening path: when the chat is opened, and when the open chat is drawn after a new `ending`. That is the draw-and-focus exception #51 already allows.
+  - The row shows the mark when `ending.seq > seenSeq` and the chat is not the open one. This is worked out only when drawing.
+- **What the owner sees:** the mark shows only when a chat ends while the owner is not looking at it. A chat that ends while it is open gets no mark, because drawing it sets `seenSeq`. The mark goes when the chat is opened. It lives only in screen state: it is not saved and is gone after the app restarts.
+- **Error vs done:** `kind: "error"` (`chat://error` or `process_died`) gives the red ■ ตอบไม่สำเร็จ. `kind: "done"` gives ● ตอบเสร็จ.
 - When a background chat's queue sends (S7), the mark goes back to ■ กำลังทำงาน.
 - **List hidden:** this is the list button in the header when the list is hidden, or at 420 px. That button gets an 8 px `--ink` dot at its top right while any row has ● or the red ■. The dot has a 2 px `--bg` ring so it stands apart from the icon. Its label adds the reason, for example "แชตที่บันทึกไว้ · มีแชตที่ตอบเสร็จ".
 

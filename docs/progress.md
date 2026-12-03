@@ -14,10 +14,10 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 | [P1](stories/P1-first-piece.md) | Time to the first piece | done | Optimize | #16 | 2026-12-02 |
 | [S5](stories/S5-polish.md) | Polish the chat screen (audit items 1, 2, 4–13) | done | Dev 2, UX/UI (item 12) | #21 (audit), #23 (item 12), #26 (code) | 2026-12-02 |
 | [S6](stories/S6-markdown.md) | Markdown and code in answers | done | UX/UI, then Dev 2 | #24 (spec), #34 (code) | 2026-12-02 |
-| [S7](stories/S7-queue-steer.md) | Queue or steer while Codex answers | draft | UX/UI (design), Dev 2 (logic) | — | 2026-12-03 |
+| [S7](stories/S7-queue-steer.md) | Queue or steer while Codex answers | ready | UX/UI (design), Dev 2 (logic) | — | 2026-12-03 |
 
 ## Waiting on the owner
-- Nothing right now. UX/UI and Dev 2 are answering the S7 design questions; the owner then picks the design.
+- Nothing right now. S7 is with Dev 2.
 
 ## Log
 - 2026-12-02: Repo opened. First TypeScript CLI plan stopped by the owner; stack changed to Tauri 2 + Rust + Codex. Workflow and progress tracking added.
@@ -48,3 +48,4 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 - 2026-12-02: Gray theme + capsule text box coded by UX/UI (PR #33, Tester + Dev 2 passed) merged.
 - 2026-12-02: S6 PR #34 merged after Tester, Security and UX/UI passed at 51831d9 (S6 → done). Retro: `retro/2026-12-02-s6-markdown-gray.md`.
 - 2026-12-03: Owner saw S6, said "ต่อ". S7 written as draft; Codex 0.169.0 has `turn/steer`.
+- 2026-12-03: Owner approved the S7 design (PR #37, option B); logic notes merged (PR #38). S7 → ready.

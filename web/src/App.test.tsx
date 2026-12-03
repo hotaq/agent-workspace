@@ -1868,3 +1868,125 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     expect(s7).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(/i);
   });
 });
+
+describe("round buttons keep their size, shape and click area (S6 retro leftover)", () => {
+  // happy-dom does no layout, so each button's styles are worked out here from app.css and tokens.css: every rule
+  // whose selector matches the rendered button (any state: :hover, :active, :disabled count as matching), in
+  // source order, at every @media. A smaller button, a shape that is not round, or a hit area smaller than what
+  // shows fails.
+  type Rule = { media: string; selector: string; decls: [string, string][] };
+  const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  function rules(css: string, media = ""): Rule[] {
+    const out: Rule[] = [];
+    let i = 0;
+    while (i < css.length) {
+      const open = css.indexOf("{", i);
+      if (open < 0) break;
+      const head = css.slice(i, open).trim();
+      let depth = 1;
+      let j = open + 1;
+      for (; j < css.length && depth > 0; j++) depth += css[j] === "{" ? 1 : css[j] === "}" ? -1 : 0;
+      const body = css.slice(open + 1, j - 1);
+      if (head.startsWith("@media")) out.push(...rules(body, head));
+      else if (!head.startsWith("@")) {
+        const decls = body.split(";").flatMap((d) => {
+          const c = d.indexOf(":");
+          return c < 0 ? [] : [[d.slice(0, c).trim(), d.slice(c + 1).trim()] as [string, string]];
+        });
+        for (const selector of head.split(",")) out.push({ media, selector: selector.trim(), decls });
+      }
+      i = j;
+    }
+    return out;
+  }
+  const tokenRules = rules(read("./tokens.css")).filter((r) => r.selector === ":root" && r.media === "");
+  const tokens = new Map(tokenRules.flatMap((r) => r.decls.filter(([k]) => k.startsWith("--"))));
+  const resolve = (v: string): string => {
+    for (let n = 0; n < 10 && v.includes("var("); n++) v = v.replace(/var\((--[\w-]+)\)/g, (_, k) => tokens.get(k) ?? `?${k}`);
+    return v;
+  };
+  const appRules = rules(read("./app.css"));
+  const medias = ["", ...new Set(appRules.map((r) => r.media).filter(Boolean))];
+  /** The selector without states, so `.send:disabled` or `.q-act:hover:not(:disabled)` match the button */
+  const plain = (s: string) => s.replace(/:not\((?:[^()]|\([^()]*\))*\)/g, "").replace(/:(hover|active|focus|focus-visible|disabled)\b/g, "");
+  const matches = (el: Element, s: string) => {
+    try {
+      return el.matches(plain(s) || "*");
+    } catch {
+      return false;
+    }
+  };
+  /** Each property as it ends up for `el` at `media`, every state on at once */
+  function style(el: Element, media: string) {
+    const out = new Map<string, string>();
+    for (const r of appRules) if ((r.media === "" || r.media === media) && !r.selector.includes("::") && matches(el, r.selector)) {
+      for (const [k, v] of r.decls) out.set(k, resolve(v));
+    }
+    return out;
+  }
+  const pseudo = (el: Element, media: string) =>
+    appRules.filter((r) => (r.media === "" || r.media === media) && /::(before|after)/.test(r.selector) && matches(el, r.selector.split("::")[0]));
+  const px = (v: string | undefined) => (v !== undefined && /^\d+(\.\d+)?px$/.test(v) ? Number.parseFloat(v) : NaN);
+
+  function checkRound(el: Element, min: number) {
+    const name = `${el.className} (${el.getAttribute("aria-label") ?? el.tagName})`;
+    for (const media of medias) {
+      const s = style(el, media);
+      const at = `${name} ${media || "(no @media)"}`;
+      const w = px(s.get("width"));
+      const h = px(s.get("height"));
+      expect(w, `${at}: width ${s.get("width")}`).toBeGreaterThanOrEqual(min);
+      expect(h, `${at}: height equals width`).toBe(w);
+      // round: 50% or a radius of at least half the side
+      const r = s.get("border-radius") ?? "0";
+      expect(r === "50%" || r === "999px" || px(r) >= w / 2, `${at}: border-radius ${r} is not round`).toBe(true);
+      // in the flex row of the box it must never shrink below its size
+      const flex = s.get("flex");
+      expect(flex === "none" || s.get("flex-shrink") === "0", `${at}: flex ${flex} lets it shrink`).toBe(true);
+      for (const k of ["min-width", "min-height", "max-width", "max-height"]) {
+        const v = s.get(k);
+        if (v !== undefined) expect(px(v) >= w || v === "none", `${at}: ${k} ${v}`).toBe(true);
+      }
+      // the click area is the whole circle that shows: nothing drawn outside it, nothing that turns clicks off
+      expect(s.get("pointer-events") ?? "auto", `${at}: pointer-events`).not.toBe("none");
+      for (const k of ["transform", "scale", "zoom", "clip-path", "margin"]) expect(s.get(k), `${at}: ${k}`).toBeUndefined();
+      const shadow = s.get("box-shadow");
+      if (shadow !== undefined) expect(shadow === "none" || shadow.split(/,(?![^(]*\))/).every((x) => x.includes("inset")), `${at}: box-shadow ${shadow} draws outside`).toBe(true);
+      for (const r of pseudo(el, media)) {
+        const pos = r.decls.find(([k]) => k === "position")?.[1];
+        expect(pos === "absolute" || pos === "fixed", `${at}: ${r.selector} drawn outside the button`).toBe(false);
+      }
+    }
+  }
+
+  test("the parser sees the rules it checks", async () => {
+    await ready();
+    expect(medias.length).toBeGreaterThan(1); // the narrow layout is checked too
+    expect(resolve("var(--round)")).toBe("40px");
+    expect(appRules.some((r) => r.selector === ".btn")).toBe(true);
+  });
+
+  test("Send (ready): a 40 px circle", async () => {
+    await ready();
+    checkRound($(".btn.send")!, 40);
+  });
+
+  test("Stop and the spinner while Codex answers, soft Stop and steer with text: 40 px circles", async () => {
+    await ready();
+    await sendText("q");
+    checkRound($(".btn.stop")!, 40);
+    checkRound($(".spin")!, 40);
+    await type("more");
+    checkRound($(".btn.stop.soft")!, 40);
+    checkRound($(".btn.steer-btn")!, 40);
+  });
+
+  test("the queue strip's ↳ and ✕: round, the click area is what shows, never under today's 26 px", async () => {
+    await ready();
+    await sendText("q");
+    await type("later");
+    await key(box(), { key: "Tab" });
+    checkRound($(".q-act")!, 26);
+    checkRound($(".q-x")!, 26);
+  });
+});

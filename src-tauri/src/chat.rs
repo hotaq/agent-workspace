@@ -88,6 +88,9 @@ pub struct Opened {
     /// Already open here: `turns` is empty, the screen has them
     pub loaded: bool,
     pub turns: Vec<HistoryTurn>,
+    /// The last turn number this chat gave a `chat_send` in this run (the screen numbers on from it)
+    #[serde(rename = "lastTurn")]
+    pub last_turn: u64,
 }
 
 /// `kind` is stable (see [`CodexError::kind`], plus `not_started`, `not_open`); `message` is for people and never
@@ -317,23 +320,27 @@ pub async fn chat_list(state: State<'_, Arc<Chats>>, cursor: Option<String>) -> 
 pub async fn chat_open(state: State<'_, Arc<Chats>>, chat: String) -> Result<Opened, ErrorPayload> {
     let chats = chats(&state);
     work(move || {
-        if chats.entry(&chat).is_some_and(|e| e.live().is_some()) {
-            return Ok(Opened { chat, loaded: true, turns: vec![] });
+        if let Some(entry) = chats.entry(&chat).filter(|e| e.live().is_some()) {
+            return Ok(Opened { chat, loaded: true, turns: vec![], last_turn: entry.turns.load(Ordering::SeqCst) });
         }
         let hub = chats.hub().map_err(|e| ErrorPayload::from(&e))?;
         let thread = chats.entry(&chat).map_or_else(|| chat.clone(), |e| e.thread.lock().unwrap().clone());
         let (conv, turns) = hub.open_chat(&thread, DEFAULT_TIMEOUT).map_err(|e| ErrorPayload::from(&e).in_chat(&chat))?;
         let conv = Arc::new(conv);
         let mut map = chats.chats.lock().unwrap();
-        match map.get(&chat) {
-            Some(entry) => *entry.conv.lock().unwrap() = Some(conv),
+        let last_turn = match map.get(&chat) {
+            Some(entry) => {
+                *entry.conv.lock().unwrap() = Some(conv);
+                entry.turns.load(Ordering::SeqCst)
+            }
             None => {
                 let entry = Entry::new(&thread, Some(conv));
                 entry.sent.store(true, Ordering::SeqCst); // saved: it was in the list
                 map.insert(chat.clone(), entry);
+                0
             }
-        }
-        Ok(Opened { chat, loaded: false, turns })
+        };
+        Ok(Opened { chat, loaded: false, turns, last_turn })
     })
     .await
 }
@@ -605,6 +612,7 @@ mod tests {
         fake.wait_for_method("thread/unsubscribe");
         let opened = t.call("chat_open", json!({ "chat": a })).unwrap();
         assert_eq!((opened["loaded"].clone(), opened["turns"].as_array().unwrap().len()), (json!(false), 1));
+        assert_eq!(opened["lastTurn"], 1, "the screen numbers on from the chat's last turn");
         assert_eq!(t.call("chat_send", json!({ "chat": a, "text": "still here" })).unwrap()["turn"], 2);
     }
 

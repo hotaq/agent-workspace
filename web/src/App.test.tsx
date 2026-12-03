@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import { App } from "./App.tsx";
+import { ChatPane as App } from "./App.tsx";
 import { type Api, type Seg, type BoxState, PIECE, emptyBox, putBack, edited, queueLines, waitingText, startingText, restartingText, errorCopy, paragraphs, addPiece, applyParts, answerParts, answerText, joinBack } from "./chat.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -372,9 +372,31 @@ describe("busy and long text", () => {
 });
 
 describe("turn errors", () => {
+  test.each(["process_died", "closed"])("%s during the stream (S8 decision 4): partial text stays, the message goes back in the box, the next send restarts", async (kind) => {
+    await ready();
+    await sendText("question");
+    await tauri.piece("m1", "partial");
+    await tauri.reject("chat_send", kind);
+    expect($(".codex p")!.textContent).toBe("partial");
+    expect(alerts()).toHaveLength(1);
+    expect(alerts()[0].querySelector("h2")!.textContent).toBe("Codex ปิดตัวไปก่อนตอบเสร็จ");
+    expect(alerts()[0].textContent).toContain("ข้อความกลับมาอยู่ในกล่องแล้ว ส่งอีกครั้งได้เลย Codex จะเปิดใหม่และยังจำแชตนี้ได้ ยกเว้นคำตอบที่ค้างอยู่");
+    expect(alerts()[0].querySelector("button")).toBeNull(); // nothing to press: the next send restarts
+    expect(box().value).toBe("question");
+    expect(status()).toBe("Codex · พร้อม");
+    const starts = tauri.count("chat_start");
+    await key(box(), { key: "Enter" });
+    expect(tauri.count("chat_start")).toBe(starts); // Rust restarts and resumes inside this one send
+    expect(tauri.calls.at(-1)).toEqual(["chat_send", { text: "question" }]);
+    const notes = [...host.querySelectorAll(".note")].map((n) => n.textContent);
+    expect(notes).toEqual(["เปิด Codex ใหม่แล้ว Codex ยังจำแชตนี้ได้ ยกเว้นคำตอบที่ค้างอยู่ตอนปิดตัว"]);
+    await tauri.resolve("chat_send", "fine");
+    expect(answers().at(-1)).toBe("Codex: fine");
+    await sendText("next");
+    expect(host.querySelectorAll(".note")).toHaveLength(1); // only the send right after
+  });
+
   test.each([
-    ["process_died", "Codex ปิดตัวไปก่อนตอบเสร็จ", "เปิด Codex ใหม่", "chat_start"],
-    ["closed", "Codex ปิดตัวไปก่อนตอบเสร็จ", "เปิด Codex ใหม่", "chat_start"],
     ["timeout", "Codex ไม่ตอบภายใน 2 นาที", "ส่งข้อความเดิมอีกครั้ง", "chat_send"],
     ["turn_failed", "Codex ตอบรอบนี้ไม่สำเร็จ", "ส่งข้อความเดิมอีกครั้ง", "chat_send"],
     ["not_started", "เกิดข้อผิดพลาดระหว่างคุยกับ Codex", "เปิด Codex ใหม่", "chat_start"],
@@ -686,7 +708,7 @@ describe("found in review (Tester, ab5e3cf and 853b28f)", () => {
     await tauri.resolve("chat_send", "hi");
     expect(host.querySelectorAll(".you")).toHaveLength(2); // the failed turn and the one that worked
     expect(answers().at(-1)).toBe("Codex: hi");    const notes = [...host.querySelectorAll(".note")];
-    expect(notes.map((n) => n.textContent)).toEqual(["เปิด Codex ใหม่แล้ว Codex จะจำบทสนทนาก่อนหน้านี้ไม่ได้"]); // UX/UI: one line, before the resent turn, stays
+    expect(notes.map((n) => n.textContent)).toEqual(["เปิด Codex ใหม่แล้ว Codex ยังจำแชตนี้ได้ ยกเว้นคำตอบที่ค้างอยู่ตอนปิดตัว"]); // UX/UI: one line, before the resent turn, stays
     expect(notes[0].getAttribute("role")).toBe("status");
     expect(notes[0].nextElementSibling?.className).toBe("you");
     expect(host.querySelectorAll(".you")[1].previousElementSibling).toBe(notes[0]);
@@ -780,7 +802,7 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     await ready();
     expect([...host.querySelectorAll(".blank > p")].map((p) => p.textContent)).toEqual([
       "Codex ตอบเป็นข้อความเท่านั้น ยังรันคำสั่งหรือแก้ไฟล์ในเครื่องไม่ได้",
-      "แชตนี้ไม่ถูกบันทึก ปิดแอปแล้วจะหายไป · ข้อความแรกอาจรอนานกว่าปกติ",
+      "แชตนี้บันทึกไว้ในเครื่อง ปิดแอปแล้วเปิดกลับมาคุยต่อได้ · ข้อความแรกอาจรอนานกว่าปกติ",
     ]);
   });
 
@@ -830,10 +852,10 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     expect(line()).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 1 นาที 5 วิ");
   });
 
-  test("9: starting again in a chat (after process_died) counts seconds under the transcript", async () => {
+  test("9: starting again in a chat (after an internal error) counts seconds under the transcript", async () => {
     await ready();
     await sendText("q");
-    await tauri.reject("chat_send", "process_died");
+    await tauri.reject("chat_send", "internal");
     expect($(".starting")).toBeNull();
     await click(alerts()[0].querySelector("button"));
     expect($(".starting")!.textContent).toBe("กำลังเปิด Codex ใหม่ · 0 วิ"); // no title in the chat, so the line says it (S5 note)
@@ -938,7 +960,7 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
   test("10: the stuck question never covers the start error's action in a chat", async () => {
     await ready();
     await sendText("question");
-    await tauri.reject("chat_send", "process_died");
+    await tauri.reject("chat_send", "internal");
     await click($(".act"));
     await tauri.reject("chat_start", "not_installed");
     rect($("main")!, 50, 400);
@@ -1213,7 +1235,8 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
       await end();
       expect(tauri.count("chat_send")).toBe(1);
       expect(strip()).toBeNull();
-      expect(box().value).toBe("queued text\n\ntyped after");
+      // S8 decision 4: after Codex closed, the sent message comes back too, first (it is the oldest)
+      expect(box().value).toBe(how === "Codex closed" ? "q\n\nqueued text\n\ntyped after" : "queued text\n\ntyped after");
       expect($(".hint")!.className).toBe("hint");
       expect($(".hint")!.textContent).toBe("ข้อความที่รอส่งกลับมาอยู่ในกล่องแล้ว");
       await sendText("again");

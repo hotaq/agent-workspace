@@ -3,7 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { App } from "./App.tsx";
 import { type Api, type Seg, type BoxState, PIECE, emptyBox, putBack, edited, queueLines, waitingText, startingText, restartingText, errorCopy, paragraphs, addPiece, applyParts, answerParts, answerText, joinBack } from "./chat.ts";
 
@@ -1870,13 +1870,14 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
 });
 
 describe("round buttons keep their size, shape and click area (S6 retro leftover)", () => {
-  // happy-dom does no layout, so each button's styles are worked out here from app.css and tokens.css: every rule
-  // whose selector matches the rendered button (any state: :hover, :active, :disabled count as matching), in
-  // source order, at every @media. A smaller button, a shape that is not round, or a hit area smaller than what
-  // shows fails.
-  type Rule = { media: string; selector: string; decls: [string, string][] };
+  // happy-dom does no layout, so the styles are read from the two style sheets the app loads (main.tsx: tokens.css,
+  // app.css). The check is closed: every declaration of every rule that can touch a checked element, in any state
+  // (:hover, :active, :focus-visible, :disabled… all count as matching) and at every @media, is checked on its own,
+  // not as a cascade result. A property not on the element's list fails by itself, so a new name (a logical
+  // property, a shorthand) can never slip past: review it, then add it here with a rule for its values.
+  type Rule = { sheet: string; media: string; selector: string; decls: [string, string][] };
   const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  function rules(css: string, media = ""): Rule[] {
+  function rules(sheet: string, css: string, media = ""): Rule[] {
     const out: Rule[] = [];
     let i = 0;
     while (i < css.length) {
@@ -1887,117 +1888,155 @@ describe("round buttons keep their size, shape and click area (S6 retro leftover
       let j = open + 1;
       for (; j < css.length && depth > 0; j++) depth += css[j] === "{" ? 1 : css[j] === "}" ? -1 : 0;
       const body = css.slice(open + 1, j - 1);
-      if (head.startsWith("@media")) out.push(...rules(body, head));
-      else if (!head.startsWith("@")) {
+      if (head.startsWith("@media") || head.startsWith("@supports") || head.startsWith("@layer") || head.startsWith("@container")) {
+        out.push(...rules(sheet, body, `${media} ${head}`.trim()));
+      } else if (!head.startsWith("@")) {
         const decls = body.split(";").flatMap((d) => {
           const c = d.indexOf(":");
-          return c < 0 ? [] : [[d.slice(0, c).trim(), d.slice(c + 1).trim()] as [string, string]];
+          return c < 0 ? [] : [[d.slice(0, c).trim().toLowerCase(), d.slice(c + 1).replace(/!important/i, "").trim()] as [string, string]];
         });
-        for (const selector of head.split(",")) out.push({ media, selector: selector.trim(), decls });
+        for (const selector of head.split(/,(?![^(]*\))/)) out.push({ sheet, media, selector: selector.trim(), decls });
       }
       i = j;
     }
     return out;
   }
-  const tokenRules = rules(read("./tokens.css")).filter((r) => r.selector === ":root" && r.media === "");
-  const tokens = new Map(tokenRules.flatMap((r) => r.decls.filter(([k]) => k.startsWith("--"))));
+  const all = [...rules("tokens.css", read("./tokens.css")), ...rules("app.css", read("./app.css"))];
+  /** Tokens: set only on :root in tokens.css, never under a @media or by app.css (checked below) */
+  const tokens = new Map(all.filter((r) => r.sheet === "tokens.css" && r.selector === ":root" && r.media === "").flatMap((r) => r.decls.filter(([k]) => k.startsWith("--"))));
   const resolve = (v: string): string => {
     for (let n = 0; n < 10 && v.includes("var("); n++) v = v.replace(/var\((--[\w-]+)\)/g, (_, k) => tokens.get(k) ?? `?${k}`);
     return v;
   };
-  const appRules = rules(read("./app.css"));
-  const medias = ["", ...new Set(appRules.map((r) => r.media).filter(Boolean))];
-  /** The selector without states, so `.send:disabled` or `.q-act:hover:not(:disabled)` match the button */
-  const plain = (s: string) => s.replace(/:not\((?:[^()]|\([^()]*\))*\)/g, "").replace(/:(hover|active|focus|focus-visible|disabled)\b/g, "");
-  const matches = (el: Element, s: string) => {
+  const medias = ["", ...new Set(all.map((r) => r.media).filter(Boolean))];
+  /** States are dropped, so a rule for any state matches; structure (:root, :first-child, :is…) stays */
+  const STATES = /:(hover|active|focus|focus-visible|focus-within|disabled|enabled|checked|visited|link|target|placeholder-shown|read-only|read-write|invalid|valid)(?![\w-])/g; // whole names: :focus-visible is not :focus + -visible
+  const matches = (el: Element, sel: string) => {
+    const plain = sel.replace(/:not\((?:[^()]|\([^()]*\))*\)/g, "").replace(STATES, "") || "*";
     try {
-      return el.matches(plain(s) || "*");
+      return el.matches(plain);
     } catch {
-      return false;
+      return el.matches(plain.replace(/:[\w-]+(\((?:[^()]|\([^()]*\))*\))?/g, "") || "*"); // unknown: assume it matches
     }
   };
-  /** Each property as it ends up for `el` at `media`, every state on at once */
-  function style(el: Element, media: string) {
-    const out = new Map<string, string>();
-    for (const r of appRules) if ((r.media === "" || r.media === media) && !r.selector.includes("::") && matches(el, r.selector)) {
-      for (const [k, v] of r.decls) out.set(k, resolve(v));
+  type Decl = { at: string; prop: string; value: string };
+  /** Every declaration that can apply to `el` (or its ::before/::after with `pseudo`) at `media` */
+  const declsOf = (el: Element, media: string, pseudo = false): Decl[] =>
+    all.flatMap((r) => {
+      if (r.media !== "" && r.media !== media) return [];
+      const [base, pe] = r.selector.split("::");
+      if (pseudo !== (pe !== undefined && /^(before|after)\b/.test(pe))) return [];
+      if (!pseudo && pe !== undefined) return []; // ::placeholder, ::selection…: not the box
+      if (!matches(el, base)) return [];
+      return r.decls.map(([prop, raw]) => ({ at: `${r.sheet} ${r.media} ${r.selector}`.replace(/\s+/g, " "), prop, value: resolve(raw) }));
+    });
+  const px = (v: string) => (v === "0" ? 0 : /^-?\d+(\.\d+)?px$/.test(v) ? Number.parseFloat(v) : NaN);
+  /** [top, right, bottom, left] of a margin or padding shorthand */
+  const sides = (v: string) => {
+    const [t, r = t, b = t, l = r] = v.split(/\s+/).map(px);
+    return [t, r, b, l];
+  };
+  type Check = (v: string) => boolean;
+  const any: Check = () => true;
+  const atLeast = (n: number): Check => (v) => px(v) >= n;
+  const oneOf = (...xs: string[]): Check => (v) => xs.includes(v);
+  /** Paint only: never changes where a box is or how big it is */
+  const PAINT: Record<string, Check> = Object.fromEntries(
+    ["color", "background", "background-color", "cursor", "font", "font-size", "font-weight", "font-family", "letter-spacing", "text-align", "transition", "outline", "outline-offset", "box-sizing"].map((k) => [k, any]),
+  );
+  const inset = (v: string) => v === "none" || v.split(/,(?![^(]*\))/).every((x) => x.includes("inset"));
+  /** Problems found for `el` against its list (`allow`), at every @media; [] when all is well */
+  function problems(el: Element, allow: Record<string, Check>, pseudoAllow: Record<string, Check> = {}): string[] {
+    const out: string[] = [];
+    if (el.getAttribute("style")) out.push(`${el.className}: inline style ${el.getAttribute("style")}`);
+    for (const media of medias) {
+      for (const d of declsOf(el, media)) {
+        const ok = Object.hasOwn(allow, d.prop) ? allow[d.prop](d.value) : Object.hasOwn(PAINT, d.prop);
+        if (!ok) out.push(`${d.at} { ${d.prop}: ${d.value} } on .${el.className}`);
+      }
+      for (const d of declsOf(el, media, true)) {
+        if (!(Object.hasOwn(pseudoAllow, d.prop) && pseudoAllow[d.prop](d.value))) out.push(`${d.at} { ${d.prop}: ${d.value} } (::before/::after) on .${el.className}`);
+      }
     }
     return out;
   }
-  const pseudo = (el: Element, media: string) =>
-    appRules.filter((r) => (r.media === "" || r.media === media) && /::(before|after)/.test(r.selector) && matches(el, r.selector.split("::")[0]));
-  const px = (v: string | undefined) => (v !== undefined && /^\d+(\.\d+)?px$/.test(v) ? Number.parseFloat(v) : NaN);
+  /** All values a property takes on `el` (any state, any @media) */
+  const values = (el: Element, prop: string) => medias.flatMap((m) => declsOf(el, m).filter((d) => d.prop === prop).map((d) => d.value));
 
-  /** px of `v`; a bare 0 counts, and so does a negative value */
-  const len = (v: string | undefined) => (v === "0" ? 0 : v !== undefined && /^-?\d+(\.\d+)?px$/.test(v) ? Number.parseFloat(v) : NaN);
-  /** Margin as [top, right, bottom, left] from the shorthand and the longhands */
-  function margins(s: Map<string, string>) {
-    const parts = (s.get("margin") ?? "0").split(/\s+/).map(len);
-    const [t, r = t, b = t, l = r] = parts;
-    const side = (k: string, v: number) => (s.has(`margin-${k}`) ? len(s.get(`margin-${k}`)) : v);
-    return [side("top", t), side("right", r), side("bottom", b), side("left", l)];
-  }
-
-  /** A button whose click area is a `min`+ px square: `round` ones also show as a circle and take no margin */
-  function checkHit(el: Element, min: number, round: boolean) {
-    const name = `${el.className} (${el.getAttribute("aria-label") ?? el.tagName})`;
-    for (const media of medias) {
-      const s = style(el, media);
-      const at = `${name} ${media || "(no @media)"}`;
-      const w = px(s.get("width"));
-      const h = px(s.get("height"));
-      expect(w, `${at}: width ${s.get("width")}`).toBeGreaterThanOrEqual(min);
-      expect(h, `${at}: height equals width`).toBe(w);
-      if (round) {
-        // round: 50% or a radius of at least half the side
-        const r = s.get("border-radius") ?? "0";
-        expect(r === "50%" || r === "999px" || px(r) >= w / 2, `${at}: border-radius ${r} is not round`).toBe(true);
-        expect(s.get("margin"), `${at}: margin`).toBeUndefined();
-      } else {
-        // only a vertical margin (the strip's 40 px buttons reach past its 34 px height): never sideways onto a neighbor
-        const [, right, , left] = margins(s);
-        expect([right, left], `${at}: sideways margin ${s.get("margin")}`).toEqual([0, 0]);
-      }
-      // in a flex row it must never shrink below its size
-      const flex = s.get("flex");
-      expect(flex === "none" || s.get("flex-shrink") === "0", `${at}: flex ${flex} lets it shrink`).toBe(true);
-      for (const k of ["min-width", "min-height", "max-width", "max-height"]) {
-        const v = s.get(k);
-        if (v !== undefined) expect(px(v) >= w || v === "none", `${at}: ${k} ${v}`).toBe(true);
-      }
-      // the click area is the whole button: nothing drawn outside it, nothing that turns clicks off or moves it
-      expect(s.get("pointer-events") ?? "auto", `${at}: pointer-events`).not.toBe("none");
-      for (const k of ["transform", "scale", "zoom", "clip-path", "position", "inset", "top", "left", "order"]) expect(s.get(k), `${at}: ${k}`).toBeUndefined();
-      const shadow = s.get("box-shadow");
-      if (shadow !== undefined) expect(shadow === "none" || shadow.split(/,(?![^(]*\))/).every((x) => x.includes("inset")), `${at}: box-shadow ${shadow} draws outside`).toBe(true);
-      for (const r of pseudo(el, media)) {
-        const pos = r.decls.find(([k]) => k === "position")?.[1];
-        expect(pos === "absolute" || pos === "fixed", `${at}: ${r.selector} drawn outside the button`).toBe(false);
+  /** What may sit between a checked element and the page: these lay out, none scales, moves or clips what is
+   *  inside it. Anything else on an ancestor fails, so a `transform`, `zoom` or `overflow` there is reviewed first. */
+  const ANCESTOR = new Set([
+    // what html, body, #root, footer, .box and .queued use today
+    "display", "align-items", "gap", "position", "height", "max-width", "margin", "padding", "padding-left", "padding-right",
+    "border", "border-radius", "box-sizing", "background", "color", "color-scheme", "font",
+    "outline", "outline-offset", // focus rings (:focus-visible, .box:focus-within): drawn, never laid out
+  ]);
+  function ancestorProblems(el: Element): string[] {
+    const out: string[] = [];
+    for (let a = el.parentElement; a; a = a.parentElement) {
+      if (a.getAttribute("style")) out.push(`<${a.tagName.toLowerCase()} class="${a.className}">: inline style`);
+      for (const media of medias) {
+        for (const d of declsOf(a, media)) {
+          if (d.prop.startsWith("--") ? !(d.at === "tokens.css :root") : !ANCESTOR.has(d.prop)) out.push(`${d.at} { ${d.prop}: ${d.value} } on an ancestor <${a.tagName.toLowerCase()}>`);
+        }
       }
     }
+    return out;
   }
-  const checkRound = (el: Element, min: number) => checkHit(el, min, true);
 
-  test("the parser sees the rules it checks", async () => {
+  /** Send, Stop, the spinner, soft Stop, steer: a round 40 px button */
+  const ROUND: Record<string, Check> = {
+    width: atLeast(40),
+    height: atLeast(40),
+    "border-radius": (v) => v === "50%" || px(v) >= 20,
+    flex: oneOf("none"),
+    "flex-shrink": oneOf("0"),
+    display: oneOf("inline-grid", "grid", "inline-flex", "flex"),
+    "place-items": any,
+    border: any, // border-box: a border never makes it smaller
+    "box-shadow": inset,
+  };
+  /** The spinner's ring: inside the circle */
+  const RING: Record<string, Check> = {
+    content: any,
+    width: (v) => px(v) <= 40,
+    height: (v) => px(v) <= 40,
+    "border-radius": any,
+    border: any,
+    "border-right-color": any,
+    animation: any,
+  };
+  function checkRound(el: Element) {
+    expect([...problems(el, ROUND, el.classList.contains("spin") ? RING : {}), ...ancestorProblems(el)], el.className).toEqual([]);
+    for (const k of ["width", "height", "border-radius", "flex"]) expect(values(el, k).length, `${el.className}: ${k} is set`).toBeGreaterThan(0);
+  }
+
+  test("the parser sees the rules it checks, and tokens are set only on :root in tokens.css", async () => {
     await ready();
     expect(medias.length).toBeGreaterThan(1); // the narrow layout is checked too
     expect(resolve("var(--round)")).toBe("40px");
-    expect(appRules.some((r) => r.selector === ".btn")).toBe(true);
+    expect(all.some((r) => r.selector === ".btn")).toBe(true);
+    const elsewhere = all.filter((r) => r.decls.some(([k]) => k.startsWith("--")) && !(r.sheet === "tokens.css" && r.selector === ":root" && r.media === ""));
+    expect(elsewhere.map((r) => `${r.sheet} ${r.media} ${r.selector}`)).toEqual([]);
+    // these two are the only styles the app loads: a new sheet must be read here too
+    const files = readdirSync("web/src").filter((f) => /\.(tsx?|html)$/.test(f) && !f.includes(".test."));
+    const sources = [...files.map((f) => `web/src/${f}`), "web/index.html"].map((f) => readFileSync(f, "utf8")).join("\n");
+    expect(sources.match(/import\s+["'][^"']+\.css(\?[^"']*)?["']|<style\b|<link[^>]+stylesheet/g)).toEqual(['import "./tokens.css"', 'import "./app.css"']);
   });
 
   test("Send (ready): a 40 px circle", async () => {
     await ready();
-    checkRound($(".btn.send")!, 40);
+    checkRound($(".btn.send")!);
   });
 
   test("Stop and the spinner while Codex answers, soft Stop and steer with text: 40 px circles", async () => {
     await ready();
     await sendText("q");
-    checkRound($(".btn.stop")!, 40);
-    checkRound($(".spin")!, 40);
+    checkRound($(".btn.stop")!);
+    checkRound($(".spin")!);
     await type("more");
-    checkRound($(".btn.stop.soft")!, 40);
-    checkRound($(".btn.steer-btn")!, 40);
+    checkRound($(".btn.stop.soft")!);
+    checkRound($(".btn.steer-btn")!);
   });
 
   test("the queue strip's ↳ and ✕: 40×40 click areas, and ↳, ✕ and the text never cover each other (owner's option B)", async () => {
@@ -2007,35 +2046,53 @@ describe("round buttons keep their size, shape and click area (S6 retro leftover
     await key(box(), { key: "Tab" });
     const strip = $(".queued")!;
     const [text, act, x] = [$(".q-edit")!, $(".q-act")!, $(".q-x")!];
-    checkHit(act, 40, false);
-    checkHit(x, 40, false);
-    // in this order, side by side in one row: the text, then ↳, then ✕
+    // in this order, side by side: the text, then ↳, then ✕
     expect([...strip.children]).toEqual([text, act, x]);
-    for (const media of medias) {
-      const at = media || "(no @media)";
-      const row = style(strip, media);
-      expect(row.get("display"), `${at}: the strip is a flex row`).toBe("flex");
-      expect(row.get("flex-direction") ?? "row", at).toBe("row");
-      expect(row.get("flex-wrap") ?? "nowrap", `${at}: one line`).toBe("nowrap");
-      expect(len(row.get("gap") ?? "0"), `${at}: gap ${row.get("gap")}`).toBeGreaterThanOrEqual(0);
-      // the text shrinks and cuts off; it never spills onto ↳
-      const t = style(text, media);
-      expect([t.get("flex"), t.get("min-width"), t.get("overflow"), t.get("white-space")], at).toEqual(["1", "0", "hidden", "nowrap"]);
-      for (const el of [text, act, x]) {
-        const s = style(el, media);
-        const [, right, , left] = margins(s);
-        expect(right >= 0 && left >= 0, `${at}: ${el.className} margin ${s.get("margin")} pulls it onto a neighbor`).toBe(true);
-        for (const k of ["position", "transform", "order"]) expect(s.get(k), `${at}: ${el.className} ${k}`).toBeUndefined();
-      }
-      // the 40 px buttons fit the 34 px strip (one line) and reach past it by less than the text box's padding
-      const height = px(row.get("height"));
-      const box = style($(".box")!, media);
-      for (const el of [act, x]) {
-        const [top, , bottom] = margins(style(el, media));
-        const h = px(style(el, media).get("height"));
-        expect(h + top + bottom, `${at}: ${el.className} takes more than the strip's ${height} px`).toBeLessThanOrEqual(height);
-        expect((h - height) / 2, `${at}: ${el.className} reaches past the strip onto the box`).toBeLessThanOrEqual(px(box.get("padding")));
-      }
+    const STRIP: Record<string, Check> = {
+      display: oneOf("flex"), // one row: no flex-direction, flex-flow, flex-wrap or order may be set (not on the lists)
+      gap: (v) => px(v) >= 0,
+      height: (v) => px(v) > 0,
+      "align-items": any,
+      margin: any, // the strip's own place over the box
+      padding: (v) => sides(v).every((n) => n >= 0),
+      "border-radius": any,
+    };
+    const BUTTON: Record<string, Check> = {
+      width: atLeast(40),
+      height: atLeast(40),
+      margin: (v) => sides(v)[1] === 0 && sides(v)[3] === 0, // up and down only, never sideways onto a neighbor
+      "border-radius": any,
+      flex: oneOf("none"),
+      display: oneOf("inline-grid", "grid", "inline-flex", "flex"),
+      "place-items": any,
+      border: any,
+      "box-shadow": inset,
+    };
+    const TEXT: Record<string, Check> = {
+      flex: oneOf("1"), // takes the room left, and shrinks
+      "min-width": oneOf("0"),
+      overflow: oneOf("hidden"), // cut off, never over ↳
+      "white-space": oneOf("nowrap"),
+      "text-overflow": any,
+      height: (v) => px(v) > 0,
+      padding: (v) => sides(v).every((n) => n >= 0),
+      "border-radius": any,
+      border: any,
+    };
+    expect([...problems(strip, STRIP), ...problems(act, BUTTON), ...problems(x, BUTTON), ...problems(text, TEXT), ...ancestorProblems(strip)]).toEqual([]);
+    for (const el of [act, x]) for (const k of ["width", "height", "flex"]) expect(values(el, k).length, `${el.className}: ${k} is set`).toBeGreaterThan(0);
+    for (const [k, v] of [["display", "flex"], ["flex", "1"], ["min-width", "0"], ["overflow", "hidden"]] as const) {
+      expect(values(k === "display" ? strip : text, k), `${k} is set`).toContain(v);
+    }
+    // the 40 px buttons fit the strip (one line) and reach past it by less than the text box's padding
+    const height = Math.min(...values(strip, "height").map(px));
+    const boxPad = Math.min(...values($(".box")!, "padding").map((v) => Math.min(sides(v)[0], sides(v)[2])));
+    for (const el of [act, x]) {
+      const tall = Math.max(...values(el, "height").map(px));
+      const vertical = values(el, "margin").map((v) => sides(v)[0] + sides(v)[2]);
+      const outer = tall + (vertical.length > 0 ? Math.max(...vertical) : 0); // the least pull-in of any state
+      expect(outer, `.${el.className} takes more than the strip's ${height} px`).toBeLessThanOrEqual(height);
+      expect((tall - height) / 2, `.${el.className} reaches past the strip onto the box`).toBeLessThanOrEqual(boxPad);
     }
   });
 });

@@ -902,6 +902,33 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     expect($(".ask")!.textContent).toBe("question");
   });
 
+  test("10: the stuck question never covers a steer you sent while Codex answered, partly or fully (Tester, PR #42)", async () => {
+    await ready();
+    await sendText("question");
+    await tauri.piece("m1", "part one");
+    await sendText("shorter please");
+    await tauri.resolve("chat_steer", { turn: 1, after: 1 });
+    await tauri.piece("m2", "part two");
+    rect($("main")!, 50, 400); // the bar covers 50..84
+    rect($(".you")!, -400, 30);
+    rect($(".codex")!, -370, 600); // the answer ends at 230, below the bar
+    const steer = $(".steer")!;
+    expect(steer.closest(".codex")).not.toBeNull(); // the steer sits in the answer, like a button would
+    const at = async (top: number, height: number) => (rect(steer, top, height), scroll());
+    await at(300, 50); // below the bar
+    expect($(".ask")!.textContent).toBe("question");
+    await at(70, 50); // partly under the bar (70..120)
+    expect($(".ask")).toBeNull();
+    await at(55, 24); // fully under the bar (55..79)
+    expect($(".ask")).toBeNull();
+    await at(30, 50); // its bottom is still under the bar (30..80)
+    expect($(".ask")).toBeNull();
+    await at(84, 50); // just below the bar
+    expect($(".ask")!.textContent).toBe("question");
+    await at(-60, 50); // scrolled away above the view: nothing to cover
+    expect($(".ask")!.textContent).toBe("question");
+  });
+
   test("10: the stuck question never covers the start error's action in a chat", async () => {
     await ready();
     await sendText("question");

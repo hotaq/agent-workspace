@@ -1928,7 +1928,18 @@ describe("round buttons keep their size, shape and click area (S6 retro leftover
     appRules.filter((r) => (r.media === "" || r.media === media) && /::(before|after)/.test(r.selector) && matches(el, r.selector.split("::")[0]));
   const px = (v: string | undefined) => (v !== undefined && /^\d+(\.\d+)?px$/.test(v) ? Number.parseFloat(v) : NaN);
 
-  function checkRound(el: Element, min: number) {
+  /** px of `v`; a bare 0 counts, and so does a negative value */
+  const len = (v: string | undefined) => (v === "0" ? 0 : v !== undefined && /^-?\d+(\.\d+)?px$/.test(v) ? Number.parseFloat(v) : NaN);
+  /** Margin as [top, right, bottom, left] from the shorthand and the longhands */
+  function margins(s: Map<string, string>) {
+    const parts = (s.get("margin") ?? "0").split(/\s+/).map(len);
+    const [t, r = t, b = t, l = r] = parts;
+    const side = (k: string, v: number) => (s.has(`margin-${k}`) ? len(s.get(`margin-${k}`)) : v);
+    return [side("top", t), side("right", r), side("bottom", b), side("left", l)];
+  }
+
+  /** A button whose click area is a `min`+ px square: `round` ones also show as a circle and take no margin */
+  function checkHit(el: Element, min: number, round: boolean) {
     const name = `${el.className} (${el.getAttribute("aria-label") ?? el.tagName})`;
     for (const media of medias) {
       const s = style(el, media);
@@ -1937,19 +1948,26 @@ describe("round buttons keep their size, shape and click area (S6 retro leftover
       const h = px(s.get("height"));
       expect(w, `${at}: width ${s.get("width")}`).toBeGreaterThanOrEqual(min);
       expect(h, `${at}: height equals width`).toBe(w);
-      // round: 50% or a radius of at least half the side
-      const r = s.get("border-radius") ?? "0";
-      expect(r === "50%" || r === "999px" || px(r) >= w / 2, `${at}: border-radius ${r} is not round`).toBe(true);
-      // in the flex row of the box it must never shrink below its size
+      if (round) {
+        // round: 50% or a radius of at least half the side
+        const r = s.get("border-radius") ?? "0";
+        expect(r === "50%" || r === "999px" || px(r) >= w / 2, `${at}: border-radius ${r} is not round`).toBe(true);
+        expect(s.get("margin"), `${at}: margin`).toBeUndefined();
+      } else {
+        // only a vertical margin (the strip's 40 px buttons reach past its 34 px height): never sideways onto a neighbor
+        const [, right, , left] = margins(s);
+        expect([right, left], `${at}: sideways margin ${s.get("margin")}`).toEqual([0, 0]);
+      }
+      // in a flex row it must never shrink below its size
       const flex = s.get("flex");
       expect(flex === "none" || s.get("flex-shrink") === "0", `${at}: flex ${flex} lets it shrink`).toBe(true);
       for (const k of ["min-width", "min-height", "max-width", "max-height"]) {
         const v = s.get(k);
         if (v !== undefined) expect(px(v) >= w || v === "none", `${at}: ${k} ${v}`).toBe(true);
       }
-      // the click area is the whole circle that shows: nothing drawn outside it, nothing that turns clicks off
+      // the click area is the whole button: nothing drawn outside it, nothing that turns clicks off or moves it
       expect(s.get("pointer-events") ?? "auto", `${at}: pointer-events`).not.toBe("none");
-      for (const k of ["transform", "scale", "zoom", "clip-path", "margin"]) expect(s.get(k), `${at}: ${k}`).toBeUndefined();
+      for (const k of ["transform", "scale", "zoom", "clip-path", "position", "inset", "top", "left", "order"]) expect(s.get(k), `${at}: ${k}`).toBeUndefined();
       const shadow = s.get("box-shadow");
       if (shadow !== undefined) expect(shadow === "none" || shadow.split(/,(?![^(]*\))/).every((x) => x.includes("inset")), `${at}: box-shadow ${shadow} draws outside`).toBe(true);
       for (const r of pseudo(el, media)) {
@@ -1958,6 +1976,7 @@ describe("round buttons keep their size, shape and click area (S6 retro leftover
       }
     }
   }
+  const checkRound = (el: Element, min: number) => checkHit(el, min, true);
 
   test("the parser sees the rules it checks", async () => {
     await ready();
@@ -1981,12 +2000,42 @@ describe("round buttons keep their size, shape and click area (S6 retro leftover
     checkRound($(".btn.steer-btn")!, 40);
   });
 
-  test("the queue strip's ↳ and ✕: round, the click area is what shows, never under today's 26 px", async () => {
+  test("the queue strip's ↳ and ✕: 40×40 click areas, and ↳, ✕ and the text never cover each other (owner's option B)", async () => {
     await ready();
     await sendText("q");
     await type("later");
     await key(box(), { key: "Tab" });
-    checkRound($(".q-act")!, 26);
-    checkRound($(".q-x")!, 26);
+    const strip = $(".queued")!;
+    const [text, act, x] = [$(".q-edit")!, $(".q-act")!, $(".q-x")!];
+    checkHit(act, 40, false);
+    checkHit(x, 40, false);
+    // in this order, side by side in one row: the text, then ↳, then ✕
+    expect([...strip.children]).toEqual([text, act, x]);
+    for (const media of medias) {
+      const at = media || "(no @media)";
+      const row = style(strip, media);
+      expect(row.get("display"), `${at}: the strip is a flex row`).toBe("flex");
+      expect(row.get("flex-direction") ?? "row", at).toBe("row");
+      expect(row.get("flex-wrap") ?? "nowrap", `${at}: one line`).toBe("nowrap");
+      expect(len(row.get("gap") ?? "0"), `${at}: gap ${row.get("gap")}`).toBeGreaterThanOrEqual(0);
+      // the text shrinks and cuts off; it never spills onto ↳
+      const t = style(text, media);
+      expect([t.get("flex"), t.get("min-width"), t.get("overflow"), t.get("white-space")], at).toEqual(["1", "0", "hidden", "nowrap"]);
+      for (const el of [text, act, x]) {
+        const s = style(el, media);
+        const [, right, , left] = margins(s);
+        expect(right >= 0 && left >= 0, `${at}: ${el.className} margin ${s.get("margin")} pulls it onto a neighbor`).toBe(true);
+        for (const k of ["position", "transform", "order"]) expect(s.get(k), `${at}: ${el.className} ${k}`).toBeUndefined();
+      }
+      // the 40 px buttons fit the 34 px strip (one line) and reach past it by less than the text box's padding
+      const height = px(row.get("height"));
+      const box = style($(".box")!, media);
+      for (const el of [act, x]) {
+        const [top, , bottom] = margins(style(el, media));
+        const h = px(style(el, media).get("height"));
+        expect(h + top + bottom, `${at}: ${el.className} takes more than the strip's ${height} px`).toBeLessThanOrEqual(height);
+        expect((h - height) / 2, `${at}: ${el.className} reaches past the strip onto the box`).toBeLessThanOrEqual(px(box.get("padding")));
+      }
+    }
   });
 });

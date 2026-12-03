@@ -281,12 +281,12 @@ Full tables with each finding, fix and test are in the PR #53 body.
 | Round | At | Reviewers | Blocks | Fixed in |
 |---|---|---|---|---|
 | Before FLOW 6 | ed7490d | Security, Tester | folder rule, close vs earlier commands, one open per thread, cap drops only quiet chats | c30db20 |
-| 1 | 005dc33 / 6cbb056 | Security, Tester, UX/UI (copy) | 6: Stop said `stopped` while Codex still ran; the fake hid it; Codex-dies results; sends across a close; hidden chats never released; list-button label; 6 missing kinds in queue tests | c30db20 |
-| 2 | c30db20 | Security, Tester | 5 races between send, Stop, timeout and release, plus an unsaved first send | 9c2cd2d (root cause: one turn state machine per chat) |
+| 1 | 005dc33 / 6cbb056 | Security, Tester, UX/UI (copy) | 7: Stop said `stopped` while Codex still ran; the fake hid it; Codex-dies results; sends across a close; hidden chats never released; list-button label; 6 missing kinds in queue tests | c30db20 |
+| 2 | c30db20 | Security, Tester | 5: 3 races decided under different locks (Stop during resume, the part before a steer lost at the deadline, release vs begin), an unsaved first send that could not be sent again, and a late `chat_new` never released | 9c2cd2d (root cause: one turn state machine per chat) |
 | 3 | 9c2cd2d | Security, Tester | 4: Stop before the send was reserved, `not_sent`, same-batch release, steer ids across restarts | c149d3c |
 | Extra 1 | c149d3c | Security | 1: a new chat stopped before its first send lost its text after the cap | 3b0ca2a |
-| Extra 2 | 3b0ca2a | Security, Tester | 3 regressions of 3b0ca2a on the temporary row (title, click, marks) | 3ef3b02 |
-| Pass | 3ef3b02 | Security, Tester; UX/UI passed the real-run screenshots | none | merged as 87f2530 |
+| Extra 2 | 3b0ca2a | Security, Tester | 2 regressions of 3b0ca2a on the temporary row (click, marks), plus the older title follow-up | 3ef3b02 |
+| Pass | 3ef3b02 | Security, Tester; UX/UI passed the real-run screenshots | none | merged as 87f2530; its last 2 tests (691e923) go in by PR #55 |
 
 Follow-ups (not blocking, not in S8):
 - `stop_upto` should keep the exact label, not `<=`.

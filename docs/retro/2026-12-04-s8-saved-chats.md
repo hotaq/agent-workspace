@@ -14,7 +14,7 @@
   - S8 was size L, but the code still went in as one PR (#53: Rust hub plus screen). It was not split by layer as FLOW 6E asks.
 - **Review rounds:** the full tables are in the PR body.
   - A round before the new rules, then rounds 1, 2 and 3 under FLOW 6, then two extra small commits.
-  - Round 2 had 5 races between send, Stop, timeout and release. The Engineering Lead stopped point fixes and asked for one turn state machine per chat under one lock (9c2cd2d).
+  - Round 2 had 3 races between send, Stop, timeout and release, decided under different locks. The Engineering Lead stopped point fixes and asked for one turn state machine per chat under one lock (9c2cd2d).
   - The first Stop rule from the Engineering Lead ("cut only that chat after 1 s") was wrong. Security showed from upstream code that `thread/unsubscribe` does not end a Codex turn. The rule was replaced, and FLOW now says to check a rule against real behaviour before announcing it.
 - **Real run:** release build, real Codex, 6 chats with example prompts.
   - Memory: 260.7 MiB with 1 chat, 301.0 MiB with 3, 282.6 MiB with 6 (app + WebKit + Codex).
@@ -36,10 +36,10 @@ Partly.
 - **One round with everyone worked:** round 1 brought 8 findings from Security, Tester and UX/UI at once, fixed in one commit (c30db20).
 - **The cap of 2 rounds did not hold:**
   - After round 2 the Engineering Lead chose a root-cause rewrite, which the rule allows. But that opened a round 3 and then two more small commits.
-  - Each small commit fixed a real text-loss case. But 3b0ca2a also brought 3 regressions on the temporary row, which 3ef3b02 then fixed.
+  - Each small commit fixed a real text-loss case. But 3b0ca2a also brought 2 regressions on the temporary row (click, marks), which 3ef3b02 fixed along with the older title follow-up.
 - **Two people's messages crossed:**
   - Dev 2 reported 3b0ca2a after the Engineering Lead had already asked for the next fix.
-  - Dev 2 pushed a test-only commit (691e923) after the merge, so it missed main. It goes in as its own small PR.
+  - Dev 2 pushed a test-only commit (691e923) after the merge, so it missed main. It went in as its own small PR (#55).
 
 ## What went well
 - Probing real Codex before writing the design found the cwd filter and the fact that one process can serve many chats. Background answering would have been a guess without it.
@@ -55,5 +55,6 @@ Partly.
 
 ## Follow-ups
 - UX/UI: styling of the list and drawer (hide button above 560 px, icons, "+ แชตใหม่" with an icon, dot position, screenshots of the remaining states). Sent 2026-12-04.
-- Dev 2: test-only PR with the 2 tests from 691e923.
+- Dev 2: test-only PR with the 2 tests from 691e923 (merged as #55).
+- Dev 2: move focus to the list button when the list is hidden (after #56).
 - The 6 follow-up findings in `stories/S8-saved-chats.md`, under Reviews.

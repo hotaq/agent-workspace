@@ -107,3 +107,51 @@ export const copyText = (text: string) => navigator.clipboard.writeText(text);
 
 /** Paragraphs of an answer: split on blank lines; single line breaks stay (pre-wrap). */
 export const paragraphs = (text: string) => text.split(/\n[ \t]*\n+/).filter((p) => p !== "");
+
+/** Text put back into the text box for a turn (S7 spec 4). `seq` orders text of the same turn by when it came. */
+export type Returned = { turn: number; seq: number; text: string };
+/** The text box: put-back text first, in turn order, then what you typed. `returned` always leads `text` as typed. */
+export type BoxState = { text: string; returned: Returned[] };
+export const emptyBox: BoxState = { text: "", returned: [] };
+
+const BLANK = "\n\n";
+const joined = (r: Returned[]) => r.map((x) => x.text).join(BLANK);
+const byTurn = (a: Returned, z: Returned) => a.turn - z.turn || a.seq - z.seq;
+
+/** The one way text comes back into the box: placed by turn number among the text already put back, before
+ *  what you typed, whatever order results came in. */
+export function putBack(box: BoxState, text: string, turn: number, seq: number): BoxState {
+  if (text === "") return box;
+  const head = joined(box.returned);
+  const draft = head === "" ? box.text : box.text.slice(head.length).replace(/^\n\n/, "");
+  const returned = [...box.returned, { turn, seq, text }].sort(byTurn);
+  return { text: joinBack(joined(returned), draft, BLANK), returned };
+}
+
+/** You changed the box: put-back text you edited (and anything after it) is yours now, like what you typed. */
+export function edited(box: BoxState, value: string): BoxState {
+  const kept: Returned[] = [];
+  let head = "";
+  for (const r of box.returned) {
+    const next = joinBack(head, r.text, BLANK);
+    if (!(value === next || value.startsWith(next + BLANK))) break;
+    kept.push(r);
+    head = next;
+  }
+  return { text: value, returned: kept };
+}
+
+/** A line block of the one queued message and the turn it came from (the strip shows the blocks joined by "\n") */
+export type QueuePart = { turn: number; text: string };
+
+/** `a` then `b`; blocks of the same turn next to each other become one */
+export function queueLines(a: QueuePart[], b: QueuePart[]): QueuePart[] {
+  const out: QueuePart[] = [];
+  for (const x of [...a, ...b]) {
+    if (x.text === "") continue;
+    const last = out.at(-1);
+    if (last?.turn === x.turn) out[out.length - 1] = { turn: x.turn, text: `${last.text}\n${x.text}` };
+    else out.push(x);
+  }
+  return out;
+}

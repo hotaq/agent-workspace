@@ -2,7 +2,7 @@
 // queue and steer while Codex answers (S7, option B) in docs/stories/S7-queue-steer.md.
 // Codex text is always rendered as React text, never as HTML.
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type Answer, type Api, type ErrorPayload, type PiecePayload, type Seg, MAX_TEXT_BYTES, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText } from "./chat.ts";
+import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, MAX_TEXT_BYTES, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText } from "./chat.ts";
 import { Copy } from "./Copy.tsx";
 import { Markdown } from "./markdown.tsx";
 
@@ -73,12 +73,15 @@ export function App({ api }: { api: Api }) {
   const startAction = useRef<HTMLButtonElement>(null);
   const askHeight = useRef(ASK_PX);
   const queueRef = useRef<string | null>(null);
+  /** The queued text by the turn each line came from (the strip shows them joined): each goes back under its turn */
+  const queueParts = useRef<QueuePart[]>([]);
   /** Steers sent and not settled yet, by key: the turn they joined and their text */
   const steers = useRef(new Map<number, { id: number; text: string }>());
   const nextSteer = useRef(0);
   /** How the last turn ended: a queued message waits for `done` and for that turn's steers to settle */
   const ended = useRef<{ id: number; done: boolean } | null>(null);
   const queuedSend = useRef<number | null>(null); // the turn the queue sent
+  const queuedFrom = useRef<QueuePart[]>([]); // what the queue sent, by turn
   /** Rust's turn number of each chat_send: Rust counts every chat_send, so does the screen (synced from results) */
   const rustTurns = useRef(0);
   const currentRust = useRef(0);
@@ -87,38 +90,33 @@ export function App({ api }: { api: Api }) {
   /** Turns that ended without `done` (or after Stop), by turn: each one's queue and steers go back in the box once
    *  all of its steers settled, in a fixed order (steers in the order sent, then the queue), whatever order results
    *  came. Kept per turn, so a later turn that ends first never overwrites an earlier one's text. */
-  const back = useRef(new Map<number, { texts: Map<number, string>; queue: string | null }>());
+  const back = useRef(new Map<number, { texts: Map<number, string>; queue: QueuePart[] }>());
 
   const setPhase = (p: Phase) => {
     phaseRef.current = p;
     setPhaseState(p);
   };
-  const setQueue = (q: string | null) => {
-    queueRef.current = q === "" ? null : q;
+  const setQueueParts = (parts: QueuePart[]) => {
+    queueParts.current = parts;
+    queueRef.current = parts.length === 0 ? null : parts.map((x) => x.text).join("\n");
     setQueueState(queueRef.current);
   };
-  /** The box text, read right away by handlers (results can come before React renders) */
-  const textRef = useRef("");
-  /** Text put back into the box per turn, in turn order, while it still leads the box */
-  const returned = useRef<{ id: number; text: string }[]>([]);
-  const setBox = (v: string) => {
-    textRef.current = v;
-    if (v === "") returned.current = [];
-    setText(v);
+  const clearQueue = () => setQueueParts([]);
+  /** Text joins the queue, in front or at the end, marked with the turn it came from */
+  const addToQueue = (add: QueuePart[], front = false) =>
+    setQueueParts(front ? queueLines(add, queueParts.current) : queueLines(queueParts.current, add));
+  /** The box and the text put back into it, read right away by handlers (results can come before React renders) */
+  const boxState = useRef<BoxState>(emptyBox);
+  const backSeq = useRef(0);
+  const setBoxState = (b: BoxState) => {
+    boxState.current = b;
+    setText(b.text);
   };
-  /** Text that comes back goes in front of what you typed. Text of a turn (`id`) goes in turn order: after text
-   *  already put back for earlier turns, before text of later turns, whatever order the results came in (spec 4).
-   *  If you edited that text, it simply goes first. */
-  const backToBox = (back: string, id?: number) => {
-    const cur = textRef.current;
-    const earlier = id === undefined ? "" : returned.current.filter((r) => r.id < id).map((r) => r.text).join("\n\n");
-    if (earlier !== "" && (cur === earlier || cur.startsWith(`${earlier}\n\n`))) {
-      setBox(joinBack(earlier, joinBack(back, cur.slice(earlier.length + 2), "\n\n"), "\n\n"));
-    } else {
-      setBox(joinBack(back, cur, "\n\n"));
-    }
-    if (id !== undefined) returned.current = [...returned.current, { id, text: back }].sort((a, z) => a.id - z.id);
-  };
+  /** The box was sent, steered or queued: empty, and nothing counts as put back any more */
+  const clearBox = () => setBoxState(emptyBox);
+  /** The only way text comes back into the box: by the turn it belongs to (spec 4, `putBack` in chat.ts) */
+  const backToBox = (back: string, turn: number, first = false) =>
+    setBoxState(putBack(boxState.current, back, turn, first ? 0 : ++backSeq.current)); // `first`: the turn's own message
   const updateTurn = (id: number, change: (t: Turn) => Turn | null) =>
     setTurns((ts) => ts.flatMap((t) => (t.id !== id ? [t] : (change(t) ?? []))));
 
@@ -133,9 +131,9 @@ export function App({ api }: { api: Api }) {
       const b = back.current.get(id)!;
       back.current.delete(id);
       const all = [...b.texts.entries()].sort(([a], [z]) => a - z).map(([, t]) => t);
-      if (b.queue !== null) all.push(b.queue);
       if (all.length > 0) backToBox(all.join("\n\n"), id);
-      queued ||= b.queue !== null;
+      for (const x of b.queue) backToBox(x.text, x.turn); // after this turn's steers, or under an older turn
+      queued ||= b.queue.length > 0;
     }
     if (queued) setNotice("queue_back");
   };
@@ -146,8 +144,10 @@ export function App({ api }: { api: Api }) {
     const last = ended.current;
     if (q === null || !last?.done || phaseRef.current !== "ready") return;
     if (inFlight(last.id)) return;
-    setQueue(null);
-    if (!send(q, false, false, true)) backToBox(q);
+    const parts = queueParts.current;
+    clearQueue();
+    if (send(q, false, false, true)) queuedFrom.current = parts;
+    else for (const x of parts) backToBox(x.text, x.turn);
   };
 
   const start = () => {
@@ -188,8 +188,8 @@ export function App({ api }: { api: Api }) {
     held.current = null;
     /** Stop, timeout, a failed turn or a closed Codex: the queue is never sent by itself; it goes back in the box */
     const giveBack = () => {
-      back.current.set(id, { texts: heldTexts, queue: queueRef.current });
-      setQueue(null);
+      back.current.set(id, { texts: heldTexts, queue: queueParts.current });
+      clearQueue();
       flushBack();
     };
     if ("parts" in outcome) {
@@ -206,6 +206,10 @@ export function App({ api }: { api: Api }) {
       if (kind === "closed" && closing.current) return; // we closed it ourselves
       ended.current = { id, done: false };
       if (kind !== "busy") giveBack();
+      else if (heldTexts.size > 0) {
+        back.current.set(id, { texts: heldTexts, queue: [] }); // held steers go back; the queue keeps waiting
+        flushBack();
+      }
       if (kind === "closed" && retryText.current !== null && !stopAsked && !gotPiece.current) {
         // "Send again" after a timeout, but Rust had closed Codex: start it again, then send the same text once.
         // Not after Stop, not once text came (the turn ends as usual), and the send after the start is a plain one.
@@ -219,13 +223,13 @@ export function App({ api }: { api: Api }) {
       if (kind === "stopped") update((t) => ({ ...t, state: "stopped" }));
       else if (kind === "busy") {
         update(() => null);
-        if (fromQueue) setQueue(joinBack(you, queueRef.current ?? "", "\n")); // the strip keeps waiting
+        if (fromQueue) addToQueue(queuedFrom.current, true); // the strip keeps waiting
         else {
-          setBox(textRef.current === "" ? you : `${you}\n${textRef.current}`);
+          backToBox(you, id, true); // your message is older than anything else of its turn
           setBusy(true);
         }
       } else {
-        if (kind === "text_too_long" && textRef.current === "") setBox(you);
+        if (kind === "text_too_long" && boxState.current.text === "") backToBox(you, id, true);
         update((t) => ({ ...t, state: "error", kind }));
       }
     }
@@ -300,10 +304,10 @@ export function App({ api }: { api: Api }) {
         held.current.texts.set(key, s.text); // Stop won; it goes back when the turn ends, before the queue
       } else if (kind === "not_running" && (running || done)) {
         // the turn was ending: the steer goes first in the queue and is sent as the next turn after `done`
-        setQueue(joinBack(s.text, queueRef.current ?? "", "\n"));
+        addToQueue([{ turn: s.id, text: s.text }], true);
       } else {
         // Stop won, the turn failed, or Codex refused it: back in the box, never dropped
-        backToBox(s.text);
+        backToBox(s.text, s.id);
         if (kind !== "not_running" && kind !== "stopping" && (running || done)) setNotice("steer_back");
       }
     }
@@ -465,18 +469,18 @@ export function App({ api }: { api: Api }) {
   const canSend = phase === "ready" && text.trim() !== "" && !tooLong;
   const hasText = text.trim() !== "";
   const sendFromBox = () => {
-    if (canSend && send(text)) setBox("");
+    if (canSend && send(text)) clearBox();
   };
   const steerFromBox = () => {
-    if (!tooLong && steer(text)) setBox("");
+    if (!tooLong && steer(text)) clearBox();
   };
   /** Tab while Codex answers and the box has text: the text joins the one queued message on a new line */
   const queueFromBox = () => {
     if (!working || !hasText) return false;
     const q = joinBack(queueRef.current ?? "", text, "\n");
     if (byteLength(q) > MAX_TEXT_BYTES) return false;
-    setQueue(q);
-    setBox("");
+    addToQueue([{ turn: currentRef.current ?? nextId.current, text }]); // you queued it in the turn that runs
+    clearBox();
     setNotice(null);
     setSaid("ต่อคิวแล้ว");
     return true;
@@ -496,16 +500,17 @@ export function App({ api }: { api: Api }) {
   const editQueue = () => {
     const q = queueRef.current;
     if (q === null) return;
-    setQueue(null);
-    backToBox(q);
+    const parts = queueParts.current;
+    clearQueue();
+    for (const x of parts) backToBox(x.text, x.turn); // each line under the turn it came from
     box.current?.focus();
   };
   const steerQueue = () => {
     const q = queueRef.current;
-    if (q !== null && steer(q)) setQueue(null);
+    if (q !== null && steer(q)) clearQueue();
   };
   const dropQueue = () => {
-    setQueue(null);
+    clearQueue();
     box.current?.focus();
   };
 
@@ -578,7 +583,7 @@ export function App({ api }: { api: Api }) {
             disabled={!canType}
             aria-describedby="hint"
             placeholder={phase === "starting" ? "รอ Codex เปิดเสร็จ" : phase === "start_error" ? "ส่งได้เมื่อเปิด Codex สำเร็จ" : working ? "ถาม Codex · Enter แทรก" : "ถาม Codex"}
-            onChange={(e) => setBox(e.target.value)}
+            onChange={(e) => setBoxState(edited(boxState.current, e.target.value))}
             onKeyDown={onKeyDown}
           />
           {working && hasText ? (

@@ -5,11 +5,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { App } from "./App.tsx";
-import { type Api, type Seg, PIECE, waitingText, startingText, restartingText, errorCopy, paragraphs, addPiece, applyParts, answerParts, answerText, joinBack } from "./chat.ts";
+import { type Api, type Seg, type BoxState, PIECE, emptyBox, putBack, edited, queueLines, waitingText, startingText, restartingText, errorCopy, paragraphs, addPiece, applyParts, answerParts, answerText, joinBack } from "./chat.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-type Pending = { resolve: (v: unknown) => void; reject: (e: unknown) => void; turn?: number };
+type Pending = { resolve: (v: unknown) => void; reject: (e: unknown) => void; turn?: number; args?: Record<string, unknown> };
 
 /** A fake of the two Tauri calls: every invoke waits until the test settles it.
  *  Like Rust, each chat_send gets the next turn number; its result, its error and its pieces carry it. */
@@ -23,7 +23,7 @@ function fakeTauri() {
     invoke: <T,>(cmd: string, args?: Record<string, unknown>) => {
       calls.push([cmd, args]);
       const turn = cmd === "chat_send" ? ++turns : undefined;
-      return new Promise<T>((resolve, reject) => (pending[cmd] ??= []).push({ resolve: resolve as (v: unknown) => void, reject, turn }));
+      return new Promise<T>((resolve, reject) => (pending[cmd] ??= []).push({ resolve: resolve as (v: unknown) => void, reject, turn, args }));
     },
     listen: async (event, handler) => {
       listened.push(event);
@@ -1507,6 +1507,208 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await tauri.reject("chat_send", "stopped");
     expect(box().value).toBe("queue B\n\nedited");
   });
+
+  test("B's strip ↳ refused (rpc) while B answers, after A's text came back: A's text stays first (Tester round 4)", async () => {
+    await aStoppedThenB(false);
+    await type("draft");
+    await tauri.reject("chat_steer", "stopping"); // A comes back while B runs
+    await click($(".q-act")); // B's queue becomes a steer
+    await tauri.reject("chat_steer", "rpc");
+    expect(box().value).toBe("steer A\n\nqueue A\n\nqueue B\n\ndraft");
+    expect(status()).toBe("Codex · กำลังทำงาน");
+  });
+
+  test("A's queue waits through A's busy end, B's refused steer came back first: A's queue still goes first (seeds 20261324, 20261476)", async () => {
+    await working();
+    await type("queue A");
+    await key(box(), { key: "Tab" });
+    await tauri.reject("chat_send", "busy"); // A's message comes back; A's queue keeps waiting
+    expect(box().value).toBe("q");
+    await sendText("question B");
+    await sendText("steer B");
+    await tauri.reject("chat_steer", "rpc");
+    expect(box().value).toBe("steer B");
+    await type("");
+    await type("queue B");
+    await key(box(), { key: "Tab" });
+    expect(stripText()).toBe("รอส่ง · queue A\nqueue B");
+    await type("draft");
+    await tauri.reject("chat_send", "timeout"); // each queue line goes back under the turn it came from
+    expect(box().value).toBe("queue A\n\nqueue B\n\ndraft");
+    await sendText("question C");
+    await sendText("steer C");
+    await type("queue C");
+    await key(box(), { key: "Tab" });
+    await tauri.reject("chat_send", "stopped");
+    await tauri.reject("chat_steer", "not_running"); // C's steer settles after C ended: before C's queue
+    expect(box().value).toBe("steer C\n\nqueue C");
+  });
+
+  test("a turn ends busy with a steer held after Stop: your message first, then the steer", async () => {
+    await working();
+    await sendText("steer");
+    await tauri.reject("chat_steer", "stopping"); // held until the turn ends
+    await tauri.reject("chat_send", "busy");
+    expect(box().value).toBe("q\n\nsteer");
+  });
+
+  test("clicking a queue with lines from two turns: each line goes back under its own turn", async () => {
+    await working();
+    await type("queue A");
+    await key(box(), { key: "Tab" });
+    await tauri.reject("chat_send", "busy"); // A's queue keeps waiting
+    await sendText("question B");
+    await type("queue B");
+    await key(box(), { key: "Tab" });
+    await sendText("steer B");
+    await tauri.reject("chat_steer", "rpc"); // B's text in the box
+    expect(box().value).toBe("steer B");
+    await click($(".q-edit"));
+    expect(box().value).toBe("queue A\n\nsteer B\n\nqueue B");
+  });
+
+  test("the queued send ends busy: its text keeps the turn it was typed in, before a later steer of that send", async () => {
+    await working();
+    await type("queue A");
+    await key(box(), { key: "Tab" });
+    await tauri.resolve("chat_send", "Part one."); // the queue is sent as turn 2
+    await sendText("steer 2");
+    await tauri.reject("chat_send", "busy"); // back into the queue
+    expect(stripText()).toBe("รอส่ง · queue A");
+    await tauri.reject("chat_steer", "rpc"); // turn 2's steer comes back
+    expect(box().value).toBe("steer 2");
+    await click($(".q-edit"));
+    expect(box().value).toBe("queue A\n\nsteer 2");
+  });
+
+  test("put-back model: by turn whatever the order; edited text drops out of the put-back list at once", () => {
+    let b: BoxState = { text: "draft", returned: [] };
+    b = putBack(b, "B", 2, 1);
+    b = putBack(b, "A", 1, 2);
+    b = putBack(b, "B2", 2, 3);
+    b = putBack(b, "C", 3, 4);
+    expect(b.text).toBe("A\n\nB\n\nB2\n\nC\n\ndraft");
+    expect(edited(b, b.text + " more").returned).toHaveLength(4); // typing in your draft keeps them
+    const e = edited(b, "A\n\nBx\n\nB2\n\nC\n\ndraft"); // you edited B
+    expect(e.returned.map((r) => r.text)).toEqual(["A"]); // B and what follows it are yours now
+    expect(putBack(e, "A2", 1, 5).text).toBe("A\n\nA2\n\nBx\n\nB2\n\nC\n\ndraft");
+    expect(putBack(emptyBox, "", 1, 1)).toBe(emptyBox);
+    // the queue keeps which turn each line came from; lines of one turn next to each other stay one block
+    const q = queueLines(queueLines([{ turn: 1, text: "S1" }], [{ turn: 1, text: "Q1" }]), [{ turn: 2, text: "Q2" }, { turn: 2, text: "" }]);
+    expect(q).toEqual([{ turn: 1, text: "S1\nQ1" }, { turn: 2, text: "Q2" }]);
+  });
+
+  test("every order of events in 2–3 turns (seeded): put-back text in turn order, nothing lost, nothing sent by itself", async () => {
+    // mulberry32: a fixed seed, so a failure always comes back the same way (the seed is in the message)
+    const random = (seed: number) => () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const RUNS = Number(process.env.S7_RUNS ?? 250);
+    for (let run = 0; run < RUNS; run++) {
+      const r = random(20261203 + run);
+      const pick = <T,>(xs: readonly T[]) => xs[Math.floor(r() * xs.length)];
+      const N = 2 + Math.floor(r() * 2);
+      const plans = Array.from({ length: N }, () => ({
+        queue: r() < 0.6,
+        steer: pick([null, "ok", "not_running", "stopping", "rpc"] as const),
+        strip: pick([null, null, "ok", "not_running", "rpc"] as const),
+        end: pick(["done", "stopped", "stopDone", "timeout", "busy"] as const),
+      }));
+      const why = `seed ${20261203 + run}: ${JSON.stringify(plans)}`;
+      if (run > 0) {
+        await act(async () => root.unmount());
+        host.remove();
+      }
+      await ready();
+      const origin = new Map<string, number>(); // token → the turn it was typed in
+      const userSent = new Set<string>(); // tokens you sent yourself (not by the app)
+      const busySends = new Set<number>(); // chat_send calls (by index) that got busy
+      const accepted = new Set<string>(); // texts of accepted steers
+      const later: { text: string; result: string; after: number }[] = [];
+      const sends = () => tauri.calls.filter(([c]) => c === "chat_send").map(([, a]) => (a as { text: string }).text);
+      const settleSteer = async (text: string, result: string) => {
+        const list = tauri.pending.chat_steer ?? [];
+        const at = list.findIndex((p) => p.args?.text === text);
+        if (at < 0) return;
+        if (result === "ok") {
+          accepted.add(text);
+          await act(async () => list.splice(at, 1)[0].resolve({ turn: 1, after: 1 }));
+        } else await tauri.reject("chat_steer", result, at);
+      };
+      const steerNow = async (text: string, result: string, i: number) => {
+        // delivered during the turn, after it, or at the very end
+        const when = Math.floor(r() * (N - i + 1)) - 1; // -1 = during
+        if (when < 0) await settleSteer(text, result);
+        else later.push({ text, result, after: i + when });
+      };
+      const deliverAfter = async (i: number) => {
+        for (const x of later.filter((x) => x.after === i)) await settleSteer(x.text, x.result);
+      };
+      for (let i = 0; i < N; i++) {
+        const p = plans[i];
+        if (status() === "Codex · พร้อม") {
+          // you send turn i; what came back into the box goes with it (your choice, so it is yours)
+          const before = box().value;
+          before.split(/\n+/).filter(Boolean).forEach((t) => (userSent.add(t), origin.set(t, i))); // now part of turn i
+          origin.set(`U${i}`, i);
+          await type(before === "" ? `U${i}` : `${before}\n\nU${i}`);
+          await key(box(), { key: "Enter" });
+        }
+        if (status() !== "Codex · กำลังทำงาน") continue;
+        await tauri.piece("m1", "x");
+        if (p.queue && box().value === "") {
+          origin.set(`Q${i}`, i);
+          await type(`Q${i}`);
+          await key(box(), { key: "Tab" });
+        }
+        if (p.strip && strip() && !$<HTMLButtonElement>(".q-act")!.disabled) {
+          const text = $(".q-edit")!.textContent!.replace("รอส่ง · ", "");
+          text.split(/\n+/).filter(Boolean).forEach((t) => origin.set(t, i)); // you sent it into turn i: part of it now
+          await click($(".q-act"));
+          await steerNow(text, p.strip, i);
+        }
+        if (p.steer && box().value === "") {
+          origin.set(`S${i}`, i);
+          await type(`S${i}`);
+          await key(box(), { key: "Enter" });
+          await steerNow(`S${i}`, p.steer, i);
+        }
+        const call = sends().length - 1;
+        if (p.end === "stopped" || p.end === "stopDone") await key(box(), { key: "Escape" });
+        if (p.end === "done" || p.end === "stopDone") await tauri.resolve("chat_send", "a");
+        else if (p.end === "busy") {
+          busySends.add(call);
+          await tauri.reject("chat_send", "busy");
+        } else await tauri.reject("chat_send", p.end);
+        await deliverAfter(i);
+      }
+      for (const x of later.filter((x) => x.after >= N)) await settleSteer(x.text, x.result);
+      for (const x of tauri.pending.chat_steer?.map((p) => p.args?.text as string) ?? []) await settleSteer(x, "not_running");
+      if (box().value !== "") await type(`${box().value}\n\nD`); // a draft typed at the end, after what came back
+      for (let guard = 0; status() === "Codex · กำลังทำงาน" && guard < 5; guard++) await tauri.resolve("chat_send", "z");
+      // the rules
+      const boxTokens = box().value.split(/\n+/).filter(Boolean);
+      const stripTokens = strip() ? $(".q-edit")!.textContent!.replace("รอส่ง · ", "").split(/\n+/).filter(Boolean) : [];
+      const sent = sends().flatMap((t, n) => (busySends.has(n) ? [] : t.split(/\n+/)));
+      const steered = [...accepted].flatMap((t) => t.split(/\n+/));
+      for (const token of origin.keys()) {
+        const found = [...boxTokens, ...stripTokens, ...sent, ...steered].filter((t) => t === token).length;
+        const expected = userSent.has(token) || token.startsWith("U") ? [1, 2] : [1]; // yours may be sent again by you
+        expect(expected, `${token} found ${found} times · ${why}`).toContain(found);
+      }
+      for (const token of origin.keys()) {
+        const end = plans[origin.get(token)!].end;
+        if (token.startsWith("U") || userSent.has(token) || !["stopped", "stopDone", "timeout"].includes(end)) continue;
+        expect(sent.includes(token), `${token} was sent by itself after its turn ended ${end} · ${why}`).toBe(false);
+      }
+      const back = boxTokens.filter((t) => t !== "D").map((t) => origin.get(t) ?? -1);
+      expect(back, `box order ${boxTokens.join(" | ")} · ${why}`).toEqual([...back].sort((a, z) => a - z));
+      if (boxTokens.includes("D")) expect(boxTokens.at(-1), why).toBe("D");
+    }
+  }, 120_000);
 
   test("two steers back after Stop keep the order they were sent in, whatever order they settle", async () => {
     await working();

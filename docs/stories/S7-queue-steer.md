@@ -40,16 +40,24 @@ While Codex is still answering, the owner can type the next message and either *
 ## Review round 4 (Tester at 7b92578)
 - Two orders still put a later turn's text in front of an earlier one's (A's steer settles while B runs; both wait and A settles first). Engineering Lead's ruling: always in turn order. Text that comes back is now placed by turn number. The draft stays last. Tests cover both orders, both settle orders, and the edited and sent cases.
 
+## Review round 5 (Security and Tester at 29256cd)
+- Tester: B's strip ↳ refused (`rpc`) after A's text came back, and B's text went in front of A's. One way back could still skip the turn number.
+- Root cause fixed: every way text comes back into the box goes through one function, `putBack(box, text, turn, seq)` in `chat.ts`. It always takes a turn number. The ways in are: give back at stop or error, a steer that settled late, a refused strip ↳, `busy`, a queue that could not be sent, and clicking the queue.
+- The queue keeps the turn each line came from. A queue typed in A that waits through A's `busy` end goes back under A, and so do lines from two turns in one queue.
+- A `busy` turn's own message goes back first among that turn's text, and steers held after Stop come back too (before this, `busy` dropped them).
+- Security's low note: put-back text you edit drops out of the list at once (`edited`), along with everything after it. Typing after it keeps the list.
+- Seeded test covering every order of events: 2–3 turns, each with a queue, a steer and a strip ↳. The results are ok, `not_running`, `stopping` or `rpc`, delivered during the turn, after a later turn, or at the end. Each turn ends done, stopped, done after Stop, timeout or `busy`. 250 seeds run in CI (fixed start seed; a failure prints its seed and plan). 20,000 seeds were run once on the Mac. The one rule checked: put-back text is in turn order, nothing is lost, nothing is sent by itself, and the draft is last.
+
 ## Numbers
 | Measure | main (e9b23fe) | this branch | Source |
 |---|---|---|---|
-| JS bundle | 294.60 kB (92.10 kB gzip) | 299.87 kB (93.65 kB gzip), +5.3 kB | `vite build` |
-| CSS | 11.09 kB (3.06 kB gzip) | 12.47 kB (3.31 kB gzip) | `vite build` |
+| JS bundle | 294.60 kB (92.10 kB gzip) | 301.90 kB (94.39 kB gzip), +7.3 kB (round 5, local build; CI numbers in PR) | `vite build` |
+| CSS | 11.09 kB (3.06 kB gzip) | 12.59 kB (3.33 kB gzip) | `vite build` |
 | App binary (release) | 3,552,176 B (the S6 build) | 3,568,784 B | `ls -l target/release/agent-workspace` |
 | Release build | — | 42 s wall, peak RSS 1.06 GB (incremental) | `/usr/bin/time -l` |
 | Rust tests | 44 | 64 | `cargo test` |
-| Web tests | 110 | 160 | `vitest run` |
-| Mutation checks | — | Rust 15/15, web 23/24 killed (the one left is equivalent: see PR) | see PR |
+| Web tests | 110 | 167 (one is the seeded test: 250 orders per run) | `vitest run` |
+| Mutation checks | — | Rust 15/15, web 23/24 killed (the one left is equivalent: see PR); round 5: 14/16 killed (2 equivalent: a `not_running` steer's turn is always the latest one there, and a queue send that fails can't happen after the checks before it) | see PR |
 
 ## Tasks
 - [x] Rust: `Conversation::steer`, reply routing in the reader thread, `parts`, `TurnSteer*` schema files, fake app-server `turn/steer`
@@ -168,7 +176,7 @@ Where the notes above differ from the owner's decisions, this section wins: on S
 
 ### Screen state machine (S4 plus these rows)
 New screen state (in refs, so the order of results never depends on when React renders):
-- `queue`: one text or none
+- `queue`: one text or none, kept as blocks with the turn each came from
 - in-flight steers: their turn and text
 - how the last turn ended: `done` or not
 - the per-turn content `segs`: answer parts, one per Codex agent message `item`, and steer blocks in the order they were sent
@@ -183,7 +191,7 @@ New screen state (in refs, so the order of results never depends on when React r
 | `chat_steer` rejects another kind (`rpc`, `timeout`, `process_died`, …) | the turn runs or ended `done` | as above, plus the hint "แทรกไม่ได้ ข้อความกลับมาอยู่ในกล่องแล้ว"; the queue is untouched | — |
 | Tab | `working`, box has text, no Shift, not composing, the joined queue ≤ 64 KB | the text joins the queue on a new line; box cleared; status says "ต่อคิวแล้ว" to screen readers | — |
 | Tab | otherwise | focus moves as usual (no trap) | — |
-| click the queued text | | the queue goes to the front of the box (blank line); focus in the box | — |
+| click the queued text | | each queue block goes back under the turn it came from; focus in the box | — |
 | strip ↳ | `working` | the queue becomes a steer | `chat_steer` |
 | strip ✕ | | queue removed; focus in the box | — |
 | turn `done` | | the answer becomes Rust's `parts` in Rust's order; each steer block goes before part `after` (a steer not resolved yet keeps its place, and moves when it resolves) | — |

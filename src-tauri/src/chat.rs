@@ -5,13 +5,15 @@
 //!   `chat://piece` ([`PiecePayload`]), then `chat://done` ([`DonePayload`]) or `chat://error` ([`ErrorPayload`]).
 //!   Each send gets the next turn number (1, 2, …); its result, its error and all its events carry it, so the
 //!   screen can drop an event of an ended turn that arrives late (events and command results travel apart).
+//! - `chat_steer { text }`: adds text to the running turn (Codex `turn/steer`); resolves `{ turn }` once Codex
+//!   shows it ([`Steered`]); kinds `not_running` (no turn, or it ended first) and `stopping`; emits nothing
 //! - `chat_stop`: ends the running turn (its `chat_send` fails with kind `stopped`); the chat goes on
 //! - `chat_close`: stops the Codex process, also one still starting (that `chat_start` fails with kind `closed`)
 //!
 //! Every command error is an [`ErrorPayload`]. A `busy` error is only returned, not emitted, because the
 //! turn that is running keeps sending its own events.
 
-use crate::codex::{CodexError, Conversation, DEFAULT_TIMEOUT, StartHandle};
+use crate::codex::{CodexError, Conversation, DEFAULT_TIMEOUT, STEER_TIMEOUT, StartHandle};
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -33,13 +35,28 @@ pub struct PiecePayload {
 pub struct DonePayload {
     pub turn: u64,
     pub text: String,
+    pub parts: Vec<String>,
 }
 
-/// The result of `chat_send`
+/// The result of `chat_send`: `parts` are the turn's agent messages in order (more than one after
+/// a steer); `text` is the last one, as before S7.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Answer {
     pub turn: u64,
     pub text: String,
+    pub parts: Vec<String>,
+}
+
+impl Answer {
+    fn new(turn: u64, parts: Vec<String>) -> Self {
+        Self { turn, text: parts.last().cloned().unwrap_or_default(), parts }
+    }
+}
+
+/// The result of `chat_steer`: the `chat_send` turn the steer joined
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Steered {
+    pub turn: u64,
 }
 
 /// `kind` is stable (see [`CodexError::kind`], plus `not_started`); `message` is for people and never holds Codex text.
@@ -159,18 +176,31 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, chat: State<'_, Chat>, tex
     let conversation = chat.current()?;
     let turn = chat.turns.fetch_add(1, Ordering::Relaxed) + 1;
     tauri::async_runtime::spawn_blocking(move || {
-        let result = conversation.send(&text, DEFAULT_TIMEOUT, |p| {
+        let result = conversation.send_turn(turn, &text, DEFAULT_TIMEOUT, |p| {
             let _ = app.emit(PIECE, PiecePayload { turn, item: p.item.clone(), text: p.text.clone() });
         });
+        let result = result.map(|parts| Answer::new(turn, parts));
         match &result {
-            Ok(text) => drop(app.emit(DONE, DonePayload { turn, text: text.clone() })),
+            Ok(a) => drop(app.emit(DONE, DonePayload { turn, text: a.text.clone(), parts: a.parts.clone() })),
             Err(CodexError::Busy) => {}
             Err(e) => drop(app.emit(ERROR, ErrorPayload::from(e).in_turn(turn))),
         }
-        result.map(|text| Answer { turn, text }).map_err(|e| ErrorPayload::from(&e).in_turn(turn))
+        result.map_err(|e| ErrorPayload::from(&e).in_turn(turn))
     })
     .await
     .map_err(|_| worker_failed().in_turn(turn))?
+}
+
+/// Adds `text` to the turn that is running now (Codex `turn/steer`). Resolves once Codex shows it in
+/// the turn. Emits no event: the turn's own `chat_send` still decides how the turn ends.
+#[tauri::command]
+pub async fn chat_steer(chat: State<'_, Chat>, text: String) -> Result<Steered, ErrorPayload> {
+    let conversation = chat.current()?;
+    tauri::async_runtime::spawn_blocking(move || conversation.steer(&text, STEER_TIMEOUT))
+        .await
+        .map_err(|_| worker_failed())?
+        .map(|turn| Steered { turn })
+        .map_err(|e| ErrorPayload::from(&e))
 }
 
 #[tauri::command]
@@ -235,13 +265,15 @@ mod tests {
         // Each send gets the next turn number; the result and every event of that send carry it.
         let answer = invoke(&webview, "chat_send", json!({ "text": "what time is it?" })).unwrap();
         let text = "It is 12:00. command=decline other=error";
-        assert_eq!(answer, json!({ "turn": 1, "text": text }));
+        // `text` is the last agent message (as before S7); `parts` are all of them, in order
+        let parts = json!(["Let me check.", text]);
+        assert_eq!(answer, json!({ "turn": 1, "text": text, "parts": parts }));
         wait_for(&events, |e| e.iter().any(|(n, _)| *n == DONE));
         let seen = std::mem::take(&mut *events.lock().unwrap());
         assert!(seen.iter().all(|(_, p)| p["turn"] == 1), "{seen:?}");
         let streamed: String = seen.iter().filter(|(n, p)| *n == PIECE && p["item"] == "m1").map(|(_, p)| p["text"].as_str().unwrap()).collect();
         assert_eq!(streamed.trim_end(), text);
-        assert_eq!(seen.last().unwrap(), &(DONE, json!({ "turn": 1, "text": text })));
+        assert_eq!(seen.last().unwrap(), &(DONE, json!({ "turn": 1, "text": text, "parts": parts })));
 
         // a slow turn: a second send is busy (returned, not emitted); stop ends it with a `stopped` error event
         let slow = {
@@ -264,7 +296,8 @@ mod tests {
 
         // the chat goes on after a stop, in the same thread
         let again = invoke(&webview, "chat_send", json!({ "text": "again" })).unwrap();
-        assert_eq!(again, json!({ "turn": 4, "text": "Turn 3. Before this you said: slow please" }));
+        let text = "Turn 3. Before this you said: slow please";
+        assert_eq!(again, json!({ "turn": 4, "text": text, "parts": [text] }));
         wait_for(&events, |e| e.iter().any(|(n, _)| *n == DONE));
         assert!(events.lock().unwrap().iter().all(|(_, p)| p["turn"] == 4));
 
@@ -346,11 +379,59 @@ mod tests {
     }
 
     #[test]
+    fn chat_steer_joins_the_running_send_and_returns_its_turn_number() {
+        let fake = Fake::new("ok");
+        let (app, webview) = mock_app(&fake);
+        let events: Events = Default::default();
+        for name in [PIECE, DONE, ERROR] {
+            let events = events.clone();
+            app.listen_any(name, move |e| events.lock().unwrap().push((name, serde_json::from_str(e.payload()).unwrap())));
+        }
+        assert_eq!(invoke(&webview, "chat_steer", json!({ "text": "hi" })).unwrap_err()["kind"], "not_started");
+        assert_eq!(invoke(&webview, "chat_start", json!({})), Ok(Value::Null));
+        assert_eq!(invoke(&webview, "chat_steer", json!({ "text": "hi" })).unwrap_err()["kind"], "not_running"); // no turn
+        assert!(invoke(&webview, "chat_send", json!({ "text": "what time is it?" })).is_ok()); // turn 1
+        let slow = {
+            let webview = webview.clone();
+            std::thread::spawn(move || invoke(&webview, "chat_send", json!({ "text": "slow please" })))
+        };
+        wait_for(&events, |e| e.iter().any(|(n, p)| *n == PIECE && p["turn"] == 2));
+        assert_eq!(invoke(&webview, "chat_steer", json!({ "text": "go left" })), Ok(json!({ "turn": 2 })));
+        let answer = slow.join().unwrap().unwrap();
+        assert_eq!(answer["turn"], 2);
+        assert_eq!(answer["text"], "steered: go left");
+        let parts = answer["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert!(parts[0].as_str().unwrap().starts_with("tick"));
+        // the steer's answer streams as turn 2 too, in a new item; a steer emits no event of its own
+        wait_for(&events, |e| e.iter().any(|(n, p)| *n == DONE && p["turn"] == 2));
+        let seen = events.lock().unwrap().clone();
+        assert!(seen.iter().any(|(n, p)| *n == PIECE && p["turn"] == 2 && p["item"] == "m2s"), "{seen:?}");
+        assert!(!seen.iter().any(|(n, _)| *n == ERROR));
+        // a steer that misses its turn: not_running, nothing emitted, the turn ends as usual
+        let slow = {
+            let webview = webview.clone();
+            std::thread::spawn(move || invoke(&webview, "chat_send", json!({ "text": "slow please" })))
+        };
+        wait_for(&events, |e| e.iter().any(|(n, p)| *n == PIECE && p["turn"] == 3));
+        let missed = invoke(&webview, "chat_steer", json!({ "text": "ends first" })).unwrap_err();
+        assert_eq!(missed["kind"], "not_running");
+        assert!(missed.get("turn").is_none());
+        assert_eq!(slow.join().unwrap().unwrap()["turn"], 3);
+        assert_eq!(invoke(&webview, "chat_close", json!({})), Ok(Value::Null));
+        drop(webview);
+        drop(app);
+        fake.assert_none_running();
+    }
+
+    #[test]
     fn error_payloads_are_stable_and_carry_no_codex_text() {
         let p = ErrorPayload::from(&CodexError::TurnFailed { reason: "usageLimitExceeded".into() });
         assert_eq!(serde_json::to_value(&p).unwrap(), json!({ "kind": "turn_failed", "message": "Codex could not answer (usageLimitExceeded)" }));
         assert_eq!(serde_json::to_value(p.in_turn(7)).unwrap()["turn"], 7);
         assert_eq!(ErrorPayload::from(&CodexError::Busy).kind, "busy");
+        assert_eq!(ErrorPayload::from(&CodexError::NotRunning).kind, "not_running");
+        assert_eq!(ErrorPayload::from(&CodexError::Stopping).kind, "stopping");
         let piece = PiecePayload { turn: 7, item: "m1".into(), text: "Hi".into() };
         assert_eq!(serde_json::to_value(piece).unwrap(), json!({ "turn": 7, "item": "m1", "text": "Hi" }));
     }

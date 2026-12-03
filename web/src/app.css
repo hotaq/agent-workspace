@@ -124,3 +124,21 @@ textarea:disabled { cursor: not-allowed; }
   header, main, footer, .ask { padding-left: var(--side-narrow); padding-right: var(--side-narrow); }
   .you { max-width: var(--you-width-narrow); }
 }
+
+/* S7 queue / steer (docs/design/S7-queue-steer/spec.md, from its mock.css): working styles; UX/UI styles the rest */
+.queued { margin: 0 max(20px, calc((100% - var(--column)) / 2 + 20px)); height: 34px; padding: 0 6px 0 4px; display: flex; align-items: center; gap: 6px; background: var(--surface); border-radius: var(--r-write) var(--r-write) 0 0; }
+.q-edit { flex: 1; min-width: 0; height: 28px; padding: 0 10px; border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; font-size: var(--text-small); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.q-edit:hover { background: var(--outline-hover); }
+.q-edit .q-label { color: var(--ink-2); }
+.q-act { width: 26px; height: 26px; border-radius: var(--r-round); background: transparent; color: var(--ink); display: inline-grid; place-items: center; flex: none; }
+.q-act:hover:not(:disabled) { background: var(--outline-hover); }
+.q-act svg { width: 14px; height: 14px; }
+.q-x { width: 26px; height: 26px; border-radius: var(--r-round); background: transparent; color: var(--ink-2); display: inline-grid; place-items: center; flex: none; }
+.q-x:hover { background: var(--outline-hover); color: var(--ink); }
+.q-x svg { width: 12px; height: 12px; }
+.steer { margin: 4px 0 var(--gap-para) auto; width: fit-content; max-width: var(--you-width); }
+.steer .s-label { margin: 0 0 4px; font-size: var(--text-small); color: var(--ink-2); text-align: right; }
+.steer .you { margin: 0; }
+.btn.steer-btn { background: var(--primary); color: var(--primary-ink); }
+.stop.soft { background: var(--soft); color: var(--ink); }
+.key { font: var(--w-bold) var(--text-small) var(--font-text); color: var(--ink); }

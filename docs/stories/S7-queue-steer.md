@@ -1,6 +1,6 @@
 # S7: Queue or steer while Codex answers
 
-Status: ready · Owner: UX/UI (interaction design), Dev 2 (logic) · PR: #37 (design), #38 (logic notes) · Plan step: 7
+Status: review · Owner: UX/UI (interaction design), Dev 2 (logic and working markup) · PR: #37 (design), #38 (logic notes), code PR below · Plan step: 7
 
 ## Goal
 While Codex is still answering, the owner can type the next message and either **queue** it (sent by itself when the current answer ends) or **steer** the current answer (added to the turn that is running, through Codex `turn/steer`). Today Enter does nothing while Codex works.
@@ -16,6 +16,14 @@ While Codex is still answering, the owner can type the next message and either *
 4. What happens to the queue when the answer is stopped, times out or fails (send it, keep it in the box, or drop it)?
 5. How does a steer message show in the thread (as its own bubble inside the same turn)?
 6. What does `turn/steer` need and return in 0.169.0, and what if the turn ends just before the steer arrives?
+
+## Tasks
+- [x] Rust: `Conversation::steer`, reply routing in the reader thread, `parts`, `TurnSteer*` schema files, fake app-server `turn/steer`
+- [x] Tauri: `chat_steer`, `parts` in `Answer` and `chat://done`
+- [x] Screen: queue strip, steer blocks, Enter/Tab keys, the `done` rule by parts, back-to-box rules
+- [x] Mutation checks: Rust and web (numbers in the PR)
+- [ ] Real run on the Mac and screenshots at 800 and 420 px
+- [ ] Reviews: Tester, Security, UX/UI (results go to Engineering Lead)
 
 ## Logic notes (Dev 2, answers to questions 3, 4 and 6; no code yet)
 Sources: `codex app-server generate-json-schema` of the pinned Codex 0.169.0 (`v2/TurnSteerParams.json`, `v2/TurnSteerResponse.json`), and one real run against Codex 0.169.0 on the Mac (2026-12-03), with the app's own safe settings: `docs/probes/s7-steer-probe.py`, output in `docs/probes/s7-steer-probe.log` (6 turns, 17 s, no process left).
@@ -106,12 +114,59 @@ New edges to test: a steer and the turn's end cross (`not_running` → queue →
 | Accepted steer that Codex never uses | low, not seen | `chat_steer` resolves only when Codex shows the steer; if the turn ends first, it returns `not_running` → queue |
 | Another Codex version changing the error text | low | the app checks only the `-32600` code, never the text |
 
-## Acceptance criteria (filled after the owner approves the design)
-- [ ] UX/UI spec + wireframe in `design/S7-queue-steer/`, owner sees it first
-- [ ] Rust: steer command using `turn/steer` with shapes from `codex-schema/0.169.0`; a fake app-server test for steer accepted, steer after the turn ended, and steer while stopping
-- [ ] Screen state machine updated in this story before UI code
-- [ ] Web tests for queue, edit or remove, steer, and the stop / error cases from question 4
-- [ ] Numbers from CI; screenshots at 800 and 420 px
+## As built (option B, the owner's choice; spec: `docs/design/S7-queue-steer/spec.md`)
+Where the notes above differ from the owner's decisions, this section wins: on Stop, timeout, a failed turn or a closed Codex the queued text goes **back into the box** (not "paused"); the steer key is Enter and the queue key is Tab.
+
+### Rust and Tauri
+- `chat_steer { text } → { turn }`. `turn` is the `chat_send` turn number the steer joined. The command emits no event.
+- Errors:
+  - `not_started`
+  - `not_running`: no turn, the turn ended before Codex showed the steer, or any `-32600` from Codex (its text is never read)
+  - `stopping`: Stop was already asked for this turn
+  - `text_too_long`
+  - `timeout`: no reply within 10 s (`STEER_TIMEOUT`), or no turn id within 2 s
+  - `closed`, `process_died`
+  - `rpc` (another Codex error code, no Codex text) and `protocol` (a reply for another turn)
+- **Matching a steer:** each steer sends `clientUserMessageId = "aw-steer-<request id>"`. Codex returns it as the `clientId` of the `userMessage` item it adds to the turn (checked on real Codex 0.169.0). `chat_steer` resolves only when that exact item shows, so it never takes another steer's item.
+- **Replies:** a reply whose request id was registered by a steer goes straight from the reader thread to that steer. It gets there even after the turn loop has ended. When Codex exits, every waiting steer ends at once.
+- `chat_send` and `chat://done` now carry `parts`: every agent message of the turn, in order. `text` stays the **last** message, as in S4, so older callers keep working. (The notes above said "joined"; the last message is what S4 already used.)
+- New schema files from the pinned Codex: `codex-schema/0.169.0/v2/TurnSteerParams.json`, `TurnSteerResponse.json` and `ItemStartedNotification.json`. Tests check the params, the response and the `clientId` field against them.
+
+### Screen state machine (S4 plus these rows)
+New screen state:
+- `queue`: one text or none
+- in-flight steers: their turn and text
+- how the last turn ended: `done` or not
+- the per-turn content `segs`: answer parts, one per Codex agent message `item`, and steer blocks in the order they were sent
+
+| When | Condition | What the screen does | Command |
+|---|---|---|---|
+| Enter | `working`, box has text, not composing Thai, ≤ 64 KB, Stop not pressed | box cleared; a steer block (`data-pending`) is added to the turn where the answer is now | `chat_steer` |
+| `chat_steer` resolves | | the block stays (`data-pending` removed); the answer goes on below it in a new part | — |
+| `chat_steer` rejects `not_running` | the turn still runs, or it ended `done` | the block is removed; its text goes to the **front** of the queue (new line) | — |
+| `chat_steer` rejects `stopping`, or any kind after the turn ended stopped/error | | the block is removed; its text goes back to the **front** of the box (blank line) | — |
+| `chat_steer` rejects another kind (`rpc`, `timeout`, `process_died`, …) | the turn runs or ended `done` | as above, plus the hint "แทรกไม่ได้ ข้อความกลับมาอยู่ในกล่องแล้ว"; the queue is untouched | — |
+| Tab | `working`, box has text, no Shift, not composing, the joined queue ≤ 64 KB | the text joins the queue on a new line; box cleared; status says "ต่อคิวแล้ว" to screen readers | — |
+| Tab | otherwise | focus moves as usual (no trap) | — |
+| click the queued text | | the queue goes to the front of the box (blank line); focus in the box | — |
+| strip ↳ | `working` | the queue becomes a steer | `chat_steer` |
+| strip ✕ | | queue removed; focus in the box | — |
+| turn `done` | | answer parts replaced by Rust's `parts` by index; steer blocks stay | — |
+| after `done` | queue not empty, no steer of that turn in flight | the queue is sent as the next turn. If a steer is still in flight, sending waits until it settles, so a missed steer is sent first | `chat_send` |
+| turn `stopped`, `timeout`, `turn_failed`, `closed`/`process_died` | queue not empty | not sent; queue to the front of the box; hint "ข้อความที่รอส่งกลับมาอยู่ในกล่องแล้ว" | — |
+| `busy` | the turn was the queued send | its text goes back into the queue; the strip keeps waiting | — |
+
+Markup and CSS:
+- The markup uses the spec's classes: `.queued`, `.q-edit`, `.q-act`, `.q-x`, `.steer`, `.s-label`, `.btn.steer-btn`, `.stop.soft` and `.key`.
+- The labels, title, placeholder and hint text come from the spec.
+- `app.css` has the spec's mock CSS (tokens only), enough to work. UX/UI styles the rest in the next PR.
+
+## Acceptance criteria
+- [x] UX/UI spec + wireframe in `design/S7-queue-steer/`, owner sees it first (PR #37)
+- [x] Rust: steer command using `turn/steer` with shapes from `codex-schema/0.169.0`; fake app-server tests for every case in the notes (accepted, two in a row, after the end, a late reply, accepted but never shown, no reply, another error code, while stopping, waiting for the turn id, Codex dying, close, too long)
+- [x] Screen state machine updated in this story before UI code (above)
+- [x] Web tests for queue, edit or remove, steer, and the stop / error cases from question 4
+- [ ] Numbers from CI; screenshots at 800 and 420 px (in the PR)
 
 ## Reviews needed
 Tester, UX/UI, Security (new request sent to the Codex process).
@@ -120,3 +175,4 @@ Tester, UX/UI, Security (new request sent to the Codex process).
 - 2026-12-03: created (draft) after the owner saw S6 and said "ต่อ". Design questions sent to UX/UI and Dev 2 separately.
 - 2026-12-03: Dev 2 logic notes (questions 3, 4, 6), a state machine draft and one real `turn/steer` run against Codex 0.169.0 (`docs/probes/`)
 - 2026-12-03: owner chose option B, one queue, back to the box on stop; one-line queued strip with a bare ↳ steer icon (PR #37 at 6558b60). S7 → ready. Dev 2 builds logic + working markup; UX/UI styles in the next PR.
+- 2026-12-03: code (Rust, Tauri, screen) with tests and mutation checks → review

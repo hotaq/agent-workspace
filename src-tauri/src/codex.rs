@@ -12,13 +12,13 @@
 //! its auth files, never reads its stderr, and never puts text from Codex into an error.
 
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// The Codex version whose app-server schema this module was written against.
@@ -29,6 +29,10 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 /// After a turn is stopped or times out, how long Codex has to confirm the turn ended before the process is closed
 const STOP_GRACE: Duration = Duration::from_secs(1);
+/// A steer sent right after Send waits this long at most for Codex to give the turn its id
+const STEER_ID_WAIT: Duration = Duration::from_secs(2);
+/// A reasonable limit for one steer: Codex's reply and the steer showing up in the turn (about 60 ms in the S7 probe)
+pub const STEER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Codex features we turn off; `config/read` must report each one as `false` before a thread starts.
 const FEATURES_OFF: [&str; 15] = [
@@ -62,6 +66,10 @@ pub enum CodexError {
     Busy,
     /// The conversation was closed.
     Closed,
+    /// No turn is running to steer, or the turn ended before the steer reached it (S7: the screen queues it).
+    NotRunning,
+    /// The running turn is being stopped, so it takes no steer.
+    Stopping,
     /// The turn ended without an answer; `reason` is Codex's error code (for example `usageLimitExceeded`).
     TurnFailed { reason: String },
     /// Codex answered one of our requests with a JSON-RPC error.
@@ -87,6 +95,8 @@ impl std::fmt::Display for CodexError {
             Self::Stopped => write!(f, "the answer was stopped"),
             Self::Busy => write!(f, "Codex is still answering the last message"),
             Self::Closed => write!(f, "the conversation is closed"),
+            Self::NotRunning => write!(f, "Codex is not answering a message now"),
+            Self::Stopping => write!(f, "the answer is being stopped"),
             Self::TurnFailed { reason } => write!(f, "Codex could not answer ({reason})"),
             Self::Rpc { method, code } => write!(f, "Codex refused `{method}` (error {code})"),
             Self::Unsafe(what) => write!(f, "stopped before asking Codex: {what}"),
@@ -110,6 +120,8 @@ impl CodexError {
             Self::Stopped => "stopped",
             Self::Busy => "busy",
             Self::Closed => "closed",
+            Self::NotRunning => "not_running",
+            Self::Stopping => "stopping",
             Self::TurnFailed { .. } => "turn_failed",
             Self::Rpc { .. } => "rpc",
             Self::Unsafe(_) => "unsafe",
@@ -145,9 +157,13 @@ pub struct Conversation {
     server: std::sync::Mutex<Server>,
     child: Arc<std::sync::Mutex<Child>>,
     ids: Arc<AtomicU64>,
+    /// Replies to requests sent in the middle of a turn (`turn/steer`), handed over by the reader thread
+    replies: Replies,
     thread_id: String,
     /// Starting, ending, stopping and closing a turn all change this under its one lock
     turn: Arc<std::sync::Mutex<TurnState>>,
+    /// Signalled whenever `turn` changes in a way a waiting steer cares about
+    changed: Arc<Condvar>,
     _dir: WorkDir,
 }
 
@@ -189,16 +205,24 @@ impl Conversation {
             child: server.child.clone(),
             writer: server.writer.clone().ok_or(CodexError::ProcessDied)?,
             ids: server.ids.clone(),
+            replies: server.replies.clone(),
             server: std::sync::Mutex::new(server),
             thread_id,
             turn: Arc::default(),
+            changed: Arc::default(),
             _dir: dir,
         })
     }
 
     /// Sends one message in this thread; `on_piece` gets the answer as it streams in, and the full answer
     /// (the turn's last agent message) is returned at the end.
-    pub fn send(&self, text: &str, timeout: Duration, mut on_piece: impl FnMut(&Piece)) -> Result<String, CodexError> {
+    pub fn send(&self, text: &str, timeout: Duration, on_piece: impl FnMut(&Piece)) -> Result<String, CodexError> {
+        self.send_turn(0, text, timeout, on_piece).map(|mut parts| parts.pop().unwrap_or_default())
+    }
+
+    /// [`Conversation::send`] that returns every agent message of the turn, in order (a steer starts a new one).
+    /// `label` is the caller's number for this turn; [`Conversation::steer`] returns it.
+    pub fn send_turn(&self, label: u64, text: &str, timeout: Duration, mut on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
         if text.len() > MAX_TEXT_BYTES {
             return Err(CodexError::TextTooLong);
         }
@@ -212,10 +236,11 @@ impl Conversation {
             }
             turn.count += 1;
             turn.running = turn.count;
+            turn.label = label;
             turn.id = None;
             turn.stop_asked = false;
         }
-        let _idle = EndTurnOnDrop(&self.turn);
+        let _idle = EndTurnOnDrop(&self.turn, &self.changed);
         let deadline = Instant::now() + timeout;
         let mut server = self.server.lock().map_err(|_| CodexError::Closed)?;
         let result = (|| {
@@ -227,7 +252,12 @@ impl Conversation {
                 self.interrupt(&turn_id); // stop came while turn/start was on its way
             }
             drop(turn);
-            server.answer(&turn_id, deadline, &mut on_piece)
+            self.changed.notify_all(); // a steer may be waiting for the id
+            let mut shown = |client_id: &str| {
+                self.turn.lock().unwrap().shown.insert(client_id.to_owned());
+                self.changed.notify_all();
+            };
+            server.answer(&turn_id, deadline, &mut on_piece, &mut shown)
         })();
         let turn_id = self.turn.lock().unwrap().id.take();
         // Is the turn known to be over? If not, Codex may still be working on it: close the process.
@@ -266,7 +296,7 @@ impl Conversation {
         drop(turn);
         // If Codex does not end the turn soon (it hangs, or turn/start never answered), close the process,
         // so the chat is not left busy until the turn's own timeout. One timer per turn.
-        let (state, child) = (self.turn.clone(), self.child.clone());
+        let (state, changed, child) = (self.turn.clone(), self.changed.clone(), self.child.clone());
         std::thread::spawn(move || {
             std::thread::sleep(STOP_GRACE);
             let mut turn = state.lock().unwrap();
@@ -274,6 +304,7 @@ impl Conversation {
             if turn.running == number {
                 turn.closed = true;
                 kill_and_reap(&child);
+                changed.notify_all();
             }
         });
     }
@@ -282,6 +313,86 @@ impl Conversation {
     pub fn close(&self) {
         self.turn.lock().unwrap().closed = true;
         kill_and_reap(&self.child);
+        self.changed.notify_all();
+    }
+
+    /// Adds `text` to the running turn (Codex `turn/steer`) and returns that turn's label once Codex shows it in
+    /// the turn. The turn goes on and its `send` still decides how it ends; a steer never ends it.
+    /// Errors: [`CodexError::NotRunning`] when no turn runs, or the turn ended before the steer reached it (also
+    /// when Codex accepted it but never showed it); [`CodexError::Stopping`] after [`Conversation::stop`];
+    /// [`CodexError::Timeout`] when Codex did not answer in time (it may still add the steer later).
+    pub fn steer(&self, text: &str, timeout: Duration) -> Result<u64, CodexError> {
+        if text.len() > MAX_TEXT_BYTES {
+            return Err(CodexError::TextTooLong);
+        }
+        let deadline = Instant::now() + timeout;
+        let id_deadline = (Instant::now() + STEER_ID_WAIT).min(deadline);
+        let mut turn = self.turn.lock().unwrap();
+        let number = turn.running;
+        let turn_id = loop {
+            if turn.closed {
+                return Err(CodexError::Closed);
+            }
+            if number == 0 || turn.running != number {
+                return Err(CodexError::NotRunning);
+            }
+            if turn.stop_asked {
+                return Err(CodexError::Stopping);
+            }
+            if let Some(id) = &turn.id {
+                break id.clone();
+            }
+            // turn/start is still on its way: Codex needs the turn id to take a steer
+            let left = id_deadline.checked_duration_since(Instant::now()).ok_or(CodexError::Timeout)?;
+            turn = self.changed.wait_timeout(turn, left).unwrap().0;
+        };
+        let label = turn.label;
+        let id = self.ids.fetch_add(1, SeqCst) + 1;
+        let client_id = format!("aw-steer-{id}"); // comes back as the clientId of the turn's new userMessage item
+        let (tx, reply) = mpsc::channel();
+        self.replies.lock().unwrap().insert(id, tx);
+        let msg = json!({ "id": id, "method": "turn/steer", "params": turn_steer_params(&self.thread_id, &turn_id, text, &client_id) });
+        if self.writer.send(format!("{msg}\n")).is_err() {
+            self.replies.lock().unwrap().remove(&id);
+            return Err(CodexError::ProcessDied);
+        }
+        drop(turn);
+        let reply = match reply.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(reply) => reply,
+            Err(RecvTimeoutError::Timeout) => {
+                self.replies.lock().unwrap().remove(&id);
+                return Err(CodexError::Timeout);
+            }
+            // the reader thread ended: the process is gone
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(if self.turn.lock().unwrap().closed { CodexError::Closed } else { CodexError::ProcessDied });
+            }
+        };
+        if let Some(err) = reply.get("error") {
+            // -32600 is how 0.169.0 says "no active turn" or "another turn is active": the steer missed this turn.
+            // The message text is never read (it can change, and it is Codex text).
+            return Err(match err["code"].as_i64() {
+                Some(-32600) => CodexError::NotRunning,
+                code => CodexError::Rpc { method: "turn/steer", code: code.unwrap_or(0) },
+            });
+        }
+        if reply["result"]["turnId"] != turn_id.as_str() {
+            return Err(CodexError::Protocol("turn/steer answered for another turn"));
+        }
+        let mut turn = self.turn.lock().unwrap();
+        loop {
+            if turn.shown.contains(&client_id) {
+                return Ok(label);
+            }
+            if turn.closed {
+                return Err(CodexError::Closed);
+            }
+            if turn.running != number {
+                return Err(CodexError::NotRunning); // ended before Codex showed the steer: it was not used
+            }
+            let left = deadline.checked_duration_since(Instant::now()).ok_or(CodexError::Timeout)?;
+            turn = self.changed.wait_timeout(turn, left).unwrap().0;
+        }
     }
 
     fn interrupt(&self, turn_id: &str) {
@@ -340,14 +451,18 @@ struct TurnState {
     count: u64,
     /// Number of the running turn, 0 when idle (one turn at a time)
     running: u64,
+    /// The caller's number for the running turn ([`Conversation::send_turn`])
+    label: u64,
     /// The running turn's id, once Codex has given it
     id: Option<String>,
     stop_asked: bool,
     closed: bool,
+    /// Client ids of the steers Codex has shown in a turn (each id is used once, so it is never cleared)
+    shown: HashSet<String>,
 }
 
-/// Marks the turn as ended when `send` returns, however it returns.
-struct EndTurnOnDrop<'a>(&'a std::sync::Mutex<TurnState>);
+/// Marks the turn as ended when `send` returns, however it returns, and wakes any waiting steer.
+struct EndTurnOnDrop<'a>(&'a std::sync::Mutex<TurnState>, &'a Condvar);
 
 impl Drop for EndTurnOnDrop<'_> {
     fn drop(&mut self) {
@@ -355,8 +470,12 @@ impl Drop for EndTurnOnDrop<'_> {
             turn.running = 0;
             turn.id = None;
         }
+        self.1.notify_all();
     }
 }
+
+/// Request id → the caller waiting for that reply
+type Replies = Arc<Mutex<HashMap<u64, Sender<Value>>>>;
 
 // ---- requests (shapes from codex-schema/0.169.0) ----
 
@@ -401,6 +520,15 @@ fn turn_start_params(thread_id: &str, text: &str) -> Value {
 
 fn turn_interrupt_params(thread_id: &str, turn_id: &str) -> Value {
     json!({ "threadId": thread_id, "turnId": turn_id })
+}
+
+fn turn_steer_params(thread_id: &str, turn_id: &str, text: &str, client_id: &str) -> Value {
+    json!({
+        "threadId": thread_id,
+        "expectedTurnId": turn_id, // Codex refuses the steer if another turn (or none) is running
+        "input": [{ "type": "text", "text": text }],
+        "clientUserMessageId": client_id,
+    })
 }
 
 /// Command-line settings for every app-server we start.
@@ -512,6 +640,8 @@ struct Server {
     ids: Arc<AtomicU64>,
     /// Notifications that arrived while waiting for a response
     pending: VecDeque<Value>,
+    /// Replies the reader thread hands straight to a waiting caller instead of `lines`
+    replies: Replies,
 }
 
 impl Server {
@@ -531,14 +661,25 @@ impl Server {
         // can never block the caller past the deadline; Drop then kills it, which ends both threads.
         let stdout = child.stdout.take().expect("stdout is piped");
         let (tx, lines) = mpsc::channel();
+        let replies: Replies = Arc::default();
+        let routes = replies.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
                 let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
+                // a reply someone registered for (a steer): straight to it, even when no turn loop reads `lines`
+                if value.get("method").is_none() {
+                    let waiting = value.get("id").and_then(Value::as_u64).and_then(|id| routes.lock().unwrap().remove(&id));
+                    if let Some(waiting) = waiting {
+                        let _ = waiting.send(value);
+                        continue;
+                    }
+                }
                 if tx.send(value).is_err() {
                     break;
                 }
             }
+            routes.lock().unwrap().clear(); // the process is gone: waiting callers see the channel close
         });
         let mut stdin = child.stdin.take().expect("stdin is piped");
         let (writer, to_write) = mpsc::channel::<String>();
@@ -550,7 +691,7 @@ impl Server {
             }
         });
         let child = Arc::new(std::sync::Mutex::new(child));
-        Ok(Self { child, writer: Some(writer), lines, ids: Arc::new(AtomicU64::new(0)), pending: VecDeque::new() })
+        Ok(Self { child, writer: Some(writer), lines, ids: Arc::new(AtomicU64::new(0)), pending: VecDeque::new(), replies })
     }
 
     fn send(&mut self, msg: Value) -> Result<(), CodexError> {
@@ -613,10 +754,17 @@ impl Server {
         check_config(&read)
     }
 
-    /// Waits for turn `turn_id` to finish, passing its answer pieces on; the answer is the turn's last agent
-    /// message. Events of other turns (a stopped or timed-out one finishing late) are skipped.
-    fn answer(&mut self, turn_id: &str, deadline: Instant, on_piece: &mut impl FnMut(&Piece)) -> Result<String, CodexError> {
-        let mut last = None;
+    /// Waits for turn `turn_id` to finish, passing its answer pieces on; the answer is the turn's agent messages
+    /// in order (one, or more after a steer). `on_shown` gets the client id of each steer Codex shows in the turn.
+    /// Events of other turns (a stopped or timed-out one finishing late) are skipped.
+    fn answer(
+        &mut self,
+        turn_id: &str,
+        deadline: Instant,
+        on_piece: &mut impl FnMut(&Piece),
+        on_shown: &mut impl FnMut(&str),
+    ) -> Result<Vec<String>, CodexError> {
+        let mut parts = vec![];
         loop {
             if Instant::now() >= deadline {
                 return Err(CodexError::Timeout); // also when the queue below is never empty
@@ -635,7 +783,12 @@ impl Server {
                     }
                 }
                 Some("item/completed") if params["item"]["type"] == "agentMessage" => {
-                    last = params["item"]["text"].as_str().map(String::from);
+                    parts.extend(params["item"]["text"].as_str().map(String::from));
+                }
+                Some("item/started") if params["item"]["type"] == "userMessage" => {
+                    if let Some(client_id) = params["item"]["clientId"].as_str() {
+                        on_shown(client_id);
+                    }
                 }
                 Some("turn/completed") => {
                     let turn = &params["turn"];
@@ -643,7 +796,7 @@ impl Server {
                         return Err(CodexError::Stopped);
                     }
                     if turn["status"] == "completed" {
-                        return last.ok_or(CodexError::Protocol("the turn finished without an answer"));
+                        return if parts.is_empty() { Err(CodexError::Protocol("the turn finished without an answer")) } else { Ok(parts) };
                     }
                     let reason = code_word(&turn["error"]["codexErrorInfo"]).or_else(|| code_word(&turn["status"]));
                     return Err(CodexError::TurnFailed { reason: reason.unwrap_or_else(|| "unknown".into()) });
@@ -656,7 +809,7 @@ impl Server {
     /// After an interrupt: true when Codex confirms turn `turn_id` ended before `deadline`.
     fn ended(&mut self, turn_id: &str, deadline: Instant) -> bool {
         matches!(
-            self.answer(turn_id, deadline, &mut |_| {}),
+            self.answer(turn_id, deadline, &mut |_| {}, &mut |_| {}),
             Ok(_) | Err(CodexError::Stopped | CodexError::TurnFailed { .. } | CodexError::Protocol(_))
         )
     }
@@ -815,6 +968,265 @@ mod tests {
         let turn = std::thread::spawn(move || chat.send("slow please", SHORT, |_| { let _ = first.send(()); }));
         got_first.recv_timeout(SHORT).expect("a first piece");
         turn
+    }
+
+    // ---- steer (S7): the cases from docs/stories/S7-queue-steer.md "Logic notes", on the fake app-server ----
+
+    /// A slow turn labelled `label`, on another thread; returns once its first piece arrived
+    fn slow_turn_as(chat: &Arc<Conversation>, label: u64) -> std::thread::JoinHandle<Result<Vec<String>, CodexError>> {
+        let (first, got_first) = mpsc::channel();
+        let chat = chat.clone();
+        let turn = std::thread::spawn(move || chat.send_turn(label, "slow please", SHORT, |_| { let _ = first.send(()); }));
+        got_first.recv_timeout(SHORT).expect("a first piece");
+        turn
+    }
+
+    #[test]
+    fn a_steer_joins_the_running_turn_and_its_answer_is_a_new_part() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let turn = slow_turn_as(&chat, 7);
+        let asked = Instant::now();
+        assert_eq!(chat.steer("go left", SHORT), Ok(7)); // the caller's number of the running turn
+        assert!(asked.elapsed() < Duration::from_secs(2), "woken when shown, not at the deadline: {:?}", asked.elapsed());
+        let parts = turn.join().unwrap().unwrap();
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert!(parts[0].starts_with("tick"), "{parts:?}"); // the answer before the steer is kept
+        assert_eq!(parts[1], "steered: go left");
+        assert_eq!(chat.send("and now?", SHORT, |_| {}).unwrap(), "Turn 2. Before this you said: slow please"); // a normal turn after
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn two_steers_in_a_row_both_reach_the_turn() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let turn = slow_turn_as(&chat, 1);
+        let other = { let chat = chat.clone(); std::thread::spawn(move || chat.steer("one", SHORT)) };
+        assert_eq!(chat.steer("two", SHORT), Ok(1));
+        assert_eq!(other.join().unwrap(), Ok(1));
+        let parts = turn.join().unwrap().unwrap();
+        assert!(parts[1] == "steered: one + two" || parts[1] == "steered: two + one", "{parts:?}");
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn send_keeps_returning_the_last_agent_message() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let (first, got_first) = mpsc::channel();
+        let turn = { let chat = chat.clone(); std::thread::spawn(move || chat.send("slow please", SHORT, |_| { let _ = first.send(()); })) };
+        got_first.recv_timeout(SHORT).unwrap();
+        chat.steer("go left", SHORT).unwrap();
+        assert_eq!(turn.join().unwrap().unwrap(), "steered: go left");
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn no_steer_without_a_running_turn() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        assert_eq!(chat.steer("hello?", SHORT), Err(CodexError::NotRunning));
+        chat.send("what time is it?", SHORT, |_| {}).unwrap();
+        assert_eq!(chat.steer("too late", SHORT), Err(CodexError::NotRunning)); // the turn is over
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn a_steer_after_stop_is_refused_and_stop_wins() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let turn = slow_turn_as(&chat, 1);
+        chat.turn.lock().unwrap().stop_asked = true; // as if Stop was pressed and Codex has not ended the turn yet
+        assert_eq!(chat.steer("also this", SHORT), Err(CodexError::Stopping)); // never sent: the fake would accept it
+        chat.turn.lock().unwrap().stop_asked = false;
+        chat.stop();
+        // stop was asked: refused at once (or the turn already ended), never sent as a steer
+        assert!(matches!(chat.steer("also this", SHORT), Err(CodexError::Stopping | CodexError::NotRunning)));
+        assert_eq!(turn.join().unwrap(), Err(CodexError::Stopped));
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn the_turn_ending_before_the_steer_arrives_is_not_running() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let turn = slow_turn_as(&chat, 1);
+        assert_eq!(chat.steer("ends first", SHORT), Err(CodexError::NotRunning)); // Codex: -32600 "no active turn"
+        assert_eq!(turn.join().unwrap().unwrap().len(), 1);
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn a_reply_after_the_turn_ended_still_reaches_the_steer() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let turn = slow_turn_as(&chat, 1);
+        // accepted, but only after the turn ended and with no item: Codex did not use it
+        assert_eq!(chat.steer("late reply", SHORT), Err(CodexError::NotRunning));
+        turn.join().unwrap().unwrap();
+        // the late reply did not land in the next turn's way
+        assert_eq!(chat.send("and now?", SHORT, |_| {}).unwrap(), "Turn 2. Before this you said: slow please");
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn an_accepted_steer_that_never_shows_is_not_running() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let turn = slow_turn_as(&chat, 1);
+        let asked = Instant::now();
+        assert_eq!(chat.steer("no echo", SHORT), Err(CodexError::NotRunning));
+        assert!(asked.elapsed() < Duration::from_secs(2), "woken when the turn ended: {:?}", asked.elapsed());
+        turn.join().unwrap().unwrap();
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn a_steer_waits_for_its_own_item_not_an_earlier_steers() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let turn = slow_turn_as(&chat, 1);
+        assert_eq!(chat.steer("go left", SHORT), Ok(1)); // shown: its clientId is in the turn
+        // accepted but never shown: an earlier steer's item must not count for it
+        assert_eq!(chat.steer("no echo", SHORT), Err(CodexError::NotRunning));
+        turn.join().unwrap().unwrap();
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn a_steer_returns_when_shown_while_the_turn_goes_on() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let turn = slow_turn_as(&chat, 1);
+        let asked = Instant::now();
+        assert_eq!(chat.steer("take your time", SHORT), Ok(1));
+        assert!(asked.elapsed() < Duration::from_secs(1), "the turn runs 2 s more: {:?}", asked.elapsed());
+        assert_eq!(chat.turn.lock().unwrap().running, 1); // still running
+        turn.join().unwrap().unwrap();
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn a_steer_reply_for_another_turn_is_a_protocol_error() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let turn = slow_turn_as(&chat, 1);
+        assert!(matches!(chat.steer("other turn", SHORT), Err(CodexError::Protocol(_))));
+        chat.stop();
+        assert_eq!(turn.join().unwrap(), Err(CodexError::Stopped));
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn a_steer_with_no_reply_times_out_and_the_turn_goes_on() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let turn = slow_turn_as(&chat, 1);
+        let asked = Instant::now();
+        assert_eq!(chat.steer("no reply", Duration::from_millis(300)), Err(CodexError::Timeout));
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        assert!(chat.replies.lock().unwrap().is_empty()); // a reply that comes later goes nowhere
+        chat.stop(); // the turn was not touched by the steer
+        assert_eq!(turn.join().unwrap(), Err(CodexError::Stopped));
+        assert!(chat.send("again", SHORT, |_| {}).is_ok());
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn another_codex_error_is_rpc_without_codex_text() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let turn = slow_turn_as(&chat, 1);
+        let err = chat.steer("odd error", SHORT).unwrap_err();
+        assert_eq!(err, CodexError::Rpc { method: "turn/steer", code: -32603 });
+        assert!(!err.to_string().contains("SECRET"));
+        chat.stop();
+        assert_eq!(turn.join().unwrap(), Err(CodexError::Stopped));
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn a_steer_waits_for_the_turn_id() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let turn = { let chat = chat.clone(); std::thread::spawn(move || chat.send_turn(3, "late id please", SHORT, |_| {})) };
+        // the turn is running but turn/start answers only after 0.5 s
+        fake.wait_until(|| chat.turn.lock().unwrap().running != 0);
+        assert!(chat.turn.lock().unwrap().id.is_none());
+        let asked = Instant::now();
+        assert_eq!(chat.steer("go left", SHORT), Ok(3));
+        assert!(asked.elapsed() < Duration::from_millis(1500), "woken by the id, not at the 2 s limit: {:?}", asked.elapsed());
+        assert_eq!(turn.join().unwrap().unwrap()[1], "steered: go left");
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn a_turn_id_that_never_comes_times_out_the_steer() {
+        let fake = Fake::new("start_hang");
+        let chat = start(&fake);
+        let turn = { let chat = chat.clone(); std::thread::spawn(move || chat.send("hi", Duration::from_secs(4), |_| {})) };
+        fake.wait_until(|| chat.turn.lock().unwrap().running != 0);
+        let asked = Instant::now();
+        assert_eq!(chat.steer("go left", SHORT), Err(CodexError::Timeout));
+        assert!(asked.elapsed() < STEER_ID_WAIT + Duration::from_millis(500), "{:?}", asked.elapsed());
+        chat.close();
+        assert_eq!(turn.join().unwrap(), Err(CodexError::Closed));
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn codex_dying_on_a_steer_ends_the_steer_and_the_turn() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let turn = slow_turn_as(&chat, 1);
+        assert!(matches!(chat.steer("die", SHORT), Err(CodexError::ProcessDied | CodexError::Closed)));
+        assert!(matches!(turn.join().unwrap(), Err(CodexError::ProcessDied | CodexError::Closed)));
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn close_ends_a_waiting_steer_at_once() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let turn = slow_turn_as(&chat, 1);
+        let steer = { let chat = chat.clone(); std::thread::spawn(move || chat.steer("no reply", SHORT)) };
+        std::thread::sleep(Duration::from_millis(100)); // the steer is waiting for its reply
+        let asked = Instant::now();
+        chat.close();
+        assert_eq!(steer.join().unwrap(), Err(CodexError::Closed));
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        assert_eq!(turn.join().unwrap(), Err(CodexError::Closed));
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn a_steer_longer_than_the_limit_is_refused_before_codex() {
+        let fake = Fake::new("ok");
+        let chat = start(&fake);
+        let turn = slow_turn_as(&chat, 1);
+        assert_eq!(chat.steer(&"a".repeat(MAX_TEXT_BYTES + 1), SHORT), Err(CodexError::TextTooLong));
+        chat.stop();
+        assert_eq!(turn.join().unwrap(), Err(CodexError::Stopped));
+        drop(chat);
+        fake.assert_none_running();
     }
 
     #[test]
@@ -1117,7 +1529,10 @@ mod tests {
         assert!(enums(&start["definitions"]["SandboxMode"]).contains(&"read-only".into()));
         assert!(enums(&start["definitions"]["AskForApproval"]).contains(&"never".into()));
         assert_fits(&turn_interrupt_params("t1", "u1"), &schema("v2/TurnInterruptParams.json"));
-        for m in ["initialize", "account/read", "config/read", "thread/start", "turn/start", "turn/interrupt"] {
+        let steer = turn_steer_params("t1", "u1", "go left", "aw-steer-9");
+        assert_fits(&steer, &schema("v2/TurnSteerParams.json"));
+        assert_fits(&steer["input"][0], &schema("v2/TurnSteerParams.json")["definitions"]["UserInput"]["oneOf"][0]);
+        for m in ["initialize", "account/read", "config/read", "thread/start", "turn/start", "turn/interrupt", "turn/steer"] {
             assert!(methods("ClientRequest.json").contains(&m.into()), "{m}");
         }
         assert!(methods("ClientNotification.json").contains(&"initialized".into()));
@@ -1175,6 +1590,13 @@ mod tests {
             assert!(delta.as_array().unwrap().contains(&json!(field)), "{field}");
         }
         assert!(schema("v2/ItemCompletedNotification.json")["required"].as_array().unwrap().contains(&json!("turnId")));
+        // S7: a steer is matched by the clientId of the userMessage item that item/started reports
+        let started = schema("v2/ItemStartedNotification.json");
+        assert!(started["required"].as_array().unwrap().contains(&json!("turnId")));
+        let user = started["definitions"]["ThreadItem"]["oneOf"].as_array().unwrap().iter()
+            .find(|o| o["properties"]["type"]["enum"][0] == "userMessage").unwrap().clone();
+        assert!(user["properties"].get("clientId").is_some());
+        assert!(schema("v2/TurnSteerResponse.json")["required"].as_array().unwrap().contains(&json!("turnId")));
         assert!(done["definitions"]["TurnError"]["required"].as_array().unwrap().contains(&json!("message")));
         // `mcp_servers` is not a typed field: Config allows extra keys, and 0.169.0 puts the servers there
         assert_eq!(schema("v2/ConfigReadResponse.json")["definitions"]["Config"]["additionalProperties"], json!(true));

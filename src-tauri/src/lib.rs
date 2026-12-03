@@ -41,6 +41,7 @@ pub fn app<R: Runtime>(builder: tauri::Builder<R>, codex: &str) -> tauri::Builde
         .invoke_handler(tauri::generate_handler![
         chat::chat_start,
         chat::chat_send,
+        chat::chat_steer,
         chat::chat_stop,
         chat::chat_close
     ])

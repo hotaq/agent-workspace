@@ -1,7 +1,8 @@
-// The chat screen (spec.md, direction "1 เธรด"). The state machine is in docs/stories/S4-chat-screen.md.
+// The chat screen (spec.md, direction "1 เธรด"). The state machine is in docs/stories/S4-chat-screen.md;
+// queue and steer while Codex answers (S7, option B) in docs/stories/S7-queue-steer.md.
 // Codex text is always rendered as React text, never as HTML.
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type Answer, type Api, type ErrorPayload, type PiecePayload, MAX_TEXT_BYTES, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText } from "./chat.ts";
+import { type Answer, type Api, type ErrorPayload, type PiecePayload, type Seg, MAX_TEXT_BYTES, addPiece, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText } from "./chat.ts";
 import { Copy } from "./Copy.tsx";
 import { Markdown } from "./markdown.tsx";
 
@@ -10,9 +11,8 @@ type TurnState = "waiting" | "stream" | "done" | "stopped" | "error";
 export type Turn = {
   id: number;
   you: string;
-  /** The answer so far; a new `item` starts a new paragraph */
-  text: string;
-  item: string | null;
+  /** The answer so far, one part per Codex agent message (a new `item` starts a new paragraph), and your steers where you sent them */
+  segs: Seg[];
   state: TurnState;
   /** Error kind, when `state` is "error" */
   kind?: string;
@@ -28,6 +28,15 @@ const FOLLOW_PX = 48;
 /** Height of the stuck question bar before it was ever measured (one line, app.css .ask) */
 const ASK_PX = 34;
 
+const STEER_LABEL = "แทรกเข้าไปในคำตอบนี้ (Enter)";
+const STEER_ICON = (
+  <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 3v6.5a2.5 2.5 0 0 0 2.5 2.5H14M10.5 8.5L14 12l-3.5 3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+);
+const STOP_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" fill="currentColor" /></svg>;
+/** Shown under the box when text came back into it (S7 spec 4) */
+const NOTICE = { queue_back: "ข้อความที่รอส่งกลับมาอยู่ในกล่องแล้ว", steer_back: "แทรกไม่ได้ ข้อความกลับมาอยู่ในกล่องแล้ว" } as const;
+type Notice = keyof typeof NOTICE | null;
+
 const STATUS: Record<Phase, string> = { starting: "กำลังเปิด", start_error: "เปิดไม่ได้", ready: "พร้อม", working: "กำลังทำงาน" };
 
 export function App({ api }: { api: Api }) {
@@ -41,6 +50,11 @@ export function App({ api }: { api: Api }) {
   const [startedAt, setStartedAt] = useState(() => Date.now());
   /** The turn whose question scrolled out of view above the text you read (it sticks under the header) */
   const [reading, setReading] = useState<number | null>(null);
+  /** The one queued message (S7): sent by itself after `done`; back in the box after any other ending */
+  const [queue, setQueueState] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice>(null);
+  /** Said by the status line to screen readers ("ต่อคิวแล้ว") */
+  const [said, setSaid] = useState("");
 
   // Refs hold what event handlers must read right away (before React renders again)
   const phaseRef = useRef<Phase>("starting");
@@ -58,10 +72,35 @@ export function App({ api }: { api: Api }) {
   const main = useRef<HTMLElement>(null);
   const startAction = useRef<HTMLButtonElement>(null);
   const askHeight = useRef(ASK_PX);
+  const queueRef = useRef<string | null>(null);
+  /** Steers sent and not settled yet, by key: the turn they joined and their text */
+  const steers = useRef(new Map<number, { id: number; text: string }>());
+  const nextSteer = useRef(0);
+  /** How the last turn ended: a queued message waits for `done` and for that turn's steers to settle */
+  const ended = useRef<{ id: number; done: boolean } | null>(null);
+  const queuedSend = useRef<number | null>(null); // the turn the queue sent
 
   const setPhase = (p: Phase) => {
     phaseRef.current = p;
     setPhaseState(p);
+  };
+  const setQueue = (q: string | null) => {
+    queueRef.current = q === "" ? null : q;
+    setQueueState(queueRef.current);
+  };
+  /** Text that comes back goes in front of what the box holds (the older text first) */
+  const backToBox = (back: string) => setText((cur) => joinBack(back, cur, "\n\n"));
+  const updateTurn = (id: number, change: (t: Turn) => Turn | null) =>
+    setTurns((ts) => ts.flatMap((t) => (t.id !== id ? [t] : (change(t) ?? []))));
+
+  /** After `done`, once no steer of that turn is in flight: send the queued message as the next turn */
+  const flushQueue = () => {
+    const q = queueRef.current;
+    const last = ended.current;
+    if (q === null || !last?.done || phaseRef.current !== "ready") return;
+    if ([...steers.current.values()].some((s) => s.id === last.id)) return;
+    setQueue(null);
+    if (!send(q, false, false, true)) backToBox(q);
   };
 
   const start = () => {
@@ -86,19 +125,33 @@ export function App({ api }: { api: Api }) {
     ).finally(() => (starting.current = false));
   };
 
-  const finish = (id: number, outcome: { full: string } | { error: ErrorPayload }, turn: number | undefined) => {
+  const finish = (id: number, outcome: { parts: string[] } | { error: ErrorPayload }, turn: number | undefined) => {
     if (turn !== undefined) lastEnded.current = Math.max(lastEnded.current, turn);
     if (currentRef.current !== id) return;
     currentRef.current = null;
     const stopAsked = stopping.current;
     stopping.current = false;
-    const update = (change: (t: Turn) => Turn | null) =>
-      setTurns((ts) => ts.flatMap((t) => (t.id !== id ? [t] : (change(t) ?? []))));
-    if ("full" in outcome) {
-      update((t) => ({ ...t, state: "done", text: t.text === outcome.full ? t.text : outcome.full }));
+    const update = (change: (t: Turn) => Turn | null) => updateTurn(id, change);
+    const fromQueue = queuedSend.current === id;
+    queuedSend.current = null;
+    if ("parts" in outcome) {
+      // S7: one part per agent message; a steer starts a new one, so the whole answer stays (not only the last message)
+      update((t) => ({ ...t, state: "done", segs: applyParts(t.segs, outcome.parts) }));
+      ended.current = { id, done: true };
+      setPhase("ready");
+      flushQueue();
+      return;
     } else {
       const kind = outcome.error?.kind ?? "internal";
       if (kind === "closed" && closing.current) return; // we closed it ourselves
+      ended.current = { id, done: false };
+      const q = queueRef.current;
+      if (q !== null && kind !== "busy") {
+        // Stop, timeout, a failed turn or a closed Codex: the queued message is never sent by itself; back in the box
+        setQueue(null);
+        backToBox(q);
+        setNotice("queue_back");
+      }
       if (kind === "closed" && retryText.current !== null && !stopAsked && !gotPiece.current) {
         // "Send again" after a timeout, but Rust had closed Codex: start it again, then send the same text once.
         // Not after Stop, not once text came (the turn ends as usual), and the send after the start is a plain one.
@@ -113,8 +166,11 @@ export function App({ api }: { api: Api }) {
       else if (kind === "busy") {
         let back = "";
         update((t) => ((back = t.you), null));
-        setText((cur) => (cur === "" ? back : `${back}\n${cur}`));
-        setBusy(true);
+        if (fromQueue) setQueue(joinBack(back, queueRef.current ?? "", "\n")); // the strip keeps waiting
+        else {
+          setText((cur) => (cur === "" ? back : `${back}\n${cur}`));
+          setBusy(true);
+        }
       } else {
         if (kind === "text_too_long") update((t) => (setText((cur) => (cur === "" ? t.you : cur)), t));
         update((t) => ({ ...t, state: "error", kind }));
@@ -123,25 +179,70 @@ export function App({ api }: { api: Api }) {
     setPhase("ready");
   };
 
-  const send = (message: string, retry = false, restarted = false) => {
+  const send = (message: string, retry = false, restarted = false, queued = false) => {
     if (phaseRef.current !== "ready" || message.trim() === "" || byteLength(message) > MAX_TEXT_BYTES) return false;
     const id = ++nextId.current;
     currentRef.current = id;
+    queuedSend.current = queued ? id : null;
+    ended.current = null;
     stopping.current = false;
     setPhase("working");
     setBusy(false);
+    setNotice(null);
+    setSaid("");
     gotPiece.current = false;
     retryText.current = retry ? message : null;
-    setTurns((ts) => [...ts, { id, you: message, text: "", item: null, state: "waiting", sentAt: Date.now(), restarted }]);
+    setTurns((ts) => [...ts, { id, you: message, segs: [], state: "waiting", sentAt: Date.now(), restarted }]);
     setNow(Date.now());
     followRef.current = true;
     setFollow(true);
     if (document.activeElement !== box.current) box.current?.focus(); // never left on Stop (spec 7)
     api.invoke<Answer>("chat_send", { text: message }).then(
-      (answer) => finish(id, { full: answer.text }, answer.turn),
+      (answer) => finish(id, { parts: answer.parts ?? [answer.text] }, answer.turn),
       (error: ErrorPayload) => finish(id, { error }, error?.turn),
     );
     return true;
+  };
+
+  /** S7 steer: adds the message to the running turn (Codex `turn/steer`); the block shows where the answer was */
+  const steer = (message: string) => {
+    const id = currentRef.current;
+    if (phaseRef.current !== "working" || id === null || stopping.current) return false;
+    if (message.trim() === "" || byteLength(message) > MAX_TEXT_BYTES) return false;
+    const key = ++nextSteer.current;
+    steers.current.set(key, { id, text: message });
+    setNotice(null);
+    setSaid("");
+    updateTurn(id, (t) => ({ ...t, segs: [...t.segs, { kind: "steer", key, text: message, pending: true }] }));
+    followRef.current = true;
+    setFollow(true);
+    api.invoke("chat_steer", { text: message }).then(
+      () => steered(key, null),
+      (e: ErrorPayload) => steered(key, e?.kind ?? "internal"),
+    );
+    return true;
+  };
+
+  const steered = (key: number, kind: string | null) => {
+    const s = steers.current.get(key);
+    if (!s) return;
+    steers.current.delete(key);
+    if (kind === null) {
+      updateTurn(s.id, (t) => ({ ...t, segs: t.segs.map((g) => (g.kind === "steer" && g.key === key ? { ...g, pending: false } : g)) }));
+    } else {
+      updateTurn(s.id, (t) => ({ ...t, segs: t.segs.filter((g) => !(g.kind === "steer" && g.key === key)) }));
+      const running = currentRef.current === s.id;
+      const done = ended.current?.id === s.id && ended.current.done;
+      if (kind === "not_running" && (running || done)) {
+        // the turn was ending: the steer goes first in the queue and is sent as the next turn after `done`
+        setQueue(joinBack(s.text, queueRef.current ?? "", "\n"));
+      } else {
+        // Stop won, the turn failed, or Codex refused it: back in the box, never dropped
+        backToBox(s.text);
+        if (kind !== "not_running" && kind !== "stopping" && (running || done)) setNotice("steer_back");
+      }
+    }
+    flushQueue();
   };
 
   const stop = () => {
@@ -157,8 +258,7 @@ export function App({ api }: { api: Api }) {
     setTurns((ts) =>
       ts.map((t) => {
         if (t.id !== id || (t.state !== "waiting" && t.state !== "stream")) return t;
-        const gap = t.item !== null && t.item !== p.item && t.text !== "" ? "\n\n" : "";
-        return { ...t, state: "stream", item: p.item, text: t.text + gap + p.text };
+        return { ...t, state: "stream", segs: addPiece(t.segs, p.item, p.text) };
       }),
     );
   };
@@ -296,27 +396,64 @@ export function App({ api }: { api: Api }) {
   const canType = phase === "ready" || working;
   const tooLong = byteLength(text) > MAX_TEXT_BYTES;
   const canSend = phase === "ready" && text.trim() !== "" && !tooLong;
+  const hasText = text.trim() !== "";
   const sendFromBox = () => {
     if (canSend && send(text)) setText("");
   };
+  const steerFromBox = () => {
+    if (!tooLong && steer(text)) setText("");
+  };
+  /** Tab while Codex answers and the box has text: the text joins the one queued message on a new line */
+  const queueFromBox = () => {
+    if (!working || !hasText) return false;
+    const q = joinBack(queueRef.current ?? "", text, "\n");
+    if (byteLength(q) > MAX_TEXT_BYTES) return false;
+    setQueue(q);
+    setText("");
+    setNotice(null);
+    setSaid("ต่อคิวแล้ว");
+    return true;
+  };
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== "Enter" || e.shiftKey) return;
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return; // Enter that confirms Thai IME text
+    const composing = e.nativeEvent.isComposing || e.keyCode === 229; // Enter or Tab that confirms Thai IME text
+    if (e.key === "Tab") {
+      // only while Codex answers and the box has text; otherwise (and Shift+Tab always) focus moves as usual
+      if (!e.shiftKey && !composing && queueFromBox()) e.preventDefault();
+      return;
+    }
+    if (e.key !== "Enter" || e.shiftKey || composing) return;
     e.preventDefault();
-    sendFromBox();
+    if (working) steerFromBox();
+    else sendFromBox();
+  };
+  const editQueue = () => {
+    const q = queueRef.current;
+    if (q === null) return;
+    setQueue(null);
+    backToBox(q);
+    box.current?.focus();
+  };
+  const steerQueue = () => {
+    const q = queueRef.current;
+    if (q !== null && steer(q)) setQueue(null);
+  };
+  const dropQueue = () => {
+    setQueue(null);
+    box.current?.focus();
   };
 
   const startError = phase === "start_error" && (
     <ErrorBox kind={startKind} canAct onAct={() => latest.current.start()} actionRef={startAction} />
   );
   const blank = turns.length === 0;
+  const steerHint = working && hasText && !tooLong; // S7 risk 2: the one key hint the gray theme shows
   const asked = reading === null ? undefined : turns.find((t) => t.id === reading);
 
   return (
     <>
       <header>
         <h1>agent-workspace</h1>
-        <p className="status label" role="status" data-phase={phase}>Codex · {STATUS[phase]}</p>
+        <p className="status label" role="status" data-phase={phase}>Codex · {STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
         {asked && <div className="ask" aria-hidden="true"><p>{asked.you}</p></div>}
       </header>
       <main ref={main} onScroll={onScroll}>
@@ -353,6 +490,17 @@ export function App({ api }: { api: Api }) {
             <button className="jump" type="button" onClick={jump}>↓ ไปคำตอบล่าสุด</button>
           </div>
         )}
+        {queue !== null && (
+          <div className="queued" role="group" aria-label="ข้อความที่รอส่ง">
+            <button className="q-edit" type="button" title="คลิกเพื่อแก้" aria-label={`แก้ข้อความที่รอส่ง: ${queue}`} onClick={editQueue}>
+              <span className="q-label">รอส่ง · </span>{queue}
+            </button>
+            <button className="q-act" type="button" aria-label={STEER_LABEL} title={STEER_LABEL} disabled={!working} onClick={steerQueue}>{STEER_ICON}</button>
+            <button className="q-x" type="button" aria-label="ลบข้อความที่รอส่ง" onClick={dropQueue}>
+              <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.8" /></svg>
+            </button>
+          </div>
+        )}
         <div className={canType ? "box" : "box off"}>
           <label className="sr" htmlFor="box">ถึง Codex</label>
           <textarea
@@ -362,16 +510,19 @@ export function App({ api }: { api: Api }) {
             value={text}
             disabled={!canType}
             aria-describedby="hint"
-            placeholder={phase === "starting" ? "รอ Codex เปิดเสร็จ" : phase === "start_error" ? "ส่งได้เมื่อเปิด Codex สำเร็จ" : "ถาม Codex"}
+            placeholder={phase === "starting" ? "รอ Codex เปิดเสร็จ" : phase === "start_error" ? "ส่งได้เมื่อเปิด Codex สำเร็จ" : working ? "ถาม Codex · Enter แทรก" : "ถาม Codex"}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={onKeyDown}
           />
-          {working ? (
+          {working && hasText ? (
+            <>
+              <button className="btn stop soft" type="button" aria-label="หยุด (Esc)" title="หยุด (Esc)" onClick={stop}>{STOP_ICON}</button>
+              <button className="btn steer-btn" type="button" aria-label={STEER_LABEL} title={`${STEER_LABEL} · Tab ต่อคิว`} disabled={tooLong} onClick={steerFromBox}>{STEER_ICON}</button>
+            </>
+          ) : working ? (
             <>
               <span className="spin" aria-hidden="true" />
-              <button className="btn stop" type="button" aria-label="หยุด (Esc)" title="หยุด (Esc)" onClick={stop}>
-                <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" fill="currentColor" /></svg>
-              </button>
+              <button className="btn stop" type="button" aria-label="หยุด (Esc)" title="หยุด (Esc)" onClick={stop}>{STOP_ICON}</button>
             </>
           ) : (
             <button className="btn send" type="button" aria-label="ส่ง (Enter)" title="ส่ง (Enter) · Shift+Enter ขึ้นบรรทัดใหม่" disabled={!canSend} onClick={sendFromBox}>
@@ -379,10 +530,12 @@ export function App({ api }: { api: Api }) {
             </button>
           )}
         </div>
-        <p className={tooLong || busy ? "hint" : "hint sr"} id="hint">
+        <p className={tooLong || busy || notice || steerHint ? "hint" : "hint sr"} id="hint">
           {tooLong ? "ข้อความยาวเกินไป ลองตัดให้สั้นลง"
             : busy ? "Codex ยังตอบรอบก่อนอยู่ ส่งได้เมื่อตอบเสร็จ"
-            : working ? <>Esc หยุด<span> · พิมพ์ข้อความถัดไปรอไว้ได้</span></>
+            : notice ? NOTICE[notice]
+            : steerHint ? <>Enter แทรกเข้าไปในคำตอบนี้ · <span className="key">Tab</span> ต่อคิวไว้ส่งทีหลัง</>
+            : working ? <>Esc หยุด<span> · Enter แทรก · Tab ต่อคิว</span></>
             : <>Enter ส่ง<span> · Shift+Enter ขึ้นบรรทัดใหม่</span></>}
         </p>
       </footer>
@@ -393,14 +546,28 @@ export function App({ api }: { api: Api }) {
 /** One turn. Memoized: a piece re-renders only the running turn, not the whole list. */
 const TurnView = memo(function TurnView({ turn: t, now, canAct, onAct, onOpen }: { turn: Turn; now: number; canAct: boolean; onAct: (t: Turn) => void; onOpen: (url: string) => void }) {
   const streaming = t.state === "stream";
+  const text = answerText(t.segs); // Copy copies Codex's text only, not your steers
   let body: React.ReactNode;
-  if (t.state === "waiting") body = <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>;
+  if (t.state === "waiting" && t.segs.length === 0) body = <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>;
   else {
+    const blocks = groups(t.segs);
+    const last = blocks.at(-1);
     body = (
       <>
-        {(t.text !== "" || streaming) && <Markdown text={t.text} streaming={streaming} onOpen={onOpen} />}
-        {t.state === "stopped" && <p className="after">{t.text.trim() !== "" ? "หยุดแล้ว คำตอบที่ได้มาแล้วยังอยู่" : "หยุดแล้ว"}</p>}
-        {(t.state === "done" || t.state === "stopped") && t.text !== "" && <Copy text={t.text} className="copy label" />}
+        {blocks.map((b, i) =>
+          b.kind === "steer" ? (
+            <div className="steer" key={`s${b.key}`} data-pending={b.pending || undefined}>
+              <p className="s-label">แทรกระหว่างตอบ</p>
+              <p className="you"><span className="sr">คุณแทรก: </span>{b.text}</p>
+            </div>
+          ) : (
+            <Markdown key={`a${i}`} text={b.text} streaming={streaming && b === last} onOpen={onOpen} />
+          ),
+        )}
+        {streaming && last?.kind !== "answer" && <Markdown text="" streaming onOpen={onOpen} />}
+        {t.state === "waiting" && <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>}
+        {t.state === "stopped" && <p className="after">{text.trim() !== "" ? "หยุดแล้ว คำตอบที่ได้มาแล้วยังอยู่" : "หยุดแล้ว"}</p>}
+        {(t.state === "done" || t.state === "stopped") && text !== "" && <Copy text={text} className="copy label" />}
         {t.state === "error" && <ErrorBox kind={t.kind ?? "internal"} used={t.used} canAct={canAct} onAct={() => onAct(t)} />}
       </>
     );
@@ -413,6 +580,19 @@ const TurnView = memo(function TurnView({ turn: t, now, canAct, onAct, onOpen }:
     </>
   );
 });
+
+/** Answer parts next to each other read as one text (a blank line between messages); a steer stands alone */
+function groups(segs: Seg[]) {
+  const out: ({ kind: "answer"; text: string } | Extract<Seg, { kind: "steer" }>)[] = [];
+  for (const s of segs) {
+    const prev = out.at(-1);
+    if (s.kind === "steer") out.push(s);
+    else if (s.text === "") continue;
+    else if (prev?.kind === "answer") prev.text += `\n\n${s.text}`;
+    else out.push({ kind: "answer", text: s.text });
+  }
+  return out;
+}
 
 function ErrorBox({ kind, used, canAct, onAct, actionRef }: { kind: string; used?: boolean; canAct: boolean; onAct: () => void; actionRef?: React.Ref<HTMLButtonElement> }) {
   const c = errorCopy(kind);

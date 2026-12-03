@@ -1,7 +1,7 @@
 // The chat screen (spec.md, direction "1 เธรด"). The state machine is in docs/stories/S4-chat-screen.md;
 // queue and steer while Codex answers (S7, option B) in docs/stories/S7-queue-steer.md.
 // Codex text is always rendered as React text, never as HTML.
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText } from "./chat.ts";
 import { Copy } from "./Copy.tsx";
 import { Markdown } from "./markdown.tsx";
@@ -78,6 +78,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const [slowOpen, setSlowOpen] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [text, setText] = useState(draft);
+  const uid = useId(); // the window keeps several chats: ids must differ
   const [busy, setBusy] = useState(false);
   const [follow, setFollow] = useState(true);
   const [now, setNow] = useState(() => Date.now());
@@ -658,14 +659,14 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
           </div>
         )}
         <div className={canType ? "box" : "box off"}>
-          <label className="sr" htmlFor="box">ถึง Codex</label>
+          <label className="sr" htmlFor={`box${uid}`}>ถึง Codex</label>
           <textarea
-            id="box"
+            id={`box${uid}`}
             ref={box}
             rows={1}
             value={text}
             disabled={!canType}
-            aria-describedby="hint"
+            aria-describedby={`hint${uid}`}
             placeholder={phase === "starting" ? (opening !== undefined ? "รอเปิดแชตเสร็จ" : "รอ Codex เปิดเสร็จ") : phase === "start_error" ? (opening !== undefined ? "ส่งได้เมื่อเปิดแชตสำเร็จ" : "ส่งได้เมื่อเปิด Codex สำเร็จ") : working ? "ถาม Codex · Enter แทรก" : "ถาม Codex"}
             onChange={(e) => setBoxState(edited(boxState.current, e.target.value))}
             onKeyDown={onKeyDown}
@@ -686,7 +687,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
             </button>
           )}
         </div>
-        <p className={tooLong || busy || notice || steerHint ? "hint" : "hint sr"} id="hint">
+        <p className={tooLong || busy || notice || steerHint ? "hint" : "hint sr"} id={`hint${uid}`}>
           {tooLong ? "ข้อความยาวเกินไป ลองตัดให้สั้นลง"
             : busy ? "Codex ยังตอบรอบก่อนอยู่ ส่งได้เมื่อตอบเสร็จ"
             : notice ? NOTICE[notice]

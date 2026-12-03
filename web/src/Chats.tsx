@@ -282,7 +282,7 @@ export function App({ api }: { api: Api }) {
           <span aria-hidden="true">+</span>
         </button>
       )}
-      {!listShown && !narrow && <span className="chat-name">{openPane?.chat ? (rows.find((r) => r.chat === openPane.chat)?.title ?? openPane.opening ?? "") : "แชตใหม่"}</span>}
+      {!listShown && !narrow && <span className="chat-name">{rows.find((r) => r.chat === openPane?.chat)?.title ?? openPane?.opening ?? "แชตใหม่"}</span>}
     </>
   );
 

@@ -85,6 +85,7 @@ const COPY: Record<string, ErrorCopy> = {
 };
 const OTHER: ErrorCopy = { title: "เกิดข้อผิดพลาดระหว่างคุยกับ Codex", body: "ลองเปิด Codex ใหม่ ข้อความบนจอยังอยู่ครบ", action: "start", label: RESTART };
 
+export const OPEN_AGAIN = "แชตยังอยู่ในเครื่อง กดลองอีกครั้งได้";
 /** S8: opening a saved chat failed for one of these */
 const OPEN: Record<string, ErrorCopy> = {
   missing: { title: "เปิดแชตนี้ไม่ได้", body: "ไม่พบไฟล์ของแชตนี้ในเครื่องแล้ว", action: "start", label: RETRY },
@@ -99,7 +100,8 @@ const OPEN: Record<string, ErrorCopy> = {
  */
 export function errorCopy(kind: string, opening = false): ErrorCopy {
   if (opening && Object.hasOwn(OPEN, kind)) return OPEN[kind];
-  if (opening) return { ...(Object.hasOwn(COPY, kind) ? COPY[kind] : OTHER), title: "เปิดแชตนี้ไม่ได้", action: "start", label: RETRY };
+  // other kinds (timeout, Codex stopped, …) while opening: the chat is still on this Mac; try again
+  if (opening) return { title: "เปิดแชตนี้ไม่ได้", body: OPEN_AGAIN, action: "start", label: RETRY };
   if (kind === "closed") return COPY.process_died;
   return Object.hasOwn(COPY, kind) ? COPY[kind] : OTHER;
 }

@@ -45,14 +45,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - name: Playwright version (pinned in package.json)
-        id: pw
-        run: echo "version=$(node -p "require('./package.json').devDependencies['@playwright/test']")" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-webkit-${{ runner.os }}-${{ steps.pw.outputs.version }}
-      # the browser comes from the cache when it hits; its system libraries are installed every run
+      # no browser cache (Security, #43): a fresh WebKit and its system libraries every run, from Playwright's pinned version
       - run: npx playwright install --with-deps webkit
       - run: npm run e2e
 

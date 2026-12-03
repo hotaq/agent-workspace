@@ -255,10 +255,31 @@ describe("the list", () => {
     expect(hub.calls.at(-1)).toEqual(["chat_open", { chat: "a" }]);
     await hub.reject("chat_open", "a", "missing");
     expect(pane("a")!.querySelector("[role=alert] h2")!.textContent).toBe("เปิดแชตนี้ไม่ได้");
+    expect(pane("a")!.querySelector("[role=alert] button")).toBeNull(); // trying again would fail the same way
     expect(rowOf("a")).toBeNull();
     expect(rowOf("b")).not.toBeNull(); // the list still works
     await click(rowOf("b"));
     expect(hub.calls.at(-1)).toEqual(["chat_open", { chat: "b" }]);
+  });
+
+  test.each([
+    ["missing", "ไม่พบไฟล์ของแชตนี้ในเครื่องแล้ว"],
+    ["not_ours", "แชตนี้ไม่ใช่แชตของแอปนี้"],
+    ["bad_id", "แชตนี้ไม่ใช่แชตของแอปนี้"],
+    ["unsafe", "Codex ไม่รับการตั้งค่าที่ปลอดภัยของแอปสำหรับแชตนี้"],
+  ])("opening fails with %s: cannot open, its reason, no button; the box stays off; other kinds keep ลองอีกครั้ง", async (kind, body) => {
+    const { hub, rowOf, pane, boxOf } = await shell([row("a"), row("b")]);
+    await click(rowOf("a"));
+    await hub.reject("chat_open", "a", kind);
+    const alert = pane("a")!.querySelector("[role=alert]")!;
+    expect(alert.querySelector("h2")!.textContent).toBe("เปิดแชตนี้ไม่ได้");
+    expect(alert.textContent).toContain(body);
+    expect(alert.querySelector("button")).toBeNull();
+    expect(boxOf("a").disabled).toBe(true);
+    await click(rowOf("b"));
+    await hub.reject("chat_open", "b", "process_died");
+    expect(pane("b")!.querySelector("[role=alert]")!.textContent).toContain("แชตยังอยู่ในเครื่อง กดลองอีกครั้งได้");
+    expect(pane("b")!.querySelector("[role=alert] button")!.textContent).toBe("ลองอีกครั้ง");
   });
 
   test("a CLI chat cannot be opened by id: the screen only opens rows, and Rust's not_ours shows as cannot open", async () => {

@@ -86,12 +86,12 @@ const COPY: Record<string, ErrorCopy> = {
 const OTHER: ErrorCopy = { title: "เกิดข้อผิดพลาดระหว่างคุยกับ Codex", body: "ลองเปิด Codex ใหม่ ข้อความบนจอยังอยู่ครบ", action: "start", label: RESTART };
 
 export const OPEN_AGAIN = "แชตยังอยู่ในเครื่อง กดลองอีกครั้งได้";
-/** S8: opening a saved chat failed for one of these */
+/** S8: opening a saved chat failed for one of these. No button: trying again gives the same answer (UX/UI, #53) */
 const OPEN: Record<string, ErrorCopy> = {
-  missing: { title: "เปิดแชตนี้ไม่ได้", body: "ไม่พบไฟล์ของแชตนี้ในเครื่องแล้ว", action: "start", label: RETRY },
-  not_ours: { title: "เปิดแชตนี้ไม่ได้", body: "แชตนี้ไม่ใช่แชตของแอปนี้", action: "start", label: RETRY },
-  bad_id: { title: "เปิดแชตนี้ไม่ได้", body: "แชตนี้ไม่ใช่แชตของแอปนี้", action: "start", label: RETRY },
-  unsafe: { title: "เปิดแชตนี้ไม่ได้", body: "Codex ไม่รับการตั้งค่าที่ปลอดภัยของแอปสำหรับแชตนี้", action: "start", label: RETRY },
+  missing: { title: "เปิดแชตนี้ไม่ได้", body: "ไม่พบไฟล์ของแชตนี้ในเครื่องแล้ว", action: "none" },
+  not_ours: { title: "เปิดแชตนี้ไม่ได้", body: "แชตนี้ไม่ใช่แชตของแอปนี้", action: "none" },
+  bad_id: { title: "เปิดแชตนี้ไม่ได้", body: "แชตนี้ไม่ใช่แชตของแอปนี้", action: "none" },
+  unsafe: { title: "เปิดแชตนี้ไม่ได้", body: "Codex ไม่รับการตั้งค่าที่ปลอดภัยของแอปสำหรับแชตนี้", action: "none" },
 };
 
 /**

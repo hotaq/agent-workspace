@@ -755,8 +755,9 @@ function groups(segs: Seg[]) {
 
 function ErrorBox({ kind, path, used, canAct, start, opening, onAct, actionRef }: { kind: string; path?: string; used?: boolean; canAct: boolean; start?: boolean; opening?: boolean; onAct: () => void; actionRef?: React.Ref<HTMLButtonElement> }) {
   const copy = errorCopy(kind, opening);
-  // an opening that failed can always be tried again (process_died has no button inside a chat: the next send restarts)
-  const c = start && copy.action === "none" ? { ...copy, action: "start" as const, label: "ลองอีกครั้ง" } : copy;
+  // starting Codex that failed can be tried again (process_died has no button inside a chat: the next send restarts)
+  // a saved chat that cannot be opened for good (missing, not ours, unsafe) keeps no button
+  const c = start && !opening && copy.action === "none" ? { ...copy, action: "start" as const, label: "ลองอีกครั้ง" } : copy;
   return (
     <div className="err" role="alert">
       <h2>

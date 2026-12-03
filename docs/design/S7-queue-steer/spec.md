@@ -50,7 +50,7 @@ Owner: "ปุ่มแทรกเปลี่ยนเป็นไอคอน
 Owner after seeing the first card: "รู้สึกว่ามันขึ้นมากล่องใหญ่ไปนะ". The card is now one slim strip (before / after: [`queued-before-after.jpg`](queued-before-after.jpg)).
 
 - **One line, 34px**, tucked on top of the capsule with the same fill (`--surface`), inset 20px each side, top corners `--r-write`. It stays one line at 420 px.
-- Content: "**รอส่ง ·** " (`--ink-2`) then the text (`--ink`), cut with … at the end; then a bare **steer icon** button (`--ink`, 26px target, no fill) and **✕** (`--ink-2`) (26px circle, `--ink-2`).
+- Content: "**รอส่ง ·** " (`--ink-2`) then the text (`--ink`), cut with … at the end; then a bare **steer icon** button (`--ink`, 26px target, no fill) and **✕** (`--ink-2`, 26px target, no fill).
 - **Click the text to edit**: the text moves back into the text box and the strip goes away (no separate edit mode, no "แก้" button). If the box already has text, the queued text goes first and a blank line separates them. The text is a real button (`aria-label="แก้ข้อความที่รอส่ง: …"`, `title="คลิกเพื่อแก้"`), so it works with the keyboard.
 - The **steer icon** turns the queued text into a steer (useful after you queued with Tab and changed your mind).
 - **✕** removes it; it is the last control (hardest to hit by accident).

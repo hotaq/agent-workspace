@@ -97,27 +97,46 @@ export function App({ api }: { api: Api }) {
     queueRef.current = q === "" ? null : q;
     setQueueState(queueRef.current);
   };
-  /** Text that comes back goes in front of what the box holds (the older text first) */
-  const backToBox = (back: string) => setText((cur) => joinBack(back, cur, "\n\n"));
+  /** The box text, read right away by handlers (results can come before React renders) */
+  const textRef = useRef("");
+  /** Text put back into the box per turn, in turn order, while it still leads the box */
+  const returned = useRef<{ id: number; text: string }[]>([]);
+  const setBox = (v: string) => {
+    textRef.current = v;
+    if (v === "") returned.current = [];
+    setText(v);
+  };
+  /** Text that comes back goes in front of what you typed. Text of a turn (`id`) goes in turn order: after text
+   *  already put back for earlier turns, before text of later turns, whatever order the results came in (spec 4).
+   *  If you edited that text, it simply goes first. */
+  const backToBox = (back: string, id?: number) => {
+    const cur = textRef.current;
+    const earlier = id === undefined ? "" : returned.current.filter((r) => r.id < id).map((r) => r.text).join("\n\n");
+    if (earlier !== "" && (cur === earlier || cur.startsWith(`${earlier}\n\n`))) {
+      setBox(joinBack(earlier, joinBack(back, cur.slice(earlier.length + 2), "\n\n"), "\n\n"));
+    } else {
+      setBox(joinBack(back, cur, "\n\n"));
+    }
+    if (id !== undefined) returned.current = [...returned.current, { id, text: back }].sort((a, z) => a.id - z.id);
+  };
   const updateTurn = (id: number, change: (t: Turn) => Turn | null) =>
     setTurns((ts) => ts.flatMap((t) => (t.id !== id ? [t] : (change(t) ?? []))));
 
   const inFlight = (id: number) => [...steers.current.values()].some((s) => s.id === id);
   /** Puts ended turns' steers and queues back in the box. A turn waits while one of its steers is in flight; the
-   *  others go back at once. Text that comes back goes to the front, and a waiting turn is always older than the
-   *  ones that went back before it, so the box always reads oldest turn first. */
+   *  others go back at once. `backToBox` places each turn's text by turn number, so the box reads oldest turn
+   *  first, then what you typed, whatever order the results came in. */
   const flushBack = () => {
-    const all: string[] = [];
     let queued = false;
     for (const id of [...back.current.keys()]) {
       if (inFlight(id)) continue;
       const b = back.current.get(id)!;
       back.current.delete(id);
-      all.push(...[...b.texts.entries()].sort(([a], [z]) => a - z).map(([, t]) => t));
+      const all = [...b.texts.entries()].sort(([a], [z]) => a - z).map(([, t]) => t);
       if (b.queue !== null) all.push(b.queue);
+      if (all.length > 0) backToBox(all.join("\n\n"), id);
       queued ||= b.queue !== null;
     }
-    if (all.length > 0) backToBox(all.join("\n\n"));
     if (queued) setNotice("queue_back");
   };
 
@@ -202,11 +221,11 @@ export function App({ api }: { api: Api }) {
         update(() => null);
         if (fromQueue) setQueue(joinBack(you, queueRef.current ?? "", "\n")); // the strip keeps waiting
         else {
-          setText((cur) => (cur === "" ? you : `${you}\n${cur}`));
+          setBox(textRef.current === "" ? you : `${you}\n${textRef.current}`);
           setBusy(true);
         }
       } else {
-        if (kind === "text_too_long") setText((cur) => (cur === "" ? you : cur));
+        if (kind === "text_too_long" && textRef.current === "") setBox(you);
         update((t) => ({ ...t, state: "error", kind }));
       }
     }
@@ -446,10 +465,10 @@ export function App({ api }: { api: Api }) {
   const canSend = phase === "ready" && text.trim() !== "" && !tooLong;
   const hasText = text.trim() !== "";
   const sendFromBox = () => {
-    if (canSend && send(text)) setText("");
+    if (canSend && send(text)) setBox("");
   };
   const steerFromBox = () => {
-    if (!tooLong && steer(text)) setText("");
+    if (!tooLong && steer(text)) setBox("");
   };
   /** Tab while Codex answers and the box has text: the text joins the one queued message on a new line */
   const queueFromBox = () => {
@@ -457,7 +476,7 @@ export function App({ api }: { api: Api }) {
     const q = joinBack(queueRef.current ?? "", text, "\n");
     if (byteLength(q) > MAX_TEXT_BYTES) return false;
     setQueue(q);
-    setText("");
+    setBox("");
     setNotice(null);
     setSaid("ต่อคิวแล้ว");
     return true;
@@ -559,7 +578,7 @@ export function App({ api }: { api: Api }) {
             disabled={!canType}
             aria-describedby="hint"
             placeholder={phase === "starting" ? "รอ Codex เปิดเสร็จ" : phase === "start_error" ? "ส่งได้เมื่อเปิด Codex สำเร็จ" : working ? "ถาม Codex · Enter แทรก" : "ถาม Codex"}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => setBox(e.target.value)}
             onKeyDown={onKeyDown}
           />
           {working && hasText ? (

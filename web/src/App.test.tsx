@@ -1447,6 +1447,67 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     expect(box().value).toBe("queue A\n\nqueue B");
   });
 
+  /** A: queue + steer, Stop, A ends with its steer still waiting; then B starts with its own queue */
+  async function aStoppedThenB(bSteer: boolean) {
+    await working();
+    await type("queue A");
+    await key(box(), { key: "Tab" });
+    await sendText("steer A");
+    await key(box(), { key: "Escape" });
+    await tauri.reject("chat_send", "stopped");
+    await sendText("question B");
+    await type("queue B");
+    await key(box(), { key: "Tab" });
+    if (bSteer) await sendText("steer B");
+  }
+
+  test("A's steer settles while B still answers, then B stops: A's text, then B's, then the draft (Tester round 3, 1)", async () => {
+    await aStoppedThenB(false);
+    await type("draft");
+    await tauri.reject("chat_steer", "stopping"); // A goes back while B runs
+    expect(box().value).toBe("steer A\n\nqueue A\n\ndraft");
+    await key(box(), { key: "Escape" });
+    await tauri.reject("chat_send", "stopped");
+    expect(box().value).toBe("steer A\n\nqueue A\n\nqueue B\n\ndraft");
+  });
+
+  for (const first of ["A", "B"] as const) {
+    test(`A and B both stopped with steers waiting, ${first}'s steer settles first: A before B, then the draft (Tester round 3, 2)`, async () => {
+      await aStoppedThenB(true);
+      await key(box(), { key: "Escape" });
+      await tauri.reject("chat_send", "stopped");
+      await type("draft");
+      if (first === "A") {
+        await tauri.reject("chat_steer", "stopping", 0);
+        await tauri.reject("chat_steer", "stopping", 0);
+      } else {
+        await tauri.reject("chat_steer", "stopping", 1);
+        await tauri.reject("chat_steer", "stopping", 0);
+      }
+      expect(box().value).toBe("steer A\n\nqueue A\n\nsteer B\n\nqueue B\n\ndraft");
+    });
+  }
+
+  test("once you send or steer what came back, it no longer counts as put back: your new draft stays last", async () => {
+    await aStoppedThenB(false);
+    await tauri.reject("chat_steer", "stopping"); // box: "steer A\n\nqueue A"
+    await key(box(), { key: "Enter" }); // steers it into B: the box empties
+    await type("steer A\n\nqueue A\n\nmore"); // starts with the same words, but it is a draft now
+    await key(box(), { key: "Escape" });
+    await tauri.reject("chat_send", "stopped");
+    await tauri.reject("chat_steer", "stopping"); // B's steer
+    expect(box().value).toBe("steer A\n\nqueue A\n\nqueue B\n\nsteer A\n\nqueue A\n\nmore");
+  });
+
+  test("text put back for an earlier turn that you edited: a later turn's text simply goes first", async () => {
+    await aStoppedThenB(false);
+    await tauri.reject("chat_steer", "stopping");
+    await type("edited");
+    await key(box(), { key: "Escape" });
+    await tauri.reject("chat_send", "stopped");
+    expect(box().value).toBe("queue B\n\nedited");
+  });
+
   test("two steers back after Stop keep the order they were sent in, whatever order they settle", async () => {
     await working();
     await sendText("one");

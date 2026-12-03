@@ -17,12 +17,31 @@ While Codex is still answering, the owner can type the next message and either *
 5. How does a steer message show in the thread (as its own bubble inside the same turn)?
 6. What does `turn/steer` need and return in 0.169.0, and what if the turn ends just before the steer arrives?
 
+## Real run (Mac, release build, real Codex 0.169.0, example prompts)
+- 800 px: a long answer, then Enter steer "ขอสั้น ๆ เป็นข้อ ๆ พอ", then Tab queue. The steer block shows in the turn and the strip above the box (`docs/screenshots/s7/s7-steer-queue-800.jpg`). After `done`, the answer from before the steer is still there, with the steer block and the short list under it (`s7-steered-800.jpg`). The queued message was then sent by itself as the next turn. Typing while Codex answers shows soft Stop, ↳ and the hint (`s7-typing-800.jpg`).
+- 420 px: steer + queue + typed text (`s7-working-420.jpg`), then Esc. The turn stopped and the queued text went back into the box, before the typed text, with the notice (`s7-stopped-420.jpg`).
+- **Found in the first real run:** after `done`, the answer from before the steer was replaced by the short list. Cause: Codex does not complete the message a steer cuts off, so `parts` had only one message, and the screen mapped it onto the first part. Fixes:
+  - Rust keeps the streamed text of a message that never completes; the fake app-server now behaves like that too.
+  - The screen keeps the earlier shown text if Rust ever sends fewer parts.
+  - Both are covered by tests and mutation checks. The rebuilt app was checked again (the screenshots above).
+
+## Numbers
+| Measure | main (e9b23fe) | this branch | Source |
+|---|---|---|---|
+| JS bundle | 294.60 kB (92.10 kB gzip) | 299.87 kB (93.65 kB gzip), +5.3 kB | `vite build` |
+| CSS | 11.09 kB (3.06 kB gzip) | 12.47 kB (3.31 kB gzip) | `vite build` |
+| App binary (release) | 3,552,176 B (the S6 build) | 3,568,784 B | `ls -l target/release/agent-workspace` |
+| Release build | — | 42 s wall, peak RSS 1.06 GB (incremental) | `/usr/bin/time -l` |
+| Rust tests | 44 | 63 | `cargo test` |
+| Web tests | 110 | 142 | `vitest run` |
+| Mutation checks | — | Rust 12/12, web 13/13 killed | see PR |
+
 ## Tasks
 - [x] Rust: `Conversation::steer`, reply routing in the reader thread, `parts`, `TurnSteer*` schema files, fake app-server `turn/steer`
 - [x] Tauri: `chat_steer`, `parts` in `Answer` and `chat://done`
 - [x] Screen: queue strip, steer blocks, Enter/Tab keys, the `done` rule by parts, back-to-box rules
 - [x] Mutation checks: Rust and web (numbers in the PR)
-- [ ] Real run on the Mac and screenshots at 800 and 420 px
+- [x] Real run on the Mac and screenshots at 800 and 420 px
 - [ ] Reviews: Tester, Security, UX/UI (results go to Engineering Lead)
 
 ## Logic notes (Dev 2, answers to questions 3, 4 and 6; no code yet)
@@ -129,7 +148,7 @@ Where the notes above differ from the owner's decisions, this section wins: on S
   - `rpc` (another Codex error code, no Codex text) and `protocol` (a reply for another turn)
 - **Matching a steer:** each steer sends `clientUserMessageId = "aw-steer-<request id>"`. Codex returns it as the `clientId` of the `userMessage` item it adds to the turn (checked on real Codex 0.169.0). `chat_steer` resolves only when that exact item shows, so it never takes another steer's item.
 - **Replies:** a reply whose request id was registered by a steer goes straight from the reader thread to that steer. It gets there even after the turn loop has ended. When Codex exits, every waiting steer ends at once.
-- `chat_send` and `chat://done` now carry `parts`: every agent message of the turn, in order. `text` stays the **last** message, as in S4, so older callers keep working. (The notes above said "joined"; the last message is what S4 already used.)
+- `chat_send` and `chat://done` now carry `parts`: every agent message of the turn, in the order it began. Codex 0.169.0 never sends `item/completed` for the message a steer cut off (probe log run A: item started, no completed; found again in the real run below), so for that message Rust uses its streamed text. `text` stays the **last** message, as in S4, so older callers keep working. (The notes above said "joined"; the last message is what S4 already used.)
 - New schema files from the pinned Codex: `codex-schema/0.169.0/v2/TurnSteerParams.json`, `TurnSteerResponse.json` and `ItemStartedNotification.json`. Tests check the params, the response and the `clientId` field against them.
 
 ### Screen state machine (S4 plus these rows)
@@ -166,7 +185,7 @@ Markup and CSS:
 - [x] Rust: steer command using `turn/steer` with shapes from `codex-schema/0.169.0`; fake app-server tests for every case in the notes (accepted, two in a row, after the end, a late reply, accepted but never shown, no reply, another error code, while stopping, waiting for the turn id, Codex dying, close, too long)
 - [x] Screen state machine updated in this story before UI code (above)
 - [x] Web tests for queue, edit or remove, steer, and the stop / error cases from question 4
-- [ ] Numbers from CI; screenshots at 800 and 420 px (in the PR)
+- [x] Numbers from CI; screenshots at 800 and 420 px (below)
 
 ## Reviews needed
 Tester, UX/UI, Security (new request sent to the Codex process).

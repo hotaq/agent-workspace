@@ -21,13 +21,17 @@ export function addPiece(segs: Seg[], item: string, text: string): Seg[] {
   return [...segs, { kind: "answer", item, text }];
 }
 
-/** At `done`, Rust's parts replace the shown answer parts by index (pieces may be missing or late); steers stay */
+/** At `done`, Rust's parts replace the shown answer parts by index (pieces may be missing or late); steers stay.
+ *  Fewer parts than shown (should not happen: Rust also keeps a message Codex never completed): they replace the
+ *  last shown parts, and the earlier shown text stays, so nothing on screen is lost. */
 export function applyParts(segs: Seg[], parts: string[]): Seg[] {
-  let n = 0;
+  const shown = segs.filter((s) => s.kind === "answer").length;
+  let n = Math.min(0, parts.length - shown); // negative: that many shown parts stay as they are
   const out = segs.flatMap((s): Seg[] => {
     if (s.kind === "steer") return [s];
-    const part = parts[n++];
-    return part === undefined ? [] : [part === s.text ? s : { ...s, text: part }];
+    const part = n < 0 ? s.text : parts[n];
+    n++;
+    return part === s.text ? [s] : [{ ...s, text: part }];
   });
   for (; n < parts.length; n++) out.push({ kind: "answer", item: `part-${n}`, text: parts[n] });
   return out;

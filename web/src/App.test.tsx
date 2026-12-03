@@ -1350,7 +1350,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     expect(answerText(segs)).toBe("abc\n\nd");
     expect(applyParts(segs, ["ABC", "D"]).map((s) => s.text)).toEqual(["ABC", "s", "D"]);
     expect(applyParts(segs, ["ABC", "D", "E"]).map((s) => s.text)).toEqual(["ABC", "s", "D", "E"]); // a missed message
-    expect(applyParts(segs, ["only"]).map((s) => s.text)).toEqual(["only", "s"]);
+    expect(applyParts(segs, ["only"]).map((s) => s.text)).toEqual(["abc", "s", "only"]); // fewer: the earlier text stays
     expect(applyParts([], ["x"]).map((s) => s.text)).toEqual(["x"]); // no pieces came
     expect(applyParts(segs, ["abc", "d"])[0]).toBe(segs[0]); // unchanged parts are the same object
     expect([joinBack("a", "", "\n"), joinBack("", "b", "\n"), joinBack("a", "b", "\n\n")]).toEqual(["a", "b", "a\n\nb"]);

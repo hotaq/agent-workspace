@@ -764,7 +764,16 @@ impl Server {
         on_piece: &mut impl FnMut(&Piece),
         on_shown: &mut impl FnMut(&str),
     ) -> Result<Vec<String>, CodexError> {
-        let mut parts = vec![];
+        // Every agent message of the turn, in the order it began: its completed text, or the streamed text when
+        // Codex never completes it (0.169.0 does not complete the message a steer cut off, docs/probes/s7-steer-probe.log run A)
+        let mut parts: Vec<(String, String)> = vec![];
+        fn part<'a>(parts: &'a mut Vec<(String, String)>, item: &str) -> &'a mut String {
+            let at = parts.iter().position(|p| p.0 == item).unwrap_or_else(|| {
+                parts.push((item.to_owned(), String::new()));
+                parts.len() - 1
+            });
+            &mut parts[at].1
+        }
         loop {
             if Instant::now() >= deadline {
                 return Err(CodexError::Timeout); // also when the queue below is never empty
@@ -779,11 +788,14 @@ impl Server {
                 _ if !this_turn => {}
                 Some("item/agentMessage/delta") => {
                     if let (Some(item), Some(text)) = (params["itemId"].as_str(), params["delta"].as_str()) {
+                        part(&mut parts, item).push_str(text);
                         on_piece(&Piece { item: item.into(), text: text.into() });
                     }
                 }
                 Some("item/completed") if params["item"]["type"] == "agentMessage" => {
-                    parts.extend(params["item"]["text"].as_str().map(String::from));
+                    if let Some(text) = params["item"]["text"].as_str() {
+                        *part(&mut parts, params["item"]["id"].as_str().unwrap_or("")) = text.to_owned(); // the full text wins
+                    }
                 }
                 Some("item/started") if params["item"]["type"] == "userMessage" => {
                     if let Some(client_id) = params["item"]["clientId"].as_str() {
@@ -796,6 +808,7 @@ impl Server {
                         return Err(CodexError::Stopped);
                     }
                     if turn["status"] == "completed" {
+                        let parts: Vec<String> = parts.into_iter().filter(|p| !p.1.is_empty()).map(|p| p.1).collect();
                         return if parts.is_empty() { Err(CodexError::Protocol("the turn finished without an answer")) } else { Ok(parts) };
                     }
                     let reason = code_word(&turn["error"]["codexErrorInfo"]).or_else(|| code_word(&turn["status"]));

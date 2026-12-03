@@ -134,8 +134,10 @@ def slow_turn(tid, n):
 
 
 def finish(tid, n, ticks, steers):
-    """Ends the slow turn: the ticks as one agent message, then one more answering the steers, if any"""
-    send({"method": "item/completed", "params": {"threadId": "t1", "turnId": tid, "completedAtMs": 0, "item": {"type": "agentMessage", "id": f"m{n}", "text": ticks.strip() or "slow answer"}}})
+    """Ends the slow turn: the ticks as one agent message, then one more answering the steers, if any.
+    Like Codex 0.169.0, the message a steer cut off is never completed: only its deltas came."""
+    if not steers:
+        send({"method": "item/completed", "params": {"threadId": "t1", "turnId": tid, "completedAtMs": 0, "item": {"type": "agentMessage", "id": f"m{n}", "text": ticks.strip() or "slow answer"}}})
     if steers:
         answer(tid, f"{n}s", "steered: " + " + ".join(steers))
     else:

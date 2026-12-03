@@ -1,0 +1,50 @@
+// A fake of the Tauri bridge for the real built page: no Codex, no Tauri. `@tauri-apps/api` calls
+// window.__TAURI_INTERNALS__.invoke / transformCallback; every chat_* call waits until the test settles it.
+import type { Page } from "@playwright/test";
+
+type Pending = { cmd: string; args: unknown; resolve: (v: unknown) => void; reject: (e: unknown) => void };
+type Fake = { pending: Pending[]; settle: (cmd: string, ok: boolean, value: unknown) => boolean };
+
+function install() {
+  const callbacks = new Map<number, unknown>();
+  let next = 1;
+  const pending: Pending[] = [];
+  const fake: Fake = {
+    pending,
+    settle(cmd, ok, value) {
+      const at = pending.findIndex((p) => p.cmd === cmd);
+      if (at < 0) return false;
+      const [p] = pending.splice(at, 1);
+      if (ok) p.resolve(value);
+      else p.reject(value);
+      return true;
+    },
+  };
+  Object.assign(window, {
+    __fake: fake,
+    __TAURI_INTERNALS__: {
+      transformCallback(cb: unknown) {
+        const id = next++;
+        callbacks.set(id, cb);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      invoke(cmd: string, args: unknown) {
+        if (cmd.startsWith("plugin:event|")) return Promise.resolve(next++);
+        return new Promise((resolve, reject) => pending.push({ cmd, args, resolve, reject }));
+      },
+    },
+    __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
+  });
+}
+
+export const fakeTauri = (page: Page) => page.addInitScript(install);
+
+/** Settles the oldest waiting `cmd`; fails the test when none waits */
+export async function settle(page: Page, cmd: string, ok: boolean, value: unknown = null) {
+  await page.waitForFunction((c) => (window as unknown as { __fake: Fake }).__fake.pending.some((p) => p.cmd === c), cmd, { timeout: 5_000 });
+  const done = await page.evaluate(([c, o, v]) => (window as unknown as { __fake: Fake }).__fake.settle(c as string, o as boolean, v), [cmd, ok, value] as const);
+  if (!done) throw new Error(`no ${cmd} waiting`);
+}

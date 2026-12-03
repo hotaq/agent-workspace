@@ -21,7 +21,7 @@ Protocol facts from Dev 2 (PR #38, checked on real Codex): a steer that is too l
 
 - Thai IME: Enter or Tab that confirms Thai text never steers or queues (same guard as today, `isComposing` / keyCode 229).
 - When Codex is not answering, nothing changes: Enter sends, Tab moves focus.
-- Buttons in the capsule while Codex answers and the box has text: soft Stop (`--soft`) then a white **แทรก** button (up arrow, `aria-label="แทรก (Enter)"`, `title="แทรก (Enter) · Tab ต่อคิว"`). Box empty: spinner + white Stop, as today.
+- Buttons in the capsule while Codex answers and the box has text: soft Stop (`--soft`) then a white round **steer icon** button (`aria-label="แทรกเข้าไปในคำตอบนี้ (Enter)"`, `title="แทรกเข้าไปในคำตอบนี้ (Enter) · Tab ต่อคิว"`). Box empty: spinner + white Stop, as today.
 
 ### Closing risk 1: keyboard trap (Tab)
 - Tab queues **only** when Codex answers **and** the box has text. Queuing empties the box, so the very next Tab moves focus out. A keyboard user is never stuck: at most one Tab press is "used" per message, and Shift+Tab always moves focus back without queuing.
@@ -31,18 +31,27 @@ Protocol facts from Dev 2 (PR #38, checked on real Codex): a steer that is too l
 ### Closing risk 2: steering by accident (Enter)
 - **Placeholder** while Codex answers: "ถาม Codex · Enter แทรก".
 - **Hint line shown** (not screen-reader only) while Codex answers and the box has text: "Enter แทรกเข้าไปในคำตอบนี้ · **Tab** ต่อคิวไว้ส่งทีหลัง". This is the one key hint the gray theme shows on screen, because here the key does something new. At 420 px the same line (it fits, see `option-b.jpg`).
-- **Button changes**: the round white button becomes **แทรก** and Stop turns soft, so the white button you would press is clearly not "Send".
+- **Button changes**: the round white button shows the steer icon (↳, not Send's up arrow) and Stop turns soft, so the white button you would press is clearly not "Send".
 - **Same words in the thread**: the steer block is labeled "แทรกระหว่างตอบ", so what you did is visible right after.
 - Accessibility: the hint is the box's `aria-describedby` (as today), so screen readers hear it too.
+
+### The steer icon
+Owner: "ปุ่มแทรกเปลี่ยนเป็นไอคอนแทน". One hand-drawn SVG (no icon library), used on both steer buttons: an arrow that goes down and turns right into the answer (↳), so it reads "put into what is running" and never looks like Send's straight up arrow.
+
+```html
+<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 3v6.5a2.5 2.5 0 0 0 2.5 2.5H14M10.5 8.5L14 12l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+```
+- In the capsule: 40px white circle (`--round`), icon 18px. On the strip: 26px white circle, icon 14px.
+- Both buttons: `aria-label` and `title` "แทรกเข้าไปในคำตอบนี้ (Enter)" (the capsule one adds " · Tab ต่อคิว" to the title). Before / after: [`steer-icon-before-after.jpg`](steer-icon-before-after.jpg).
 
 ## 2. The queued strip; edit or remove
 
 Owner after seeing the first card: "รู้สึกว่ามันขึ้นมากล่องใหญ่ไปนะ". The card is now one slim strip (before / after: [`queued-before-after.jpg`](queued-before-after.jpg)).
 
 - **One line, 34px**, tucked on top of the capsule with the same fill (`--surface`), inset 20px each side, top corners `--r-write`. It stays one line at 420 px.
-- Content: "**รอส่ง ·** " (`--ink-2`) then the text (`--ink`), cut with … at the end; then a small white **แทรก** button (26px) and **✕** (26px circle, `--ink-2`).
+- Content: "**รอส่ง ·** " (`--ink-2`) then the text (`--ink`), cut with … at the end; then a small white **steer icon** button (26px circle) and **✕** (26px circle, `--ink-2`).
 - **Click the text to edit**: the text moves back into the text box and the strip goes away (no separate edit mode, no "แก้" button). If the box already has text, the queued text goes first and a blank line separates them. The text is a real button (`aria-label="แก้ข้อความที่รอส่ง: …"`, `title="คลิกเพื่อแก้"`), so it works with the keyboard.
-- **แทรก** turns the queued text into a steer (useful after you queued with Tab and changed your mind).
+- The **steer icon** turns the queued text into a steer (useful after you queued with Tab and changed your mind).
 - **✕** removes it; it is the last control (hardest to hit by accident).
 - Screen readers: the strip is a group "ข้อความที่รอส่ง"; queuing announces "ต่อคิวแล้ว" through the status line.
 - Sizes: 26px buttons pass the 24px minimum target (WCAG 2.5.8); the strip is a desktop window control, not touch.
@@ -82,12 +91,12 @@ No new tokens or colors; the mock uses existing ones only (`mock.css`). New pair
 | strip label "รอส่ง" `--ink-2` on `--surface` | 5.42 | 4.5 |
 | strip text `--ink` on `--surface` | 12.45 | 4.5 |
 | ✕ `--ink-2` on `--surface` | 5.42 | 3 |
-| **แทรก** `#141414` on `--ink` | 16.46 | 4.5 |
+| steer icon `#141414` on `--ink` (both buttons) | 16.46 | 3 (icon) |
 | soft Stop icon `--ink` on `--soft` | 10.14 | 3 |
 | steer label `--ink-2` on `--bg` | 6.61 | 4.5 |
 
 ## Owner decisions (2026-12-03)
 
 1. Option B: Enter = แทรก, Tab = ต่อคิว.
-2. One queued message; new text joins it. Then: make it smaller (one-line strip, click to edit, แทรก and ✕ only).
+2. One queued message; new text joins it. Then: make it smaller (one-line strip, click to edit, steer and ✕ only), and the steer button is an icon.
 3. On stop or error the queued text goes back into the box.

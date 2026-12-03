@@ -1,74 +1,93 @@
-# S7 queue / steer: UX answers and two options
+# S7 queue / steer: UX spec (option B)
 
-Status: **proposal, owner has not chosen.** Story: [`../../stories/S7-queue-steer.md`](../../stories/S7-queue-steer.md). Research: [`research.md`](research.md). Mock on the real CSS (gray theme): [`mock.html`](mock.html) `?o=a|b&s=1|2`. Pictures (WKWebView, 800×572 and 420×560, example text): [`option-a.jpg`](option-a.jpg), [`option-b.jpg`](option-b.jpg).
+Status: **owner chose option B** (2026-12-03): Enter = แทรก, Tab = ต่อคิว; one queued message that new text joins; on stop or error the queued text goes back into the box. Story: [`../../stories/S7-queue-steer.md`](../../stories/S7-queue-steer.md). Research: [`research.md`](research.md). Mock on the real CSS (gray theme): [`mock.html`](mock.html) `?o=b&s=1|2`. Pictures (WKWebView, 800×572 and 420×560, example text): [`option-b.jpg`](option-b.jpg) (chosen), [`option-a.jpg`](option-a.jpg) (not chosen, kept for the record; it still shows the old big card).
 
-This file answers story questions 1 to 5 from the UX side. Question 6 (what `turn/steer` needs and returns) is Dev 2's; Engineering Lead merges both.
+Protocol facts from Dev 2 (PR #38, checked on real Codex): a steer that is too late gets the error "no active turn"; a steer shows up as a `userMessage` in the same turn and the answer goes on in a new `agentMessage`.
 
 ## Words
 
-- **ต่อคิว (queue):** the message waits and is sent by itself as the next turn when the current answer ends.
 - **แทรก (steer):** the message goes into the answer that is running now (`turn/steer`); Codex keeps going with it.
+- **ต่อคิว (queue):** the message waits and is sent by itself as the next turn when the current answer ends.
 
-## The two options
+## 1. Keys and buttons (while Codex answers)
 
-| | A · Enter ต่อคิว (recommended) | B · Enter แทรก |
+| Key | Box has text | Box empty |
 |---|---|---|
-| Enter while Codex answers | queue | steer |
-| The other action | **แทรกเลย** button on the queued card, or **⌘Enter** | **Tab** queues |
-| What you see after Enter | a "รอส่ง" card above the text box | your message inside the running answer |
-| Like | Claude Code, Cursor (default), Zed, Copilot "Add to Queue" | Codex CLI |
-| Risk | one more step to steer | Enter changes the answer you are reading by surprise; Tab no longer moves focus out of the box (keyboard trap for keyboard users) |
+| **Enter** | แทรก | nothing (as today) |
+| **Tab** | ต่อคิว (the box empties) | moves focus as normal |
+| **Shift+Tab** | moves focus back as normal (never queues) | moves focus back |
+| Shift+Enter | new line | new line |
+| Esc | stops the answer (as today) | stops the answer |
 
-Both options share the same two pieces: the **queued card** and the **steer block**. Only the default key differs.
+- Thai IME: Enter or Tab that confirms Thai text never steers or queues (same guard as today, `isComposing` / keyCode 229).
+- When Codex is not answering, nothing changes: Enter sends, Tab moves focus.
+- Buttons in the capsule while Codex answers and the box has text: soft Stop (`--soft`) then a white **แทรก** button (up arrow, `aria-label="แทรก (Enter)"`, `title="แทรก (Enter) · Tab ต่อคิว"`). Box empty: spinner + white Stop, as today.
 
-## Answers
+### Closing risk 1: keyboard trap (Tab)
+- Tab queues **only** when Codex answers **and** the box has text. Queuing empties the box, so the very next Tab moves focus out. A keyboard user is never stuck: at most one Tab press is "used" per message, and Shift+Tab always moves focus back without queuing.
+- The hint line says it while it applies (see risk 2), so nobody has to guess what Tab does.
+- Esc keeps its meaning (stop). It is not used to leave the box, because Esc already stops the answer and must not change.
 
-**1. Keys and buttons.**
-- A: Enter = queue. ⌘Enter = steer now. Shift+Enter = new line (as today). The card has **แทรกเลย** (turns the queued message into a steer). Esc still stops the answer.
-- B: Enter = steer, Tab = queue (only while Codex answers and the box has text; otherwise Tab moves focus as normal). While you type, the box shows a soft Stop and a white steer button.
-- Thai IME: Enter that confirms Thai text never queues or steers (same guard as today).
-- Placeholder while Codex answers says what Enter does: "ถาม Codex · Enter ต่อคิว" (A) or "ถาม Codex · Enter แทรก" (B).
+### Closing risk 2: steering by accident (Enter)
+- **Placeholder** while Codex answers: "ถาม Codex · Enter แทรก".
+- **Hint line shown** (not screen-reader only) while Codex answers and the box has text: "Enter แทรกเข้าไปในคำตอบนี้ · **Tab** ต่อคิวไว้ส่งทีหลัง". This is the one key hint the gray theme shows on screen, because here the key does something new. At 420 px the same line (it fits, see `option-b.jpg`).
+- **Button changes**: the round white button becomes **แทรก** and Stop turns soft, so the white button you would press is clearly not "Send".
+- **Same words in the thread**: the steer block is labeled "แทรกระหว่างตอบ", so what you did is visible right after.
+- Accessibility: the hint is the box's `aria-describedby` (as today), so screen readers hear it too.
 
-**2. Showing a queued message; edit or remove.**
-- One card above the text box, same width as the box: label "รอส่ง · ส่งเองเมื่อ Codex ตอบเสร็จ" (`--ink-2`), the text on one line (cut with …), then **แทรกเลย** (white), **แก้**, **✕**.
-- **แก้** moves the text back into the text box and removes the card (no separate edit mode). If the box already has text, the queued text goes first and a blank line separates them.
-- **✕** removes it. Its text is not kept, so ✕ asks nothing but is the last button (hardest to hit by accident).
-- At 420 px the buttons wrap under the text.
-- Screen readers: the card is a group "ข้อความที่รอส่ง"; queuing announces "ต่อคิวแล้ว" through the existing status line.
+## 2. The queued strip; edit or remove
 
-**3. How many.** One card. Pressing Enter again while a card exists adds the new text to the same card on a new line. It stays one message, so Codex gets it as one turn, and nothing needs reordering. (Several cards: Claude Code and Codex CLI do it, but every extra card needs order, edit and remove; YAGNI until the owner asks.)
+Owner after seeing the first card: "รู้สึกว่ามันขึ้นมากล่องใหญ่ไปนะ". The card is now one slim strip (before / after: [`queued-before-after.jpg`](queued-before-after.jpg)).
 
-**4. Stop, timeout, error.**
-| What happens | Queued card |
-|---|---|
-| Answer ends normally | sent as the next turn right away; the card becomes your normal message block |
-| You stop (Esc / Stop) | **not sent**; its text goes back into the text box, hint "ข้อความที่รอส่งกลับมาอยู่ในกล่องแล้ว" |
-| Timeout, failed turn, Codex closed | same as stop: back into the box with the same hint (the plan changed; you decide) |
-| `busy` from Rust | the card keeps waiting |
-| A steer that arrives after the turn already ended (Dev 2 confirms if this can happen) | sent as the next turn instead; no error shown |
-| A steer that Codex refuses | its text goes back into the box, hint "แทรกไม่ได้ ข้อความกลับมาอยู่ในกล่องแล้ว" |
+- **One line, 34px**, tucked on top of the capsule with the same fill (`--surface`), inset 20px each side, top corners `--r-write`. It stays one line at 420 px.
+- Content: "**รอส่ง ·** " (`--ink-2`) then the text (`--ink`), cut with … at the end; then a small white **แทรก** button (26px) and **✕** (26px circle, `--ink-2`).
+- **Click the text to edit**: the text moves back into the text box and the strip goes away (no separate edit mode, no "แก้" button). If the box already has text, the queued text goes first and a blank line separates them. The text is a real button (`aria-label="แก้ข้อความที่รอส่ง: …"`, `title="คลิกเพื่อแก้"`), so it works with the keyboard.
+- **แทรก** turns the queued text into a steer (useful after you queued with Tab and changed your mind).
+- **✕** removes it; it is the last control (hardest to hit by accident).
+- Screen readers: the strip is a group "ข้อความที่รอส่ง"; queuing announces "ต่อคิวแล้ว" through the status line.
+- Sizes: 26px buttons pass the 24px minimum target (WCAG 2.5.8); the strip is a desktop window control, not touch.
 
-Nothing the owner typed is ever dropped without them pressing ✕.
+## 3. How many
 
-**5. A steer in the thread.** Inside the same turn, where the answer was when you sent it: a right-aligned message block like yours (`--you-bg`, `--r-write`) with a small label "แทรกระหว่างตอบ" (`--text-small`, `--ink-2`) above it. The answer continues below it. Copy under the answer copies Codex's text only, not your steer. Screen readers read it as "คุณแทรก: …".
+One message. Tab again while the strip exists adds the new text to the same strip on a new line (owner's choice). It stays one message, so Codex gets it as one turn.
 
-## Recommendation
+## 4. Stop, timeout, error
 
-**Option A.** It never changes the answer you are reading unless you ask (⌘Enter or แทรกเลย), it keeps Tab for keyboard focus, and the queued card makes "what will happen next" visible. Steering is one click on the card, which is also how Cursor turns a queued message into "Send Now".
+| What happens | Queued strip | A steer in flight |
+|---|---|---|
+| Answer ends normally | sent as the next turn right away; becomes your normal message block | if Codex answers "no active turn": its text goes to the **front** of the queued strip (so it is sent first, as the next turn) |
+| You stop (Esc / Stop) | **not sent**; text back into the box, hint "ข้อความที่รอส่งกลับมาอยู่ในกล่องแล้ว" | text back into the box (before the queued text) |
+| Timeout, failed turn, Codex closed | same as stop | same as stop |
+| `busy` from Rust | the strip keeps waiting | n/a |
+| Codex refuses a steer for another reason | n/a | text back into the box, hint "แทรกไม่ได้ ข้อความกลับมาอยู่ในกล่องแล้ว" |
+
+Nothing the owner typed is ever dropped without them pressing ✕. When two texts meet in the box, the older one goes first, separated by a blank line.
+
+## 5. A steer in the thread
+
+Inside the same turn, where the answer was when you sent it (Codex's `userMessage`): a right-aligned block like your messages (`--you-bg`, `--r-write`) with a small label "แทรกระหว่างตอบ" (`--text-small`, `--ink-2`) above it. The answer goes on below it (the new `agentMessage`). Copy under the answer copies Codex's text only, not your steer. Screen readers read "คุณแทรก: …".
+
+## What option B drops
+
+- **⌘Enter** for steer (option A's key): not needed, Enter steers.
+- The owner's size change also drops the card's separate **แก้** button (click the text instead) and the second label line "ส่งเองเมื่อ Codex ตอบเสร็จ" (the strip says only "รอส่ง"). Stop/error keep the "back into the box" rule.
+- One trade-off stays and is accepted by the owner's choice: a steer cannot be taken back once sent (Codex already has it). The placeholder, the shown hint and the แทรก button are there so it is never sent by surprise.
 
 ## Tokens and contrast
 
 No new tokens or colors; the mock uses existing ones only (`mock.css`). New pairs:
 | Pair | Ratio | Need |
 |---|---|---|
-| card label `--ink-2` on `--bg` | 6.61 | 4.5 |
-| card text `--ink` on `--bg` | 15.20 | 4.5 |
-| card border / **แก้** outline `--edge` on `--bg` | 4.09 | 3 |
-| **แทรกเลย** `#141414` on `--ink` | 16.46 | 4.5 |
+| hint `--ink-2` on `--bg` | 6.61 | 4.5 |
+| strip label "รอส่ง" `--ink-2` on `--surface` | 5.42 | 4.5 |
+| strip text `--ink` on `--surface` | 12.45 | 4.5 |
+| ✕ `--ink-2` on `--surface` | 5.42 | 3 |
+| **แทรก** `#141414` on `--ink` | 16.46 | 4.5 |
+| soft Stop icon `--ink` on `--soft` | 10.14 | 3 |
 | steer label `--ink-2` on `--bg` | 6.61 | 4.5 |
 
-## Questions for the owner (max 3)
+## Owner decisions (2026-12-03)
 
-1. Enter while Codex answers: **A ต่อคิว** (recommended) or **B แทรก**?
-2. One queued message (new text joins it) or several cards in a row?
-3. When you stop an answer, should the queued message go back into the box (recommended) or be sent anyway?
+1. Option B: Enter = แทรก, Tab = ต่อคิว.
+2. One queued message; new text joins it. Then: make it smaller (one-line strip, click to edit, แทรก and ✕ only).
+3. On stop or error the queued text goes back into the box.

@@ -16,7 +16,7 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 | [S6](stories/S6-markdown.md) | Markdown and code in answers | done | UX/UI, then Dev 2 | #24 (spec), #34 (code) | 2026-12-02 |
 | [S7](stories/S7-queue-steer.md) | Queue or steer while Codex answers | done | UX/UI (design), Dev 2 (logic + markup) | #37 (spec), #38 (notes), #40 (code) | 2026-12-03 |
 | Small fixes | Follow-ups after S5–S7 (no story) | done | UX/UI, Dev 2 | #42, #43, #44, #45, #47 | 2026-12-03 |
-| [S8](stories/S8-saved-chats.md) | Saved chats you can open again | ready | Dev 2, then UX/UI | #48 (probe) | 2026-12-03 |
+| [S8](stories/S8-saved-chats.md) | Saved chats you can open again | done | Dev 2, then UX/UI | #48, #50 (probes), #49, #51, #52 (story), #53 (code) | 2026-12-04 |
 
 ## Waiting on the owner
 - Nothing.
@@ -56,3 +56,6 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 - 2026-12-03: Owner: "เก็บงานเล็กก่อน". Small fixes merged: #44 (stuck question bar hides over steer blocks), #45 (test isolation), #42 (bar in `--you-bg`/`--you-ink`, queue buttons 40×40), #43 (round-button and queue-button layout tests in real WebKit via Playwright). Rust CI time checked: back to ~2 min, no Optimize task. Retro: `retro/2026-12-03-small-fixes.md`.
 - 2026-12-03: #47 merged (corner-radius check, `E2E_PORT`, own build and results folder per run; the run id is made by the runner and checked, so a shell value cannot point the cleanup outside `test-results`). 34 merged remote branches deleted (owner approved). No branch protection on the repo: the Engineering Lead merges only when every check passes, e2e included.
 - 2026-12-03: S8 written: owner chose layout A, background answering, delete/rename later (S8 → ready). Probe PR #48 merged.
+- 2026-12-03: Owner chose the review rules A–D (severity labels, one round with everyone at once and a cap of 2, author self-check, no Tester for docs). Written in the team FLOW, section 6.
+- 2026-12-03: S8 code PR #53 opened (S8 → review).
+- 2026-12-04: Security and Tester passed at 3ef3b02; owner approved the real-run screenshots. PR #53 merged (S8 → done). Styling of the list and drawer goes to UX/UI in the next PR. Retro: `retro/2026-12-04-s8-saved-chats.md`.

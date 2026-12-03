@@ -41,7 +41,8 @@ Owner: "ปุ่มแทรกเปลี่ยนเป็นไอคอน
 ```html
 <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 3v6.5a2.5 2.5 0 0 0 2.5 2.5H14M10.5 8.5L14 12l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
 ```
-- In the capsule: 40px white circle (`--round`), icon 18px. On the strip: 26px white circle, icon 14px.
+- In the capsule: 40px white circle (`--round`), icon 18px. It stays a white circle: it is the main button, like Send.
+- On the strip: **a bare icon like ✕** (owner: "ไม่ต้องใส่สีพื้นหลัง ๆ สีขาว แค่ปุ่ม ไม่ต้องมีวงกลม"): no fill, no circle, icon 14px in `--ink` (✕ is `--ink-2`, so ↳ stands out a little more). The button is still a 26px transparent target, gets `--outline-hover` on hover and the normal 2px `--focus` ring on keyboard focus. Before / after: [`strip-icon-before-after.jpg`](strip-icon-before-after.jpg).
 - Both buttons: `aria-label` and `title` "แทรกเข้าไปในคำตอบนี้ (Enter)" (the capsule one adds " · Tab ต่อคิว" to the title). Before / after: [`steer-icon-before-after.jpg`](steer-icon-before-after.jpg).
 
 ## 2. The queued strip; edit or remove
@@ -49,7 +50,7 @@ Owner: "ปุ่มแทรกเปลี่ยนเป็นไอคอน
 Owner after seeing the first card: "รู้สึกว่ามันขึ้นมากล่องใหญ่ไปนะ". The card is now one slim strip (before / after: [`queued-before-after.jpg`](queued-before-after.jpg)).
 
 - **One line, 34px**, tucked on top of the capsule with the same fill (`--surface`), inset 20px each side, top corners `--r-write`. It stays one line at 420 px.
-- Content: "**รอส่ง ·** " (`--ink-2`) then the text (`--ink`), cut with … at the end; then a small white **steer icon** button (26px circle) and **✕** (26px circle, `--ink-2`).
+- Content: "**รอส่ง ·** " (`--ink-2`) then the text (`--ink`), cut with … at the end; then a bare **steer icon** button (`--ink`, 26px target, no fill) and **✕** (`--ink-2`) (26px circle, `--ink-2`).
 - **Click the text to edit**: the text moves back into the text box and the strip goes away (no separate edit mode, no "แก้" button). If the box already has text, the queued text goes first and a blank line separates them. The text is a real button (`aria-label="แก้ข้อความที่รอส่ง: …"`, `title="คลิกเพื่อแก้"`), so it works with the keyboard.
 - The **steer icon** turns the queued text into a steer (useful after you queued with Tab and changed your mind).
 - **✕** removes it; it is the last control (hardest to hit by accident).
@@ -91,12 +92,13 @@ No new tokens or colors; the mock uses existing ones only (`mock.css`). New pair
 | strip label "รอส่ง" `--ink-2` on `--surface` | 5.42 | 4.5 |
 | strip text `--ink` on `--surface` | 12.45 | 4.5 |
 | ✕ `--ink-2` on `--surface` | 5.42 | 3 |
-| steer icon `#141414` on `--ink` (both buttons) | 16.46 | 3 (icon) |
+| capsule steer icon `#141414` on `--ink` | 16.46 | 3 (icon) |
+| strip steer icon `--ink` on `--surface` (hover: on `--soft`) | 12.45 (10.14) | 3 (icon) |
 | soft Stop icon `--ink` on `--soft` | 10.14 | 3 |
 | steer label `--ink-2` on `--bg` | 6.61 | 4.5 |
 
 ## Owner decisions (2026-12-03)
 
 1. Option B: Enter = แทรก, Tab = ต่อคิว.
-2. One queued message; new text joins it. Then: make it smaller (one-line strip, click to edit, steer and ✕ only), and the steer button is an icon.
+2. One queued message; new text joins it. Then: make it smaller (one-line strip, click to edit, steer and ✕ only), and the steer button is an icon; on the strip a bare icon without a circle.
 3. On stop or error the queued text goes back into the box.

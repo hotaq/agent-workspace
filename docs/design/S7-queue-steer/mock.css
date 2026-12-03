@@ -4,7 +4,8 @@
 .q-edit { flex: 1; min-width: 0; height: 28px; padding: 0 10px; border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; font-size: var(--text-small); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .q-edit:hover { background: var(--outline-hover); }
 .q-edit .q-label { color: var(--ink-2); }
-.q-act { width: 26px; height: 26px; border-radius: var(--r-round); background: var(--primary); color: var(--primary-ink); display: inline-grid; place-items: center; flex: none; }
+.q-act { width: 26px; height: 26px; border-radius: var(--r-round); background: transparent; color: var(--ink); display: inline-grid; place-items: center; flex: none; }
+.q-act:hover { background: var(--outline-hover); }
 .q-act svg { width: 14px; height: 14px; }
 .q-x { width: 26px; height: 26px; border-radius: var(--r-round); background: transparent; color: var(--ink-2); display: inline-grid; place-items: center; flex: none; }
 .q-x:hover { background: var(--outline-hover); color: var(--ink); }

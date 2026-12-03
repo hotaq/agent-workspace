@@ -133,12 +133,14 @@ textarea:disabled { cursor: not-allowed; }
 .q-act { width: 26px; height: 26px; border-radius: var(--r-round); background: transparent; color: var(--ink); display: inline-grid; place-items: center; flex: none; }
 .q-act:hover:not(:disabled) { background: var(--outline-hover); }
 .q-act svg { width: 14px; height: 14px; }
+.q-act:disabled { color: var(--ink-2); }
 .q-x { width: 26px; height: 26px; border-radius: var(--r-round); background: transparent; color: var(--ink-2); display: inline-grid; place-items: center; flex: none; }
 .q-x:hover { background: var(--outline-hover); color: var(--ink); }
 .q-x svg { width: 12px; height: 12px; }
 .steer { margin: 4px 0 var(--gap-para) auto; width: fit-content; max-width: var(--you-width); }
 .steer .s-label { margin: 0 0 4px; font-size: var(--text-small); color: var(--ink-2); text-align: right; }
-.steer .you { margin: 0; }
+.steer .you { margin: 0 0 0 auto; max-width: none; }
 .btn.steer-btn { background: var(--primary); color: var(--primary-ink); }
 .stop.soft { background: var(--soft); color: var(--ink); }
 .key { font: var(--w-bold) var(--text-small) var(--font-text); color: var(--ink); }
+@media (max-width: 560px) { .steer { max-width: var(--you-width-narrow); } } /* after .steer above, so it wins */

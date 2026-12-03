@@ -10,7 +10,7 @@ export type PiecePayload = { turn: number; item: string; text: string };
 export type Answer = { turn: number; text: string; parts?: string[] };
 
 /** A turn's content in order: one answer part per Codex agent message (`item`), and your steers where you sent them */
-export type Seg = { kind: "answer"; item: string; text: string } | { kind: "steer"; key: number; text: string; pending: boolean };
+export type Seg = { kind: "answer"; item: string; text: string } | { kind: "steer"; key: number; text: string; pending: boolean; after?: number };
 
 /** A piece is a delta of its item; a new item starts a new part */
 export function addPiece(segs: Seg[], item: string, text: string): Seg[] {
@@ -21,21 +21,29 @@ export function addPiece(segs: Seg[], item: string, text: string): Seg[] {
   return [...segs, { kind: "answer", item, text }];
 }
 
-/** At `done`, Rust's parts replace the shown answer parts by index (pieces may be missing or late); steers stay.
- *  Fewer parts than shown (should not happen: Rust also keeps a message Codex never completed): they replace the
- *  last shown parts, and the earlier shown text stays, so nothing on screen is lost. */
+/** At `done`: the answer becomes Rust's parts, in Rust's order (pieces may have come late, or not at all).
+ *  A steer goes before part `after` (Rust's count of messages before it); a steer Rust has not placed yet keeps
+ *  its place among the shown text. */
 export function applyParts(segs: Seg[], parts: string[]): Seg[] {
-  const shown = segs.filter((s) => s.kind === "answer").length;
-  let n = Math.min(0, parts.length - shown); // negative: that many shown parts stay as they are
-  const out = segs.flatMap((s): Seg[] => {
-    if (s.kind === "steer") return [s];
-    const part = n < 0 ? s.text : parts[n];
-    n++;
-    return part === s.text ? [s] : [{ ...s, text: part }];
-  });
-  for (; n < parts.length; n++) out.push({ kind: "answer", item: `part-${n}`, text: parts[n] });
+  const steers: { s: Seg; at: number }[] = [];
+  let shown = 0;
+  for (const s of segs) {
+    if (s.kind === "answer") shown += s.text === "" ? 0 : 1;
+    else steers.push({ s, at: Math.min(s.after ?? shown, parts.length) });
+  }
+  const out: Seg[] = [];
+  for (let i = 0; i <= parts.length; i++) {
+    for (const x of steers) if (x.at === i) out.push(x.s);
+    if (i < parts.length) {
+      const old = segs.find((s) => s.kind === "answer" && s.item === `part-${i}` && s.text === parts[i]);
+      out.push(old ?? { kind: "answer", item: `part-${i}`, text: parts[i] });
+    }
+  }
   return out;
 }
+
+/** The answer texts of a turn, in order (after `done`: Rust's parts) */
+export const answerParts = (segs: Seg[]) => segs.flatMap((s) => (s.kind === "answer" && s.text !== "" ? [s.text] : []));
 
 /** Codex's text of a turn (no steers): what Copy copies */
 export const answerText = (segs: Seg[]) =>

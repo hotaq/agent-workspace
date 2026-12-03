@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { App } from "./App.tsx";
-import { type Api, type Seg, PIECE, waitingText, startingText, restartingText, errorCopy, paragraphs, addPiece, applyParts, answerText, joinBack } from "./chat.ts";
+import { type Api, type Seg, PIECE, waitingText, startingText, restartingText, errorCopy, paragraphs, addPiece, applyParts, answerParts, answerText, joinBack } from "./chat.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -31,8 +31,8 @@ function fakeTauri() {
       return () => (onPiece = null);
     },
   };
-  const settle = async (cmd: string, how: "resolve" | "reject", value: unknown) => {
-    const next = pending[cmd]?.shift();
+  const settle = async (cmd: string, how: "resolve" | "reject", value: unknown, at = 0) => {
+    const next = pending[cmd]?.splice(at, 1)[0];
     if (!next) throw new Error(`no pending ${cmd}`);
     // like Rust (S7): `parts` are the turn's agent messages, `text` the last one; a string is a one-message answer
     const parts = Array.isArray(value) ? (value as string[]) : [value as string];
@@ -44,8 +44,9 @@ function fakeTauri() {
     calls,
     listened,
     count: (cmd: string) => calls.filter(([c]) => c === cmd).length,
+    pending,
     resolve: (cmd: string, value: unknown = null) => settle(cmd, "resolve", value),
-    reject: (cmd: string, kind: string) => settle(cmd, "reject", { kind, message: `SECRET english text for ${kind}` }),
+    reject: (cmd: string, kind: string, at = 0) => settle(cmd, "reject", { kind, message: `SECRET english text for ${kind}` }, at),
     /** A piece of the last chat_send, or of the given turn */
     piece: async (item: string, text: string, turn = turns) => act(async () => onPiece?.({ payload: { turn, item, text } })),
   };
@@ -325,7 +326,7 @@ describe("busy and long text", () => {
     await type("next one");
     await key(box(), { key: "Enter" });
     expect(tauri.count("chat_send")).toBe(1);
-    expect(tauri.calls.at(-1)).toEqual(["chat_steer", { text: "next one" }]);
+    expect(tauri.calls.at(-1)).toEqual(["chat_steer", { text: "next one", turn: 1 }]);
     expect(box().disabled).toBe(false);
   });
 
@@ -1037,7 +1038,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
   test("Enter steers: chat_steer, box cleared, the block sits where the answer was; the answer goes on below it", async () => {
     await working();
     await sendText("shorter please");
-    expect(tauri.calls.at(-1)).toEqual(["chat_steer", { text: "shorter please" }]);
+    expect(tauri.calls.at(-1)).toEqual(["chat_steer", { text: "shorter please", turn: 1 }]);
     expect(tauri.count("chat_send")).toBe(1);
     expect(box().value).toBe("");
     expect(steers()).toEqual(["แทรกระหว่างตอบคุณแทรก: shorter please"]);
@@ -1102,7 +1103,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await working();
     await type("go on");
     await click($(".steer-btn"));
-    expect(tauri.calls.at(-1)).toEqual(["chat_steer", { text: "go on" }]);
+    expect(tauri.calls.at(-1)).toEqual(["chat_steer", { text: "go on", turn: 1 }]);
     expect(box().value).toBe("");
   });
 
@@ -1214,7 +1215,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await type("queued text");
     await key(box(), { key: "Tab" });
     await click($(".q-act"));
-    expect(tauri.calls.at(-1)).toEqual(["chat_steer", { text: "queued text" }]);
+    expect(tauri.calls.at(-1)).toEqual(["chat_steer", { text: "queued text", turn: 1 }]);
     expect(strip()).toBeNull();
     expect(steers()).toHaveLength(1);
   });
@@ -1272,7 +1273,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await sendText("steer text");
     await click($("button.stop"));
     await tauri.reject("chat_send", "stopped");
-    expect(box().value).toBe("queued");
+    expect(box().value).toBe(""); // waits for the steer still in flight, so the order is fixed
     await tauri.reject("chat_steer", "stopping");
     expect(box().value).toBe("steer text\n\nqueued");
     expect(steers()).toHaveLength(0);
@@ -1310,7 +1311,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await working();
     await sendText("one");
     await sendText("two");
-    expect(tauri.calls.filter(([c]) => c === "chat_steer").map(([, a]) => a)).toEqual([{ text: "one" }, { text: "two" }]);
+    expect(tauri.calls.filter(([c]) => c === "chat_steer").map(([, a]) => a)).toEqual([{ text: "one", turn: 1 }, { text: "two", turn: 1 }]);
     await tauri.resolve("chat_steer", { turn: 1 });
     await tauri.resolve("chat_steer", { turn: 1 });
     await tauri.piece("m2", "Both.");
@@ -1340,6 +1341,130 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     expect(box().value).toHaveLength(30 * 1024);
   });
 
+  // Review round 2 (Security and Tester at 345c2a6)
+  test("Stop pressed, then done comes first: the answer shows, the queue goes back in the box, nothing is sent", async () => {
+    await working();
+    await type("queued");
+    await key(box(), { key: "Tab" });
+    await key(box(), { key: "Escape" });
+    await tauri.resolve("chat_send", "Part one.");
+    expect(tauri.count("chat_send")).toBe(1);
+    expect(answers()[0]).toContain("Part one.");
+    expect(box().value).toBe("queued");
+    expect(strip()).toBeNull();
+    expect($(".hint")!.textContent).toBe("ข้อความที่รอส่งกลับมาอยู่ในกล่องแล้ว");
+  });
+
+  for (const order of ["done first", "steer result first"] as const) {
+    test(`Stop with a steer in flight, ${order}: a missed steer and the queue go back in the box, nothing is sent`, async () => {
+      await working();
+      await type("queued");
+      await key(box(), { key: "Tab" });
+      await sendText("steer text");
+      await key(box(), { key: "Escape" });
+      if (order === "done first") {
+        await tauri.resolve("chat_send", "Part one.");
+        await tauri.reject("chat_steer", "not_running");
+      } else {
+        await tauri.reject("chat_steer", "not_running");
+        await tauri.resolve("chat_send", "Part one.");
+      }
+      expect(tauri.count("chat_send")).toBe(1);
+      expect(box().value).toBe("steer text\n\nqueued");
+      expect(strip()).toBeNull();
+    });
+  }
+
+  test("busy for a queued send settled in the same act as the turn before: the strip keeps the text (Tester 2)", async () => {
+    await working();
+    await type("queued");
+    await key(box(), { key: "Tab" });
+    await type("draft");
+    await act(async () => {
+      // the turn ends and the queued send gets busy before React renders in between
+      tauri.pending.chat_send.shift()!.resolve({ turn: 1, text: "Part one.", parts: ["Part one."] });
+      await Promise.resolve();
+      await Promise.resolve();
+      tauri.pending.chat_send.shift()!.reject({ kind: "busy", message: "x", turn: 2 });
+    });
+    expect(stripText()).toBe("รอส่ง · queued");
+    expect(box().value).toBe("draft");
+  });
+
+  for (const order of ["stopping first", "stopped first"] as const) {
+    test(`Stop and a steer cross, ${order}: the box gets steer, then queue, then the draft (Tester 3)`, async () => {
+      await working();
+      await type("queued");
+      await key(box(), { key: "Tab" });
+      await sendText("steer text");
+      await type("draft");
+      await click($("button.stop"));
+      if (order === "stopping first") {
+        await tauri.reject("chat_steer", "stopping");
+        expect(box().value).toBe("draft"); // held until the turn ends
+        await tauri.reject("chat_send", "stopped");
+      } else {
+        await tauri.reject("chat_send", "stopped");
+        await tauri.reject("chat_steer", "stopping");
+      }
+      expect(box().value).toBe("steer text\n\nqueued\n\ndraft");
+    });
+  }
+
+  test("two steers back after Stop keep the order they were sent in, whatever order they settle", async () => {
+    await working();
+    await sendText("one");
+    await sendText("two");
+    await click($("button.stop"));
+    await tauri.reject("chat_send", "stopped");
+    const pending = tauri.calls.filter(([c]) => c === "chat_steer").length;
+    expect(pending).toBe(2);
+    await tauri.reject("chat_steer", "stopping", 1); // "two" settles first
+    await tauri.reject("chat_steer", "stopping");
+    expect(box().value).toBe("one\n\ntwo");
+  });
+
+  test("Rust's turn number in a result or a piece wins over the screen's count", async () => {
+    await working();
+    await act(async () => tauri.pending.chat_send.shift()!.resolve({ turn: 5, text: "a", parts: ["a"] }));
+    await sendText("next");
+    await sendText("steer it");
+    expect(tauri.calls.at(-1)).toEqual(["chat_steer", { text: "steer it", turn: 6 }]);
+    await tauri.piece("m1", "x", 9);
+    await sendText("again");
+    expect(tauri.calls.at(-1)).toEqual(["chat_steer", { text: "again", turn: 9 }]);
+  });
+
+  test("the text before a steer whose pieces came late goes above the steer at done (Tester 4)", async () => {
+    await working("");
+    await sendText("shorter");
+    await tauri.resolve("chat_steer", { turn: 1, after: 1 }); // Rust: one message came before the steer
+    await tauri.piece("m2", "after");
+    await tauri.resolve("chat_send", ["before", "after"]);
+    expect($(".codex")!.textContent).toMatch(/before.*แทรกระหว่างตอบ.*after/);
+  });
+
+  test("an accepted steer that resolves after done moves to where Rust saw it", async () => {
+    await working("");
+    await sendText("shorter");
+    await tauri.piece("m2", "after");
+    await tauri.resolve("chat_send", ["before", "after"]);
+    await tauri.resolve("chat_steer", { turn: 1, after: 1 });
+    expect($(".codex")!.textContent).toMatch(/before.*แทรกระหว่างตอบ.*after/);
+  });
+
+  test("chat_steer names the turn it means: Rust's number of the running chat_send (Security 2)", async () => {
+    await working();
+    await tauri.resolve("chat_send", "a");
+    await sendText("second");
+    await sendText("steer it");
+    expect(tauri.calls.at(-1)).toEqual(["chat_steer", { text: "steer it", turn: 2 }]);
+    await tauri.reject("chat_send", "busy"); // a busy send also took a number in Rust
+    await sendText("third");
+    await sendText("steer again");
+    expect(tauri.calls.at(-1)).toEqual(["chat_steer", { text: "steer again", turn: 3 }]);
+  });
+
   test("helpers: pieces per item, Rust parts by index, Codex text only, joining back", () => {
     let segs: Seg[] = addPiece([], "m1", "a");
     segs = addPiece(segs, "m1", "b");
@@ -1348,11 +1473,16 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     segs = addPiece(segs, "m2", "d");
     expect(segs.map((s) => s.text)).toEqual(["abc", "s", "d"]);
     expect(answerText(segs)).toBe("abc\n\nd");
+    // no `after` from Rust yet: the steer keeps its place among the shown text
     expect(applyParts(segs, ["ABC", "D"]).map((s) => s.text)).toEqual(["ABC", "s", "D"]);
     expect(applyParts(segs, ["ABC", "D", "E"]).map((s) => s.text)).toEqual(["ABC", "s", "D", "E"]); // a missed message
-    expect(applyParts(segs, ["only"]).map((s) => s.text)).toEqual(["abc", "s", "only"]); // fewer: the earlier text stays
     expect(applyParts([], ["x"]).map((s) => s.text)).toEqual(["x"]); // no pieces came
-    expect(applyParts(segs, ["abc", "d"])[0]).toBe(segs[0]); // unchanged parts are the same object
+    // Rust's `after` wins over the order pieces came in (Tester case 4: only the text after the steer had arrived)
+    const late: Seg[] = [{ kind: "steer", key: 1, text: "s", pending: false, after: 1 }, { kind: "answer", item: "m2", text: "after" }];
+    expect(applyParts(late, ["before", "after"]).map((s) => s.text)).toEqual(["before", "s", "after"]);
+    expect(applyParts([{ kind: "steer", key: 1, text: "s", pending: false, after: 0 }], ["x"]).map((s) => s.text)).toEqual(["s", "x"]);
+    const done = applyParts(late, ["before", "after"]);
+    expect(applyParts(done, answerParts(done))[0]).toBe(done[0]); // laying out again keeps the same objects
     expect([joinBack("a", "", "\n"), joinBack("", "b", "\n"), joinBack("a", "b", "\n\n")]).toEqual(["a", "b", "a\n\nb"]);
   });
 
@@ -1361,6 +1491,10 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     const css = read("./app.css");
     for (const sel of [".queued", ".q-edit", ".q-act", ".q-x", ".steer", ".s-label", ".btn.steer-btn", ".stop.soft", ".key"]) expect(css).toContain(`${sel} {`);
     const s7 = css.slice(css.indexOf("/* S7"));
+    // UX/UI at 345c2a6: the steer bubble lines up with its label; narrow windows cap it after the base rule
+    expect(s7).toContain(".steer .you { margin: 0 0 0 auto; max-width: none; }");
+    expect(s7).toContain(".q-act:disabled { color: var(--ink-2); }");
+    expect(s7.lastIndexOf("@media (max-width: 560px) { .steer { max-width: var(--you-width-narrow); } }")).toBeGreaterThan(s7.indexOf(".steer {"));
     expect(s7).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(/i);
   });
 });

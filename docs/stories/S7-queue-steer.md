@@ -25,6 +25,15 @@ While Codex is still answering, the owner can type the next message and either *
   - The screen keeps the earlier shown text if Rust ever sends fewer parts.
   - Both are covered by tests and mutation checks. The rebuilt app was checked again (the screenshots above).
 
+## Review round 2 (Security, Tester and UX/UI at 345c2a6)
+- Security 1 / Tester 1: Stop, then `done` came first → the queue was sent. Now the Stop decides; both orders with a steer in flight are tested.
+- Security 2: `chat_steer` now carries the turn the screen means; Rust refuses another turn before sending anything (Rust and Tauri tests).
+- Tester 2: `busy` for a queued send in the same act as the turn before lost the queue (the text was read from a React updater). The text now comes from the send itself.
+- Tester 3: the box order depended on which result came first. Steers refused after Stop are held, and everything goes back once all of the turn's steers have settled, in a fixed order.
+- Tester 4: text before a steer whose pieces came late went under the block. Rust's `after` now places the block.
+- Checked in the rebuilt app on real Codex: a steer in the second turn (so the turn number is not 1) was accepted and placed after the text before it; the bubble now lines up with its label (`docs/screenshots/s7/s7-turn2-steer-800.jpg`).
+- UX/UI: the steer bubble lines up with its label (`.steer .you`), a narrow-window cap for `.steer`, and a gray disabled ↳ on the strip.
+
 ## Numbers
 | Measure | main (e9b23fe) | this branch | Source |
 |---|---|---|---|
@@ -32,9 +41,9 @@ While Codex is still answering, the owner can type the next message and either *
 | CSS | 11.09 kB (3.06 kB gzip) | 12.47 kB (3.31 kB gzip) | `vite build` |
 | App binary (release) | 3,552,176 B (the S6 build) | 3,568,784 B | `ls -l target/release/agent-workspace` |
 | Release build | — | 42 s wall, peak RSS 1.06 GB (incremental) | `/usr/bin/time -l` |
-| Rust tests | 44 | 63 | `cargo test` |
-| Web tests | 110 | 142 | `vitest run` |
-| Mutation checks | — | Rust 12/12, web 13/13 killed | see PR |
+| Rust tests | 44 | 64 | `cargo test` |
+| Web tests | 110 | 153 | `vitest run` |
+| Mutation checks | — | Rust 15/15, web 25/26 killed (one equivalent: see PR) | see PR |
 
 ## Tasks
 - [x] Rust: `Conversation::steer`, reply routing in the reader thread, `parts`, `TurnSteer*` schema files, fake app-server `turn/steer`
@@ -137,7 +146,7 @@ New edges to test: a steer and the turn's end cross (`not_running` → queue →
 Where the notes above differ from the owner's decisions, this section wins: on Stop, timeout, a failed turn or a closed Codex the queued text goes **back into the box** (not "paused"); the steer key is Enter and the queue key is Tab.
 
 ### Rust and Tauri
-- `chat_steer { text } → { turn }`. `turn` is the `chat_send` turn number the steer joined. The command emits no event.
+- `chat_steer { text, turn } → { turn, after }`. The screen names the `chat_send` turn it means; any other turn (for example a later one, if the steer's worker started late) is `not_running`, and nothing is sent to Codex. `after` is how many of the turn's agent messages had text before Codex showed the steer, so the screen puts the block there whatever order pieces arrived in. The command emits no event.
 - Errors:
   - `not_started`
   - `not_running`: no turn, the turn ended before Codex showed the steer, or any `-32600` from Codex (its text is never read)
@@ -152,7 +161,7 @@ Where the notes above differ from the owner's decisions, this section wins: on S
 - New schema files from the pinned Codex: `codex-schema/0.169.0/v2/TurnSteerParams.json`, `TurnSteerResponse.json` and `ItemStartedNotification.json`. Tests check the params, the response and the `clientId` field against them.
 
 ### Screen state machine (S4 plus these rows)
-New screen state:
+New screen state (in refs, so the order of results never depends on when React renders):
 - `queue`: one text or none
 - in-flight steers: their turn and text
 - how the last turn ended: `done` or not
@@ -163,14 +172,16 @@ New screen state:
 | Enter | `working`, box has text, not composing Thai, ≤ 64 KB, Stop not pressed | box cleared; a steer block (`data-pending`) is added to the turn where the answer is now | `chat_steer` |
 | `chat_steer` resolves | | the block stays (`data-pending` removed); the answer goes on below it in a new part | — |
 | `chat_steer` rejects `not_running` | the turn still runs, or it ended `done` | the block is removed; its text goes to the **front** of the queue (new line) | — |
-| `chat_steer` rejects `stopping`, or any kind after the turn ended stopped/error | | the block is removed; its text goes back to the **front** of the box (blank line) | — |
+| `chat_steer` rejects `stopping` (or anything after Stop) while the turn runs | | the block is removed; the text is held until the turn ends | — |
+| the turn ends stopped / error / done-after-Stop | | once none of its steers is in flight: steers (in the order sent), then the queue, then what the box held, blank lines between | — |
 | `chat_steer` rejects another kind (`rpc`, `timeout`, `process_died`, …) | the turn runs or ended `done` | as above, plus the hint "แทรกไม่ได้ ข้อความกลับมาอยู่ในกล่องแล้ว"; the queue is untouched | — |
 | Tab | `working`, box has text, no Shift, not composing, the joined queue ≤ 64 KB | the text joins the queue on a new line; box cleared; status says "ต่อคิวแล้ว" to screen readers | — |
 | Tab | otherwise | focus moves as usual (no trap) | — |
 | click the queued text | | the queue goes to the front of the box (blank line); focus in the box | — |
 | strip ↳ | `working` | the queue becomes a steer | `chat_steer` |
 | strip ✕ | | queue removed; focus in the box | — |
-| turn `done` | | answer parts replaced by Rust's `parts` by index; steer blocks stay | — |
+| turn `done` | | the answer becomes Rust's `parts` in Rust's order; each steer block goes before part `after` (a steer not resolved yet keeps its place, and moves when it resolves) | — |
+| turn `done` | Stop was pressed | the answer shows, but the turn counts as stopped for the queue: the queue goes back in the box, nothing is sent | — |
 | after `done` | queue not empty, no steer of that turn in flight | the queue is sent as the next turn. If a steer is still in flight, sending waits until it settles, so a missed steer is sent first | `chat_send` |
 | turn `stopped`, `timeout`, `turn_failed`, `closed`/`process_died` | queue not empty | not sent; queue to the front of the box; hint "ข้อความที่รอส่งกลับมาอยู่ในกล่องแล้ว" | — |
 | `busy` | the turn was the queued send | its text goes back into the queue; the strip keeps waiting | — |

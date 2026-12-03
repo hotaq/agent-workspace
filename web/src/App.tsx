@@ -2,7 +2,7 @@
 // queue and steer while Codex answers (S7, option B) in docs/stories/S7-queue-steer.md.
 // Codex text is always rendered as React text, never as HTML.
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type Answer, type Api, type ErrorPayload, type PiecePayload, type Seg, MAX_TEXT_BYTES, addPiece, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText } from "./chat.ts";
+import { type Answer, type Api, type ErrorPayload, type PiecePayload, type Seg, MAX_TEXT_BYTES, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText } from "./chat.ts";
 import { Copy } from "./Copy.tsx";
 import { Markdown } from "./markdown.tsx";
 
@@ -79,6 +79,14 @@ export function App({ api }: { api: Api }) {
   /** How the last turn ended: a queued message waits for `done` and for that turn's steers to settle */
   const ended = useRef<{ id: number; done: boolean } | null>(null);
   const queuedSend = useRef<number | null>(null); // the turn the queue sent
+  /** Rust's turn number of each chat_send: Rust counts every chat_send, so does the screen (synced from results) */
+  const rustTurns = useRef(0);
+  const currentRust = useRef(0);
+  /** Steers refused with `stopping` while their turn still runs: they go back with the queue when the turn ends */
+  const held = useRef<{ id: number; texts: Map<number, string> } | null>(null);
+  /** A turn that ended without `done` (or after Stop): its queue and steers go back in the box together, once all
+   *  of its steers settled, in a fixed order (steers in the order sent, then the queue), whatever order results came */
+  const back = useRef<{ id: number; texts: Map<number, string>; queue: string | null } | null>(null);
 
   const setPhase = (p: Phase) => {
     phaseRef.current = p;
@@ -93,12 +101,24 @@ export function App({ api }: { api: Api }) {
   const updateTurn = (id: number, change: (t: Turn) => Turn | null) =>
     setTurns((ts) => ts.flatMap((t) => (t.id !== id ? [t] : (change(t) ?? []))));
 
+  const inFlight = (id: number) => [...steers.current.values()].some((s) => s.id === id);
+  /** Puts an ended turn's steers and queue back in the box, once none of its steers is in flight */
+  const flushBack = () => {
+    const b = back.current;
+    if (!b || inFlight(b.id)) return;
+    back.current = null;
+    const steered = [...b.texts.entries()].sort(([a], [z]) => a - z).map(([, t]) => t);
+    const all = [...steered, ...(b.queue === null ? [] : [b.queue])];
+    if (all.length > 0) backToBox(all.join("\n\n"));
+    if (b.queue !== null) setNotice("queue_back");
+  };
+
   /** After `done`, once no steer of that turn is in flight: send the queued message as the next turn */
   const flushQueue = () => {
     const q = queueRef.current;
     const last = ended.current;
     if (q === null || !last?.done || phaseRef.current !== "ready") return;
-    if ([...steers.current.values()].some((s) => s.id === last.id)) return;
+    if (inFlight(last.id)) return;
     setQueue(null);
     if (!send(q, false, false, true)) backToBox(q);
   };
@@ -125,8 +145,11 @@ export function App({ api }: { api: Api }) {
     ).finally(() => (starting.current = false));
   };
 
-  const finish = (id: number, outcome: { parts: string[] } | { error: ErrorPayload }, turn: number | undefined) => {
-    if (turn !== undefined) lastEnded.current = Math.max(lastEnded.current, turn);
+  const finish = (id: number, you: string, outcome: { parts: string[] } | { error: ErrorPayload }, turn: number | undefined) => {
+    if (turn !== undefined) {
+      lastEnded.current = Math.max(lastEnded.current, turn);
+      rustTurns.current = Math.max(rustTurns.current, turn);
+    }
     if (currentRef.current !== id) return;
     currentRef.current = null;
     const stopAsked = stopping.current;
@@ -134,24 +157,28 @@ export function App({ api }: { api: Api }) {
     const update = (change: (t: Turn) => Turn | null) => updateTurn(id, change);
     const fromQueue = queuedSend.current === id;
     queuedSend.current = null;
+    const heldTexts = held.current?.id === id ? held.current.texts : new Map<number, string>();
+    held.current = null;
+    /** Stop, timeout, a failed turn or a closed Codex: the queue is never sent by itself; it goes back in the box */
+    const giveBack = () => {
+      back.current = { id, texts: heldTexts, queue: queueRef.current };
+      setQueue(null);
+      flushBack();
+    };
     if ("parts" in outcome) {
-      // S7: one part per agent message; a steer starts a new one, so the whole answer stays (not only the last message)
+      // S7: one part per agent message, in Rust's order; steers sit where Rust saw them, so the whole answer stays
       update((t) => ({ ...t, state: "done", segs: applyParts(t.segs, outcome.parts) }));
-      ended.current = { id, done: true };
+      // Stop was pressed but the answer finished first: the answer shows, but the Stop still holds the queue
+      ended.current = { id, done: !stopAsked };
       setPhase("ready");
-      flushQueue();
+      if (stopAsked || heldTexts.size > 0) giveBack();
+      else flushQueue();
       return;
     } else {
       const kind = outcome.error?.kind ?? "internal";
       if (kind === "closed" && closing.current) return; // we closed it ourselves
       ended.current = { id, done: false };
-      const q = queueRef.current;
-      if (q !== null && kind !== "busy") {
-        // Stop, timeout, a failed turn or a closed Codex: the queued message is never sent by itself; back in the box
-        setQueue(null);
-        backToBox(q);
-        setNotice("queue_back");
-      }
+      if (kind !== "busy") giveBack();
       if (kind === "closed" && retryText.current !== null && !stopAsked && !gotPiece.current) {
         // "Send again" after a timeout, but Rust had closed Codex: start it again, then send the same text once.
         // Not after Stop, not once text came (the turn ends as usual), and the send after the start is a plain one.
@@ -164,15 +191,14 @@ export function App({ api }: { api: Api }) {
       }
       if (kind === "stopped") update((t) => ({ ...t, state: "stopped" }));
       else if (kind === "busy") {
-        let back = "";
-        update((t) => ((back = t.you), null));
-        if (fromQueue) setQueue(joinBack(back, queueRef.current ?? "", "\n")); // the strip keeps waiting
+        update(() => null);
+        if (fromQueue) setQueue(joinBack(you, queueRef.current ?? "", "\n")); // the strip keeps waiting
         else {
-          setText((cur) => (cur === "" ? back : `${back}\n${cur}`));
+          setText((cur) => (cur === "" ? you : `${you}\n${cur}`));
           setBusy(true);
         }
       } else {
-        if (kind === "text_too_long") update((t) => (setText((cur) => (cur === "" ? t.you : cur)), t));
+        if (kind === "text_too_long") setText((cur) => (cur === "" ? you : cur));
         update((t) => ({ ...t, state: "error", kind }));
       }
     }
@@ -183,6 +209,7 @@ export function App({ api }: { api: Api }) {
     if (phaseRef.current !== "ready" || message.trim() === "" || byteLength(message) > MAX_TEXT_BYTES) return false;
     const id = ++nextId.current;
     currentRef.current = id;
+    currentRust.current = ++rustTurns.current;
     queuedSend.current = queued ? id : null;
     ended.current = null;
     stopping.current = false;
@@ -198,8 +225,8 @@ export function App({ api }: { api: Api }) {
     setFollow(true);
     if (document.activeElement !== box.current) box.current?.focus(); // never left on Stop (spec 7)
     api.invoke<Answer>("chat_send", { text: message }).then(
-      (answer) => finish(id, { parts: answer.parts ?? [answer.text] }, answer.turn),
-      (error: ErrorPayload) => finish(id, { error }, error?.turn),
+      (answer) => finish(id, message, { parts: answer.parts ?? [answer.text] }, answer.turn),
+      (error: ErrorPayload) => finish(id, message, { error }, error?.turn),
     );
     return true;
   };
@@ -216,24 +243,34 @@ export function App({ api }: { api: Api }) {
     updateTurn(id, (t) => ({ ...t, segs: [...t.segs, { kind: "steer", key, text: message, pending: true }] }));
     followRef.current = true;
     setFollow(true);
-    api.invoke("chat_steer", { text: message }).then(
-      () => steered(key, null),
+    // the turn it means: Rust refuses it (not_running) if another turn runs by the time it gets there
+    api.invoke<{ turn: number; after: number }>("chat_steer", { text: message, turn: currentRust.current }).then(
+      (r) => steered(key, null, r?.after),
       (e: ErrorPayload) => steered(key, e?.kind ?? "internal"),
     );
     return true;
   };
 
-  const steered = (key: number, kind: string | null) => {
+  const steered = (key: number, kind: string | null, after?: number) => {
     const s = steers.current.get(key);
     if (!s) return;
     steers.current.delete(key);
     if (kind === null) {
-      updateTurn(s.id, (t) => ({ ...t, segs: t.segs.map((g) => (g.kind === "steer" && g.key === key ? { ...g, pending: false } : g)) }));
+      updateTurn(s.id, (t) => {
+        const segs = t.segs.map((g) => (g.kind === "steer" && g.key === key ? { ...g, pending: false, after } : g));
+        // the turn already ended: put the block where Rust saw it among the final parts
+        return { ...t, segs: t.state === "done" ? applyParts(segs, answerParts(segs)) : segs };
+      });
     } else {
       updateTurn(s.id, (t) => ({ ...t, segs: t.segs.filter((g) => !(g.kind === "steer" && g.key === key)) }));
       const running = currentRef.current === s.id;
       const done = ended.current?.id === s.id && ended.current.done;
-      if (kind === "not_running" && (running || done)) {
+      if (back.current?.id === s.id) {
+        back.current.texts.set(key, s.text); // goes back with the queue, in order
+      } else if (running && (kind === "stopping" || stopping.current)) {
+        if (held.current?.id !== s.id) held.current = { id: s.id, texts: new Map() };
+        held.current.texts.set(key, s.text); // Stop won; it goes back when the turn ends, before the queue
+      } else if (kind === "not_running" && (running || done)) {
         // the turn was ending: the steer goes first in the queue and is sent as the next turn after `done`
         setQueue(joinBack(s.text, queueRef.current ?? "", "\n"));
       } else {
@@ -242,6 +279,7 @@ export function App({ api }: { api: Api }) {
         if (kind !== "not_running" && kind !== "stopping" && (running || done)) setNotice("steer_back");
       }
     }
+    flushBack();
     flushQueue();
   };
 
@@ -255,6 +293,7 @@ export function App({ api }: { api: Api }) {
     const id = currentRef.current;
     if (id === null || p.turn <= lastEnded.current) return; // late pieces after their turn ended
     gotPiece.current = true;
+    if (p.turn > currentRust.current) currentRust.current = rustTurns.current = p.turn; // Rust's number wins
     setTurns((ts) =>
       ts.map((t) => {
         if (t.id !== id || (t.state !== "waiting" && t.state !== "stream")) return t;

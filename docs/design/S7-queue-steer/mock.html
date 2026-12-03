@@ -1,0 +1,43 @@
+<!doctype html>
+<!-- S7 queue / steer options on the real CSS. ?o=a|b  &s=1|2 . Example text. Design sketch, not app code. -->
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../../../web/src/tokens.css">
+<link rel="stylesheet" href="../../../web/src/app.css">
+<link rel="stylesheet" href="mock.css">
+<style>html,body,#root{height:100%}</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const q = new URLSearchParams(location.search), O = q.get("o") || "a", S = q.get("s") || "1";
+const up = '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V4M4 8.5L9 3.5l5 5" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+const stopI = '<svg viewBox="0 0 18 18" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" fill="currentColor"/></svg>';
+const x = '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.8"/></svg>';
+const Q1 = "ช่วยสรุปว่า chat.rs ทำอะไรบ้าง";
+const A1 = '<p>chat.rs เป็นตัวกลางระหว่างหน้าจอกับโปรแกรม Codex CLI มีหน้าที่หลัก 3 อย่าง</p><ol><li>เปิด Codex เป็น process ลูก แล้วคุยผ่าน JSON-RPC ทาง stdin และ stdout</li><li>รับข้อความจากหน้าจอผ่านคำสั่ง <code>chat_send</code> แล้วส่งต่อให้ Codex ทีละรอบ</li></ol>';
+const STEER = "ขอแบบสั้น ๆ เป็นข้อ ๆ พอ";
+const A2 = '<p>สรุปสั้น ๆ: เปิด Codex, ส่งข้อความ, ส่งคำตอบกลับเป็นชิ้น ๆ<span class="mark" aria-hidden="true"></span></p>';
+const NEXT = "แล้วถ้าจะเก็บ thread id ไว้ในเครื่องล่ะ ต้องแก้ไฟล์ไหนบ้าง";
+const queued = (steerLabel) => `<div class="queued" role="group" aria-label="ข้อความที่รอส่ง">
+  <div class="q-body"><p class="q-label">รอส่ง · ส่งเองเมื่อ Codex ตอบเสร็จ</p><p class="q-text">${NEXT}</p></div>
+  <div class="q-acts"><button class="q-act primary" type="button" title="แทรกเข้าไปในคำตอบนี้เลย (${steerLabel})">แทรกเลย</button><button class="q-act" type="button" title="ย้ายกลับไปแก้ในกล่อง">แก้</button>
+  <button class="q-x" type="button" aria-label="ลบข้อความที่รอส่ง">${x}</button></div></div>`;
+const steerBubble = `<div class="steer"><p class="s-label">แทรกระหว่างตอบ</p><p class="you"><span class="sr">คุณแทรก: </span>${STEER}</p></div>`;
+let answer = A1, box = "", buttons = "", above = "", hint = "";
+const working = `<span class="spin" aria-hidden="true"></span><button class="btn stop" type="button" aria-label="หยุด (Esc)">${stopI}</button>`;
+if (O === "a" && S === "1") { above = queued("⌘Enter"); buttons = working; }
+if (O === "a" && S === "2") { answer = A1 + steerBubble + A2; buttons = working; }
+if (O === "b" && S === "1") { box = NEXT; buttons = `<button class="btn stop soft" type="button" aria-label="หยุด (Esc)">${stopI}</button><button class="btn steer-btn" type="button" aria-label="แทรก (Enter)" title="แทรก (Enter) · Tab ต่อคิว">${up}</button>`; hint = `<p class="hint">Enter แทรกเข้าไปในคำตอบนี้ · <span class="key">Tab</span> ต่อคิวไว้ส่งทีหลัง</p>`; }
+if (O === "b" && S === "2") { answer = A1 + steerBubble + A2; above = queued("Enter"); buttons = working; }
+document.getElementById("root").innerHTML = `
+<header><h1>agent-workspace</h1><p class="status label" data-phase="working">Codex · กำลังทำงาน</p></header>
+<main><div class="col"><p class="you">${Q1}</p><div class="codex"><div class="md">${answer}</div></div></div></main>
+<footer>${above}<div class="box"><label class="sr" for="box">ถึง Codex</label><textarea id="box" rows="${box ? 2 : 1}" placeholder="${O === "a" ? "ถาม Codex · Enter ต่อคิว" : "ถาม Codex · Enter แทรก"}">${box}</textarea>${buttons}</div>${hint || '<p class="hint sr">Esc หยุด</p>'}</footer>`;
+const m = document.querySelector("main"); m.scrollTop = m.scrollHeight;
+document.title = "ready";
+</script>
+</body>
+</html>

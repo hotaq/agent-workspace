@@ -1,6 +1,6 @@
 # S7: Queue or steer while Codex answers
 
-Status: draft · Owner: UX/UI (interaction design), Dev 2 (logic) · PR: — · Plan step: 7
+Status: ready · Owner: UX/UI (interaction design), Dev 2 (logic) · PR: #37 (design), #38 (logic notes) · Plan step: 7
 
 ## Goal
 While Codex is still answering, the owner can type the next message and either **queue** it (sent by itself when the current answer ends) or **steer** the current answer (added to the turn that is running, through Codex `turn/steer`). Today Enter does nothing while Codex works.
@@ -119,3 +119,4 @@ Tester, UX/UI, Security (new request sent to the Codex process).
 ## Log
 - 2026-12-03: created (draft) after the owner saw S6 and said "ต่อ". Design questions sent to UX/UI and Dev 2 separately.
 - 2026-12-03: Dev 2 logic notes (questions 3, 4, 6), a state machine draft and one real `turn/steer` run against Codex 0.169.0 (`docs/probes/`)
+- 2026-12-03: owner chose option B, one queue, back to the box on stop; one-line queued strip with a bare ↳ steer icon (PR #37 at 6558b60). S7 → ready. Dev 2 builds logic + working markup; UX/UI styles in the next PR.

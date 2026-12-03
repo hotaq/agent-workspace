@@ -977,6 +977,47 @@ describe("a new chat Codex has not saved is never dropped by the cap (Security, 
     expect(dom(host).rowsShown()[0].querySelector(".title")!.textContent).toBe("first question");
   });
 
+  test("a new chat's first send fails with process_died while hidden: ■ ตอบไม่สำเร็จ on its temporary row, and the dot and label on the list button", async () => {
+    const { hub, host, rowOf, boxOf, marks, pane, $ } = await shell([row("b")]);
+    await send(boxOf(), "lost question");
+    await click(rowOf("b"));
+    await hub.resolve("chat_open", "b");
+    await hub.reject("chat_send", "made-1", "process_died");
+    expect(marks()).toEqual([`${NEW_ROW}:■`]);
+    expect(boxOf("made-1").value).toBe("lost question");
+    await key(window, { key: "\\", metaKey: true });
+    expect($("nav")).toBeNull();
+    expect(pane()!.querySelector("header .list-toggle .dot")).not.toBeNull();
+    expect(pane()!.querySelector("header .list-toggle")!.getAttribute("aria-label")).toBe("แชตที่บันทึกไว้ · มีแชตที่ตอบไม่สำเร็จ");
+    await key(window, { key: "\\", metaKey: true });
+    await click(tempRow(host));
+    expect(marks()).toEqual([]); // seen
+    expect(boxOf().value).toBe("lost question");
+  });
+
+  test("the open temporary row, after not_sent, in the drawer: picking it closes the drawer and stays in that chat", async () => {
+    narrowNow = true;
+    const { hub, host, $, boxOf } = await shell([row("b")]);
+    await send(boxOf(), "first question");
+    await key(boxOf(), { key: "Escape" });
+    await hub.reject("chat_send", "made-1", "not_sent");
+    await click($("header .list-toggle"));
+    await click(tempRow(host));
+    expect($("nav")).toBeNull();
+    expect(hub.count("chat_new")).toBe(1); // no other new chat
+    expect(boxOf().value).toBe("first question");
+  });
+
+  test("the row is named by the message Codex took, not by one stopped before it took it", async () => {
+    const { hub, boxOf, rowsShown } = await shell([row("b")]);
+    await send(boxOf(), "question A");
+    await key(window, { key: "Escape" });
+    await hub.reject("chat_send", "made-1", "not_sent");
+    await send(boxOf(), "question B"); // written over the message that came back
+    await hub.resolve("chat_send", "made-1", "answer B");
+    expect(rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual(["question B", "b"]);
+  });
+
   test("seeded: a new chat ends not_sent, stopped or done, then 0–7 other chats open under caps of 1–5; nothing it had is lost", async () => {
     for (let run = 0; run < 60; run++) {
       const r = random(9000 + run);

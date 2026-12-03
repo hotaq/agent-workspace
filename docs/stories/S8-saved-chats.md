@@ -43,7 +43,7 @@ Chats are saved on this Mac. A list on the left shows past chats; clicking one o
   - "+ แชตใหม่" and ⌘N start a new chat; ⌘\ hides and shows the list.
   - **Esc:** when the drawer is open, Esc closes the drawer only; with no drawer and Codex answering, Esc stops (as in S5). One Esc never does both.
   - In the list: Tab and Enter only (plain buttons, no roving focus, no ↑↓).
-  - A new chat is not saved until Codex takes its first turn (a piece comes, or the turn ends done, stopped or failed). Until then it is a temporary top row "แชตใหม่ · ยังไม่มีข้อความ" that goes away if you switch without sending. Once a message was sent in it (also one stopped before Codex took it, `not_sent`), the temporary row stays while you are in other chats, until Codex saves it (Security, #53 final round). The open row has `aria-current="true"`.
+  - A new chat is not saved until Codex takes its first turn (a piece comes, or the turn ends done, stopped or failed). Until then it is a temporary top row "แชตใหม่ · ยังไม่มีข้อความ" that goes away if you switch without sending. Once a message was sent in it (also one stopped before Codex took it, `not_sent`), the temporary row stays while you are in other chats, until Codex saves it (Security, #53 final round). It shows ■ กำลังทำงาน and the ● / ■ marks as a row does (they count for the list button too), picking it opens that chat (also when it is the open one), and the row it becomes is named by the message Codex took (Tester, #53). The open row has `aria-current="true"`.
   - Drawer (≤ 560 px): 100% − 56 px wide; closes on a tap on the scrim or after picking a chat.
   - List hidden (> 560 px): the list button and a + button sit in the header with the chat name (ink, cut with …); at 420 px no name.
 - [ ] **Open a chat:**

@@ -96,8 +96,9 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   const drafts = useRef(new Map<string, string>());
   /** pane key → chat id; kept after a pane goes, for its last `onKeep` */
   const chatOfKey = useRef(new Map<string, string>());
-  /** pane key → the first message sent in it: the title of a new chat's row once Codex saved it */
-  const firstText = useRef(new Map<string, string>());
+  /** pane key → the latest message sent in a new chat Codex has not saved: its row's title once Codex takes that
+   *  turn (Tester, #53: a message stopped before Codex took it never names the row) */
+  const sentText = useRef(new Map<string, string>());
   const listRef = useRef<HTMLElement>(null);
 
   /** A pane's id for marks and rows: its chat once known */
@@ -281,7 +282,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
       const pane = paneOf(key);
       if (!pane || pane.chat === null) return;
       const chat = pane.chat;
-      if (!firstText.current.has(key)) firstText.current.set(key, text);
+      if (!pane.saved) sentText.current.set(key, text); // the latest send names the row (an earlier one may be not_sent)
       if (!pane.sent) setPane(key, { sent: true });
       setRows((rs) => touch(rs, chat));
     },
@@ -289,7 +290,8 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
       const pane = paneOf(key);
       if (!pane || pane.chat === null || pane.saved) return;
       const chat = pane.chat;
-      const title = titleOf(firstText.current.get(key) ?? "");
+      const title = titleOf(sentText.current.get(key) ?? "");
+      sentText.current.delete(key);
       setPane(key, { saved: true });
       setRows((rs) => (rs.some((r) => r.chat === chat) ? touch(rs, chat) : [{ chat, title, createdAt: nowSec(), updatedAt: nowSec() }, ...rs]));
     },
@@ -332,7 +334,11 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     const e = endings[id];
     return e && id !== openId && e.seq > (seen[id] ?? 0) ? e.kind : null;
   };
-  const shownMarks = new Set(rows.filter((r) => phases[paneByChat.get(r.chat)?.key ?? ""] !== "working").map((r) => markOf(r.chat)));
+  // the marks that wait: on rows, and on temporary rows (a new chat whose first send failed while hidden; Tester, #53)
+  const shownMarks = new Set([
+    ...rows.filter((r) => phases[paneByChat.get(r.chat)?.key ?? ""] !== "working").map((r) => markOf(r.chat)),
+    ...tempRows.filter((p) => phases[p.key] !== "working").map((p) => markOf(idOf(p))),
+  ]);
   const anyMark = shownMarks.has("done") || shownMarks.has("error");
   // the button says which marks wait, as the rows do (● ตอบเสร็จ, ■ ตอบไม่สำเร็จ)
   const listLabel =
@@ -373,12 +379,20 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
             <ul>
               {tempRows.map((p) => (
                 <li key={p.key}>
-                  <button type="button" className="row" aria-current={p.key === open ? "true" : undefined} onClick={() => show(p.key === open ? null : p.chat)}>
+                  {/* its own chat, also when it is the open one (null would make another new chat; Tester, #53) */}
+                  <button type="button" className="row" aria-current={p.key === open ? "true" : undefined} onClick={() => show(p.chat)}>
                     <span className="title">{NEW_ROW}</span>
-                    {phases[p.key] === "working" && (
+                    {phases[p.key] === "working" ? (
                       <span className="meta">
                         <span className="row-mark working" aria-hidden="true">■</span> {halting[p.key] ? "กำลังหยุด" : "กำลังทำงาน"}
                       </span>
+                    ) : (
+                      markOf(idOf(p)) && (
+                        <span className="meta">
+                          <span className={`row-mark ${markOf(idOf(p))}`} aria-hidden="true">{markOf(idOf(p)) === "done" ? "●" : "■"}</span>{" "}
+                          <span className={`why ${markOf(idOf(p))}`}>{markOf(idOf(p)) === "done" ? "ตอบเสร็จ" : "ตอบไม่สำเร็จ"}</span>
+                        </span>
+                      )
                     )}
                   </button>
                 </li>

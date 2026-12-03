@@ -19,11 +19,11 @@
 //! turn that is running keeps sending its own events. The chats folder is checked before Codex starts: if it is not
 //! a private empty folder, every command fails with kind `unsafe_folder` and its `path`.
 
-use crate::codex::{self, ChatInfo, CodexError, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, STEER_TIMEOUT, StartHandle};
+use crate::codex::{self, ChatInfo, CodexError, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, Piece, STEER_TIMEOUT, StartHandle, Turns};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Runtime, State};
 
@@ -166,21 +166,21 @@ enum Slot {
 }
 
 /// One chat the app has used in this run. `key` is the id the screen knows; `thread` is Codex's thread for it (the
-/// same, except for a new chat that never got a message before Codex stopped: Codex never saved it, so a new thread
-/// stands in for it).
+/// same, except for a new chat Codex never saved before it stopped: a new thread stands in for it).
 struct Entry {
     thread: Mutex<String>,
     /// Its conversation and the epoch ([`Chats::epoch`]) of the hub it lives in
     conv: Mutex<Option<(Arc<Conversation>, u64)>>,
+    /// Its turn, for every conversation it has: send, Stop, release and resume all move it under its one lock
+    /// ([`Turns`]); it also knows whether Codex has saved the chat
+    turn: Arc<Turns>,
     /// The last turn number this chat gave a `chat_send`
     turns: AtomicU64,
-    /// A message was sent in it (so Codex has saved it)
-    sent: AtomicBool,
 }
 
 impl Entry {
-    fn new(thread: &str, conv: Option<(Arc<Conversation>, u64)>) -> Arc<Self> {
-        Arc::new(Self { thread: Mutex::new(thread.into()), conv: Mutex::new(conv), turns: AtomicU64::new(0), sent: AtomicBool::new(false) })
+    fn new(thread: &str, conv: Option<(Arc<Conversation>, u64)>, turn: Arc<Turns>) -> Arc<Self> {
+        Arc::new(Self { thread: Mutex::new(thread.into()), conv: Mutex::new(conv), turn, turns: AtomicU64::new(0) })
     }
 
     /// Its conversation, if it is open in a running Codex
@@ -301,11 +301,12 @@ impl Chats {
             return Ok(conv); // opened while this waited
         }
         let hub = self.hub(since)?;
-        let conv = match hub.open_chat(&thread, DEFAULT_TIMEOUT) {
+        let conv = match hub.open_chat_in(&thread, entry.turn.clone(), DEFAULT_TIMEOUT) {
             Ok((conv, _)) => conv,
-            // a new chat Codex never saved (no message yet): a new thread stands in for it
-            Err(CodexError::Missing | CodexError::NotOurs) if !entry.sent.load(Ordering::SeqCst) => {
-                let conv = hub.new_chat(DEFAULT_TIMEOUT)?;
+            // a new chat Codex never saved (no turn of it got a turn id, also when one was sent and Codex died before
+            // answering): a new thread stands in for it. A saved one is never replaced.
+            Err(CodexError::Missing | CodexError::NotOurs) if !entry.turn.saved() => {
+                let conv = hub.new_chat_in(entry.turn.clone(), DEFAULT_TIMEOUT)?;
                 *entry.thread.lock().unwrap() = conv.thread_id().to_owned();
                 conv
             }
@@ -317,20 +318,43 @@ impl Chats {
     }
 
     /// Stops Codex, if it runs, also one still starting (called when the window closes and when the app exits).
+    /// Every chat's conversation is closed first, so a turn that runs ends `closed`, not as if Codex died.
     pub fn close(&self) {
         let slot = {
             let mut slot = self.hub.lock().unwrap();
             self.closes.fetch_add(1, Ordering::SeqCst);
             std::mem::replace(&mut *slot, Slot::Empty)
         };
+        for entry in self.chats.lock().unwrap().values() {
+            if let Some((conv, _)) = entry.conv.lock().unwrap().take() {
+                conv.close();
+            }
+        }
         match slot {
             Slot::Ready(hub) => hub.close(),
             Slot::Starting(start) => start.cancel(),
             Slot::Empty => {}
         }
-        for entry in self.chats.lock().unwrap().values() {
-            entry.conv.lock().unwrap().take();
+    }
+
+    /// One turn in `entry`, for a command that came in at `since`: it begins at once (idle → starting, or `busy`),
+    /// so a Stop or a release that comes while the chat is still being opened for it is decided with the turn.
+    fn send(&self, entry: &Entry, since: u64, label: u64, text: &str, on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
+        if text.len() > codex::MAX_TEXT_BYTES {
+            return Err(CodexError::TextTooLong);
         }
+        if self.epoch() != since {
+            return Err(CodexError::Closed); // came in before a close (checked again when its conversation is found)
+        }
+        let turn = entry.turn.begin(label, DEFAULT_TIMEOUT)?;
+        let conv = self.conversation(entry, since)?;
+        conv.run(&turn, text, on_piece)
+    }
+
+    /// Stop in `entry`: also before its conversation is open for the turn (see [`Turns`])
+    fn stop(&self, entry: &Entry) {
+        let conv = entry.live();
+        Conversation::stop_chat(&entry.turn, conv.as_deref());
     }
 }
 
@@ -348,7 +372,8 @@ impl Chats {
         let hub = self.hub(since).map_err(|e| ErrorPayload::from(&e))?;
         let conv = hub.new_chat(DEFAULT_TIMEOUT).map_err(|e| ErrorPayload::from(&e))?;
         let chat = conv.thread_id().to_owned();
-        self.chats.lock().unwrap().insert(chat.clone(), Entry::new(&chat, Some((Arc::new(conv), since))));
+        let turn = conv.turns().clone();
+        self.chats.lock().unwrap().insert(chat.clone(), Entry::new(&chat, Some((Arc::new(conv), since)), turn));
         Ok(NewChat { chat })
     }
 
@@ -394,7 +419,12 @@ impl Chats {
             return Ok(loaded(&entry)); // opened while this waited
         }
         let hub = self.hub(since).map_err(|e| ErrorPayload::from(&e))?;
-        let (conv, turns) = hub.open_chat(&thread, DEFAULT_TIMEOUT).map_err(|e| ErrorPayload::from(&e).in_chat(&key))?;
+        let known = self.entry(&key).map(|e| e.turn.clone());
+        let opened = match known {
+            Some(turn) => hub.open_chat_in(&thread, turn, DEFAULT_TIMEOUT),
+            None => hub.open_chat(&thread, DEFAULT_TIMEOUT), // in the list: saved
+        };
+        let (conv, turns) = opened.map_err(|e| ErrorPayload::from(&e).in_chat(&key))?;
         let conv = Arc::new(conv);
         let mut map = self.chats.lock().unwrap();
         let last_turn = match map.get(&key) {
@@ -403,8 +433,8 @@ impl Chats {
                 entry.turns.load(Ordering::SeqCst)
             }
             None => {
-                let entry = Entry::new(&thread, Some((conv, since)));
-                entry.sent.store(true, Ordering::SeqCst); // saved: it was in the list
+                let turn = conv.turns().clone();
+                let entry = Entry::new(&thread, Some((conv, since)), turn);
                 map.insert(key.clone(), entry);
                 0
             }
@@ -441,11 +471,8 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
     let entry = chats.entry(&chat).ok_or_else(|| not_open().in_chat(&chat))?;
     let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
     work(move || {
-        let result = chats.conversation(&entry, since).and_then(|conv| {
-            entry.sent.store(true, Ordering::SeqCst);
-            conv.send_turn(turn, &text, DEFAULT_TIMEOUT, |p| {
-                let _ = app.emit(PIECE, PiecePayload { chat: chat.clone(), turn, item: p.item.clone(), text: p.text.clone() });
-            })
+        let result = chats.send(&entry, since, turn, &text, |p| {
+            let _ = app.emit(PIECE, PiecePayload { chat: chat.clone(), turn, item: p.item.clone(), text: p.text.clone() });
         });
         let result = result.map(|parts| Answer::new(turn, parts));
         match &result {
@@ -471,10 +498,9 @@ pub async fn chat_steer(state: State<'_, Arc<Chats>>, chat: String, text: String
 
 #[tauri::command]
 pub fn chat_stop(state: State<'_, Arc<Chats>>, chat: String) -> Result<(), ErrorPayload> {
-    let entry = chats(&state).entry(&chat).ok_or_else(not_open)?;
-    if let Some(conv) = entry.live() {
-        conv.stop();
-    }
+    let chats = chats(&state);
+    let entry = chats.entry(&chat).ok_or_else(not_open)?;
+    chats.stop(&entry);
     Ok(())
 }
 
@@ -489,12 +515,9 @@ impl Chats {
     fn release(&self, chat: &str) {
         let Some(entry) = self.entry(chat) else { return };
         let mut conv = entry.conv.lock().unwrap();
-        if conv.as_ref().is_some_and(|(c, _)| c.running()) {
-            return;
-        }
-        // its own opening only: the route goes and Codex is told only if that route is still this one's
-        if let Some((c, _)) = conv.take() {
-            c.close();
+        // idle → released, decided under the turn's lock (never while a turn has begun, also one still opening)
+        if conv.as_ref().is_some_and(|(c, _)| c.release()) {
+            conv.take();
         }
     }
 }
@@ -508,6 +531,14 @@ pub fn chat_close(state: State<'_, Arc<Chats>>) {
 mod tests {
     use super::*;
     use crate::testkit::{Fake, HubFake, SHORT, hub_seed_id};
+    use std::sync::atomic::AtomicBool;
+
+    /// The turn of a chat that is in the list (saved)
+    fn saved_turns() -> Turns {
+        let t = Turns::default();
+        t.mark_saved();
+        t
+    }
     use serde_json::{Value, json};
     use std::time::{Duration, Instant};
     use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
@@ -814,7 +845,7 @@ mod tests {
         let b = Bare::new(&fake);
         let id = hub_seed_id(0);
         // a key whose thread is the second seeded one (a chat that stands in for another): its id opens the same thread
-        b.chats.chats.lock().unwrap().insert("stand-in".into(), Entry::new(&hub_seed_id(1), None));
+        b.chats.chats.lock().unwrap().insert("stand-in".into(), Entry::new(&hub_seed_id(1), None, Arc::new(saved_turns())));
         let since = b.chats.epoch();
         let opens: Vec<_> = [&id, &id, &id, &hub_seed_id(1), "stand-in", &id]
             .into_iter()
@@ -842,7 +873,8 @@ mod tests {
         let (chats, chat) = (chats.clone(), chat.to_owned());
         std::thread::spawn(move || {
             let entry = chats.entry(&chat).unwrap();
-            chats.conversation(&entry, since).and_then(|c| c.send_turn(label, text, timeout, |_| {}))
+            let turn = entry.turn.begin(label, timeout)?;
+            chats.conversation(&entry, since).and_then(|c| c.run(&turn, text, |_| {}))
         })
     }
 
@@ -948,6 +980,237 @@ mod tests {
         assert!(send_on(&b.chats, &a, new, 3, "new text", SHORT).join().unwrap().is_ok());
     }
 
+    #[test]
+    fn a_stop_while_the_chat_is_still_opening_for_the_send_is_kept_and_nothing_goes_to_codex() {
+        let fake = HubFake::new("ok", (1, 0), &[]);
+        let b = Bare::new(&fake);
+        let since = b.chats.epoch();
+        let id = hub_seed_id(0);
+        assert!(!b.chats.open(&id, since).unwrap().loaded);
+        b.chats.release(&id); // not open in Codex: the next send resumes it first
+        let entry = b.chats.entry(&id).unwrap();
+        let starts = || fake.methods().iter().filter(|m| *m == "turn/start").count();
+        // the send begins and waits to open the chat (another opening holds it)
+        let lock = b.chats.open_lock(&id);
+        let held = lock.lock().unwrap();
+        let send = {
+            let (chats, entry) = (b.chats.clone(), entry.clone());
+            std::thread::spawn(move || chats.send(&entry, since, 1, "slow answer", |_| {}))
+        };
+        let until = Instant::now() + SHORT;
+        while entry.turn.phase() != codex::Phase::Starting {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        b.chats.stop(&entry); // no conversation yet: the Stop is kept in the turn
+        assert_eq!(entry.turn.phase(), codex::Phase::Stopping);
+        drop(held);
+        assert!(matches!(send.join().unwrap(), Err(CodexError::Stopped)));
+        assert_eq!(starts(), 0, "the stopped turn never went to Codex");
+        assert_eq!(entry.turn.phase(), codex::Phase::Idle);
+        assert!(b.chats.hub(since).unwrap().alive());
+        assert!(b.chats.send(&entry, since, 2, "now", |_| {}).is_ok());
+    }
+
+    #[test]
+    fn a_release_while_a_turn_begins_waits_its_turn_and_never_cuts_it() {
+        let fake = HubFake::new("ok", (0, 0), &[]);
+        let b = Bare::new(&fake);
+        let since = b.chats.epoch();
+        let a = b.chats.new_chat(since).unwrap().chat;
+        let entry = b.chats.entry(&a).unwrap();
+        let turn = entry.turn.begin(1, SHORT).unwrap(); // a worker began the turn and holds the conversation
+        let conv = b.chats.conversation(&entry, since).unwrap();
+        b.chats.release(&a); // the screen switched away at that moment
+        assert!(entry.live().is_some(), "a turn has begun: the chat is not released");
+        assert!(!fake.methods().contains(&"thread/unsubscribe".to_owned()));
+        assert!(conv.run(&turn, "hello", |_| {}).is_ok());
+        drop(turn);
+        b.chats.release(&a); // idle now: released
+        fake.wait_for_method("thread/unsubscribe");
+        assert!(entry.live().is_none());
+        assert!(b.chats.hub(since).unwrap().alive(), "the shared process was never stopped");
+        fake.assert_no_process_but_one();
+    }
+
+    #[test]
+    fn one_answer_per_turn_also_when_a_stop_moves_its_deadline() {
+        // the turn's own timeout (1 s) passes while it waits for Stop; Codex then completes it (2 s) with a steer in it
+        let fake = HubFake::new("ok", (0, 0), &[]);
+        let b = Bare::new(&fake);
+        let since = b.chats.epoch();
+        let a = b.chats.new_chat(since).unwrap().chat;
+        let send = send_on(&b.chats, &a, since, 1, "late answer", Duration::from_secs(1));
+        wait_running(&b.chats, &[&a]);
+        let conv = b.chats.entry(&a).unwrap().live().unwrap();
+        assert_eq!(conv.steer(1, "and this", SHORT).unwrap().turn, 1);
+        conv.stop();
+        let parts = send.join().unwrap().unwrap();
+        assert_eq!(parts.len(), 2, "the part before the steer is kept: {parts:?}");
+        assert!(parts[0].starts_with("tick"), "{parts:?}");
+    }
+
+    #[test]
+    fn a_new_chat_whose_first_send_codex_never_answered_can_be_sent_again() {
+        let fake = HubFake::new("ok", (0, 0), &[]);
+        let b = Bare::new(&fake);
+        let since = b.chats.epoch();
+        // never saved (no reply, nothing written): a new thread stands in for it, under the same key
+        let a = b.chats.new_chat(since).unwrap().chat;
+        let first = send_on(&b.chats, &a, since, 1, "mute please", Duration::from_millis(600)).join().unwrap();
+        assert!(matches!(first, Err(CodexError::ProcessDied)), "{first:?}");
+        assert!(send_on(&b.chats, &a, since, 2, "again", SHORT).join().unwrap().is_ok(), "sent again in the same chat");
+        assert_ne!(*b.chats.entry(&a).unwrap().thread.lock().unwrap(), a, "a stand-in");
+        // saved by Codex before it went silent: resumed, never replaced by a stand-in
+        let c = b.chats.new_chat(b.chats.epoch()).unwrap().chat;
+        let since = b.chats.epoch();
+        let first = send_on(&b.chats, &c, since, 1, "hush please", Duration::from_millis(600)).join().unwrap();
+        assert!(matches!(first, Err(CodexError::ProcessDied)), "{first:?}");
+        assert!(send_on(&b.chats, &c, since, 2, "again", SHORT).join().unwrap().is_ok());
+        assert_eq!(*b.chats.entry(&c).unwrap().thread.lock().unwrap(), c, "the saved thread itself");
+        let page = b.chats.list(None, b.chats.epoch()).unwrap();
+        assert_eq!(page.chats.iter().filter(|r| r.chat == c).count(), 1, "one row, no copy");
+    }
+
+    /// One random move of a chat's turn, from one of several threads at once (see the seeded test below)
+    type Ends = Mutex<Vec<(String, Result<Vec<String>, CodexError>, Duration)>>;
+
+    /// One random move of a chat's turn, from one of several threads at once (see the seeded test below).
+    /// `sends` gets every plain send's end, `stopped` every end of a turn that was stopped.
+    fn random_move(chats: &Arc<Chats>, pick: u64, since: u64, sends: &Ends, slow_stopped: &Ends) {
+        let chat = hub_seed_id((pick / 8 % 2).into());
+        let Some(entry) = chats.entry(&chat) else { return };
+        match pick % 8 {
+            0 | 1 => {
+                let label = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+                let began = Instant::now();
+                let result = if pick.is_multiple_of(2) {
+                    chats.send(&entry, since, label, "hi", |_| {})
+                } else {
+                    // a worker that holds the chat's conversation and runs a moment later (a release can come then)
+                    entry.turn.begin(label, SHORT).and_then(|turn| {
+                        let conv = chats.conversation(&entry, since)?;
+                        std::thread::sleep(Duration::from_millis(pick % 6));
+                        conv.run(&turn, "hi", |_| {})
+                    })
+                };
+                sends.lock().unwrap().push((chat, result, began.elapsed()));
+            }
+            2 if pick.is_multiple_of(5) => {
+                // a turn whose own timeout passes while it waits for Stop, and which Codex then completes with a steer
+                // in it: its one answer keeps the part before the steer
+                let label = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+                let Ok(turn) = entry.turn.begin(label, Duration::from_millis(300)) else { return };
+                let helper = {
+                    let (chats, entry) = (chats.clone(), entry.clone());
+                    std::thread::spawn(move || {
+                        let until = Instant::now() + Duration::from_secs(2);
+                        let conv = loop {
+                            match entry.live().filter(|c| c.running()) {
+                                Some(c) => break Some(c),
+                                None if Instant::now() < until => std::thread::sleep(Duration::from_millis(2)),
+                                None => break None,
+                            }
+                        };
+                        let steered = conv.is_some_and(|c| c.steer(label, "and this", SHORT).is_ok());
+                        chats.stop(&entry);
+                        steered
+                    })
+                };
+                let began = Instant::now();
+                let result = chats.conversation(&entry, since).and_then(|c| c.run(&turn, "brief answer", |_| {}));
+                let steered = helper.join().unwrap();
+                drop(turn);
+                if steered && let Ok(parts) = &result {
+                    // one part before the steer, one after (and one more for each steer another thread added)
+                    assert!(parts.len() >= 2, "pick {pick}: the part before the steer was lost: {parts:?} after {:?}", began.elapsed());
+                }
+            }
+            2 => {
+                // a turn that runs until it is stopped: stopped at a random moment after it began (while the chat
+                // is still opening, before or after its turn id)
+                if pick.is_multiple_of(3) {
+                    chats.release(&chat); // often: the chat is opened again for this turn, so the Stop can come first
+                }
+                let label = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+                let Ok(turn) = entry.turn.begin(label, SHORT) else { return };
+                let stopper = {
+                    let (chats, entry, wait) = (chats.clone(), entry.clone(), if pick.is_multiple_of(2) { pick % 3 } else { pick % 40 });
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(wait));
+                        chats.stop(&entry);
+                    })
+                };
+                let began = Instant::now();
+                let result = chats.conversation(&entry, since).and_then(|c| c.run(&turn, "stay until stopped", |_| {}));
+                stopper.join().unwrap();
+                drop(turn);
+                slow_stopped.lock().unwrap().push((chat, result, began.elapsed()));
+            }
+            3 => chats.stop(&entry),
+            4 | 5 => chats.release(&chat),
+            6 => drop(chats.open(&chat, since)),
+            _ => {
+                if let Some(c) = entry.live() {
+                    drop(c.steer(entry.turns.load(Ordering::SeqCst), "and this", Duration::from_millis(500)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn seeded_turn_moves_send_stop_release_open_and_steer_across_threads() {
+        // every move of a chat's turn from 5 threads at once, on a Codex that always confirms: the shared process
+        // must never be stopped, a stopped turn always ends stopped (never lost before or after its turn id), and a
+        // release never cuts a turn that has begun
+        let runs: u64 = std::env::var("S8_RUST_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+        for seed in 0..runs {
+            let fake = HubFake::new("ok", (2, 0), &[]);
+            let b = Bare::new(&fake);
+            let since = b.chats.epoch();
+            for i in 0..2 {
+                b.chats.open(&hub_seed_id(i), since).unwrap();
+            }
+            let mut r = rng(seed + 101);
+            let plans: Vec<Vec<(u64, u64)>> = (0..5).map(|_| (0..8).map(|_| (r(1_000), r(15))).collect()).collect();
+            let slow: Arc<Ends> = Arc::default();
+            let sends: Arc<Ends> = Arc::default();
+            let go = Arc::new(std::sync::Barrier::new(5));
+            let threads: Vec<_> = plans
+                .into_iter()
+                .map(|plan| {
+                    let (chats, go, slow, sends) = (b.chats.clone(), go.clone(), slow.clone(), sends.clone());
+                    std::thread::spawn(move || {
+                        go.wait();
+                        for (pick, gap) in plan {
+                            std::thread::sleep(Duration::from_millis(gap));
+                            random_move(&chats, pick, since, &sends, &slow);
+                        }
+                    })
+                })
+                .collect();
+            threads.into_iter().for_each(|t| t.join().unwrap());
+            for (chat, result, took) in slow.lock().unwrap().iter() {
+                assert!(matches!(result, Err(CodexError::Stopped)), "seed {seed}: a stopped turn in {chat} ended {result:?} after {took:?}");
+                assert!(*took < Duration::from_secs(3), "seed {seed}: the Stop was lost until the turn ended by itself: {took:?}");
+            }
+            // no close and a Codex that always answers: a send ends answered, busy (another turn of the chat), or
+            // stopped (a Stop move hit it); never cut off (closed), timed out or with Codex dead
+            for (chat, result, took) in sends.lock().unwrap().iter() {
+                assert!(matches!(result, Ok(_) | Err(CodexError::Busy | CodexError::Stopped)), "seed {seed}: a send in {chat} ended {result:?} after {took:?}");
+            }
+            assert_eq!(fake.methods().iter().filter(|m| *m == "initialize").count(), 1, "seed {seed}: the shared process was stopped");
+            assert!(b.chats.hub(since).unwrap().alive(), "seed {seed}");
+            for i in 0..2 {
+                let entry = b.chats.entry(&hub_seed_id(i)).unwrap();
+                assert_eq!(entry.turn.phase(), codex::Phase::Idle, "seed {seed}");
+                let label = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+                assert!(b.chats.send(&entry, since, label, "check", |_| {}).is_ok(), "seed {seed}: chat {i} lost its route");
+            }
+            fake.assert_no_process_but_one();
+        }
+    }
+
     /// xorshift: a fixed seed gives the same choices (the seed is in every message)
     fn rng(seed: u64) -> impl FnMut(u64) -> u64 {
         let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
@@ -971,7 +1234,7 @@ mod tests {
             _ => {
                 if let Some(entry) = chats.entry(&chat) {
                     let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
-                    drop(chats.conversation(&entry, since).and_then(|c| c.send_turn(turn, "hi", SHORT, |_| {})));
+                    drop(chats.send(&entry, since, turn, "hi", |_| {}));
                 }
             }
         }
@@ -983,7 +1246,7 @@ mod tests {
         for seed in 0..runs {
             let fake = HubFake::new("ok", (3, 0), &[]);
             let b = Bare::new(&fake);
-            b.chats.chats.lock().unwrap().insert("stand-in".into(), Entry::new(&hub_seed_id(2), None));
+            b.chats.chats.lock().unwrap().insert("stand-in".into(), Entry::new(&hub_seed_id(2), None, Arc::new(saved_turns())));
             let mut r = rng(seed + 1);
             // 1: commands from 6 threads at once, in a random order with random gaps
             let plans: Vec<Vec<(u64, u64)>> = (0..6).map(|_| (0..6).map(|_| (r(1_000), r(3))).collect()).collect();
@@ -1062,7 +1325,7 @@ mod tests {
                             }
                             let chat = if pick % 4 == 3 { "stand-in".to_owned() } else { hub_seed_id((pick % 4).into()) };
                             let entry = chats.entry(&chat);
-                            let sent = entry.map(|e| chats.conversation(&e, stale).and_then(|c| c.send_turn(99, "from before the close", SHORT, |_| {})));
+                            let sent = entry.map(|e| chats.send(&e, stale, 99, "from before the close", |_| {}));
                             assert!(matches!(sent, None | Some(Err(CodexError::Closed))), "seed {seed}: a send from before the close went out: {sent:?}");
                             assert_eq!(chats.open(&chat, stale).map(|o| o.chat).map_err(|e| e.kind), Err("closed"), "seed {seed}");
                         }

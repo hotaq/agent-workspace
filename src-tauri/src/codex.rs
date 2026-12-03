@@ -34,6 +34,8 @@ const STOP_GRACE: Duration = Duration::from_secs(1);
 /// timeout). Until then the chat is stopping and starts no turn; after it, the shared process is taken as hung and
 /// stopped (every chat sees "Codex dies"). Short in unit tests.
 const STOP_WAIT: Duration = if cfg!(test) { Duration::from_secs(3) } else { Duration::from_secs(150) };
+/// How often a wait whose deadline can move looks at it again
+const TICK: Duration = Duration::from_millis(50);
 /// A steer sent right after Send waits this long at most for Codex to give the turn its id
 const STEER_ID_WAIT: Duration = Duration::from_secs(2);
 /// A reasonable limit for one steer: Codex's reply and the steer showing up in the turn (about 60 ms in the S7 probe)
@@ -169,6 +171,167 @@ pub struct Piece {
     pub text: String,
 }
 
+/// One chat's turn: the only place it moves, under one lock (S8, Engineering Lead and Security, #53):
+///
+/// ```text
+/// idle ──begin──▶ starting ──turn/start sent──▶ running ──Stop──▶ stopping ──Codex confirms──▶ idle
+///   │                │  └─Stop: never sent (stopped)              └─the deadline passes: the process is stopped
+///   └─release (idle only)──▶ released (no conversation; the next begin opens one again)
+/// ```
+///
+/// A hub's chat keeps one `Turns` for all the conversations it has (it is opened again after Codex restarts or a
+/// release), so a Stop that comes while the chat is still being opened, or a release while a turn begins, is decided
+/// under the same lock as the turn itself. Each turn has one deadline; Stop moves it, and the wait for the answer
+/// reads it every time, so a turn has one answer and one end. A private conversation has its own.
+#[derive(Default)]
+pub struct Turns {
+    state: std::sync::Mutex<TurnState>,
+    /// Signalled whenever the state changes in a way a waiting steer or send cares about
+    changed: Condvar,
+}
+
+/// The phases of [`Turns`], for tests and docs
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Phase {
+    Idle,
+    /// Begun: the conversation may still be opening, and `turn/start` has not gone out
+    Starting,
+    Running,
+    /// Stop was asked; Codex has not confirmed the end yet
+    Stopping,
+}
+
+/// The state of [`Turns`]
+#[derive(Default)]
+struct TurnState {
+    /// Turns begun so far
+    count: u64,
+    /// Number of the turn that has begun, 0 when idle (one turn at a time)
+    running: u64,
+    /// The caller's number for that turn ([`Conversation::send_turn`])
+    label: u64,
+    /// `turn/start` went out for it
+    sent: bool,
+    /// The turn's id, once Codex has given it
+    id: Option<String>,
+    stop_asked: bool,
+    /// The turn's one deadline (a Stop moves it)
+    deadline: Option<Instant>,
+    /// The deadline passed: the turn is ending (a Stop after this changes nothing)
+    ending: bool,
+    /// Serial of the conversation that may run turns now; 0 when none (released, closed)
+    open: u64,
+    /// Codex has saved the chat: one of its turns got a turn id (a hub's new chat is saved from its first turn)
+    saved: bool,
+    /// Steers Codex has shown, by client id (each id is used once, so it is never cleared): how many agent
+    /// messages of the turn had text before it
+    shown: HashMap<String, usize>,
+}
+
+impl TurnState {
+    fn phase(&self) -> Phase {
+        match (self.running, self.sent, self.stop_asked) {
+            (0, _, _) => Phase::Idle,
+            (_, _, true) => Phase::Stopping,
+            (_, false, false) => Phase::Starting,
+            (_, true, false) => Phase::Running,
+        }
+    }
+}
+
+impl Turns {
+    /// idle → starting: the turn `label` begins now (its deadline is `timeout` from now), or `Busy`
+    pub fn begin(self: &Arc<Self>, label: u64, timeout: Duration) -> Result<TurnGuard, CodexError> {
+        let mut t = self.state.lock().unwrap();
+        if t.running != 0 {
+            return Err(CodexError::Busy); // also while stopping: Codex would steer a turn/start into the old turn
+        }
+        t.count += 1;
+        t.running = t.count;
+        t.label = label;
+        t.sent = false;
+        t.id = None;
+        t.stop_asked = false;
+        t.ending = false;
+        t.deadline = Some(Instant::now() + timeout);
+        Ok(TurnGuard { turns: self.clone(), number: t.count })
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.state.lock().unwrap().phase()
+    }
+
+    /// Codex has saved this chat (see [`TurnState::saved`])
+    pub fn saved(&self) -> bool {
+        self.state.lock().unwrap().saved
+    }
+
+    /// For a chat known to be saved (it was in the list)
+    pub fn mark_saved(&self) {
+        self.state.lock().unwrap().saved = true;
+    }
+
+    /// Stop: starting → stopping (the turn is never sent) or running → stopping (`interrupt` gets the turn id at
+    /// once if Codex gave it; else the send interrupts as soon as it comes). The deadline moves to `wait` from now:
+    /// later only (a hub's chat waits for Codex), or to exactly that (a private conversation closes sooner).
+    /// Nothing when idle, already stopping, or ending.
+    fn stop(&self, wait: Duration, later_only: bool, interrupt: impl FnOnce(&str)) {
+        let mut t = self.state.lock().unwrap();
+        if t.running == 0 || t.stop_asked || t.ending {
+            return;
+        }
+        t.stop_asked = true;
+        let at = Instant::now() + wait;
+        t.deadline = Some(match t.deadline {
+            Some(d) if later_only => d.max(at),
+            _ => at,
+        });
+        if let Some(id) = &t.id {
+            interrupt(id); // the id of this very turn: read under the same lock
+        }
+        drop(t);
+        self.changed.notify_all();
+    }
+
+    /// The running turn's deadline, or `None` once it has passed (then the turn is ending: a Stop after this
+    /// changes nothing). Decided under the lock, so a Stop and the deadline never both win.
+    fn until(&self) -> Option<Instant> {
+        let mut t = self.state.lock().unwrap();
+        if t.ending {
+            return None;
+        }
+        match t.deadline {
+            Some(d) if Instant::now() < d => Some(d),
+            _ => {
+                t.ending = true;
+                None
+            }
+        }
+    }
+}
+
+/// The turn that has begun ([`Turns::begin`]); dropping it ends the turn (idle again), however it ended.
+pub struct TurnGuard {
+    turns: Arc<Turns>,
+    number: u64,
+}
+
+impl Drop for TurnGuard {
+    fn drop(&mut self) {
+        if let Ok(mut t) = self.turns.state.lock()
+            && t.running == self.number
+        {
+            t.running = 0;
+            t.sent = false;
+            t.id = None;
+            t.stop_asked = false;
+            t.ending = false;
+            t.deadline = None;
+        }
+        self.turns.changed.notify_all();
+    }
+}
+
 /// One thread (a chat) in an app-server. One turn at a time per thread; [`Conversation::stop`] and
 /// [`Conversation::close`] may be called from other threads while a turn runs.
 ///
@@ -181,10 +344,10 @@ pub struct Conversation {
     // field order = drop order: the process stops (if this was its last user) before its folder is removed
     proc: Arc<Proc>,
     thread_id: String,
-    /// Starting, ending, stopping and closing a turn all change this under its one lock
-    turn: Arc<std::sync::Mutex<TurnState>>,
-    /// Signalled whenever `turn` changes in a way a waiting steer cares about
-    changed: Arc<Condvar>,
+    /// The chat's turn (shared by every conversation of a hub's chat)
+    turns: Arc<Turns>,
+    /// This conversation may run turns while `turns.open` is this
+    serial: u64,
     /// A [`Hub`]'s chat: its process is shared, so ending this chat never stops the process (see [`cut_off`])
     shared: bool,
     /// The generation of this chat's lane, to take its route away (see [`cut_off`])
@@ -208,31 +371,26 @@ impl Conversation {
         let deadline = Instant::now() + timeout;
         let dir = WorkDir::new()?;
         let proc = Arc::new(Proc::open(program, &dir.0, deadline, handle)?);
-        let mut chat = Self::new_thread(&proc, &dir.0, true, deadline)?;
+        let mut chat = Self::new_thread(&proc, &dir.0, true, deadline, Arc::default())?;
         chat._dir = Some(dir);
         Ok(chat)
     }
 
     /// `thread/start` in `cwd` with the safe settings; the effective settings Codex reports are checked.
-    fn new_thread(proc: &Arc<Proc>, cwd: &Path, ephemeral: bool, deadline: Instant) -> Result<Self, CodexError> {
+    fn new_thread(proc: &Arc<Proc>, cwd: &Path, ephemeral: bool, deadline: Instant, turns: Arc<Turns>) -> Result<Self, CodexError> {
         let started = proc.request("thread/start", thread_start_params(cwd, ephemeral), deadline)?;
         check_effective(&started, cwd)?;
         let thread_id = started["thread"]["id"].as_str().ok_or(CodexError::Protocol("thread/start without thread.id"))?.to_owned();
         let lane = proc.lane(&thread_id)?;
-        Ok(Self::on(proc, thread_id, lane, !ephemeral))
+        Ok(Self::on(proc, thread_id, lane, !ephemeral, turns))
     }
 
-    fn on(proc: &Arc<Proc>, thread_id: String, lane: Lane, shared: bool) -> Self {
-        Self {
-            lane_gen: lane.generation,
-            shared,
-            lane: std::sync::Mutex::new(lane),
-            proc: proc.clone(),
-            thread_id,
-            turn: Arc::default(),
-            changed: Arc::default(),
-            _dir: None,
-        }
+    /// The conversation of `thread_id` on `proc`; it becomes the one of `turns` that may run turns
+    fn on(proc: &Arc<Proc>, thread_id: String, lane: Lane, shared: bool, turns: Arc<Turns>) -> Self {
+        static SERIAL: AtomicU64 = AtomicU64::new(0);
+        let serial = SERIAL.fetch_add(1, SeqCst) + 1;
+        turns.state.lock().unwrap().open = serial;
+        Self { lane_gen: lane.generation, shared, lane: std::sync::Mutex::new(lane), proc: proc.clone(), thread_id, turns, serial, _dir: None }
     }
 
     /// Codex's id of this thread
@@ -240,14 +398,19 @@ impl Conversation {
         &self.thread_id
     }
 
-    /// True while a turn runs
+    /// The chat's turn
+    pub fn turns(&self) -> &Arc<Turns> {
+        &self.turns
+    }
+
+    /// True while a turn has begun and not ended
     pub fn running(&self) -> bool {
-        self.turn.lock().unwrap().running != 0
+        self.turns.state.lock().unwrap().running != 0
     }
 
     /// False once this conversation was closed or its process has gone
     pub fn alive(&self) -> bool {
-        !self.turn.lock().unwrap().closed && self.proc.alive()
+        self.turns.state.lock().unwrap().open == self.serial && self.proc.alive()
     }
 
     /// Sends one message in this thread; `on_piece` gets the answer as it streams in, and the full answer
@@ -258,131 +421,112 @@ impl Conversation {
 
     /// [`Conversation::send`] that returns every agent message of the turn, in order (a steer starts a new one).
     /// `label` is the caller's number for this turn; [`Conversation::steer`] returns it.
-    pub fn send_turn(&self, label: u64, text: &str, timeout: Duration, mut on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
+    pub fn send_turn(&self, label: u64, text: &str, timeout: Duration, on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
         if text.len() > MAX_TEXT_BYTES {
             return Err(CodexError::TextTooLong);
         }
+        if !self.alive() {
+            return Err(CodexError::Closed);
+        }
+        let turn = self.turns.begin(label, timeout)?;
+        self.run(&turn, text, on_piece)
+    }
+
+    /// Runs the turn that has begun (`turn`, from this chat's [`Turns::begin`]): starting → running → idle.
+    pub fn run(&self, turn: &TurnGuard, text: &str, mut on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
+        debug_assert!(Arc::ptr_eq(&turn.turns, &self.turns));
+        if text.len() > MAX_TEXT_BYTES {
+            return Err(CodexError::TextTooLong);
+        }
+        let mut lane = self.lane.lock().map_err(|_| CodexError::Closed)?;
+        // starting → running, or never sent: the one check, under the lock a Stop and a release take
         {
-            let mut turn = self.turn.lock().unwrap();
-            if turn.closed {
+            let mut t = self.turns.state.lock().unwrap();
+            if t.running != turn.number || t.ending || t.deadline.is_none_or(|d| Instant::now() >= d) {
+                t.ending = true;
+                return Err(CodexError::Timeout); // the deadline passed while the chat was being opened: nothing sent
+            }
+            if t.stop_asked {
+                return Err(CodexError::Stopped); // stopped before anything went to Codex
+            }
+            if t.open != self.serial || !self.proc.alive() {
                 return Err(CodexError::Closed);
             }
-            if turn.running != 0 {
-                return Err(CodexError::Busy);
-            }
-            turn.count += 1;
-            turn.running = turn.count;
-            turn.label = label;
-            turn.id = None;
-            turn.stop_asked = false;
-            turn.stop_at = None;
+            t.sent = true;
         }
-        let _idle = EndTurnOnDrop(&self.turn, &self.changed);
-        let deadline = Instant::now() + timeout;
-        let mut lane = self.lane.lock().map_err(|_| CodexError::Closed)?;
+        let until = || self.turns.until();
         let result = (|| {
-            let started = self.proc.request("turn/start", turn_start_params(&self.thread_id, text), deadline)?;
+            let started = self.proc.request_until("turn/start", turn_start_params(&self.thread_id, text), &until)?;
             let turn_id = started["turn"]["id"].as_str().ok_or(CodexError::Protocol("turn/start without turn.id"))?.to_owned();
-            let mut turn = self.turn.lock().unwrap();
-            turn.id = Some(turn_id.clone());
-            if turn.stop_asked {
+            let mut t = self.turns.state.lock().unwrap();
+            t.id = Some(turn_id.clone());
+            t.saved = true; // Codex saves a thread from its first turn on
+            if t.stop_asked {
                 self.interrupt(&turn_id); // stop came while turn/start was on its way
             }
-            drop(turn);
-            self.changed.notify_all(); // a steer may be waiting for the id
+            drop(t);
+            self.turns.changed.notify_all(); // a steer may be waiting for the id
             let mut shown = |client_id: &str, after: usize| {
-                self.turn.lock().unwrap().shown.insert(client_id.to_owned(), after);
-                self.changed.notify_all();
+                self.turns.state.lock().unwrap().shown.insert(client_id.to_owned(), after);
+                self.turns.changed.notify_all();
             };
-            lane.answer(&turn_id, deadline, &mut on_piece, &mut shown)
+            lane.answer(&turn_id, &until, &mut on_piece, &mut shown)
         })();
-        let (turn_id, stop_at) = {
-            let turn = self.turn.lock().unwrap();
-            (turn.id.clone(), turn.stop_at)
+        let (turn_id, stop_asked, owner_closed) = {
+            let t = self.turns.state.lock().unwrap();
+            (t.id.clone(), t.stop_asked, t.open != self.serial)
         };
-        // A hub's chat that was stopped stays stopping until Codex confirms the turn ended, also past the turn's own
-        // timeout: a turn/start now would be steered into the old turn (Codex 0.169.0 start_or_steer_turn).
-        let result = match (&result, &turn_id, stop_at) {
-            (Err(CodexError::Timeout), Some(id), Some(at)) if self.shared => {
-                let mut shown = |client_id: &str, after: usize| {
-                    self.turn.lock().unwrap().shown.insert(client_id.to_owned(), after);
-                    self.changed.notify_all();
-                };
-                lane.answer(id, (at + STOP_WAIT).max(Instant::now()), &mut on_piece, &mut shown)
-            }
-            _ => result,
-        };
-        self.turn.lock().unwrap().id = None;
-        // Is the turn known to be over? If not, Codex may still be working on it: close the process.
+        // Is the turn known to be over? If not, Codex may still be working on it.
         let over = match (&result, &turn_id) {
             (Ok(_) | Err(CodexError::Stopped | CodexError::TurnFailed { .. } | CodexError::Rpc { .. }), _) => true,
             (Err(CodexError::Protocol(_)), Some(_)) => true, // the turn finished, without an answer
-            (Err(CodexError::Timeout), Some(turn_id)) => {
+            // the turn's own timeout (no Stop): interrupt it and give Codex a moment to confirm
+            (Err(CodexError::Timeout), Some(turn_id)) if !stop_asked => {
                 self.interrupt(turn_id);
                 lane.ended(turn_id, Instant::now() + STOP_GRACE)
             }
-            _ => false, // no turn id yet (turn/start may have arrived), or the process failed
-        };
-        let result = match result {
-            Err(_) if self.turn.lock().unwrap().closed => Err(CodexError::Closed),
-            other => other,
+            _ => false, // no turn id yet, a Stop that was not confirmed in time, or the process failed
         };
         if over {
-            return result;
+            return match result {
+                Err(_) if owner_closed => Err(CodexError::Closed),
+                other => other,
+            };
         }
         if !self.shared {
             self.close();
-            return result;
+            return match result {
+                Err(_) if owner_closed || stop_asked => Err(CodexError::Closed), // S4: a Stop not confirmed in 1 s closes
+                other => other,
+            };
         }
-        // A hub's turn that never confirmed its end (no reply to turn/start, or none to the interrupt): the process
-        // is shared, so one turn cannot be ended on its own. It is taken as hung and stopped: every chat, this one
-        // too, sees "Codex dies", and the hub starts again on the next use.
-        self.turn.lock().unwrap().closed = true;
+        // A hub's turn that never confirmed its end: the process is shared, so one turn cannot be ended on its own.
+        // It is taken as hung and stopped: every chat, this one too, sees "Codex dies", and the hub starts again on
+        // the next use.
+        self.turns.state.lock().unwrap().open = 0;
         kill_and_reap(&self.proc.child);
-        self.changed.notify_all();
-        match result {
-            Err(CodexError::Closed) => result,
-            _ => Err(CodexError::ProcessDied),
-        }
+        self.turns.changed.notify_all();
+        Err(if owner_closed { CodexError::Closed } else { CodexError::ProcessDied })
     }
 
-    /// Ends the running turn soon (its `send` returns [`CodexError::Stopped`] once Codex confirms it); the
-    /// conversation stays usable. If Codex does not confirm:
+    /// Ends the running turn soon (its `send` returns [`CodexError::Stopped`] once Codex confirms it, or at once
+    /// when `turn/start` has not gone out yet); the conversation stays usable. If Codex does not confirm:
     /// - a private conversation closes its process after 1 s (that `send` returns [`CodexError::Closed`]);
     /// - a [`Hub`]'s chat keeps waiting (it is stopping: no new turn starts in it) until [`STOP_WAIT`] after the
     ///   Stop, also past the turn's own timeout; then the shared process is stopped and its `send` returns
     ///   [`CodexError::ProcessDied`], as every running chat's does. It is never reported stopped before Codex says so.
     ///
-    /// Does nothing when no turn is running.
+    /// Does nothing when no turn has begun.
     pub fn stop(&self) {
-        let mut turn = self.turn.lock().unwrap();
-        if turn.running == 0 || turn.stop_asked {
-            return; // nothing running, or this turn already has its timer
-        }
-        turn.stop_asked = true;
-        turn.stop_at = Some(Instant::now());
-        if let Some(turn_id) = &turn.id {
-            self.interrupt(turn_id); // the id of this very turn: read under the same lock
-        }
-        let number = turn.running;
-        drop(turn);
-        if self.shared {
-            return; // its send waits for Codex (see above); a hub's chat is never cut off alone
-        }
-        // If Codex does not end the turn soon (it hangs, or turn/start never answered), close the process,
-        // so the chat is not left busy until the turn's own timeout. One timer per turn.
-        let (state, changed, proc) = (self.turn.clone(), self.changed.clone(), Arc::downgrade(&self.proc));
-        std::thread::spawn(move || {
-            std::thread::sleep(STOP_GRACE);
-            let mut turn = state.lock().unwrap();
-            // check and close under one lock: a next turn cannot start in between
-            if turn.running == number {
-                turn.closed = true;
-                // the timer never keeps the process alive: if it is gone, so is the turn
-                if let Some(proc) = proc.upgrade() {
-                    kill_and_reap(&proc.child);
-                }
-                changed.notify_all();
+        let (wait, later_only) = if self.shared { (STOP_WAIT, true) } else { (STOP_GRACE, false) };
+        self.turns.stop(wait, later_only, |id| self.interrupt(id));
+    }
+
+    /// Stop for a hub's chat that may have no conversation yet (it is being opened for this turn)
+    pub fn stop_chat(turns: &Turns, conv: Option<&Conversation>) {
+        turns.stop(STOP_WAIT, true, |id| {
+            if let Some(c) = conv {
+                c.interrupt(id);
             }
         });
     }
@@ -391,11 +535,30 @@ impl Conversation {
     /// a private one stops its process; a [`Hub`]'s chat is cut off on its own ([`cut_off`]).
     pub fn close(&self) {
         {
-            let mut turn = self.turn.lock().unwrap();
-            turn.closed = true;
+            let mut t = self.turns.state.lock().unwrap();
+            if t.open == self.serial {
+                t.open = 0;
+            }
         }
         cut_off(&self.proc, self.shared, &self.thread_id, self.lane_gen);
-        self.changed.notify_all();
+        self.turns.changed.notify_all();
+    }
+
+    /// Release (a hub's chat): idle → released, decided under the turn's lock: nothing when a turn has begun (also
+    /// one still opening the chat). The route goes and Codex is told, both before the lock is let go, so a later
+    /// begin and its resume come after the `thread/unsubscribe`. Returns whether it was released.
+    pub fn release(&self) -> bool {
+        let mut t = self.turns.state.lock().unwrap();
+        if t.running != 0 {
+            return false;
+        }
+        if t.open == self.serial {
+            t.open = 0;
+        }
+        cut_off(&self.proc, self.shared, &self.thread_id, self.lane_gen);
+        drop(t);
+        self.turns.changed.notify_all();
+        true
     }
 
     /// Adds `text` to the running turn (Codex `turn/steer`) and returns that turn's label once Codex shows it in
@@ -409,10 +572,10 @@ impl Conversation {
         }
         let deadline = Instant::now() + timeout;
         let id_deadline = (Instant::now() + STEER_ID_WAIT).min(deadline);
-        let mut turn = self.turn.lock().unwrap();
+        let mut turn = self.turns.state.lock().unwrap();
         let number = turn.running;
         let turn_id = loop {
-            if turn.closed {
+            if turn.open != self.serial {
                 return Err(CodexError::Closed);
             }
             // the caller names the turn it means: a steer never joins a later turn (a worker that started late)
@@ -427,7 +590,7 @@ impl Conversation {
             }
             // turn/start is still on its way: Codex needs the turn id to take a steer
             let left = id_deadline.checked_duration_since(Instant::now()).ok_or(CodexError::Timeout)?;
-            turn = self.changed.wait_timeout(turn, left).unwrap().0;
+            turn = self.turns.changed.wait_timeout(turn, left).unwrap().0;
         };
         let label = turn.label;
         let id = self.proc.next_id();
@@ -447,7 +610,7 @@ impl Conversation {
             }
             // the reader thread ended: the process is gone
             Err(RecvTimeoutError::Disconnected) => {
-                return Err(if self.turn.lock().unwrap().closed { CodexError::Closed } else { CodexError::ProcessDied });
+                return Err(if self.turns.state.lock().unwrap().open != self.serial { CodexError::Closed } else { CodexError::ProcessDied });
             }
         };
         if let Some(err) = reply.get("error") {
@@ -461,19 +624,19 @@ impl Conversation {
         if reply["result"]["turnId"] != turn_id.as_str() {
             return Err(CodexError::Protocol("turn/steer answered for another turn"));
         }
-        let mut turn = self.turn.lock().unwrap();
+        let mut turn = self.turns.state.lock().unwrap();
         loop {
             if let Some(&after) = turn.shown.get(&client_id) {
                 return Ok(Steered { turn: label, after });
             }
-            if turn.closed {
+            if turn.open != self.serial {
                 return Err(CodexError::Closed);
             }
             if turn.running != number {
                 return Err(CodexError::NotRunning); // ended before Codex showed the steer: it was not used
             }
             let left = deadline.checked_duration_since(Instant::now()).ok_or(CodexError::Timeout)?;
-            turn = self.changed.wait_timeout(turn, left).unwrap().0;
+            turn = self.turns.changed.wait_timeout(turn, left).unwrap().0;
         }
     }
 
@@ -492,13 +655,12 @@ fn cut_off(proc: &Proc, shared: bool, thread: &str, generation: u64) {
     if !shared {
         return kill_and_reap(&proc.child);
     }
-    {
-        let mut lanes = proc.lanes.lock().unwrap();
-        if lanes.get(thread).is_none_or(|l| l.0 != generation) {
-            return; // a newer opening of this thread has the route now: it stays subscribed
-        }
-        lanes.remove(thread); // drops the sender: the lane's receiver sees Disconnected
+    let mut lanes = proc.lanes.lock().unwrap();
+    if lanes.get(thread).is_none_or(|l| l.0 != generation) {
+        return; // a newer opening of this thread has the route now: it stays subscribed
     }
+    lanes.remove(thread); // drops the sender: the lane's receiver sees Disconnected
+    // sent while the routes are locked: a new opening of the thread (it takes this lock first) resumes after it
     let id = proc.next_id();
     let _ = proc.send(&json!({ "id": id, "method": "thread/unsubscribe", "params": { "threadId": thread } }));
 }
@@ -542,39 +704,6 @@ impl StartHandle {
         let proc = start()?;
         state.1 = Some(proc.child.clone());
         Ok(proc)
-    }
-}
-
-/// The turn state of a [`Conversation`]
-#[derive(Default)]
-struct TurnState {
-    /// Turns started so far
-    count: u64,
-    /// Number of the running turn, 0 when idle (one turn at a time)
-    running: u64,
-    /// The caller's number for the running turn ([`Conversation::send_turn`])
-    label: u64,
-    /// The running turn's id, once Codex has given it
-    id: Option<String>,
-    stop_asked: bool,
-    /// When Stop was asked for the running turn
-    stop_at: Option<Instant>,
-    closed: bool,
-    /// Steers Codex has shown, by client id (each id is used once, so it is never cleared): how many agent
-    /// messages of the turn had text before it
-    shown: HashMap<String, usize>,
-}
-
-/// Marks the turn as ended when `send` returns, however it returns, and wakes any waiting steer.
-struct EndTurnOnDrop<'a>(&'a std::sync::Mutex<TurnState>, &'a Condvar);
-
-impl Drop for EndTurnOnDrop<'_> {
-    fn drop(&mut self) {
-        if let Ok(mut turn) = self.0.lock() {
-            turn.running = 0;
-            turn.id = None;
-        }
-        self.1.notify_all();
     }
 }
 
@@ -904,6 +1033,32 @@ impl Proc {
         msg.get("result").cloned().ok_or(CodexError::Protocol("response without a result"))
     }
 
+    /// [`Proc::request`] whose deadline can move while it waits (a turn's: [`Turns::until`] gives it, or `None`
+    /// once it has passed)
+    fn request_until(&self, method: &'static str, params: Value, until: &dyn Fn() -> Option<Instant>) -> Result<Value, CodexError> {
+        let id = self.next_id();
+        let reply = self.register(id).ok_or(CodexError::ProcessDied)?;
+        if let Err(e) = self.send(&json!({ "id": id, "method": method, "params": params })) {
+            self.unregister(id);
+            return Err(e);
+        }
+        let msg = loop {
+            let Some(deadline) = until() else {
+                self.unregister(id);
+                return Err(CodexError::Timeout);
+            };
+            match reply.recv_timeout(deadline.saturating_duration_since(Instant::now()).min(TICK)) {
+                Ok(msg) => break msg,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(CodexError::ProcessDied),
+            }
+        };
+        if let Some(err) = msg.get("error") {
+            return Err(CodexError::Rpc { method, code: err["code"].as_i64().unwrap_or(0) });
+        }
+        msg.get("result").cloned().ok_or(CodexError::Protocol("response without a result"))
+    }
+
     /// initialize + version check + initialized + sign-in check
     fn handshake(&self, deadline: Instant) -> Result<(), CodexError> {
         let init = self.request("initialize", initialize_params(), deadline)?;
@@ -971,10 +1126,12 @@ impl Lane {
     /// Waits for turn `turn_id` to finish, passing its answer pieces on; the answer is the turn's agent messages
     /// in order (one, or more after a steer). `on_shown` gets the client id of each steer Codex shows in the turn.
     /// Events of other turns (a stopped or timed-out one finishing late) are skipped.
+    /// `until` gives the deadline each time (it may move), or `None` once it has passed. One call per turn: its
+    /// answer is gathered in one place.
     fn answer(
         &mut self,
         turn_id: &str,
-        deadline: Instant,
+        until: &dyn Fn() -> Option<Instant>,
         on_piece: &mut impl FnMut(&Piece),
         on_shown: &mut impl FnMut(&str, usize),
     ) -> Result<Vec<String>, CodexError> {
@@ -989,10 +1146,12 @@ impl Lane {
             &mut parts[at].1
         }
         loop {
-            if Instant::now() >= deadline {
-                return Err(CodexError::Timeout); // also when the lane is never empty
-            }
-            let msg = self.next(deadline)?;
+            // checked before every message: also when the lane is never empty
+            let deadline = until().ok_or(CodexError::Timeout)?;
+            let msg = match self.next(deadline.min(Instant::now() + TICK)) {
+                Err(CodexError::Timeout) => continue, // look at the deadline again: it may have moved
+                other => other?,
+            };
             let params = &msg["params"];
             let this_turn = params["turnId"] == turn_id || params["turn"]["id"] == turn_id;
             match msg["method"].as_str() {
@@ -1033,7 +1192,7 @@ impl Lane {
     /// After an interrupt: true when Codex confirms turn `turn_id` ended before `deadline`.
     fn ended(&mut self, turn_id: &str, deadline: Instant) -> bool {
         matches!(
-            self.answer(turn_id, deadline, &mut |_| {}, &mut |_, _| {}),
+            self.answer(turn_id, &|| (Instant::now() < deadline).then_some(deadline), &mut |_| {}, &mut |_, _| {}),
             Ok(_) | Err(CodexError::Stopped | CodexError::TurnFailed { .. } | CodexError::Protocol(_))
         )
     }
@@ -1167,7 +1326,12 @@ impl Hub {
 
     /// A new saved chat (`ephemeral: false`). Codex writes nothing until its first message.
     pub fn new_chat(&self, timeout: Duration) -> Result<Conversation, CodexError> {
-        let chat = Conversation::new_thread(&self.proc, &self.folder, false, Instant::now() + timeout)?;
+        self.new_chat_in(Arc::default(), timeout)
+    }
+
+    /// [`Hub::new_chat`] for a chat that has its [`Turns`] already (a new thread that stands in for it)
+    pub fn new_chat_in(&self, turns: Arc<Turns>, timeout: Duration) -> Result<Conversation, CodexError> {
+        let chat = Conversation::new_thread(&self.proc, &self.folder, false, Instant::now() + timeout, turns)?;
         self.made.lock().unwrap().insert(chat.thread_id.clone());
         Ok(chat)
     }
@@ -1212,6 +1376,13 @@ impl Hub {
     /// asked about it: resuming would move a foreign thread into the app folder), resumes it with the safe settings,
     /// checks the effective settings, and loads its latest turns.
     pub fn open_chat(&self, id: &str, timeout: Duration) -> Result<(Conversation, Vec<HistoryTurn>), CodexError> {
+        let turns = Arc::new(Turns::default());
+        turns.mark_saved();
+        self.open_chat_in(id, turns, timeout)
+    }
+
+    /// [`Hub::open_chat`] for a chat that has its [`Turns`] already
+    pub fn open_chat_in(&self, id: &str, turns: Arc<Turns>, timeout: Duration) -> Result<(Conversation, Vec<HistoryTurn>), CodexError> {
         let deadline = Instant::now() + timeout;
         if !valid_id(id) {
             return Err(CodexError::BadId);
@@ -1228,8 +1399,14 @@ impl Hub {
             cut_off(&self.proc, true, id, lane.generation); // this opening's route only
             return Err(e);
         }
-        let history = self.history(id, deadline)?;
-        Ok((Conversation::on(&self.proc, id.to_owned(), lane, true), history))
+        let history = match self.history(id, deadline) {
+            Ok(history) => history,
+            Err(e) => {
+                cut_off(&self.proc, true, id, lane.generation); // resumed but not opened: Codex is told at once
+                return Err(e);
+            }
+        };
+        Ok((Conversation::on(&self.proc, id.to_owned(), lane, true, turns), history))
     }
 
     /// The chat's latest turns (at most [`HISTORY_TURNS`]), oldest first
@@ -1505,9 +1682,9 @@ mod tests {
         let fake = Fake::new("ok");
         let chat = start(&fake);
         let turn = slow_turn_as(&chat, 1);
-        chat.turn.lock().unwrap().stop_asked = true; // as if Stop was pressed and Codex has not ended the turn yet
+        chat.turns.state.lock().unwrap().stop_asked = true; // as if Stop was pressed and Codex has not ended the turn yet
         assert_eq!(chat.steer(1, "also this", SHORT), Err(CodexError::Stopping)); // never sent: the fake would accept it
-        chat.turn.lock().unwrap().stop_asked = false;
+        chat.turns.state.lock().unwrap().stop_asked = false;
         chat.stop();
         // stop was asked: refused at once (or the turn already ended), never sent as a steer
         assert!(matches!(chat.steer(1, "also this", SHORT), Err(CodexError::Stopping | CodexError::NotRunning)));
@@ -1589,7 +1766,7 @@ mod tests {
         let asked = Instant::now();
         assert_eq!(chat.steer(1, "take your time", SHORT).map(|s| s.turn), Ok(1));
         assert!(asked.elapsed() < Duration::from_secs(1), "the turn runs 2 s more: {:?}", asked.elapsed());
-        assert_eq!(chat.turn.lock().unwrap().running, 1); // still running
+        assert_eq!(chat.turns.state.lock().unwrap().running, 1); // still running
         turn.join().unwrap().unwrap();
         drop(chat);
         fake.assert_none_running();
@@ -1643,8 +1820,8 @@ mod tests {
         let chat = start(&fake);
         let turn = { let chat = chat.clone(); std::thread::spawn(move || chat.send_turn(3, "late id please", SHORT, |_| {})) };
         // the turn is running but turn/start answers only after 0.5 s
-        fake.wait_until(|| chat.turn.lock().unwrap().running != 0);
-        assert!(chat.turn.lock().unwrap().id.is_none());
+        fake.wait_until(|| chat.turns.state.lock().unwrap().running != 0);
+        assert!(chat.turns.state.lock().unwrap().id.is_none());
         let asked = Instant::now();
         assert_eq!(chat.steer(3, "go left", SHORT).map(|s| s.turn), Ok(3));
         assert!(asked.elapsed() < Duration::from_millis(1500), "woken by the id, not at the 2 s limit: {:?}", asked.elapsed());
@@ -1658,7 +1835,7 @@ mod tests {
         let fake = Fake::new("start_hang");
         let chat = start(&fake);
         let turn = { let chat = chat.clone(); std::thread::spawn(move || chat.send("hi", Duration::from_secs(4), |_| {})) };
-        fake.wait_until(|| chat.turn.lock().unwrap().running != 0);
+        fake.wait_until(|| chat.turns.state.lock().unwrap().running != 0);
         let asked = Instant::now();
         assert_eq!(chat.steer(0, "go left", SHORT), Err(CodexError::Timeout));
         assert!(asked.elapsed() < STEER_ID_WAIT + Duration::from_millis(500), "{:?}", asked.elapsed());
@@ -2307,7 +2484,7 @@ mod hub_tests {
         let id = chat.thread_id().to_owned();
         let turn = { let c = chat.clone(); std::thread::spawn(move || c.send_turn(1, "slow question", SHORT, |_| {})) };
         let until = Instant::now() + SHORT;
-        while !chat.running() || chat.turn.lock().unwrap().id.is_none() {
+        while !chat.running() || chat.turns.state.lock().unwrap().id.is_none() {
             assert!(Instant::now() < until);
             std::thread::sleep(Duration::from_millis(5));
         }

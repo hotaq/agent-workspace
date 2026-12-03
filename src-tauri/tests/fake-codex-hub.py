@@ -14,7 +14,9 @@ It copies what the S8 probes saw on real Codex 0.169.0 (docs/probes/s8-*.log):
   answers with the active turn's id
 
 A turn's text picks its behaviour: "slow" runs until turn/interrupt (at most 10 s), "deaf" confirms turn/interrupt
-1.5 s late, "numb" ignores turn/interrupt and runs 20 s (a Stop Codex never confirms), "mute" never answers turn/start
+1.5 s late, "numb" ignores turn/interrupt and runs 20 s (a Stop Codex never confirms), "late" ignores turn/interrupt
+and completes 2 s after it started (a steer keeps it going), "stay" is "slow" that a steer keeps going, "brief" is "late" in 0.6 s, "mute" never answers turn/start (nothing saved), "hush"
+saves the thread and its turn but never answers turn/start
 (the process answers nothing more for that request), "crash" kills the process after
 two pieces; anything else answers in 5 pieces. Several turns run at once and their pieces are sent round robin.
 
@@ -182,12 +184,12 @@ def end_turn(tid, status):
     r = running.pop(tid)
     r["turn"]["status"] = status
     t = loaded[tid]
-    if tid in muted:  # unsubscribed while it ran: unloaded once it ends
-        muted.discard(tid)
-        loaded.pop(tid, None)
     t["updatedAt"] = now()
     save()
     event(tid, {"method": "turn/completed", "params": {"threadId": tid, "turn": {"id": r["turn"]["id"], "status": status, "items": []}}})
+    if tid in muted:  # unsubscribed while it ran: its end is not sent either, and it is unloaded now
+        muted.discard(tid)
+        loaded.pop(tid, None)
 
 
 def handle(req):
@@ -265,7 +267,7 @@ def handle(req):
                 "type": "userMessage", "id": f"{r['turn']['id']}-i{k}", "content": [{"type": "text", "text": text}], "clientId": None}}})
             return
         if "mute" in text:
-            return  # no reply, no events
+            return  # no reply, no events, nothing saved
         if not t["turns"]:
             t["preview"] = text
             saved[tid] = t  # saved from the first turn on
@@ -273,13 +275,15 @@ def handle(req):
         tr = {"id": f"{tid[:8]}-u{n}", "status": "inProgress", "items": [{"type": "userMessage", "text": text}]}
         t["turns"].append(tr)
         save()
+        if "hush" in text:
+            return  # saved (with its turn, as Codex does before it answers), then no reply and no events
         reply(req, {"turn": {"id": tr["id"], "status": "inProgress", "items": []}})
         send({"method": "turn/started", "params": {"threadId": tid, "turn": {"id": tr["id"], "status": "inProgress", "items": []}}})
         send({"method": "item/started", "params": {"threadId": tid, "turnId": tr["id"], "startedAtMs": 0, "item": {
             "type": "userMessage", "id": f"{tr['id']}-i0", "content": [{"type": "text", "text": text}], "clientId": None}}})
         running[tid] = {"turn": tr, "left": 5, "text": "", "item": f"{tr['id']}-m",
-                        "slow_until": time.monotonic() + (20 if "numb" in text else 10) if any(w in text for w in ("slow", "deaf", "numb")) else None,
-                        "crash": "crash" in text, "deaf": "deaf" in text, "numb": "numb" in text}
+                        "slow_until": time.monotonic() + (20 if "numb" in text else 2 if "late" in text else 0.6 if "brief" in text else 10) if any(w in text for w in ("slow", "deaf", "numb", "late", "stay", "brief")) else None,
+                        "crash": "crash" in text, "deaf": "deaf" in text, "numb": any(w in text for w in ("numb", "late", "brief")), "keep": any(w in text for w in ("late", "stay", "brief"))}
     elif method == "turn/interrupt":
         r = running.get(p.get("threadId"))
         reply(req, {})
@@ -304,7 +308,7 @@ def handle(req):
             "clientId": p.get("clientUserMessageId")}}})
         # like Codex: the message the steer cut off is never completed; the answer goes on in a new item
         r["item"], r["text"] = f"{r['turn']['id']}-m{k}", ""
-        if r["slow_until"] is not None:
+        if r["slow_until"] is not None and not r.get("keep"):
             r["slow_until"], r["left"] = None, 2
     elif "id" not in req:
         pass

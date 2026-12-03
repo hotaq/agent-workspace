@@ -700,7 +700,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
             <button className="q-edit" type="button" title="คลิกเพื่อแก้" aria-label={`แก้ข้อความที่รอส่ง: ${queue}`} onClick={editQueue}>
               <span className="q-label">รอส่ง · </span>{queue}
             </button>
-            <button className="q-act" type="button" aria-label={STEER_LABEL} title={STEER_LABEL} disabled={!working} onClick={steerQueue}>{STEER_ICON}</button>
+            <button className="q-act" type="button" aria-label={halting ? "กำลังหยุด" : STEER_LABEL} title={halting ? "กำลังหยุด" : STEER_LABEL} disabled={!working || halting} onClick={steerQueue}>{STEER_ICON}</button>
             <button className="q-x" type="button" aria-label="ลบข้อความที่รอส่ง" onClick={dropQueue}>
               <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.8" /></svg>
             </button>

@@ -140,6 +140,18 @@ New and changed commands. Every event and result carries `chat` (the thread id) 
 
 `chat_start` goes away. **At launch** the screen calls `chat_list` and opens a new empty chat (`chat_new`). Nothing is resumed until the owner picks a row (decision 3).
 
+**One turn per chat, one lock (Engineering Lead, #53 round 2):** each chat has one turn state that every conversation it ever has shares (Rust `Turns`). Every move goes through it, under its one lock:
+
+    idle ──send──▶ starting ──turn/start sent──▶ running ──Stop──▶ stopping ──Codex confirms──▶ idle
+      │               └─Stop: never sent, ends stopped               └─the deadline passes: Codex dies
+      └─release (idle only)──▶ released (no conversation; the next send opens it in Codex again)
+
+- A send begins its turn when it comes in (or `busy`), before the chat is opened in Codex again: a Stop that comes while it is still opening is kept, and the turn is never sent (`stopped`). A Stop after `turn/start` went out interrupts as soon as the turn id is known.
+- A release happens only when idle, decided under the same lock as a send's begin; its `thread/unsubscribe` goes out before that lock is let go and before any later resume.
+- Each turn has one deadline (Stop moves it, see the table) and one answer: the wait reads the deadline each time, so a turn that Codex completes after its own timeout, while it was stopping, keeps every part (also the one before a steer).
+- **Saved:** a new chat is unsaved until one of its turns gets a turn id from Codex (Codex saves a thread from its first turn on). An unsaved chat that cannot be resumed (`missing`, `not_ours`: Codex died before it saved it) gets a new thread that stands in for it, under the same key, so the owner can send again in the same chat. A saved one is always resumed, never replaced (Security, #53).
+- `thread/resume` that works but whose history then fails: Codex is told at once (`thread/unsubscribe` of that opening).
+
 **Codex dies:**
 - Causes: the process exits, or Codex never confirms the end of a turn Rust waits on: `turn/start` gets no reply in time, a timed-out turn is not confirmed within 1 s of its interrupt, or a Stop is not confirmed within the stop wait (150 s, longer than a turn's own timeout). The process is shared, so one turn is never ended on its own: Rust stops the process. These are the only times Rust stops it besides `chat_close` (Engineering Lead and Security, #53).
 - Every running chat gets `process_died`, also the one whose turn was not confirmed (never `timeout` or `stopped`), so every chat gets its text back and the same copy.
@@ -177,6 +189,8 @@ X is the chat the event belongs to; Y is any other chat. "Open" or "background" 
 | `chat://done` | S7 `parts` rule; X `ready`; then X's queue sends (S7) | the same: **X's queue sends in the background** (the owner queued it for X); the row's time updates and moves to the top. In both columns the handler sets `ending = { done, next seq }`; open: drawing sets `seenSeq`, so no mark; background: ● at draw | unchanged |
 | `chat://error` (timeout, turn_failed) | S4/S7: error box; queued and steer text back into X's box | the same, in X's draft. In both columns `ending = { error, next seq }`; background: ■ at draw | unchanged |
 | stop (Esc / ■ in X) | X is **stopping** until Codex confirms the turn ended (`turn/completed`, usually `interrupted`); only then `stopped` (S7: text back in the box). While stopping: header "Codex · กำลังหยุด", hint "กำลังหยุด ส่งได้เมื่อหยุดเสร็จ" (from 5 s: "ยังรอ Codex หยุด · {เวลา} · ข้อความในกล่องยังอยู่"), placeholder "รอหยุดเสร็จ", ■ and แทรก disabled ("กำลังหยุด"); Enter and Tab do nothing, typed text waits in the box. Rust starts no turn in X meanwhile (`busy`): Codex 0.169.0 would steer a `turn/start` into the still active turn (start_or_steer_turn). Pieces of the turn still show until it ends | the same, in X's state; the row shows ■ กำลังหยุด | unchanged: Y keeps answering |
+| stop while X is being opened again for a send (after a release or a restart) | the Stop is kept in X's turn: the send ends `stopped` and nothing goes to Codex | the same | unchanged |
+| a new chat is left before `chat_new` answers | when it answers, the screen calls `chat_release` for it at once: nothing on screen keeps it (Tester, #53) | — | — |
 | **stop that Codex never confirms** | after the stop wait (150 s from Stop, also past the turn's own timeout) Rust takes the shared process as hung and stops it: "Codex dies" below, X too gets `process_died`. X is never reported `stopped` before Codex confirms, and is never cut off alone (`thread/unsubscribe` does not end a running turn in Codex 0.169.0, upstream thread_unsubscribe.rs) | the same, in X's state | Y running: `process_died` (Codex dies). Y idle: not loaded (Engineering Lead and Security, #53) |
 | steer sent / resolves / `not_running` / `stopping` | S7 rules, in X | the result may land after the owner switched away: the same S7 rule in X's state (`not_running` → front of X's queue; it sends after X's `done`, in the background) | unchanged |
 | queue (Tab in X) | S7 | — | unchanged |

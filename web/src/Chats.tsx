@@ -282,6 +282,11 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   });
   const made = (key: string, chat: string) => {
     chatOfKey.current.set(key, chat);
+    if (!paneOf(key)) {
+      // the new chat was left before Codex made it: nothing on screen keeps it, so Codex lets it go (Tester, #53)
+      api.invoke("chat_release", { chat }).catch(() => {});
+      return;
+    }
     setPanes((ps) => ps.map((p) => (p.key === key ? { ...p, chat } : p)));
   };
 

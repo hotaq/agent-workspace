@@ -40,3 +40,11 @@
 | 2026-12-03 | Owner | Layout tests run in a real browser: `@playwright/test` 1.65.2 (pinned devDependency) with WebKit in a new CI job `e2e (WebKit layout)` | Tests that read CSS missed cases 3 rounds running; option "pin exact values" and "close #43" not chosen | PR #43 |
 | 2026-12-03 | Engineering Lead | No browser cache in the e2e job | Security's low note; with cache it was slower (2:07 vs 1:09) | PR #43 |
 | 2026-12-03 | Engineering Lead | #43 gets one last fix round after round 4; any later small gap is written down as a limit, not fixed in the same PR | Same rule as the S7 retro: stop point fixes | PR #43 |
+| 2026-12-03 | Owner | Delete the 34 remote branches already merged into main | Clutter; all work is in main and the PRs stay | — |
+| 2026-12-03 | Owner | Follow-up test PR after #43: real corner-radius check and a configurable e2e port | 18 px radius passed the click-point checks; two people on one port clashed | PR #47 |
+| 2026-12-03 | Engineering Lead | e2e run id is always made by the runner and must match `^\d{4,5}-\d+-\d+$`; never taken from the shell | Playwright empties outputDir; a shell value like `../../web` could delete files outside `test-results` | PR #47 |
+| 2026-12-03 | Engineering Lead | No branch protection is set; "required checks" are the Engineering Lead's merge rule: every check must pass, e2e included | `gh api …/protection` returns "Branch not protected" | — |
+| 2026-12-03 | Owner | S8 layout A: a 272 px chat list on the left, hidden with ⌘\, a drawer at ≤ 560 px | One click to switch; option B (list page) not chosen | `design/S8-saved-chats/` |
+| 2026-12-03 | Owner | S8: a chat that is answering keeps answering in the background when you switch | Owner's pick over "switch after the answer ends" (recommended) and "switching stops the answer" | S8 |
+| 2026-12-03 | Owner | S8 has no delete or rename; the name is the first question | Smaller S8; deleting real files needs its own confirm/undo design | S8 |
+| 2026-12-03 | Engineering Lead | S8 uses Codex's own storage (`ephemeral: false`), no store of our own; one fixed 0700 app folder as `cwd` filters the list and is checked before every resume | Probe: resume restores history and memory; source cannot tell app chats from CLI chats, cwd can | PR #48, S8 |

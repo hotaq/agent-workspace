@@ -126,16 +126,16 @@ textarea:disabled { cursor: not-allowed; }
 }
 
 /* S7 queue / steer (docs/design/S7-queue-steer/spec.md, from its mock.css): working styles; UX/UI styles the rest */
-.queued { margin: 0 max(20px, calc((100% - var(--column)) / 2 + 20px)); height: 34px; padding: 0 6px 0 4px; display: flex; align-items: center; gap: 6px; background: var(--surface); border-radius: var(--r-write) var(--r-write) 0 0; }
+.queued { margin: 0 max(20px, calc((100% - var(--column)) / 2 + 20px)); height: 34px; padding: 0 0 0 4px; display: flex; align-items: center; gap: 0; background: var(--surface); border-radius: var(--r-write) var(--r-write) 0 0; }
 .q-edit { flex: 1; min-width: 0; height: 28px; padding: 0 10px; border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; font-size: var(--text-small); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .q-edit:hover { background: var(--outline-hover); }
 .q-edit .q-label { color: var(--ink-2); }
-.q-act { width: 26px; height: 26px; border-radius: var(--r-round); background: transparent; color: var(--ink); display: inline-grid; place-items: center; flex: none; }
-.q-act:hover:not(:disabled) { background: var(--outline-hover); }
+.q-act { width: 40px; height: 40px; margin: -3px 0; border-radius: var(--r-action); background: transparent; color: var(--ink); display: inline-grid; place-items: center; flex: none; }
+.q-act:hover:not(:disabled), .q-x:hover { background: radial-gradient(circle, var(--outline-hover) 13px, transparent 13.5px); } /* the 26px circle; the 40px target and the focus ring stay invisible until used */
 .q-act svg { width: 14px; height: 14px; }
 .q-act:disabled { color: var(--ink-2); }
-.q-x { width: 26px; height: 26px; border-radius: var(--r-round); background: transparent; color: var(--ink-2); display: inline-grid; place-items: center; flex: none; }
-.q-x:hover { background: var(--outline-hover); color: var(--ink); }
+.q-x { width: 40px; height: 40px; margin: -3px 0; border-radius: var(--r-action); background: transparent; color: var(--ink-2); display: inline-grid; place-items: center; flex: none; }
+.q-x:hover { color: var(--ink); }
 .q-x svg { width: 12px; height: 12px; }
 .steer { margin: 4px 0 var(--gap-para) auto; width: fit-content; max-width: var(--you-width); }
 .steer .s-label { margin: 0 0 4px; font-size: var(--text-small); color: var(--ink-2); text-align: right; }

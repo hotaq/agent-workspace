@@ -101,3 +101,457 @@ impl Drop for Fake {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
+
+// ---- S8: a fake app-server with many saved threads (tests/fake-codex-hub.py) ----
+
+/// The S8 stand-in: one process, many threads, a store file standing in for `~/.codex`, and a log of every method
+/// it received. The store outlives the process, so a test can kill it and start again like after a crash.
+pub struct HubFake {
+    dir: PathBuf,
+}
+
+impl HubFake {
+    /// `seed` = (threads in the app folder, threads of a CLI project elsewhere); `missing` = seeded threads whose file is gone
+    pub fn new(mode: &str, seed: (usize, usize), missing: &[usize]) -> Self {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("aw-fake-hub-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let py = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-codex-hub.py");
+        let missing: Vec<String> = missing.iter().map(|i| i.to_string()).collect();
+        let script = format!(
+            "#!/bin/sh\nFAKE_MODE={mode} FAKE_SEED='{},{}' FAKE_MISSING='{}' FAKE_STORE='{}' FAKE_LOG='{}' FAKE_PID_FILE='{}' exec python3 '{}' \"$@\"\n",
+            seed.0,
+            seed.1,
+            missing.join(","),
+            dir.join("store.json").display(),
+            dir.join("methods").display(),
+            dir.join("pids").display(),
+            py.display()
+        );
+        let bin = dir.join("codex");
+        std::fs::write(&bin, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Self { dir }
+    }
+
+    pub fn program(&self) -> String {
+        self.dir.join("codex").to_string_lossy().into_owned()
+    }
+
+    /// Every method the fake received, in order, over all its processes
+    pub fn methods(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("methods"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The saved threads (what `~/.codex` would hold), by id
+    pub fn store(&self) -> serde_json::Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(self.dir.join("store.json")).unwrap_or_else(|_| "{}".into()),
+        )
+        .unwrap()
+    }
+
+    pub fn assert_no_process(&self) {
+        let started = std::fs::read_to_string(self.dir.join("pids")).unwrap_or_default();
+        for pid in started.lines().filter_map(|l| l.split(' ').next()) {
+            let alive = Command::new("kill")
+                .args(["-0", pid])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+            assert!(!alive, "fake hub {pid} is still running");
+        }
+    }
+}
+
+impl Drop for HubFake {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The folder the fake's CLI threads use (not the app folder)
+pub fn hub_cli_dir() -> &'static str {
+    "/elsewhere/cli-project"
+}
+
+/// The id of the fake's i-th seeded thread (the app folder's come first, then the CLI ones)
+pub fn hub_seed_id(i: u128) -> String {
+    uuid_string(0x01A2_3C00_0000_7000_8000_0000_0000_0000 + i)
+}
+
+fn uuid_string(v: u128) -> String {
+    let h = format!("{v:032x}");
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
+}
+
+#[cfg(test)]
+mod hub_fake {
+    //! The S8 fake behaves like real Codex 0.169.0 did in docs/probes/s8-resume-probe.log and s8-concurrency-probe.log.
+    //! A bare JSON-RPC client drives it, so these tests do not depend on the hub code they will later test.
+    use super::*;
+    use serde_json::{Value, json};
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::mpsc::{Receiver, channel};
+
+    /// A private empty folder (0700), as the hub will make
+    struct AppFolder(PathBuf);
+    impl AppFolder {
+        fn new() -> Self {
+            use std::os::unix::fs::DirBuilderExt;
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!("aw-hub-folder-{}-{n}", std::process::id()));
+            std::fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
+            Self(std::fs::canonicalize(p).unwrap())
+        }
+        fn path(&self) -> String {
+            self.0.to_string_lossy().into_owned()
+        }
+    }
+    impl Drop for AppFolder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct Client {
+        child: std::process::Child,
+        stdin: std::process::ChildStdin,
+        lines: Receiver<Value>,
+        id: u64,
+        notes: Vec<Value>,
+    }
+
+    impl Client {
+        fn start(fake: &HubFake, folder: &AppFolder) -> Self {
+            let mut child = Command::new(fake.program())
+                .args(["app-server", "--disable", "shell_tool"])
+                .current_dir(&folder.0)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let stdin = child.stdin.take().unwrap();
+            let out = child.stdout.take().unwrap();
+            let (tx, lines) = channel();
+            std::thread::spawn(move || {
+                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    if tx.send(serde_json::from_str(&line).unwrap()).is_err() {
+                        break;
+                    }
+                }
+            });
+            Self {
+                child,
+                stdin,
+                lines,
+                id: 0,
+                notes: vec![],
+            }
+        }
+
+        fn send(&mut self, method: &str, params: Value) -> u64 {
+            self.id += 1;
+            writeln!(
+                self.stdin,
+                "{}",
+                json!({ "id": self.id, "method": method, "params": params })
+            )
+            .unwrap();
+            self.id
+        }
+
+        /// The reply to one request; notifications that come meanwhile are kept in `notes`
+        fn request(&mut self, method: &str, params: Value) -> Value {
+            let id = self.send(method, params);
+            loop {
+                let m = self
+                    .lines
+                    .recv_timeout(SHORT)
+                    .expect("no reply from the fake");
+                if m.get("method").is_none() && m["id"] == id {
+                    return m;
+                }
+                self.notes.push(m);
+            }
+        }
+
+        /// Notifications until `turn/completed` for each of `threads`, plus what was already kept
+        fn until_done(&mut self, threads: &[&str]) -> Vec<Value> {
+            let mut out = std::mem::take(&mut self.notes);
+            let done = |out: &[Value], t: &str| {
+                out.iter()
+                    .any(|m| m["method"] == "turn/completed" && m["params"]["threadId"] == t)
+            };
+            while !threads.iter().all(|t| done(&out, t)) {
+                out.push(self.lines.recv_timeout(SHORT).expect("turn did not end"));
+            }
+            out
+        }
+
+        fn safe(folder: &AppFolder) -> Value {
+            json!({ "cwd": folder.path(), "sandbox": "read-only", "approvalPolicy": "never" })
+        }
+
+        fn new_thread(&mut self, folder: &AppFolder) -> String {
+            let mut p = Self::safe(folder);
+            p["ephemeral"] = json!(false);
+            self.request("thread/start", p)["result"]["thread"]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+
+        fn turn(&mut self, thread: &str, text: &str) -> String {
+            let r = self.request(
+                "turn/start",
+                json!({ "threadId": thread, "input": [{ "type": "text", "text": text }] }),
+            );
+            r["result"]["turn"]["id"].as_str().unwrap().to_owned()
+        }
+
+        fn list_all(&mut self, cwd: &str) -> Vec<String> {
+            let (mut ids, mut cursor) = (vec![], Value::Null);
+            loop {
+                let r = self.request(
+                    "thread/list",
+                    json!({ "cwd": cwd, "limit": 50, "cursor": cursor }),
+                );
+                ids.extend(
+                    r["result"]["data"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|t| t["id"].as_str().unwrap().to_owned()),
+                );
+                cursor = r["result"]["nextCursor"].clone();
+                if cursor.is_null() {
+                    return ids;
+                }
+            }
+        }
+    }
+
+    impl Drop for Client {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    #[test]
+    fn two_threads_answer_at_once_and_every_event_names_its_thread() {
+        let (fake, folder) = (HubFake::new("ok", (0, 0), &[]), AppFolder::new());
+        let mut c = Client::start(&fake, &folder);
+        let (a, b) = (c.new_thread(&folder), c.new_thread(&folder));
+        c.turn(&a, "question A");
+        c.turn(&b, "question B");
+        let events = c.until_done(&[&a, &b]);
+        // interleaved: deltas of A and B alternate at least once
+        let deltas: Vec<&str> = events
+            .iter()
+            .filter(|m| m["method"] == "item/agentMessage/delta")
+            .map(|m| m["params"]["threadId"].as_str().unwrap())
+            .collect();
+        assert!(deltas.windows(2).any(|w| w[0] != w[1]), "{deltas:?}");
+        for t in [&a, &b] {
+            let mine: Vec<&Value> = events
+                .iter()
+                .filter(|m| m["params"]["threadId"] == **t)
+                .collect();
+            let joined: String = mine
+                .iter()
+                .filter(|m| m["method"] == "item/agentMessage/delta")
+                .map(|m| m["params"]["delta"].as_str().unwrap())
+                .collect();
+            let done = mine
+                .iter()
+                .find(|m| m["method"] == "item/completed")
+                .unwrap();
+            assert_eq!(joined.trim(), done["params"]["item"]["text"]);
+        }
+        assert!(
+            events.iter().all(|m| m["params"]["threadId"].is_string()),
+            "every event names its thread"
+        );
+        drop(c);
+        fake.assert_no_process();
+    }
+
+    #[test]
+    fn a_thread_is_saved_from_its_first_turn_and_listed_only_by_its_own_folder() {
+        let (fake, folder) = (HubFake::new("ok", (0, 2), &[]), AppFolder::new());
+        let mut c = Client::start(&fake, &folder);
+        let empty = c.new_thread(&folder);
+        let used = c.new_thread(&folder);
+        c.turn(&used, "first question");
+        c.until_done(&[&used]);
+        assert_eq!(c.list_all(&folder.path()), vec![used.clone()]); // not the empty one, not the CLI ones
+        assert!(fake.store().get(&empty).is_none());
+        assert_eq!(c.list_all(hub_cli_dir()).len(), 2);
+        // a list without a cwd filter shows the CLI threads too: that is why the hub always filters
+        assert_eq!(
+            c.request("thread/list", json!({}))["result"]["data"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn the_list_pages_over_120_chats_newest_first() {
+        let (fake, folder) = (HubFake::new("ok", (120, 5), &[]), AppFolder::new());
+        let mut c = Client::start(&fake, &folder);
+        let first = c.request("thread/list", json!({ "cwd": folder.path(), "limit": 50 }));
+        assert_eq!(first["result"]["data"].as_array().unwrap().len(), 50);
+        assert!(first["result"]["nextCursor"].is_string());
+        let all = c.list_all(&folder.path());
+        assert_eq!(all.len(), 120);
+        let oldest = hub_seed_id(0);
+        assert_eq!(
+            all.last(),
+            Some(&oldest),
+            "the oldest chat is on the last page"
+        );
+        assert!(
+            !all.contains(&hub_seed_id(120)),
+            "a CLI thread is never in the app folder's list"
+        );
+    }
+
+    #[test]
+    fn list_fail_mode_fails_page_two() {
+        let (fake, folder) = (HubFake::new("list_fail", (60, 0), &[]), AppFolder::new());
+        let mut c = Client::start(&fake, &folder);
+        let first = c.request("thread/list", json!({ "cwd": folder.path(), "limit": 50 }));
+        let cursor = first["result"]["nextCursor"].clone();
+        assert!(
+            c.request(
+                "thread/list",
+                json!({ "cwd": folder.path(), "cursor": cursor })
+            )["error"]["code"]
+                == -32603
+        );
+    }
+
+    #[test]
+    fn resume_rewrites_the_cwd_and_reports_the_effective_settings() {
+        let (fake, folder) = (HubFake::new("ok", (0, 1), &[]), AppFolder::new());
+        let mut c = Client::start(&fake, &folder);
+        let cli = hub_seed_id(0);
+        let mut p = Client::safe(&folder);
+        p["threadId"] = json!(cli);
+        p["excludeTurns"] = json!(true);
+        let r = c.request("thread/resume", p);
+        assert_eq!(r["result"]["approvalPolicy"], "never");
+        assert_eq!(r["result"]["sandbox"]["type"], "readOnly");
+        assert_eq!(r["result"]["thread"]["turns"], json!([]));
+        // the CLI thread now belongs to the app folder, as on real Codex: the hub must check ownership before resume
+        assert_eq!(fake.store()[&cli]["cwd"], folder.path());
+    }
+
+    #[test]
+    fn unsafe_resume_mode_answers_another_approval_policy() {
+        let (fake, folder) = (HubFake::new("unsafe_resume", (1, 0), &[]), AppFolder::new());
+        let mut c = Client::start(&fake, &folder);
+        let mut p = Client::safe(&folder);
+        p["threadId"] = json!(hub_seed_id(0));
+        assert_eq!(
+            c.request("thread/resume", p)["result"]["approvalPolicy"],
+            "on-request"
+        );
+    }
+
+    #[test]
+    fn a_missing_file_gives_32600_and_drops_out_of_the_list() {
+        let (fake, folder) = (HubFake::new("ok", (3, 0), &[1]), AppFolder::new());
+        let mut c = Client::start(&fake, &folder);
+        assert_eq!(c.list_all(&folder.path()).len(), 2);
+        let mut p = Client::safe(&folder);
+        p["threadId"] = json!(hub_seed_id(1));
+        assert_eq!(c.request("thread/resume", p)["error"]["code"], -32600);
+    }
+
+    #[test]
+    fn turns_list_pages_the_history_with_steers_as_user_messages() {
+        let (fake, folder) = (HubFake::new("ok", (0, 0), &[]), AppFolder::new());
+        let mut c = Client::start(&fake, &folder);
+        let t = c.new_thread(&folder);
+        let turn = c.turn(&t, "slow question");
+        let r = c.request("turn/steer", json!({ "threadId": t, "expectedTurnId": turn, "input": [{ "type": "text", "text": "and this" }] }));
+        assert_eq!(r["result"]["turnId"], turn);
+        c.until_done(&[&t]);
+        let r = c.request(
+            "thread/turns/list",
+            json!({ "threadId": t, "itemsView": "full", "sortDirection": "asc" }),
+        );
+        let kinds: Vec<&str> = r["result"]["data"][0]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["userMessage", "userMessage", "agentMessage"]); // the cut-off message is not saved
+        let _ = fake;
+    }
+
+    #[test]
+    fn a_crash_saves_running_turns_as_interrupted_and_resume_works_after() {
+        let (fake, folder) = (HubFake::new("ok", (0, 0), &[]), AppFolder::new());
+        let mut c = Client::start(&fake, &folder);
+        let (a, b) = (c.new_thread(&folder), c.new_thread(&folder));
+        c.turn(&a, "slow question");
+        c.turn(&b, "crash now");
+        let status = c.child.wait().unwrap();
+        assert!(!status.success());
+        let mut c = Client::start(&fake, &folder);
+        assert_eq!(c.list_all(&folder.path()).len(), 2);
+        for t in [&a, &b] {
+            let r = c.request(
+                "thread/turns/list",
+                json!({ "threadId": t, "itemsView": "full" }),
+            );
+            let last = &r["result"]["data"][0];
+            assert_eq!(last["status"], "interrupted");
+            assert_eq!(
+                last["items"].as_array().unwrap().len(),
+                1,
+                "only the question is kept"
+            );
+        }
+        let mut p = Client::safe(&folder);
+        p["threadId"] = json!(a);
+        assert!(c.request("thread/resume", p).get("result").is_some());
+        c.turn(&a, "after the restart"); // (a text with "crash" in it would crash the fake again)
+        assert!(c.until_done(&[&a]).iter().any(
+            |m| m["method"] == "turn/completed" && m["params"]["turn"]["status"] == "completed"
+        ));
+    }
+
+    #[test]
+    fn the_log_lists_every_method_received() {
+        let (fake, folder) = (HubFake::new("ok", (0, 0), &[]), AppFolder::new());
+        let mut c = Client::start(&fake, &folder);
+        c.request("initialize", json!({}));
+        c.new_thread(&folder);
+        drop(c);
+        assert_eq!(fake.methods(), ["initialize", "thread/start"]);
+    }
+}

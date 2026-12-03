@@ -15,9 +15,11 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 | [S5](stories/S5-polish.md) | Polish the chat screen (audit items 1, 2, 4–13) | done | Dev 2, UX/UI (item 12) | #21 (audit), #23 (item 12), #26 (code) | 2026-12-02 |
 | [S6](stories/S6-markdown.md) | Markdown and code in answers | done | UX/UI, then Dev 2 | #24 (spec), #34 (code) | 2026-12-02 |
 | [S7](stories/S7-queue-steer.md) | Queue or steer while Codex answers | done | UX/UI (design), Dev 2 (logic + markup) | #37 (spec), #38 (notes), #40 (code) | 2026-12-03 |
+| Small fixes | Follow-ups after S5–S7 (no story) | done | UX/UI, Dev 2 | #42, #43, #44, #45 | 2026-12-03 |
 
 ## Waiting on the owner
-- Look at the S7 screenshots; next per plan: save chats and open them again (not written yet).
+- Whether the new `e2e (WebKit layout)` CI job becomes a required check (branch protection).
+- Next per plan: save chats and open them again (not written yet).
 
 ## Log
 - 2026-12-02: Repo opened. First TypeScript CLI plan stopped by the owner; stack changed to Tauri 2 + Rust + Codex. Workflow and progress tracking added.
@@ -51,3 +53,4 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 - 2026-12-03: Owner approved the S7 design (PR #37, option B); logic notes merged (PR #38). S7 → ready.
 - 2026-12-03: S7 code (Rust `chat_steer` + `parts`, screen queue/steer, option B) → review (Tester, Security, UX/UI).
 - 2026-12-03: S7 PR #40 merged after 6 review rounds (Tester + Security pass at 1e3fe63). Retro: `retro/2026-12-03-s7-queue-steer.md`.
+- 2026-12-03: Owner: "เก็บงานเล็กก่อน". Small fixes merged: #44 (stuck question bar hides over steer blocks), #45 (test isolation), #42 (bar in `--you-bg`/`--you-ink`, queue buttons 40×40), #43 (round-button and queue-button layout tests in real WebKit via Playwright). Rust CI time checked: back to ~2 min, no Optimize task. Retro: `retro/2026-12-03-small-fixes.md`.

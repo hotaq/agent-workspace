@@ -1917,7 +1917,26 @@ mod tests {
         let steer = turn_steer_params("t1", "u1", "go left", "aw-steer-9");
         assert_fits(&steer, &schema("v2/TurnSteerParams.json"));
         assert_fits(&steer["input"][0], &schema("v2/TurnSteerParams.json")["definitions"]["UserInput"]["oneOf"][0]);
-        for m in ["initialize", "account/read", "config/read", "thread/start", "turn/start", "turn/interrupt", "turn/steer"] {
+        // S8
+        let list = thread_list_params(Path::new("/tmp/x"), Some("c1"), 100);
+        assert_fits(&list, &schema("v2/ThreadListParams.json"));
+        let list_schema = schema("v2/ThreadListParams.json");
+        assert!(enums(&list_schema["definitions"]["ThreadSortKey"]).contains(&list["sortKey"].as_str().unwrap().into()));
+        assert!(enums(&list_schema["definitions"]["SortDirection"]).contains(&list["sortDirection"].as_str().unwrap().into()));
+        assert_fits(&thread_resume_params("01a23c62-33c1-7d61-99f5-20e3981d2012", Path::new("/tmp/x")), &schema("v2/ThreadResumeParams.json"));
+        let turns = turns_list_params("t1", Some("c1"));
+        assert_fits(&turns, &schema("v2/ThreadTurnsListParams.json"));
+        assert!(enums(&schema("v2/ThreadTurnsListParams.json")["definitions"]["TurnItemsView"]).contains(&"full".into()));
+        assert_fits(&json!({ "threadId": "t1" }), &schema("v2/ThreadUnsubscribeParams.json"));
+        let resumed = schema("v2/ThreadResumeResponse.json");
+        for key in ["approvalPolicy", "sandbox", "cwd", "thread"] {
+            assert!(resumed["required"].as_array().unwrap().contains(&json!(key)), "{key}");
+        }
+        for key in ["data", "nextCursor"] {
+            assert!(schema("v2/ThreadListResponse.json")["properties"].get(key).is_some());
+            assert!(schema("v2/ThreadTurnsListResponse.json")["properties"].get(key).is_some());
+        }
+        for m in ["initialize", "account/read", "config/read", "thread/start", "turn/start", "turn/interrupt", "turn/steer", "thread/list", "thread/resume", "thread/turns/list", "thread/unsubscribe"] {
             assert!(methods("ClientRequest.json").contains(&m.into()), "{m}");
         }
         assert!(methods("ClientNotification.json").contains(&"initialized".into()));
@@ -1985,5 +2004,225 @@ mod tests {
         assert!(done["definitions"]["TurnError"]["required"].as_array().unwrap().contains(&json!("message")));
         // `mcp_servers` is not a typed field: Config allows extra keys, and 0.169.0 puts the servers there
         assert_eq!(schema("v2/ConfigReadResponse.json")["definitions"]["Config"]["additionalProperties"], json!(true));
+    }
+}
+
+#[cfg(test)]
+mod hub_tests {
+    //! S8: the hub against the fake in tests/fake-codex-hub.py (which copies the S8 probe logs).
+    use super::*;
+    use crate::testkit::{HubFake, SHORT, hub_seed_id};
+
+    /// A parent folder for one test, holding the app folder (`chats`, made by `app_folder`)
+    struct Data(PathBuf);
+    impl Data {
+        fn new() -> Self {
+            static N: AtomicU64 = AtomicU64::new(0);
+            let p = std::env::temp_dir().join(format!("aw-hub-data-{}-{}", std::process::id(), N.fetch_add(1, SeqCst)));
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+        fn chats(&self) -> PathBuf {
+            self.0.join("chats")
+        }
+    }
+    impl Drop for Data {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn hub(fake: &HubFake, data: &Data) -> Hub {
+        let folder = app_folder(&data.chats()).unwrap();
+        Hub::open(&fake.program(), &folder, SHORT, &StartHandle::default()).unwrap()
+    }
+
+    #[test]
+    fn the_app_folder_is_made_private_and_must_stay_empty_and_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = Data::new();
+        let real = app_folder(&data.chats()).unwrap();
+        assert_eq!(real, std::fs::canonicalize(data.chats()).unwrap());
+        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(app_folder(&data.chats()).unwrap(), real); // again: still fine
+        std::fs::write(real.join("note.txt"), "x").unwrap();
+        let err = app_folder(&data.chats()).unwrap_err();
+        assert_eq!(err.kind(), "unsafe_folder");
+        assert!(err.to_string().contains(&real.to_string_lossy().into_owned()), "the message names the folder: {err}");
+        std::fs::remove_file(real.join("note.txt")).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(app_folder(&data.chats()).unwrap_err().kind(), "unsafe_folder");
+        std::fs::remove_dir(&real).unwrap();
+        std::fs::write(&real, "a file, not a folder").unwrap();
+        assert_eq!(app_folder(&data.chats()).unwrap_err().kind(), "unsafe_folder");
+    }
+
+    #[test]
+    fn ids() {
+        assert!(valid_id("01a23c62-33c1-7d61-99f5-20e3981d2012"));
+        for bad in ["", "../x", "01A23C62-33C1-7D61-99F5-20E3981D2012", "01a23c62-33c1-7d61-99f5-20e3981d201", "01a23c62_33c1-7d61-99f5-20e3981d2012", "01a23c62-33c1-7d61-99f5-20e3981d201g"] {
+            assert!(!valid_id(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn two_chats_answer_at_once_and_each_sees_only_its_own_pieces() {
+        let (fake, data) = (HubFake::new("ok", (0, 0), &[]), Data::new());
+        let hub = hub(&fake, &data);
+        let (a, b) = (Arc::new(hub.new_chat(SHORT).unwrap()), Arc::new(hub.new_chat(SHORT).unwrap()));
+        let run = |chat: Arc<Conversation>, text: &'static str| {
+            std::thread::spawn(move || {
+                let mut pieces = String::new();
+                let parts = chat.send_turn(1, text, SHORT, |p| pieces.push_str(&p.text)).unwrap();
+                (pieces, parts)
+            })
+        };
+        let (ta, tb) = (run(a.clone(), "question A"), run(b.clone(), "question B"));
+        let ((pa, parts_a), (pb, parts_b)) = (ta.join().unwrap(), tb.join().unwrap());
+        assert_eq!(pa.trim(), parts_a[0]);
+        assert_eq!(pb.trim(), parts_b[0]);
+        // both saved, both the app's, newest first
+        let (list, next) = hub.list(None, SHORT).unwrap();
+        assert_eq!(list.iter().map(|c| c.chat.as_str()).collect::<Vec<_>>(), [b.thread_id(), a.thread_id()]);
+        assert_eq!((list[0].title.as_str(), next), ("question B", None));
+    }
+
+    #[test]
+    fn a_new_chat_is_not_listed_before_its_first_message_but_is_the_apps() {
+        let (fake, data) = (HubFake::new("ok", (0, 0), &[]), Data::new());
+        let hub = hub(&fake, &data);
+        let chat = hub.new_chat(SHORT).unwrap();
+        assert!(hub.list(None, SHORT).unwrap().0.is_empty());
+        assert!(hub.owns(chat.thread_id(), Instant::now() + SHORT).unwrap());
+    }
+
+    #[test]
+    fn the_ownership_check_pages_to_the_oldest_of_120_chats() {
+        let (fake, data) = (HubFake::new("ok", (120, 3), &[]), Data::new());
+        let hub = hub(&fake, &data);
+        let (first, next) = hub.list(None, SHORT).unwrap();
+        assert_eq!(first.len(), 100);
+        assert!(next.is_some());
+        let oldest = hub_seed_id(0);
+        assert!(!first.iter().any(|c| c.chat == oldest), "the oldest chat is not on page 1");
+        let (chat, history) = hub.open_chat(&oldest, SHORT).unwrap();
+        assert_eq!(chat.thread_id(), oldest);
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].items.iter().map(|i| i.kind).collect::<Vec<_>>(), ["user", "answer"]);
+    }
+
+    #[test]
+    fn a_cli_chat_is_never_resumed_even_by_its_exact_id() {
+        let (fake, data) = (HubFake::new("ok", (120, 3), &[]), Data::new());
+        let hub = hub(&fake, &data);
+        let cli = hub_seed_id(121); // seeded after the 120 of the app folder
+        assert_eq!(hub.open_chat(&cli, SHORT).err(), Some(CodexError::NotOurs));
+        assert!(!fake.methods().contains(&"thread/resume".to_owned()), "nothing was resumed");
+        assert_eq!(fake.store()[&cli]["cwd"], crate::testkit::hub_cli_dir(), "the CLI chat did not move into the app folder");
+        assert_eq!(fake.methods().iter().filter(|m| *m == "thread/list").count(), 2, "both pages were read");
+    }
+
+    #[test]
+    fn a_bad_id_is_refused_before_codex_is_asked() {
+        let (fake, data) = (HubFake::new("ok", (2, 0), &[]), Data::new());
+        let hub = hub(&fake, &data);
+        let before = fake.methods().len();
+        for bad in ["../../etc", "x", "01A23C00-0000-7000-8000-000000000000"] {
+            assert_eq!(hub.open_chat(bad, SHORT).err(), Some(CodexError::BadId));
+        }
+        assert_eq!(fake.methods().len(), before);
+    }
+
+    #[test]
+    fn a_list_page_that_fails_is_an_error_never_not_ours() {
+        let (fake, data) = (HubFake::new("list_fail", (120, 0), &[]), Data::new());
+        let hub = hub(&fake, &data);
+        assert_eq!(hub.open_chat(&hub_seed_id(0), SHORT).err(), Some(CodexError::Rpc { method: "thread/list", code: -32603 }));
+        assert!(!fake.methods().contains(&"thread/resume".to_owned()));
+    }
+
+    #[test]
+    fn a_missing_file_is_missing() {
+        let (fake, data) = (HubFake::new("ok", (3, 0), &[1]), Data::new());
+        let hub = hub(&fake, &data);
+        // the list already leaves it out, so it is not the app's any more; asked anyway it is never resumed
+        assert_eq!(hub.open_chat(&hub_seed_id(1), SHORT).err(), Some(CodexError::NotOurs));
+        assert!(hub.open_chat(&hub_seed_id(2), SHORT).is_ok());
+    }
+
+    #[test]
+    fn a_file_that_goes_missing_after_the_list_is_missing() {
+        let (fake, data) = (HubFake::new("ok", (2, 0), &[]), Data::new());
+        let hub = hub(&fake, &data);
+        let id = hub_seed_id(0);
+        assert!(hub.owns(&id, Instant::now() + SHORT).unwrap());
+        // the file goes away between the list and the resume (as if deleted outside the app)
+        let mut store = fake.store();
+        store[&id]["missing"] = json!(true);
+        fake.set_store(&store);
+        let hub = self::hub_reopen(&fake, &data, hub);
+        hub.made.lock().unwrap().insert(id.clone()); // skip the list, so the resume itself meets the missing file
+        assert_eq!(hub.open_chat(&id, SHORT).err(), Some(CodexError::Missing));
+    }
+
+    fn hub_reopen(fake: &HubFake, data: &Data, old: Hub) -> Hub {
+        drop(old);
+        Hub::open(&fake.program(), &std::fs::canonicalize(data.chats()).unwrap(), SHORT, &StartHandle::default()).unwrap()
+    }
+
+    #[test]
+    fn a_resume_with_other_settings_is_refused_and_nothing_is_sent_in_it() {
+        let (fake, data) = (HubFake::new("unsafe_resume", (1, 0), &[]), Data::new());
+        let hub = hub(&fake, &data);
+        assert!(matches!(hub.open_chat(&hub_seed_id(0), SHORT).err(), Some(CodexError::Unsafe(_))));
+        assert!(!fake.methods().contains(&"turn/start".to_owned()));
+        fake.wait_for_method("thread/unsubscribe"); // sent without waiting for its reply
+    }
+
+    #[test]
+    fn steers_come_back_as_steers_in_the_history() {
+        let (fake, data) = (HubFake::new("ok", (0, 0), &[]), Data::new());
+        let hub = Arc::new(hub(&fake, &data));
+        let chat = Arc::new(hub.new_chat(SHORT).unwrap());
+        let id = chat.thread_id().to_owned();
+        let turn = { let c = chat.clone(); std::thread::spawn(move || c.send_turn(1, "slow question", SHORT, |_| {})) };
+        let until = Instant::now() + SHORT;
+        while !chat.running() || chat.turn.lock().unwrap().id.is_none() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(chat.steer(1, "and this", SHORT).unwrap().turn, 1);
+        turn.join().unwrap().unwrap();
+        drop(chat);
+        let hub = Arc::into_inner(hub).unwrap();
+        let hub = hub_reopen(&fake, &data, hub);
+        let (_, history) = hub.open_chat(&id, SHORT).unwrap();
+        let kinds: Vec<(&str, &str)> = history[0].items.iter().map(|i| (i.kind, i.text.as_str())).collect();
+        assert_eq!(kinds[..2], [("user", "slow question"), ("steer", "and this")]);
+        assert_eq!(kinds[2].0, "answer");
+    }
+
+    #[test]
+    fn codex_dying_ends_every_running_chat_and_a_new_hub_opens_them_again() {
+        let (fake, data) = (HubFake::new("ok", (0, 0), &[]), Data::new());
+        let hub = hub(&fake, &data);
+        let (a, b) = (Arc::new(hub.new_chat(SHORT).unwrap()), Arc::new(hub.new_chat(SHORT).unwrap()));
+        let ta = { let a = a.clone(); std::thread::spawn(move || a.send_turn(1, "slow one", SHORT, |_| {})) };
+        let tb = { let b = b.clone(); std::thread::spawn(move || b.send_turn(1, "crash now", SHORT, |_| {})) };
+        assert_eq!(ta.join().unwrap(), Err(CodexError::ProcessDied));
+        assert_eq!(tb.join().unwrap(), Err(CodexError::ProcessDied));
+        assert!(!hub.alive() && !a.alive() && !b.alive());
+        // closed until it is opened in a new hub (the screen reads `closed` it did not cause as process_died)
+        assert_eq!(a.send("again", SHORT, |_| {}), Err(CodexError::Closed));
+        let ids = (a.thread_id().to_owned(), b.thread_id().to_owned());
+        drop((a, b));
+        let hub = hub_reopen(&fake, &data, hub);
+        for id in [&ids.0, &ids.1] {
+            let (chat, history) = hub.open_chat(id, SHORT).unwrap();
+            let last = history.last().unwrap();
+            assert_eq!((last.status.as_str(), last.items.len()), ("interrupted", 1), "only the question was saved");
+            assert!(chat.send("after the restart", SHORT, |_| {}).is_ok());
+        }
+        fake.assert_no_process_but_one();
     }
 }

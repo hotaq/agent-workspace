@@ -157,6 +157,32 @@ impl HubFake {
         .unwrap()
     }
 
+    /// Replaces the saved threads (to make a file go missing between two steps of a test)
+    pub fn set_store(&self, store: &serde_json::Value) {
+        std::fs::write(self.dir.join("store.json"), store.to_string()).unwrap();
+    }
+
+    fn alive_pids(&self) -> Vec<String> {
+        let started = std::fs::read_to_string(self.dir.join("pids")).unwrap_or_default();
+        let alive = |pid: &str| Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success();
+        started.lines().filter_map(|l| l.split(' ').next()).filter(|p| alive(p)).map(str::to_owned).collect()
+    }
+
+    /// Waits until the fake has received `method`
+    pub fn wait_for_method(&self, method: &str) {
+        let until = std::time::Instant::now() + SHORT;
+        while !self.methods().iter().any(|m| m == method) {
+            assert!(std::time::Instant::now() < until, "the fake never got {method}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// At most one fake process runs (the current hub's)
+    pub fn assert_no_process_but_one(&self) {
+        let alive = self.alive_pids();
+        assert!(alive.len() <= 1, "fake hubs still running: {alive:?}");
+    }
+
     pub fn assert_no_process(&self) {
         let started = std::fs::read_to_string(self.dir.join("pids")).unwrap_or_default();
         for pid in started.lines().filter_map(|l| l.split(' ').next()) {

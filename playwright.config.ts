@@ -8,12 +8,17 @@ const raw = process.env.E2E_PORT ?? "4179";
 const port = Number(raw);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error(`E2E_PORT must be a port number from 1024 to 65535, got "${raw}"`);
 const url = `http://127.0.0.1:${port}`;
-// each port builds into its own folder, so runs at the same time never rebuild each other's page (dist/ stays the app's)
+// Each port has its own build folder and its own results folder, so runs at the same time never touch each other's
+// files (dist/ stays the app's own build). Vite 8 also refuses a second `vite build`/`vite preview` of the same project
+// while one runs (its command lock in node_modules/.vite/lock); here that second one is wanted, on its own port and
+// folder, so the lock is bypassed. Two runs on the same port still stop: Playwright finds the port in use first.
 const out = `../.e2e-dist/${port}`; // relative to vite's root (web/)
+const flags = "--logLevel warn --bypass-lock";
 
 export default defineConfig({
   testDir: "e2e",
   testMatch: "*.e2e.ts",
+  outputDir: `test-results/${port}`,
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: 0,
@@ -21,7 +26,7 @@ export default defineConfig({
   use: { baseURL: url, trace: "off" },
   projects: [{ name: "webkit", use: { ...devices["Desktop Safari"] } }],
   webServer: {
-    command: `npx vite build --logLevel warn --outDir ${out} && npx vite preview --outDir ${out} --host 127.0.0.1 --port ${port} --strictPort`,
+    command: `npx vite build ${flags} --outDir ${out} && npx vite preview ${flags} --outDir ${out} --host 127.0.0.1 --port ${port} --strictPort`,
     url,
     reuseExistingServer: false,
     timeout: 60_000,

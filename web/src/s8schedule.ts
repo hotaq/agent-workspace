@@ -22,6 +22,7 @@ export type Rust =
   | "done"
   | "error"
   | "stopped"
+  | "not_sent"
   | "stop_late"
   | "stop_slow"
   | "queued_busy"
@@ -53,7 +54,8 @@ export function chatScript(r: Rand, chat: string): Step[] {
   const turns = 1 + Math.floor(r() * 3);
   for (let t = 1; t <= turns; t++) {
     own("send", t);
-    for (let k = Math.floor(r() * 3); k > 0; k--) rust("piece", t);
+    const pieces = Math.floor(r() * 3);
+    for (let k = pieces; k > 0; k--) rust("piece", t);
     const queued = r() < 0.4;
     if (queued) own("queue", t);
     const steers = pick(r, [0, 0, 1, 2] as const);
@@ -67,8 +69,10 @@ export function chatScript(r: Rand, chat: string): Step[] {
       own("stop", t);
       // Codex confirms the Stop at once, or only later (the turn's pieces still come while the chat is stopping), and
       // an event of the turn may come after its end. A Stop Codex never confirms ends as a crash (any crash after it).
+      // With no piece and no steer yet, the Stop may also come before Codex took the turn: not_sent (the message
+      // goes back in the box; Security and Tester, #53)
       const s = r();
-      rust(s < 0.25 ? "stop_late" : s < 0.5 ? "stop_slow" : "stopped", t);
+      rust(pieces === 0 && steers === 0 && r() < 0.45 ? "not_sent" : s < 0.25 ? "stop_late" : s < 0.5 ? "stop_slow" : "stopped", t);
     } else rust(end, t);
     for (const x of results.slice(before.length)) rust(x, t);
     if (queued && end === "done") {
@@ -142,7 +146,7 @@ export function marksAtEnd(order: Step[], chats: string[]): Set<string> {
     else if (s.kind === "crash") {
       for (const c of running) ending.set(c, n), c === open && seen.set(c, n);
       running.clear();
-    } else if (s.kind === "rust" && (s.what === "stopped" || s.what === "stop_late" || s.what === "stop_slow")) running.delete(s.chat);
+    } else if (s.kind === "rust" && (s.what === "stopped" || s.what === "not_sent" || s.what === "stop_late" || s.what === "stop_slow")) running.delete(s.chat);
     else if (s.kind === "owner" && s.what === "send") running.add(s.chat);
     else if (isEnding(s)) {
       if (s.what !== "queued_send_failed") running.delete(s.chat);

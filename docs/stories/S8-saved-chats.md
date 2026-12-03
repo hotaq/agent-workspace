@@ -43,7 +43,7 @@ Chats are saved on this Mac. A list on the left shows past chats; clicking one o
   - "+ แชตใหม่" and ⌘N start a new chat; ⌘\ hides and shows the list.
   - **Esc:** when the drawer is open, Esc closes the drawer only; with no drawer and Codex answering, Esc stops (as in S5). One Esc never does both.
   - In the list: Tab and Enter only (plain buttons, no roving focus, no ↑↓).
-  - A new chat is not saved until its first message is sent. Until then it is a temporary top row "แชตใหม่ · ยังไม่มีข้อความ" that goes away if you switch without sending. The open row has `aria-current="true"`.
+  - A new chat is not saved until Codex takes its first turn (a piece comes, or the turn ends done, stopped or failed). Until then it is a temporary top row "แชตใหม่ · ยังไม่มีข้อความ" that goes away if you switch without sending. Once a message was sent in it (also one stopped before Codex took it, `not_sent`), the temporary row stays while you are in other chats, until Codex saves it (Security, #53 final round). The open row has `aria-current="true"`.
   - Drawer (≤ 560 px): 100% − 56 px wide; closes on a tap on the scrim or after picking a chat.
   - List hidden (> 560 px): the list button and a + button sit in the header with the chat name (ink, cut with …); at 420 px no name.
 - [ ] **Open a chat:**
@@ -124,6 +124,7 @@ Today each `Conversation` owns its own app-server and folder, and `send` reads t
   - `thread/unsubscribe` is sent only for the chat's own opening (its route generation): a release from an older opening never unsubscribes a newer one.
 - **Screen cap:** the screen also keeps the turns of at most **5** chats.
   - Beyond that, the least recently opened **quiet** chat that is not open drops its turns and becomes `loaded: false`; the next open reloads it from Codex. Its box text is kept and comes back.
+  - A new chat Codex has not saved is never dropped: Codex could not open it again, and its box (the message that came back after `not_sent`) would be lost (Security, #53 final round).
   - Quiet: idle, no queue, no steer waiting for its result, no text held to give back, and its last turn did not end in an error. So dropping never loses the owner's text, queue, give-back blocks or last error (Tester, #53).
   - A chat that is not quiet is never dropped. When none can go, the screen keeps more than 5 for a while; the cap is checked again each time a chat becomes quiet (Tester, #53).
   - The PR measures memory (app + Codex) with 1, 3 and 6 chats opened.
@@ -168,7 +169,7 @@ New and changed commands. Every event and result carries `chat` (the thread id) 
 - `chats: Map<chat, ChatState>`. `ChatState` is today's S4/S7 state of one chat: phase, `segs`, queue, in-flight steers, give-back blocks, draft text, last error, plus `loaded`. As in S7 it lives in refs, so the order of results never depends on rendering.
 - `open: chat | null`: which chat the screen shows.
 - `list`: the rows from `chat_list`, updated locally:
-  - first send of a new chat: the row is added at the top
+  - a new chat's first turn that Codex takes: the row is added at the top
   - `done`: `updatedAt`, and the row moves to the top
   - running on and off
 - Every event handler finds `chats[payload.chat]` and applies the S4/S7 rule there. Being open or not changes only what is drawn. A payload for a chat the screen does not know is dropped.

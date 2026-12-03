@@ -46,8 +46,11 @@ export type PaneHooks = {
   onIdle?: (idle: boolean) => void;
   /** A turn, or the queued send after it, ended: `done` or an error (not Stop, not busy) */
   onEnding?: (kind: "done" | "error") => void;
-  /** A message was sent (the first one puts a new chat in the list) */
+  /** A message was sent */
   onSent?: (text: string) => void;
+  /** Codex took a turn of this chat (a piece came, or it ended done, stopped or failed): Codex has saved the chat,
+   *  so a new chat gets its row now (Security, #53 final round) */
+  onSaved?: () => void;
   /** It goes away (the screen keeps a few chats only): what is in its box */
   onKeep?: (draft: string) => void;
   /** Whether it may go away now with nothing lost but its box text (kept by `onKeep`): idle, no queue, no steer
@@ -260,6 +263,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     if ("parts" in outcome) {
       // S7: one part per agent message, in Rust's order; steers sit where Rust saw them, so the whole answer stays
       update((t) => ({ ...t, state: "done", segs: applyParts(t.segs, outcome.parts) }));
+      hooksRef.current?.onSaved?.();
       hooksRef.current?.onEnding?.("done");
       // Stop was pressed but the answer finished first: the answer shows, but the Stop still holds the queue
       ended.current = { id, done: !stopAsked };
@@ -271,6 +275,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
       const kind = outcome.error?.kind ?? "internal";
       if (kind === "closed" && closing.current) return; // we closed it ourselves
       ended.current = { id, done: false };
+      if (kind === "stopped" || kind === "turn_failed") hooksRef.current?.onSaved?.(); // Codex had the turn
       if (kind !== "stopped" && kind !== "not_sent" && kind !== "busy") hooksRef.current?.onEnding?.("error");
       if (kind !== "busy") giveBack();
       else if (heldTexts.size > 0) {
@@ -422,6 +427,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const onPiece = (p: PiecePayload) => {
     const id = currentRef.current;
     if (id === null || p.turn <= lastEnded.current) return; // late pieces after their turn ended
+    if (!gotPiece.current) hooksRef.current?.onSaved?.();
     gotPiece.current = true;
     if (p.turn > currentRust.current) currentRust.current = rustTurns.current = p.turn; // Rust's number wins
     setTurns((ts) =>

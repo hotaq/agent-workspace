@@ -21,8 +21,12 @@ type Pane = {
   opening?: string;
   /** Its box text when it last went away (the cap dropped it) */
   draft: string;
-  /** A new chat with a sent message (then it has a row) */
+  /** A new chat with a sent message: it stays when you leave it */
   sent: boolean;
+  /** Codex has saved it (a row opened it, or Codex took one of its turns): then it has a row, and the cap may drop
+   *  it. Before that it shows as a temporary row, and the cap never drops it: Codex could not open it again
+   *  (Security, #53 final round) */
+  saved: boolean;
   /** When it was last opened, for the cap */
   used: number;
 };
@@ -92,6 +96,8 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   const drafts = useRef(new Map<string, string>());
   /** pane key → chat id; kept after a pane goes, for its last `onKeep` */
   const chatOfKey = useRef(new Map<string, string>());
+  /** pane key → the first message sent in it: the title of a new chat's row once Codex saved it */
+  const firstText = useRef(new Map<string, string>());
   const listRef = useRef<HTMLElement>(null);
 
   /** A pane's id for marks and rows: its chat once known */
@@ -135,7 +141,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
       list = list.map((p) => (p === target ? { ...p, used: now } : p));
     } else {
       key = chat ?? `new-${++newCount.current}`;
-      const pane: Pane = { key, chat, opening: chat === null ? undefined : (title ?? ""), draft: chat === null ? "" : (drafts.current.get(chat) ?? ""), sent: false, used: now };
+      const pane: Pane = { key, chat, opening: chat === null ? undefined : (title ?? ""), draft: chat === null ? "" : (drafts.current.get(chat) ?? ""), sent: false, saved: chat !== null, used: now };
       list = [...list, pane];
       if (chat !== null) chatOfKey.current.set(key, chat);
       list = trim(list, key);
@@ -165,7 +171,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   /** The cap: while more than MAX_PANES, drop the least recently opened quiet chat that is not `keep` */
   const trim = (list: Pane[], keep: string | null) => {
     while (list.length > maxPanes) {
-      const old = list.filter((p) => p.key !== keep && quiet[p.key] === true).sort((a, b) => a.used - b.used)[0];
+      const old = list.filter((p) => p.key !== keep && p.saved && quiet[p.key] === true).sort((a, b) => a.used - b.used)[0];
       if (!old) break; // every other chat still has work or text in flight: it goes once one is quiet
       list = list.filter((p) => p !== old);
       drop(old);
@@ -275,8 +281,17 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
       const pane = paneOf(key);
       if (!pane || pane.chat === null) return;
       const chat = pane.chat;
-      if (!pane.sent) setPanes((ps) => ps.map((p) => (p.key === key ? { ...p, sent: true } : p)));
-      setRows((rs) => (rs.some((r) => r.chat === chat) ? touch(rs, chat) : [{ chat, title: titleOf(text), createdAt: nowSec(), updatedAt: nowSec() }, ...rs]));
+      if (!firstText.current.has(key)) firstText.current.set(key, text);
+      if (!pane.sent) setPane(key, { sent: true });
+      setRows((rs) => touch(rs, chat));
+    },
+    onSaved: () => {
+      const pane = paneOf(key);
+      if (!pane || pane.chat === null || pane.saved) return;
+      const chat = pane.chat;
+      const title = titleOf(firstText.current.get(key) ?? "");
+      setPane(key, { saved: true });
+      setRows((rs) => (rs.some((r) => r.chat === chat) ? touch(rs, chat) : [{ chat, title, createdAt: nowSec(), updatedAt: nowSec() }, ...rs]));
     },
     onKeep: (draft: string) => {
       const chat = chatOfKey.current.get(key);
@@ -290,6 +305,11 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
       }
     },
   });
+  /** Changes one pane, also in the ref (read at once by other hooks, before React renders) */
+  const setPane = (key: string, change: Partial<Pane>) => {
+    panesRef.current = panesRef.current.map((p) => (p.key === key ? { ...p, ...change } : p));
+    setPanes((ps) => ps.map((p) => (p.key === key ? { ...p, ...change } : p)));
+  };
   const made = (key: string, chat: string) => {
     chatOfKey.current.set(key, chat);
     if (gone.current.has(key)) {
@@ -298,14 +318,15 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
       released.current.add(key);
       return;
     }
-    panesRef.current = panesRef.current.map((p) => (p.key === key ? { ...p, chat } : p));
-    setPanes((ps) => ps.map((p) => (p.key === key ? { ...p, chat } : p)));
+    setPane(key, { chat });
   };
 
   // Drawing
   const now = Date.now();
   const openPane = panes.find((p) => p.key === open);
-  const tempRow = openPane && !openPane.sent && openPane.opening === undefined ? openPane : undefined;
+  // new chats Codex has not saved: the open one, and any that has been sent in (its turn was stopped before Codex
+  // took it, or is on its way); each is a temporary row until Codex saves it
+  const tempRows = panes.filter((p) => !p.saved && p.opening === undefined && (p.key === open || p.sent));
   const paneByChat = new Map(panes.flatMap((p) => (p.chat ? [[p.chat, p] as const] : [])));
   const markOf = (id: string): Ending["kind"] | null => {
     const e = endings[id];
@@ -348,13 +369,20 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
       {listShown && (
         <nav className={narrow ? "chats drawer" : "chats"} aria-label="แชตที่บันทึก" ref={listRef}>
           <button type="button" className="new-chat" onClick={() => show(null)}>+ แชตใหม่</button>
-          {tempRow && (
+          {tempRows.length > 0 && (
             <ul>
-              <li>
-                <button type="button" className="row" aria-current="true" onClick={() => show(null)}>
-                  <span className="title">{NEW_ROW}</span>
-                </button>
-              </li>
+              {tempRows.map((p) => (
+                <li key={p.key}>
+                  <button type="button" className="row" aria-current={p.key === open ? "true" : undefined} onClick={() => show(p.key === open ? null : p.chat)}>
+                    <span className="title">{NEW_ROW}</span>
+                    {phases[p.key] === "working" && (
+                      <span className="meta">
+                        <span className="row-mark working" aria-hidden="true">■</span> {halting[p.key] ? "กำลังหยุด" : "กำลังทำงาน"}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              ))}
             </ul>
           )}
           {listState === "loading" && rows.length === 0 && <p className="list-note">กำลังโหลดรายการแชต</p>}

@@ -41,7 +41,7 @@ describe("S8 seeded orders", () => {
     // the rounds really cover crashes and background endings
     if (RUNS >= 250) {
       expect(crashes).toBeGreaterThan(RUNS / 10);
-      expect(marked).toBeGreaterThan(RUNS / 4);
+      expect(marked).toBeGreaterThan(RUNS / 5);
     }
   });
 
@@ -54,7 +54,7 @@ describe("S8 seeded orders", () => {
       for (const t of turns) {
         const mine = steps.filter((x) => "turn" in x && x.turn === t);
         expect((mine[0] as { what: string }).what).toBe("send");
-        expect(mine.filter((x) => x.kind === "rust" && ["done", "error", "stopped", "stop_late", "stop_slow"].includes(x.what))).toHaveLength(1);
+        expect(mine.filter((x) => x.kind === "rust" && ["done", "error", "stopped", "not_sent", "stop_late", "stop_slow"].includes(x.what))).toHaveLength(1);
       }
     }
   });
@@ -70,6 +70,12 @@ describe("S8 seeded orders", () => {
     expect([...marksAtEnd([send("A"), { kind: "crash" }, to("B")], ["A", "B"])]).toEqual([]); // crash drawn while open
     const stop: Step[] = [send("A"), { kind: "owner", chat: "A", what: "stop", turn: 1 }, to("B"), { kind: "rust", chat: "A", what: "stopped", turn: 1 }];
     expect([...marksAtEnd(stop, ["A", "B"])]).toEqual([]); // a stop is the owner's own act
+  });
+
+  test("the 250 seeded rounds of the screen test include Stops before Codex took the turn (not_sent)", () => {
+    let n = 0;
+    for (let run = 0; run < 250; run++) n += round(20261203 + run).order.filter((x) => x.kind === "rust" && x.what === "not_sent").length;
+    expect(n).toBeGreaterThan(10);
   });
 
   test("mix keeps one chat's order even with no switches needed", () => {

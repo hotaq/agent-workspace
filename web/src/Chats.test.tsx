@@ -205,7 +205,7 @@ describe("the list", () => {
     expect(host.querySelector("nav button.more")).toBeNull();
   });
 
-  test("the first send of a new chat puts it at the top; switching away from an unsent new chat drops it", async () => {
+  test("a new chat gets its row at the top once Codex takes its first turn; switching away from an unsent new chat drops it", async () => {
     const { hub, rowsShown, rowOf, boxOf, $ } = await shell([row("a")]);
     await click(rowOf("a"));
     expect(rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual(["a"]); // the new chat is gone
@@ -216,6 +216,9 @@ describe("the list", () => {
     expect(rowsShown()[0].textContent).toBe(NEW_ROW);
     await send(boxOf(), "คำถามแรก\nบรรทัดสอง");
     expect(hub.calls.at(-1)).toEqual(["chat_send", { text: "คำถามแรก\nบรรทัดสอง", chat: "made-2" }]);
+    // Codex has not taken it yet: still the temporary row (Security, #53 final round)
+    expect(rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual([NEW_ROW, "a"]);
+    await hub.piece({ chat: "made-2", turn: 1, item: "m1", text: "ตอบ" });
     expect(rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual(["คำถามแรก", "a"]);
     expect(rowsShown()[0].getAttribute("aria-current")).toBe("true");
     await click(rowOf("a"));
@@ -878,6 +881,10 @@ async function apply(env: Env, step: Step, chats: string[]) {
     case "stopped":
       if (hub.has("chat_send", chat)) await hub.reject("chat_send", chat, "stopped");
       return;
+    case "not_sent":
+      // stopped before Codex took it: the turn goes and its message goes back in the box
+      if (hub.has("chat_send", chat)) await hub.reject("chat_send", chat, "not_sent");
+      return;
     case "stop_slow": {
       // Codex confirms the Stop late: the turn's pieces still come while the chat is stopping, then it ends stopped
       const turn = hub.turnOf(chat);
@@ -945,6 +952,74 @@ function quietOnScreen(p: Element): boolean {
   return (phase === "ready" || phase === "start_error") && !p.querySelector(".queued") && !p.querySelector("[data-pending]") && !last?.querySelector(".err");
 }
 
+describe("a new chat Codex has not saved is never dropped by the cap (Security, #53 final round)", () => {
+  const others = ["c1", "c2", "c3", "c4", "c5", "c6"];
+  const tempRow = (host: HTMLElement) => dom(host).rowsShown().find((b) => b.querySelector(".title")?.textContent === NEW_ROW) ?? null;
+
+  test("new chat → Stop before Codex took it (not_sent) → open 6 other chats → back: the message and the draft are in the box", async () => {
+    const { hub, host, rowOf, boxOf } = await shell(others.map((c) => row(c)));
+    await send(boxOf(), "first question");
+    await key(window, { key: "Escape" });
+    await hub.reject("chat_send", "made-1", "not_sent");
+    await type(boxOf(), `${boxOf().value}\n\nand a draft`);
+    expect(dom(host).rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual([NEW_ROW, ...others]); // no history row
+    for (const c of others) {
+      await click(rowOf(c));
+      await hub.resolve("chat_open", c);
+    }
+    expect(tempRow(host)).not.toBeNull(); // still there, while hidden
+    await click(tempRow(host));
+    expect(boxOf().value).toBe("first question\n\nand a draft");
+    expect(hub.calls.filter(([c, x]) => c === "chat_open" && x?.chat === "made-1")).toEqual([]); // never opened from Codex
+    // the next send goes out in the same chat; once Codex takes it, it gets its row
+    await send(boxOf(), boxOf().value);
+    await hub.piece({ chat: "made-1", turn: 2, item: "m1", text: "ok" });
+    expect(dom(host).rowsShown()[0].querySelector(".title")!.textContent).toBe("first question");
+  });
+
+  test("seeded: a new chat ends not_sent, stopped or done, then 0–7 other chats open under caps of 1–5; nothing it had is lost", async () => {
+    for (let run = 0; run < 60; run++) {
+      const r = random(9000 + run);
+      const cap = 1 + Math.floor(r() * 5);
+      const end = (["not_sent", "not_sent", "stopped", "done"] as const)[Math.floor(r() * 4)];
+      const visits = Math.floor(r() * 8);
+      const why = `run ${run}: cap ${cap}, ${end}, ${visits} other chats`;
+      const hub = fakeHub();
+      const host = await mountShell(hub, cap);
+      await hub.resolve("chat_list", undefined, { chats: others.map((c) => row(c)), next: null });
+      await hub.resolve("chat_new");
+      const d = dom(host);
+      await send(d.boxOf(), "first question");
+      if (end !== "not_sent") await hub.piece({ chat: "made-1", turn: 1, item: "m1", text: "partial" });
+      if (end === "done") await hub.resolve("chat_send", "made-1", "partial answer");
+      else {
+        await key(window, { key: "Escape" });
+        await hub.reject("chat_send", "made-1", end);
+      }
+      await type(d.boxOf(), d.boxOf().value === "" ? "a draft" : `${d.boxOf().value}\n\na draft`);
+      const box = d.boxOf().value;
+      for (let i = 0; i < visits; i++) {
+        const c = others[Math.floor(r() * others.length)];
+        if (d.pane(c)?.hidden === false) continue;
+        await click(d.rowOf(c));
+        if (hub.has("chat_open", c)) await hub.resolve("chat_open", c);
+      }
+      const saved = end !== "not_sent";
+      if (!saved) {
+        expect(d.pane("made-1"), why).not.toBeNull(); // the cap never dropped it
+        if (visits > 0 && tempRow(host) && d.pane("made-1")!.hidden) await click(tempRow(host));
+      } else {
+        expect(d.rowOf("first question"), why).not.toBeNull(); // saved: it has its row
+        if (d.pane("made-1")?.hidden !== false) await click(d.rowOf("first question"));
+        if (hub.has("chat_open", "made-1")) await hub.resolve("chat_open", "made-1");
+      }
+      expect(d.boxOf("made-1").value, why).toBe(box);
+      if (!saved) expect(hub.calls.filter(([c, x]) => c === "chat_open" && x?.chat === "made-1"), why).toEqual([]);
+      await act(async () => roots.pop()!.root.unmount());
+    }
+  });
+});
+
 describe("S8 seeded orders on the screen", () => {
   test(`${RUNS} rounds with a cap of 1 chat (property 4): only quiet chats go, the cap holds once one is quiet, a dropped chat keeps its box`, async () => {
     let dropped = 0;
@@ -996,7 +1071,9 @@ describe("S8 seeded orders on the screen", () => {
         releases = calls.length;
         // the cap holds as soon as a chat other than the open one is quiet
         const panes = [...all.host.querySelectorAll("section.pane")];
-        if (panes.length > 1) for (const p of panes.filter((x) => x.hasAttribute("hidden"))) expect(quietOnScreen(p), why(n, "over the cap with a quiet chat")).toBe(false);
+        // (a steer in flight is not on screen when its turn went with not_sent: its text comes back to the box later)
+        const steering = (p: Element) => all.hub.has("chat_steer", p.getAttribute("data-chat") ?? "");
+        if (panes.length > 1) for (const p of panes.filter((x) => x.hasAttribute("hidden"))) expect(quietOnScreen(p) && !steering(p), why(n, "over the cap with a quiet chat")).toBe(false);
         // chats never dropped still equal themselves alone
         for (const c of touched) if (step.kind !== "switch" && !gone.has(c)) expect(view(all, c), why(n, `chat ${c}`)).toBe(view(solos.get(c)!, c));
       }

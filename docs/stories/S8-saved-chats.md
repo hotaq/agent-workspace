@@ -152,13 +152,14 @@ New and changed commands. Every event and result carries `chat` (the thread id) 
   - `done`: `updatedAt`, and the row moves to the top
   - running on and off
 - Every event handler finds `chats[payload.chat]` and applies the S4/S7 rule there. Being open or not changes only what is drawn. A payload for a chat the screen does not know is dropped.
-- `unseen: "done" | "error" | null` per chat (decision 1):
-  - set to `done` when a turn ends `done` while the chat is not open
-  - set to `error` when a turn, or its queued send, fails while the chat is not open
-  - cleared when the chat is opened
-  - not kept across app starts
-  - drawn as ● (ink) for done and ■ (`--err`) for error on the row, plus a dot on the list button when the list is hidden or the screen is 420 px
-- **Rule: no handler reads `open`, except drawing, focus and `unseen`.** That is what makes switching safe.
+- Marks ● / ■ (decision 1), in two fields per chat:
+  - `ending: { kind: "done" | "error", seq } | null`, set by the **handler** every time a turn ends, or its queued send fails, whether the chat is open or not. `seq` is one counter for the whole app that only goes up.
+  - `seenSeq`, set only on the **drawing / opening side**:
+    - when the owner opens the chat: `seenSeq = ending.seq`
+    - when the open chat is drawn after a new `ending`: `seenSeq = ending.seq`
+  - The row shows the mark when `ending.seq > seenSeq` and the chat is not open. This is worked out only while drawing: ● (ink) for `done`, ■ (`--err`) for `error`. A dot shows on the list button when the list is hidden or the screen is 420 px and any chat has a mark.
+  - Neither field is kept across app starts.
+- **Rule: no handler reads `open`; only drawing and focus do (that includes `seenSeq`).** That is what makes switching safe.
 
 ### Order table: events × chats
 X is the chat the event belongs to; Y is any other chat. "Open" or "background" is X's place on screen when the event comes.
@@ -167,20 +168,20 @@ X is the chat the event belongs to; Y is any other chat. "Open" or "background" 
 |---|---|---|---|
 | send (owner presses Enter in X) | S4: X `waiting`, box cleared | — (only the open chat can send) | unchanged |
 | `chat://piece` | S7: text added to X's turn part; drawn | the same change in X's state; not drawn; the row shows ■ กำลังทำงาน | unchanged |
-| `chat://done` | S7 `parts` rule; X `ready`; then X's queue sends (S7) | the same: **X's queue sends in the background** (the owner queued it for X); the row's time updates and moves to the top; `unseen = "done"` (●) | unchanged |
-| `chat://error` (timeout, turn_failed) | S4/S7: error box; queued and steer text back into X's box | the same, in X's draft; `unseen = "error"` (■) | unchanged |
+| `chat://done` | S7 `parts` rule; X `ready`; then X's queue sends (S7) | the same: **X's queue sends in the background** (the owner queued it for X); the row's time updates and moves to the top. In both columns the handler sets `ending = { done, next seq }`; open: drawing sets `seenSeq`, so no mark; background: ● at draw | unchanged |
+| `chat://error` (timeout, turn_failed) | S4/S7: error box; queued and steer text back into X's box | the same, in X's draft. In both columns `ending = { error, next seq }`; background: ■ at draw | unchanged |
 | stop (Esc / ■ in X) | S7: X `stopped`, text back in the box | — (only the open chat) | unchanged |
 | steer sent / resolves / `not_running` / `stopping` | S7 rules, in X | the result may land after the owner switched away: the same S7 rule in X's state (`not_running` → front of X's queue; it sends after X's `done`, in the background) | unchanged |
 | queue (Tab in X) | S7 | — | unchanged |
 | **switch X → Y** (click a row, ⌘N for a new one) | X's draft text and give-back blocks stay in X; nothing is sent, stopped or dropped. Then Y opens: if `loaded`, drawn from state at once; else `chat_open` | — | — |
 | **switch while X's `chat_open` is loading** | the later click wins: the earlier `chat_open` result is still stored in its chat (so a second open is not needed), but it is not drawn | — | — |
-| `chat_open` resolves | turns drawn (a turn with no saved answer gets the `.after` line); box on; focus box; `unseen = null` | stored as `loaded`; drawn when opened | unchanged |
-| open X (loaded) | `unseen = null`; drawn from state | — | unchanged |
+| `chat_open` resolves | turns drawn (a turn with no saved answer gets the `.after` line); box on; focus box; `seenSeq = ending.seq` | stored as `loaded`; drawn when opened | unchanged |
+| open X (loaded) | `seenSeq = ending.seq` (the mark goes); drawn from state | — | unchanged |
 | `chat_open` fails `missing` | "เปิดแชตนี้ไม่ได้"; the row is removed | the row is removed | unchanged |
 | `chat_open` fails (other) | "เปิดแชตนี้ไม่ได้" + ลองอีกครั้ง | not drawn | unchanged |
-| **Codex dies** (`process_died` on each running chat) | decision 4 copy; text back in X's box | the same in X's state; the row's ■ กำลังทำงาน ends; `unseen = "error"` | Y running: the same. Y idle: becomes `loaded: false`; the next open or send resumes it |
+| **Codex dies** (`process_died` on each running chat) | decision 4 copy; text back in X's box | the same in X's state; the row's ■ กำลังทำงาน ends; `ending = { error, next seq }` (in both columns) | Y running: the same. Y idle: becomes `loaded: false`; the next open or send resumes it |
 | app starts | a new empty chat is open; the list is loaded; nothing is resumed | — | — |
-| X's queued send fails after `done` (`busy`, `process_died`, or any other error) | the queued text goes back into X's box with the S7 notice | the same, into X's draft with the S7 notice, shown when the owner opens X; `unseen = "error"` (■) | unchanged |
+| X's queued send fails after `done` (`busy`, `process_died`, or any other error) | the queued text goes back into X's box with the S7 notice | the same, into X's draft with the S7 notice, shown when the owner opens X; `ending = { error, next seq }` (in both columns) | unchanged |
 | send in X after Codex died | Rust restarts the hub, resumes X, then sends: one `chat_send` from the screen; it waits as `waiting` | — | Y stays not loaded until opened |
 | new chat X, no message, switch away | X is dropped from `chats` (Codex never saved it) | — | — |
 | window closes / app quits | `chat_close`: running turns are saved by Codex as `interrupted`; queue and drafts are lost (as S4/S7) | the same | the same |
@@ -197,7 +198,11 @@ X is the chat the event belongs to; Y is any other chat. "Open" or "background" 
   - a failed queued send puts its text back into that chat's draft, never into another chat's
 - **Property 3:** a payload for chat X never changes Y; an unknown chat is dropped.
 - **Property 4 (cap):** at most 5 chats keep turns. A dropped chat still has its draft, queue, give-back blocks and error, and reopening it shows Codex's saved turns.
-- **Property 5 (unseen):** `unseen` of a chat is `done`/`error` exactly when its last turn ending happened while it was not open and it has not been opened since. `unseen` is left out of property 1, the only field allowed to depend on switching.
+- **Property 5 (marks):**
+  - `ending` takes part in property 1: it must be the same whether the chat was open or not when its events came, because the handler never reads `open`.
+  - Only `seenSeq` may depend on switching, so it is left out of property 1.
+  - At the end of each round, a chat shows a mark exactly when its last ending came after the last time it was opened or drawn while open.
+  - Opening it clears the mark.
 - Rounds: 250 in CI, 20,000 on the Mac. Round 1 runs from the first commit, as asked.
 - Rust: fake app-server tests for the hub:
   - two threads' lines interleaved go to the right chats
@@ -207,7 +212,7 @@ X is the chat the event belongs to; Y is any other chat. "Open" or "background" 
   - `chat_open` refuses a bad id, a foreign id (a CLI thread made by the fake: its cwd is elsewhere), a missing file, and an unsafe resume reply
 
 ### Decisions on the open questions (UX/UI in PR #52, `design/S8-saved-chats/answers.md`; Engineering Lead)
-1. **Marks on a row:** ● (ink) when an answer finished, ■ (`--err`) when it failed. They show only when the done or error came while the chat was not open, and go away when it is opened. They are not kept across app starts. When the list is hidden or the screen is 420 px, a dot shows on the list button. State per chat: `unseen`.
+1. **Marks on a row:** ● (ink) when an answer finished, ■ (`--err`) when it failed. They show only when the done or error came while the chat was not open, and go away when it is opened. They are not kept across app starts. When the list is hidden or the screen is 420 px, a dot shows on the list button. State per chat: `ending` (set by handlers) and `seenSeq` (set by drawing and opening); see Screen state.
 2. **A reopened turn with no answer:** an `.after` line in ink-2, "ไม่ได้บันทึกคำตอบ เพราะรอบนี้หยุดก่อนตอบเสร็จ". A steered turn that still has an answer gets no line.
 3. **At launch:** a new empty chat; nothing is resumed. The latest chat is one click away in the list.
 4. **`process_died` copy:** "ข้อความกลับมาอยู่ในกล่องแล้ว ส่งอีกครั้งได้เลย Codex จะเปิดใหม่และยังจำแชตนี้ได้ ยกเว้นคำตอบที่ค้างอยู่"; note line: "เปิด Codex ใหม่แล้ว Codex ยังจำแชตนี้ได้ ยกเว้นคำตอบที่ค้างอยู่ตอนปิดตัว".

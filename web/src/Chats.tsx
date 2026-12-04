@@ -103,6 +103,18 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
    *  turn (Tester, #53: a message stopped before Codex took it never names the row) */
   const sentText = useRef(new Map<string, string>());
   const listRef = useRef<HTMLElement>(null);
+  /** The list button in the open chat's header */
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  /** The list was hidden while focus was in it: focus goes to the list button once it is drawn */
+  const refocus = useRef(false);
+  /** Hides the list (◫, ⌘\, Esc on the drawer). Focus in the list would else fall to the page: it moves to the list
+   *  button, which opens the list again */
+  const hideList = () => {
+    if (listRef.current?.contains(document.activeElement)) refocus.current = true;
+    setListShown(false);
+  };
+  const hideRef = useRef(hideList);
+  hideRef.current = hideList;
 
   /** A pane's id for marks and rows: its chat once known */
   const idOf = (p: Pane) => p.chat ?? p.key;
@@ -228,14 +240,15 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
         latest.current(null);
       } else if (mod && e.key === "\\") {
         e.preventDefault();
-        setListShown((v) => !v);
+        if (shownRef.current) hideRef.current();
+        else setListShown(true);
       }
     };
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === "Escape" && narrowRef.current && shownRef.current) {
         e.preventDefault();
         e.stopPropagation();
-        setListShown(false);
+        hideRef.current();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -260,6 +273,13 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     const e = endings[openId];
     if (e && e.seq > (seen[openId] ?? 0)) setSeen((s) => ({ ...s, [openId]: e.seq }));
   }, [openId, endings, seen]);
+
+  // The list was hidden from inside it: focus on the list button
+  useEffect(() => {
+    if (listShown || !refocus.current) return;
+    refocus.current = false;
+    toggleRef.current?.focus();
+  }, [listShown]);
 
   // The drawer opened: focus the open row (else the first button in it)
   useEffect(() => {
@@ -358,7 +378,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   const toolbar = (
     <>
       {(!listShown || narrow) && (
-        <button type="button" className="icon list-toggle" aria-label={listLabel} aria-expanded={listShown} onClick={() => setListShown((v) => !v)} title="แชตที่บันทึกไว้ (⌘\)">
+        <button type="button" ref={toggleRef} className="icon list-toggle" aria-label={listLabel} aria-expanded={listShown} onClick={() => setListShown((v) => !v)} title="แชตที่บันทึกไว้ (⌘\)">
           {PANEL_ICON}
           {anyMark && <span className="dot" aria-hidden="true" />}
         </button>
@@ -379,7 +399,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
         <nav className={narrow ? "chats drawer" : "chats"} aria-label="แชตที่บันทึก" ref={listRef}>
           <div className="chats-top">
             {/* hides the list as ⌘\ does, and closes the drawer as the scrim does */}
-            <button type="button" className="icon list-hide" aria-label="ซ่อนรายการแชต" title="ซ่อนรายการแชต (⌘\)" onClick={() => setListShown(false)}>
+            <button type="button" className="icon list-hide" aria-label="ซ่อนรายการแชต" title="ซ่อนรายการแชต (⌘\)" onClick={hideList}>
               {PANEL_ICON}
             </button>
             {/* the new-chat button: a small white circle at the top right (owner, #56) */}

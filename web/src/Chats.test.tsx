@@ -616,6 +616,30 @@ describe("stopping until Codex confirms (Security, #53; copy UX/UI)", () => {
 });
 
 describe("keys and the drawer", () => {
+  // hiding the list from inside it: focus goes to the list button, never to the page (UX/UI, #56)
+  for (const [how, narrowCase] of [["◫", false], ["⌘\\", false], ["◫", true], ["⌘\\", true], ["Esc", true]] as const) {
+    test(`hiding the list with ${how} while focus is in it (${narrowCase ? "drawer" : "list shown"}): focus goes to the list button`, async () => {
+      narrowNow = narrowCase;
+      const { $, pane } = await shell([row("a")]);
+      if (narrowCase) await click($("header .list-toggle"));
+      const row0 = $("nav button.row")!;
+      row0.focus();
+      expect(document.activeElement).toBe(row0);
+      if (how === "◫") await click($("nav .list-hide"));
+      else await key(row0, how === "Esc" ? { key: "Escape" } : { key: "\\", metaKey: true });
+      expect($("nav")).toBeNull();
+      expect(document.activeElement).toBe(pane()!.querySelector("header .list-toggle"));
+    });
+  }
+
+  test("⌘\\ while focus is in the box hides the list and leaves focus in the box", async () => {
+    const { $, boxOf } = await shell([row("a")]);
+    boxOf().focus();
+    await key(boxOf(), { key: "\\", metaKey: true });
+    expect($("nav")).toBeNull();
+    expect(document.activeElement).toBe(boxOf());
+  });
+
   test("⌘N opens a new chat (once: a new chat stays the one), ⌘\\ hides and shows the list", async () => {
     const { hub, rowOf, rowsShown, $ } = await shell([row("a")]);
     await click(rowOf("a"));

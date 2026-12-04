@@ -21,6 +21,19 @@ async function open(page: Page, width: number) {
 }
 const box = (page: Page) => page.locator("section.pane:not([hidden]) .box");
 
+/** The header's icon buttons keep room for the whole focus ring (width + offset = 2 × --ring) inside the window (Tester, #56) */
+async function ringsFit(page: Page) {
+  const fits = await page.locator("section.pane:not([hidden]) header .icon").evaluateAll((els) => {
+    const ring = 2 * parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ring"));
+    return els.map((e) => {
+      const r = e.getBoundingClientRect();
+      return r.left >= ring && r.top >= ring && r.right <= innerWidth - ring;
+    });
+  });
+  expect(fits.length).toBeGreaterThan(0);
+  expect(fits.every(Boolean)).toBe(true);
+}
+
 async function columnAtMost680(page: Page) {
   const w = await box(page).evaluate((el) => el.getBoundingClientRect().width);
   expect(w).toBeLessThanOrEqual(680.5);
@@ -37,6 +50,19 @@ test("1200 px: the list beside the chat; rows ≥ 44 px; the column stays ≤ 68
   await expect(rows).toHaveCount(4); // the new chat + 3
   for (const h of await rows.evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height))) expect(h).toBeGreaterThanOrEqual(44);
   expect((await page.locator("nav .new-chat").boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  // new chat: a round button at the top right of the list, 44 px wide too, with its whole focus ring inside the list (owner, #56)
+  const nb = (await page.locator("nav .new-chat").boundingBox())!;
+  expect(nb.width).toBeGreaterThanOrEqual(44);
+  expect(nb.x + nb.width + 4).toBeLessThanOrEqual(navBox.x + navBox.width);
+  expect(nb.y - 4).toBeGreaterThanOrEqual(navBox.y);
+  await expect(page.locator("nav .new-chat")).toHaveAttribute("aria-label", "แชตใหม่");
+  // the hide button sits at the left of the top row, + at the right (owner, #56)
+  const hb = (await page.locator("nav .list-hide").boundingBox())!;
+  expect(hb.x - navBox.x).toBeLessThan(20);
+  expect(nb.x - (hb.x + hb.width)).toBeGreaterThanOrEqual(12);
+  // at least 12 px of air between the + circle (32 px in its target) and the first row below it (owner, #56)
+  const firstRow = (await rows.first().boundingBox())!;
+  expect(firstRow.y - (nb.y + nb.height / 2 + 16)).toBeGreaterThanOrEqual(12);
   // the list never sits over the chat
   const b = (await box(page).boundingBox())!;
   expect(b.x).toBeGreaterThanOrEqual(navBox.x + navBox.width);
@@ -54,7 +80,11 @@ test("1200 px: the list beside the chat; rows ≥ 44 px; the column stays ≤ 68
   await page.keyboard.press("Meta+Backslash");
   await expect(nav).toHaveCount(0);
   await expect(page.locator("section.pane:not([hidden]) header .chat-name")).toHaveText("อธิบาย Rust ownership");
+  // hidden list: at least 12 px between the targets of ◫ and + in the header (owner, #56)
+  const [tb, pb] = [(await page.locator("section.pane:not([hidden]) header .list-toggle").boundingBox())!, (await page.locator("section.pane:not([hidden]) header .new-chat").boundingBox())!];
+  expect(pb.x - (tb.x + tb.width)).toBeGreaterThanOrEqual(12);
   await columnAtMost680(page);
+  await ringsFit(page);
 });
 
 test("420 px: the drawer opens over the chat with a scrim, 100% − 56 px; closed it covers nothing", async ({ page }) => {
@@ -70,6 +100,7 @@ test("420 px: the drawer opens over the chat with a scrim, 100% − 56 px; close
   expect(await hitsBox()).toBe(true);
   await columnAtMost680(page);
   await expect(page.locator("section.pane:not([hidden]) header .chat-name")).toHaveCount(0); // no name at 420
+  await ringsFit(page);
   await page.locator("section.pane:not([hidden]) header .list-toggle").click();
   const drawer = page.locator("nav.chats.drawer");
   await expect(drawer).toBeVisible();

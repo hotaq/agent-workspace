@@ -11,6 +11,9 @@ export const MAX_PANES = 5;
 export const NEW_ROW = "แชตใหม่ · ยังไม่มีข้อความ";
 export const EMPTY_LIST = "ยังไม่มีแชตที่บันทึก แชตใหม่จะขึ้นที่นี่หลังส่งข้อความแรก";
 const NARROW = "(max-width: 560px)";
+/** The list button (a panel with its side bar) and the new-chat plus; design/S8-saved-chats/notes.md */
+const PANEL_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="3" width="14" height="12" rx="2" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M7 3v12" stroke="currentColor" strokeWidth="1.6" /></svg>;
+const PLUS_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 3.5v11M3.5 9h11" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>;
 
 type Pane = {
   /** Stable for the pane's life: the chat id, or `new-N` for a chat that is not made yet */
@@ -356,13 +359,13 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     <>
       {(!listShown || narrow) && (
         <button type="button" className="icon list-toggle" aria-label={listLabel} aria-expanded={listShown} onClick={() => setListShown((v) => !v)} title="แชตที่บันทึกไว้ (⌘\)">
-          <span aria-hidden="true">☰</span>
+          {PANEL_ICON}
           {anyMark && <span className="dot" aria-hidden="true" />}
         </button>
       )}
       {(!listShown || narrow) && (
-        <button type="button" className="icon" aria-label="แชตใหม่" onClick={() => show(null)} title="แชตใหม่ (⌘N)">
-          <span aria-hidden="true">+</span>
+        <button type="button" className="icon new-chat" aria-label="แชตใหม่" onClick={() => show(null)} title="แชตใหม่ (⌘N)">
+          {PLUS_ICON}
         </button>
       )}
       {!listShown && !narrow && <span className="chat-name">{rows.find((r) => r.chat === openPane?.chat)?.title ?? openPane?.opening ?? "แชตใหม่"}</span>}
@@ -374,7 +377,16 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
       {listShown && narrow && <div className="scrim" aria-hidden="true" onClick={() => setListShown(false)} />}
       {listShown && (
         <nav className={narrow ? "chats drawer" : "chats"} aria-label="แชตที่บันทึก" ref={listRef}>
-          <button type="button" className="new-chat" onClick={() => show(null)}>+ แชตใหม่</button>
+          <div className="chats-top">
+            {/* hides the list as ⌘\ does, and closes the drawer as the scrim does */}
+            <button type="button" className="icon list-hide" aria-label="ซ่อนรายการแชต" title="ซ่อนรายการแชต (⌘\)" onClick={() => setListShown(false)}>
+              {PANEL_ICON}
+            </button>
+            {/* the new-chat button: a small white circle at the top right (owner, #56) */}
+            <button type="button" className="icon new-chat" aria-label="แชตใหม่" title="แชตใหม่ (⌘N)" onClick={() => show(null)}>
+              {PLUS_ICON}
+            </button>
+          </div>
           {tempRows.length > 0 && (
             <ul>
               {tempRows.map((p) => (

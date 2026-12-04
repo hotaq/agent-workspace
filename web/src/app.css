@@ -145,29 +145,52 @@ textarea:disabled { cursor: not-allowed; }
 .key { font: var(--w-bold) var(--text-small) var(--font-text); color: var(--ink); }
 @media (max-width: 560px) { .steer { max-width: var(--you-width-narrow); } } /* after .steer above, so it wins */
 
-/* S8 layout A (docs/stories/S8-saved-chats.md, design/S8-saved-chats/notes.md): working styles; UX/UI styles the rest */
+/* S8 layout A (docs/stories/S8-saved-chats.md, design/S8-saved-chats/notes.md + answers.md) */
 .shell { flex: 1; min-height: 0; display: flex; position: relative; }
 .pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .pane[hidden] { display: none; }
 .chats { width: var(--nav-width); flex: none; overflow-y: auto; padding: 10px 8px; border-right: 1px solid var(--rule); background: var(--bg); }
 .chats ul { list-style: none; margin: 0; padding: 0; }
-.chats .group { margin: 14px 10px 4px; font-size: var(--text-small); color: var(--ink-2); }
-.new-chat { width: 100%; min-height: var(--control); border-radius: var(--r-action); background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--edge); }
+.chats .group { margin: 16px 10px 6px; font-size: var(--text-small); color: var(--ink-2); }
+/* top of the list: the hide button on the left, the new-chat circle on the right (owner, #56); search goes between them in a later PR */
+/* about 16 px of air above the + circle and below it to the first row (10 px + the 6 px round the 32 px circle in its 44 px target) (owner, #56) */
+.chats-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 2px; margin-bottom: 10px; }
 .row { width: 100%; min-height: var(--control); padding: 6px 10px; display: flex; flex-direction: column; justify-content: center; border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; }
-.new-chat:hover, .row:hover { background: var(--outline-hover); }
+.row:hover { background: var(--outline-hover); }
 .row[aria-current="true"] { background: var(--surface); }
 .row .title { width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row .meta { display: flex; gap: 6px; font-size: var(--text-small); color: var(--ink-2); }
-.row-mark.done, .why.done { color: var(--ink); }
-.row-mark.error { color: var(--err); }
+.row .meta { display: flex; align-items: center; gap: 6px; font-size: var(--text-small); color: var(--ink-2); }
+/* the mark: the 8 px square of the header status (round for "done"); the glyph inside is for no one (aria-hidden) */
+.row-mark { flex: none; width: var(--status-mark); height: var(--status-mark); font-size: 0; background: var(--ink); }
+.row-mark.done { border-radius: var(--r-round); }
+.row-mark.error { background: var(--err); }
+.why.done { color: var(--ink); }
 .list-note { margin: 14px 10px; font-size: var(--text-meta); color: var(--ink-2); }
 .list-note p { margin: 0 0 8px; }
 .chats .more { margin: 12px 10px; }
-header .icon { align-self: center; width: var(--control); height: var(--control); flex: none; border-radius: var(--r-action); background: transparent; color: var(--ink); position: relative; }
-header .icon:hover { background: var(--outline-hover); }
-header .dot { position: absolute; top: 7px; right: 7px; width: var(--status-mark); height: var(--status-mark); border-radius: var(--r-round); background: var(--ink); box-shadow: 0 0 0 2px var(--bg); }
-.chat-name { min-width: 0; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.opening { color: var(--ink-2); }
+/* icon buttons (list, new chat, hide): a 40 px target, a plain icon, the 26 px hover circle of the queue strip */
+.icon { width: var(--round); height: var(--round); flex: none; display: inline-grid; place-items: center; border-radius: var(--r-action); background: transparent; color: var(--ink-2); position: relative; }
+.icon:hover { color: var(--ink); background: radial-gradient(circle, var(--outline-hover) 13px, transparent 13.5px); }
+.icon svg { width: var(--icon); height: var(--icon); }
+/* -6 px: the icon sits close to the header's edges, and the focus ring (2 px + 2 px offset) still has room to show (Tester, #56) */
+header .icon { align-self: center; margin: -6px; }
+/* new chat (owner, #56): a 32 px circle in the primary colors, inside a 44 px round target (40 px in the header, which keeps its height) */
+.icon.new-chat { width: var(--control); height: var(--control); border-radius: var(--r-round); color: var(--primary-ink); background: radial-gradient(circle, var(--primary) 16px, transparent 16.5px); }
+/* hover: a 3 px --soft halo round the circle, so it shows on a white button */
+.icon.new-chat:hover { color: var(--primary-ink); background: radial-gradient(circle, var(--primary-hover) 16px, var(--soft) 16.5px 19px, transparent 19.5px); }
+.icon.new-chat:active { background: radial-gradient(circle, var(--primary-active) 16px, transparent 16.5px); }
+header .icon.new-chat { width: var(--round); height: var(--round); }
+/* 12 px between the targets of ◫ and + in the header: 6 px margin + 12 px gap − 6 px margin of + */
+header .list-toggle { margin-right: 6px; }
+/* the dot sits on the icon's top right corner, with a ring of the page color */
+.icon .dot { position: absolute; top: 9px; right: 8px; width: var(--status-mark); height: var(--status-mark); border-radius: var(--r-round); background: var(--ink); box-shadow: 0 0 0 2px var(--bg); }
+/* the chat's name follows the app name (it comes first in the markup, with the buttons) */
+.chat-name { order: 1; min-width: 0; font-size: var(--text-meta); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+header .status { order: 2; flex: none; }
+/* opening a saved chat: a quiet line where the intro sits, not a title (notes.md) */
+.blank > h2.opening { font: var(--w-regular) var(--text-meta) / 1.5 var(--font-text); color: var(--ink-2); margin: 0 0 4px; }
+/* a folder path (unsafe folder, list error): its own line, in mono, broken anywhere */
+code.path { display: block; width: fit-content; max-width: 100%; margin-top: 6px; font: var(--w-regular) var(--text-small) / 1.5 var(--font-mono); overflow-wrap: anywhere; }
 /* ≤ 560 px: the list is a drawer over the chat */
-.chats.drawer { position: absolute; z-index: 3; top: 0; bottom: 0; left: 0; width: calc(100% - 56px); }
+.chats.drawer { position: absolute; z-index: 3; top: 0; bottom: 0; left: 0; width: calc(100% - 56px); border-right-color: var(--edge); }
 .scrim { position: absolute; inset: 0; z-index: 2; background: var(--scrim); }

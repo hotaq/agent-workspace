@@ -100,16 +100,21 @@ async function shell(rows: ChatRow[] = []) {
 
 function dom(host: HTMLElement) {
   const $ = <T extends Element = HTMLElement>(sel: string) => host.querySelector<T>(sel);
-  const rowsShown = () => [...host.querySelectorAll<HTMLButtonElement>("nav button.row")];
-  const rowOf = (title: string) => rowsShown().find((b) => b.querySelector(".title")?.textContent === title) ?? null;
+  /** Saved chats' rows (not the bottom bar's ✎ แชตใหม่ row) */
+  const rowsShown = () => [...host.querySelectorAll<HTMLButtonElement>("nav section button.row")];
+  /** Every row button, ✎ แชตใหม่ included (NEW_ROW) */
+  const allRows = () => [...host.querySelectorAll<HTMLButtonElement>("nav button.row")];
+  const rowOf = (title: string) => allRows().find((b) => b.querySelector(".title")?.textContent === title) ?? null;
   const pane = (chat?: string) => (chat === undefined ? $("section.pane:not([hidden])") : $(`section.pane[data-chat="${chat}"]`));
   const boxOf = (chat?: string) => pane(chat)!.querySelector("textarea")!;
   /** Rows with ● or ■ ตอบไม่สำเร็จ (not ■ กำลังทำงาน) */
-  const marks = () => rowsShown().flatMap((b) => {
+  const marks = () => allRows().flatMap((b) => {
     const m = b.querySelector(".row-mark.done, .row-mark.error");
     return m ? [`${b.querySelector(".title")!.textContent}:${m.textContent}`] : [];
   });
-  return { $, rowsShown, rowOf, pane, boxOf, marks };
+  /** The bottom bar's ✎ แชตใหม่ row: a new chat, or the one Codex has not saved yet */
+  const newRow = () => host.querySelector<HTMLButtonElement>("nav button.new-row");
+  return { $, rowsShown, allRows, rowOf, newRow, pane, boxOf, marks };
 }
 
 async function click(el: Element | null) {
@@ -148,16 +153,17 @@ afterEach(async () => {
 });
 
 describe("the list", () => {
-  test("launch: the list and a new empty chat; nothing is resumed; the new chat is a temporary open row", async () => {
+  test("launch: the list and a new empty chat; nothing is resumed; the new chat is the ✎ row, current", async () => {
     const hub = fakeHub();
     const host = await mountShell(hub);
     expect(hub.calls.map(([c]) => c).sort()).toEqual(["chat_list", "chat_new"]);
     await hub.resolve("chat_list", undefined, { chats: [], next: null });
     await hub.resolve("chat_new");
-    const { rowsShown, $ } = dom(host);
-    expect(rowsShown().map((b) => b.textContent)).toEqual([NEW_ROW]);
-    expect(rowsShown()[0].getAttribute("aria-current")).toBe("true");
-    expect($("nav")!.textContent).toContain(EMPTY_LIST); // no saved chat yet: said under the new chat's row
+    const { rowsShown, newRow, $ } = dom(host);
+    expect(rowsShown()).toEqual([]);
+    expect(newRow()!.getAttribute("aria-current")).toBe("true"); // the new chat is the ✎ แชตใหม่ row (S9)
+    expect(newRow()!.textContent).toBe("แชตใหม่⌘N");
+    expect($("nav")!.textContent).toContain(EMPTY_LIST); // no saved chat yet
     expect(hub.count("chat_open")).toBe(0);
     expect($("main")!.textContent).toContain("แชตนี้บันทึกไว้ในเครื่อง ปิดแอปแล้วเปิดกลับมาคุยต่อได้");
   });
@@ -165,7 +171,7 @@ describe("the list", () => {
   test("rows: first question, time, groups วันนี้ / เมื่อวาน / ก่อนหน้านี้ in Rust's order; plain buttons", async () => {
     const { rowsShown, host } = await shell([row("a", 0, "วันนี้ถาม"), row("b", 1, "เมื่อวานถาม"), row("c", 5, "เก่า")]);
     expect([...host.querySelectorAll("nav h3")].map((h) => h.textContent)).toEqual(["วันนี้", "เมื่อวาน", "ก่อนหน้านี้"]);
-    expect(rowsShown().map((b) => b.textContent)).toEqual([NEW_ROW, "วันนี้ถาม12:00", "เมื่อวานถาม12:00", "เก่า28 พ.ย."]);
+    expect(rowsShown().map((b) => b.textContent)).toEqual(["วันนี้ถาม12:00", "เมื่อวานถาม12:00", "เก่า28 พ.ย."]);
     expect(rowsShown().every((b) => b.type === "button" && b.tabIndex === 0)).toBe(true);
   });
 
@@ -202,23 +208,25 @@ describe("the list", () => {
     await click(host.querySelector("nav button.more"));
     expect(hub.calls.at(-1)).toEqual(["chat_list", { cursor: "c2" }]);
     await hub.resolve("chat_list", undefined, { chats: [row("b", 3)], next: null });
-    expect(dom(host).rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual([NEW_ROW, "a", "b"]);
+    expect(dom(host).rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual(["a", "b"]);
     expect(host.querySelector("nav button.more")).toBeNull();
   });
 
   test("a new chat gets its row at the top once Codex takes its first turn; switching away from an unsent new chat drops it", async () => {
-    const { hub, rowsShown, rowOf, boxOf, $ } = await shell([row("a")]);
+    const { hub, rowsShown, rowOf, boxOf, newRow } = await shell([row("a")]);
     await click(rowOf("a"));
-    expect(rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual(["a"]); // the new chat is gone
+    expect(rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual(["a"]);
+    expect(newRow()!.getAttribute("aria-current")).toBeNull(); // the new chat is gone
     expect(hub.calls.filter(([c]) => c === "chat_release")).toEqual([["chat_release", { chat: "made-1" }]]);
     await hub.resolve("chat_open", "a");
-    await click($("nav button.new-chat"));
+    await click(newRow());
     await hub.resolve("chat_new");
-    expect(rowsShown()[0].textContent).toBe(NEW_ROW);
+    expect(newRow()!.getAttribute("aria-current")).toBe("true");
     await send(boxOf(), "คำถามแรก\nบรรทัดสอง");
     expect(hub.calls.at(-1)).toEqual(["chat_send", { text: "คำถามแรก\nบรรทัดสอง", chat: "made-2" }]);
-    // Codex has not taken it yet: still the temporary row (Security, #53 final round)
-    expect(rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual([NEW_ROW, "a"]);
+    // Codex has not taken it yet: still the ✎ row, no history row (Security, #53 final round)
+    expect(rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual(["a"]);
+    expect(newRow()!.querySelector(".meta")!.textContent).toBe("■ กำลังทำงาน");
     await hub.piece({ chat: "made-2", turn: 1, item: "m1", text: "ตอบ" });
     expect(rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual(["คำถามแรก", "a"]);
     expect(rowsShown()[0].getAttribute("aria-current")).toBe("true");
@@ -667,14 +675,18 @@ describe("keys and the drawer", () => {
     });
   }
 
-  test("a mouse press on + (the list's and the header's) never takes focus", async () => {
+  test("no + button on either top row (owner, S9 round 4): ✎ แชตใหม่ in the bottom bar and ⌘N make a new chat", async () => {
     const { $, pane } = await shell([row("a")]);
-    for (const plus of [$("nav .new-chat")!, pane()!.querySelector<HTMLElement>("header .new-chat")].filter((x): x is HTMLElement => x !== null)) {
-      const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
-      plus.dispatchEvent(down);
-      expect(down.defaultPrevented).toBe(true);
-    }
-    expect($("nav .new-chat")).not.toBeNull();
+    expect($(".new-chat")).toBeNull();
+    await key(window, { key: "\\", metaKey: true });
+    expect(pane()!.querySelector("header .new-chat")).toBeNull();
+  });
+
+  test("a mouse press on 🔍 never takes focus (WebKit, #57); the press on ✎ is an ordinary row", async () => {
+    const { $ } = await shell([row("a")]);
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    $("nav .find")!.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
   });
 
   test("⌘\\ while focus is in the box hides the list and leaves focus in the box", async () => {
@@ -686,13 +698,13 @@ describe("keys and the drawer", () => {
   });
 
   test("⌘N opens a new chat (once: a new chat stays the one), ⌘\\ hides and shows the list", async () => {
-    const { hub, rowOf, rowsShown, $ } = await shell([row("a")]);
+    const { hub, rowOf, newRow, $ } = await shell([row("a")]);
     await click(rowOf("a"));
     await hub.resolve("chat_open", "a");
     await key(window, { key: "n", metaKey: true });
     expect(hub.count("chat_new")).toBe(2);
     await hub.resolve("chat_new");
-    expect(rowsShown()[0].textContent).toBe(NEW_ROW);
+    expect(newRow()!.getAttribute("aria-current")).toBe("true");
     await key(window, { key: "n", metaKey: true });
     expect(hub.count("chat_new")).toBe(2);
     await key(window, { key: "\\", metaKey: true });
@@ -1023,7 +1035,8 @@ function quietOnScreen(p: Element): boolean {
 
 describe("a new chat Codex has not saved is never dropped by the cap (Security, #53 final round)", () => {
   const others = ["c1", "c2", "c3", "c4", "c5", "c6"];
-  const tempRow = (host: HTMLElement) => dom(host).rowsShown().find((b) => b.querySelector(".title")?.textContent === NEW_ROW) ?? null;
+  /** The ✎ แชตใหม่ row: the new chat Codex has not saved (S9: one at a time, no temporary rows) */
+  const tempRow = (host: HTMLElement) => dom(host).newRow();
 
   test("new chat → Stop before Codex took it (not_sent) → open 6 other chats → back: the message and the draft are in the box", async () => {
     const { hub, host, rowOf, boxOf } = await shell(others.map((c) => row(c)));
@@ -1031,12 +1044,13 @@ describe("a new chat Codex has not saved is never dropped by the cap (Security, 
     await key(window, { key: "Escape" });
     await hub.reject("chat_send", "made-1", "not_sent");
     await type(boxOf(), `${boxOf().value}\n\nand a draft`);
-    expect(dom(host).rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual([NEW_ROW, ...others]); // no history row
+    expect(dom(host).rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual(others); // no history row
     for (const c of others) {
       await click(rowOf(c));
       await hub.resolve("chat_open", c);
     }
-    expect(tempRow(host)).not.toBeNull(); // still there, while hidden
+    expect(dom(host).pane("made-1")).not.toBeNull(); // still there, while hidden
+    expect(tempRow(host)!.getAttribute("aria-current")).toBeNull();
     await click(tempRow(host));
     expect(boxOf().value).toBe("first question\n\nand a draft");
     expect(hub.calls.filter(([c, x]) => c === "chat_open" && x?.chat === "made-1")).toEqual([]); // never opened from Codex
@@ -1046,7 +1060,7 @@ describe("a new chat Codex has not saved is never dropped by the cap (Security, 
     expect(dom(host).rowsShown()[0].querySelector(".title")!.textContent).toBe("first question");
   });
 
-  test("a new chat's first send fails with process_died while hidden: ■ ตอบไม่สำเร็จ on its temporary row, and the dot and label on the list button", async () => {
+  test("a new chat's first send fails with process_died while hidden: ■ ตอบไม่สำเร็จ on the ✎ row, and the dot and label on the list button", async () => {
     const { hub, host, rowOf, boxOf, marks, pane, $ } = await shell([row("b")]);
     await send(boxOf(), "lost question");
     await click(rowOf("b"));
@@ -1064,7 +1078,7 @@ describe("a new chat Codex has not saved is never dropped by the cap (Security, 
     expect(boxOf().value).toBe("lost question");
   });
 
-  test("the open temporary row, after not_sent, in the drawer: picking it closes the drawer and stays in that chat", async () => {
+  test("the open ✎ row, after not_sent, in the drawer: picking it closes the drawer and stays in that chat", async () => {
     narrowNow = true;
     const { hub, host, $, boxOf } = await shell([row("b")]);
     await send(boxOf(), "first question");
@@ -1078,7 +1092,7 @@ describe("a new chat Codex has not saved is never dropped by the cap (Security, 
   });
 
   for (const when of ["after not_sent", "while its send waits"] as const) {
-    test(`the open temporary row ${when}, list shown: picking it changes nothing`, async () => {
+    test(`the open ✎ row ${when}, list shown: picking it changes nothing`, async () => {
       const { hub, host, boxOf, pane } = await shell([row("b")]);
       await send(boxOf(), "first question");
       if (when === "after not_sent") {
@@ -1088,12 +1102,50 @@ describe("a new chat Codex has not saved is never dropped by the cap (Security, 
       const before = pane()!.innerHTML;
       await click(tempRow(host));
       expect(hub.count("chat_new")).toBe(1); // no other new chat
-      expect(dom(host).rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual([NEW_ROW, "b"]);
+      expect(dom(host).rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual(["b"]);
+      expect(tempRow(host)!.getAttribute("aria-current")).toBe("true");
       expect(pane()!.getAttribute("data-chat")).toBe("made-1");
       expect(pane()!.innerHTML).toBe(before);
       expect(boxOf().value).toBe(when === "after not_sent" ? "first question" : "");
     });
   }
+
+  test("one new chat at a time (S9): ⌘N or ✎ while the new chat waits for Codex goes back to it, no other chat_new; once saved, ⌘N makes a new one", async () => {
+    const { hub, host, rowOf, boxOf, pane, newRow } = await shell([row("b")]);
+    await send(boxOf(), "waiting question");
+    await click(rowOf("b"));
+    await hub.resolve("chat_open", "b");
+    expect(newRow()!.querySelector(".meta")!.textContent).toBe("■ กำลังทำงาน"); // its first turn runs, hidden
+    await key(window, { key: "n", metaKey: true });
+    expect(hub.count("chat_new")).toBe(1);
+    expect(pane()!.getAttribute("data-chat")).toBe("made-1");
+    expect(newRow()!.getAttribute("aria-current")).toBe("true");
+    await click(rowOf("b"));
+    await click(newRow());
+    expect(hub.count("chat_new")).toBe(1);
+    expect(pane()!.getAttribute("data-chat")).toBe("made-1");
+    expect(hub.calls.filter(([c, x]) => c === "chat_open" && x?.chat === "made-1")).toEqual([]);
+    await click(newRow()); // the open one: nothing changes
+    expect(hub.count("chat_new")).toBe(1);
+    await hub.resolve("chat_send", "made-1", "answer");
+    expect(rowOf("waiting question")).not.toBeNull(); // saved: its own row now
+    await key(window, { key: "n", metaKey: true });
+    expect(hub.count("chat_new")).toBe(2);
+    void host;
+  });
+
+  test("one new chat at a time: after not_sent, ⌘N from another chat goes back to it with its message and draft", async () => {
+    const { hub, rowOf, boxOf } = await shell([row("b")]);
+    await send(boxOf(), "first question");
+    await key(window, { key: "Escape" });
+    await hub.reject("chat_send", "made-1", "not_sent");
+    await type(boxOf(), `${boxOf().value}\n\nand a draft`);
+    await click(rowOf("b"));
+    await hub.resolve("chat_open", "b");
+    await key(window, { key: "n", metaKey: true });
+    expect(hub.count("chat_new")).toBe(1);
+    expect(boxOf().value).toBe("first question\n\nand a draft");
+  });
 
   test("the row is named by the message Codex took, not by one stopped before it took it", async () => {
     const { hub, boxOf, rowsShown } = await shell([row("b")]);
@@ -1292,6 +1344,11 @@ async function typeIn(field: HTMLInputElement, value: string) {
   });
 }
 const fieldOf = (host: HTMLElement) => host.querySelector<HTMLInputElement>("nav input[type=search]");
+/** The search field, opened from 🔍 in the bottom bar if it is not open (S9 direction 1) */
+async function field(host: HTMLElement) {
+  if (!fieldOf(host)) await click(host.querySelector("nav .chats-bottom .find"));
+  return fieldOf(host)!;
+}
 /** Saved rows shown (not temporary rows), by title */
 const savedShown = (host: HTMLElement) => [...host.querySelectorAll("nav section button.row .title")].map((t) => t.textContent);
 const notes = (host: HTMLElement) => [...host.querySelectorAll("nav .list-note")].map((n) => n.textContent);
@@ -1312,7 +1369,7 @@ describe("S9 search", () => {
   test("typing filters the loaded rows at once (trimmed, any case); the first letter loads the rest once; a later page adds only matches; clearing brings the list back without asking again", async () => {
     const all = many(120, (i) => (i === 3 ? "Apple pie" : i === 113 ? "apple crumble" : `Chat ${i}`));
     const { hub, host } = await pagedShell(all);
-    await typeIn(fieldOf(host)!, "  APPLE ");
+    await typeIn(await field(host), "  APPLE ");
     expect(savedShown(host)).toEqual(["Apple pie"]); // at once, from page 1
     expect(pending(hub)).toEqual(["p1"]);
     expect(statusOf(host)).toBe(""); // not before every page
@@ -1325,7 +1382,7 @@ describe("S9 search", () => {
     await click(host.querySelector("nav .search button.clear"));
     expect(savedShown(host)).toHaveLength(120); // all loaded pages stay
     expect(host.querySelector("nav button.more")).toBeNull(); // nothing left to load
-    await typeIn(fieldOf(host)!, "chat 11");
+    await typeIn(await field(host), "chat 11");
     expect(savedShown(host)).toEqual(["Chat 11", ...Array.from({ length: 10 }, (_, i) => `Chat ${110 + i}`).filter((t) => t !== "Chat 113")]); // 113 is the crumble
     expect(hub.count("chat_list")).toBe(3); // once per session: never asked again
   });
@@ -1333,7 +1390,7 @@ describe("S9 search", () => {
   test("a chat on page 3 of 120 is found; กำลังค้น while nothing matched, never ไม่พบ before the last page; empty headings hidden", async () => {
     const all = many(120, (i) => (i === 117 ? "หาฉันให้เจอ" : `Chat ${i}`));
     const { hub, host } = await pagedShell(all);
-    await typeIn(fieldOf(host)!, "หาฉัน");
+    await typeIn(await field(host), "หาฉัน");
     expect(notes(host)).toEqual(["กำลังค้นแชตก่อนหน้านี้"]);
     expect(host.querySelectorAll("nav section")).toHaveLength(0); // no heading without rows
     await hub.resolve("chat_list", undefined, pageOf(all, 1));
@@ -1346,12 +1403,12 @@ describe("S9 search", () => {
     expect(statusOf(host)).toBe("พบ 1 แชต");
   });
 
-  test("no match once every page is loaded: the line with the text as typed; the temporary row stays above; the field keeps its text", async () => {
+  test("no match once every page is loaded: the line with the text as typed; the field keeps its text", async () => {
     const { host, rowsShown } = await shell([row("a"), row("b", 1)]);
-    await typeIn(fieldOf(host)!, " zz ");
+    await typeIn(await field(host), " zz ");
     expect(notes(host)).toEqual(["ไม่พบแชตที่ชื่อมี “zz”"]);
     expect(statusOf(host)).toBe("ไม่พบแชตที่ชื่อมี “zz”");
-    expect(rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual([NEW_ROW]);
+    expect(rowsShown()).toEqual([]);
     expect(host.querySelectorAll("nav section")).toHaveLength(0);
     expect(fieldOf(host)!.value).toBe(" zz ");
     expect(host.textContent).not.toContain(EMPTY_LIST);
@@ -1360,7 +1417,7 @@ describe("S9 search", () => {
   test("loading the rest fails: what matched stays, the fail line under it, ลองอีกครั้ง asks the same page again", async () => {
     const all = many(80, (i) => (i === 70 ? "Chat later" : `Chat ${i}`));
     const { hub, host } = await pagedShell(all);
-    await typeIn(fieldOf(host)!, "chat 1");
+    await typeIn(await field(host), "chat 1");
     await hub.reject("chat_list", undefined, "timeout");
     const alert = host.querySelector("nav [role=alert]")!;
     expect(alert.textContent).toBe("ค้นแชตก่อนหน้านี้ไม่ได้ ที่เห็นคือแชตที่โหลดไว้แล้วลองอีกครั้ง");
@@ -1371,7 +1428,7 @@ describe("S9 search", () => {
     expect(pending(hub)).toEqual([]); // no retry by itself
     await click(alert.querySelector("button.act"));
     expect(pending(hub)).toEqual(["p1"]);
-    await typeIn(fieldOf(host)!, "chat later");
+    await typeIn(await field(host), "chat later");
     await hub.resolve("chat_list", undefined, pageOf(all, 1));
     expect(savedShown(host)).toEqual(["Chat later"]);
     expect(host.querySelector("nav [role=alert]")).toBeNull();
@@ -1380,23 +1437,23 @@ describe("S9 search", () => {
   test("clearing after a failure starts a new session: the next letter tries again", async () => {
     const all = many(60);
     const { hub, host } = await pagedShell(all);
-    await typeIn(fieldOf(host)!, "x");
+    await typeIn(await field(host), "x");
     await hub.reject("chat_list", undefined, "process_died");
-    await key(fieldOf(host)!, { key: "Escape" });
+    await key(await field(host), { key: "Escape" });
     expect(fieldOf(host)!.value).toBe("");
     expect(host.querySelector("nav [role=alert]")).toBeNull();
     expect(host.querySelector("nav button.more")).not.toBeNull(); // the list's paging is back
-    await typeIn(fieldOf(host)!, "y");
+    await typeIn(await field(host), "y");
     expect(pending(hub)).toEqual(["p1"]);
     expect(host.querySelector("nav button.more")).toBeNull(); // hidden while searching
   });
 
   test("a page of a search already cleared fails late: no fail line, and the next search asks again", async () => {
     const { hub, host } = await pagedShell(many(60));
-    await typeIn(fieldOf(host)!, "x");
-    await typeIn(fieldOf(host)!, "");
+    await typeIn(await field(host), "x");
+    await typeIn(await field(host), "");
     await hub.reject("chat_list", undefined, "timeout");
-    await typeIn(fieldOf(host)!, "y");
+    await typeIn(await field(host), "y");
     expect(host.querySelector("nav [role=alert]")).toBeNull();
     expect(pending(hub)).toEqual(["p1"]);
   });
@@ -1405,7 +1462,7 @@ describe("S9 search", () => {
     const all = many(120);
     const { hub, host } = await pagedShell(all);
     await click(host.querySelector("nav button.more"));
-    await typeIn(fieldOf(host)!, "chat");
+    await typeIn(await field(host), "chat");
     expect(pending(hub)).toEqual(["p1"]);
     await hub.resolve("chat_list", undefined, pageOf(all, 1));
     await hub.resolve("chat_list", undefined, pageOf(all, 2));
@@ -1413,27 +1470,39 @@ describe("S9 search", () => {
     expect(new Set(savedShown(host)).size).toBe(120);
   });
 
-  test("⌘F shows a hidden list and focuses the field; ⌘F in the field selects its text", async () => {
+  test("the bottom bar: ✎ แชตใหม่ ⌘N and 🔍; 🔍 turns it into the field, with focus in it", async () => {
+    const { host, newRow } = await shell([row("a")]);
+    expect(fieldOf(host)).toBeNull();
+    expect(newRow()!.title).toBe("แชตใหม่ (⌘N)");
+    const find = host.querySelector<HTMLButtonElement>("nav .chats-bottom .find")!;
+    expect([find.getAttribute("aria-label"), find.title]).toEqual(["ค้นหาแชต", "ค้นหาแชต (⌘F)"]);
+    await click(find);
+    expect(document.activeElement).toBe(fieldOf(host));
+    expect(newRow()).toBeNull(); // the field takes the bar
+    expect(host.querySelector("nav .find")).toBeNull();
+  });
+
+  test("⌘F shows a hidden list and opens the field with focus in it; ⌘F in the field selects its text", async () => {
     const { host, $ } = await shell([row("a")]);
     await key(window, { key: "\\", metaKey: true });
     expect($("nav")).toBeNull();
     const e = await key(window, { key: "f", metaKey: true });
     expect(e.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(fieldOf(host));
-    await typeIn(fieldOf(host)!, "abc");
+    await typeIn(await field(host), "abc");
     fieldOf(host)!.setSelectionRange(3, 3);
-    await key(fieldOf(host)!, { key: "f", metaKey: true });
+    await key(await field(host), { key: "f", metaKey: true });
     expect([fieldOf(host)!.selectionStart, fieldOf(host)!.selectionEnd]).toEqual([0, 3]);
   });
 
-  test("at ≤ 560 px ⌘F opens the drawer with focus in the field; Esc on the empty field closes it and focus goes to the box", async () => {
+  test("at ≤ 560 px ⌘F opens the drawer with focus in the field; Esc on the empty field closes the field and the drawer, focus goes to the box", async () => {
     narrowNow = true;
     const { host, $, boxOf } = await shell([row("a")]);
     await key(boxOf(), { key: "f", metaKey: true });
     expect($("nav.drawer")).not.toBeNull();
     expect(document.activeElement).toBe(fieldOf(host));
-    await typeIn(fieldOf(host)!, "a");
-    await key(fieldOf(host)!, { key: "Escape" });
+    await typeIn(await field(host), "a");
+    await key(await field(host), { key: "Escape" });
     expect($("nav.drawer")).not.toBeNull(); // the first Esc only clears
     expect(fieldOf(host)!.value).toBe("");
     await key(fieldOf(host)!, { key: "Escape" });
@@ -1445,57 +1514,60 @@ describe("S9 search", () => {
     const { hub, host, $, boxOf } = await shell([row("a")]);
     await send(boxOf(), "question");
     expect(boxOf().closest("section")!.querySelector(".status")!.getAttribute("data-phase")).toBe("working");
-    await typeIn(fieldOf(host)!, "q");
+    await typeIn(await field(host), "q");
     await key(fieldOf(host)!, { key: "Escape" });
     await key(fieldOf(host)!, { key: "Escape" });
     expect(hub.count("chat_stop")).toBe(0);
     expect($("nav")).not.toBeNull();
+    expect(fieldOf(host)).toBeNull(); // the bar is back: ✎ แชตใหม่ and 🔍
+    expect($("nav .chats-bottom .find")).not.toBeNull();
     expect(document.activeElement).toBe(boxOf());
     await key(boxOf(), { key: "Escape" }); // out of the field, Esc still stops (S4)
     expect(hub.count("chat_stop")).toBe(1);
   });
 
-  test("× clears like the first Esc and focus stays in the field; it shows only while there is text", async () => {
-    const { host } = await shell([row("a"), row("b")]);
-    expect(host.querySelector("nav .search button.clear")).toBeNull();
-    fieldOf(host)!.focus();
-    await typeIn(fieldOf(host)!, "a");
+  test("× turns the bar back (the text cleared, every row shown), focus on 🔍; a mouse press on it keeps focus", async () => {
+    const { host, newRow } = await shell([row("a"), row("b")]);
+    await typeIn(await field(host), "a");
+    expect(savedShown(host)).toEqual(["a"]);
     const x = host.querySelector<HTMLButtonElement>("nav .search button.clear")!;
-    expect(x.getAttribute("aria-label")).toBe("ล้างคำค้น");
+    expect(x.getAttribute("aria-label")).toBe("ปิดการค้นหา");
     const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
     x.dispatchEvent(down);
-    expect(down.defaultPrevented).toBe(true); // a mouse press keeps focus in the field (WebKit, #57)
+    expect(down.defaultPrevented).toBe(true); // WebKit would move focus to the page (#57)
     await click(x);
-    expect(fieldOf(host)!.value).toBe("");
+    expect(fieldOf(host)).toBeNull();
     expect(savedShown(host)).toEqual(["a", "b"]);
-    expect(document.activeElement).toBe(fieldOf(host));
+    expect(newRow()).not.toBeNull();
+    expect(document.activeElement).toBe(host.querySelector("nav .find"));
+    expect((await field(host)).value).toBe(""); // opened again: empty
   });
 
   test("Enter opens the first match; ↓ moves focus to it; with no match Enter does nothing", async () => {
     const { hub, host, pane } = await shell([row("a", 0, "alpha"), row("b", 0, "beta"), row("c", 0, "gamma")]);
-    await typeIn(fieldOf(host)!, "ta");
-    await key(fieldOf(host)!, { key: "ArrowDown" });
+    await typeIn(await field(host), "ta");
+    await key(await field(host), { key: "ArrowDown" });
     expect(document.activeElement?.querySelector(".title")?.textContent).toBe("beta");
-    await typeIn(fieldOf(host)!, "zz");
-    await key(fieldOf(host)!, { key: "Enter" });
+    await typeIn(await field(host), "zz");
+    await key(await field(host), { key: "Enter" });
     expect(hub.count("chat_open")).toBe(0);
-    await typeIn(fieldOf(host)!, "MMA");
-    await key(fieldOf(host)!, { key: "Enter" });
+    await typeIn(await field(host), "MMA");
+    await key(await field(host), { key: "Enter" });
     expect(hub.calls.filter(([c]) => c === "chat_open")).toEqual([["chat_open", { chat: "c" }]]);
     expect(pane()!.getAttribute("data-chat")).toBe("c");
     expect(host.querySelector("nav button.row[aria-current=true] .title")!.textContent).toBe("gamma"); // the open row, still matching
   });
 
-  test("a chat that gets its row while a search is open shows only if it matches; its temporary row shows whatever is typed; marks stay", async () => {
+  test("a chat that gets its row while a search is open shows only if it matches; marks stay", async () => {
     const { hub, host, boxOf, rowOf, marks } = await shell([row("b", 0, "beta")]);
-    await typeIn(fieldOf(host)!, "beta");
-    expect(dom(host).rowsShown().map((x) => x.querySelector(".title")!.textContent)).toEqual([NEW_ROW, "beta"]);
+    await typeIn(await field(host), "beta");
+    expect(dom(host).rowsShown().map((x) => x.querySelector(".title")!.textContent)).toEqual(["beta"]);
     await send(boxOf(), "hello world");
     await click(rowOf("beta"));
     await hub.resolve("chat_open", "b");
     await hub.resolve("chat_send", "made-1", "hi");
     expect(savedShown(host)).toEqual(["beta"]); // "hello world" got its row, but does not match
-    await typeIn(fieldOf(host)!, "WORLD");
+    await typeIn(await field(host), "WORLD");
     expect(savedShown(host)).toEqual(["hello world"]);
     expect(marks()).toEqual(["hello world:●"]);
   });
@@ -1527,7 +1599,7 @@ describe("S9 seeded: random typing and clearing mixed with S8 events", () => {
       const why = (n: number, extra = "") => `seed ${seed}, step ${n} ${JSON.stringify(order[n] ?? null)} ${extra}`;
       const plain = await twin(chats); // the same window, never searched
       const env = await twin(chats);
-      const field = () => fieldOf(env.host)!;
+      const open = () => fieldOf(env.host);
       let q = "";
       let failed = false;
       let served = 10; // EXTRA rows the searched window has
@@ -1535,7 +1607,7 @@ describe("S9 seeded: random typing and clearing mixed with S8 events", () => {
       for (const [n, step] of order.entries()) {
         // the owner clears the search when the row they want is hidden by it
         if (step.kind === "switch" && dom(plain.host).rowOf(step.to) && !dom(env.host).rowOf(step.to)) {
-          await click(env.host.querySelector("nav .search button.clear"));
+          await click(env.host.querySelector("nav .search button.clear")); // × turns the bar back
           q = "";
           failed = false;
         }
@@ -1547,18 +1619,21 @@ describe("S9 seeded: random typing and clearing mixed with S8 events", () => {
           const page = env.hub.pending.find((p) => p.cmd === "chat_list");
           if (pick < 0.35) {
             q = WORDS[Math.floor(r() * WORDS.length)];
-            await typeIn(field(), q);
-          } else if (pick < 0.45) {
-            await key(field(), { key: "Escape" });
+            await typeIn(await field(env.host), q); // opens the field from 🔍 first if the bar is back
+          } else if (pick < 0.45 && open()) {
+            await key(open()!, { key: "Escape" }); // clears the text, or turns the empty field back into the bar
             q = "";
-          } else if (pick < 0.5 && q !== "") {
+          } else if (pick < 0.5 && open()) {
             await click(env.host.querySelector("nav .search button.clear"));
             q = "";
           } else if (pick < 0.55) {
             await key(window, { key: "f", metaKey: true });
-            expect(document.activeElement, why(n, "⌘F")).toBe(field());
-          } else if (pick < 0.6) {
-            await key(field(), { key: "ArrowDown" });
+            expect(document.activeElement, why(n, "⌘F")).toBe(open());
+            // both windows share this page's keys: the plain one turns its empty field back (it never searches)
+            const px = plain.host.querySelector("nav .search button.clear");
+            if (px) await click(px);
+          } else if (pick < 0.6 && open()) {
+            await key(open()!, { key: "ArrowDown" });
           } else if (pick < 0.8 && page) {
             const cursor = String(page.args.cursor);
             await env.hub.resolve("chat_list", undefined, PAGES[cursor]);
@@ -1582,14 +1657,17 @@ describe("S9 seeded: random typing and clearing mixed with S8 events", () => {
         // rows: the matching subset, in order, of the full list (the plain one plus the pages the search loaded)
         const full = [...savedShown(plain.host), ...EXTRA.slice(10, served).map((x) => shownTitleOf(x.title))];
         expect(savedShown(env.host), why(n, ctx)).toEqual(full.filter((t) => hit(t!, q)));
-        const temp = (h: HTMLElement) => [...h.querySelectorAll("nav > ul button.row")].map((b) => b.textContent);
-        expect(temp(env.host), why(n, `temporary rows ${ctx}`)).toEqual(temp(plain.host));
+        // the bottom bar: the field, or the ✎ row as on the plain list (current, working, marks)
+        const fresh = (h: HTMLElement) => h.querySelector("nav .new-row")?.outerHTML ?? null;
+        if (open()) expect(fresh(env.host), why(n, ctx)).toBeNull();
+        else expect(fresh(env.host), why(n, `the ✎ row ${ctx}`)).toBe(fresh(plain.host));
+        expect(q === "" || open() !== null, why(n, `text with the field closed ${ctx}`)).toBe(true);
         for (const s of env.host.querySelectorAll("nav section")) expect(s.querySelectorAll("button.row").length, why(n, "an empty heading")).toBeGreaterThan(0);
         // marks and ■ กำลังทำงาน: as on the plain list, on the rows that match
         const metaOf = (h: HTMLElement) => new Map([...h.querySelectorAll("nav section button.row")].map((b) => [b.querySelector(".title")!.textContent, b.querySelector(".meta")!.textContent]));
         const plainMeta = metaOf(plain.host);
         for (const [t, m] of metaOf(env.host)) if (chats.includes(t!)) expect(m, why(n, `meta of ${t} ${ctx}`)).toBe(plainMeta.get(t));
-        expect(dom(env.host).marks(), why(n, `marks ${ctx}`)).toEqual(dom(plain.host).marks().filter((m) => m.startsWith(NEW_ROW) || hit(m.slice(0, m.lastIndexOf(":")), q)));
+        expect(dom(env.host).marks(), why(n, `marks ${ctx}`)).toEqual(dom(plain.host).marks().filter((m) => (m.startsWith(`${NEW_ROW}:`) ? !open() : hit(m.slice(0, m.lastIndexOf(":")), q))));
         // the lines and the status
         const all = served === 70;
         const shown = savedShown(env.host).length;

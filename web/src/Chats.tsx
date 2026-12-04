@@ -9,16 +9,19 @@ import { FAILED_NOTE, LOADING_NOTE, type Paging, fieldKey, noMatchNote, searchKe
 
 /** The screen keeps the turns of at most this many chats (S8 "Screen cap") */
 export const MAX_PANES = 5;
-export const NEW_ROW = "แชตใหม่ · ยังไม่มีข้อความ";
+/** The bottom bar's new-chat row (S9 direction 1): also the new chat Codex has not saved yet (one at a time) */
+export const NEW_ROW = "แชตใหม่";
 export const EMPTY_LIST = "ยังไม่มีแชตที่บันทึก แชตใหม่จะขึ้นที่นี่หลังส่งข้อความแรก";
 const NARROW = "(max-width: 560px)";
-/** The list button (a panel with its side bar) and the new-chat plus; design/S8-saved-chats/notes.md */
+/** The list button (a panel with its side bar); design/S8-saved-chats/notes.md. No + since S9 (owner, round 4): ✎ แชตใหม่ in the
+ *  list's bottom bar, and ⌘N */
 const PANEL_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="3" width="14" height="12" rx="2" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M7 3v12" stroke="currentColor" strokeWidth="1.6" /></svg>;
 /** On ◫ and +: a mouse press never takes focus (WebKit moves it to the page on mousedown, before the click), so
  *  focus stays where it was, such as in the box while typing (Tester, #57); the keyboard still reaches them */
 const keepFocus = (e: React.MouseEvent) => e.preventDefault();
 const CLEAR_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
-const PLUS_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 3.5v11M3.5 9h11" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>;
+const SEARCH_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="8" cy="8" r="4.8" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M11.6 11.6L15 15" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
+const PEN_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3.5 14.5l.8-3.2 7.9-7.9 2.4 2.4-7.9 7.9-3.2.8z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /></svg>;
 
 type Pane = {
   /** Stable for the pane's life: the chat id, or `new-N` for a chat that is not made yet */
@@ -128,6 +131,11 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   /** Loading the rest of the list for a search failed (cleared by ลองอีกครั้ง, or by clearing the field) */
   const [searchFailed, setSearchFailed] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
+  /** The bottom bar shows the search field (🔍 or ⌘F) instead of ✎ แชตใหม่ and 🔍; Esc on it empty, or ×, turns it back */
+  const [searchOpen, setSearchOpen] = useState(false);
+  const findRef = useRef<HTMLButtonElement>(null);
+  /** × closed the field: focus goes to 🔍 once it is drawn again */
+  const wantFind = useRef(false);
   /** ⌘F asked for the field: it is focused once the list is drawn */
   const wantField = useRef(false);
   const [, setFindTick] = useState(0);
@@ -174,12 +182,16 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   /** Opens `chat` (a row) or a new chat (`null`) */
   const show = (chat: string | null, title?: string) => {
     let list = panesRef.current;
-    const here = list.find((p) => p.key === open);
-    if (chat === null && here && !here.sent && here.opening === undefined) return; // already a new chat
+    // one new chat Codex has not saved at a time (S9, Engineering Lead): ✎ or ⌘N goes back to it, as its row does
+    const unsaved = list.find((p) => !p.saved && p.opening === undefined);
+    if (chat === null && unsaved && unsaved.key === open) {
+      if (narrow) setListShown(false); // picking the open chat's row closes the drawer, and changes nothing else
+      return;
+    }
     const now = performance.now() + list.length; // strictly later than any earlier use
     // an unsent new chat goes away when you leave it (Codex never saved it)
     const leaving = list.find((p) => p.key === open);
-    const target = chat === null ? undefined : list.find((p) => p.chat === chat);
+    const target = chat === null ? unsaved : list.find((p) => p.chat === chat);
     if (leaving && leaving !== target && !leaving.sent && leaving.opening === undefined && phases[leaving.key] !== "working") {
       list = list.filter((p) => p !== leaving);
       drop(leaving);
@@ -198,7 +210,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     panesRef.current = list; // read at once by `made` and the next `show`, also before React renders (same batch)
     setPanes(list);
     setOpen(key);
-    const id = chat ?? key;
+    const id = target ? idOf(target) : (chat ?? key);
     setSeen((s) => ({ ...s, [id]: endings[id]?.seq ?? 0 }));
     if (narrow) setListShown(false);
   };
@@ -276,6 +288,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
         e.preventDefault();
         wantField.current = true;
         setListShown(true);
+        setSearchOpen(true);
         setFindTick((t) => t + 1);
       } else if (mod && e.key === "\\") {
         e.preventDefault();
@@ -330,9 +343,14 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
 
   // ⌘F: the field, once the list is drawn (after the drawer's own focus above)
   useEffect(() => {
-    if (!wantField.current || !searchRef.current) return;
-    wantField.current = false;
-    searchRef.current.focus();
+    if (wantField.current && searchRef.current) {
+      wantField.current = false;
+      searchRef.current.focus();
+    }
+    if (wantFind.current && findRef.current) {
+      wantFind.current = false;
+      findRef.current.focus();
+    }
   });
 
   // Searching: the rest of the list loads, a page at a time, while the field has text (story "What it searches")
@@ -402,19 +420,19 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   // Drawing
   const now = Date.now();
   const openPane = panes.find((p) => p.key === open);
-  // new chats Codex has not saved: the open one, and any that has been sent in (its turn was stopped before Codex
-  // took it, or is on its way); each is a temporary row until Codex saves it
-  const tempRows = panes.filter((p) => !p.saved && p.opening === undefined && (p.key === open || p.sent));
+  // the new chat Codex has not saved (at most one): the ✎ แชตใหม่ row stands for it until Codex saves it
+  const fresh = panes.find((p) => !p.saved && p.opening === undefined);
   const paneByChat = new Map(panes.flatMap((p) => (p.chat ? [[p.chat, p] as const] : [])));
   const markOf = (id: string): Ending["kind"] | null => {
     const e = endings[id];
     return e && id !== openId && e.seq > (seen[id] ?? 0) ? e.kind : null;
   };
-  // the marks that wait: on rows, and on temporary rows (a new chat whose first send failed while hidden; Tester, #53)
+  // the marks that wait: on rows, and on the ✎ row (a new chat whose first send failed while hidden; Tester, #53)
   const shownMarks = new Set([
     ...rows.filter((r) => phases[paneByChat.get(r.chat)?.key ?? ""] !== "working").map((r) => markOf(r.chat)),
-    ...tempRows.filter((p) => phases[p.key] !== "working").map((p) => markOf(idOf(p))),
+    ...(fresh && phases[fresh.key] !== "working" ? [markOf(idOf(fresh))] : []),
   ]);
+  const freshMark = fresh ? markOf(idOf(fresh)) : null;
   const anyMark = shownMarks.has("done") || shownMarks.has("error");
   // the button says which marks wait, as the rows do (● ตอบเสร็จ, ■ ตอบไม่สำเร็จ)
   const listLabel =
@@ -434,6 +452,15 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     setQuery("");
     setSearchFailed(false);
   };
+  const openSearch = () => {
+    wantField.current = true;
+    setSearchOpen(true);
+  };
+  /** The bar turns back into ✎ แชตใหม่ and 🔍 */
+  const closeSearch = () => {
+    clearSearch();
+    setSearchOpen(false);
+  };
   const onFieldKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
     const what = fieldKey({ key: e.key, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing }, query);
     if (what === null) return;
@@ -444,6 +471,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     if (what === "select") e.currentTarget.select();
     else if (what === "clear") clearSearch();
     else if (what === "leave") {
+      closeSearch();
       if (narrow) setListShown(false); // the drawer would cover the box
       shellRef.current?.querySelector<HTMLElement>("section.pane:not([hidden]) textarea")?.focus();
     } else if (what === "open_first") {
@@ -460,11 +488,6 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
           {anyMark && <span className="dot" aria-hidden="true" />}
         </button>
       )}
-      {(!listShown || narrow) && (
-        <button type="button" className="icon new-chat" aria-label="แชตใหม่" onMouseDown={keepFocus} onClick={() => show(null)} title="แชตใหม่ (⌘N)">
-          {PLUS_ICON}
-        </button>
-      )}
       {!listShown && !narrow && <span className="chat-name">{rows.find((r) => r.chat === openPane?.chat)?.title ?? openPane?.opening ?? "แชตใหม่"}</span>}
     </>
   );
@@ -479,44 +502,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
             <button type="button" className="icon list-hide" aria-label="ซ่อนรายการแชต" title="ซ่อนรายการแชต (⌘\)" onMouseDown={keepFocus} onClick={hideList}>
               {PANEL_ICON}
             </button>
-            {/* S9 working markup: its place and look follow the owner's mock (story "Where it sits") */}
-            <label className="search">
-              <input ref={searchRef} type="search" placeholder="ค้นหาแชต" aria-label="ค้นหาแชตจากชื่อ" title="ค้นหาแชต (⌘F)" value={query} onChange={(e) => (e.target.value === "" ? clearSearch() : setQuery(e.target.value))} onKeyDown={onFieldKey} />
-              {query !== "" && (
-                <button type="button" className="icon clear" aria-label="ล้างคำค้น" onMouseDown={keepFocus} onClick={() => (clearSearch(), searchRef.current?.focus())}>
-                  {CLEAR_ICON}
-                </button>
-              )}
-            </label>
-            {/* the new-chat button: a small white circle at the top right (owner, #56) */}
-            <button type="button" className="icon new-chat" aria-label="แชตใหม่" title="แชตใหม่ (⌘N)" onMouseDown={keepFocus} onClick={() => show(null)}>
-              {PLUS_ICON}
-            </button>
           </div>
-          {tempRows.length > 0 && (
-            <ul>
-              {tempRows.map((p) => (
-                <li key={p.key}>
-                  {/* its own chat, also when it is the open one (null would make another new chat; Tester, #53) */}
-                  <button type="button" className="row" aria-current={p.key === open ? "true" : undefined} onClick={() => show(p.chat)}>
-                    <span className="title">{NEW_ROW}</span>
-                    {phases[p.key] === "working" ? (
-                      <span className="meta">
-                        <span className="row-mark working" aria-hidden="true">■</span> {halting[p.key] ? "กำลังหยุด" : "กำลังทำงาน"}
-                      </span>
-                    ) : (
-                      markOf(idOf(p)) && (
-                        <span className="meta">
-                          <span className={`row-mark ${markOf(idOf(p))}`} aria-hidden="true">{markOf(idOf(p)) === "done" ? "●" : "■"}</span>{" "}
-                          <span className={`why ${markOf(idOf(p))}`}>{markOf(idOf(p)) === "done" ? "ตอบเสร็จ" : "ตอบไม่สำเร็จ"}</span>
-                        </span>
-                      )
-                    )}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
           {listState === "loading" && rows.length === 0 && <p className="list-note">กำลังโหลดรายการแชต</p>}
           {typeof listState === "object" && (
             <div className="list-note" role="alert">
@@ -573,6 +559,42 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
             </button>
           )}
           <p className="sr" role="status">{found.status}</p>
+          {/* S9 bottom bar (owner, round 4 direction 1). Working markup: its look is UX/UI's (story "Where it sits") */}
+          <div className="chats-bottom">
+            {searchOpen ? (
+              <label className="search">
+                <input ref={searchRef} type="search" placeholder="ค้นหาแชต" aria-label="ค้นหาแชตจากชื่อ" title="ค้นหาแชต (⌘F)" value={query} onChange={(e) => (e.target.value === "" ? clearSearch() : setQuery(e.target.value))} onKeyDown={onFieldKey} />
+                {/* × turns the bar back, as Esc on the empty field does; focus goes to 🔍 */}
+                <button type="button" className="icon clear" aria-label="ปิดการค้นหา" onMouseDown={keepFocus} onClick={() => ((wantFind.current = true), closeSearch())}>
+                  {CLEAR_ICON}
+                </button>
+              </label>
+            ) : (
+              <>
+                {/* new chat, and the new chat Codex has not saved yet (one at a time): its marks show here */}
+                <button type="button" className="row new-row" aria-current={fresh && fresh.key === open ? "true" : undefined} title="แชตใหม่ (⌘N)" onClick={() => show(null)}>
+                  <span className="pen" aria-hidden="true">{PEN_ICON}</span>
+                  <span className="title">{NEW_ROW}</span>
+                  <span className="keys" aria-hidden="true">⌘N</span>
+                  {fresh && phases[fresh.key] === "working" ? (
+                    <span className="meta">
+                      <span className="row-mark working" aria-hidden="true">■</span> {halting[fresh.key] ? "กำลังหยุด" : "กำลังทำงาน"}
+                    </span>
+                  ) : (
+                    freshMark && (
+                      <span className="meta">
+                        <span className={`row-mark ${freshMark}`} aria-hidden="true">{freshMark === "done" ? "●" : "■"}</span>{" "}
+                        <span className={`why ${freshMark}`}>{freshMark === "done" ? "ตอบเสร็จ" : "ตอบไม่สำเร็จ"}</span>
+                      </span>
+                    )
+                  )}
+                </button>
+                <button type="button" ref={findRef} className="icon find" aria-label="ค้นหาแชต" title="ค้นหาแชต (⌘F)" onMouseDown={keepFocus} onClick={openSearch}>
+                  {SEARCH_ICON}
+                </button>
+              </>
+            )}
+          </div>
         </nav>
       )}
       {panes.map((p) => (

@@ -15,7 +15,7 @@ The owner presses 🔍 (or ⌘F) in the list's bottom bar, types a few letters a
 
 The field (look and Thai copy from UX/UI, merged by Engineering Lead; the capsule now sits in the bottom bar):
 - `<input type="search">`, placeholder "ค้นหาแชต", aria-label "ค้นหาแชตจากชื่อ", title "ค้นหาแชต (⌘F)". WebKit's own cancel button is hidden.
-- A clear button × only while there is text, aria-label "ล้างคำค้น": it does what the first Esc does, and focus goes back into the field.
+- A button × while the field is open, aria-label "ปิดการค้นหา": it clears the text and turns the bar back (✎ แชตใหม่ and 🔍), focus on 🔍 (direction 1: "Esc/× turn it back").
 - A `.sr` line with `role="status"`: "พบ N แชต", or that none was found, said once every page is loaded (not while pages still come).
 - Target ≥ 32 px (compact sizes, 32 px targets on a Mac with a mouse: Engineering Lead, 2026-12-04); the whole capsule (label) is clickable; the focus ring goes round the capsule. No new tokens. No highlight of the matched letters. Exact sizes and spacing: from the mock (above).
 
@@ -31,7 +31,7 @@ With no temporary rows, one row ("✎ แชตใหม่") stands for the new
 ## What it searches
 - **The chat's name only**: the `title` the list shows (Codex's `preview`, the first question, cut to one line). Not the text inside chats: Codex 0.169.0 cannot search it, and reading every rollout file ourselves would mean a store of our own (S8 decision: Codex's storage only).
 - **All saved chats, not only the loaded pages** (the fallback after the probe below; Engineering Lead):
-  1. The first letter typed starts loading the rest of the plain list: `chat_list { cursor }` page after page (50 a page, no `searchTerm`), once per search session. The pages it loaded stay when the field is cleared, so the next search does not load them again.
+  1. The first letter typed starts loading the rest of the plain list: `chat_list { cursor }` page after page (100 a page, Rust's `LIST_PAGE`; no `searchTerm`), once per search session. The pages it loaded stay when the field is cleared, so the next search does not load them again.
   2. Filtering is on the screen only, at once as you type: rows from the pages loaded so far, then more as pages come. No Rust change.
 - Match rule: trim the start and end of the text, then a case-insensitive substring (`toLocaleLowerCase`) of the title the row shows (one line); Thai as typed (no tone-mark or vowel folding).
 
@@ -44,17 +44,17 @@ Seven saved threads in an empty temp folder (deleted after), searched with `thre
 - It does not match the second question. No trimming ("  apple  " finds nothing); `""` lists all; `%` and `_` are plain characters.
 - Pages with `cursor` work (limit 2: 4 pages, no repeats). About 70–90 ms a call for 7 threads.
 
-**So `searchTerm` does not fit the rule on screen** (case-insensitive, on the title shown): typing "apple" would miss "Apple pie", and a row could match on text it does not show. **Decided: the fallback** (Engineering Lead: a row that shows up for text it does not show, or a miss on case, would puzzle the owner). While a search is open, the screen loads every remaining page of the plain list (no `searchTerm`, pages of 50, once per search session, kept until the list changes) and filters the titles on screen, case-insensitive (`toLocaleLowerCase`), on the one-line title. No Rust change. Cost: one `thread/list` call per 50 chats (≈ 0.1 s each here); rows show from the loaded pages at once, the rest as pages come.
+**So `searchTerm` does not fit the rule on screen** (case-insensitive, on the title shown): typing "apple" would miss "Apple pie", and a row could match on text it does not show. **Decided: the fallback** (Engineering Lead: a row that shows up for text it does not show, or a miss on case, would puzzle the owner). While a search is open, the screen loads every remaining page of the plain list (no `searchTerm`, pages of 100, once per search session, kept until the list changes) and filters the titles on screen, case-insensitive (`toLocaleLowerCase`), on the one-line title. No Rust change. Cost: one `thread/list` call per 100 chats (≈ 0.1 s each here); rows show from the loaded pages at once, the rest as pages come.
 
 ## Behaviour
 - ⌘F focuses the field (and shows the list first if it is hidden, or opens the drawer at ≤ 560 px). ⌘F while in the field selects its text.
-- Esc in the field: clears it if it has text; if it is empty, focus goes back to the open chat's box, and at ≤ 560 px the drawer closes too (so focus never lands on a box the drawer covers). Esc never stops a turn while focus is in the field (as the drawer's Esc, S8).
+- Esc in the field: clears it if it has text; if it is empty, the bar turns back (✎ แชตใหม่ and 🔍), focus goes back to the open chat's box, and at ≤ 560 px the drawer closes too (so focus never lands on a box the drawer covers). Esc never stops a turn while focus is in the field (as the drawer's Esc, S8).
 - Enter in the field opens the first row; ↓ moves focus to the first row.
 - While a search is open: group headings (วันนี้ / เมื่อวาน / ก่อนหน้านี้) with no row left are hidden; marks (● / ■) and ■ กำลังทำงาน stay on their rows. No spinner while Codex searches.
 - **Still loading the remaining pages:** never "ไม่พบ…" yet. With no matching row so far, a `.list-note` "กำลังค้นแชตก่อนหน้านี้" (no spinner); matching rows show as they come.
 - **No match** (every page loaded): "ไม่พบแชตที่ชื่อมี “{คำค้น}”" as a `.list-note`, where the empty-list line sits; the field keeps its text.
 - **Loading the rest fails** (Codex stopped, timeout): the filtered loaded rows stay; under them "ค้นแชตก่อนหน้านี้ไม่ได้ ที่เห็นคือแชตที่โหลดไว้แล้ว" with ลองอีกครั้ง (`role="alert"`, `.act`).
-- **The "✎ แชตใหม่" row** is in the bottom bar, not in the results: a search never hides it (the new chat has no name yet).
+- **The "✎ แชตใหม่" row** is in the bottom bar, not in the results: a search never filters it (the new chat has no name yet). While the field is open it takes the bar; the ✎ row (and its mark) is back with Esc or ×, and the list button's dot and label still count its mark.
 - The open chat's row: shown only if it matches (the chat itself stays open).
 - Clearing the field brings back the full list as it was (rows, paging), without a new `chat_list` if nothing changed meanwhile.
 - The field's text is not kept across app starts.

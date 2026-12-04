@@ -1,6 +1,6 @@
 # S8: Saved chats you can open again
 
-Status: ready · Owner: Dev 2 (logic, Rust and working markup), then UX/UI (styling) · PR: #48 (probe) · Plan step: after 7, item 1
+Status: done · Owner: Dev 2 (logic, Rust and working markup), then UX/UI (styling) · PR: #48, #50 (probes), #49, #51, #52 (story, notes, answers), #53 (code) · Plan step: after 7, item 1
 
 ## Goal
 Chats are saved on this Mac. A list on the left shows past chats; clicking one opens it with its history, and the owner can keep talking (Codex remembers it). A chat that is still answering keeps answering in the background while the owner reads or writes in another chat.
@@ -275,12 +275,36 @@ Security: `ephemeral: false` (chat text saved in `~/.codex`), the fixed folder c
 - Security: `ephemeral: false`, the fixed folder replacing the temp folder, ids from the screen reaching resume, new Tauri commands, and chat text saved in `~/.codex`.
 - UX/UI (new UI).
 
+## Reviews (PR #53)
+Full tables with each finding, fix and test are in the PR #53 body.
+
+| Round | At | Reviewers | Blocks | Fixed in |
+|---|---|---|---|---|
+| Before FLOW 6 | ed7490d | Security, Tester | folder rule, close vs earlier commands, one open per thread, cap drops only quiet chats | c30db20 |
+| 1 | 005dc33 / 6cbb056 | Security, Tester, UX/UI (copy) | 7: Stop said `stopped` while Codex still ran; the fake hid it; Codex-dies results; sends across a close; hidden chats never released; list-button label; 6 missing kinds in queue tests | c30db20 |
+| 2 | c30db20 | Security, Tester | 5: 3 races decided under different locks (Stop during resume, the part before a steer lost at the deadline, release vs begin), an unsaved first send that could not be sent again, and a late `chat_new` never released | 9c2cd2d (root cause: one turn state machine per chat) |
+| 3 | 9c2cd2d | Security, Tester | 4: Stop before the send was reserved, `not_sent`, same-batch release, steer ids across restarts | c149d3c |
+| Extra 1 | c149d3c | Security | 1: a new chat stopped before its first send lost its text after the cap | 3b0ca2a |
+| Extra 2 | 3b0ca2a | Security, Tester | 2 regressions of 3b0ca2a on the temporary row (click, marks), plus the older title follow-up | 3ef3b02 |
+| Pass | 3ef3b02 | Security, Tester; UX/UI passed the real-run screenshots | none | merged as 87f2530; its last 2 tests (691e923) go in by PR #55 |
+
+Follow-ups (not blocking, not in S8):
+- `stop_upto` should keep the exact label, not `<=`.
+- Check `not_sent` before and after opening the chat, so a resume error never replaces the cancel result.
+- After `process_died` before the UI had proof that A was saved, the guessed title can differ from Codex's preview; take Codex's preview on the next list load.
+- Returned text plus draft over 64 KiB shows the length warning instead of the give-back notice.
+- Folder copy says "move the files" also for a link, owner or mode refusal.
+- The cache seeded test compares only the first reopen.
+- Styling of the list and drawer (UX/UI, next PR).
+
 ## Tasks
-- [ ] Dev 2: probe (criterion 1), then Logic notes with the order table in this file (docs PR, Engineering Lead reviews), then code + tests in one PR with working markup
+- [x] Dev 2: probe (criterion 1), then Logic notes with the order table in this file (docs PR, Engineering Lead reviews), then code + tests in one PR with working markup
 - [ ] UX/UI: styles to the mock in the next PR (visual-only, its own worktree)
-- [ ] Engineering Lead: post read-only reviewers' results in the PR; merge after web, rust and e2e pass and all reviewers have posted
+- [x] Engineering Lead: post read-only reviewers' results in the PR; merge after web, rust and e2e pass and all reviewers have posted
 
 ## Log
 - 2026-12-03: Dev 2 probe of thread list/read/resume/archive/delete on real Codex 0.169.0 (PR #48). UX/UI drew options A and B with states.
 - 2026-12-03: Owner chose layout A, background answering, and delete/rename later. Created as ready.
 - 2026-12-03: Probe 2 (#50): one app-server answers two threads at once; Codex dying mid-turn keeps both chats. Dev 2 (logic) and UX/UI (screen) checked this file; their fixes are in (ownership checked through the list before resume, resume with `excludeTurns`, Esc order, times, loading and drawer details).
+- 2026-12-03: Code PR #53 opened (S8 → review). Reviews above.
+- 2026-12-04: Security and Tester passed at 3ef3b02; UX/UI passed the real-run screenshots; owner approved them. PR #53 merged as 87f2530 (S8 → done). Retro: `docs/retro/2026-12-04-s8-saved-chats.md`.

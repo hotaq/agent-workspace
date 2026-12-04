@@ -30,8 +30,11 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: 0,
   reporter: process.env.CI ? [["list"], ["github"]] : "list",
-  use: { baseURL: url, trace: "off" },
-  projects: [{ name: "webkit", use: { ...devices["Desktop Safari"] } }],
+  use: { baseURL: url, trace: "off", video: "retain-on-failure" },
+  projects: [
+    { name: "webkit", grepInvert: /@motion/, use: { ...devices["Desktop Safari"] } },
+    { name: "webkit-motion", grep: /@motion/, workers: 1, use: { ...devices["Desktop Safari"], video: { mode: "on", size: { width: 800, height: 460 } } } },
+  ],
   webServer: {
     command: `npx vite build ${flags} --outDir ${out} && npx vite preview ${flags} --outDir ${out} --host 127.0.0.1 --port ${port} --strictPort`,
     url,

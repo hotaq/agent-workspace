@@ -8,7 +8,8 @@ start, requests.jsonl (every request), group (the process group of a running com
 a Stop comes in).
 
 Turn texts: "do work" (activity, then one request of each kind), "ask files <path>" (cards: a scoped write of
-<path> twice, an MCP call twice, an apply_patch of <path>), "slow command", "orphan command" (its shell exits at once,
+<path> twice, an MCP call twice, an apply_patch of <path>), "late request" (requests after the turn ended), "report late",
+"slow command", "orphan command" (its shell exits at once,
 leaving a background job in the group), "tracked command" (the background job leaves the folder, then its shell exits),
 "command during stop" (another command starts as the Stop comes in).
 """
@@ -72,6 +73,20 @@ def ask(rid, method, params):
         if msg.get("id") == rid and "method" not in msg:
             return msg.get("result")
         waiting.append(msg)
+
+
+def collect(ids):
+    """The client's results to the server requests `ids`, in that order (sent together, answered in any order)"""
+    got = {}
+    while len(got) < len(ids):
+        msg = inbox.get()
+        if msg is None:
+            os._exit(0)
+        if msg.get("id") in ids and "method" not in msg:
+            got[msg["id"]] = msg.get("result")
+        else:
+            waiting.append(msg)
+    return [got[i] for i in ids]
 
 
 def reply(req, result):
@@ -217,6 +232,32 @@ def ask_files(tid, turn, path):
     note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "completed", "items": []}})
 
 
+late = []
+
+
+def late_requests(tid, turn):
+    """The turn ends, then requests of it come: a scoped write and an MCP prompt with no turn id (answers kept for
+    "report late")"""
+    note(tid, turn, "item/completed", {"item": {"type": "agentMessage", "id": "a4", "text": "done"}})
+    note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "completed", "items": []}})
+    perms = {"network": None, "fileSystem": {"read": None, "write": None, "entries": [{"path": {"type": "path", "path": os.path.join(threads[tid], "late.txt")}, "access": "write"}]}}
+    send({"id": 300, "method": "item/permissions/requestApproval", "params": {"threadId": tid, "turnId": turn, "itemId": "exec-9", "environmentId": "local",
+                                                                              "startedAtMs": 0, "cwd": threads[tid], "reason": "late", "permissions": perms}})
+    send({"id": 301, "method": "mcpServer/elicitation/request", "params": {"threadId": tid, "turnId": None, "serverName": "demo", "mode": "form", "message": "Allow?",
+                                                                            "requestedSchema": {"type": "object", "properties": {}},
+                                                                            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": "echo", "tool_params": {}}}})
+    late.extend(collect([300, 301]))
+
+
+def report_late(tid, turn):
+    """A scoped write with no turn id during this turn, then the answers to every late request"""
+    perms = {"network": None, "fileSystem": {"read": None, "write": None, "entries": [{"path": {"type": "path", "path": os.path.join(threads[tid], "x.txt")}, "access": "write"}]}}
+    late.append(ask(302, "item/permissions/requestApproval", {"threadId": tid, "turnId": None, "itemId": "exec-8", "environmentId": "local", "startedAtMs": 0,
+                                                              "cwd": threads[tid], "reason": "no turn", "permissions": perms}))
+    note(tid, turn, "item/completed", {"item": {"type": "agentMessage", "id": "a3", "text": json.dumps(late, separators=(",", ":"))}})
+    note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "completed", "items": []}})
+
+
 def start_command(tid, script, name="group"):
     """A real command in a sandbox and its own process group, in the chat's folder, as Codex runs it"""
     child = subprocess.Popen(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/bin/sh", "-c", script], cwd=threads[tid],
@@ -278,6 +319,10 @@ while True:
         reply(req, {"turn": {"id": turn, "status": "inProgress", "items": []}})
         if text.startswith("ask files "):
             ask_files(tid, turn, text[len("ask files "):])
+        elif text == "late request":
+            late_requests(tid, turn)
+        elif text == "report late":
+            report_late(tid, turn)
         elif text in COMMANDS:
             slow_command(tid, turn, COMMANDS[text])
         else:

@@ -34,7 +34,7 @@
 //! turn that is running keeps sending its own events. The chats folder is checked before Codex starts: if it is not
 //! a private empty folder, every command fails with kind `unsafe_folder` and its `path`.
 
-use crate::approvals::{Approvals, CARD_TIMEOUT, Card, Closed, Context, Decision, Outcome};
+use crate::approvals::{Approvals, CARD_TIMEOUT, Card, Closed, Context, Decision};
 use crate::codex::{self, ChatInfo, CodexError, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, Piece, STEER_TIMEOUT, StartHandle, TurnGuard, Turns};
 use crate::workspace::{Activity, Workspace};
 use serde::Serialize;
@@ -225,6 +225,9 @@ pub struct Chats {
     workspace: Option<Arc<Workspace>>,
     /// S10: folder processes being started, so a close can stop them mid-start
     folder_starts: Mutex<Vec<std::sync::Weak<StartHandle>>>,
+    /// Runs once right before a new folder chat is kept (tests: a close in that gap)
+    #[cfg(test)]
+    before_keep: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// How long a card waits for the owner ([`CARD_TIMEOUT`]; shorter in tests)
     card_timeout: Duration,
 }
@@ -294,6 +297,8 @@ impl Chats {
             opens: Mutex::default(),
             workspace: workspace.map(Arc::new),
             folder_starts: Mutex::default(),
+            #[cfg(test)]
+            before_keep: Mutex::default(),
             card_timeout: CARD_TIMEOUT,
         }
     }
@@ -400,6 +405,12 @@ impl Chats {
         if entry.folder.is_some() {
             // its folder process stopped (or the chat was released): it is opened again from the record
             let (chat, _) = self.start_folder(since, |ws, handle| ws.open_chat(&thread, entry.turn.clone(), DEFAULT_TIMEOUT, handle))?;
+            let map = self.chats.lock().unwrap(); // the lock a close takes to close every chat
+            if self.epoch() != since {
+                drop(map);
+                chat.close();
+                return Err(CodexError::Closed);
+            }
             *entry.conv.lock().unwrap() = Some((chat.clone(), since));
             return Ok(chat);
         }
@@ -510,10 +521,11 @@ impl Chats {
                 }
                 let items = items.borrow();
                 let cx = Context { guard: ws.guard(), label, items: &items, reply: conv.replier() };
-                if let Outcome::Card(card) = approvals.request(req, cx) {
+                // a Stop of this turn is decided under the cards' lock: after it, no card is made or shown
+                approvals.request(req, cx, |card| {
                     conv.turns().hold(Instant::now() + self.card_timeout + CARD_GRACE);
-                    on_card(card);
-                }
+                    on_card(card.clone());
+                });
             },
         );
         approvals.end_turn(label);
@@ -530,10 +542,12 @@ impl Chats {
     /// Stop in `entry` for the turn `label` (`None`: whichever runs): also before its conversation is open for the
     /// turn, and before the turn is reserved (see [`Turns`])
     fn stop(&self, entry: &Entry, label: Option<u64>) {
-        if let Some(approvals) = entry.approvals() {
-            approvals.close_all(Closed::Stopped); // the cards first, so Codex is not left waiting on one
-        }
+        let running = entry.turn.running_label();
         Conversation::stop_chat(&entry.turn, label);
+        // then the cards of that turn only (Security/Tester #75): a late Stop of an older turn leaves a newer turn's
+        if let (Some(approvals), Some(stopped)) = (entry.approvals(), label.or(running)) {
+            approvals.stop(stopped);
+        }
     }
 }
 
@@ -600,12 +614,22 @@ impl Chats {
         let approvals = self.approvals_for(&chat, emit);
         let entry = Arc::new(Entry {
             thread: Mutex::new(chat.clone()),
-            conv: Mutex::new(Some((conv, since))),
+            conv: Mutex::new(Some((conv.clone(), since))),
             turn,
             turns: AtomicU64::new(0),
             folder: Some((real.clone(), approvals)),
         });
-        self.chats.lock().unwrap().insert(chat.clone(), entry);
+        #[cfg(test)]
+        if let Some(gap) = self.before_keep.lock().unwrap().take() {
+            gap();
+        }
+        let mut map = self.chats.lock().unwrap();
+        if self.epoch() != since {
+            drop(map);
+            conv.close(); // a close came after it started: it never saw this chat (Tester/Security #75)
+            return Err(ErrorPayload::from(&CodexError::Closed));
+        }
+        map.insert(chat.clone(), entry);
         Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()) })
     }
 
@@ -672,6 +696,11 @@ impl Chats {
             })
             .map_err(in_chat)?;
         let mut map = self.chats.lock().unwrap();
+        if self.epoch() != since {
+            drop(map);
+            conv.close(); // a close came after it started: it never saw this chat (Tester/Security #75)
+            return Err(in_chat(CodexError::Closed));
+        }
         let last_turn = match map.get(chat) {
             Some(entry) => {
                 *entry.conv.lock().unwrap() = Some((conv, since));
@@ -1904,6 +1933,34 @@ mod tests {
         assert_eq!(t.call("chat_close", json!({})), Ok(Value::Null));
         wait_for(&t.events, |e| e.iter().any(|(n, p)| *n == APPROVAL_CLOSED && p["nonce"] == card["nonce"] && p["reason"] == "quit"));
         assert_eq!(send.join().unwrap().unwrap_err()["kind"], "closed");
+        folder.assert_none_running();
+    }
+
+    /// Security #75: requests an ended turn left behind (also an MCP prompt with no turn id) are declined before the
+    /// next turn begins, and a request with no turn id that is no MCP prompt is never this turn's: no card for any
+    #[test]
+    fn requests_left_from_an_earlier_turn_never_become_cards() {
+        let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+        let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+        t.send_in_background(&chat, "late request").join().unwrap().unwrap();
+        std::thread::sleep(Duration::from_millis(200)); // the late requests reach the lane
+        let answer = t.send_in_background(&chat, "report late").join().unwrap().unwrap();
+        let got: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
+        let none = json!({ "permissions": {}, "scope": "turn" });
+        assert_eq!(got, json!([none, { "action": "decline" }, none]));
+        assert!(events_named(&t, APPROVAL).is_empty(), "no card");
+    }
+
+    /// Tester #75: a close that comes after a folder process started but before its chat was kept stops it; the
+    /// command fails `closed` and leaves nothing running
+    #[test]
+    fn a_close_while_a_folder_chat_is_handed_over_stops_its_process() {
+        let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+        let chats = t.app.state::<Arc<Chats>>().inner().clone();
+        let weak = Arc::downgrade(&chats);
+        *chats.before_keep.lock().unwrap() = Some(Box::new(move || weak.upgrade().unwrap().close()));
+        assert_eq!(t.call("chat_new", json!({ "folder": t.project() })).unwrap_err()["kind"], "closed");
+        assert!(chats.chats.lock().unwrap().is_empty());
         folder.assert_none_running();
     }
 

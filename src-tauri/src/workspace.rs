@@ -478,11 +478,38 @@ impl Guard {
         out
     }
 
-    /// The paths of an apply_patch request (`changes[].path` of the matching `fileChange` item), all through
-    /// [`Guard::path`] for write; `None` when any fails (then the request is declined). `grantRoot` is never used.
+    /// The paths of an apply_patch request, all through [`Guard::path`] for write: each `changes[].path` of the
+    /// matching `fileChange` item and, for an update that moves the file, its `kind.move_path` (Security #75: the
+    /// target is written too, and the card shows it). `None` when any fails or a change is not shaped as Codex
+    /// 0.169.0 sends it (then the request is declined). `grantRoot` is never used.
     pub fn patch(&self, changes: &Value) -> Option<Vec<PathBuf>> {
         let changes = changes.as_array().filter(|c| !c.is_empty())?;
-        changes.iter().map(|c| c["path"].as_str().and_then(|p| self.path(p, Access::Write)).map(|g| g.path)).collect()
+        let mut out: Vec<PathBuf> = vec![];
+        let mut add = |raw: &Value| -> Option<()> {
+            let path = self.path(raw.as_str()?, Access::Write)?.path;
+            if !out.contains(&path) {
+                out.push(path);
+            }
+            Some(())
+        };
+        for change in changes {
+            add(&change["path"])?;
+            let kind = &change["kind"];
+            match kind["type"].as_str()? {
+                "add" | "delete" => {}
+                "update" => match &kind["move_path"] {
+                    Value::Null => {}
+                    target => add(target)?,
+                },
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+
+    /// True when every path still passes [`Guard::path`] for write as the same real path (an answer to a card)
+    pub fn still_writable(&self, paths: &[PathBuf]) -> bool {
+        paths.iter().all(|p| self.path(&p.to_string_lossy(), Access::Write).is_some_and(|g| g.path == *p))
     }
 }
 
@@ -1465,10 +1492,32 @@ mod tests {
         let root = Root::new();
         let g = root.guard();
         let (a, b) = (root.project().join("a.rs"), root.project().join(".env"));
-        assert_eq!(g.patch(&json!([{ "path": a }])), Some(vec![a.clone()]));
-        assert_eq!(g.patch(&json!([{ "path": a }, { "path": b }])), None);
+        let add = json!({ "type": "add" });
+        assert_eq!(g.patch(&json!([{ "path": a, "kind": add }])), Some(vec![a.clone()]));
+        assert_eq!(g.patch(&json!([{ "path": a, "kind": add }, { "path": b, "kind": add }])), None);
         assert_eq!(g.patch(&json!([])), None);
         assert_eq!(g.patch(&json!(null)), None);
+        // Security #75: an update that moves the file is checked (and shown) at its target too
+        let moved = root.project().join("b.rs");
+        let to = |target: &Value| json!([{ "path": a, "kind": { "type": "update", "move_path": target } }]);
+        assert_eq!(g.patch(&to(&json!(moved))), Some(vec![a.clone(), moved.clone()]));
+        assert_eq!(g.patch(&to(&json!(a))), Some(vec![a.clone()]), "the same path once");
+        assert_eq!(g.patch(&to(&Value::Null)), Some(vec![a.clone()]));
+        for refused in [
+            json!(b),
+            json!(root.project().join(".git/hooks/pre-commit")),
+            json!(root.0.join("home/.ssh/authorized_keys")),
+            json!("/etc/hosts"),
+            json!("relative.rs"),
+            json!(7),
+        ] {
+            assert_eq!(g.patch(&to(&refused)), None, "{refused}");
+        }
+        // only the kinds Codex 0.169.0 sends
+        for kind in [json!(null), json!({}), json!({ "type": "rename", "move_path": moved }), json!("add")] {
+            assert_eq!(g.patch(&json!([{ "path": a, "kind": kind }])), None, "{kind}");
+        }
+        assert!(g.still_writable(&[a.clone(), moved.clone()]) && !g.still_writable(&[a.clone(), b.clone()]));
     }
 
     // ---- activity ----

@@ -144,6 +144,18 @@ struct State {
     files: HashSet<Grant>,
     /// "Allow for this chat": exact `(server, tool, raw arguments)`
     tools: HashSet<(String, String, String)>,
+    /// Turns up to this label were stopped: their requests are declined, with no card (Security #75: decided under
+    /// the same lock a card is made under, so no card comes after a Stop)
+    stopped_upto: u64,
+}
+
+/// The "no" for a forwarded request that gets no card (a stopped turn's)
+fn refusal(method: Option<&str>) -> Value {
+    match method {
+        Some("item/permissions/requestApproval") => grant_answer(&[]),
+        Some("mcpServer/elicitation/request") => json!({ "action": "decline" }),
+        _ => json!({ "decision": "decline" }),
+    }
 }
 
 /// Where a request came from: the chat's filter, its running turn, and the `fileChange` items that turn has shown
@@ -184,11 +196,16 @@ impl Approvals {
         Arc::new(Self { chat: chat.to_owned(), timeout, state: Mutex::default(), on_closed: Box::new(on_closed) })
     }
 
-    /// A forwarded request of the running turn: answered now, or a card (its timer starts now)
-    pub fn request(self: &Arc<Self>, msg: &Value, cx: Context<'_>) -> Outcome {
+    /// A forwarded request of the running turn: answered now, or a card (its timer starts now). `on_card` gets the
+    /// card while the lock is held, so a Stop or close that comes next closes it after the screen was told of it.
+    pub fn request(self: &Arc<Self>, msg: &Value, cx: Context<'_>, on_card: impl FnOnce(&Card)) -> Outcome {
         let p = &msg["params"];
         let id = msg["id"].clone();
         let mut st = self.state.lock().unwrap();
+        if cx.label <= st.stopped_upto {
+            cx.reply.reply(&id, refusal(msg["method"].as_str())); // its turn was stopped: no card, no "Allow for this chat"
+            return Outcome::Answered;
+        }
         let (asked, ask) = match msg["method"].as_str() {
             Some("item/permissions/requestApproval") => {
                 let grants = cx.guard.grants(&p["permissions"]);
@@ -238,6 +255,9 @@ impl Approvals {
             return Outcome::Answered;
         };
         st.pending.insert(nonce.clone(), Pending { id, label: cx.label, asked, reply: cx.reply });
+        let expires_in_ms = u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX);
+        let card = Card { chat: self.chat.clone(), turn: cx.label, nonce: nonce.clone(), ask, expires_in_ms };
+        on_card(&card);
         drop(st);
         let (weak, timer_nonce, timeout) = (Arc::downgrade(self), nonce.clone(), self.timeout);
         std::thread::spawn(move || {
@@ -246,8 +266,7 @@ impl Approvals {
                 approvals.close(&timer_nonce, Closed::Timeout);
             }
         });
-        let expires_in_ms = u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX);
-        Outcome::Card(Card { chat: self.chat.clone(), turn: cx.label, nonce, ask, expires_in_ms })
+        Outcome::Card(card)
     }
 
     /// The owner's answer to the card `nonce` of turn `label`; `false` when no such card waits (answered, closed, or
@@ -272,8 +291,7 @@ impl Approvals {
                 grant_answer(&still)
             }
             Asked::Patch(paths) => {
-                let raw: Vec<Value> = paths.iter().map(|p| json!({ "path": p })).collect();
-                if guard.patch(&Value::Array(raw)).as_ref() != Some(paths) {
+                if !guard.still_writable(paths) {
                     pending.asked.decline()
                 } else {
                     if decision == Decision::Chat {
@@ -304,7 +322,23 @@ impl Approvals {
         }
     }
 
-    /// Declines every waiting card (Stop, release, quit)
+    /// Stop of turn `label`: its waiting cards (and any older turn's) are declined, and every later request of it
+    /// is declined with no card. A newer turn's cards stay (a late Stop of an older turn).
+    pub fn stop(&self, label: u64) {
+        let stopped: Vec<(String, Pending)> = {
+            let mut st = self.state.lock().unwrap();
+            st.stopped_upto = st.stopped_upto.max(label);
+            let nonces: Vec<String> = st.pending.iter().filter(|(_, p)| p.label <= label).map(|(n, _)| n.clone()).collect();
+            nonces.into_iter().filter_map(|n| st.pending.remove(&n).map(|p| (n, p))).collect()
+        };
+        for (nonce, p) in stopped {
+            let label = p.label;
+            p.decline();
+            (self.on_closed)(&nonce, label, Closed::Stopped);
+        }
+    }
+
+    /// Declines every waiting card (release, quit)
     pub fn close_all(&self, why: Closed) {
         let pending: Vec<(String, Pending)> = self.state.lock().unwrap().pending.drain().collect();
         for (nonce, p) in pending {
@@ -376,8 +410,13 @@ mod tests {
     }
 
     fn ask(a: &Arc<Approvals>, root: &Root, msg: Value, items: &HashMap<String, Value>) -> (Outcome, Kept) {
+        ask_in(a, root, msg, items, 1)
+    }
+
+    /// [`ask`] for the turn `label`
+    fn ask_in(a: &Arc<Approvals>, root: &Root, msg: Value, items: &HashMap<String, Value>, label: u64) -> (Outcome, Kept) {
         let (reply, kept) = Replier::kept();
-        (a.request(&msg, Context { guard: root.guard(), label: 1, items, reply }), kept)
+        (a.request(&msg, Context { guard: root.guard(), label, items, reply }, |_| {}), kept)
     }
 
     fn files(id: u64, paths: &[(&Path, &str)]) -> Value {
@@ -503,6 +542,55 @@ mod tests {
         assert_eq!((again, only(&kept)), (Outcome::Answered, json!({ "decision": "accept" })), "the same file, allowed for this chat");
     }
 
+    /// Security #75: an apply_patch that moves a file shows and checks its target; "Allow for this chat" on the
+    /// source alone never accepts the move; a refused target is declined with no card
+    #[test]
+    fn a_patch_that_moves_a_file_needs_its_target_to_pass_too() {
+        let root = Root::new();
+        let (a, _) = approvals(CARD_TIMEOUT);
+        let patch = |id: u64| json!({ "id": id, "method": "item/fileChange/requestApproval", "params": { "threadId": "t", "turnId": "u1", "itemId": "f1", "reason": null, "grantRoot": null } });
+        let moving = |target: Value| HashMap::from([("f1".to_owned(), json!({ "type": "fileChange", "id": "f1", "changes": [{ "path": root.file("a.rs"), "kind": { "type": "update", "move_path": target }, "diff": "-x\n+y\n" }] }))]);
+        // the source alone is allowed for this chat
+        let (outcome, _) = ask(&a, &root, patch(1), &moving(Value::Null));
+        assert!(a.answer(&card(outcome).nonce, 1, Decision::Chat, root.guard()));
+        for refused in [json!(root.file(".env")), json!(root.file(".git/hooks/pre-commit")), json!(root.0.join("home/.ssh/authorized_keys")), json!("/etc/hosts")] {
+            let (outcome, kept) = ask(&a, &root, patch(2), &moving(refused.clone()));
+            assert_eq!((outcome, only(&kept)), (Outcome::Answered, json!({ "decision": "decline" })), "{refused}");
+        }
+        let (outcome, kept) = ask(&a, &root, patch(3), &moving(json!(root.file("b.rs"))));
+        let c = card(outcome);
+        assert!(kept.lock().unwrap().is_empty(), "a card, not the source's Allow for this chat");
+        assert_eq!(c.ask, Ask::Patch { reason: None, paths: vec![root.file("a.rs"), root.file("b.rs")], diff: "-x\n+y\n".into() });
+        std::os::unix::fs::symlink("/etc/hosts", root.file("b.rs")).unwrap(); // the target swapped while the card waited
+        assert!(a.answer(&c.nonce, 1, Decision::Chat, root.guard()));
+        assert_eq!(only(&kept), json!({ "decision": "decline" }));
+    }
+
+    /// Security/Tester #75: a Stop closes its own turn's cards only, and its turn gets no card after it (decided under
+    /// the cards' lock); a late Stop of an older turn leaves the newer turn's card
+    #[test]
+    fn a_stop_closes_its_turns_cards_and_no_card_comes_after_it() {
+        let root = Root::new();
+        let (a, seen) = approvals(CARD_TIMEOUT);
+        let (newer, kept) = ask_in(&a, &root, tool(1, json!({})), &HashMap::new(), 2);
+        let newer = card(newer);
+        a.stop(1); // late, for turn 1
+        assert!(kept.lock().unwrap().is_empty() && seen.lock().unwrap().is_empty() && a.waiting() == 1, "turn 2's card stays");
+        let (late, late_kept) = ask_in(&a, &root, files(2, &[(&root.file("out.txt"), "write")]), &HashMap::new(), 1);
+        assert_eq!((late, only(&late_kept)), (Outcome::Answered, grant_answer(&[])), "turn 1 was stopped: no card");
+        a.stop(2);
+        assert_eq!(only(&kept), json!({ "action": "decline" }));
+        assert_eq!(*seen.lock().unwrap(), [(newer.nonce.clone(), 2, Closed::Stopped)]);
+        // every later request of turn 2 is declined, also one "Allow for this chat" would have answered
+        let mut shown = 0;
+        let (reply, kept) = Replier::kept();
+        let after = a.request(&tool(3, json!({})), Context { guard: root.guard(), label: 2, items: &HashMap::new(), reply }, |_| shown += 1);
+        assert_eq!((after, only(&kept), shown), (Outcome::Answered, json!({ "action": "decline" }), 0));
+        assert!(!a.answer(&newer.nonce, 2, Decision::Once, root.guard()));
+        // turn 3 asks as usual
+        assert!(matches!(ask_in(&a, &root, tool(4, json!({})), &HashMap::new(), 3).0, Outcome::Card(_)));
+    }
+
     #[test]
     fn a_card_is_taken_once_by_its_nonce_and_turn() {
         let root = Root::new();
@@ -537,7 +625,11 @@ mod tests {
             let (a, seen) = approvals(CARD_TIMEOUT);
             let (one, k1) = ask(&a, &root, files(1, &[(&root.file("out.txt"), "write")]), &HashMap::new());
             let (two, k2) = ask(&a, &root, tool(2, json!({})), &HashMap::new());
-            if why == Closed::Ended { a.end_turn(1) } else { a.close_all(why) }
+            match why {
+                Closed::Ended => a.end_turn(1),
+                Closed::Stopped => a.stop(1),
+                _ => a.close_all(why),
+            }
             assert_eq!((only(&k1), only(&k2)), (grant_answer(&[]), json!({ "action": "decline" })), "{why:?}");
             let mut closed: Vec<String> = seen.lock().unwrap().iter().map(|(n, t, w)| { assert_eq!((*t, *w), (1, why)); n.clone() }).collect();
             let mut nonces = vec![card(one).nonce, card(two).nonce];

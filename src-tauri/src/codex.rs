@@ -298,6 +298,12 @@ impl Turns {
         }
     }
 
+    /// The label of the turn that is reserved or running, if any
+    pub fn running_label(&self) -> Option<u64> {
+        let t = self.state.lock().unwrap();
+        (t.running != 0).then_some(t.label)
+    }
+
     /// For a chat known to be saved (it was in the list)
     pub fn mark_saved(&self) {
         self.state.lock().unwrap().saved = true;
@@ -563,6 +569,12 @@ impl Conversation {
             }
             t.sent = true;
             t.route = Some((self.proc.clone(), self.thread_id.clone()));
+        }
+        // whatever an earlier turn left in the lane is not this turn's: its requests are declined (Security #75)
+        while let Ok(old) = lane.lines.try_recv() {
+            if old.get("id").is_some() && old.get("method").is_some() {
+                self.decline_request(&old);
+            }
         }
         let until = || self.turns.until();
         let result = (|| {
@@ -1443,8 +1455,10 @@ impl Lane {
             let params = &msg["params"];
             let this_turn = params["turnId"] == turn_id || params["turn"]["id"] == turn_id;
             if msg.get("id").is_some() {
-                // S10: a forwarded server request; an MCP prompt may come without a turn id (it is this turn's)
-                on_request(&msg, this_turn || params["turnId"].is_null());
+                // S10: a forwarded server request. Only an MCP prompt may come without a turn id (`turnId` is optional
+                // in its schema): it is this turn's, as the lane was emptied before the turn began.
+                let mcp_prompt = msg["method"] == "mcpServer/elicitation/request" && params["turnId"].is_null();
+                on_request(&msg, this_turn || mcp_prompt);
                 continue;
             }
             match msg["method"].as_str() {

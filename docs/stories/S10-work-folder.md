@@ -361,5 +361,13 @@ Setup:
   - **Approvals** (`src-tauri/src/approvals.rs`):
     - Cards for scoped grants, apply_patch and MCP calls. Each has a nonce plus its turn and is taken once.
     - Rule 8's filter runs again at the answer. "Allow for this chat" matches exact `(path, access)` or `(server, tool, raw arguments)`.
-    - Cards decline after 300 s, and on Stop, release, quit and turn end. Requests after a Stop are declined with no card.
-  - **Stop:** a 20 ms tracker records every command group, so a group whose leader exited is still ended. Groups adopted by launchd are found by their working folder. A stopped turn's end looks again, and close pauses Codex before ending its commands.
+    - Cards decline after 300 s, on release, quit and turn end, and on Stop of their own turn only. After a Stop, that turn's requests are declined with no card (decided under the cards' lock).
+    - An apply_patch that moves a file shows its target, and the target passes the filter too. Only `add`, `delete` and `update` changes are accepted.
+    - Requests left from an earlier turn are declined before the next turn starts. Only an MCP prompt may come without a turn id.
+  - **Stop:**
+    - A kqueue fork notice records every process the folder process starts (about 0.005% of one core per idle chat). A group whose leader exited first is still ended.
+    - A chat ends only groups its own Codex started, so another chat in the same folder is never touched.
+    - A per-turn Stop pauses Codex while it lists and signals the groups. Close pauses it for good.
+  - **Limits:**
+    - A command's child that starts a new session (`setsid`) is not tracked. It stays in the sandbox.
+    - The TOCTOU note from 2a stands.

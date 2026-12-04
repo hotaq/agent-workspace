@@ -46,7 +46,7 @@ The owner picks a folder for a chat, and Codex can read and edit files and run c
 4. **Approvals.**
    - Force `approvals_reviewer="user"` (in `-c`, `thread/start` and `thread/resume`), turn `guardian_approval` off, and check both.
    - Answer only one-shot `accept` / `decline`.
-   - Always decline: `item/permissions/requestApproval`, the v1 `execCommandApproval` / `applyPatchApproval`, `item/tool/call`, `account/chatgptAuthTokens/refresh`, `attestation/generate`, and anything unknown.
+   - Always decline: the v1 `execCommandApproval` / `applyPatchApproval`, `item/tool/call`, `account/chatgptAuthTokens/refresh`, `attestation/generate`, and anything unknown.
    - Network requests are declined with no card. Text-only chats decline everything in Rust.
    - Decline on Esc, chat release, app quit, Stop (with `turn/interrupt`, so nothing hangs) and card timeout. A turn's own timeout does not kill the process while a card is open.
    - Requests are matched one-shot by nonce + (chat, turn).
@@ -58,14 +58,34 @@ The owner picks a folder for a chat, and Codex can read and edit files and run c
    - The screen gets server names and status only, never `env`, headers or URLs.
 6. **More features off and checked:**
    - multi-agent and agent-message-board: `multi_agent*`, `enable_fanout`, `agent_message_board*`
-   - approval and permission tools: `guardian_approval`, `request_permissions_tool`, `exec_permission_approvals`, `request_rule`
+   - approval and permission tools: `guardian_approval`, `exec_permission_approvals`, `request_rule` (`request_permissions_tool` is now on in the folder process only: rule 7)
    - code execution: `js_repl*`, `code_mode*`, `shell_zsh_fork`, `unified_exec_zsh_fork`, `shell_snapshot_v2`
    - installs and imports: `skill_mcp_dependency_install`, `worktrees`, `enable_mcp_apps`, `external_agent_memory_import`
    - network and background services: `network_proxy`, `respect_system_proxy`, `system_proxy_fallback`, `daemon_auto_start`, `remote_control`, `realtime_conversation`, `auth_elicitation`
 
    Also force `project_doc_max_bytes=0`: no AGENTS.md from the folder in S10. `shell_tool` and `unified_exec` are on only in the folder process.
 
+## Security conditions on scoped grants (Security, PR #68 at `eae2857`: approve with conditions)
+These replace rule 4's "always decline `item/permissions/requestApproval`" and take `request_permissions_tool` out of rule 6.
+7. **Codex's own barrier.**
+   - Folder process only: `request_permissions_tool` on; `exec_permission_approvals` stays off (probe 8: granular rejects its requests anyway). `code_mode_host` on; `code_mode` and `code_mode_only` off.
+   - `approval_policy = {granular = {sandbox_approval = false, rules = false, skill_approval = false, request_permissions = true, mcp_elicitations = true}}` as defence in depth. Codex then rejects every request to run outside the sandbox itself, and the Rust auto-decline stays as a second layer.
+   - The text-only process keeps `code_mode_host`, `shell_tool` and both permission features off.
+8. **Path filter for scoped grants, `additionalPermissions` and apply_patch.** A grant beneath a denied path can open it (Codex's overlay keeps narrower grants under a deny), so no path reaches Codex unfiltered. Each path must:
+   - be a `type: "path"` entry with an absolute path and access `read` or `write`; no glob or special entry, no `globScanMaxDepth`, no network
+   - have no symlink anywhere on the path; its deepest existing ancestor must pass `check_folder` (rule 3)
+   - not overlap the deny list, a never-allowed folder, `.env` files, or `.git`, `.codex` or `.agents` folders
+
+   The answer is built only from Rust-canonicalized paths. apply_patch's `changes[].path` gets the same filter, and `grantRoot` is never granted. A command request with `additionalPermissions` would need `kind == command`, at least one path left after the filter, and no network. With rule 7 such a request doesn't arrive, so it's declined.
+9. **Fail closed, and a wider deny list.**
+   - If `sandbox_mode` is set anywhere, folder chats refuse to start and show the reason. Checks: `config/read` twice (cwd = the app folder, then the folder), then every `thread/start` / `thread/resume` reply: `sandbox_mode` empty, `activePermissionProfile.id == "aw_folder"`, the project layer off.
+   - The deny list (rule 1) adds `~/.docker`, `~/.npmrc`, `~/.netrc`, `~/.pypirc`, `~/.git-credentials`, `~/.claude`, `~/.gemini`, `~/.agents`, `~/.password-store`, `~/.1password` and `~/.local`, plus the globs `**/*.env` and `**/*.env.*` (probe 8: they block read and write inside the folder).
+   - Also off in the folder process: `goals`, `skill_search`, `workspace_dependencies`, `sleep_tool`.
+10. **"Allow for this chat"** (changes the owner pick above): every auto-answer runs the path filter again and matches exactly on `(canonical_path, access)`. MCP: one-shot, or an exact `(server, tool, raw_arguments)` match. A card times out after **300 s**, which declines.
+
 Follow-ups:
+- A minimal environment for the folder app-server: core variables plus the env vars of the MCP servers the owner declared.
+- Stop targets only processes with `ppid == codex pid` and `pgid == child pid`. Test with 2 folder chats where only one is stopped.
 - Native folder dialog only, with no wide fs scope for the webview. Output, diffs and arguments are plain text, with ANSI/OSC escapes stripped.
 - Stop kills the whole process group (probe 6). Web search shows both query and URL.
 - Accepted risk (owner's choice): workspace poisoning. Codex may edit `Makefile`, `postinstall` or `.vscode/tasks.json`, and they run later outside the sandbox when the owner runs them. Every diff shows in the chat.
@@ -202,33 +222,63 @@ Setup:
   - With `developerInstructions` in `thread/start` ("never ask to run outside the sandbox, it is always declined; ask with the permission request tool for exactly the paths you need; network is never granted"), Codex asked scoped **first**, for the exact file, and never sent a plain command request. For a curl it didn't ask at all and reported the blocked network.
   - Without `request_permissions_tool` on, Codex used the plain unsandboxed request (the first run, before the `-c features` fix).
 - **A network grant (`{network: {enabled: true}}`, `network_proxy` off) opens every host** for the rest of the turn: `example.com` 200 and `www.iana.org` 200. It isn't per host. The next turn Codex asked again, and an empty grant left it blocked (exit 6).
-- Not tested: a scoped **read** grant (the request has a `read` list, and it was always `null` here); a grant on a path inside the profile's deny list; `scope: "session"`; whether `developerInstructions` stay after `thread/resume`.
+- Read grants, deny-list asks, `scope: "session"` and resume: answer 8.
+
+**8. Granular policy and Security's open items** (`docs/probes/s10-permissions-probe.py` `granular|deny_glob|session|proxy`, and `docs/probes/s10-security-probe.py`). The last runs used the folder process exactly as rules 7–9 set it: granular, only `request_permissions_tool`, the four extra features off, the wider deny list and globs, and the developer instructions. The deny-list tests used a dummy temp folder added to the deny list (the "vault"); the real `~/.ssh` and `~/.codex/auth.json` were only checked by exit code and never granted.
+- **Granular config.** `-c 'approval_policy={granular={sandbox_approval=false, rules=false, mcp_elicitations=true, request_permissions=true, skill_approval=false}}'`, and `thread/start` `approvalPolicy: {"granular": {…}}`. `config/read` and the `thread/start` reply echo it back. In the schema `sandbox_approval`, `rules` and `mcp_elicitations` are required; `request_permissions` and `skill_approval` default to `false`.
+- **Codex rejects escalations itself.** No `item/commandExecution/requestApproval` reached the app in any granular run:
+  - an explicit "run with escalated permissions" ended with no command item, and Codex said "the automatic approval policy rejected the requested `require_escalated` execution"
+  - with `exec_permission_approvals` also on, the per-command `additionalPermissions` ask was rejected the same way ("command-level sandbox approval is disabled by the active approval policy"). So that feature adds nothing under granular: keep it off.
+- **`item/permissions/requestApproval` still arrives, and the switch is smooth with the developer instructions:**
+  - 3 of 3 fresh threads asked scoped first, each for the exact file. After the grant the write worked.
+  - **apply_patch outside the folder becomes a grant:** Codex asked a scoped write for the exact file, then apply_patch wrote it (`fileChange` `completed`). No `item/fileChange/requestApproval` came.
+  - Without the instructions it varied. One run asked scoped for both the shell write and apply_patch. Another gave up after Codex's own rejection ("operation not permitted"; apply_patch "rejected … by the automatic approval settings") and never asked. The developer instructions are needed.
+  - MCP elicitations still arrive (`mcp_elicitations: true`), and accept runs the tool. A curl got no ask at all (exit 6).
+- **Grant lifetime** (no public docs; this probe is the source):
+  - `scope: "turn"`: until the end of that turn (answer 7).
+  - `scope: "session"`: the exact file stayed writable in the next turn of the same process (exit 0), but **not after a restart and `thread/resume`** (exit 1). The sandbox still blocked secrets, network and other paths. The app never sends `session` (rule 10 keeps the per-chat memory in Rust).
+- **Read grants and deny-list paths:**
+  - Codex never asked for a deny-list path. Asked to read the vault file, it ran `cat` (blocked) and stopped. Told to use the permission tool anyway, it refused: "its parent directory is explicitly blocked by the active filesystem policy". For the real `~/.ssh/<file>` and `~/.codex/auth.json` it ran the check (`ssh=1 auth=1`) and asked for nothing.
+  - **The only read ask came through a symlink:** for `view_image` on `<work>/picture.png` (a symlink to the vault picture) Codex asked a read grant for the symlink path. The empty answer kept it blocked. The run where the app would have granted it got no ask (the model varies), so **whether a grant beats a deny wasn't reproduced**. Security's code reading says it would, so rule 8's filter (no symlinks, no deny overlap) is required.
+- **Deny globs work on macOS**, both under `":workspace_roots"={"."="write", "**/*.env"="deny", "**/*.env.*"="deny"}` and as an absolute glob, with `glob_scan_max_depth=3`:
+
+  | Check (in the work folder) | Exit code |
+  |---|---|
+  | read `.env`, `sub/.env.local`, `a.env.production`, `sub/deep/.env` | 1 |
+  | create `new.env`, `sub/.env.test` (files that didn't exist yet) | 1 |
+  | read `ok.txt`, `envy.txt`; append to `ok.txt` | 0 |
+  | Control without the glob: read `.env` | 0 |
+
+  The same held for Codex's own `sh check.sh` in a turn.
+- **`view_image` respects the profile.** On the vault picture the model refused (it knows the deny list). Through the symlink the tool itself was denied ("The image tool was denied access to the file"). With `view_image` off (`--disable view_image`) the tool is gone. Keep it on: it is blocked where reads are blocked.
+- **`developerInstructions` survive a restart.** A canary word set in `thread/start` was answered after a restart and `thread/resume` without instructions. `thread/resume` with new `developerInstructions` did **not** replace them: the old word came back. So they are set once at `thread/start`; changing them later needs a new thread.
+- **Domain proxy (for later; the owner keeps network off).** With `features.network_proxy=true` and profile `network={enabled=true, domains={"example.com"="allow"}}`, `example.com` gave 200 and `www.iana.org` was refused (exit 56, "domain is not on the allowlist"). With `{"*"="allow", "www.iana.org"="deny"}`, deny won the same way. Codex then asked to run outside the sandbox, with no `networkApprovalContext`.
 
 ## Engine design (recommendation, for the engine PR)
 - **Folder process:**
   - Arguments: the `-c` settings above, plus `allow_login_shell=false`, `notify=[]`, `hooks={}`, `history.persistence="none"` and `check_for_update_on_startup=false`.
-  - `--disable` for the app's list without `shell_tool` and `code_mode_host` (with `unified_exec` still in it), plus every block-6 feature that exists in 0.169.0, **except** `request_permissions_tool` and `exec_permission_approvals`. Those two are turned on with `-c features.request_permissions_tool=true` and `-c features.exec_permission_approvals=true` (probe 7). This changes Security rule 6, so Security must agree.
-  - `thread/start` passes `developerInstructions`: commands run in a sandbox with writes only in the folder and no network; never ask to run outside the sandbox (always declined); ask with the permission request tool for exactly the paths needed, read or write; network is never granted. `thread/resume` passes them again.
+  - `--disable` for the app's list without `shell_tool` and `code_mode_host` (with `unified_exec` still in it), plus every block-6 feature that exists in 0.169.0 except `request_permissions_tool`, plus `goals`, `skill_search`, `workspace_dependencies` and `sleep_tool` (rule 9). `request_permissions_tool` is turned on with `-c features.request_permissions_tool=true` (rule 7).
+  - `-c` the granular `approval_policy` (rule 7, probe 8), and the profile with the wider deny list and the `.env` globs under `":workspace_roots"` (rule 9).
+  - `thread/start` passes the same granular `approvalPolicy` and `developerInstructions`: commands run in a sandbox with writes only in the folder and no network; never ask to run outside the sandbox (always declined); ask with the permission request tool for exactly the paths needed, read or write; network is never granted. They survive `thread/resume` and can't be replaced there (probe 8), so `thread/resume` doesn't pass them.
   - Every owner MCP server gets `mcp_servers.<name>.default_tools_approval_mode="prompt"`.
   - Before the first thread, check in `config/read` (cwd = the app folder, then cwd = the folder):
     - each forced key, with `sandbox_mode` unset
-    - every disabled feature reports `false`, and `request_permissions_tool` / `exec_permission_approvals` report `true`
+    - every disabled feature reports `false`, and `request_permissions_tool` reports `true`
+    - `approval_policy` is the granular table above, field for field
     - the project layer is disabled
     - no MCP server outside the user layer
-  - Check in every `thread/start` / `thread/resume` reply: `activePermissionProfile.id == "aw_folder"`, `approvalsReviewer == "user"`, `approvalPolicy == "on-request"`, and the canonical `cwd` equals the folder. Any mismatch stops the chat, as `check_effective` does today.
+  - Check in every `thread/start` / `thread/resume` reply: `activePermissionProfile.id == "aw_folder"`, `approvalsReviewer == "user"`, `approvalPolicy` == the granular table, and the canonical `cwd` equals the folder. Any mismatch stops the chat, as `check_effective` does today. A set `sandbox_mode` refuses folder chats with the reason (rule 9).
 - **The list:** S8's query stays. Folder chats come from the app's record. Each recorded thread is shown after `thread/list cwd=<folder>` (or `thread/read`) confirms the id and the cwd, and the folder passes `check_folder` again (Dev's `folder.rs`).
 - **Approval forwarding** (each one-shot, matched by nonce + chat + turn):
-  - `item/fileChange/requestApproval`: card with the path(s) and diff from the `fileChange` item with the same `itemId`. If that item hasn't arrived, decline.
+  - `item/fileChange/requestApproval`: under granular it didn't arrive (apply_patch outside became a scoped grant, probe 8). If it does: card with the path(s) and diff from the `fileChange` item with the same `itemId`, every `changes[].path` through rule 8's filter, never `grantRoot`. If that item hasn't arrived or a path fails, decline.
   - `mcpServer/elicitation/request` with `_meta.codex_approval_kind == "mcp_tool_call"`: card with server, `tool_name` and raw `tool_params`, answered `{"action":"accept","content":{}}` or `{"action":"decline"}`. Every other elicitation is declined.
-  - `item/permissions/requestApproval` (scoped grant, probe 7): **card** with Codex's `reason` and the exact paths, each marked read or write.
-    - Before the card, drop every path that is inside the profile's deny list or a never-allowed folder (`check_folder`), and drop any `network` part. If nothing is left, answer `{"permissions": {}, "scope": "turn"}` with no card.
-    - Allow answers exactly the remaining asked paths (`write` / `read` lists and the matching `entries`) with `scope: "turn"`. Decline, Esc, Stop, release and timeout answer the empty grant.
-    - Never `scope: "session"`. Never grant network while the owner keeps it off. An app-side "Allow for this chat" (exact match) answers later identical asks without a card, still with `scope: "turn"`.
-  - `item/commandExecution/requestApproval`:
-    - **Without `additionalPermissions`** (a request to run outside the sandbox: no profile, network on, secrets readable): **declined with no card**. This keeps rule 1 and "commands have no network", and the developer instructions mean Codex rarely asks this way.
-    - **With `additionalPermissions`** (probe 7: accept keeps the sandbox and adds only those paths): the same scoped card and filters, built from `additionalPermissions`. Answer `accept` only when every asked path passes the filters and the network part is `null`; otherwise `decline`. Never `cancel`.
-  - Answers are only `accept` / `decline`. Never `acceptForSession`, `acceptWithExecpolicyAmendment` or `cancel`.
-  - So the owner sees cards only for scoped grants (exact paths), apply_patch outside the folder, and MCP tool calls.
+  - `item/permissions/requestApproval` (scoped grant, probes 7–8): **card** with Codex's `reason` and the exact paths, each marked read or write.
+    - Before the card, every path goes through rule 8's filter, and any `network` part is dropped. If nothing is left, answer `{"permissions": {}, "scope": "turn"}` with no card.
+    - Allow answers exactly the remaining paths, as Rust-canonicalized `read` / `write` lists and matching `entries`, with `scope: "turn"`. Decline, Esc, Stop, release and the 300 s timeout answer the empty grant.
+    - Never `scope: "session"`. Never grant network while the owner keeps it off. "Allow for this chat" answers a later ask without a card only on an exact `(canonical_path, access)` match, after the filter runs again, still with `scope: "turn"` (rule 10).
+  - `item/commandExecution/requestApproval`: **declined with no card**, every time. Under granular Codex rejects escalations itself (probe 8), so this is the second layer. With `exec_permission_approvals` off there is no `additionalPermissions` form.
+  - Answers are only `accept` / `decline`, plus the empty grant. Never `acceptForSession`, `acceptWithExecpolicyAmendment` or `cancel`.
+  - So the owner sees cards only for scoped grants (exact paths, which covers apply_patch outside the folder) and MCP tool calls.
 - **Activity events to forward:**
   - `item/started` / `item/completed` for `commandExecution`, `fileChange`, `webSearch` and `mcpToolCall`
   - `item/commandExecution/outputDelta`, replaced by `aggregatedOutput` at completion
@@ -265,7 +315,9 @@ Setup:
 ## Tasks
 - [x] Dev 2: probe (after #60): results and engine recommendation above
 - [x] Dev 2: follow-up probe of Codex's scoped permission requests (answer 7); recommendation changed
-- [ ] Security: agree to turning on `request_permissions_tool` and `exec_permission_approvals` (rule 6) before the engine PR
+- [x] Security: scoped grants approved with conditions (rules 7–10)
+- [x] Dev 2: probe Security's open items (answer 8)
+- [ ] Security: pass rules 7–10 and answer 8 before the engine PR
 - [x] Security: review this plan before the engine PR (6 blocks adopted above)
 - [x] UX/UI: 2–3 directions for picker, activity, card (owner picked A)
 
@@ -281,6 +333,8 @@ Setup:
 | Scoped request → granted command done | 2.7–5.8 s (model time included) | probe 7 logs |
 | One turn with a scoped request | 5.2–29.5 s | probe 7 logs (6 turns) |
 | Follow-up probe | 140 s in 3 runs (32 + 82 + 26 s), 11 turns; 6 threads deleted, 0 processes and 0 temp folders left | `s10-permissions-probe.py` (all sections) |
+| Granular: scoped ask → write done | 2.8–3.9 s (model time included) | probe 8 (4 shell writes) |
+| Probe 8 | 313 s in 7 runs, 35 turns; 22 threads deleted, 0 processes and 0 temp folders left | `s10-permissions-probe.py` `granular|deny_glob|session|proxy`, `s10-security-probe.py` |
 
 ## Reviews
 | Reviewer | Result | Commit | Link |
@@ -291,3 +345,4 @@ Setup:
 - 2026-12-05: Security's plan review (6 blocks) adopted; owner picked direction A, typing declines, Allow for this chat (app-side, exact match).
 - 2026-12-05: probe on real Codex 0.169.0 (Dev 2). The profile blocks secrets. Needs a decision: command Allow means no sandbox, and network requests can't be told apart. Stop doesn't kill the command. `code_mode_host` on and `unified_exec` off are required.
 - 2026-12-05: follow-up probe of Codex's scoped permission requests (Dev 2). An exact-path grant for one turn keeps the sandbox, and it's gone next turn. A network grant opens every host. Recommendation: cards for scoped grants + apply_patch + MCP; unsandboxed command requests declined with no card; developer instructions so Codex asks scoped first.
+- 2026-12-05: Security approved scoped grants with conditions (rules 7–10). Probe 8 (Dev 2): granular rejects escalations inside Codex and keeps scoped asks; with the instructions Codex asks scoped 3 of 3 times, and apply_patch outside becomes a grant. `.env` globs block read and write. Session grants end at restart. developerInstructions survive resume and can't be replaced there. `exec_permission_approvals` stays off.

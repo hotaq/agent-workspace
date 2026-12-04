@@ -299,3 +299,20 @@ test("overlay title bar at 420 px: the lights stay clear with the drawer closed 
   await expect(page.locator("section.pane:not([hidden]) header .list-toggle")).toBeFocused(); // inert is gone first
   expect(await page.locator("section.pane:not([hidden])").evaluate((p) => (p as HTMLElement).inert)).toBe(false);
 });
+
+test("420 px: picking the chat that is still opening (⌘F + Enter) or the scrim never leaves focus on the page (Tester, #60)", async ({ page }) => {
+  await open(page, 420);
+  const pane = page.locator("section.pane:not([hidden])");
+  await pane.locator("header .list-toggle").click();
+  await page.locator("nav section button.row").first().click(); // chat_open waits: the box is off
+  await page.keyboard.press("Meta+f");
+  await expect(page.locator("nav input[type=search]")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("nav.chats")).toHaveCount(0);
+  await expect(page.locator("section.pane:not([hidden]) header .list-toggle")).toBeFocused();
+  await page.locator("section.pane:not([hidden]) header .list-toggle").click();
+  await expect(page.locator(".scrim")).toBeVisible();
+  await page.mouse.click(410, 400); // the scrim, right of the drawer
+  await expect(page.locator("nav.chats")).toHaveCount(0);
+  await expect(page.locator("section.pane:not([hidden]) header .list-toggle")).toBeFocused();
+});

@@ -1106,3 +1106,41 @@ describe("picking the open saved chat again (Engineering Lead, #61 follow-up)", 
     });
   }
 });
+
+describe("picking the open chat while its box is off, and the scrim (Tester, #60)", () => {
+  test("420 px: ⌘F + Enter on the chat that is still opening focuses the list button, then its box once it opens", async () => {
+    setNarrow(true);
+    const { hub, host, $, boxOf, rowOf, pane } = await shell([row("a", 0, "alpha")]);
+    await click($("header .list-toggle"));
+    await click(rowOf("alpha")!); // chat_open is not answered yet: the box is off
+    await key(window, { key: "f", metaKey: true });
+    expect(document.activeElement).toBe(fieldOf(host));
+    await key(await field(host), { key: "Enter" });
+    expect($("nav")).toBeNull();
+    expect(document.activeElement).toBe(pane("a")!.querySelector("header .list-toggle"));
+    await hub.resolve("chat_open", "a");
+    expect(document.activeElement).toBe(boxOf("a"));
+  });
+
+  test("420 px: ⌘F + Enter on the chat that could not open focuses its Try again", async () => {
+    setNarrow(true);
+    const { hub, host, $, rowOf, pane } = await shell([row("a", 0, "alpha")]);
+    await click($("header .list-toggle"));
+    await click(rowOf("alpha")!);
+    await hub.reject("chat_open", "a", "timeout");
+    await key(window, { key: "f", metaKey: true });
+    await key(await field(host), { key: "Enter" });
+    expect($("nav")).toBeNull();
+    expect(document.activeElement).toBe(pane("a")!.querySelector(".err button.act"));
+  });
+
+  test("420 px: a click on the scrim closes the drawer and focuses the list button", async () => {
+    setNarrow(true);
+    const { $, pane } = await shell([row("a")]);
+    await click($("header .list-toggle"));
+    (document.activeElement as HTMLElement).blur(); // a mouse press on the scrim moves focus to the page first (WebKit)
+    await click($(".scrim")!);
+    expect($("nav")).toBeNull();
+    expect(document.activeElement).toBe(pane()!.querySelector("header .list-toggle"));
+  });
+});

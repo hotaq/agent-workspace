@@ -215,6 +215,13 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   const closeDrawerNow = () => {
     if (narrow) flushSync(() => setListShown(false));
   };
+  /** Focus for the open chat once the drawer is gone, never the page: its box; while the box is off (the chat is still
+   *  opening, or it could not open) its error's action (Try again), else the list button (Tester, #60) */
+  const focusPane = () => {
+    const pane = shellRef.current?.querySelector<HTMLElement>("section.pane:not([hidden])");
+    const ways = [pane?.querySelector("textarea"), pane?.querySelector(".err button.act"), pane?.querySelector("header .list-toggle")];
+    ways.find((el): el is HTMLTextAreaElement | HTMLButtonElement => !!el && !(el as HTMLButtonElement).disabled)?.focus();
+  };
   /** Opens `chat` (a row) or a new chat (`null`) */
   const show = (chat: string | null, title?: string) => {
     let list = panesRef.current;
@@ -224,7 +231,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
       // picking the open chat's row closes the drawer and changes nothing else; focus goes to its box, never to the
       // page (a mouse press on a row moves focus off the box in WebKit; Tester, #61)
       closeDrawerNow();
-      shellRef.current?.querySelector<HTMLElement>("section.pane:not([hidden]) textarea")?.focus();
+      focusPane();
       return;
     }
     const now = performance.now() + list.length; // strictly later than any earlier use
@@ -258,7 +265,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     // the open saved chat again (its row, or Enter in the search field): nothing changes but where focus is; it goes to
     // its box, never to the page (at 420 the row it was on goes with the drawer; Engineering Lead, #61 follow-up)
     closeDrawerNow();
-    shellRef.current?.querySelector<HTMLElement>("section.pane:not([hidden]) textarea")?.focus();
+    focusPane();
   };
   const latest = useRef(show);
   latest.current = show;
@@ -524,7 +531,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     else if (what === "leave") {
       closeSearch();
       closeDrawerNow(); // the drawer would cover the box
-      shellRef.current?.querySelector<HTMLElement>("section.pane:not([hidden]) textarea")?.focus();
+      focusPane();
     } else if (what === "open_first") {
       const r = found.rows[0]; // the first row shown: the first match, or with an empty field the first chat
       if (r) show(r.chat, r.title);
@@ -547,7 +554,8 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     // which top row is at the window's left edge, under the traffic lights (S9 overlay title bar): the list's while it
     // is beside the chat, else the open chat's header (at ≤ 560 px the drawer covers the header while open)
     <div className="shell" data-narrow={narrow || undefined} data-lights={listShown && !narrow ? "list" : "header"} ref={shellRef}>
-      {listShown && narrow && <div className="scrim" aria-hidden="true" onClick={() => setListShown(false)} />}
+      {/* a click on the scrim closes the drawer as Esc does: focus goes to the list button, never the page (Tester, #60) */}
+      {listShown && narrow && <div className="scrim" aria-hidden="true" onClick={() => ((refocus.current = true), setListShown(false))} />}
       {listShown && (
         <nav className={narrow ? "chats drawer" : "chats"} aria-label={T.list.nav} ref={listRef}>
           {/* the list's part of the window's top row (S9 overlay title bar): the traffic lights on its left, ◫ at its right

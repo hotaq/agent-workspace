@@ -139,6 +139,7 @@
   --gap-answer: var(--s5);
   --gap-para: var(--s2);
   --bar: 40px; /* the top row: the list's top and the chat header, one line across */
+  --lights: 78px; /* the macOS traffic lights' room at the left of the top row (overlay title bar, macOS app only: app.css) */
   --control: 32px; /* rows, buttons, the search field */
   --control-small: 28px; /* the icons under a reply and on a code block */
   --round: 32px; /* Send, Stop and the spinner in the text box (the box is 40) */

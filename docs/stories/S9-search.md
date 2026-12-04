@@ -1,6 +1,6 @@
 # S9: Search the saved chats
 
-Status: in review · Owner: Dev 2 (logic, working markup), then UX/UI (styling, system B) · PR: #61 (code), #63 (system B), #60 (title bar) · Plan step: after 8
+Status: done · Owner: Dev 2 (logic, working markup), then UX/UI (styling, system B) · PR: #58 (story), #59 (compact), #61 (code), #63 (system B), #60 (title bar), #69 (test) · Plan step: after 8
 
 ## Goal
 The owner presses 🔍 (or ⌘F) in the list's bottom bar, types a few letters and sees only the chats whose name matches, also chats that were not loaded yet, and opens one.
@@ -124,3 +124,4 @@ Seven saved threads in an empty temp folder (deleted after), searched with `thre
 - 2026-12-04: owner's picks (Engineering Lead): English screen words, reply icons with a ⋯ menu, design system B; UX/UI's class names for rows and reply actions (rows: mark only, no time). Story, numbers and PR #61 updated by Dev 2.
 - 2026-12-04: the owner kept only ⋯ under a reply (the copy icon did the same as "Copy text"); the copy feedback moved to ⋯. Bottom bar markup order: icon → label → ⌘N (UX/UI's PR lays it on one line).
 - 2026-12-04: Tester round 1 fixed (12 new tests fail on the old code); the S9 seeded rounds run in two halves side by side.
+- 2026-12-05: #63 (system B), #60 (title bar) and #69 (sticky-top test) merged; S9 done. Retro: `docs/retro/2026-12-05-s9-search.md`.

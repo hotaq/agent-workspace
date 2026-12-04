@@ -20,7 +20,7 @@ test("the CSP is as strict as before", () => {
   expect(conf.app.security.csp).toBe("default-src 'self'");
 });
 
-test("tauri build makes only Thoth.app, with the Pylon icons that exist in src-tauri/icons", () => {
+test("bundle config: the app target only (Thoth.app on macOS), and every listed icon file exists", () => {
   expect(conf.bundle.active).toBe(true);
   expect(conf.bundle.targets).toEqual(["app"]);
   expect(conf.bundle.icon).toContain("icons/icon.icns");

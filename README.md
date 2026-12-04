@@ -20,7 +20,9 @@ npm run tauri dev          # builds the Rust app and opens the "Thoth" window
 npm run typecheck          # TypeScript type check
 npm test                   # web tests (node --test)
 cd src-tauri && cargo test # Rust tests
-npm run tauri build        # release app: src-tauri/target/release/bundle/macos/Thoth.app (with the Pylon icon)
+npm run tauri build        # macOS release app: src-tauri/target/release/bundle/macos/Thoth.app (with the Pylon icon)
+# start it from Terminal so it finds codex on your PATH: src-tauri/target/release/bundle/macos/Thoth.app/Contents/MacOS/agent-workspace
+# for now this Terminal launch is the supported way; opening it from Finder or the Dock (launchd's PATH has no codex or node) comes in a follow-up PR
 npm run tauri build -- --no-bundle   # the bare binary only: src-tauri/target/release/agent-workspace (no Dock icon)
 ```
 

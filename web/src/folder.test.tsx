@@ -9,7 +9,7 @@ import { type Api } from "./chat.ts";
 import { T } from "./copy.ts";
 import {
   type ActivityPayload, type Card, type Row, type Step, ACTIVITY, APPROVAL, APPROVAL_CLOSED, MAX_OUT, addActivity, addCard, cardView, decisionOf, diffStats,
-  endSteps, logLine, outputLines, refusedText, shownCommand, stepView,
+  endSteps, logLine, outputLines, placeFolderChats, refusedText, shownCommand, stepView,
 } from "./folder.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -465,5 +465,20 @@ describe("scopedApi (S10)", () => {
     const again = scopedApi(api, { chat: null, folder: null }, () => {});
     await again.invoke("chat_start");
     expect(seen.at(-1)).toEqual(["chat_new", undefined]);
+  });
+});
+
+describe("placeFolderChats (folder.ts)", () => {
+  const r = (chat: string, updatedAt: number) => ({ chat, title: chat, createdAt: updatedAt, updatedAt });
+  const f = (chat: string, updatedAt: number) => ({ ...r(chat, updatedAt), folder: "/p" });
+  test("by date among the rows; older than the last loaded row waits unless the list is complete; no duplicates", async () => {
+    const rows = [r("a", 30), r("b", 20)];
+    const out = placeFolderChats(rows, [f("x", 25), f("y", 10), f("a", 99), f("z", 40)], false);
+    expect(out.rows.map((x) => x.chat)).toEqual(["z", "a", "x", "b"]);
+    expect(out.left.map((x) => x.chat)).toEqual(["y"]);
+    expect(placeFolderChats(out.rows, out.left, true).rows.map((x) => x.chat)).toEqual(["z", "a", "x", "b", "y"]);
+    expect(placeFolderChats([], [f("x", 1)], false)).toEqual({ rows: [], left: [f("x", 1)] }); // nothing loaded yet
+    expect(placeFolderChats([], [f("x", 1)], true).rows).toEqual([f("x", 1)]);
+    expect(placeFolderChats(rows, [], false).rows).toBe(rows);
   });
 });

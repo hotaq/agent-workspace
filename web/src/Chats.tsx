@@ -6,6 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { flushSync } from "react-dom";
 import { ChatPane, type Phase } from "./App.tsx";
 import { DRAG } from "./titlebar.ts";
+import { type FolderList, type FolderRow, placeFolderChats } from "./folder.ts";
 import { type Api, type ChatRow, type ErrorPayload, chatGroup, titleOf } from "./chat.ts";
 import { type GroupKey, T } from "./copy.ts";
 import { FAILED_NOTE, LOADING_NOTE, type Paging, fieldKey, noMatchNote, searchKey, searchView, shownTitle, wantsPage } from "./search.ts";
@@ -183,6 +184,37 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   const searchGen = useRef(0);
   /** A page after the first settled: the search asks for its next page again (pageBusy is a ref, not state) */
   const [, setPageDone] = useState(0);
+  /** S10: saved folder chats not placed in the list yet (older than the last loaded page), and whether the text-only
+   *  list has every page; `foldersShort`: listing them ran out of time or failed */
+  const foldersLeft = useRef<FolderRow[]>([]);
+  const listComplete = useRef(false);
+  const foldersAsked = useRef<"no" | "asked" | "done">("no");
+  const [foldersShort, setFoldersShort] = useState(false);
+  const placeFolders = () => {
+    if (foldersLeft.current.length === 0) return;
+    setRows((rs) => {
+      const placed = placeFolderChats(rs, foldersLeft.current, listComplete.current);
+      foldersLeft.current = placed.left;
+      return placed.rows;
+    });
+  };
+  /** S10: the app's saved folder chats join the list (once; again on Try again if it failed) */
+  const loadFolders = () => {
+    if (foldersAsked.current !== "no") return;
+    foldersAsked.current = "asked";
+    api.invoke<FolderList>("chat_folders").then(
+      (list) => {
+        foldersAsked.current = "done";
+        foldersLeft.current = Array.isArray(list?.chats) ? list.chats : [];
+        setFoldersShort(list?.partial === true);
+        placeFolders();
+      },
+      (e: ErrorPayload) => {
+        foldersAsked.current = "no";
+        if (e?.kind !== "unsafe") setFoldersShort(true); // `unsafe`: no folder chats on this system
+      },
+    );
+  };
 
   /** A pane's id for marks and rows: its chat once known */
   const idOf = (p: Pane) => p.chat ?? p.key;
@@ -195,7 +227,10 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     (cursor?: string, search = false) => {
       if (cursor && pageBusy.current) return;
       if (cursor) pageBusy.current = true;
-      else setListState("loading");
+      else {
+        setListState("loading");
+        loadFolders();
+      }
       const gen = cursor ? listGen.current : ++listGen.current;
       const asked = searchGen.current;
       const settled = () => {
@@ -212,6 +247,8 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
             return [...rs, ...page.chats.filter((r) => !have.has(r.chat))];
           });
           setNext(page.next ?? null);
+          listComplete.current = (page.next ?? null) === null;
+          placeFolders(); // after this page: the folder chats that belong in it
           setListState("ok");
         },
         (e: ErrorPayload) => {
@@ -590,6 +627,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
             </div>
           )}
           {listState === "ok" && rows.length === 0 && !found.on && <p className="list-note">{EMPTY_LIST}</p>}
+          {foldersShort && <p className="list-note folders-short">{T.list.foldersPartial}</p>}
           {found.note === "loading" && listState === "ok" && <p className="list-note">{LOADING_NOTE}</p>}
           {found.note === "no_match" && <p className="list-note">{noMatchNote(query)}</p>}
           {groups.map(([g, rs]) => (

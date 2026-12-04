@@ -2,6 +2,7 @@
 // step, the Allow / Decline card, and the line a card leaves behind — and the folder chip's words. Pure logic; the
 // components (Steps.tsx, AskCard.tsx, FolderChip.tsx) draw it, App.tsx wires it. Every text here is plain text from
 // Rust (escapes stripped there) and is drawn as React text, never as HTML.
+import { type ChatRow } from "./chat.ts";
 import { T } from "./copy.ts";
 
 export const ACTIVITY = "chat://activity";
@@ -281,4 +282,35 @@ export function refusedText(path: string, e: { kind?: string; why?: string } | u
   const W = T.folder.why as Record<string, string>;
   const why = e?.kind === "folder_refused" && e.why && Object.hasOwn(W, e.why) ? W[e.why] : W.other;
   return T.folder.refused(baseName(path), path, why);
+}
+
+// ---- saved folder chats in the list (`chat_folders`) ----
+
+/** Rust `FolderList`: the app's saved folder chats, newest first; `partial`: listing ran out of time */
+export type FolderRow = ChatRow & { folder: string };
+export type FolderList = { chats: FolderRow[]; partial: boolean };
+
+/**
+ * The list with the folder chats placed among its rows by `updatedAt` (newest first). The text-only rows come a page
+ * at a time, so a folder chat older than the last loaded row waits (`left`) until the page it belongs in has loaded,
+ * or every page has (`complete`). A chat already in the list is not added again.
+ */
+export function placeFolderChats(rows: ChatRow[], folders: FolderRow[], complete: boolean): { rows: ChatRow[]; left: FolderRow[] } {
+  if (folders.length === 0) return { rows, left: folders };
+  const have = new Set(rows.map((r) => r.chat));
+  const floor = rows.length > 0 ? rows[rows.length - 1].updatedAt : complete ? -Infinity : Infinity;
+  const out = [...rows];
+  const left: FolderRow[] = [];
+  for (const f of [...folders].sort((a, b) => b.updatedAt - a.updatedAt)) {
+    if (have.has(f.chat)) continue;
+    if (!complete && f.updatedAt < floor) {
+      left.push(f);
+      continue;
+    }
+    have.add(f.chat);
+    const at = out.findIndex((r) => r.updatedAt < f.updatedAt);
+    if (at < 0) out.push(f);
+    else out.splice(at, 0, f);
+  }
+  return { rows: out.length === rows.length ? rows : out, left };
 }

@@ -393,6 +393,6 @@ Setup:
     - Allow once / Allow for this chat. The status says "Needs you".
     - The card turns into its line at once. If Rust had closed it first, the line says why.
     - Owner pick: a message sent while a card waits declines it and goes to Codex as a steer.
+  - **Saved folder chats in the list** (Lead: in PR 3): `chat_folders` is loaded once at launch, and again on Try again if it failed. Its chats are placed among the rows by date. One older than the last loaded page waits until its page (or every page) has loaded. If listing ran out of time or failed, the list says some folder chats couldn't be listed. A folder row opens with its folder fixed.
   - **Still open:**
     - "Choose folder…" needs a native folder dialog in Rust (a new dependency, waiting for Lead).
-    - Saved folder chats in the list after a restart (`chat_folders`): a follow-up.

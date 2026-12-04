@@ -175,7 +175,8 @@ export function queueLines(a: QueuePart[], b: QueuePart[]): QueuePart[] {
 }
 
 /** Saved chats (S8) */
-export type ChatRow = { chat: string; title: string; createdAt: number; updatedAt: number };
+/** `folder`: a saved folder chat's folder (S10, from `chat_folders`) */
+export type ChatRow = { chat: string; title: string; createdAt: number; updatedAt: number; folder?: string };
 export type HistoryTurn = { status: string; items: { kind: "user" | "steer" | "answer"; text: string }[] };
 /** `folder`: a folder chat's folder (S10) */
 export type Opened = { chat: string; loaded: boolean; turns: HistoryTurn[]; lastTurn: number; folder?: string };

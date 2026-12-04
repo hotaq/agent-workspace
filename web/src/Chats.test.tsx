@@ -17,7 +17,7 @@ describe("the list", () => {
   test("launch: the list and a new empty chat; nothing is resumed; the new chat is the ✎ row, current", async () => {
     const hub = fakeHub();
     const host = await mountShell(hub);
-    expect(hub.calls.map(([c]) => c).sort()).toEqual(["chat_list", "chat_new"]);
+    expect(hub.calls.map(([c]) => c).sort()).toEqual(["chat_folders", "chat_list", "chat_new"]); // S10: saved folder chats too
     await hub.resolve("chat_list", undefined, { chats: [], next: null });
     await hub.resolve("chat_new");
     const { rowsShown, newRow, $ } = dom(host);
@@ -1142,5 +1142,50 @@ describe("picking the open chat while its box is off, and the scrim (Tester, #60
     await click($(".scrim")!);
     expect($("nav")).toBeNull();
     expect(document.activeElement).toBe(pane()!.querySelector("header .list-toggle"));
+  });
+});
+
+describe("saved folder chats (S10)", () => {
+  const frow = (chat: string, days: number, title = chat) => ({ ...row(chat, days, title), folder: "/Users/x/Projects/demo-app" });
+
+  test("they join the list by date; one older than the loaded page waits for its page; a folder row opens with its folder fixed", async () => {
+    const hub = fakeHub();
+    const host = await mountShell(hub);
+    await hub.resolve("chat_folders", undefined, { chats: [frow("f-new", 0, "folder today"), frow("f-old", 9, "folder old")], partial: false });
+    const { rowsShown, rowOf, pane, $ } = dom(host);
+    expect(rowsShown()).toEqual([]); // the text-only list has not loaded: they wait for it
+    await hub.resolve("chat_list", undefined, { chats: [row("a", 0, "text today"), row("b", 3, "text 3 days")], next: "p2" });
+    await hub.resolve("chat_new");
+    expect(rowsShown().map((b) => b.textContent)).toEqual(["text today", "folder today", "text 3 days"]); // same time: after the row already there
+    expect($(".folders-short")).toBeNull();
+    await click($("nav .more"));
+    await hub.resolve("chat_list", undefined, { chats: [row("c", 20, "text 20 days")], next: null });
+    expect(rowsShown().map((b) => b.textContent)).toEqual(["text today", "folder today", "text 3 days", "folder old", "text 20 days"]);
+    await click(rowOf("folder old"));
+    await hub.resolve("chat_open", "f-old", { chat: "f-old", loaded: false, turns: [{ status: "completed", items: [{ kind: "user", text: "q" }, { kind: "answer", text: "a" }] }], lastTurn: 0, folder: "/Users/x/Projects/demo-app" });
+    expect(pane()!.querySelector(".folder.fixed")!.textContent).toBe("demo-app");
+    expect(pane()!.querySelector("button.folder")).toBeNull();
+    expect(hub.count("chat_folders")).toBe(1);
+  });
+
+  test("a folder chat already in the list is not added twice; with every page loaded, an older one goes at the end", async () => {
+    const hub = fakeHub();
+    const host = await mountShell(hub);
+    await hub.resolve("chat_list", undefined, { chats: [row("a", 0, "text"), row("f1", 1, "same id")], next: null });
+    await hub.resolve("chat_new");
+    await hub.resolve("chat_folders", undefined, { chats: [frow("f1", 1, "dup"), frow("f2", 30, "old folder")], partial: false });
+    expect(dom(host).rowsShown().map((b) => b.textContent)).toEqual(["text", "same id", "old folder"]);
+  });
+
+  test("listing ran out of time or failed: the list says some folder chats may be missing; on a system without folder chats it says nothing", async () => {
+    let { hub, host } = await shell([row("a", 0)]);
+    await hub.resolve("chat_folders", undefined, { chats: [], partial: true });
+    expect(host.querySelector(".folders-short")!.textContent).toBe(T.list.foldersPartial);
+    ({ hub, host } = await shell([row("a", 0)]));
+    await hub.reject("chat_folders", undefined, "timeout");
+    expect(host.querySelector(".folders-short")!.textContent).toBe(T.list.foldersPartial);
+    ({ hub, host } = await shell([row("a", 0)]));
+    await hub.reject("chat_folders", undefined, "unsafe");
+    expect(host.querySelector(".folders-short")).toBeNull();
   });
 });

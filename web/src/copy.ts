@@ -119,6 +119,8 @@ export const T = {
     loading: "Loading chats…",
     failed: "Couldn’t load chats",
     empty: "No saved chats yet. A chat shows up here after its first message.",
+    /** S10: listing the saved folder chats ran out of time or failed */
+    foldersPartial: "Some folder chats couldn’t be listed. Open the app again to try again.",
     more: "Show older chats",
     /** a saved chat with no title */
     untitled: "Untitled chat",

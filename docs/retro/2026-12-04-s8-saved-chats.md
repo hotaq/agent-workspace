@@ -54,7 +54,8 @@ Partly.
 - **Freeze the branch once the merge decision is out:** the author pushes nothing more until the Engineering Lead says the PR is merged or reopened. Anything later goes in a new PR.
 
 ## Follow-ups
-- UX/UI: styling of the list and drawer (hide button above 560 px, icons, "+ แชตใหม่" with an icon, dot position, screenshots of the remaining states). Sent 2026-12-04.
+- UX/UI: styling of the list and drawer, merged as PR #56 after 5 rounds. Rounds 3–5 were the owner's own picks on screenshots: a round + at the top right, ◫ at the left, more space under the top row. Lesson: for a visible control, show the owner 2–3 options before coding, not one at a time.
+- Dev 2: search across chats (owner wants it next).
 - Dev 2: test-only PR with the 2 tests from 691e923 (merged as #55).
 - Dev 2: move focus to the list button when the list is hidden (after #56).
 - The 6 follow-up findings in `stories/S8-saved-chats.md`, under Reviews.

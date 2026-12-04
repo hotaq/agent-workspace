@@ -1,5 +1,6 @@
 /* Design tokens: the one place for colors, fonts, sizes, spacing and radius.
    Theme: gray (docs/design/theme-gray/spec.md, owner chose it 2026-12-02); fonts and sizes still from Hermes (docs/design/S4-chat/theme-hermes.md).
+   S9 system B "thin lines" (owner chose it on the s9-system page): one 1 px line, few fills, a 4 px spacing scale, radii 4 / 8 / 16.
    A new theme changes values here only; app.css and the components use var(--…) and never a raw color or font. */
 
 /* Fonts, SIL Open Font License 1.1 (web/public/licenses/). Bundled, never loaded from the web.
@@ -51,7 +52,13 @@
   --ink-2: #a1a1a6;
   --edge: #7c7c80;
   --err: #ff8f80;
-  --rule: #2c2c2e; /* header line, decorative */
+  --rule: var(--soft); /* B: the one line (1 px #3a3a3c): list edge, the 40 px top row, bottom bar, boxes, code, table */
+  --accent: #7a7aff; /* ● done mark: Hermes blue made lighter, ≥ 3.4:1 on the page and the selected row */
+  --row-ink: #d1d1d6; /* a list row's text; the selected row's is --ink */
+  --hover: rgb(255 255 255 / .025); /* a faint fill under a row or icon you point at */
+  --hover-strong: rgb(255 255 255 / .07); /* under the small icons of a reply and a code block */
+  --sel: #2e2e30; /* the selected row */
+  --shadow: 0 8px 24px rgb(0 0 0 / .45); /* the ⋯ menu */
 
   --you-soft: #2c2c2e; /* your message block: the same gray as the text box, so the answer stands out */
 
@@ -62,6 +69,7 @@
   /* color by role */
   --frame: var(--edge);
   --focus: var(--ink);
+  --field-focus: var(--ink-2); /* a focused text field: its 1 px line turns lighter (no ring) */
   --mark-color: var(--ink);
   --err-border: var(--err);
   --err-glyph: var(--bg);
@@ -84,6 +92,15 @@
   --font-display: "Oswald", "Noto Sans Thai Title", "Noto Sans Thai", sans-serif; /* app name and titles */
   --font-label: "Oswald", "Noto Sans Thai Label", "Noto Sans Thai", sans-serif; /* header status, "ถึง Codex", error action */
   --font-mono: ui-monospace, "SF Mono", Menlo, monospace; /* code in answers (S6); system fonts, nothing bundled */
+  /* the app's own words (English, owner): the Mac system font at 13 px; Thai in a chat name falls back to the bundled Noto */
+  --font-ui: -apple-system, BlinkMacSystemFont, "Noto Sans Thai", system-ui, sans-serif;
+  --text-ui: 13px;
+  --lh-1: 20px; /* one line: the font's own box, so no extra leading moves it */
+  --lh-small: 16px;
+  /* Thai sits about 1 px high in a one-line box (measured in WebKit): lines that can hold Thai move down.
+     --nudge in the system font (names, typing), --nudge-text in Noto (your message). English words need none. */
+  --nudge: 1px;
+  --nudge-text: 1.25px;
   --w-regular: 400;
   --w-bold: 600;
   /* compact sizes (owner, S9 round 2; Engineering Lead: 32 px targets on a Mac with a mouse) */
@@ -111,31 +128,50 @@
   --side-narrow: 12px;
   --you-width: 80%;
   --you-width-narrow: 92%;
-  --gap-you: 14px;
-  --gap-answer: 22px;
-  --gap-para: 10px;
-  --control: 32px;
-  --control-small: 28px; /* the icons under a reply and on a code block (S9) */
-  --round: 30px; /* Send, Stop and the spinner in the text box */
-  --code-bar: 28px;
+  /* spacing: a 4 px scale; gaps and padding use these */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --gap-you: var(--s3);
+  --gap-answer: var(--s5);
+  --gap-para: var(--s2);
+  --bar: 40px; /* the top row: the list's top and the chat header, one line across */
+  --control: 32px; /* rows, buttons, the search field */
+  --control-small: 28px; /* the icons under a reply and on a code block */
+  --round: 32px; /* Send, Stop and the spinner in the text box (the box is 40) */
+  --code-bar: 32px;
   --box-max: 160px;
   --mark: 9px;
   --status-mark: 8px; /* square before the header status */
   --icon: 16px;
 
   /* radius */
-  --r-write: 14px; /* your message block */
-  --r-box: 20px; /* the text box capsule */
+  /* B: three radii, 4 / 8 / 16 */
+  --r-s: 4px;
+  --r-m: 8px;
+  --r-l: 16px;
+  --r-write: var(--r-l); /* your message block */
+  --r-box: var(--r-l); /* the text box */
   --r-round: 50%; /* Send, Stop, spinner */
-  --r-control: 10px;
-  --r-action: 10px;
-  --r-code: 6px;
+  --r-control: var(--r-m);
+  --r-action: var(--r-m);
+  --r-code: var(--r-s);
   --r-mark: 0;
 
   /* S8 chat list (layout A) */
   --nav-width: 248px;
   --scrim: rgb(0 0 0 / .55); /* under the drawer at ≤ 560 px */
 
-  /* focus */
+  /* focus: one ring, 2 px, 2 px away */
   --ring: 2px;
+
+  /* motion: two speeds, two curves; prefers-reduced-motion turns them off (app.css) */
+  --t-fast: 120ms; /* hover, press, selected row, the reply icons */
+  --t-move: 200ms; /* the drawer and its scrim */
+  --t-menu: 160ms; /* the ⋯ menu */
+  --ease-out: cubic-bezier(.2, .8, .2, 1);
+  --ease-io: cubic-bezier(.4, 0, .2, 1);
 }

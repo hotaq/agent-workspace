@@ -34,6 +34,32 @@ async function ringsFit(page: Page) {
   expect(fits.every(Boolean)).toBe(true);
 }
 
+/** The search field sits inside the bottom bar: ≥ 4 px clear on every side, its text at x = 16 like New chat; text fields
+ *  show focus with a lighter 1 px line, never the 2 px ring (owner, #63) */
+async function fieldInBar(page: Page) {
+  const m = await page.locator("nav .chats-bottom").evaluate((bar) => {
+    const nav = bar.closest("nav")!.getBoundingClientRect(), b = bar.getBoundingClientRect();
+    const field = bar.querySelector(".search")!, input = bar.querySelector("input")!, f = field.getBoundingClientRect();
+    const fs = getComputedStyle(field), is = getComputedStyle(input);
+    const ring = (s: CSSStyleDeclaration) => (s.outlineStyle === "none" ? 0 : parseFloat(s.outlineWidth) + Math.max(0, parseFloat(s.outlineOffset)));
+    const out = Math.max(ring(fs), ring(is));
+    return { clear: [f.left - out - b.left, b.right - (f.right + out), f.top - out - b.top, b.bottom - (f.bottom + out)], textX: input.getBoundingClientRect().left + parseFloat(is.paddingLeft) - nav.left, out, line: fs.boxShadow, focused: document.activeElement === input };
+  });
+  expect(m.focused).toBe(true);
+  for (const c of m.clear) expect(c).toBeGreaterThanOrEqual(4);
+  expect(Math.abs(m.textX - 16)).toBeLessThanOrEqual(0.5);
+  expect(m.out).toBe(0);
+  expect(m.line).toContain("inset");
+}
+async function softFocus(page: Page) {
+  const t = page.locator("section.pane:not([hidden]) textarea");
+  await t.focus();
+  const m = await t.evaluate((el) => [getComputedStyle(el), getComputedStyle(el.closest(".box")!)].map((s) => (s.outlineStyle === "none" ? 0 : parseFloat(s.outlineWidth))));
+  expect(m).toEqual([0, 0]);
+  // the box's own 1 px line turns lighter (--field-focus = --ink-2)
+  await expect.poll(() => t.evaluate((el) => getComputedStyle(el.closest(".box")!).boxShadow)).toContain("rgb(161, 161, 166)");
+}
+
 async function columnAtMost680(page: Page) {
   const w = await box(page).evaluate((el) => el.getBoundingClientRect().width);
   expect(w).toBeLessThanOrEqual(680.5);
@@ -61,7 +87,7 @@ test("1200 px: the list beside the chat; rows ≥ 32 px; the column stays ≤ 68
   expect(fresh.height).toBeLessThanOrEqual(40); // ✎ New chat ⌘N on one line (Tester, #61: it was 68 px, three lines)
   expect([Math.round(find.width), Math.round(find.height)]).toEqual([32, 32]); // 🔍: a 32 px target
   const hb = (await page.locator("nav .list-hide").boundingBox())!;
-  expect(hb.x - navBox.x).toBeLessThan(20);
+  expect(navBox.x + navBox.width - (hb.x + hb.width)).toBeLessThan(20); // ◫ on the right of the list's top row (owner, S9)
   // 🔍 turns the bar into the field (≥ 32 px high), Esc on it empty turns it back
   await page.locator("nav .chats-bottom .find").click();
   const fieldBox = (await page.locator("nav .chats-bottom input[type=search]").boundingBox())!;
@@ -69,21 +95,38 @@ test("1200 px: the list beside the chat; rows ≥ 32 px; the column stays ≤ 68
   const x = (await page.locator("nav .chats-bottom .clear").boundingBox())!;
   expect([Math.round(x.width), Math.round(x.height)]).toEqual([32, 32]); // ×: a 32 px target
   await expect(page.locator("nav .chats-bottom input[type=search]")).toBeFocused();
+  await fieldInBar(page);
   await page.keyboard.press("Escape");
   await expect(page.locator("nav .chats-bottom .find")).toBeVisible();
   // the list never sits over the chat
+  await softFocus(page);
   const b = (await box(page).boundingBox())!;
   expect(b.x).toBeGreaterThanOrEqual(navBox.x + navBox.width);
   await columnAtMost680(page);
-  // a long title is cut on one line
+  // a long title is cut on one line and fades out (S9 system B: a mask, no "…")
   const title = rows.nth(0).locator(".title");
-  expect(await title.evaluate((e) => e.scrollWidth > e.clientWidth && getComputedStyle(e).textOverflow === "ellipsis")).toBe(true);
+  expect(await title.evaluate((e) => e.scrollWidth > e.clientWidth && getComputedStyle(e).webkitMaskImage.startsWith("linear-gradient"))).toBe(true);
+  // only a name that does not fit fades (Tester, #63): the fade is 24 px on the long one, 0 on one that fits
+  await expect.poll(() => title.evaluate((e) => getComputedStyle(e).getPropertyValue("--fade"))).toBe("24px");
+  expect(await rows.nth(1).locator(".title").evaluate((e) => [e.scrollWidth <= e.clientWidth, getComputedStyle(e).getPropertyValue("--fade")])).toEqual([true, "0px"]);
+  // rows are one 32 px line, groups 16 px apart, text 16 px in from the list's edge
+  const geo = await page.locator("nav").evaluate((nav) => {
+    const n = nav.getBoundingClientRect(), r = (e: Element) => e.getBoundingClientRect();
+    const rows = [...nav.querySelectorAll("section button.row")], heads = [...nav.querySelectorAll("section .group")];
+    return { h: rows.map((e) => r(e).height), x: rows.map((e) => r(e.querySelector(".title")!).left - n.left), inset: rows.map((e) => [r(e).left - n.left, n.right - r(e).right]),
+      gaps: heads.slice(1).map((h) => r(h).top - r(h.closest("section")!.previousElementSibling!.querySelector("li:last-child")!).bottom) };
+  });
+  expect(geo.h.every((h) => Math.abs(h - 32) <= 0.5)).toBe(true);
+  expect(geo.x.every((x) => Math.abs(x - 16) <= 0.5)).toBe(true);
+  expect(geo.inset.every(([l, r]) => Math.abs(l - 4) <= 0.5 && Math.abs(r - 5) <= 0.5)).toBe(true); // 4 px, and the 1 px line on the right
+  expect(geo.gaps.every((g) => g >= 12 && g <= 16.5)).toBe(true);
   // open a saved chat: the open row has the surface background
   await rows.nth(1).click();
   await settle(page, "chat_open", true, { chat: "c-2", loaded: false, turns: [{ status: "completed", items: [{ kind: "user", text: "q" }, { kind: "answer", text: "a" }] }], lastTurn: 0 });
   const current = page.locator('nav button.row[aria-current="true"]');
   await expect(current).toHaveCount(1);
-  expect(await current.evaluate((e) => getComputedStyle(e).backgroundColor)).not.toBe("rgba(0, 0, 0, 0)");
+  await page.mouse.move(600, 600); // not the hover fill
+  await expect.poll(() => current.evaluate((e) => getComputedStyle(e).backgroundColor)).toBe("rgb(46, 46, 48)"); // --sel, after its 120 ms fade
   await columnAtMost680(page);
   await page.keyboard.press("Meta+Backslash");
   await expect(nav).toHaveCount(0);
@@ -106,6 +149,7 @@ test("420 px: the drawer opens over the chat with a scrim, 100% − 56 px; close
   expect(await hitsBox()).toBe(true);
   await columnAtMost680(page);
   await expect(page.locator("section.pane:not([hidden]) header .chat-name")).toHaveCount(0); // no name at 420
+  await softFocus(page);
   await ringsFit(page);
   await page.locator("section.pane:not([hidden]) header .list-toggle").click();
   const drawer = page.locator("nav.chats.drawer");
@@ -113,6 +157,10 @@ test("420 px: the drawer opens over the chat with a scrim, 100% − 56 px; close
   expect(Math.round((await drawer.boundingBox())!.width)).toBe(420 - 56);
   await expect(page.locator(".scrim")).toBeVisible();
   for (const h of await page.locator("nav button.row").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height))) expect(h).toBeGreaterThanOrEqual(32);
+  await page.locator("nav .chats-bottom .find").click();
+  await fieldInBar(page);
+  await page.locator("nav .chats-bottom .clear").click(); // × turns the field back into the bar
+  await expect(page.locator("nav .chats-bottom .find")).toBeVisible();
   // Esc closes the drawer only
   await page.keyboard.press("Escape");
   await expect(drawer).toHaveCount(0);
@@ -140,4 +188,37 @@ test("1200 px: a row's mark is drawn (8 × 8) at the end of its one line: the ne
   expect(fresh.height).toBeLessThanOrEqual(40); // still one line with its mark
   expect(m.x + m.width).toBeLessThanOrEqual(fresh.x + fresh.width);
   await settle(page, "chat_send", true, { text: "answer", turn: 1 });
+});
+
+test("1200 and 420 px: a row focused from the keyboard, going down then up a long list, stays between the sticky top row and the bottom bar (Dev 2, #63)", async ({ page }) => {
+  const many = Array.from({ length: 40 }, (_, i) => ({ chat: `m-${i}`, title: `ตัวอย่างแชต ${i + 1}`, createdAt: now - 60 * (i + 1), updatedAt: now - 60 * (i + 1) }));
+  for (const width of [1200, 420]) {
+    await fakeTauri(page);
+    await page.setViewportSize({ width, height: 700 });
+    await page.goto("/");
+    await settle(page, "chat_list", true, { chats: many, next: null });
+    await settle(page, "chat_new", true, { chat: "new-1" });
+    if (width === 420) await page.locator("section.pane:not([hidden]) header .list-toggle").click();
+    const nav = page.locator("nav.chats");
+    await nav.locator("button.row").first().focus();
+    // a focused row: its whole 32 px inside the band from the top row's bottom to the bottom bar's top
+    const band = () => nav.evaluate((n) => {
+      const a = document.activeElement as HTMLElement;
+      if (!a.matches("button.row:not(.new-row)")) return null;
+      const r = a.getBoundingClientRect();
+      return { top: r.top - n.querySelector(".chats-top")!.getBoundingClientRect().bottom, bottom: n.querySelector(".chats-bottom")!.getBoundingClientRect().top - r.bottom, title: a.textContent };
+    });
+    const seen = new Set<string>();
+    for (const key of ["Alt+Tab", "Alt+Shift+Tab"]) {
+      for (let i = 0; i < 39; i++) {
+        await page.keyboard.press(key);
+        const b = await band();
+        if (!b) continue;
+        seen.add(`${key}${b.title}`);
+        expect(b.top, `${width} ${key} ${b.title}`).toBeGreaterThanOrEqual(-0.5);
+        expect(b.bottom, `${width} ${key} ${b.title}`).toBeGreaterThanOrEqual(-0.5);
+      }
+    }
+    expect(seen.size).toBeGreaterThan(60); // most rows checked in both directions
+  }
 });

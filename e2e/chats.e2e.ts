@@ -200,6 +200,18 @@ test("1200 and 420 px: a row focused from the keyboard, going down then up a lon
     await settle(page, "chat_new", true, { chat: "new-1" });
     if (width === 420) await page.locator("section.pane:not([hidden]) header .list-toggle").click();
     const nav = page.locator("nav.chats");
+    const pinnedTop = await nav.evaluate((n) => {
+      const header = n.querySelector(".chats-top")!;
+      const offset = () => header.getBoundingClientRect().top - n.getBoundingClientRect().top;
+      const before = offset();
+      n.scrollTop = n.scrollHeight;
+      const result = { scroll: n.scrollTop, before, after: offset() };
+      n.scrollTop = 0;
+      return result;
+    });
+    expect(pinnedTop.scroll).toBeGreaterThan(0);
+    expect(Math.abs(pinnedTop.before)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(pinnedTop.after)).toBeLessThanOrEqual(0.5);
     await nav.locator("button.row").first().focus();
     // a focused row: its whole 32 px inside the band from the top row's bottom to the bottom bar's top
     const band = () => nav.evaluate((n) => {

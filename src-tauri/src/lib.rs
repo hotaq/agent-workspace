@@ -164,4 +164,35 @@ mod tests {
             assert!(err.contains("not allowed"), "{cmd}: {err}");
         }
     }
+
+    /// The overlay title bar (S9): the screen may move the window from its top row and zoom it on a double click,
+    /// checked by Tauri itself on the real capability file; every other window command stays refused
+    #[test]
+    fn the_window_may_only_be_dragged_and_zoomed_from_the_screen() {
+        let app = super::app(mock_builder(), "codex").build(super::context()).unwrap();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        let call = |cmd: &str| {
+            get_ipc_response(
+                &webview,
+                InvokeRequest {
+                    cmd: format!("plugin:window|{cmd}"),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().unwrap(),
+                    body: tauri::ipc::InvokeBody::Json(serde_json::json!({ "label": "main", "value": "x", "title": "x", "size": { "Logical": { "width": 1.0, "height": 1.0 } } })),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.to_string(),
+                },
+            )
+        };
+        for cmd in ["start_dragging", "internal_toggle_maximize"] {
+            if let Err(e) = call(cmd) {
+                assert!(!format!("{e:?}").contains("not allowed"), "{cmd}: {e:?}");
+            }
+        }
+        for cmd in ["close", "destroy", "set_title", "set_size", "set_position", "minimize", "maximize", "hide", "set_fullscreen", "set_always_on_top", "set_decorations", "set_title_bar_style", "set_content_protected", "set_ignore_cursor_events", "start_resize_dragging", "create"] {
+            let err = format!("{:?}", call(cmd).expect_err(cmd));
+            assert!(err.contains("not allowed"), "{cmd}: {err}");
+        }
+    }
 }

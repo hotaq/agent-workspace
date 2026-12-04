@@ -238,3 +238,9 @@ code.path { display: block; width: fit-content; max-width: 100%; margin-top: 6px
 .mi { height: var(--control-small); display: flex; align-items: center; padding: 0 var(--s2); border-radius: var(--r-s); background: transparent; color: var(--ink); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); text-align: left; }
 .mi:hover, .mi:focus-visible { background: var(--sel); }
 .mi:focus-visible { outline-offset: calc(-1 * var(--ring)); }
+
+/* S9 overlay title bar (macOS app only, html[data-titlebar=overlay], see titlebar.ts): the traffic lights sit over
+   whichever 40 px top row is at the window's left edge (.shell[data-lights]), so that row keeps --lights (tokens.css) for them; their
+   centre is the row's (trafficLightPosition in tauri.conf.json). The list's ◫ is at its right, so only the header moves. */
+:root[data-titlebar="overlay"] .chats-top { padding-left: var(--lights); }
+:root[data-titlebar="overlay"] .shell[data-lights="header"] .pane > header { padding-left: calc(var(--lights) + var(--s2)); } /* + the −8 px margin of its first icon */

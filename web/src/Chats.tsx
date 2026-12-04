@@ -3,7 +3,9 @@
 // one chat only, and a piece for another chat never reaches it. The list learns from the panes through hooks;
 // no hook reads which chat is open (only drawing and focus do), see "Screen state" in docs/stories/S8-saved-chats.md.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { ChatPane, type Phase } from "./App.tsx";
+import { DRAG } from "./titlebar.ts";
 import { type Api, type ChatRow, type ErrorPayload, chatGroup, titleOf } from "./chat.ts";
 import { type GroupKey, T } from "./copy.ts";
 import { FAILED_NOTE, LOADING_NOTE, type Paging, fieldKey, noMatchNote, searchKey, searchView, shownTitle, wantsPage } from "./search.ts";
@@ -87,10 +89,12 @@ export function scopedApi(api: Api, pane: { chat: string | null }, made: (chat: 
 }
 
 /** One pane: its scoped Api lives as long as it does */
-function PaneHost({ api, pane, active, toolbar, made, hooks }: { api: Api; pane: Pane; active: boolean; toolbar: React.ReactNode; made: (key: string, chat: string) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"] }) {
+/** `behind`: the drawer is open over this pane: it is inert (no focus, no clicks, hidden from screen readers) until the
+ *  drawer closes (Engineering Lead, S9) */
+function PaneHost({ api, pane, active, behind, toolbar, made, hooks }: { api: Api; pane: Pane; active: boolean; behind: boolean; toolbar: React.ReactNode; made: (key: string, chat: string) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"] }) {
   const [scoped] = useState(() => scopedApi(api, { chat: pane.chat }, (chat) => made(pane.key, chat)));
   return (
-    <section className="pane" hidden={!active} data-chat={pane.chat ?? undefined}>
+    <section className="pane" hidden={!active} inert={behind || undefined} data-chat={pane.chat ?? undefined}>
       <ChatPane api={scoped} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} />
     </section>
   );
@@ -206,6 +210,18 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     [api],
   );
 
+  /** At ≤ 560 px: closes the drawer before the next line runs, so the chat behind it is no longer inert and its box can
+   *  take focus at once (a focus() on an inert box does nothing) */
+  const closeDrawerNow = () => {
+    if (narrow) flushSync(() => setListShown(false));
+  };
+  /** Focus for the open chat once the drawer is gone, never the page: its box; while the box is off (the chat is still
+   *  opening, or it could not open) its error's action (Try again), else the list button (Tester, #60) */
+  const focusPane = () => {
+    const pane = shellRef.current?.querySelector<HTMLElement>("section.pane:not([hidden])");
+    const ways = [pane?.querySelector("textarea"), pane?.querySelector(".err button.act"), pane?.querySelector("header .list-toggle")];
+    ways.find((el): el is HTMLTextAreaElement | HTMLButtonElement => !!el && !(el as HTMLButtonElement).disabled)?.focus();
+  };
   /** Opens `chat` (a row) or a new chat (`null`) */
   const show = (chat: string | null, title?: string) => {
     let list = panesRef.current;
@@ -214,8 +230,8 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     if (chat === null && unsaved && unsaved.key === open) {
       // picking the open chat's row closes the drawer and changes nothing else; focus goes to its box, never to the
       // page (a mouse press on a row moves focus off the box in WebKit; Tester, #61)
-      if (narrow) setListShown(false);
-      shellRef.current?.querySelector<HTMLElement>("section.pane:not([hidden]) textarea")?.focus();
+      closeDrawerNow();
+      focusPane();
       return;
     }
     const now = performance.now() + list.length; // strictly later than any earlier use
@@ -242,7 +258,14 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     setOpen(key);
     const id = target ? idOf(target) : (chat ?? key);
     setSeen((s) => ({ ...s, [id]: endings[id]?.seq ?? 0 }));
-    if (narrow) setListShown(false);
+    if (target?.key !== open) {
+      if (narrow) setListShown(false);
+      return;
+    }
+    // the open saved chat again (its row, or Enter in the search field): nothing changes but where focus is; it goes to
+    // its box, never to the page (at 420 the row it was on goes with the drawer; Engineering Lead, #61 follow-up)
+    closeDrawerNow();
+    focusPane();
   };
   const latest = useRef(show);
   latest.current = show;
@@ -507,8 +530,8 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     else if (what === "clear") clearSearch();
     else if (what === "leave") {
       closeSearch();
-      if (narrow) setListShown(false); // the drawer would cover the box
-      shellRef.current?.querySelector<HTMLElement>("section.pane:not([hidden]) textarea")?.focus();
+      closeDrawerNow(); // the drawer would cover the box
+      focusPane();
     } else if (what === "open_first") {
       const r = found.rows[0]; // the first row shown: the first match, or with an empty field the first chat
       if (r) show(r.chat, r.title);
@@ -528,11 +551,16 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   );
 
   return (
-    <div className="shell" data-narrow={narrow || undefined} ref={shellRef}>
-      {listShown && narrow && <div className="scrim" aria-hidden="true" onClick={() => setListShown(false)} />}
+    // which top row is at the window's left edge, under the traffic lights (S9 overlay title bar): the list's while it
+    // is beside the chat, else the open chat's header (at ≤ 560 px the drawer covers the header while open)
+    <div className="shell" data-narrow={narrow || undefined} data-lights={listShown && !narrow ? "list" : "header"} ref={shellRef}>
+      {/* a click on the scrim closes the drawer as Esc does: focus goes to the list button, never the page (Tester, #60) */}
+      {listShown && narrow && <div className="scrim" aria-hidden="true" onClick={() => ((refocus.current = true), setListShown(false))} />}
       {listShown && (
         <nav className={narrow ? "chats drawer" : "chats"} aria-label={T.list.nav} ref={listRef}>
-          <div className="chats-top">
+          {/* the list's part of the window's top row (S9 overlay title bar): the traffic lights on its left, ◫ at its right
+              edge; pressing it moves the window */}
+          <div className="chats-top" {...DRAG}>
             {/* hides the list as ⌘\ does, and closes the drawer as the scrim does */}
             <button type="button" className="icon list-hide" aria-label={T.list.hide} title={T.list.hideTitle} onMouseDown={keepFocus} onClick={hideList}>
               {PANEL_ICON}
@@ -609,7 +637,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
         </nav>
       )}
       {panes.map((p) => (
-        <PaneHost key={p.key} api={api} pane={p} active={p.key === open} toolbar={p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} />
+        <PaneHost key={p.key} api={api} pane={p} active={p.key === open} behind={narrow && listShown} toolbar={p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} />
       ))}
     </div>
   );

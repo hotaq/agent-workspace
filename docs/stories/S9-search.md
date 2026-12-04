@@ -1,13 +1,13 @@
 # S9: Search the saved chats
 
-Status: in review · Owner: Dev 2 (logic, working markup), then UX/UI (styling, system B) · PR: #61 (code), #60 (title bar, parked) · Plan step: after 8
+Status: in review · Owner: Dev 2 (logic, working markup), then UX/UI (styling, system B) · PR: #61 (code), #63 (system B), #60 (title bar) · Plan step: after 8
 
 ## Goal
 The owner presses 🔍 (or ⌘F) in the list's bottom bar, types a few letters and sees only the chats whose name matches, also chats that were not loaded yet, and opens one.
 
 ## Where it sits
 **The owner chose direction 1, the bottom bar (round 4, `Shared/Transfers/36f42b0c…/s9-r4-directions.jpg`, top row).** The screen's words are English (owner; table by UX/UI: `Shared/Transfers/s9-system/copy-en.md`), all in `web/src/copy.ts`; chat text and titles stay as typed.
-- No list heading: the list starts right under the window's title bar (overlay title bar, #60, parked: after this PR it gets a 40 px top row and the chat behind the drawer becomes inert).
+- No list heading: the list starts right under the window's title bar (overlay title bar, #60: the traffic lights over the 40 px top row, centred on it at y = 20; that row moves the window; the chat behind the drawer is inert, and picking the open chat again focuses its box).
 - At the bottom of the list, a small bar: "✎ New chat ⌘N" and a 🔍 button. 🔍 or ⌘F turns this bar into the search field (with ×); Esc or × turns it back.
 - Groups Today / Yesterday / Earlier; rows are one 32 px line: the chat's name and, at the end (`.end`), only its mark (UX/UI system B, owner: no time). ● done and the working ■ say "Done" / "Working" / "Stopping" to screen readers only; "Failed" shows with its ■ (it differs from the working ■ only by color).
 - No round + button (also none in the chat's header), and no temporary rows: a new chat Codex has not saved is the "✎ New chat" row of the bottom bar (see "One new chat at a time").

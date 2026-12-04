@@ -3,6 +3,7 @@
 // Codex text is always rendered as React text, never as HTML.
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { T } from "./copy.ts";
+import { DRAG, NO_DRAG } from "./titlebar.ts";
 import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "./chat.ts";
 import { ReplyActions } from "./Copy.tsx";
 import { Markdown, plainText } from "./markdown.tsx";
@@ -677,11 +678,12 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
 
   return (
     <>
-      <header>
+      {/* the window's top row (S9 overlay title bar): pressing it moves the window, a double click zooms it */}
+      <header {...DRAG}>
         {toolbar}
         <h1>{T.app}</h1>
         <p className="status label" role="status" data-phase={phase}>Codex · {halting ? T.status.stopping : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
-        {asked && <div className="ask" aria-hidden="true"><p>{asked.you}</p></div>}
+        {asked && <div className="ask" aria-hidden="true" {...NO_DRAG}><p>{asked.you}</p></div>}
       </header>
       <main ref={main} onScroll={onScroll}>
         {blank ? (

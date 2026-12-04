@@ -518,10 +518,10 @@ describe("keys and the drawer", () => {
       expect(document.activeElement).toBe(pane()!.querySelector("header .list-toggle"));
     });
 
-    test(`a mouse click on ◫ while typing in the box (${where}): focus stays in the box`, async () => {
+    // at 420 the box cannot be typed in while the drawer is open (the chat behind it is inert), so only 1200 applies
+    if (!narrowCase) test(`a mouse click on ◫ while typing in the box (${where}): focus stays in the box`, async () => {
       setNarrow(narrowCase);
       const { $, boxOf } = await shell([row("a")]);
-      if (narrowCase) await click($("header .list-toggle"));
       boxOf().focus();
       await mouseClick($("nav .list-hide")!);
       expect($("nav")).toBeNull();
@@ -1025,4 +1025,122 @@ describe("S9 search", () => {
     }
   });
 
+});
+
+describe("S9 overlay title bar: the window's top row", () => {
+  test("the list's top row and the chat's header move the window; ◫ is at the right edge of the list's row; nothing else does", async () => {
+    const { $, pane } = await shell([row("a")]);
+    expect($("nav .chats-top")!.getAttribute("data-tauri-drag-region")).toBe("deep");
+    expect($("nav .chats-top")!.lastElementChild!.classList.contains("list-hide")).toBe(true);
+    expect(pane()!.querySelector("header")!.getAttribute("data-tauri-drag-region")).toBe("deep");
+    // rows, the chat, the box and the bottom bar never move the window
+    expect([...document.querySelectorAll("[data-tauri-drag-region]")].map((e) => `${e.tagName}.${e.className}`).sort()).toEqual(["DIV.chats-top", "HEADER."]);
+  });
+
+  test("which top row sits under the traffic lights: the list's while it is beside the chat, else the chat's header", async () => {
+    const { $ } = await shell([row("a")]);
+    const lights = () => $(".shell")!.getAttribute("data-lights");
+    expect(lights()).toBe("list");
+    await key(window, { key: "\\", metaKey: true });
+    expect(lights()).toBe("header");
+    await key(window, { key: "\\", metaKey: true });
+    expect(lights()).toBe("list");
+  });
+
+  test("at ≤ 560 px the chat's header is always at the window's edge; the drawer's top row moves the window too", async () => {
+    setNarrow(true);
+    const { $ } = await shell([row("a")]);
+    expect($(".shell")!.getAttribute("data-lights")).toBe("header");
+    await click($("header .list-toggle"));
+    expect($("nav.drawer .chats-top")!.getAttribute("data-tauri-drag-region")).toBe("deep");
+    expect($(".shell")!.getAttribute("data-lights")).toBe("header");
+  });
+});
+
+describe("S9: the chat behind the drawer is inert (Engineering Lead)", () => {
+  const inert = () => [...document.querySelectorAll("section.pane")].map((p) => p.hasAttribute("inert"));
+
+  test("420 px: every pane is inert while the drawer is open, and only then; closing it gives focus back to the list button", async () => {
+    setNarrow(true);
+    const { $, pane, boxOf } = await shell([row("a"), row("b")]);
+    expect(inert()).toEqual([false]);
+    await click($("header .list-toggle"));
+    expect($("nav.drawer")).not.toBeNull();
+    expect(inert()).toEqual([true]);
+    expect($("nav.drawer")!.closest("[inert]")).toBeNull(); // the drawer itself never is
+    boxOf().focus();
+    expect(document.activeElement).not.toBe(boxOf()); // the box behind it cannot take focus
+    await key($("nav button.row")!, { key: "Escape" });
+    expect($("nav")).toBeNull();
+    expect(inert().every((x) => !x)).toBe(true);
+    expect(document.activeElement).toBe(pane()!.querySelector("header .list-toggle"));
+  });
+
+  test("1200 px: the list beside the chat never makes it inert", async () => {
+    const { $ } = await shell([row("a")]);
+    expect($("nav.chats")).not.toBeNull();
+    expect(inert().some(Boolean)).toBe(false);
+  });
+});
+
+describe("picking the open saved chat again (Engineering Lead, #61 follow-up)", () => {
+  for (const narrowCase of [true, false]) {
+    test(`${narrowCase ? "420 px: ⌘F + Enter on the empty field closes the drawer" : "1200 px: its row"}; focus goes to its box, never to the page`, async () => {
+      setNarrow(narrowCase);
+      const { hub, host, $, boxOf, rowOf } = await shell([row("a", 0, "alpha"), row("b", 0, "beta")]);
+      if (narrowCase) await click($("header .list-toggle"));
+      await click(rowOf("alpha")!);
+      await hub.resolve("chat_open", "a");
+      expect($("nav.drawer")).toBeNull();
+      if (narrowCase) {
+        await key(boxOf("a"), { key: "f", metaKey: true });
+        expect(document.activeElement).toBe(fieldOf(host));
+        await key(await field(host), { key: "Enter" });
+        expect($("nav")).toBeNull();
+      } else {
+        rowOf("alpha")!.focus();
+        await click(rowOf("alpha")!);
+      }
+      expect(hub.count("chat_open")).toBe(1); // opened once: nothing else changes
+      expect(document.activeElement).toBe(boxOf("a"));
+    });
+  }
+});
+
+describe("picking the open chat while its box is off, and the scrim (Tester, #60)", () => {
+  test("420 px: ⌘F + Enter on the chat that is still opening focuses the list button, then its box once it opens", async () => {
+    setNarrow(true);
+    const { hub, host, $, boxOf, rowOf, pane } = await shell([row("a", 0, "alpha")]);
+    await click($("header .list-toggle"));
+    await click(rowOf("alpha")!); // chat_open is not answered yet: the box is off
+    await key(window, { key: "f", metaKey: true });
+    expect(document.activeElement).toBe(fieldOf(host));
+    await key(await field(host), { key: "Enter" });
+    expect($("nav")).toBeNull();
+    expect(document.activeElement).toBe(pane("a")!.querySelector("header .list-toggle"));
+    await hub.resolve("chat_open", "a");
+    expect(document.activeElement).toBe(boxOf("a"));
+  });
+
+  test("420 px: ⌘F + Enter on the chat that could not open focuses its Try again", async () => {
+    setNarrow(true);
+    const { hub, host, $, rowOf, pane } = await shell([row("a", 0, "alpha")]);
+    await click($("header .list-toggle"));
+    await click(rowOf("alpha")!);
+    await hub.reject("chat_open", "a", "timeout");
+    await key(window, { key: "f", metaKey: true });
+    await key(await field(host), { key: "Enter" });
+    expect($("nav")).toBeNull();
+    expect(document.activeElement).toBe(pane("a")!.querySelector(".err button.act"));
+  });
+
+  test("420 px: a click on the scrim closes the drawer and focuses the list button", async () => {
+    setNarrow(true);
+    const { $, pane } = await shell([row("a")]);
+    await click($("header .list-toggle"));
+    (document.activeElement as HTMLElement).blur(); // a mouse press on the scrim moves focus to the page first (WebKit)
+    await click($(".scrim")!);
+    expect($("nav")).toBeNull();
+    expect(document.activeElement).toBe(pane()!.querySelector("header .list-toggle"));
+  });
 });

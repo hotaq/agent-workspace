@@ -102,6 +102,99 @@ impl Drop for Fake {
     }
 }
 
+// ---- S10: a fake folder app-server (tests/fake-codex-folder.py) ----
+
+/// The S10 stand-in for a folder chat's app-server. Its environment is cleared by the app, so the mode and the
+/// folder for its reports are written into its script.
+pub struct FolderFake {
+    dir: PathBuf,
+}
+
+impl FolderFake {
+    pub fn new(mode: &str) -> Self {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("aw-fake-folder-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let py = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-codex-folder.py");
+        let script = format!("#!/bin/sh\nFAKE_MODE={mode} FAKE_DIR='{}' exec python3 '{}' \"$@\"\n", dir.display(), py.display());
+        let bin = dir.join("codex");
+        std::fs::write(&bin, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Self { dir }
+    }
+
+    pub fn program(&self) -> String {
+        self.dir.join("codex").to_string_lossy().into_owned()
+    }
+
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.dir.join(name)).unwrap_or_default()
+    }
+
+    /// The params of every `method` request the fake got, in order
+    pub fn requests(&self, method: &str) -> Vec<serde_json::Value> {
+        self.read("requests.jsonl")
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .filter(|r| r["method"] == method)
+            .map(|r| r["params"].clone())
+            .collect()
+    }
+
+    /// The params of the last `method` request
+    pub fn request(&self, method: &str) -> serde_json::Value {
+        self.requests(method).pop().unwrap_or_else(|| panic!("the fake never got {method}"))
+    }
+
+    /// The command line of the latest start
+    pub fn args(&self) -> String {
+        self.read("args")
+    }
+
+    /// The environment variable names of the latest start
+    pub fn env(&self) -> Vec<String> {
+        self.read("env").lines().map(str::to_owned).collect()
+    }
+
+    pub fn start_count(&self) -> usize {
+        self.read("pids").lines().count()
+    }
+
+    pub fn never_started(&self) -> bool {
+        self.start_count() == 0
+    }
+
+    /// The process group of the running "slow command", once started
+    pub fn command_group(&self) -> Option<i32> {
+        self.read("group").trim().parse().ok()
+    }
+
+    pub fn wait_until(&self, done: impl Fn() -> bool) {
+        let until = std::time::Instant::now() + SHORT;
+        while !done() {
+            assert!(std::time::Instant::now() < until, "timed out waiting for the fake");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Every fake process has exited and its private folder is gone
+    pub fn assert_none_running(&self) {
+        for line in self.read("pids").lines() {
+            let (pid, cwd) = line.split_once(' ').unwrap();
+            self.wait_until(|| !Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success());
+            assert!(!Path::new(cwd).exists(), "work folder {cwd} was left behind");
+        }
+    }
+}
+
+impl Drop for FolderFake {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 // ---- S8: a fake app-server with many saved threads (tests/fake-codex-hub.py) ----
 
 /// The S8 stand-in: one process, many threads, a store file standing in for `~/.codex`, and a log of every method

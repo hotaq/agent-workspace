@@ -196,6 +196,9 @@ pub struct Turns {
     state: std::sync::Mutex<TurnState>,
     /// Signalled whenever the state changes in a way a waiting steer or send cares about
     changed: Condvar,
+    /// S10: clean-ups still ending a stopped turn's commands; no turn begins until they are done, so a clean-up
+    /// never meets the next turn's commands (each one only ends the groups it listed when it began)
+    cleaning: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// The phases of [`Turns`], for tests and docs
@@ -258,8 +261,10 @@ impl Turns {
     /// idle → starting: the turn `label` begins now (its deadline is `timeout` from now), or `Busy`
     pub fn begin(self: &Arc<Self>, label: u64, timeout: Duration) -> Result<TurnGuard, CodexError> {
         let mut t = self.state.lock().unwrap();
-        if t.running != 0 {
-            return Err(CodexError::Busy); // also while stopping: Codex would steer a turn/start into the old turn
+        if t.running != 0 || self.cleaning.load(SeqCst) != 0 {
+            // also while stopping (Codex would steer a turn/start into the old turn) and while the stopped turn's
+            // commands are still being ended
+            return Err(CodexError::Busy);
         }
         t.count += 1;
         t.running = t.count;
@@ -314,15 +319,27 @@ impl Turns {
         if let (Some(id), Some((proc, thread))) = (&t.id, &t.route) {
             interrupt_on(proc, thread, id); // the id of this very turn: read under the same lock
         }
-        if let Some((proc, _)) = &t.route
-            && proc.folder
-        {
-            // S10: Codex goes on running a command after turn/interrupt; its process group is killed here
-            let proc = proc.clone();
-            std::thread::spawn(move || proc.kill_commands());
+        if let Some((proc, _)) = &t.route {
+            // S10: Codex goes on running a command after turn/interrupt: this turn's commands, listed now
+            self.end_commands(proc);
         }
         drop(t);
         self.changed.notify_all();
+    }
+
+    /// S10: ends the commands a folder process runs now, on a thread of their own. Called under the state lock
+    /// while this turn runs (or as it ends), so the groups listed are this turn's; [`Turns::begin`] waits for it.
+    fn end_commands(&self, proc: &Proc) {
+        let groups = proc.command_groups();
+        if groups.is_empty() {
+            return;
+        }
+        let cleaning = self.cleaning.clone();
+        cleaning.fetch_add(1, SeqCst);
+        std::thread::spawn(move || {
+            crate::workspace::end_groups(&groups);
+            cleaning.fetch_sub(1, SeqCst);
+        });
     }
 
     /// The running turn's deadline, or `None` once it has passed (then the turn is ending: a Stop after this
@@ -353,6 +370,12 @@ impl Drop for TurnGuard {
         if let Ok(mut t) = self.turns.state.lock()
             && t.running == self.number
         {
+            if t.stop_asked
+                && let Some((proc, _)) = t.route.take()
+            {
+                // a command Codex started after the Stop was sent, before it took the interrupt
+                self.turns.end_commands(&proc);
+            }
             t.running = 0;
             t.sent = false;
             t.id = None;
@@ -1038,11 +1061,15 @@ impl Proc {
         self.child.lock().map(|c| c.id()).unwrap_or(0)
     }
 
-    /// A folder process: ends every command it is running now (see `crate::workspace::kill_command_groups`).
+    /// A folder process: ends every command it is running now and waits for them (up to about 1 s).
     pub(crate) fn kill_commands(&self) {
-        if self.folder && self.alive() {
-            crate::workspace::kill_command_groups(self.pid());
-        }
+        crate::workspace::end_groups(&self.command_groups());
+    }
+
+    /// A folder process: the process groups of the commands it runs now (see `crate::workspace::command_groups`);
+    /// none for any other process, or once it has ended
+    pub(crate) fn command_groups(&self) -> Vec<libc::pid_t> {
+        if self.folder && self.alive() { crate::workspace::command_groups(self.pid()) } else { vec![] }
     }
 
     /// Stops the process now (a folder process's commands first) and reaps it.
@@ -2007,6 +2034,15 @@ mod tests {
         assert_eq!(second, "Turn 2. Before this you said: what time is it?");
         drop(chat);
         fake.assert_none_running();
+    }
+
+    #[test]
+    fn no_turn_begins_while_a_stopped_turns_commands_are_being_ended() {
+        let turns = Arc::new(Turns::default());
+        turns.cleaning.fetch_add(1, SeqCst);
+        assert_eq!(turns.begin(1, Duration::from_secs(1)).err(), Some(CodexError::Busy));
+        turns.cleaning.fetch_sub(1, SeqCst);
+        assert!(turns.begin(1, Duration::from_secs(1)).is_ok());
     }
 
     #[test]

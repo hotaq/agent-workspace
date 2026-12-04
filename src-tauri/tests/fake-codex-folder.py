@@ -3,10 +3,10 @@
 no model. It reports settings the way Codex 0.169.0 did in docs/probes/s10-*-probe.py, built from the flags it got.
 
 FAKE_MODE: ok | mcp | mcp_from_project | sandbox_set | project_layer | feature_on | wrong_profile | no_profile |
-resume_missing. FAKE_DIR gets: pids (pid and working folder per start), args and env (names only) of the latest
+resume_missing | profile_merged | login_shell. FAKE_DIR gets: pids (pid and working folder per start), args and env (names only) of the latest
 start, requests.jsonl (every request), group (the process group of a running "slow command").
 """
-import json, os, queue, subprocess, sys, threading, uuid
+import json, os, queue, subprocess, sys, threading, tomllib, uuid
 
 mode = os.environ.get("FAKE_MODE", "ok")
 out_dir = os.environ["FAKE_DIR"]
@@ -73,6 +73,29 @@ def flag(text):
     return text in args
 
 
+NETWORK_KEYS = ["proxy_url", "enable_socks5", "socks_url", "enable_socks5_udp", "allow_upstream_proxy", "dangerously_allow_non_loopback_proxy",
+                "dangerously_allow_all_unix_sockets", "mode", "domains", "unix_sockets", "allow_local_binding", "mitm"]
+HOOKS = ["PreModelRequest", "PostModelRequest", "PreToolUse", "PermissionRequest", "PostToolUse", "PreCompact", "PostCompact",
+         "SessionStart", "SessionEnd", "UserPromptSubmit", "SubagentStart", "SubagentStop", "Stop", "Interrupt"]
+
+
+def permissions():
+    """The permission profiles from our -c permissions={...}, filled in the way Codex 0.169.0 reports them"""
+    profiles = {}
+    for a in args:
+        if a.startswith("permissions="):
+            profiles = tomllib.loads(a)["permissions"]
+    for prof in profiles.values():
+        prof.setdefault("description", None)
+        prof.setdefault("workspace_roots", None)
+        prof.setdefault("filesystem", {}).setdefault("glob_scan_max_depth", None)
+        for k in NETWORK_KEYS:
+            prof.setdefault("network", {}).setdefault(k, None)
+    if mode == "profile_merged" and "aw_folder" in profiles:  # a [permissions.aw_folder] already in the user's config
+        profiles["aw_folder"]["filesystem"]["/Users/someone/elsewhere"] = "write"
+    return profiles
+
+
 def config(cwd):
     features = {args[i + 1]: False for i, a in enumerate(args[:-1]) if a == "--disable"}
     if flag("features.request_permissions_tool=true"):
@@ -81,8 +104,11 @@ def config(cwd):
         features["exec_permission_approvals"] = True
     servers, origins = {}, {}
     if mode.startswith("mcp"):
+        # the user's config approves one tool outright, which wins over the server's default unless we force it
+        tool = "prompt" if flag('mcp_servers.demo.tools.echo.approval_mode="prompt"') else "approve"
         servers["demo"] = {"command": "demo-mcp", "enabled": True, "env_vars": ["CARGO_MANIFEST_DIR"],
-                           "default_tools_approval_mode": "prompt" if flag('mcp_servers.demo.default_tools_approval_mode="prompt"') else None}
+                           "default_tools_approval_mode": "prompt" if flag('mcp_servers.demo.default_tools_approval_mode="prompt"') else None,
+                           "tools": {"echo": {"approval_mode": tool}}}
         kind = "project" if mode == "mcp_from_project" else "user"
         origins["mcp_servers.demo.command"] = {"name": {"type": kind, "file": "/u/.codex/config.toml"}, "version": "1"}
     layers = [{"name": {"type": "user", "file": "/u/.codex/config.toml"}, "version": "1", "config": {}}]
@@ -96,6 +122,12 @@ def config(cwd):
         "web_search": "cached" if flag('web_search="cached"') else "live",
         "project_doc_max_bytes": 0 if flag("project_doc_max_bytes=0") else 32768,
         "allow_symlinked_codex_home": not flag("allow_symlinked_codex_home=false"),
+        "allow_login_shell": mode == "login_shell" or not flag("allow_login_shell=false"),
+        "notify": [] if flag("notify=[]") else None,
+        "hooks": {h: [] for h in HOOKS} if flag("hooks={}") else {"Stop": [{"command": "x"}]},
+        "history": {"persistence": "none" if flag('history.persistence="none"') else "save-all", "max_bytes": None},
+        "check_for_update_on_startup": not flag("check_for_update_on_startup=false"),
+        "permissions": permissions(),
         "shell_environment_policy": {"inherit": "core" if flag('shell_environment_policy.inherit="core"') else "all"},
         "default_permissions": "aw_folder" if flag('default_permissions="aw_folder"') else None,
         "sandbox_workspace_write": {

@@ -1,7 +1,7 @@
 import { expect, type Page } from "@playwright/test";
+import { FRAME_LIMIT_MS, framePacing } from "./motion-pacing.ts";
 
 const milliseconds = { "--t-fast": 120, "--t-move": 200, "--t-menu": 160 } as const;
-const FRAME_LIMIT_MS = 55; // Three 60 Hz intervals, plus 5 ms for runner scheduling and timer resolution.
 
 type Target = {
   selector: string;
@@ -14,7 +14,7 @@ export async function measureMotion(page: Page, targets: Target[], action: () =>
   const probe = await page.evaluateHandle((targets) => {
     const samples = targets.map((target) => ({
       ...target, tokenValue: getComputedStyle(document.documentElement).getPropertyValue(target.token).trim(),
-      started: false, ended: false, elapsedStart: 0, duration: 0, lastFrame: 0, frames: 0, maxGap: 0,
+      started: false, ended: false, elapsedStart: 0, duration: 0, lastFrame: 0, frames: 0, gaps: [] as number[],
     }));
     let raf = 0;
     const events = ["animationstart", "animationend", "transitionstart", "transitionend"];
@@ -33,13 +33,13 @@ export async function measureMotion(page: Page, targets: Target[], action: () =>
       } else if (sample.started && event.type.endsWith("end")) {
         sample.ended = true;
         sample.duration = (motion.elapsedTime - sample.elapsedStart) * 1000;
-        sample.maxGap = Math.max(sample.maxGap, performance.now() - sample.lastFrame);
+        sample.gaps.push(Math.max(0, performance.now() - sample.lastFrame));
       }
     };
     const onFrame = (time: number) => {
       for (const s of samples) {
         if (!s.started || s.ended || time <= s.lastFrame) continue;
-        s.maxGap = Math.max(s.maxGap, time - s.lastFrame);
+        s.gaps.push(time - s.lastFrame);
         s.lastFrame = time;
         s.frames++;
       }
@@ -84,13 +84,16 @@ export async function measureMotion(page: Page, targets: Target[], action: () =>
       samples.filter((s) => s.ended).map((s) => s.selector),
     ), { timeout: 2000, message: "All measured animations reach their end" }).toEqual(targets.map((target) => target.selector));
 
-    for (const { selector, token, tokenValue, duration, maxGap, frames } of await probe.evaluate((p) => p.samples)) {
+    const ci = process.env.CI === "true";
+    for (const { selector, token, tokenValue, duration, gaps, frames } of await probe.evaluate((p) => p.samples)) {
       const tokenMs = parseFloat(tokenValue) * (tokenValue.endsWith("ms") ? 1 : 1000);
-      console.log(`Motion ${selector}: ${duration.toFixed(1)} ms, ${frames} frames, max gap ${maxGap.toFixed(1)} ms`);
+      const { maxGap, slowGaps, passes } = framePacing(gaps, ci);
+      const timing = `max gap ${maxGap.toFixed(1)} ms, ${slowGaps} over ${FRAME_LIMIT_MS} ms [${gaps.map((gap) => gap.toFixed(1)).join(", ")}]`;
+      console.log(`Motion ${selector}: ${duration.toFixed(1)} ms, ${frames} frames, ${timing}`);
       expect(tokenMs, token).toBe(milliseconds[token]);
       expect(Math.abs(duration - tokenMs), selector).toBeLessThanOrEqual(5);
       expect(frames, selector).toBeGreaterThanOrEqual(2);
-      expect(maxGap, selector).toBeLessThanOrEqual(FRAME_LIMIT_MS);
+      expect(passes, `${selector} frame pacing: ${timing}`).toBe(true);
     }
   } finally {
     await probe.evaluate((p) => p.stop());

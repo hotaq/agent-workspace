@@ -50,10 +50,12 @@ test("1200 px: the list beside the chat; rows ≥ 44 px; the column stays ≤ 68
   await expect(rows).toHaveCount(4); // the new chat + 3
   for (const h of await rows.evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height))) expect(h).toBeGreaterThanOrEqual(44);
   expect((await page.locator("nav .new-chat").boundingBox())!.height).toBeGreaterThanOrEqual(44);
-  // "+ แชตใหม่" lines up with the rows: the same left edge, no frame (owner, #56)
-  const [nb, rb] = [(await page.locator("nav .new-chat").boundingBox())!, (await rows.first().boundingBox())!];
-  expect(Math.abs(nb.x - rb.x)).toBeLessThan(0.5);
-  expect(await page.locator("nav .new-chat").evaluate((e) => getComputedStyle(e).boxShadow)).toBe("none");
+  // new chat: a round button at the top right of the list, 44 px wide too, with its whole focus ring inside the list (owner, #56)
+  const nb = (await page.locator("nav .new-chat").boundingBox())!;
+  expect(nb.width).toBeGreaterThanOrEqual(44);
+  expect(nb.x + nb.width + 4).toBeLessThanOrEqual(navBox.x + navBox.width);
+  expect(nb.y - 4).toBeGreaterThanOrEqual(navBox.y);
+  await expect(page.locator("nav .new-chat")).toHaveAttribute("aria-label", "แชตใหม่");
   // the list never sits over the chat
   const b = (await box(page).boundingBox())!;
   expect(b.x).toBeGreaterThanOrEqual(navBox.x + navBox.width);

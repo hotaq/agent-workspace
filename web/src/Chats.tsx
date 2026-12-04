@@ -364,7 +364,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
         </button>
       )}
       {(!listShown || narrow) && (
-        <button type="button" className="icon" aria-label="แชตใหม่" onClick={() => show(null)} title="แชตใหม่ (⌘N)">
+        <button type="button" className="icon new-chat" aria-label="แชตใหม่" onClick={() => show(null)} title="แชตใหม่ (⌘N)">
           {PLUS_ICON}
         </button>
       )}
@@ -378,10 +378,13 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
       {listShown && (
         <nav className={narrow ? "chats drawer" : "chats"} aria-label="แชตที่บันทึก" ref={listRef}>
           <div className="chats-top">
-            <button type="button" className="new-chat" onClick={() => show(null)}>{PLUS_ICON}แชตใหม่</button>
             {/* hides the list as ⌘\ does, and closes the drawer as the scrim does */}
             <button type="button" className="icon list-hide" aria-label="ซ่อนรายการแชต" title="ซ่อนรายการแชต (⌘\)" onClick={() => setListShown(false)}>
               {PANEL_ICON}
+            </button>
+            {/* the new-chat button: a small white circle at the top right (owner, #56) */}
+            <button type="button" className="icon new-chat" aria-label="แชตใหม่" title="แชตใหม่ (⌘N)" onClick={() => show(null)}>
+              {PLUS_ICON}
             </button>
           </div>
           {tempRows.length > 0 && (

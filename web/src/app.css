@@ -152,9 +152,15 @@ textarea:disabled { cursor: not-allowed; }
 .chats { width: var(--nav-width); flex: none; overflow-y: auto; padding: 10px 8px; border-right: 1px solid var(--rule); background: var(--bg); }
 .chats ul { list-style: none; margin: 0; padding: 0; }
 .chats .group { margin: 16px 10px 6px; font-size: var(--text-small); color: var(--ink-2); }
-/* top of the list: the hide button on the left, the new-chat circle on the right (owner, #56); search goes between them in a later PR */
+/* top of the list: the hide button on the left, the new-chat circle on the right (owner, #56); the search field between them (S9) */
 /* about 16 px of air above the + circle and below it to the first row (10 px + the 6 px round the 32 px circle in its 44 px target) (owner, #56) */
 .chats-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 2px; margin-bottom: 10px; }
+/* S9 working markup only: the field's place, size and look follow the owner's mock (UX/UI styles it later) */
+.search { flex: 1; min-width: 0; display: flex; align-items: center; min-height: var(--control); border-radius: var(--r-action); background: var(--surface); }
+.search:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+.search input { flex: 1; min-width: 0; height: var(--control); padding: 0 10px; border: 0; background: transparent; color: var(--ink); font: inherit; font-size: var(--text-meta); outline: none; }
+.search input::placeholder { color: var(--ink-2); }
+.search input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; display: none; }
 .row { width: 100%; min-height: var(--control); padding: 6px 10px; display: flex; flex-direction: column; justify-content: center; border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; }
 .row:hover { background: var(--outline-hover); }
 .row[aria-current="true"] { background: var(--surface); }

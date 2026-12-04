@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { App, EMPTY_LIST, MAX_PANES, NEW_ROW, scopedApi } from "./Chats.tsx";
 import { type Api, type ChatRow, type HistoryTurn, NOT_SAVED, PIECE } from "./chat.ts";
 import { marksAtEnd, project, random, round, type Step } from "./s8schedule.ts";
+import { FAILED_NOTE, LOADING_NOTE } from "./search.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -1278,5 +1279,342 @@ describe("S8 seeded orders on the screen", () => {
     }
     expect(compared).toBeGreaterThan(RUNS * 5);
     if (RUNS >= 250) expect(marked).toBeGreaterThan(RUNS / 10);
+  }, 600_000);
+});
+
+// ---------- S9: search (docs/stories/S9-search.md) ----------
+
+async function typeIn(field: HTMLInputElement, value: string) {
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => {
+    set.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+const fieldOf = (host: HTMLElement) => host.querySelector<HTMLInputElement>("nav input[type=search]");
+/** Saved rows shown (not temporary rows), by title */
+const savedShown = (host: HTMLElement) => [...host.querySelectorAll("nav section button.row .title")].map((t) => t.textContent);
+const notes = (host: HTMLElement) => [...host.querySelectorAll("nav .list-note")].map((n) => n.textContent);
+const statusOf = (host: HTMLElement) => host.querySelector("nav .sr[role=status]")!.textContent;
+/** `n` saved chats, newest first, 50 a page as Rust gives them: page i is asked with cursor `p{i}` */
+const many = (n: number, title = (i: number) => `Chat ${i}`) => Array.from({ length: n }, (_, i) => row(`c${i}`, Math.min(i, 9), title(i)));
+const pageOf = (all: ChatRow[], i: number) => ({ chats: all.slice(i * 50, i * 50 + 50), next: i * 50 + 50 < all.length ? `p${i + 1}` : null });
+async function pagedShell(all: ChatRow[]) {
+  const hub = fakeHub();
+  const host = await mountShell(hub);
+  await hub.resolve("chat_list", undefined, pageOf(all, 0));
+  await hub.resolve("chat_new");
+  return { hub, host, ...dom(host) };
+}
+const pending = (hub: Hub) => hub.pending.filter((p) => p.cmd === "chat_list").map((p) => p.args.cursor);
+
+describe("S9 search", () => {
+  test("typing filters the loaded rows at once (trimmed, any case); the first letter loads the rest once; a later page adds only matches; clearing brings the list back without asking again", async () => {
+    const all = many(120, (i) => (i === 3 ? "Apple pie" : i === 113 ? "apple crumble" : `Chat ${i}`));
+    const { hub, host } = await pagedShell(all);
+    await typeIn(fieldOf(host)!, "  APPLE ");
+    expect(savedShown(host)).toEqual(["Apple pie"]); // at once, from page 1
+    expect(pending(hub)).toEqual(["p1"]);
+    expect(statusOf(host)).toBe(""); // not before every page
+    await hub.resolve("chat_list", undefined, pageOf(all, 1));
+    expect(pending(hub)).toEqual(["p2"]);
+    await hub.resolve("chat_list", undefined, pageOf(all, 2));
+    expect(savedShown(host)).toEqual(["Apple pie", "apple crumble"]);
+    expect(statusOf(host)).toBe("พบ 2 แชต");
+    expect(hub.count("chat_list")).toBe(3);
+    await click(host.querySelector("nav .search button.clear"));
+    expect(savedShown(host)).toHaveLength(120); // all loaded pages stay
+    expect(host.querySelector("nav button.more")).toBeNull(); // nothing left to load
+    await typeIn(fieldOf(host)!, "chat 11");
+    expect(savedShown(host)).toEqual(["Chat 11", ...Array.from({ length: 10 }, (_, i) => `Chat ${110 + i}`).filter((t) => t !== "Chat 113")]); // 113 is the crumble
+    expect(hub.count("chat_list")).toBe(3); // once per session: never asked again
+  });
+
+  test("a chat on page 3 of 120 is found; กำลังค้น while nothing matched, never ไม่พบ before the last page; empty headings hidden", async () => {
+    const all = many(120, (i) => (i === 117 ? "หาฉันให้เจอ" : `Chat ${i}`));
+    const { hub, host } = await pagedShell(all);
+    await typeIn(fieldOf(host)!, "หาฉัน");
+    expect(notes(host)).toEqual(["กำลังค้นแชตก่อนหน้านี้"]);
+    expect(host.querySelectorAll("nav section")).toHaveLength(0); // no heading without rows
+    await hub.resolve("chat_list", undefined, pageOf(all, 1));
+    expect(notes(host)).toEqual(["กำลังค้นแชตก่อนหน้านี้"]);
+    expect(host.textContent).not.toContain("ไม่พบ");
+    await hub.resolve("chat_list", undefined, pageOf(all, 2));
+    expect(savedShown(host)).toEqual(["หาฉันให้เจอ"]);
+    expect(notes(host)).toEqual([]);
+    expect([...host.querySelectorAll("nav section h3")].map((h) => h.textContent)).toEqual(["ก่อนหน้านี้"]);
+    expect(statusOf(host)).toBe("พบ 1 แชต");
+  });
+
+  test("no match once every page is loaded: the line with the text as typed; the temporary row stays above; the field keeps its text", async () => {
+    const { host, rowsShown } = await shell([row("a"), row("b", 1)]);
+    await typeIn(fieldOf(host)!, " zz ");
+    expect(notes(host)).toEqual(["ไม่พบแชตที่ชื่อมี “zz”"]);
+    expect(statusOf(host)).toBe("ไม่พบแชตที่ชื่อมี “zz”");
+    expect(rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual([NEW_ROW]);
+    expect(host.querySelectorAll("nav section")).toHaveLength(0);
+    expect(fieldOf(host)!.value).toBe(" zz ");
+    expect(host.textContent).not.toContain(EMPTY_LIST);
+  });
+
+  test("loading the rest fails: what matched stays, the fail line under it, ลองอีกครั้ง asks the same page again", async () => {
+    const all = many(80, (i) => (i === 70 ? "Chat later" : `Chat ${i}`));
+    const { hub, host } = await pagedShell(all);
+    await typeIn(fieldOf(host)!, "chat 1");
+    await hub.reject("chat_list", undefined, "timeout");
+    const alert = host.querySelector("nav [role=alert]")!;
+    expect(alert.textContent).toBe("ค้นแชตก่อนหน้านี้ไม่ได้ ที่เห็นคือแชตที่โหลดไว้แล้วลองอีกครั้ง");
+    expect(alert.compareDocumentPosition(host.querySelector("nav section:last-of-type")!) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy(); // under the rows
+    expect(savedShown(host)).toEqual(["Chat 1", ...Array.from({ length: 10 }, (_, i) => `Chat ${10 + i}`)]);
+    expect(host.textContent).not.toContain("โหลดรายการแชตไม่ได้"); // the list's own error is not used
+    expect(statusOf(host)).toBe("");
+    expect(pending(hub)).toEqual([]); // no retry by itself
+    await click(alert.querySelector("button.act"));
+    expect(pending(hub)).toEqual(["p1"]);
+    await typeIn(fieldOf(host)!, "chat later");
+    await hub.resolve("chat_list", undefined, pageOf(all, 1));
+    expect(savedShown(host)).toEqual(["Chat later"]);
+    expect(host.querySelector("nav [role=alert]")).toBeNull();
+  });
+
+  test("clearing after a failure starts a new session: the next letter tries again", async () => {
+    const all = many(60);
+    const { hub, host } = await pagedShell(all);
+    await typeIn(fieldOf(host)!, "x");
+    await hub.reject("chat_list", undefined, "process_died");
+    await key(fieldOf(host)!, { key: "Escape" });
+    expect(fieldOf(host)!.value).toBe("");
+    expect(host.querySelector("nav [role=alert]")).toBeNull();
+    expect(host.querySelector("nav button.more")).not.toBeNull(); // the list's paging is back
+    await typeIn(fieldOf(host)!, "y");
+    expect(pending(hub)).toEqual(["p1"]);
+    expect(host.querySelector("nav button.more")).toBeNull(); // hidden while searching
+  });
+
+  test("a page of a search already cleared fails late: no fail line, and the next search asks again", async () => {
+    const { hub, host } = await pagedShell(many(60));
+    await typeIn(fieldOf(host)!, "x");
+    await typeIn(fieldOf(host)!, "");
+    await hub.reject("chat_list", undefined, "timeout");
+    await typeIn(fieldOf(host)!, "y");
+    expect(host.querySelector("nav [role=alert]")).toBeNull();
+    expect(pending(hub)).toEqual(["p1"]);
+  });
+
+  test("ดูแชตก่อนหน้านี้ then typing at once: one page on its way at a time, no row twice", async () => {
+    const all = many(120);
+    const { hub, host } = await pagedShell(all);
+    await click(host.querySelector("nav button.more"));
+    await typeIn(fieldOf(host)!, "chat");
+    expect(pending(hub)).toEqual(["p1"]);
+    await hub.resolve("chat_list", undefined, pageOf(all, 1));
+    await hub.resolve("chat_list", undefined, pageOf(all, 2));
+    expect(savedShown(host)).toHaveLength(120);
+    expect(new Set(savedShown(host)).size).toBe(120);
+  });
+
+  test("⌘F shows a hidden list and focuses the field; ⌘F in the field selects its text", async () => {
+    const { host, $ } = await shell([row("a")]);
+    await key(window, { key: "\\", metaKey: true });
+    expect($("nav")).toBeNull();
+    const e = await key(window, { key: "f", metaKey: true });
+    expect(e.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(fieldOf(host));
+    await typeIn(fieldOf(host)!, "abc");
+    fieldOf(host)!.setSelectionRange(3, 3);
+    await key(fieldOf(host)!, { key: "f", metaKey: true });
+    expect([fieldOf(host)!.selectionStart, fieldOf(host)!.selectionEnd]).toEqual([0, 3]);
+  });
+
+  test("at ≤ 560 px ⌘F opens the drawer with focus in the field; Esc on the empty field closes it and focus goes to the box", async () => {
+    narrowNow = true;
+    const { host, $, boxOf } = await shell([row("a")]);
+    await key(boxOf(), { key: "f", metaKey: true });
+    expect($("nav.drawer")).not.toBeNull();
+    expect(document.activeElement).toBe(fieldOf(host));
+    await typeIn(fieldOf(host)!, "a");
+    await key(fieldOf(host)!, { key: "Escape" });
+    expect($("nav.drawer")).not.toBeNull(); // the first Esc only clears
+    expect(fieldOf(host)!.value).toBe("");
+    await key(fieldOf(host)!, { key: "Escape" });
+    expect($("nav")).toBeNull();
+    expect(document.activeElement).toBe(boxOf());
+  });
+
+  test("Esc in the field never stops a turn, also while the open chat is answering; at 1200 px the empty field's Esc goes to the box and the list stays", async () => {
+    const { hub, host, $, boxOf } = await shell([row("a")]);
+    await send(boxOf(), "question");
+    expect(boxOf().closest("section")!.querySelector(".status")!.getAttribute("data-phase")).toBe("working");
+    await typeIn(fieldOf(host)!, "q");
+    await key(fieldOf(host)!, { key: "Escape" });
+    await key(fieldOf(host)!, { key: "Escape" });
+    expect(hub.count("chat_stop")).toBe(0);
+    expect($("nav")).not.toBeNull();
+    expect(document.activeElement).toBe(boxOf());
+    await key(boxOf(), { key: "Escape" }); // out of the field, Esc still stops (S4)
+    expect(hub.count("chat_stop")).toBe(1);
+  });
+
+  test("× clears like the first Esc and focus stays in the field; it shows only while there is text", async () => {
+    const { host } = await shell([row("a"), row("b")]);
+    expect(host.querySelector("nav .search button.clear")).toBeNull();
+    fieldOf(host)!.focus();
+    await typeIn(fieldOf(host)!, "a");
+    const x = host.querySelector<HTMLButtonElement>("nav .search button.clear")!;
+    expect(x.getAttribute("aria-label")).toBe("ล้างคำค้น");
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    x.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true); // a mouse press keeps focus in the field (WebKit, #57)
+    await click(x);
+    expect(fieldOf(host)!.value).toBe("");
+    expect(savedShown(host)).toEqual(["a", "b"]);
+    expect(document.activeElement).toBe(fieldOf(host));
+  });
+
+  test("Enter opens the first match; ↓ moves focus to it; with no match Enter does nothing", async () => {
+    const { hub, host, pane } = await shell([row("a", 0, "alpha"), row("b", 0, "beta"), row("c", 0, "gamma")]);
+    await typeIn(fieldOf(host)!, "ta");
+    await key(fieldOf(host)!, { key: "ArrowDown" });
+    expect(document.activeElement?.querySelector(".title")?.textContent).toBe("beta");
+    await typeIn(fieldOf(host)!, "zz");
+    await key(fieldOf(host)!, { key: "Enter" });
+    expect(hub.count("chat_open")).toBe(0);
+    await typeIn(fieldOf(host)!, "MMA");
+    await key(fieldOf(host)!, { key: "Enter" });
+    expect(hub.calls.filter(([c]) => c === "chat_open")).toEqual([["chat_open", { chat: "c" }]]);
+    expect(pane()!.getAttribute("data-chat")).toBe("c");
+    expect(host.querySelector("nav button.row[aria-current=true] .title")!.textContent).toBe("gamma"); // the open row, still matching
+  });
+
+  test("a chat that gets its row while a search is open shows only if it matches; its temporary row shows whatever is typed; marks stay", async () => {
+    const { hub, host, boxOf, rowOf, marks } = await shell([row("b", 0, "beta")]);
+    await typeIn(fieldOf(host)!, "beta");
+    expect(dom(host).rowsShown().map((x) => x.querySelector(".title")!.textContent)).toEqual([NEW_ROW, "beta"]);
+    await send(boxOf(), "hello world");
+    await click(rowOf("beta"));
+    await hub.resolve("chat_open", "b");
+    await hub.resolve("chat_send", "made-1", "hi");
+    expect(savedShown(host)).toEqual(["beta"]); // "hello world" got its row, but does not match
+    await typeIn(fieldOf(host)!, "WORLD");
+    expect(savedShown(host)).toEqual(["hello world"]);
+    expect(marks()).toEqual(["hello world:●"]);
+  });
+});
+
+describe("S9 seeded: random typing and clearing mixed with S8 events", () => {
+  /** Older chats, on pages 1–3 of the plain list: page 1 has the round's chats and EXTRA[0..10] */
+  const EXTRA = Array.from({ length: 70 }, (_, i) => row(`x${i}`, 3 + (i % 5), ["chat-1 notes", "Apple pie", "แกงเขียวหวาน", "CHAT-0 again", "", "plain"][i % 6] + (i % 6 === 4 ? "" : ` ${i}`)));
+  const PAGES: Record<string, { chats: ChatRow[]; next: string | null }> = { p1: { chats: EXTRA.slice(10, 60), next: "p2" }, p2: { chats: EXTRA.slice(60), next: null } };
+  const WORDS = ["c", "chat-1", "CHAT", " hat-2 ", "apple", "แกง", "แชต", "zz", "-", "6", ""];
+  const shownTitleOf = (title: string) => title || "แชต";
+  const hit = (title: string, q: string) => q.trim() === "" || title.toLocaleLowerCase().includes(q.trim().toLocaleLowerCase());
+
+  async function twin(chats: string[]): Promise<Env> {
+    const hub = fakeHub();
+    const host = await mountShell(hub);
+    await hub.resolve("chat_list", undefined, { chats: [...chats.map((c) => row(c)), ...EXTRA.slice(0, 10)], next: "p1" });
+    await hub.resolve("chat_new");
+    await click(dom(host).rowOf(chats[0]));
+    return { hub, host, solo: null, typed: new Map(), log: [], n: new Map() };
+  }
+
+  test(`${RUNS} rounds: the rows shown are the matching subset of the full list, marks unchanged, no chat changes, Esc never stops`, async () => {
+    const seen = { loading: 0, no_match: 0, failed: 0, found: 0, filtered: 0 };
+    for (let run = 0; run < RUNS; run++) {
+      const { seed, chats, order: mixed } = round(20261204 + run);
+      const order = withOpens(mixed, chats);
+      const r = random(seed ^ 0x59);
+      const why = (n: number, extra = "") => `seed ${seed}, step ${n} ${JSON.stringify(order[n] ?? null)} ${extra}`;
+      const plain = await twin(chats); // the same window, never searched
+      const env = await twin(chats);
+      const field = () => fieldOf(env.host)!;
+      let q = "";
+      let failed = false;
+      let served = 10; // EXTRA rows the searched window has
+      let lastAll = false;
+      for (const [n, step] of order.entries()) {
+        // the owner clears the search when the row they want is hidden by it
+        if (step.kind === "switch" && dom(plain.host).rowOf(step.to) && !dom(env.host).rowOf(step.to)) {
+          await click(env.host.querySelector("nav .search button.clear"));
+          q = "";
+          failed = false;
+        }
+        await apply(plain, step, chats);
+        await apply(env, step, chats);
+        // 0–2 search actions after each step
+        for (let k = Math.floor(r() * 3); k > 0; k--) {
+          const pick = r();
+          const page = env.hub.pending.find((p) => p.cmd === "chat_list");
+          if (pick < 0.35) {
+            q = WORDS[Math.floor(r() * WORDS.length)];
+            await typeIn(field(), q);
+          } else if (pick < 0.45) {
+            await key(field(), { key: "Escape" });
+            q = "";
+          } else if (pick < 0.5 && q !== "") {
+            await click(env.host.querySelector("nav .search button.clear"));
+            q = "";
+          } else if (pick < 0.55) {
+            await key(window, { key: "f", metaKey: true });
+            expect(document.activeElement, why(n, "⌘F")).toBe(field());
+          } else if (pick < 0.6) {
+            await key(field(), { key: "ArrowDown" });
+          } else if (pick < 0.8 && page) {
+            const cursor = String(page.args.cursor);
+            await env.hub.resolve("chat_list", undefined, PAGES[cursor]);
+            served += PAGES[cursor].chats.length;
+          } else if (pick < 0.9 && page) {
+            await env.hub.reject("chat_list", undefined, "timeout");
+            failed = q.trim() !== ""; // a cleared search's page failing: the next search asks again
+          } else if (failed) {
+            const retry = env.host.querySelector<HTMLButtonElement>("nav [role=alert] button.act");
+            if (retry) {
+              await click(retry);
+              failed = false;
+            }
+          }
+          if (q === "") failed = false;
+        }
+        const ctx = `q=${JSON.stringify(q)} served=${served} failed=${failed}`;
+        // nothing in any chat changes, and Esc in the field never sent a Stop
+        for (const c of chats) expect(view(env, c), why(n, `chat ${c} ${ctx}`)).toBe(view(plain, c));
+        expect(env.hub.count("chat_stop"), why(n, ctx)).toBe(plain.hub.count("chat_stop"));
+        // rows: the matching subset, in order, of the full list (the plain one plus the pages the search loaded)
+        const full = [...savedShown(plain.host), ...EXTRA.slice(10, served).map((x) => shownTitleOf(x.title))];
+        expect(savedShown(env.host), why(n, ctx)).toEqual(full.filter((t) => hit(t!, q)));
+        const temp = (h: HTMLElement) => [...h.querySelectorAll("nav > ul button.row")].map((b) => b.textContent);
+        expect(temp(env.host), why(n, `temporary rows ${ctx}`)).toEqual(temp(plain.host));
+        for (const s of env.host.querySelectorAll("nav section")) expect(s.querySelectorAll("button.row").length, why(n, "an empty heading")).toBeGreaterThan(0);
+        // marks and ■ กำลังทำงาน: as on the plain list, on the rows that match
+        const metaOf = (h: HTMLElement) => new Map([...h.querySelectorAll("nav section button.row")].map((b) => [b.querySelector(".title")!.textContent, b.querySelector(".meta")!.textContent]));
+        const plainMeta = metaOf(plain.host);
+        for (const [t, m] of metaOf(env.host)) if (chats.includes(t!)) expect(m, why(n, `meta of ${t} ${ctx}`)).toBe(plainMeta.get(t));
+        expect(dom(env.host).marks(), why(n, `marks ${ctx}`)).toEqual(dom(plain.host).marks().filter((m) => m.startsWith(NEW_ROW) || hit(m.slice(0, m.lastIndexOf(":")), q)));
+        // the lines and the status
+        const all = served === 70;
+        const shown = savedShown(env.host).length;
+        const on = q.trim() !== "";
+        const want = !on ? [] : failed ? [FAILED_NOTE + "ลองอีกครั้ง"] : shown > 0 ? [] : all ? [`ไม่พบแชตที่ชื่อมี “${q.trim()}”`] : [LOADING_NOTE];
+        expect(notes(env.host), why(n, ctx)).toEqual(want);
+        expect(statusOf(env.host), why(n, ctx)).toBe(on && all && !failed ? (shown > 0 ? `พบ ${shown} แชต` : `ไม่พบแชตที่ชื่อมี “${q.trim()}”`) : "");
+        if (on && !all && !failed) expect(env.host.querySelector("nav")!.textContent, why(n, ctx)).not.toContain("ไม่พบ");
+        // a page is on its way exactly while searching with pages left and no failure (one at a time)
+        expect(pending(env.hub).length, why(n, ctx)).toBe(on && !all && !failed ? 1 : env.hub.pending.some((p) => p.cmd === "chat_list") ? 1 : 0);
+        if (on) {
+          seen.filtered++;
+          if (want[0] === LOADING_NOTE) seen.loading++;
+          else if (want[0] === FAILED_NOTE + "ลองอีกครั้ง") seen.failed++;
+          else if (want.length === 1) seen.no_match++;
+          else if (all) seen.found++;
+        }
+        lastAll = all;
+      }
+      void lastAll;
+      for (const { root, host } of roots.splice(0)) {
+        await act(async () => root.unmount());
+        host.remove();
+      }
+    }
+    if (RUNS >= 250) for (const [k, v] of Object.entries(seen)) expect(v, `coverage of ${k}`).toBeGreaterThan(RUNS / 5);
   }, 600_000);
 });

@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChatPane, type Phase } from "./App.tsx";
 import { type Api, type ChatRow, type ErrorPayload, chatGroup, chatTime, titleOf } from "./chat.ts";
+import { FAILED_NOTE, LOADING_NOTE, type Paging, fieldKey, noMatchNote, searchKey, searchView, wantsPage } from "./search.ts";
 
 /** The screen keeps the turns of at most this many chats (S8 "Screen cap") */
 export const MAX_PANES = 5;
@@ -16,6 +17,7 @@ const PANEL_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="3"
 /** On ◫ and +: a mouse press never takes focus (WebKit moves it to the page on mousedown, before the click), so
  *  focus stays where it was, such as in the box while typing (Tester, #57); the keyboard still reaches them */
 const keepFocus = (e: React.MouseEvent) => e.preventDefault();
+const CLEAR_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
 const PLUS_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 3.5v11M3.5 9h11" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>;
 
 type Pane = {
@@ -106,6 +108,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
    *  turn (Tester, #53: a message stopped before Codex took it never names the row) */
   const sentText = useRef(new Map<string, string>());
   const listRef = useRef<HTMLElement>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
   /** The list button in the open chat's header */
   const toggleRef = useRef<HTMLButtonElement>(null);
   /** The list was hidden while focus was in it: focus goes to the list button once it is drawn */
@@ -118,16 +121,37 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   };
   const hideRef = useRef(hideList);
   hideRef.current = hideList;
+  // S9 search (logic in search.ts; the field's place and look wait for the owner's mock)
+  const [query, setQuery] = useState("");
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  /** Loading the rest of the list for a search failed (cleared by ลองอีกครั้ง, or by clearing the field) */
+  const [searchFailed, setSearchFailed] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  /** ⌘F asked for the field: it is focused once the list is drawn */
+  const wantField = useRef(false);
+  const [, setFindTick] = useState(0);
+  /** A page after the first is on its way (the search's or ดูแชตก่อนหน้านี้): only one at a time */
+  const pageBusy = useRef(false);
+  /** Bumped when the first page loads again: a later page asked for before it is dropped */
+  const listGen = useRef(0);
 
   /** A pane's id for marks and rows: its chat once known */
   const idOf = (p: Pane) => p.chat ?? p.key;
   const paneOf = (key: string) => panesRef.current.find((p) => p.key === key);
 
+  /** The first page (no cursor), or the page at `cursor`. A search's page that fails shows the search's fail line
+   *  (`search`), not the list's */
   const loadList = useCallback(
-    (cursor?: string) => {
-      if (!cursor) setListState("loading");
+    (cursor?: string, search = false) => {
+      if (cursor && pageBusy.current) return;
+      if (cursor) pageBusy.current = true;
+      else setListState("loading");
+      const gen = cursor ? listGen.current : ++listGen.current;
       api.invoke<{ chats: ChatRow[]; next: string | null }>("chat_list", cursor ? { cursor } : {}).then(
         (page) => {
+          if (cursor) pageBusy.current = false;
+          if (gen !== listGen.current) return;
           setRows((rs) => {
             const have = new Set(rs.map((r) => r.chat));
             return [...rs, ...page.chats.filter((r) => !have.has(r.chat))];
@@ -135,7 +159,13 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
           setNext(page.next ?? null);
           setListState("ok");
         },
-        (e: ErrorPayload) => setListState(e ?? { kind: "internal", message: "" }),
+        (e: ErrorPayload) => {
+          if (cursor) pageBusy.current = false;
+          if (gen !== listGen.current) return;
+          // a page of a search the owner already cleared: the next search simply asks again
+          if (search) setSearchFailed(searchKey(queryRef.current) !== "");
+          else setListState(e ?? { kind: "internal", message: "" });
+        },
       );
     },
     [api],
@@ -241,6 +271,12 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
       if (mod && !e.shiftKey && !e.altKey && (e.key === "n" || e.key === "N")) {
         e.preventDefault();
         latest.current(null);
+      } else if (mod && !e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F")) {
+        // the search field: the list is shown first (the drawer opens at ≤ 560 px); in the field, the field selects
+        e.preventDefault();
+        wantField.current = true;
+        setListShown(true);
+        setFindTick((t) => t + 1);
       } else if (mod && e.key === "\\") {
         e.preventDefault();
         if (shownRef.current) hideRef.current();
@@ -248,6 +284,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
       }
     };
     const onEsc = (e: KeyboardEvent) => {
+      if (e.target === searchRef.current && searchRef.current !== null) return; // the field's own Esc (S9)
       if (e.key === "Escape" && narrowRef.current && shownRef.current) {
         e.preventDefault();
         e.stopPropagation();
@@ -290,6 +327,19 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     const nav = listRef.current;
     (nav?.querySelector<HTMLElement>("[aria-current='true']") ?? nav?.querySelector<HTMLElement>("button"))?.focus();
   }, [narrow, listShown]);
+
+  // ⌘F: the field, once the list is drawn (after the drawer's own focus above)
+  useEffect(() => {
+    if (!wantField.current || !searchRef.current) return;
+    wantField.current = false;
+    searchRef.current.focus();
+  });
+
+  // Searching: the rest of the list loads, a page at a time, while the field has text (story "What it searches")
+  const paging: Paging = searchFailed ? "failed" : listState === "ok" && next === null ? "all" : "more";
+  useEffect(() => {
+    if (listState === "ok" && wantsPage(query, next, paging, pageBusy.current)) loadList(next!, true);
+  });
 
   /** Hooks of one pane. They change state by the pane's key and never read `open`. */
   const hooksFor = (key: string) => ({
@@ -370,13 +420,37 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   const listLabel =
     "แชตที่บันทึกไว้" +
     (shownMarks.has("done") && shownMarks.has("error") ? " · มีแชตที่ตอบเสร็จและแชตที่ตอบไม่สำเร็จ" : shownMarks.has("error") ? " · มีแชตที่ตอบไม่สำเร็จ" : shownMarks.has("done") ? " · มีแชตที่ตอบเสร็จ" : "");
+  const found = searchView(rows, query, paging);
+  // only groups with a row: a search hides the empty headings
   const groups: [string, ChatRow[]][] = [];
-  for (const r of rows) {
+  for (const r of found.rows) {
     const g = chatGroup(r.updatedAt, now);
     const last = groups.at(-1);
     if (last?.[0] === g) last[1].push(r);
     else groups.push([g, [r]]);
   }
+
+  const clearSearch = () => {
+    setQuery("");
+    setSearchFailed(false);
+  };
+  const onFieldKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    const what = fieldKey({ key: e.key, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing }, query);
+    if (what === null) return;
+    // the field's keys stay in it: an Esc here never reaches the chat (no Stop) nor the drawer's own Esc
+    e.preventDefault();
+    e.stopPropagation();
+    const first = listRef.current?.querySelector<HTMLElement>("section button.row") ?? null;
+    if (what === "select") e.currentTarget.select();
+    else if (what === "clear") clearSearch();
+    else if (what === "leave") {
+      if (narrow) setListShown(false); // the drawer would cover the box
+      shellRef.current?.querySelector<HTMLElement>("section.pane:not([hidden]) textarea")?.focus();
+    } else if (what === "open_first") {
+      const r = found.on ? found.rows[0] : undefined;
+      if (r) show(r.chat, r.title);
+    } else (first ?? listRef.current?.querySelector<HTMLElement>("button.row"))?.focus();
+  };
 
   const toolbar = (
     <>
@@ -396,7 +470,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   );
 
   return (
-    <div className="shell" data-narrow={narrow || undefined}>
+    <div className="shell" data-narrow={narrow || undefined} ref={shellRef}>
       {listShown && narrow && <div className="scrim" aria-hidden="true" onClick={() => setListShown(false)} />}
       {listShown && (
         <nav className={narrow ? "chats drawer" : "chats"} aria-label="แชตที่บันทึก" ref={listRef}>
@@ -405,6 +479,15 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
             <button type="button" className="icon list-hide" aria-label="ซ่อนรายการแชต" title="ซ่อนรายการแชต (⌘\)" onMouseDown={keepFocus} onClick={hideList}>
               {PANEL_ICON}
             </button>
+            {/* S9 working markup: its place and look follow the owner's mock (story "Where it sits") */}
+            <label className="search">
+              <input ref={searchRef} type="search" placeholder="ค้นหาแชต" aria-label="ค้นหาแชตจากชื่อ" title="ค้นหาแชต (⌘F)" value={query} onChange={(e) => (e.target.value === "" ? clearSearch() : setQuery(e.target.value))} onKeyDown={onFieldKey} />
+              {query !== "" && (
+                <button type="button" className="icon clear" aria-label="ล้างคำค้น" onMouseDown={keepFocus} onClick={() => (clearSearch(), searchRef.current?.focus())}>
+                  {CLEAR_ICON}
+                </button>
+              )}
+            </label>
             {/* the new-chat button: a small white circle at the top right (owner, #56) */}
             <button type="button" className="icon new-chat" aria-label="แชตใหม่" title="แชตใหม่ (⌘N)" onMouseDown={keepFocus} onClick={() => show(null)}>
               {PLUS_ICON}
@@ -441,7 +524,9 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
               <button type="button" className="act" onClick={() => loadList()}>ลองอีกครั้ง</button>
             </div>
           )}
-          {listState === "ok" && rows.length === 0 && <p className="list-note">{EMPTY_LIST}</p>}
+          {listState === "ok" && rows.length === 0 && !found.on && <p className="list-note">{EMPTY_LIST}</p>}
+          {found.note === "loading" && listState === "ok" && <p className="list-note">{LOADING_NOTE}</p>}
+          {found.note === "no_match" && <p className="list-note">{noMatchNote(query)}</p>}
           {groups.map(([g, rs]) => (
             <section key={g} aria-label={g}>
               <h3 className="group label">{g}</h3>
@@ -476,11 +561,18 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
               </ul>
             </section>
           ))}
-          {next !== null && (
+          {found.note === "failed" && typeof listState !== "object" && (
+            <div className="list-note" role="alert">
+              <p>{FAILED_NOTE}</p>
+              <button type="button" className="act" onClick={() => setSearchFailed(false)}>ลองอีกครั้ง</button>
+            </div>
+          )}
+          {next !== null && !found.on && (
             <button type="button" className="act more" onClick={() => loadList(next)}>
               ดูแชตก่อนหน้านี้
             </button>
           )}
+          <p className="sr" role="status">{found.status}</p>
         </nav>
       )}
       {panes.map((p) => (

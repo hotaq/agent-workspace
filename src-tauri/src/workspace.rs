@@ -548,6 +548,7 @@ pub fn kill_command_groups(parent: u32) {
 }
 
 /// The direct children of `parent` (macOS `proc_listchildpids`)
+#[cfg(target_os = "macos")]
 fn children(parent: u32) -> Vec<libc::pid_t> {
     let Ok(parent) = libc::pid_t::try_from(parent) else { return vec![] };
     let mut pids = vec![0 as libc::pid_t; 4096];
@@ -563,6 +564,7 @@ fn children(parent: u32) -> Vec<libc::pid_t> {
     pids
 }
 
+#[cfg(target_os = "macos")]
 unsafe extern "C" {
     /// libsystem_sandbox: with no operation, 1 when process `pid` runs in a sandbox (Codex runs every command in its
     /// Seatbelt sandbox; MCP servers and its helpers run outside it)
@@ -570,9 +572,22 @@ unsafe extern "C" {
 }
 
 /// True when process `pid` runs in a sandbox
+#[cfg(target_os = "macos")]
 fn sandboxed(pid: libc::pid_t) -> bool {
     // SAFETY: no operation name and no filter arguments: the call only looks the process up.
     unsafe { sandbox_check(pid, std::ptr::null(), 0) == 1 }
+}
+
+// Folder chats run on macOS only (Codex's Seatbelt sandbox): elsewhere [`Workspace::new`] refuses them, so these
+// are never asked anything real (they keep the crate building and testing on the Linux CI).
+#[cfg(not(target_os = "macos"))]
+fn children(_parent: u32) -> Vec<libc::pid_t> {
+    vec![]
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sandboxed(_pid: libc::pid_t) -> bool {
+    false
 }
 
 // ---- the app's record of its folder chats (rule 2) ----
@@ -683,6 +698,9 @@ impl Workspace {
     /// `app_data`: the app's data folder (the record lives there); `chats`: the text-only chats folder (both are
     /// refused as work folders and denied to Codex)
     pub fn new(program: &str, app_data: &Path, chats: &Path) -> Result<Self, CodexError> {
+        if !cfg!(target_os = "macos") {
+            return Err(CodexError::Unsafe("folder chats need macOS (Stop must be able to end a running command)"));
+        }
         Ok(Self::with(program, Guard::new(app_data, chats)?, FolderRecord::at(app_data)))
     }
 
@@ -1091,6 +1109,7 @@ mod tests {
         assert!(!sandboxed(std::process::id() as libc::pid_t));
     }
 
+    #[cfg(target_os = "macos")] // Seatbelt (sandbox-exec, sandbox_check)
     #[test]
     fn only_sandboxed_group_leaders_of_the_parent_are_killed() {
         use std::os::unix::process::CommandExt;
@@ -1238,6 +1257,7 @@ mod tests {
         assert_eq!(answer.last().unwrap(), "permissions={\"permissions\":{},\"scope\":\"turn\"} command=decline patch=decline mcp=decline");
     }
 
+    #[cfg(target_os = "macos")] // Seatbelt (sandbox-exec, sandbox_check)
     #[test]
     fn stop_kills_the_running_command_of_this_chat_only() {
         let root = Root::new();
@@ -1269,6 +1289,7 @@ mod tests {
         assert!(!root.project().join("late").exists());
     }
 
+    #[cfg(target_os = "macos")] // Seatbelt (sandbox-exec, sandbox_check)
     #[test]
     fn closing_a_folder_chat_kills_its_command_before_codex() {
         let (root, fake) = (Root::new(), FolderFake::new("ok"));
@@ -1290,6 +1311,7 @@ mod tests {
         fake.assert_none_running();
     }
 
+    #[cfg(target_os = "macos")]
     fn group_alive(group: i32) -> bool {
         // SAFETY: signal 0 checks the group only.
         unsafe { libc::kill(-group, 0) == 0 }
@@ -1312,6 +1334,7 @@ mod tests {
 
     /// Stop ends a real command that Codex runs in its sandbox, and the folder gets nothing written outside it. One
     /// short model turn. Run by hand: `cargo test real_codex -- --ignored`.
+    #[cfg(target_os = "macos")] // Seatbelt (sandbox-exec, sandbox_check)
     #[test]
     #[ignore = "needs the real codex 0.169.0, signed in; one model turn"]
     fn real_codex_stop_kills_the_sandboxed_command() {

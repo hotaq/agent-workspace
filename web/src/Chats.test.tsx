@@ -1005,4 +1005,24 @@ describe("S9 search", () => {
     expect(css).toMatch(/\n\.row \.end \{[^}]*display: flex;/); // the 8 px mark is a flex item, so it has its size
     expect(css).toMatch(/\n\.chats-bottom \.icon \{ width: var\(--control\); height: var\(--control\); \}/);
   });
+
+  // ---------- found in review (Tester, #61 round 2) ----------
+
+  test("text replaced by spaces ends the search session as clearing does: an old page failing never marks the next search", async () => {
+    for (const failFirst of [false, true]) {
+      const { hub, host } = await pagedShell(many(60));
+      await typeIn(await field(host), "Alpha");
+      if (failFirst) await hub.reject("chat_list", undefined, "timeout"); // the fail line shows for Alpha
+      await typeIn(await field(host), " ");
+      expect(host.querySelector("nav [role=alert]"), `failFirst ${failFirst}`).toBeNull(); // only spaces: no search
+      await typeIn(await field(host), "Beta");
+      if (!failFirst) {
+        expect(pending(hub)).toEqual(["p1"]); // still Alpha's page: one at a time
+        await hub.reject("chat_list", undefined, "timeout");
+      }
+      expect(host.querySelector("nav [role=alert]"), `failFirst ${failFirst}`).toBeNull();
+      expect(pending(hub), `failFirst ${failFirst}`).toEqual(["p1"]); // Beta asks for the page itself
+    }
+  });
+
 });

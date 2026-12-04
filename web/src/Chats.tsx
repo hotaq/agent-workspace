@@ -478,9 +478,11 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     else groups.push([g, [r]]);
   }
 
-  const clearSearch = () => {
+  /** Ends the search session: the field is empty, or holds only spaces (`text`, kept; the filter trims them: Tester,
+   *  #61 round 2). A page of the ended session that fails later marks nothing. */
+  const clearSearch = (text = "") => {
     searchGen.current++;
-    setQuery("");
+    setQuery(text);
     setSearchFailed(false);
   };
   const openSearch = () => {
@@ -583,7 +585,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
           <div className="chats-bottom">
             {searchOpen ? (
               <label className="search">
-                <input ref={searchRef} type="search" placeholder={T.search.placeholder} aria-label={T.search.field} title={T.search.openTitle} value={query} onChange={(e) => (e.target.value === "" ? clearSearch() : setQuery(e.target.value))} onKeyDown={onFieldKey} />
+                <input ref={searchRef} type="search" placeholder={T.search.placeholder} aria-label={T.search.field} title={T.search.openTitle} value={query} onChange={(e) => (searchKey(e.target.value) === "" ? clearSearch(e.target.value) : setQuery(e.target.value))} onKeyDown={onFieldKey} />
                 {/* × turns the bar back, as Esc on the empty field does; focus goes to 🔍 */}
                 <button type="button" className="icon clear" aria-label={T.search.close} onMouseDown={keepFocus} onClick={() => ((wantFind.current = true), closeSearch())}>
                   {CLEAR_ICON}

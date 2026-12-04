@@ -17,7 +17,7 @@ describe(`S9 seeded: random typing and clearing mixed with S8 events (rounds ${f
   /** Older chats, on pages 1–3 of the plain list: page 1 has the round's chats and EXTRA[0..10] */
   const EXTRA = Array.from({ length: 70 }, (_, i) => row(`x${i}`, 3 + (i % 5), ["chat-1 notes", "Apple pie", "แกงเขียวหวาน", "CHAT-0 again", "", "plain"][i % 6] + (i % 6 === 4 ? "" : ` ${i}`)));
   const PAGES: Record<string, { chats: ChatRow[]; next: string | null }> = { p1: { chats: EXTRA.slice(10, 60), next: "p2" }, p2: { chats: EXTRA.slice(60), next: null } };
-  const WORDS = ["c", "chat-1", "CHAT", " hat-2 ", "apple", "แกง", T.list.untitled, "zz", "-", "6", ""];
+  const WORDS = ["c", "chat-1", "CHAT", " hat-2 ", "apple", "แกง", T.list.untitled, "zz", "-", "6", "", "  "];
   const shownTitleOf = (title: string) => title || T.list.untitled;
   const hit = (title: string, q: string) => q.trim() === "" || title.toLocaleLowerCase().includes(q.trim().toLocaleLowerCase());
 
@@ -67,7 +67,8 @@ describe(`S9 seeded: random typing and clearing mixed with S8 events (rounds ${f
           if (pick < 0.35) {
             const word = WORDS[Math.floor(r() * WORDS.length)];
             await typeIn(await field(env.host), word); // opens the field from 🔍 first if the bar is back
-            if (word === "" && q !== "") cleared();
+            // text that leaves only spaces (or none) ends the session, as the screen does (Tester, #61 round 2)
+            if (word.trim() === "" && word !== q) cleared();
             q = word;
           } else if (pick < 0.45 && open()) {
             await key(open()!, { key: "Escape" }); // clears the text, or turns the empty field back into the bar

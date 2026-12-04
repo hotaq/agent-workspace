@@ -83,10 +83,10 @@ mod tests {
     use tauri::webview::InvokeRequest;
 
     #[test]
-    fn one_window_titled_agent_workspace() {
+    fn one_window_titled_thoth() {
         let context = super::context::<tauri::Wry>();
         let titles: Vec<_> = context.config().app.windows.iter().map(|w| w.title.as_str()).collect();
-        assert_eq!(titles, ["agent-workspace"]);
+        assert_eq!(titles, ["Thoth"]);
     }
 
     #[test]

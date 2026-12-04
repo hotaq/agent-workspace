@@ -104,7 +104,7 @@ impl std::fmt::Display for CodexError {
             Self::NotSignedIn => write!(f, "Codex is not signed in: run `codex login` once"),
             Self::WrongVersion { found } => write!(
                 f,
-                "Codex {found} is installed, but agent-workspace was written for Codex {CODEX_VERSION}; install {CODEX_VERSION} or update the app"
+                "Codex {found} is installed, but Thoth was written for Codex {CODEX_VERSION}; install {CODEX_VERSION} or update the app"
             ),
             Self::TextTooLong => write!(f, "the message is longer than {MAX_TEXT_BYTES} bytes"),
             Self::ProcessDied => write!(f, "Codex stopped before it answered"),

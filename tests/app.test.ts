@@ -6,12 +6,14 @@ import { readFileSync, readdirSync } from "node:fs";
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const conf = JSON.parse(read("src-tauri/tauri.conf.json"));
 
-test("one window titled agent-workspace, opens centered at 1200×800 (owner, S5), no smaller than 420×480; the title bar is the app's own (overlay, S9: the traffic lights over its top row, no title text)", () => {
-  expect(conf.app.windows).toEqual([{ title: "agent-workspace", width: 1200, height: 800, center: true, minWidth: 420, minHeight: 480, titleBarStyle: "Overlay", hiddenTitle: true, trafficLightPosition: { x: 18, y: 22 } }]);
+test("one window titled Thoth (the name shown; the identifier stays, so saved chats stay), opens centered at 1200×800 (owner, S5), no smaller than 420×480; the title bar is the app's own (overlay, S9: the traffic lights over its top row, no title text)", () => {
+  expect(conf.app.windows).toEqual([{ title: "Thoth", width: 1200, height: 800, center: true, minWidth: 420, minHeight: 480, titleBarStyle: "Overlay", hiddenTitle: true, trafficLightPosition: { x: 18, y: 22 } }]);
 });
 
-test("the page title says agent-workspace", () => {
-  expect(read("web/index.html")).toMatch(/<title>agent-workspace<\/title>/);
+test("the page title says Thoth; the app's identifier (its data and chats folder) is unchanged", () => {
+  expect(read("web/index.html")).toMatch(/<title>Thoth<\/title>/);
+  expect(conf.productName).toBe("Thoth");
+  expect(conf.identifier).toBe("dev.hotaq.agentworkspace");
 });
 
 test("the CSP is as strict as before", () => {

@@ -357,10 +357,11 @@ mod tests {
 
     #[test]
     fn public_check_refuses_the_system_temp_directory() {
-        let f = Fixture::new();
         let temp = canonicalize(Path::new("/tmp")).unwrap();
+        // A sibling keeps the app-data rule from also applying to the temp directory.
+        let app_data = temp.with_file_name("aw-test-app-data");
         assert_eq!(
-            check_folder(&temp, &f.0.join("app"), &f.0.join("chats")),
+            check_folder(&temp, &app_data, &app_data.join("chats")),
             Err(FolderRefusal::Temporary)
         );
     }

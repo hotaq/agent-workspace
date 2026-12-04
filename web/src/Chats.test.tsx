@@ -1008,6 +1008,24 @@ describe("a new chat Codex has not saved is never dropped by the cap (Security, 
     expect(boxOf().value).toBe("first question");
   });
 
+  for (const when of ["after not_sent", "while its send waits"] as const) {
+    test(`the open temporary row ${when}, list shown: picking it changes nothing`, async () => {
+      const { hub, host, boxOf, pane } = await shell([row("b")]);
+      await send(boxOf(), "first question");
+      if (when === "after not_sent") {
+        await key(window, { key: "Escape" });
+        await hub.reject("chat_send", "made-1", "not_sent");
+      }
+      const before = pane()!.innerHTML;
+      await click(tempRow(host));
+      expect(hub.count("chat_new")).toBe(1); // no other new chat
+      expect(dom(host).rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual([NEW_ROW, "b"]);
+      expect(pane()!.getAttribute("data-chat")).toBe("made-1");
+      expect(pane()!.innerHTML).toBe(before);
+      expect(boxOf().value).toBe(when === "after not_sent" ? "first question" : "");
+    });
+  }
+
   test("the row is named by the message Codex took, not by one stopped before it took it", async () => {
     const { hub, boxOf, rowsShown } = await shell([row("b")]);
     await send(boxOf(), "question A");

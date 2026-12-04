@@ -152,8 +152,8 @@ textarea:disabled { cursor: not-allowed; }
 .chats { width: var(--nav-width); flex: none; overflow-y: auto; padding: 10px 8px; border-right: 1px solid var(--rule); background: var(--bg); }
 .chats ul { list-style: none; margin: 0; padding: 0; }
 .chats .group { margin: 14px 10px 4px; font-size: var(--text-small); color: var(--ink-2); }
-/* top of the list: the hide button and the new-chat circle on the right (room on the left for search, a later PR) */
-.chats-top { display: flex; align-items: center; justify-content: flex-end; gap: 4px; padding: 0 2px; }
+/* top of the list: the hide button on the left, the new-chat circle on the right (owner, #56); search goes between them in a later PR */
+.chats-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 2px; }
 .row { width: 100%; min-height: var(--control); padding: 6px 10px; display: flex; flex-direction: column; justify-content: center; border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; }
 .row:hover { background: var(--outline-hover); }
 .row[aria-current="true"] { background: var(--surface); }
@@ -175,9 +175,12 @@ textarea:disabled { cursor: not-allowed; }
 header .icon { align-self: center; margin: -6px; }
 /* new chat (owner, #56): a 32 px circle in the primary colors, inside a 44 px round target (40 px in the header, which keeps its height) */
 .icon.new-chat { width: var(--control); height: var(--control); border-radius: var(--r-round); color: var(--primary-ink); background: radial-gradient(circle, var(--primary) 16px, transparent 16.5px); }
-.icon.new-chat:hover { color: var(--primary-ink); background: radial-gradient(circle, var(--primary-hover) 16px, transparent 16.5px); }
+/* hover: a 3 px --soft halo round the circle, so it shows on a white button */
+.icon.new-chat:hover { color: var(--primary-ink); background: radial-gradient(circle, var(--primary-hover) 16px, var(--soft) 16.5px 19px, transparent 19.5px); }
 .icon.new-chat:active { background: radial-gradient(circle, var(--primary-active) 16px, transparent 16.5px); }
 header .icon.new-chat { width: var(--round); height: var(--round); }
+/* 12 px between the targets of ◫ and + in the header: 6 px margin + 12 px gap − 6 px margin of + */
+header .list-toggle { margin-right: 6px; }
 /* the dot sits on the icon's top right corner, with a ring of the page color */
 .icon .dot { position: absolute; top: 9px; right: 8px; width: var(--status-mark); height: var(--status-mark); border-radius: var(--r-round); background: var(--ink); box-shadow: 0 0 0 2px var(--bg); }
 /* the chat's name follows the app name (it comes first in the markup, with the buttons) */

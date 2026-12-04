@@ -56,6 +56,10 @@ test("1200 px: the list beside the chat; rows ≥ 44 px; the column stays ≤ 68
   expect(nb.x + nb.width + 4).toBeLessThanOrEqual(navBox.x + navBox.width);
   expect(nb.y - 4).toBeGreaterThanOrEqual(navBox.y);
   await expect(page.locator("nav .new-chat")).toHaveAttribute("aria-label", "แชตใหม่");
+  // the hide button sits at the left of the top row, + at the right (owner, #56)
+  const hb = (await page.locator("nav .list-hide").boundingBox())!;
+  expect(hb.x - navBox.x).toBeLessThan(20);
+  expect(nb.x - (hb.x + hb.width)).toBeGreaterThanOrEqual(12);
   // the list never sits over the chat
   const b = (await box(page).boundingBox())!;
   expect(b.x).toBeGreaterThanOrEqual(navBox.x + navBox.width);
@@ -73,6 +77,9 @@ test("1200 px: the list beside the chat; rows ≥ 44 px; the column stays ≤ 68
   await page.keyboard.press("Meta+Backslash");
   await expect(nav).toHaveCount(0);
   await expect(page.locator("section.pane:not([hidden]) header .chat-name")).toHaveText("อธิบาย Rust ownership");
+  // hidden list: at least 12 px between the targets of ◫ and + in the header (owner, #56)
+  const [tb, pb] = [(await page.locator("section.pane:not([hidden]) header .list-toggle").boundingBox())!, (await page.locator("section.pane:not([hidden]) header .new-chat").boundingBox())!];
+  expect(pb.x - (tb.x + tb.width)).toBeGreaterThanOrEqual(12);
   await columnAtMost680(page);
   await ringsFit(page);
 });

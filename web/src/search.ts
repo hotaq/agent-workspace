@@ -44,7 +44,7 @@ export function searchView(rows: ChatRow[], q: string, paging: Paging): SearchVi
   const key = searchKey(q);
   if (key === "") return { on: false, rows, note: null, status: "" };
   const shown = rows.filter((r) => matches(shownTitle(r), key));
-  // never "ไม่พบ" before every page is loaded: "กำลังค้น" while nothing matched yet, the fail line once loading failed
+  // never "No chats match" before every page is loaded: "Searching older chats…" while nothing matched yet, the fail line once loading failed
   const note: Note = paging === "failed" ? "failed" : shown.length > 0 ? null : paging === "all" ? "no_match" : "loading";
   const status = paging !== "all" ? "" : shown.length > 0 ? foundStatus(shown.length) : noMatchNote(q);
   return { on: true, rows: shown, note, status };

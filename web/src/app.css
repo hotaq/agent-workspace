@@ -1,4 +1,4 @@
-/* Layout and states from spec.md (direction "1 เธรด"). Values come from tokens.css only. No motion (spec 8) except the spinner in the text box (theme-gray). */
+/* Layout and states from spec.md (direction "1 thread"). Values come from tokens.css only. No motion (spec 8) except the spinner in the text box (theme-gray). */
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 body { font: var(--w-regular) var(--text) / var(--leading) var(--font-text); color: var(--ink); background: var(--bg); }
@@ -31,7 +31,8 @@ main { flex: 1; position: relative; overflow-y: auto; padding: 18px var(--side) 
 .blank > p { margin: 0 0 4px; font-size: var(--text-meta); color: var(--ink-2); }
 
 .you { margin: 0 0 var(--gap-you) auto; width: fit-content; max-width: var(--you-width); background: var(--you-bg); color: var(--you-ink); padding: 9px 14px; border-radius: var(--r-write); white-space: pre-wrap; overflow-wrap: anywhere; }
-.codex { margin: 0 0 var(--gap-answer); }
+/* a reply: the answer and its icons (S9), then the gap to the next question */
+.reply { margin: 0 0 var(--gap-answer); }
 .codex p { margin: 0 0 var(--gap-para); white-space: pre-wrap; overflow-wrap: anywhere; }
 .codex p:last-child { margin: 0; }
 
@@ -58,9 +59,6 @@ main { flex: 1; position: relative; overflow-y: auto; padding: 18px var(--side) 
 .code { margin: 0 0 var(--gap-para); border: 1px solid var(--edge); border-radius: var(--r-control); background: var(--surface); min-width: 0; }
 .code-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px 0 12px; min-height: var(--code-bar); border-bottom: 1px solid var(--rule); }
 .code-lang { font-size: var(--text-small); color: var(--ink-2); font-family: var(--font-label); font-weight: var(--label-weight); font-stretch: var(--label-stretch); letter-spacing: var(--label-tracking); }
-.code-copy { min-height: var(--control-code); padding: 0 10px; border-radius: var(--r-action); background: transparent; color: var(--ink); font-size: var(--text-small); }
-.code-copy:hover { background: var(--outline-hover); }
-.code-copy:active { background: var(--outline-active); }
 .code pre { margin: 0; padding: 10px 12px 12px; overflow-x: auto; font: var(--w-regular) var(--text-code) / 1.6 var(--font-mono); tab-size: 4; white-space: pre; }
 .code pre code { font: inherit; background: none; padding: 0; color: var(--ink); }
 .table-wrap { margin: 0 0 var(--gap-para); overflow-x: auto; }
@@ -72,9 +70,20 @@ main { flex: 1; position: relative; overflow-y: auto; padding: 18px var(--side) 
 .codex .after { margin-top: 10px; }
 .codex .wait:only-child, .codex .after:only-child { margin-top: 0; }
 .note { margin: 0 0 var(--gap-you); } /* Codex was started again: a line before the turn */
-.copy { min-height: var(--control-small); margin-top: 8px; padding: 0 10px; border-radius: var(--r-control); background: transparent; color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--edge); font-size: var(--text-small); }
-.copy:hover { color: var(--ink); background: var(--outline-hover); }
-.copy:active { background: var(--outline-active); }
+/* S9 reply actions and copy icons, with the class names of UX/UI's system B: working rules only, UX/UI styles them.
+   28 px targets; shown on hover or focus and always on the latest reply; hidden ones keep their room (opacity, so Tab
+   still reaches them) */
+.acts { position: relative; display: flex; width: fit-content; margin-top: 4px; opacity: 0; }
+.reply:hover .acts, .reply:focus-within .acts, .reply.latest .acts, .acts.open { opacity: 1; }
+.ib { position: relative; width: var(--control-small); height: var(--control-small); flex: none; display: inline-grid; place-items: center; padding: 0; border-radius: var(--r-action); background: transparent; color: var(--ink-2); }
+.ib svg { width: var(--icon); height: var(--icon); }
+.ib:hover, .ib[aria-expanded="true"], .ib.done { background: var(--outline-hover); color: var(--ink); }
+.tip { position: absolute; top: calc(100% + 4px); left: 0; padding: 2px 6px; border-radius: var(--r-action); background: var(--surface); color: var(--ink); font-size: var(--text-small); white-space: nowrap; pointer-events: none; }
+.code-bar .tip { top: 50%; left: auto; right: calc(100% + 4px); transform: translateY(-50%); }
+.menu { position: absolute; z-index: 5; top: calc(100% + 4px); left: calc(var(--control-small) + 4px); display: flex; flex-direction: column; padding: 4px; border: 1px solid var(--edge); border-radius: var(--r-control); background: var(--surface); }
+.menu.up { top: auto; bottom: calc(100% + 4px); }
+.mi { height: var(--control-small); padding: 0 10px; border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; white-space: nowrap; }
+.mi:hover, .mi:focus-visible { background: var(--outline-hover); }
 
 .err { border: 1px solid var(--err-border); border-radius: var(--r-control); padding: 12px 14px; background: var(--surface); margin-top: var(--gap-para); }
 .err:first-child { margin-top: 0; }
@@ -155,7 +164,7 @@ textarea:disabled { cursor: not-allowed; }
 /* top of the list: the hide button (◫ moves to the window's title bar in the S9 title bar PR) */
 /* about 16 px of air above the + circle and below it to the first row (10 px + the 6 px round the 32 px circle in its 44 px target) (owner, #56) */
 .chats-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 2px; margin-bottom: 10px; }
-/* S9 bottom bar (direction 1): ✎ แชตใหม่ ⌘N and 🔍, or the search field. Working markup only: UX/UI styles it */
+/* S9 bottom bar (direction 1): ✎ New chat ⌘N and 🔍, or the search field. Working markup only: UX/UI styles it */
 .chats { display: flex; flex-direction: column; }
 .chats-bottom { position: sticky; bottom: -10px; margin: auto -8px -10px; padding: 6px 8px 10px; display: flex; align-items: center; gap: 4px; background: var(--bg); border-top: 1px solid var(--rule); }
 .new-row { flex: 1; min-width: 0; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-start; column-gap: 8px; }

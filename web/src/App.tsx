@@ -1,11 +1,11 @@
-// The chat screen (spec.md, direction "1 เธรด"). The state machine is in docs/stories/S4-chat-screen.md;
+// The chat screen (spec.md, direction "1 thread"). The state machine is in docs/stories/S4-chat-screen.md;
 // queue and steer while Codex answers (S7, option B) in docs/stories/S7-queue-steer.md.
 // Codex text is always rendered as React text, never as HTML.
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { T } from "./copy.ts";
 import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "./chat.ts";
-import { Copy } from "./Copy.tsx";
-import { Markdown } from "./markdown.tsx";
+import { ReplyActions } from "./Copy.tsx";
+import { Markdown, plainText } from "./markdown.tsx";
 
 export type Phase = "starting" | "start_error" | "ready" | "working";
 /** `unsaved`: a saved turn opened again that has no answer (stopped, failed, or Codex stopped) */
@@ -39,9 +39,9 @@ export function fromHistory(turns: HistoryTurn[]): Turn[] {
 
 /** What the chat list (S8) learns from one chat. Handlers call these; none of them reads which chat is open. */
 export type PaneHooks = {
-  /** Its phase changed (the list shows ■ กำลังทำงาน while `working`) */
+  /** Its phase changed (the list shows ■ Working while `working`) */
   onPhase?: (p: Phase) => void;
-  /** Stop was asked and Codex has not confirmed the turn ended yet (the list shows ■ กำลังหยุด) */
+  /** Stop was asked and Codex has not confirmed the turn ended yet (the list shows ■ Stopping) */
   onStopping?: (stopping: boolean) => void;
   /** Idle with nothing about to send (no queue, no steer in flight): Codex may unload it while it is not open */
   onIdle?: (idle: boolean) => void;
@@ -101,7 +101,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   /** The one queued message (S7): sent by itself after `done`; back in the box after any other ending */
   const [queue, setQueueState] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
-  /** Said by the status line to screen readers ("ต่อคิวแล้ว") */
+  /** Said by the status line to screen readers ("Queued") */
   const [said, setSaid] = useState("");
 
   // Refs hold what event handlers must read right away (before React renders again)
@@ -518,7 +518,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     wasActive.current = active;
   }, [active]);
 
-  // "กำลังเปิดแชต …" shows only when opening takes longer than 300 ms
+  // "Opening “…”…" shows only when opening takes longer than 300 ms
   useEffect(() => {
     if (phase !== "starting" || !opening) return setSlowOpen(false);
     const timer = setTimeout(() => setSlowOpen(true), 300);
@@ -700,8 +700,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
           </div>
         ) : (
           <div className="col">
-            {turns.map((t) => (
-              <TurnView key={t.id} turn={t} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} />
+            {turns.map((t, i) => (
+              <TurnView key={t.id} turn={t} latest={i === turns.length - 1} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} />
             ))}
             {phase === "starting" && <p className="after starting">{restartingText(now - startedAt)}</p>}
             {startError}
@@ -775,9 +775,10 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
 }
 
 /** One turn. Memoized: a piece re-renders only the running turn, not the whole list. */
-const TurnView = memo(function TurnView({ turn: t, now, canAct, onAct, onOpen }: { turn: Turn; now: number; canAct: boolean; onAct: (t: Turn) => void; onOpen: (url: string) => void }) {
+const TurnView = memo(function TurnView({ turn: t, latest, now, canAct, onAct, onOpen }: { turn: Turn; latest: boolean; now: number; canAct: boolean; onAct: (t: Turn) => void; onOpen: (url: string) => void }) {
   const streaming = t.state === "stream";
-  const text = answerText(t.segs); // Copy copies Codex's text only, not your steers
+  const text = answerText(t.segs); // the reply actions copy Codex's text only, not your steers
+  const actions = (t.state === "done" || t.state === "stopped") && text !== "";
   let body: React.ReactNode;
   if (t.state === "waiting" && t.segs.length === 0) body = <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>;
   else if (t.state === "unsaved" && t.segs.length === 0) body = <p className="after">{NOT_SAVED}</p>;
@@ -800,7 +801,6 @@ const TurnView = memo(function TurnView({ turn: t, now, canAct, onAct, onOpen }:
         {t.state === "waiting" && <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>}
         {t.state === "stopped" && <p className="after">{text.trim() !== "" ? T.stoppedKept : T.stopped}</p>}
         {t.state === "unsaved" && <p className="after">{NOT_SAVED}</p>}
-        {(t.state === "done" || t.state === "stopped") && text !== "" && <Copy text={text} className="copy label" />}
         {t.state === "error" && <ErrorBox kind={t.kind ?? "internal"} used={t.used} canAct={canAct} onAct={() => onAct(t)} />}
       </>
     );
@@ -809,7 +809,11 @@ const TurnView = memo(function TurnView({ turn: t, now, canAct, onAct, onOpen }:
     <>
       {t.restarted && <p className="after note" role="status">{RESTARTED}</p>}
       <p className="you" data-turn={t.id}><span className="sr">{T.you}</span>{t.you}</p>
-      <div className="codex"><span className="sr">Codex: </span>{body}</div>
+      {/* a reply: the answer, then its icons once it is finished (S9; .latest keeps them shown on the last one) */}
+      <div className={latest ? "reply latest" : "reply"}>
+        <div className="codex"><span className="sr">Codex: </span>{body}</div>
+        {actions && <ReplyActions text={() => plainText(text)} markdown={text} />}
+      </div>
     </>
   );
 });

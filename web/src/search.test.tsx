@@ -20,7 +20,7 @@ describe("the match rule (story: trim, case-insensitive substring of the title s
     expect(titles("แกงเขียว")).toEqual(["b"]);
     expect(titles("แกงเขยว")).toEqual([]); // a missing vowel is not folded away
   });
-  test("an empty title is matched as shown (แชต)", () => {
+  test("an empty title is matched as shown (Untitled chat)", () => {
     expect(shownTitle(rows[3])).toBe(T.list.untitled);
     expect(titles(T.list.untitled)).toEqual(["d"]);
   });
@@ -36,11 +36,11 @@ describe("the match rule (story: trim, case-insensitive substring of the title s
 });
 
 describe("the lines and the status", () => {
-  test("pages still coming: never ไม่พบ; กำลังค้น only while nothing matched; no status yet", () => {
+  test("pages still coming: never No chats match; Searching older chats only while nothing matched; no status yet", () => {
     expect(searchView(rows, "zz", "more")).toMatchObject({ note: "loading", status: "" });
     expect(searchView(rows, "apple", "more")).toMatchObject({ note: null, status: "" });
   });
-  test("every page loaded: the count, or ไม่พบ with the text as typed (trimmed)", () => {
+  test("every page loaded: the count, or No chats match with the text as typed (trimmed)", () => {
     expect(searchView(rows, "apple", "all")).toMatchObject({ note: null, status: foundStatus(2) });
     expect(searchView(rows, " zz ", "all")).toMatchObject({ note: "no_match", status: noMatchNote("zz") });
     expect(noMatchNote(" zz ")).toBe(T.search.noMatch("zz")); // the text as typed, trimmed

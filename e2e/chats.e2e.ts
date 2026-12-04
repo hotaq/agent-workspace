@@ -49,7 +49,7 @@ test("1200 px: the list beside the chat; rows ≥ 32 px; the column stays ≤ 68
   const rows = page.locator("nav section button.row");
   await expect(rows).toHaveCount(3);
   for (const h of await page.locator("nav button.row").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height))) expect(h).toBeGreaterThanOrEqual(32);
-  // no + (owner, S9 round 4); the bottom bar (direction 1): ✎ แชตใหม่ ⌘N and 🔍 at the bottom of the list, one line
+  // no + (owner, S9 round 4); the bottom bar (direction 1): ✎ New chat ⌘N and 🔍 at the bottom of the list, one line
   await expect(page.locator(".new-chat")).toHaveCount(0);
   const bar = (await page.locator("nav .chats-bottom").boundingBox())!;
   expect(Math.abs(bar.y + bar.height - (navBox.y + navBox.height))).toBeLessThanOrEqual(1);

@@ -189,12 +189,5 @@ export function chatGroup(updatedAt: number, now: number): GroupKey {
   return days <= 0 ? "today" : days === 1 ? "yesterday" : "earlier";
 }
 
-/** Today and yesterday: "HH:MM"; older: the day and the month's short name (T.list.months) */
-export function chatTime(updatedAt: number, now: number): string {
-  const d = new Date(updatedAt * 1000);
-  if (chatGroup(updatedAt, now) !== "earlier") return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  return `${d.getDate()} ${T.list.months[d.getMonth()]}`;
-}
-
 /** The first line of a question, as a chat's title */
 export const titleOf = (text: string) => text.split("\n").map((l) => l.trim()).find((l) => l !== "") ?? "";

@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { ChatPane as App } from "./App.tsx";
 import { type Api, type Seg, type BoxState, PIECE, emptyBox, putBack, edited, queueLines, waitingText, startingText, restartingText, errorCopy, paragraphs, addPiece, applyParts, answerParts, answerText, joinBack } from "./chat.ts";
 import { T } from "./copy.ts";
+import { COPY_MS } from "./Copy.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -62,11 +63,11 @@ let mounted = false;
 const $ = <T extends Element = HTMLElement>(sel: string) => host.querySelector<T>(sel);
 const box = () => $<HTMLTextAreaElement>("textarea")!;
 const status = () => $("header .status")!.textContent;
-/** Each answer as read, without the copy button and its status line */
+/** Each answer as read (`.codex`; its reply actions come after it), without the code copy icon and its status line */
 const answers = () =>
   [...host.querySelectorAll(".codex")].map((c) => {
     const copy = c.cloneNode(true) as Element;
-    copy.querySelectorAll("button.copy, .copy + [role=status], button.code-copy, .code-copy + [role=status]").forEach((e) => e.remove());
+    copy.querySelectorAll("button.code-copy, .code-copy + [role=status]").forEach((e) => e.remove());
     return copy.textContent;
   });
 const alerts = () => [...host.querySelectorAll('[role="alert"]')];
@@ -807,7 +808,7 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     expect(host.querySelector(".row")).toBeNull();
     await sendText("q");
     expect([...$(".box")!.children].map((e) => e.className).slice(-2)).toEqual(["spin", "btn stop"]);
-    expect($(".spin")!.getAttribute("aria-hidden")).toBe("true"); // the header status says กำลังตอบ
+    expect($(".spin")!.getAttribute("aria-hidden")).toBe("true"); // the header status says Working
     expect($(".box")!.nextElementSibling!.textContent).toBe(T.hint.working.join(""));
   });
 
@@ -891,7 +892,7 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     await sendText("second question");
     await tauri.resolve("chat_send", "a2");
     const [q1, q2] = [...host.querySelectorAll(".you")];
-    const [a1, a2] = [...host.querySelectorAll(".codex")];
+    const [a1, a2] = [...host.querySelectorAll(".reply")];
     /** A turn on screen: its question (30 px) at `top`, then its answer */
     const place = (q: Element, a: Element, top: number, answer: number) => (rect(q, top, 30), rect(a, top + 30, answer));
     const ask = () => $(".ask");
@@ -905,14 +906,14 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     await scroll();
     expect(ask()!.textContent).toBe("first question\nwith a second line");
     expect(ask()!.getAttribute("aria-hidden")).toBe("true"); // the question is in the transcript already
-    place(q1, a1, -400, 470); // the first answer's copy button reaches the bar: nothing sticks
+    place(q1, a1, -400, 470); // the first answer's copy icon reaches the bar: nothing sticks
     place(q2, a2, 130, 200);
-    rect(a1.querySelector("button.copy")!, 68, 32);
+    rect(a1.querySelector("button.reply-copy")!, 68, 28);
     await scroll();
     expect(ask()).toBeNull();
     place(q1, a1, -450, 470); // the second question is under the bar: nothing sticks, so it is never covered
     place(q2, a2, 70, 200);
-    rect(a1.querySelector("button.copy")!, 18, 32); // the copy button is above the view now
+    rect(a1.querySelector("button.reply-copy")!, 18, 28); // the copy icon is above the view now
     await scroll();
     expect(ask()).toBeNull();
     place(q1, a1, -600, 470); // reading the second answer
@@ -932,7 +933,7 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     await tauri.reject("chat_send", "timeout");
     rect($("main")!, 50, 400); // the bar covers 50..84
     rect($(".you")!, -400, 30);
-    rect($(".codex")!, -370, 500); // the answer ends at 130, below the bar
+    rect($(".reply")!, -370, 500); // the answer ends at 130, below the bar
     const action = $(".act")!;
     rect(action, 70, 44); // the action is half under the bar
     await scroll();
@@ -957,7 +958,7 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     await tauri.piece("m2", "part two");
     rect($("main")!, 50, 400); // the bar covers 50..84
     rect($(".you")!, -400, 30);
-    rect($(".codex")!, -370, 600); // the answer ends at 230, below the bar
+    rect($(".reply")!, -370, 600); // the answer ends at 230, below the bar
     const steer = $(".steer")!;
     expect(steer.closest(".codex")).not.toBeNull(); // the steer sits in the answer, like a button would
     const at = async (top: number, height: number) => (rect(steer, top, height), scroll());
@@ -983,9 +984,9 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     await tauri.reject("chat_start", "not_installed");
     rect($("main")!, 50, 400);
     rect($(".you")!, -400, 30);
-    rect($(".codex")!, -370, 500);
+    rect($(".reply")!, -370, 500);
     const action = alerts().at(-1)!.querySelector("button")!;
-    expect(action.closest(".codex")).toBeNull(); // the start error sits after the turns, not in an answer
+    expect(action.closest(".reply")).toBeNull(); // the start error sits after the turns, not in an answer
     rect(action, 60, 44);
     await scroll();
     expect($(".ask")).toBeNull();
@@ -999,7 +1000,7 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     await sendText("a question");
     rect($("main")!, 50, 400);
     rect($(".you")!, -500, 30);
-    rect($(".codex")!, -470, 900);
+    rect($(".reply")!, -470, 900);
     await tauri.piece("m1", "long answer"); // pinned to the bottom: the question went out of view
     expect($(".ask")!.textContent).toBe("a question");
     rect($(".you")!, 60, 30);
@@ -1010,66 +1011,203 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     expect(rule("header")).toMatch(/position: relative;/);
   });
 
-  describe("11: copy", () => {
+  describe("11: reply actions (owner, S9: copy and ⋯ icons instead of the Copy text button)", () => {
     let writeText: ReturnType<typeof vi.fn>;
     beforeEach(() => {
       writeText = vi.fn(() => Promise.resolve());
       Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     });
-    const copies = () => [...host.querySelectorAll<HTMLButtonElement>(".codex button.copy")];
+    const groups = () => [...host.querySelectorAll<HTMLElement>(".reply > .acts")];
+    const copies = () => [...host.querySelectorAll<HTMLButtonElement>(".acts button.reply-copy")];
+    const mores = () => [...host.querySelectorAll<HTMLButtonElement>(".acts button.reply-more")];
+    const menu = () => $(".acts .menu");
+    const items = () => [...host.querySelectorAll<HTMLButtonElement>(".menu button.mi[role=menuitem]")];
+    /** A mouse click as WebKit does it: mousedown first, which moves focus to the page unless the button prevents it */
+    async function mouseClick(el: HTMLElement) {
+      const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      await act(async () => {
+        el.dispatchEvent(down);
+        if (!down.defaultPrevented) (document.activeElement as HTMLElement | null)?.blur();
+      });
+      await click(el);
+      return down;
+    }
+    async function answered(...answers: string[]) {
+      await ready();
+      for (const a of answers) {
+        await sendText("q");
+        await tauri.resolve("chat_send", a);
+      }
+    }
 
-    test("not while waiting or streaming; under each finished answer; copies the whole answer", async () => {
+    test("not while waiting or streaming; under each finished answer two icons only: Copy and ⋯ (More, a menu)", async () => {
       await ready();
       await sendText("q");
-      expect(copies()).toHaveLength(0);
+      expect(groups()).toHaveLength(0);
       await tauri.piece("m1", "Hello");
-      expect(copies()).toHaveLength(0);
+      expect(groups()).toHaveLength(0);
       await tauri.resolve("chat_send", "Hello\n\nworld");
       await sendText("q2");
       await tauri.resolve("chat_send", "second");
-      expect(copies().map((b) => b.textContent)).toEqual([T.copy.idle, T.copy.idle]);
-      await click(copies()[0]);
-      expect(writeText).toHaveBeenCalledWith("Hello\n\nworld");
-      expect(copies()[0].textContent).toBe(T.copy.done);
-      expect(copies()[1].textContent).toBe(T.copy.idle);
-      expect($(".codex .sr[role=status]")!.textContent).toBe(T.copy.done);
+      expect(groups().map((g) => [g.getAttribute("role"), g.getAttribute("aria-label")])).toEqual([["group", T.reply.group], ["group", T.reply.group]]);
+      for (const g of groups()) {
+        const buttons = [...g.querySelectorAll("button")];
+        expect(buttons.map((b) => [b.className, b.getAttribute("aria-label"), b.title, b.textContent])).toEqual([
+          ["ib reply-copy", T.reply.copy, T.reply.copy, ""],
+          ["ib reply-more", T.reply.more, T.reply.more, ""],
+        ]); // no buttons for features the app does not have
+        expect([buttons[1].getAttribute("aria-haspopup"), buttons[1].getAttribute("aria-expanded")]).toEqual(["menu", "false"]);
+        expect(buttons.every((b) => b.querySelector("svg")!.getAttribute("aria-hidden") === "true")).toBe(true);
+      }
       expect(tauri.calls.filter(([c]) => !["chat_start", "chat_send"].includes(c))).toEqual([]); // no Tauri command
     });
 
-    test("the label goes back after 2 s; a refused copy says so", async () => {
+    test("Copy copies the answer as shown (no Markdown marks): ✓ and a Copied tip for 1.5 s, said by the status line", async () => {
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
-      await ready();
-      await sendText("q");
-      await tauri.resolve("chat_send", "answer");
+      await answered("**Hello**\n\n- one\n- two", "second");
       await click(copies()[0]);
-      await act(async () => vi.advanceTimersByTime(2000));
-      expect(copies()[0].textContent).toBe(T.copy.idle);
-      await click(copies()[0]); // copied again 1.8 s after the first: the label stays 2 s after the last copy
-      await act(async () => vi.advanceTimersByTime(1800));
-      await click(copies()[0]);
-      await act(async () => vi.advanceTimersByTime(1900));
-      expect(copies()[0].textContent).toBe(T.copy.done);
-      await act(async () => vi.advanceTimersByTime(100));
-      expect(copies()[0].textContent).toBe(T.copy.idle);
+      expect(writeText).toHaveBeenCalledWith("Hello\n\n• one\n• two");
+      expect(copies()[0].dataset.result).toBe("done");
+      expect(copies()[0].querySelector(".tip")!.textContent).toBe(T.copy.done);
+      expect(copies()[1].dataset.result).toBeUndefined();
+      expect(groups()[0].querySelector("[role=status]")!.textContent).toBe(T.copy.done);
+      await act(async () => vi.advanceTimersByTime(COPY_MS - 300));
+      await click(copies()[0]); // copied again before the tip went: it stays 1.5 s after the last copy
+      await act(async () => vi.advanceTimersByTime(COPY_MS - 1));
+      expect(copies()[0].dataset.result).toBe("done");
+      await act(async () => vi.advanceTimersByTime(1));
+      expect(copies()[0].dataset.result).toBeUndefined();
+      expect(copies()[0].querySelector(".tip")).toBeNull();
+      expect(groups()[0].querySelector("[role=status]")!.textContent).toBe("");
       writeText.mockImplementationOnce(() => Promise.reject(new Error("denied")));
       await click(copies()[0]);
-      expect(copies()[0].textContent).toBe(T.copy.failed);
+      expect(copies()[0].dataset.result).toBe("failed");
+      expect(copies()[0].querySelector(".tip")!.textContent).toBe(T.copy.failed);
+      expect(groups()[0].querySelector("[role=status]")!.textContent).toBe(T.copy.failed);
     });
 
-    test("a stopped answer with text can be copied; a stop with no text, an error or busy has no copy", async () => {
+    test("⋯ opens the menu: Copy text (as shown) and Copy as Markdown (as Codex wrote it); a pick closes it, ✓ on Copy, focus on ⋯", async () => {
+      await answered("**Hello** `x`");
+      await click(mores()[0]);
+      expect(menu()!.getAttribute("role")).toBe("menu");
+      expect(menu()!.getAttribute("aria-label")).toBe(T.reply.menu);
+      expect(mores()[0].getAttribute("aria-expanded")).toBe("true");
+      expect(items().map((b) => [b.textContent, b.tabIndex])).toEqual([[T.reply.copyText, -1], [T.reply.copyMarkdown, -1]]);
+      expect(document.activeElement).toBe(items()[0]);
+      await click(items()[1]);
+      expect(writeText).toHaveBeenLastCalledWith("**Hello** `x`");
+      expect(menu()).toBeNull();
+      expect(mores()[0].getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(mores()[0]);
+      expect(copies()[0].dataset.result).toBe("done");
+      await click(mores()[0]);
+      await click(items()[0]);
+      expect(writeText).toHaveBeenLastCalledWith("Hello x");
+      await click(mores()[0]);
+      await click(mores()[0]); // ⋯ again closes it
+      expect(menu()).toBeNull();
+      expect(document.activeElement).toBe(mores()[0]);
+    });
+
+    test("the menu by keyboard: ↓ ↑ Home End move and wrap, Tab stays inside, Esc closes it to ⋯ and never stops a running turn", async () => {
+      await answered("first");
+      await key(mores()[0], { key: "ArrowUp" }); // ↑ on ⋯ opens it on the last item, ↓ on the first
+      expect(document.activeElement).toBe(items()[1]);
+      const steps: [KeyboardEventInit, number][] = [
+        [{ key: "ArrowDown" }, 0], [{ key: "ArrowDown" }, 1], [{ key: "ArrowDown" }, 0], [{ key: "ArrowUp" }, 1],
+        [{ key: "Home" }, 0], [{ key: "End" }, 1], [{ key: "Tab" }, 0], [{ key: "Tab", shiftKey: true }, 1],
+      ];
+      for (const [init, at] of steps) {
+        const e = await key(document.activeElement!, init);
+        expect(e.defaultPrevented, JSON.stringify(init)).toBe(true);
+        expect(document.activeElement, JSON.stringify(init)).toBe(items()[at]);
+      }
+      await sendText("next"); // a turn runs while the earlier answer's menu is open
+      await key(mores()[0], { key: "ArrowDown" });
+      expect(document.activeElement).toBe(items()[0]);
+      await key(items()[0], { key: "Escape" });
+      expect(menu()).toBeNull();
+      expect(document.activeElement).toBe(mores()[0]);
+      expect(tauri.count("chat_stop")).toBe(0);
+      await key(document.body, { key: "Escape" }); // Esc outside the menu stops the turn, as before
+      expect(tauri.count("chat_stop")).toBe(1);
+    });
+
+    test("a click outside closes the menu and focus goes back to ⋯; a click inside it does not", async () => {
+      await answered("first");
+      await click(mores()[0]);
+      await act(async () => items()[0].dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })));
+      expect(menu()).not.toBeNull();
+      await act(async () => $("main")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })));
+      expect(menu()).toBeNull();
+      expect(mores()[0].getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(mores()[0]);
+    });
+
+    test("a mouse press never takes focus (mousedown → blur → click): Copy, ⋯ and the menu items still work, the box keeps focus", async () => {
+      await answered("**a**");
+      box().focus();
+      expect((await mouseClick(copies()[0])).defaultPrevented).toBe(true);
+      expect(writeText).toHaveBeenLastCalledWith("a");
+      expect(document.activeElement).toBe(box());
+      expect((await mouseClick(mores()[0])).defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(items()[0]);
+      expect((await mouseClick(items()[1])).defaultPrevented).toBe(true);
+      expect(writeText).toHaveBeenLastCalledWith("**a**");
+      expect(menu()).toBeNull();
+    });
+
+    test("each reply is .reply: .codex then .acts; .latest on the last one keeps them shown, the others on hover or focus (app.css)", async () => {
+      await answered("one", "two");
+      const replies = () => [...host.querySelectorAll<HTMLElement>(".reply")];
+      expect(replies().map((r) => [r.className, [...r.children].map((c) => c.className)])).toEqual([
+        ["reply", ["codex", "acts"]],
+        ["reply latest", ["codex", "acts"]],
+      ]);
+      await sendText("three");
+      expect(replies().map((r) => r.className)).toEqual(["reply", "reply", "reply latest"]); // the latest turn runs: no icons yet
+      expect(groups()).toHaveLength(2);
+      await click(mores()[0]);
+      expect(groups()[0].className).toBe("acts open");
+      expect(rule(".acts")).toMatch(/opacity: 0;/); // hidden ones keep their room, and Tab reaches them
+      expect(rule(".reply:hover .acts, .reply:focus-within .acts, .reply.latest .acts, .acts.open")).toMatch(/opacity: 1;/);
+      expect(rule(".ib")).toMatch(/width: var\(--control-small\);.*height: var\(--control-small\);/);
+      expect(read("./tokens.css")).toMatch(/--control-small: 28px;/);
+    });
+
+    test("the menu opens upward (.menu.up) when there is no room for it below ⋯ in the chat", async () => {
+      await answered("one");
+      const box = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 0, width: 0, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+      const rects = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+        if (this.tagName === "MAIN") return box(50, 400);
+        if (this.classList.contains("reply-more")) return box(roomBelow ? 100 : 380, 28);
+        if (this.classList.contains("menu")) return box(0, 80);
+        return box(0, 0);
+      });
+      let roomBelow = true;
+      await click(mores()[0]);
+      expect(menu()!.className).toBe("menu");
+      await click(mores()[0]);
+      roomBelow = false; // 408 + 80 > 450
+      await click(mores()[0]);
+      expect(menu()!.className).toBe("menu up");
+      rects.mockRestore();
+    });
+
+    test("a stopped answer with text has them; a stop with no text, an error or busy has none", async () => {
       await ready();
       await sendText("a");
       await tauri.piece("m1", "part");
       await key(document.body, { key: "Escape" });
       await tauri.reject("chat_send", "stopped");
-      expect(copies()).toHaveLength(1);
+      expect(groups()).toHaveLength(1);
       await sendText("b");
       await key(document.body, { key: "Escape" });
       await tauri.reject("chat_send", "stopped");
       await sendText("c");
       await tauri.piece("m1", "partial");
       await tauri.reject("chat_send", "turn_failed");
-      expect(copies()).toHaveLength(1);
+      expect(groups()).toHaveLength(1);
     });
   });
 
@@ -1140,7 +1278,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await tauri.resolve("chat_steer", { turn: 1 });
     await tauri.piece("m2", "Short.");
     await tauri.resolve("chat_send", ["Part one.", "Short."]);
-    await click($("button.copy"));
+    await click($("button.reply-copy"));
     expect(writes).toEqual(["Part one.\n\nShort."]);
   });
 

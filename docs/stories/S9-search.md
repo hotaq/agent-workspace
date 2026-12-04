@@ -1,29 +1,38 @@
 # S9: Search the saved chats
 
-Status: draft · Owner: Dev 2 (logic, Rust, working markup), then UX/UI (styling) · PR: — · Plan step: after 8
+Status: in review · Owner: Dev 2 (logic, working markup), then UX/UI (styling, system B) · PR: #61 (code), #60 (title bar, parked) · Plan step: after 8
 
 ## Goal
 The owner presses 🔍 (or ⌘F) in the list's bottom bar, types a few letters and sees only the chats whose name matches, also chats that were not loaded yet, and opens one.
 
 ## Where it sits
-**The owner chose direction 1 "แถบล่าง" (round 4, `Shared/Transfers/36f42b0c…/s9-r4-directions.jpg`, top row):**
-- No list heading: the list starts right under the window's title bar (overlay title bar, its own PR first: ◫ on the title bar at the list's right edge, the traffic lights on its left).
-- At the bottom of the list, a small bar: "✎ แชตใหม่ ⌘N" and a 🔍 button. 🔍 or ⌘F turns this bar into the search field (with ×); Esc or × turns it back.
-- Groups วันนี้ / เมื่อวาน / ก่อนหน้านี้ with the number of chats next to each; rows are one line.
-- No round + button (also none in the chat's header), and no temporary rows: a new chat Codex has not saved is the "✎ แชตใหม่" row of the bottom bar (see "One new chat at a time").
-- The search PR uses working markup for the bar; all sizes and styling are UX/UI's, in the PR after it.
+**The owner chose direction 1, the bottom bar (round 4, `Shared/Transfers/36f42b0c…/s9-r4-directions.jpg`, top row).** The screen's words are English (owner; table by UX/UI: `Shared/Transfers/s9-system/copy-en.md`), all in `web/src/copy.ts`; chat text and titles stay as typed.
+- No list heading: the list starts right under the window's title bar (overlay title bar, #60, parked: after this PR it gets a 40 px top row and the chat behind the drawer becomes inert).
+- At the bottom of the list, a small bar: "✎ New chat ⌘N" and a 🔍 button. 🔍 or ⌘F turns this bar into the search field (with ×); Esc or × turns it back.
+- Groups Today / Yesterday / Earlier; rows are one 32 px line: the chat's name and, at the end (`.end`), only its mark (UX/UI system B, owner: no time). ● done and the working ■ say "Done" / "Working" / "Stopping" to screen readers only; "Failed" shows with its ■ (it differs from the working ■ only by color).
+- No round + button (also none in the chat's header), and no temporary rows: a new chat Codex has not saved is the "✎ New chat" row of the bottom bar (see "One new chat at a time").
+- Working markup with the class names UX/UI's system B styles; all sizes and styling are UX/UI's, in the PR after this one.
 
-The field (look and Thai copy from UX/UI, merged by Engineering Lead; the capsule now sits in the bottom bar):
-- `<input type="search">`, placeholder "ค้นหาแชต", aria-label "ค้นหาแชตจากชื่อ", title "ค้นหาแชต (⌘F)". WebKit's own cancel button is hidden.
-- A button × while the field is open, aria-label "ปิดการค้นหา": it clears the text and turns the bar back (✎ แชตใหม่ and 🔍), focus on 🔍 (direction 1: "Esc/× turn it back").
-- A `.sr` line with `role="status"`: "พบ N แชต", or that none was found, said once every page is loaded (not while pages still come).
-- Target ≥ 32 px (compact sizes, 32 px targets on a Mac with a mouse: Engineering Lead, 2026-12-04); the whole capsule (label) is clickable; the focus ring goes round the capsule. No new tokens. No highlight of the matched letters. Exact sizes and spacing: from the mock (above).
+The field:
+- `<input type="search">`, placeholder "Search chats", aria-label "Search chats by name", title "Search chats (⌘F)". WebKit's own cancel button is hidden.
+- A button × while the field is open, aria-label "Close search": it clears the text and turns the bar back (✎ New chat and 🔍), focus on 🔍 (direction 1: "Esc/× turn it back").
+- A `.sr` line with `role="status"`: "1 chat found" / "N chats found", or "No chats match “…”", said once every page is loaded (not while pages still come).
+- **Targets** (compact sizes, Engineering Lead, 2026-12-04: 32 px on a Mac with a mouse): the field, rows, ✎ New chat and 🔍 / × are 32 px high; the icons under a reply and on a code block are 28 px (owner's icon bar, UX/UI: 16 px icons in a 28 px target, `--control-small`). The whole capsule (label) is clickable; the focus ring goes round the capsule. No highlight of the matched letters.
+
+## Reply actions (owner, 2026-12-04: icons and a ⋯ menu instead of the "Copy" text button)
+Under each finished answer (done, or stopped with text), never while it streams or for an error:
+- Markup: each reply is `div.reply` (`.latest` on the last one) with its `.codex`, then `div.acts` (`role="group"`, aria-label "Reply actions"; `.open` while its menu is open) holding two `button.ib`: copy (aria-label and title "Copy") and ⋯ (aria-label and title "More", `aria-haspopup="menu"`, `aria-expanded`). Only what works today has a button: no others.
+- **Shown** on hover or focus, and always on the latest reply; hidden ones keep their room (opacity, so nothing moves and Tab still reaches them).
+- **Copy** copies the answer as the screen shows it (no Markdown marks: `plainText`, list items "• " or their number, table cells tab-separated, code as typed, a link as its text). Then the icon is ✓ with a `span.tip` "Copied" for 1.5 s (× and "Couldn’t copy" when the clipboard refuses); a `role="status"` line says the same. Copying again restarts the 1.5 s.
+- **⋯** opens `div.menu[role=menu]` (aria-label "Reply options"; `.up` when there is no room below it in the chat) with `button.mi[role=menuitem]` "Copy text" (as Copy) and "Copy as Markdown" (the answer as Codex wrote it, your steers left out). Focus goes to the first item (↑ on ⋯: the last). ↑ ↓ Home End move and wrap; Tab and Shift+Tab stay inside; Esc, a pick or a click outside closes it and focus goes back to ⋯; a pick shows ✓ "Copied" on the copy icon. Esc in the menu never stops a running turn.
+- **Code blocks**: one `button.ib.code-copy` (aria-label and title "Copy code"), the same ✓ and tip; it copies the code as typed.
+- A mouse press on any of these never takes focus (`preventDefault` on mousedown): the text box keeps it. Tests press as WebKit does: mousedown → blur → click.
 
 ## One new chat at a time (Engineering Lead, 2026-12-04)
-With no temporary rows, one row ("✎ แชตใหม่") stands for the new chat Codex has not saved yet, so there is at most one such chat:
+With no temporary rows, one row ("✎ New chat") stands for the new chat Codex has not saved yet, so there is at most one such chat:
 - ✎ or ⌘N while that chat exists (sent and waiting for Codex, or stopped before Codex took it: `not_sent`) goes back to it; no other new chat is made. A new chat with nothing sent still goes away when left (S8).
 - S8 rules stay: the cap never drops it (so the screen holds at most the cap + 1 chats); `not_sent` puts its message back in its box, and the box and its draft are there after visiting other chats.
-- Marks: ■ กำลังทำงาน while its first turn runs, and ■ ตอบไม่สำเร็จ when it failed while hidden (`process_died` before the first piece), show on the ✎ row; the dot and label of the list button count them.
+- Marks: ■ Working while its first turn runs, and ■ Failed when it failed while hidden (`process_died` before the first piece), show on the ✎ row; the dot and label of the list button count them.
 - `aria-current` is on the ✎ row while that chat is open; pressing the ✎ row then changes nothing.
 - Once Codex saves it, it gets its history row (named by the message Codex took) and ✎ makes a new chat again.
 - Tests: ⌘N while the new chat waits for Codex goes back to it; `not_sent`, then 6 other chats, then back: message and draft complete (the #53 Security case).
@@ -48,13 +57,13 @@ Seven saved threads in an empty temp folder (deleted after), searched with `thre
 
 ## Behaviour
 - ⌘F focuses the field (and shows the list first if it is hidden, or opens the drawer at ≤ 560 px). ⌘F while in the field selects its text.
-- Esc in the field: clears it if it has text; if it is empty, the bar turns back (✎ แชตใหม่ and 🔍), focus goes back to the open chat's box, and at ≤ 560 px the drawer closes too (so focus never lands on a box the drawer covers). Esc never stops a turn while focus is in the field (as the drawer's Esc, S8).
+- Esc in the field: clears it if it has text; if it is empty, the bar turns back (✎ New chat and 🔍), focus goes back to the open chat's box, and at ≤ 560 px the drawer closes too (so focus never lands on a box the drawer covers). Esc never stops a turn while focus is in the field (as the drawer's Esc, S8).
 - Enter in the field opens the first row; ↓ moves focus to the first row.
-- While a search is open: group headings (วันนี้ / เมื่อวาน / ก่อนหน้านี้) with no row left are hidden; marks (● / ■) and ■ กำลังทำงาน stay on their rows. No spinner while Codex searches.
-- **Still loading the remaining pages:** never "ไม่พบ…" yet. With no matching row so far, a `.list-note` "กำลังค้นแชตก่อนหน้านี้" (no spinner); matching rows show as they come.
-- **No match** (every page loaded): "ไม่พบแชตที่ชื่อมี “{คำค้น}”" as a `.list-note`, where the empty-list line sits; the field keeps its text.
-- **Loading the rest fails** (Codex stopped, timeout): the filtered loaded rows stay; under them "ค้นแชตก่อนหน้านี้ไม่ได้ ที่เห็นคือแชตที่โหลดไว้แล้ว" with ลองอีกครั้ง (`role="alert"`, `.act`).
-- **The "✎ แชตใหม่" row** is in the bottom bar, not in the results: a search never filters it (the new chat has no name yet). While the field is open it takes the bar; the ✎ row (and its mark) is back with Esc or ×, and the list button's dot and label still count its mark.
+- While a search is open: group headings (Today / Yesterday / Earlier) with no row left are hidden; marks (● / ■) and the working ■ stay on their rows. No spinner while Codex searches.
+- **Still loading the remaining pages:** never "No chats match…" yet. With no matching row so far, a `.list-note` "Searching older chats…" (no spinner); matching rows show as they come.
+- **No match** (every page loaded): "No chats match “{text}”" as a `.list-note`, where the empty-list line sits; the field keeps its text.
+- **Loading the rest fails** (Codex stopped, timeout): the filtered loaded rows stay; under them "Couldn’t search older chats. Showing loaded chats only." with Try again (`role="alert"`, `.act`).
+- **The "✎ New chat" row** is in the bottom bar, not in the results: a search never filters it (the new chat has no name yet). While the field is open it takes the bar; the ✎ row (and its mark) is back with Esc or ×, and the list button's dot and label still count its mark.
 - The open chat's row: shown only if it matches (the chat itself stays open).
 - Clearing the field brings back the full list as it was (rows, paging), without a new `chat_list` if nothing changed meanwhile.
 - The field's text is not kept across app starts.
@@ -62,13 +71,15 @@ Seven saved threads in an empty temp folder (deleted after), searched with `thre
 
 ## Acceptance criteria
 - [x] Probe result written here (searchTerm on preview, case, Thai, paging).
-- [ ] Typing filters the loaded rows at once; the first letter loads the remaining pages once per session; they are kept after clearing; a page that comes later only adds matching rows.
-- [ ] A chat on a page not loaded yet is found (fake hub with 120 chats).
-- [ ] ⌘F, Esc (clear, then back to the box; the drawer closes at ≤ 560 px), ×, Enter, ↓ as above; Esc in the field never sends `chat_stop`.
-- [ ] Loading, no-match and search-failed lines with the copy above (no "ไม่พบ" before every page is loaded); `role="status"` count; empty group headings hidden; the ✎ row never filtered.
-- [ ] Seeded web test (S8 harness): random typing and clearing mixed with S8 events; property: the rows shown are always the matching subset of what a full list would show, marks unchanged, nothing typed in any chat's box changes.
-- [ ] e2e at 1200 and 420 px: field ≥ 32 px high as a target (Engineering Lead, 2026-12-04), the bottom bar (✎ แชตใหม่ ⌘N, 🔍, or the field with ×) does not wrap; screenshots of empty, typing, results, no match.
-- [ ] Numbers in the code PR: JS and CSS size against `main`; time to load every page on the fake with 120 chats and on the owner's real list (the number of chats only, never titles). Over 1,000 chats or over 2 s: tell Engineering Lead first.
+- [x] Typing filters the loaded rows at once; the first letter loads the remaining pages once per session; they are kept after clearing; a page that comes later only adds matching rows.
+- [x] A chat on a page not loaded yet is found (fake hub with 120 chats).
+- [x] ⌘F, Esc (clear, then back to the box; the drawer closes at ≤ 560 px), ×, Enter, ↓ as above; Esc in the field never sends `chat_stop`.
+- [x] Loading, no-match and search-failed lines with the copy above (no "No chats match" before every page is loaded); `role="status"` count; empty group headings hidden; the ✎ row never filtered.
+- [x] Seeded web test (S8 harness): random typing and clearing mixed with S8 events; property: the rows shown are always the matching subset of what a full list would show, marks unchanged, nothing typed in any chat's box changes.
+- [x] e2e at 1200 and 420 px: field ≥ 32 px high as a target (Engineering Lead, 2026-12-04), the bottom bar (✎ New chat ⌘N, 🔍, or the field with ×) does not wrap. (Screenshots: with UX/UI's styling PR.)
+- [x] English copy: every screen word from `copy.ts` (no Thai left, checked by a test); `lang="en"`; "1 chat found" / "N chats found"; waiting lines "5s", "1m 5s"; tests read the words from `copy.ts`.
+- [x] Reply actions as above, tested in jsdom and in WebKit at 1200 and 420 px (28 px icons, shown on the latest reply and on hover, the menu by keyboard and mouse, opens upward inside the chat, the box keeps focus).
+- [x] Numbers in the code PR: JS and CSS size against `main`; time to load every page on the fake with 120 chats and on the owner's real list (the number of chats only, never titles). Over 1,000 chats or over 2 s: tell Engineering Lead first.
 
 ## Out of scope
 - The filter icon in the picture (no filters exist yet; Engineering Lead's advice). The field leaves room for it later.
@@ -80,12 +91,21 @@ Seven saved threads in an empty temp folder (deleted after), searched with `thre
 2. Esc on an empty field: back to the box; at ≤ 560 px the drawer closes too.
 
 ## Tasks
-- [ ] Dev 2: probe, then code + tests in one PR with working markup
+- [x] Dev 2: probe, then code + tests in one PR with working markup (#61)
 - [x] UX/UI: look and copy before code (merged above by Engineering Lead); styling after
 
 ## Numbers
 | Measure | Value | Source |
 |---|---|---|
+| JS bundle | 325,137 B (gzip 99,928) vs `main` 319,621 B (gzip 97,640): +5,516 B (+2,288 gzip) | `vite build`, PR #61 vs `main` 2748281 |
+| CSS bundle | 16,947 B (gzip 4,229) vs `main` 15,873 B (gzip 3,938): +1,074 B (+291 gzip) | same |
+| Build time | 0.26 s vs `main` 0.26 s (3 runs each) | `vite build` |
+| Unit tests | 295 in 18.7 s vs `main` 249 in 14.4 s (wall). The seeded tests run in files of their own, side by side: one file was 34 s | `vitest run`, 2 runs each |
+| e2e (WebKit) | 12 in 4.3 s vs `main` 10 in 3.8 s | `playwright test` |
+| Filter per keystroke | 0.005 ms at 120 chats, 0.04 ms at 1,000, 0.34 ms at 10,000 | `searchView`, 200 runs |
+| Copy text of a long answer | 0.32 ms for 4,018 characters | `plainText`, 100 runs |
+| Owner's real list | 7 chats, 1 page; `thread/list` 20–45 ms | real build, 2026-12-04 |
+| Every page on the fake with 120 chats | 2 more pages after the first, one at a time; nothing on screen waits for them (rows from loaded pages show at once) | `Chats.test.tsx` "a chat on page 3 of 120" |
 
 ## Reviews
 | Reviewer | Result | Commit | Link |
@@ -96,3 +116,4 @@ Seven saved threads in an empty temp folder (deleted after), searched with `thre
 - 2026-12-04: Engineering Lead decided the two choices and merged UX/UI's look and copy.
 - 2026-12-04: probe on real Codex 0.169.0; Engineering Lead chose the fallback.
 - 2026-12-04: the owner chose round 4 direction 1 (bottom bar); "Where it sits" and "One new chat at a time" updated (Engineering Lead's rule).
+- 2026-12-04: owner's picks (Engineering Lead): English screen words, reply icons with a ⋯ menu, design system B; UX/UI's class names for rows and reply actions (rows: mark only, no time). Story, numbers and PR #61 updated by Dev 2.

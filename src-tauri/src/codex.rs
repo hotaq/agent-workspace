@@ -1098,10 +1098,17 @@ impl Proc {
         Self::spawn_with(program, cwd, safe_args(user_mcp), None)
     }
 
-    /// Starts `program` with `args` in `cwd`. `folder`: `None` for a text-only process (this process's environment);
-    /// `Some((chat folder, variables))` for an S10 folder process, started with exactly those variables.
+    /// Starts `program` with `args` in `cwd`. macOS resolves the app's Codex and uses a restricted environment.
+    /// An S10 folder process uses the exact environment calculated by the workspace instead.
     pub(crate) fn spawn_with(program: &str, cwd: &Path, args: Vec<String>, folder: Option<(&Path, &[(String, String)])>) -> Result<Self, CodexError> {
-        let mut command = Command::new(program);
+        let command = Command::new(program);
+        #[cfg(target_os = "macos")]
+        let command = if program == "codex" {
+            crate::codex_launch::local().ok_or(CodexError::NotInstalled)?.command()
+        } else {
+            command
+        };
+        let mut command = command;
         if let Some((_, vars)) = folder {
             command.env_clear().envs(vars.iter().map(|(k, v)| (k, v)));
         }

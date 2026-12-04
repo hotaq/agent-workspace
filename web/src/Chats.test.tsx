@@ -632,6 +632,32 @@ describe("keys and the drawer", () => {
     });
   }
 
+  for (const narrowCase of [false, true]) {
+    test(`a mouse click on ◫ (${narrowCase ? "drawer" : "list shown"}): mousedown moves focus to the page first (WebKit), still it ends on the list button (Tester, #57)`, async () => {
+      narrowNow = narrowCase;
+      const { $, pane } = await shell([row("a")]);
+      if (narrowCase) await click($("header .list-toggle"));
+      $("nav button.row")!.focus();
+      const hide = $("nav .list-hide")!;
+      await act(async () => {
+        hide.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        (document.activeElement as HTMLElement).blur(); // what WebKit does on a press of a button
+      });
+      expect(document.activeElement).toBe(document.body);
+      await click(hide);
+      expect($("nav")).toBeNull();
+      expect(document.activeElement).toBe(pane()!.querySelector("header .list-toggle"));
+    });
+  }
+
+  test("a mouse click on ◫ while focus is in the box: focus stays in the box", async () => {
+    const { $, boxOf } = await shell([row("a")]);
+    boxOf().focus();
+    await click($("nav .list-hide"));
+    expect($("nav")).toBeNull();
+    expect(document.activeElement).toBe(boxOf());
+  });
+
   test("⌘\\ while focus is in the box hides the list and leaves focus in the box", async () => {
     const { $, boxOf } = await shell([row("a")]);
     boxOf().focus();

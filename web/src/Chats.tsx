@@ -107,10 +107,13 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   const toggleRef = useRef<HTMLButtonElement>(null);
   /** The list was hidden while focus was in it: focus goes to the list button once it is drawn */
   const refocus = useRef(false);
-  /** Hides the list (◫, ⌘\, Esc on the drawer). Focus in the list would else fall to the page: it moves to the list
-   *  button, which opens the list again */
+  /** Hides the list (◫, ⌘\, Esc on the drawer). Focus in the list (or on the page) would else stay on the page: it
+   *  moves to the list button, which opens the list again */
   const hideList = () => {
-    if (listRef.current?.contains(document.activeElement)) refocus.current = true;
+    // focus in the list, or already on the page: a mouse press on ◫ moves focus to the page (WebKit) before the
+    // click (Tester, #57). Focus anywhere else, such as the box, stays where it is
+    const at = document.activeElement;
+    if (!at || at === document.body || listRef.current?.contains(at)) refocus.current = true;
     setListShown(false);
   };
   const hideRef = useRef(hideList);

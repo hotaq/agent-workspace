@@ -60,7 +60,7 @@ test("1200 px: the list beside the chat; rows ≥ 32 px; the column stays ≤ 68
   const hb = (await page.locator("nav .list-hide").boundingBox())!;
   expect(hb.x - navBox.x).toBeLessThan(20);
   expect(nb.x - (hb.x + hb.width)).toBeGreaterThanOrEqual(12);
-  // at least 12 px of air between the + circle (26 px in its target) and the first row below it (owner, #56)
+  // at least 12 px of air between the + circle (32 px in its target) and the first row below it (owner, #56)
   const firstRow = (await rows.first().boundingBox())!;
   expect(firstRow.y - (nb.y + nb.height / 2 + 13)).toBeGreaterThanOrEqual(12);
   // the list never sits over the chat

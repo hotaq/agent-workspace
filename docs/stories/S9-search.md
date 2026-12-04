@@ -19,14 +19,17 @@ The field:
 - A `.sr` line with `role="status"`: "1 chat found" / "N chats found", or "No chats match “…”", said once every page is loaded (not while pages still come).
 - **Targets** (compact sizes, Engineering Lead, 2026-12-04: 32 px on a Mac with a mouse): the field, rows, ✎ New chat and 🔍 / × are 32 px high; the icons under a reply and on a code block are 28 px (owner's icon bar, UX/UI: 16 px icons in a 28 px target, `--control-small`). The whole capsule (label) is clickable; the focus ring goes round the capsule. No highlight of the matched letters.
 
-## Reply actions (owner, 2026-12-04: icons and a ⋯ menu instead of the "Copy" text button)
+## Reply actions (owner, 2026-12-04: one ⋯ with a menu instead of the "Copy" text button; more items go in it later)
 Under each finished answer (done, or stopped with text), never while it streams or for an error:
-- Markup: each reply is `div.reply` (`.latest` on the last one) with its `.codex`, then `div.acts` (`role="group"`, aria-label "Reply actions"; `.open` while its menu is open) holding two `button.ib`: copy (aria-label and title "Copy") and ⋯ (aria-label and title "More", `aria-haspopup="menu"`, `aria-expanded`). Only what works today has a button: no others.
+- Markup: each reply is `div.reply` (`.latest` on the last one) with its `.codex`, then `div.acts` (`role="group"`, aria-label "Reply actions"; `.open` while its menu is open) holding one `button.ib.reply-more` (aria-label and title "More", `aria-haspopup="menu"`, `aria-expanded`). No copy icon: it did the same as "Copy text" (owner: "มันมีปุ่ม copy สองอัน", then "เอา ⋯ อันเดียว").
 - **Shown** on hover or focus, and always on the latest reply; hidden ones keep their room (opacity, so nothing moves and Tab still reaches them).
-- **Copy** copies the answer as the screen shows it (no Markdown marks: `plainText`, list items "• " or their number, table cells tab-separated, code as typed, a link as its text). Then the icon is ✓ with a `span.tip` "Copied" for 1.5 s (× and "Couldn’t copy" when the clipboard refuses); a `role="status"` line says the same. Copying again restarts the 1.5 s.
-- **⋯** opens `div.menu[role=menu]` (aria-label "Reply options"; `.up` when there is no room below it in the chat) with `button.mi[role=menuitem]` "Copy text" (as Copy) and "Copy as Markdown" (the answer as Codex wrote it, your steers left out). Focus goes to the first item (↑ on ⋯: the last). ↑ ↓ Home End move and wrap; Tab and Shift+Tab stay inside; Esc, a pick or a click outside closes it and focus goes back to ⋯; a pick shows ✓ "Copied" on the copy icon. Esc in the menu never stops a running turn.
+- **⋯** opens `div.menu[role=menu]` (aria-label "Reply options"; `.up` when there is no room below it in the chat) with `button.mi[role=menuitem]`:
+  - "Copy text": the answer as the screen shows it (no Markdown marks: `plainText`, list items "• " or their number, table cells tab-separated, code as typed, a link as its text).
+  - "Copy as Markdown": the answer as Codex wrote it (your steers left out).
+- Focus goes to the first item (↑ on ⋯: the last). ↑ ↓ Home End move and wrap; Tab and Shift+Tab stay inside; Esc, a pick or a click outside closes it and focus goes back to ⋯. Esc in the menu never stops a running turn.
+- **After a copy**, ⋯ shows ✓ with a `span.tip` "Copied" for 1.5 s (× and "Couldn’t copy" when the clipboard refuses); a `role="status"` line says the same; copying again restarts the 1.5 s.
 - **Code blocks**: one `button.ib.code-copy` (aria-label and title "Copy code"), the same ✓ and tip; it copies the code as typed.
-- A mouse press on any of these never takes focus (`preventDefault` on mousedown): the text box keeps it. Tests press as WebKit does: mousedown → blur → click.
+- A mouse press on any of these never takes focus (`preventDefault` on mousedown): a code copy leaves focus in the text box; the open menu takes focus as a menu does. Tests press as WebKit does: mousedown → blur → click.
 
 ## One new chat at a time (Engineering Lead, 2026-12-04)
 With no temporary rows, one row ("✎ New chat") stands for the new chat Codex has not saved yet, so there is at most one such chat:
@@ -78,7 +81,7 @@ Seven saved threads in an empty temp folder (deleted after), searched with `thre
 - [x] Seeded web test (S8 harness): random typing and clearing mixed with S8 events; property: the rows shown are always the matching subset of what a full list would show, marks unchanged, nothing typed in any chat's box changes.
 - [x] e2e at 1200 and 420 px: field ≥ 32 px high as a target (Engineering Lead, 2026-12-04), the bottom bar (✎ New chat ⌘N, 🔍, or the field with ×) does not wrap. (Screenshots: with UX/UI's styling PR.)
 - [x] English copy: every screen word from `copy.ts` (no Thai left, checked by a test); `lang="en"`; "1 chat found" / "N chats found"; waiting lines "5s", "1m 5s"; tests read the words from `copy.ts`.
-- [x] Reply actions as above, tested in jsdom and in WebKit at 1200 and 420 px (28 px icons, shown on the latest reply and on hover, the menu by keyboard and mouse, opens upward inside the chat, the box keeps focus).
+- [x] Reply actions as above (⋯ only), tested in jsdom and in WebKit at 1200 and 420 px (28 px ⋯ and code icon, shown on the latest reply and on hover, the menu by keyboard and mouse, opens upward inside the chat, ✓ Copied on ⋯, a code copy keeps the box's focus).
 - [x] Numbers in the code PR: JS and CSS size against `main`; time to load every page on the fake with 120 chats and on the owner's real list (the number of chats only, never titles). Over 1,000 chats or over 2 s: tell Engineering Lead first.
 
 ## Out of scope
@@ -97,10 +100,10 @@ Seven saved threads in an empty temp folder (deleted after), searched with `thre
 ## Numbers
 | Measure | Value | Source |
 |---|---|---|
-| JS bundle | 325,137 B (gzip 99,928) vs `main` 319,621 B (gzip 97,640): +5,516 B (+2,288 gzip) | `vite build`, PR #61 vs `main` 2748281 |
+| JS bundle | 325,288 B (gzip 99,933) vs `main` 319,621 B (gzip 97,640): +5,667 B (+2,293 gzip). ⋯ only is +151 B over copy icon + ⋯: the copy feedback moved onto ⋯ (its own ✓ / tip / status) | `vite build`, PR #61 vs `main` 2748281 |
 | CSS bundle | 16,947 B (gzip 4,229) vs `main` 15,873 B (gzip 3,938): +1,074 B (+291 gzip) | same |
-| Build time | 0.26 s vs `main` 0.26 s (3 runs each) | `vite build` |
-| Unit tests | 295 in 18.7 s vs `main` 249 in 14.4 s (wall). The seeded tests run in files of their own, side by side: one file was 34 s | `vitest run`, 2 runs each |
+| Build time | 0.26–0.32 s vs `main` 0.26 s (3 runs each) | `vite build` |
+| Unit tests | 295 in 18.7–20.7 s vs `main` 249 in 14.4 s (wall; the 20.7 s run was at load 4.9, the others near 3.3). The seeded tests run in files of their own, side by side: one file was 34 s | `vitest run`, 2 runs each |
 | e2e (WebKit) | 12 in 4.3 s vs `main` 10 in 3.8 s | `playwright test` |
 | Filter per keystroke | 0.005 ms at 120 chats, 0.04 ms at 1,000, 0.34 ms at 10,000 | `searchView`, 200 runs |
 | Copy text of a long answer | 0.32 ms for 4,018 characters | `plainText`, 100 runs |
@@ -117,3 +120,4 @@ Seven saved threads in an empty temp folder (deleted after), searched with `thre
 - 2026-12-04: probe on real Codex 0.169.0; Engineering Lead chose the fallback.
 - 2026-12-04: the owner chose round 4 direction 1 (bottom bar); "Where it sits" and "One new chat at a time" updated (Engineering Lead's rule).
 - 2026-12-04: owner's picks (Engineering Lead): English screen words, reply icons with a ⋯ menu, design system B; UX/UI's class names for rows and reply actions (rows: mark only, no time). Story, numbers and PR #61 updated by Dev 2.
+- 2026-12-04: the owner kept only ⋯ under a reply (the copy icon did the same as "Copy text"); the copy feedback moved to ⋯. Bottom bar markup order: icon → label → ⌘N (UX/UI's PR lays it on one line).

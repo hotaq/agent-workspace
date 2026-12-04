@@ -44,7 +44,7 @@ describe("English copy (S9)", () => {
 
   test("group headings and the reply actions' words", () => {
     expect(T.list.group).toEqual({ today: "Today", yesterday: "Yesterday", earlier: "Earlier" });
-    expect(T.reply).toEqual({ group: "Reply actions", copy: "Copy", more: "More", menu: "Reply options", copyText: "Copy text", copyMarkdown: "Copy as Markdown" });
+    expect(T.reply).toEqual({ group: "Reply actions", more: "More", menu: "Reply options", copyText: "Copy text", copyMarkdown: "Copy as Markdown" }); // ⋯ only (owner)
     expect([T.codeCopy, T.copy.done, T.copy.failed]).toEqual(["Copy code", "Copied", "Couldn’t copy"]);
   });
 

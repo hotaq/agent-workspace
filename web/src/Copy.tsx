@@ -1,5 +1,6 @@
 // Copy icons (owner, S9: icons instead of the "Copy" text button; design/S9 system, UX/UI):
-// - under a finished answer: the reply actions, copy and ⋯ (a menu with Copy text and Copy as Markdown)
+// - under a finished answer: the reply actions, one ⋯ (a menu with Copy text and Copy as Markdown; owner: ⋯ only,
+//   more items later)
 // - on each code block: one copy icon (T.codeCopy)
 // Only what works today has a button. Class names are the ones UX/UI's system B styles (.acts, .ib, .tip, .menu, .mi);
 // the look is UX/UI's PR.
@@ -68,10 +69,11 @@ export function CodeCopy({ text }: { text: string }) {
 }
 
 /**
- * The icons under a finished answer (`.acts`, after its `.codex` in its `.reply`): copy (the text as shown) and ⋯, a
- * menu with Copy text and Copy as Markdown (the answer as Codex wrote it). Shown on hover or focus, and always on the
- * latest reply (`.reply.latest`, app.css). The menu opens upward when there is no room below it in the chat;
- * ↑ ↓ Home End move, Tab stays inside, Esc or a click outside closes it and focus goes back to ⋯.
+ * The actions under a finished answer (`.acts`, after its `.codex` in its `.reply`): one ⋯, a menu with Copy text (the
+ * answer as shown) and Copy as Markdown (as Codex wrote it). After a copy, ⋯ shows ✓ (or ×) and a tip for COPY_MS.
+ * Shown on hover or focus, and always on the latest reply (`.reply.latest`, app.css). The menu opens upward when there
+ * is no room below it in the chat; ↑ ↓ Home End move, Tab stays inside, Esc or a click outside closes it and focus
+ * goes back to ⋯.
  */
 export function ReplyActions({ text, markdown }: { text: () => string; markdown: string }) {
   const [result, copy] = useCopy();
@@ -146,20 +148,21 @@ export function ReplyActions({ text, markdown }: { text: () => string; markdown:
 
   return (
     <div className={open ? "acts open" : "acts"} role="group" aria-label={T.reply.group}>
-      <CopyButton result={result} label={T.reply.copy} className="reply-copy" onCopy={() => copy(text())} />
       <button
         ref={more}
-        className="ib reply-more"
+        className={`ib reply-more${result === "idle" ? "" : " done"}`}
         type="button"
         aria-label={T.reply.more}
         title={T.reply.more}
         aria-haspopup="menu"
         aria-expanded={open}
+        data-result={result === "idle" ? undefined : result}
         onMouseDown={keepFocus}
         onClick={() => (open ? close() : show("first"))}
         onKeyDown={onMoreKey}
       >
-        {MORE_ICON}
+        {result === "idle" ? MORE_ICON : ICON[result]}
+        {result !== "idle" && <span className="tip" aria-hidden="true">{T.copy[result]}</span>}
       </button>
       {open && (
         <div ref={menu} className={up ? "menu up" : "menu"} role="menu" aria-label={T.reply.menu} onKeyDown={onMenuKey}>
@@ -171,6 +174,7 @@ export function ReplyActions({ text, markdown }: { text: () => string; markdown:
           </button>
         </div>
       )}
+      <span className="sr" role="status">{result === "idle" ? "" : T.copy[result]}</span>
     </div>
   );
 }

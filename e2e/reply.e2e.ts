@@ -1,5 +1,5 @@
-// S9 reply actions in a real engine: the copy and ⋯ icons under a reply and the copy icon on a code block. Sizes,
-// when they show, the menu by keyboard and mouse, and that a mouse press never takes focus from the text box.
+// S9 reply actions in a real engine: the one ⋯ under a reply (owner: ⋯ only) and the copy icon on a code block. Sizes,
+// when they show, the menu by keyboard and mouse, the copy feedback on ⋯, and that a code copy keeps the box's focus.
 import { expect, type Page, test } from "@playwright/test";
 import { fakeTauri, settle } from "./fake-tauri.ts";
 
@@ -30,11 +30,12 @@ const opacity = (page: Page, sel: string) => page.locator(sel).evaluate((e) => g
 const copied = (page: Page) => page.evaluate(() => (window as unknown as { __copied: string[] }).__copied);
 
 for (const width of [1200, 420]) {
-  test(`${width} px: 28 px icons, shown on the latest reply and on hover; the menu by keyboard and mouse`, async ({ page }) => {
+  test(`${width} px: 28 px ⋯ only, shown on the latest reply and on hover; the menu by keyboard and mouse; ✓ Copied on ⋯`, async ({ page }) => {
     await open(page, width);
     await reply(page, "one", ANSWER);
     await reply(page, "two", "second");
     const [first, last] = [page.locator(".reply").nth(0), page.locator(".reply").nth(1)];
+    expect(await page.locator(".acts button").count()).toBe(2); // one ⋯ per reply, no copy icon
     for (const b of [...(await page.locator(".acts .ib").all()), page.locator(".code-copy")]) {
       const r = (await b.boundingBox())!;
       expect([Math.round(r.width), Math.round(r.height)]).toEqual([28, 28]);
@@ -44,16 +45,16 @@ for (const width of [1200, 420]) {
     await first.locator(".codex").hover();
     expect(await opacity(page, ".reply:not(.latest) .acts")).toBe("1");
 
-    // a mouse press on copy: the box keeps focus; ✓ and the tip; the text as shown
-    await page.locator("textarea").focus();
-    await first.locator(".reply-copy").click();
-    await expect(page.locator("textarea")).toBeFocused();
-    await expect(first.locator(".reply-copy .tip")).toHaveText("Copied");
+    // Copy text: the text as shown; ✓ and the tip on ⋯, focus back on ⋯
+    const items = page.locator(".menu [role=menuitem]");
+    await first.locator(".reply-more").click();
+    await items.nth(0).click();
     expect(await copied(page)).toEqual(["Hello world\n\nlet a = 1"]);
+    await expect(first.locator(".reply-more .tip")).toHaveText("Copied");
+    await expect(first.locator(".reply-more")).toBeFocused();
 
     // ⋯ by mouse: focus on the first item; ↓ wraps; Esc closes it to ⋯
     await first.locator(".reply-more").click();
-    const items = page.locator(".menu [role=menuitem]");
     await expect(items.nth(0)).toBeFocused();
     await page.keyboard.press("ArrowDown");
     await expect(items.nth(1)).toBeFocused();
@@ -76,8 +77,10 @@ for (const width of [1200, 420]) {
     expect((await copied(page)).at(-1)).toBe("second");
     await expect(last.locator(".reply-more")).toBeFocused();
 
-    // the code block's icon copies the code
+    // the code block's icon copies the code; a mouse press on it leaves focus in the box
+    await page.locator("textarea").focus();
     await page.locator(".code-copy").click();
+    await expect(page.locator("textarea")).toBeFocused();
     expect((await copied(page)).at(-1)).toBe("let a = 1");
     await expect(page.locator(".code-copy")).toHaveAttribute("aria-label", "Copy code");
   });

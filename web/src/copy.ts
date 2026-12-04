@@ -37,10 +37,9 @@ export const T = {
   jump: "↓ Latest reply",
   /** What a copy icon says for 1.5 s after a press (tip and screen reader) */
   copy: { done: "Copied", failed: "Couldn’t copy" },
-  /** The icons under a reply (owner, S9: icons and a ⋯ menu instead of the "Copy" text button) */
+  /** The ⋯ under a reply and its menu (owner, S9: ⋯ only instead of the "Copy" text button; more items later) */
   reply: {
     group: "Reply actions",
-    copy: "Copy",
     more: "More",
     menu: "Reply options",
     copyText: "Copy text",

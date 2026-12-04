@@ -906,14 +906,14 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     await scroll();
     expect(ask()!.textContent).toBe("first question\nwith a second line");
     expect(ask()!.getAttribute("aria-hidden")).toBe("true"); // the question is in the transcript already
-    place(q1, a1, -400, 470); // the first answer's copy icon reaches the bar: nothing sticks
+    place(q1, a1, -400, 470); // the first answer's ⋯ reaches the bar: nothing sticks
     place(q2, a2, 130, 200);
-    rect(a1.querySelector("button.reply-copy")!, 68, 28);
+    rect(a1.querySelector("button.reply-more")!, 68, 28);
     await scroll();
     expect(ask()).toBeNull();
     place(q1, a1, -450, 470); // the second question is under the bar: nothing sticks, so it is never covered
     place(q2, a2, 70, 200);
-    rect(a1.querySelector("button.reply-copy")!, 18, 28); // the copy icon is above the view now
+    rect(a1.querySelector("button.reply-more")!, 18, 28); // ⋯ is above the view now
     await scroll();
     expect(ask()).toBeNull();
     place(q1, a1, -600, 470); // reading the second answer
@@ -1011,14 +1011,13 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     expect(rule("header")).toMatch(/position: relative;/);
   });
 
-  describe("11: reply actions (owner, S9: copy and ⋯ icons instead of the Copy text button)", () => {
+  describe("11: reply actions (owner, S9: one ⋯ with a menu instead of the Copy text button; more items later)", () => {
     let writeText: ReturnType<typeof vi.fn>;
     beforeEach(() => {
       writeText = vi.fn(() => Promise.resolve());
       Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     });
     const groups = () => [...host.querySelectorAll<HTMLElement>(".reply > .acts")];
-    const copies = () => [...host.querySelectorAll<HTMLButtonElement>(".acts button.reply-copy")];
     const mores = () => [...host.querySelectorAll<HTMLButtonElement>(".acts button.reply-more")];
     const menu = () => $(".acts .menu");
     const items = () => [...host.querySelectorAll<HTMLButtonElement>(".menu button.mi[role=menuitem]")];
@@ -1040,7 +1039,7 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
       }
     }
 
-    test("not while waiting or streaming; under each finished answer two icons only: Copy and ⋯ (More, a menu)", async () => {
+    test("not while waiting or streaming; under each finished answer one button only: ⋯ (More, a menu)", async () => {
       await ready();
       await sendText("q");
       expect(groups()).toHaveLength(0);
@@ -1052,41 +1051,43 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
       expect(groups().map((g) => [g.getAttribute("role"), g.getAttribute("aria-label")])).toEqual([["group", T.reply.group], ["group", T.reply.group]]);
       for (const g of groups()) {
         const buttons = [...g.querySelectorAll("button")];
-        expect(buttons.map((b) => [b.className, b.getAttribute("aria-label"), b.title, b.textContent])).toEqual([
-          ["ib reply-copy", T.reply.copy, T.reply.copy, ""],
-          ["ib reply-more", T.reply.more, T.reply.more, ""],
-        ]); // no buttons for features the app does not have
-        expect([buttons[1].getAttribute("aria-haspopup"), buttons[1].getAttribute("aria-expanded")]).toEqual(["menu", "false"]);
-        expect(buttons.every((b) => b.querySelector("svg")!.getAttribute("aria-hidden") === "true")).toBe(true);
+        expect(buttons.map((b) => [b.className, b.getAttribute("aria-label"), b.title, b.textContent])).toEqual([["ib reply-more", T.reply.more, T.reply.more, ""]]); // no copy icon (owner)
+        expect([buttons[0].getAttribute("aria-haspopup"), buttons[0].getAttribute("aria-expanded")]).toEqual(["menu", "false"]);
+        expect(buttons[0].querySelector("svg")!.getAttribute("aria-hidden")).toBe("true");
       }
+      expect($(".reply-copy")).toBeNull();
       expect(tauri.calls.filter(([c]) => !["chat_start", "chat_send"].includes(c))).toEqual([]); // no Tauri command
     });
 
-    test("Copy copies the answer as shown (no Markdown marks): ✓ and a Copied tip for 1.5 s, said by the status line", async () => {
+    test("after a copy from the menu ⋯ shows ✓ and a Copied tip for 1.5 s, said by the status line; a refused copy says so", async () => {
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"] });
       await answered("**Hello**\n\n- one\n- two", "second");
-      await click(copies()[0]);
-      expect(writeText).toHaveBeenCalledWith("Hello\n\n• one\n• two");
-      expect(copies()[0].dataset.result).toBe("done");
-      expect(copies()[0].querySelector(".tip")!.textContent).toBe(T.copy.done);
-      expect(copies()[1].dataset.result).toBeUndefined();
+      const copyText = async (i: number) => (await click(mores()[i]), await click(items()[0]));
+      await copyText(0);
+      expect(writeText).toHaveBeenCalledWith("Hello\n\n• one\n• two"); // as shown: no Markdown marks
+      expect(mores()[0].dataset.result).toBe("done");
+      expect(mores()[0].className).toBe("ib reply-more done");
+      expect(mores()[0].querySelector(".tip")!.textContent).toBe(T.copy.done);
+      expect(mores()[0].querySelector(".tip")!.getAttribute("aria-hidden")).toBe("true");
+      expect(mores()[0].getAttribute("aria-label")).toBe(T.reply.more); // the name stays; the status line says what happened
+      expect(mores()[1].dataset.result).toBeUndefined();
       expect(groups()[0].querySelector("[role=status]")!.textContent).toBe(T.copy.done);
       await act(async () => vi.advanceTimersByTime(COPY_MS - 300));
-      await click(copies()[0]); // copied again before the tip went: it stays 1.5 s after the last copy
+      await copyText(0); // copied again before the tip went: it stays 1.5 s after the last copy
       await act(async () => vi.advanceTimersByTime(COPY_MS - 1));
-      expect(copies()[0].dataset.result).toBe("done");
+      expect(mores()[0].dataset.result).toBe("done");
       await act(async () => vi.advanceTimersByTime(1));
-      expect(copies()[0].dataset.result).toBeUndefined();
-      expect(copies()[0].querySelector(".tip")).toBeNull();
+      expect(mores()[0].dataset.result).toBeUndefined();
+      expect(mores()[0].querySelector(".tip")).toBeNull();
       expect(groups()[0].querySelector("[role=status]")!.textContent).toBe("");
       writeText.mockImplementationOnce(() => Promise.reject(new Error("denied")));
-      await click(copies()[0]);
-      expect(copies()[0].dataset.result).toBe("failed");
-      expect(copies()[0].querySelector(".tip")!.textContent).toBe(T.copy.failed);
+      await copyText(0);
+      expect(mores()[0].dataset.result).toBe("failed");
+      expect(mores()[0].querySelector(".tip")!.textContent).toBe(T.copy.failed);
       expect(groups()[0].querySelector("[role=status]")!.textContent).toBe(T.copy.failed);
     });
 
-    test("⋯ opens the menu: Copy text (as shown) and Copy as Markdown (as Codex wrote it); a pick closes it, ✓ on Copy, focus on ⋯", async () => {
+    test("⋯ opens the menu: Copy text (as shown) and Copy as Markdown (as Codex wrote it); a pick closes it, ✓ on ⋯, focus on ⋯", async () => {
       await answered("**Hello** `x`");
       await click(mores()[0]);
       expect(menu()!.getAttribute("role")).toBe("menu");
@@ -1099,7 +1100,7 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
       expect(menu()).toBeNull();
       expect(mores()[0].getAttribute("aria-expanded")).toBe("false");
       expect(document.activeElement).toBe(mores()[0]);
-      expect(copies()[0].dataset.result).toBe("done");
+      expect(mores()[0].dataset.result).toBe("done");
       await click(mores()[0]);
       await click(items()[0]);
       expect(writeText).toHaveBeenLastCalledWith("Hello x");
@@ -1144,17 +1145,18 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
       expect(document.activeElement).toBe(mores()[0]);
     });
 
-    test("a mouse press never takes focus (mousedown → blur → click): Copy, ⋯ and the menu items still work, the box keeps focus", async () => {
+    test("a mouse press never takes focus (mousedown → blur → click): ⋯ and the menu items still work", async () => {
       await answered("**a**");
       box().focus();
-      expect((await mouseClick(copies()[0])).defaultPrevented).toBe(true);
-      expect(writeText).toHaveBeenLastCalledWith("a");
-      expect(document.activeElement).toBe(box());
       expect((await mouseClick(mores()[0])).defaultPrevented).toBe(true);
-      expect(document.activeElement).toBe(items()[0]);
+      expect(document.activeElement).toBe(items()[0]); // the open menu takes focus, as a menu does
       expect((await mouseClick(items()[1])).defaultPrevented).toBe(true);
       expect(writeText).toHaveBeenLastCalledWith("**a**");
       expect(menu()).toBeNull();
+      expect(document.activeElement).toBe(mores()[0]);
+      expect((await mouseClick(mores()[0])).defaultPrevented).toBe(true);
+      expect((await mouseClick(items()[0])).defaultPrevented).toBe(true);
+      expect(writeText).toHaveBeenLastCalledWith("a");
     });
 
     test("each reply is .reply: .codex then .acts; .latest on the last one keeps them shown, the others on hover or focus (app.css)", async () => {
@@ -1278,7 +1280,8 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await tauri.resolve("chat_steer", { turn: 1 });
     await tauri.piece("m2", "Short.");
     await tauri.resolve("chat_send", ["Part one.", "Short."]);
-    await click($("button.reply-copy"));
+    await click($("button.reply-more"));
+    await click($(".menu .mi")); // Copy text
     expect(writes).toEqual(["Part one.\n\nShort."]);
   });
 

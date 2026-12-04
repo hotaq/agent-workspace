@@ -6,7 +6,11 @@ Status: draft · Owner: Dev 2 (logic, Rust, working markup), then UX/UI (styling
 The owner types a few letters in the list's top row and sees only the chats whose name matches, also chats that were not loaded yet, and opens one.
 
 ## Where it sits
-The top row of the list (after #56): ◫ (hide the list) on the left, the search field in the middle, the round + (new chat) on the right, at least 12 px from +. A dark capsule with a magnifier, as in the owner's picture (`Shared/Transfers/072c917c…/image.png`). Look and Thai copy: UX/UI (asked separately).
+The top row of the list (after #56): ◫ (hide the list) on the left, the search field in the middle, the round + (new chat) on the right, at least 12 px from +. A dark capsule with a magnifier, as in the owner's picture (`Shared/Transfers/072c917c…/image.png`). Look and Thai copy from UX/UI, merged by Engineering Lead:
+- `<input type="search">`, placeholder "ค้นหาแชต", aria-label "ค้นหาแชตจากชื่อ", title "ค้นหาแชต (⌘F)". WebKit's own cancel button is hidden.
+- A clear button × only while there is text, aria-label "ล้างคำค้น": it does what the first Esc does, and focus goes back into the field.
+- A `.sr` line with `role="status"`: "พบ N แชต", or that none was found.
+- Target ≥ 44 px; the whole capsule (label) is clickable; the focus ring goes round the capsule. Spacing ◫ –8 px– field –12 px– +. No new tokens. No highlight of the matched letters.
 
 ## What it searches
 - **The chat's name only**: the `title` the list shows (Codex's `preview`, the first question, cut to one line). Not the text inside chats: Codex 0.169.0 cannot search it, and reading every rollout file ourselves would mean a store of our own (S8 decision: Codex's storage only).
@@ -18,11 +22,11 @@ The top row of the list (after #56): ◫ (hide the list) on the left, the search
 
 ## Behaviour
 - ⌘F focuses the field (and shows the list first if it is hidden, or opens the drawer at ≤ 560 px). ⌘F while in the field selects its text.
-- Esc in the field: clears it if it has text; if it is empty, focus goes back to the open chat's box. Esc never stops a turn while focus is in the field (as the drawer's Esc, S8).
+- Esc in the field: clears it if it has text; if it is empty, focus goes back to the open chat's box, and at ≤ 560 px the drawer closes too (so focus never lands on a box the drawer covers). Esc never stops a turn while focus is in the field (as the drawer's Esc, S8).
 - Enter in the field opens the first row; ↓ moves focus to the first row.
-- While a search is open: groups (วันนี้ / เมื่อวาน / ก่อนหน้านี้) stay, marks (● / ■) and ■ กำลังทำงาน stay on their rows.
-- **No match:** one quiet line in the list (copy from UX/UI), and the field keeps its text.
-- **Search fails** (Codex stopped, timeout): the filtered loaded rows stay; a quiet line says the rest could not be searched, with ลองอีกครั้ง.
+- While a search is open: group headings (วันนี้ / เมื่อวาน / ก่อนหน้านี้) with no row left are hidden; marks (● / ■) and ■ กำลังทำงาน stay on their rows. No spinner while Codex searches.
+- **No match:** "ไม่พบแชตที่ชื่อมี “{คำค้น}”" as a `.list-note`, where the empty-list line sits; temporary rows stay above it; the field keeps its text.
+- **Search fails** (Codex stopped, timeout): the filtered loaded rows stay; under them "ค้นแชตก่อนหน้านี้ไม่ได้ ที่เห็นคือแชตที่โหลดไว้แล้ว" with ลองอีกครั้ง (`role="alert"`, `.act`).
 - **Temporary rows** ("แชตใหม่ · ยังไม่มีข้อความ"): always shown above the results, whatever is typed (they have no name yet; hiding them would hide the chat being written).
 - The open chat's row: shown only if it matches (the chat itself stays open).
 - Clearing the field brings back the full list as it was (rows, paging), without a new `chat_list` if nothing changed meanwhile.
@@ -33,8 +37,8 @@ The top row of the list (after #56): ◫ (hide the list) on the left, the search
 - [ ] Probe result written here (searchTerm on preview, case, Thai, paging).
 - [ ] Typing filters the loaded rows at once; 250 ms later rows from Codex replace them; a reply for older text is dropped (only the latest search wins).
 - [ ] A chat on a page not loaded yet is found (fake hub with 120 chats).
-- [ ] ⌘F, Esc (clear, then back to the box), Enter, ↓ as above; Esc in the field never sends `chat_stop`.
-- [ ] No match and search-failed lines; temporary rows always shown.
+- [ ] ⌘F, Esc (clear, then back to the box; the drawer closes at ≤ 560 px), ×, Enter, ↓ as above; Esc in the field never sends `chat_stop`.
+- [ ] No match and search-failed lines with the copy above; `role="status"` count; empty group headings hidden; temporary rows always shown.
 - [ ] Seeded web test (S8 harness): random typing and clearing mixed with S8 events; property: the rows shown are always the matching subset of what a full list would show, marks unchanged, nothing typed in any chat's box changes.
 - [ ] e2e at 1200 and 420 px: field ≥ 44 px high as a target, ≥ 12 px from +, the row does not wrap; screenshots of empty, typing, results, no match.
 - [ ] Numbers: JS and CSS size against `main`; time from last key to Codex rows on 120 chats (fake) and on the owner's real list.
@@ -44,13 +48,13 @@ The top row of the list (after #56): ◫ (hide the list) on the left, the search
 - Searching the text inside chats; rename; delete.
 - Highlighting the matched letters (UX/UI may ask; then a small follow-up).
 
-## Open choices (for Engineering Lead to take to the owner if needed)
-1. Search all chats through Codex (recommended above) or only the loaded pages (simpler, no Rust change, but misses old chats).
-2. Esc on an empty field: back to the box (above) or hide the list.
+## Decided (Engineering Lead, 2026-12-04)
+1. Search all chats through Codex: filter on screen at once, `searchTerm` after 250 ms. Probe first; if `searchTerm` does not match `preview`, use the fallback above and tell Engineering Lead before code.
+2. Esc on an empty field: back to the box; at ≤ 560 px the drawer closes too.
 
 ## Tasks
 - [ ] Dev 2: probe, then code + tests in one PR with working markup
-- [ ] UX/UI: look and copy before code (asked), styling after
+- [x] UX/UI: look and copy before code (merged above by Engineering Lead); styling after
 
 ## Numbers
 | Measure | Value | Source |
@@ -62,3 +66,4 @@ The top row of the list (after #56): ◫ (hide the list) on the left, the search
 
 ## Log
 - 2026-12-04: created (draft) by Dev 2 on the owner's request; sent to Engineering Lead.
+- 2026-12-04: Engineering Lead decided the two choices and merged UX/UI's look and copy.

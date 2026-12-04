@@ -103,7 +103,7 @@ footer { position: relative; padding: 0 var(--side) var(--s3); }
 .box:focus-within { outline: none; box-shadow: inset 0 0 0 1px var(--field-focus); }
 /* the ring is on the whole box, never on the text area inside it (beats the global :focus-visible) */
 .box textarea:focus-visible { outline: none; }
-textarea { display: block; flex: 1; min-width: 0; font: inherit; color: var(--ink); background: transparent; border: 0; padding: calc(6px + var(--nudge)) var(--s1) calc(6px - var(--nudge)) var(--s2); line-height: var(--lh-1); min-height: var(--round); max-height: var(--box-max); resize: none; outline: none; overflow-y: hidden; }
+textarea { display: block; flex: 1; min-width: 0; font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); color: var(--ink); background: transparent; border: 0; padding: calc(6px + var(--nudge)) var(--s1) calc(6px - var(--nudge)) var(--s2); line-height: var(--lh-1); min-height: var(--round); max-height: var(--box-max); resize: none; outline: none; overflow-y: hidden; }
 textarea::placeholder { color: var(--ink-2); }
 textarea:disabled { cursor: not-allowed; }
 .hint { max-width: var(--column); margin: var(--s1) auto 0; font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); }
@@ -157,12 +157,13 @@ textarea:disabled { cursor: not-allowed; }
 .chats .group { margin: var(--s4) var(--s3) var(--s1); font-size: var(--text-small); line-height: var(--lh-small); letter-spacing: .08em; color: var(--ink-2); }
 .chats section:first-of-type .group { margin-top: var(--s2); }
 /* top of the list: ◫ on the 40 px top row, its line in one with the header's */
-.chats-top { height: var(--bar); flex: none; display: flex; align-items: center; justify-content: flex-end; margin: 0 calc(-1 * var(--s1)); padding: 0 var(--s2); box-shadow: inset 0 -1px var(--rule); }
-/* S9 bottom bar (direction 1): ✎ แชตใหม่ ⌘N and 🔍, or the search field. Working markup only: UX/UI styles it */
+.chats-top { position: sticky; top: 0; z-index: 1; background: var(--bg); height: var(--bar); flex: none; display: flex; align-items: center; justify-content: flex-end; margin: 0 calc(-1 * var(--s1)); padding: 0 var(--s2); box-shadow: inset 0 -1px var(--rule); }
+/* S9 bottom bar (direction 1): ✎ New chat ⌘N and 🔍, or the search field */
 .chats { display: flex; flex-direction: column; }
 /* the bottom bar: 48 px (a 32 px row and 8 px above and below), the line on top */
 .chats-bottom { position: sticky; bottom: 0; flex: none; height: calc(var(--control) + 2 * var(--s2)); margin: auto calc(-1 * var(--s1)) 0; padding: 0 var(--s2) 0 var(--s1); display: flex; align-items: center; gap: var(--s1); background: var(--bg); border-top: 1px solid var(--rule); }
-.new-row { flex: 1; min-width: 0; padding-top: 0; color: var(--ink); } /* English words: no Thai shift */
+.new-row { flex: 1; min-width: 0; color: var(--ink); }
+.row.new-row { padding-top: 0; } /* English words: no Thai shift (beats .row below) */
 .new-row .title { -webkit-mask-image: none; mask-image: none; }
 .new-row .pen svg { width: 14px; height: 14px; display: block; }
 .new-row .keys { color: var(--ink-2); font: var(--label-weight) var(--text-small) / 1 var(--font-label); letter-spacing: var(--act-tracking); }
@@ -177,8 +178,13 @@ textarea:disabled { cursor: not-allowed; }
   transition: background-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
 .row:hover { background: var(--hover); color: var(--ink); }
 .row[aria-current="true"] { background: var(--sel); color: var(--ink); }
-/* a long name fades out (no "…"), 8 px before the mark */
-.row .title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; -webkit-mask-image: linear-gradient(to right, black calc(100% - var(--s5)), transparent); mask-image: linear-gradient(to right, black calc(100% - var(--s5)), transparent); }
+/* a name that does not fit fades out (no "…"), 8 px before the mark; a name that fits is never faded. The fade's width
+   (--fade) is 0 unless the title can scroll: a scroll timeline on the title itself only runs when its text overflows */
+@property --fade { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes fade-end { from, to { --fade: var(--s5); } }
+.row .title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; animation: fade-end linear both; animation-timeline: scroll(self inline);
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - var(--fade)), transparent); mask-image: linear-gradient(to right, black calc(100% - var(--fade)), transparent); }
+@supports not (animation-timeline: scroll()) { .row .title { text-overflow: ellipsis; } } /* engines without scroll timelines: "…" instead */
 /* the row's end: its mark, 16 px in from the right like every row; "Failed" keeps its word (it differs from ■ only by color) */
 .row .end { flex: none; display: flex; align-items: center; gap: var(--s1); font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); }
 .row .end.error { color: var(--err); }
@@ -196,7 +202,7 @@ textarea:disabled { cursor: not-allowed; }
 .icon svg { width: var(--icon); height: var(--icon); }
 /* −8 px: the icon's glyph sits on the 16 px edge, and the focus ring (2 px + 2 px offset) still has room to show (Tester, #56); 12 px from the glyph to the chat name */
 header .icon { margin: 0 calc(-1 * var(--s2)); }
-/* the dot sits just off the icon's top right corner, its page-color ring clear of the icon's lines (30 px button, 16 px icon) */
+/* the dot sits just off the icon's top right corner, its page-color ring clear of the icon's lines (32 px button, 16 px icon) */
 .icon .dot { position: absolute; top: 1px; right: 1px; width: var(--status-mark); height: var(--status-mark); border-radius: var(--r-round); background: var(--ink); box-shadow: 0 0 0 2px var(--bg); }
 /* the chat's name follows the app name (it comes first in the markup, with the buttons) */
 .chat-name { order: 1; min-width: 0; padding-top: calc(2 * var(--nudge)); line-height: var(--lh-1); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -211,17 +217,17 @@ code.path { display: block; width: fit-content; max-width: 100%; margin-top: 6px
 
 /* reply actions (owner): ⋯ opens a menu (Copy text, Copy as Markdown; more items later) instead of the "Copy" text button. A 16 px icon in a 28 px target, no frame, faint.
    Hidden until you point at or tab into a reply, always shown on the latest one; hidden they keep their space, so nothing moves. */
-.reply { margin: 0 0 var(--s2); } /* 4 + 28 + 8 = 40 px from a reply to the next question */
+.reply { margin: 0 0 var(--gap-answer); } /* 24 px to the next question; with icons 4 + 28 + 8 = 40 (the icons take back 16) */
 .reply > .codex { margin: 0; }
-.acts { position: relative; display: flex; gap: var(--s1); width: fit-content; margin: var(--s1) 0 0 calc((var(--icon) - var(--control-small)) / 2); opacity: 0; transition: opacity var(--t-fast) var(--ease-out); }
+.acts { position: relative; display: flex; gap: var(--s1); width: fit-content; margin: var(--s1) 0 calc(var(--s2) - var(--gap-answer)) calc((var(--icon) - var(--control-small)) / 2); opacity: 0; transition: opacity var(--t-fast) var(--ease-out); }
 .reply:hover .acts, .reply:focus-within .acts, .reply.latest .acts, .acts.open { opacity: 1; }
 .ib { position: relative; width: var(--control-small); height: var(--control-small); flex: none; display: inline-grid; place-items: center; padding: 0; border-radius: var(--r-s); background: transparent; color: var(--ink-2);
   transition: background-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
 .ib svg { width: var(--icon); height: var(--icon); }
 .ib:hover, .ib[aria-expanded="true"], .ib.done { background: var(--hover-strong); color: var(--ink); }
-/* "Copied" for 1.5 s: under ⋯ after a copy from its menu, left of a code block's (inside the box): it never covers text or leaves the window */
+/* "Copied" for 1.5 s: beside ⋯ after a copy from its menu, left of a code block's (inside the box): it never covers text or leaves the window */
 .tip { position: absolute; padding: 2px var(--s2); border-radius: var(--r-s); white-space: nowrap; pointer-events: none; background: var(--soft); color: var(--ink); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); animation: fade var(--t-fast) var(--ease-out); }
-.acts .tip { top: calc(100% + var(--s1)); left: 0; }
+.acts .tip { top: 50%; left: calc(100% + var(--s1)); transform: translateY(-50%); } /* beside ⋯, on its own line: it never covers the next question */
 .code-bar .tip { top: 50%; right: calc(100% + var(--s1)); transform: translateY(-50%); }
 /* the ⋯ menu: fades in (--t-menu) from the button, opens upward when there is no room below; Esc or a click outside closes it */
 .menu { position: absolute; z-index: 5; top: calc(100% + var(--s1)); left: 0; min-width: 184px; padding: var(--s1); display: flex; flex-direction: column;

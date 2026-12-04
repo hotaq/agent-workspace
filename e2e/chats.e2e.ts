@@ -56,6 +56,8 @@ async function softFocus(page: Page) {
   await t.focus();
   const m = await t.evaluate((el) => [getComputedStyle(el), getComputedStyle(el.closest(".box")!)].map((s) => (s.outlineStyle === "none" ? 0 : parseFloat(s.outlineWidth))));
   expect(m).toEqual([0, 0]);
+  // the box's own 1 px line turns lighter (--field-focus = --ink-2)
+  await expect.poll(() => t.evaluate((el) => getComputedStyle(el.closest(".box")!).boxShadow)).toContain("rgb(161, 161, 166)");
 }
 
 async function columnAtMost680(page: Page) {
@@ -104,6 +106,9 @@ test("1200 px: the list beside the chat; rows ≥ 32 px; the column stays ≤ 68
   // a long title is cut on one line and fades out (S9 system B: a mask, no "…")
   const title = rows.nth(0).locator(".title");
   expect(await title.evaluate((e) => e.scrollWidth > e.clientWidth && getComputedStyle(e).webkitMaskImage.startsWith("linear-gradient"))).toBe(true);
+  // only a name that does not fit fades (Tester, #63): the fade is 24 px on the long one, 0 on one that fits
+  await expect.poll(() => title.evaluate((e) => getComputedStyle(e).getPropertyValue("--fade"))).toBe("24px");
+  expect(await rows.nth(1).locator(".title").evaluate((e) => [e.scrollWidth <= e.clientWidth, getComputedStyle(e).getPropertyValue("--fade")])).toEqual([true, "0px"]);
   // rows are one 32 px line, groups 16 px apart, text 16 px in from the list's edge
   const geo = await page.locator("nav").evaluate((nav) => {
     const n = nav.getBoundingClientRect(), r = (e: Element) => e.getBoundingClientRect();
@@ -120,7 +125,8 @@ test("1200 px: the list beside the chat; rows ≥ 32 px; the column stays ≤ 68
   await settle(page, "chat_open", true, { chat: "c-2", loaded: false, turns: [{ status: "completed", items: [{ kind: "user", text: "q" }, { kind: "answer", text: "a" }] }], lastTurn: 0 });
   const current = page.locator('nav button.row[aria-current="true"]');
   await expect(current).toHaveCount(1);
-  await expect.poll(() => current.evaluate((e) => getComputedStyle(e).backgroundColor)).not.toBe("rgba(0, 0, 0, 0)"); // after its 120 ms fade
+  await page.mouse.move(600, 600); // not the hover fill
+  await expect.poll(() => current.evaluate((e) => getComputedStyle(e).backgroundColor)).toBe("rgb(46, 46, 48)"); // --sel, after its 120 ms fade
   await columnAtMost680(page);
   await page.keyboard.press("Meta+Backslash");
   await expect(nav).toHaveCount(0);

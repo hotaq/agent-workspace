@@ -51,6 +51,13 @@ for (const width of [1200, 420]) {
     await items.nth(0).click();
     expect(await copied(page)).toEqual(["Hello world\n\nlet a = 1"]);
     await expect(first.locator(".reply-more .tip")).toHaveText("Copied");
+    // the tip sits beside ⋯, inside the window, and never over a question (Tester, #63: at 420 it covered the next one)
+    const place = await first.locator(".reply-more").evaluate((b) => {
+      const t = b.querySelector(".tip")!.getBoundingClientRect(), r = b.getBoundingClientRect();
+      const over = [...document.querySelectorAll("p.you")].some((y) => { const q = y.getBoundingClientRect(); return t.left < q.right && t.right > q.left && t.top < q.bottom && t.bottom > q.top; });
+      return { beside: t.left >= r.right && t.top >= r.top - 0.5 && t.bottom <= r.bottom + 0.5, inside: t.right <= innerWidth, over };
+    });
+    expect(place).toEqual({ beside: true, inside: true, over: false });
     await expect(first.locator(".reply-more")).toBeFocused();
 
     // ⋯ by mouse: focus on the first item; ↓ wraps; Esc closes it to ⋯
@@ -92,3 +99,25 @@ for (const width of [1200, 420]) {
     await expect(page.locator(".code-copy")).toHaveAttribute("aria-label", "Copy code");
   });
 }
+
+// S9 system B rhythm (Dev 2, #63): 40 px from a reply with ⋯ to the next question (4 + 28 + 8), 24 px after a reply
+// without icons (a failed turn), never the 8 px a reply without icons got from the icons' own spacing
+test("1200 px: 40 px after a reply with ⋯, 24 px after a failed turn", async ({ page }) => {
+  await open(page, 1200);
+  await reply(page, "one", "first");
+  await page.locator("textarea").fill("two");
+  await page.locator("textarea").press("Enter");
+  await settle(page, "chat_send", false, "turn_failed");
+  await expect(page.locator(".err")).toBeVisible();
+  await page.locator("textarea").fill("three");
+  await page.locator("textarea").press("Enter");
+  await expect(page.locator("p.you")).toHaveCount(3);
+  const gaps = await page.locator(".reply").evaluateAll((rs) =>
+    rs.slice(0, 2).map((r) => {
+      let next = r.nextElementSibling;
+      while (next && !next.matches("p.you")) next = next.nextElementSibling;
+      return Math.round(next!.getBoundingClientRect().top - r.querySelector(".codex")!.getBoundingClientRect().bottom);
+    }),
+  );
+  expect(gaps).toEqual([40, 24]);
+});

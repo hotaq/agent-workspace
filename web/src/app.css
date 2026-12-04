@@ -101,7 +101,7 @@ footer { position: relative; padding: 0 var(--side) 10px; }
 .box:focus-within { outline: var(--ring) solid var(--focus); outline-offset: 2px; }
 /* the ring is on the whole box, never on the text area inside it (beats the global :focus-visible) */
 .box textarea:focus-visible { outline: none; }
-textarea { display: block; flex: 1; min-width: 0; font: inherit; color: var(--ink); background: transparent; border: 0; padding: 6px 4px 6px 10px; min-height: var(--round); max-height: var(--box-max); resize: none; outline: none; overflow-y: hidden; }
+textarea { display: block; flex: 1; min-width: 0; font: inherit; color: var(--ink); background: transparent; border: 0; padding: 4px 4px 4px 10px; min-height: var(--round); max-height: var(--box-max); resize: none; outline: none; overflow-y: hidden; }
 textarea::placeholder { color: var(--ink-2); }
 textarea:disabled { cursor: not-allowed; }
 .hint { max-width: var(--column); margin: 6px auto 0; font-size: var(--text-small); color: var(--ink-2); }

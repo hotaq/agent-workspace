@@ -127,7 +127,7 @@ textarea:disabled { cursor: not-allowed; }
 
 /* S7 queue / steer (docs/design/S7-queue-steer/spec.md, from its mock.css): working styles; UX/UI styles the rest */
 .queued { margin: 0 max(20px, calc((100% - var(--column)) / 2 + 20px)); height: 26px; padding: 0 0 0 4px; display: flex; align-items: center; gap: 0; background: var(--surface); border-radius: var(--r-write) var(--r-write) 0 0; }
-.q-edit { flex: 1; min-width: 0; height: 28px; padding: 0 10px; border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; font-size: var(--text-small); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.q-edit { flex: 1; min-width: 0; height: 26px; padding: 0 10px; border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; font-size: var(--text-small); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .q-edit:hover { background: var(--outline-hover); }
 .q-edit .q-label { color: var(--ink-2); }
 .q-act { width: var(--round); height: var(--round); margin: -2px 0; border-radius: var(--r-action); background: transparent; color: var(--ink); display: inline-grid; place-items: center; flex: none; }
@@ -180,10 +180,11 @@ header .icon { align-self: center; margin: -6px; }
 .icon.new-chat:hover { color: var(--primary-ink); background: radial-gradient(circle, var(--primary-hover) 13px, var(--soft) 13.5px 15.5px, transparent 16px); }
 .icon.new-chat:active { background: radial-gradient(circle, var(--primary-active) 13px, transparent 13.5px); }
 header .icon.new-chat { width: var(--round); height: var(--round); }
+header .icon.new-chat:hover { background: radial-gradient(circle, var(--primary-hover) 13px, var(--soft) 13.5px 14.5px, transparent 15px); } /* the halo stays inside the 30 px header button */
 /* 12 px between the targets of ◫ and + in the header: 6 px margin + 12 px gap − 6 px margin of + */
 header .list-toggle { margin-right: 6px; }
-/* the dot sits on the icon's top right corner, with a ring of the page color */
-.icon .dot { position: absolute; top: 9px; right: 8px; width: var(--status-mark); height: var(--status-mark); border-radius: var(--r-round); background: var(--ink); box-shadow: 0 0 0 2px var(--bg); }
+/* the dot sits just off the icon's top right corner, its page-color ring clear of the icon's lines (30 px button, 16 px icon) */
+.icon .dot { position: absolute; top: 1px; right: 1px; width: var(--status-mark); height: var(--status-mark); border-radius: var(--r-round); background: var(--ink); box-shadow: 0 0 0 2px var(--bg); }
 /* the chat's name follows the app name (it comes first in the markup, with the buttons) */
 .chat-name { order: 1; min-width: 0; font-size: var(--text-meta); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 header .status { order: 2; flex: none; }

@@ -6,11 +6,11 @@ Status: draft · Owner: Dev 2 (logic, Rust, working markup), then UX/UI (styling
 The owner types a few letters in the list's top row and sees only the chats whose name matches, also chats that were not loaded yet, and opens one.
 
 ## Where it sits
-The top row of the list (after #56): ◫ (hide the list) on the left, the search field in the middle, the round + (new chat) on the right, at least 12 px from +. A dark capsule with a magnifier, as in the owner's picture (`Shared/Transfers/072c917c…/image.png`). Look and Thai copy from UX/UI, merged by Engineering Lead:
+**Waiting for the owner to choose from mock round 2:** ◫ moves to the window's title bar, the search field is wide next to +, and the whole app may get denser. Until then the code uses working markup in the list's top row (after #56: ◫, the field, the round +); the final place and sizes follow the mock. A dark capsule with a magnifier, as in the owner's picture (`Shared/Transfers/072c917c…/image.png`). Look and Thai copy from UX/UI, merged by Engineering Lead:
 - `<input type="search">`, placeholder "ค้นหาแชต", aria-label "ค้นหาแชตจากชื่อ", title "ค้นหาแชต (⌘F)". WebKit's own cancel button is hidden.
 - A clear button × only while there is text, aria-label "ล้างคำค้น": it does what the first Esc does, and focus goes back into the field.
-- A `.sr` line with `role="status"`: "พบ N แชต", or that none was found.
-- Target ≥ 44 px; the whole capsule (label) is clickable; the focus ring goes round the capsule. Spacing ◫ –8 px– field –12 px– +. No new tokens. No highlight of the matched letters.
+- A `.sr` line with `role="status"`: "พบ N แชต", or that none was found, said once every page is loaded (not while pages still come).
+- Target ≥ 44 px; the whole capsule (label) is clickable; the focus ring goes round the capsule. No new tokens. No highlight of the matched letters. Exact sizes and spacing: from the mock (above).
 
 ## What it searches
 - **The chat's name only**: the `title` the list shows (Codex's `preview`, the first question, cut to one line). Not the text inside chats: Codex 0.169.0 cannot search it, and reading every rollout file ourselves would mean a store of our own (S8 decision: Codex's storage only).
@@ -35,7 +35,8 @@ Seven saved threads in an empty temp folder (deleted after), searched with `thre
 - Esc in the field: clears it if it has text; if it is empty, focus goes back to the open chat's box, and at ≤ 560 px the drawer closes too (so focus never lands on a box the drawer covers). Esc never stops a turn while focus is in the field (as the drawer's Esc, S8).
 - Enter in the field opens the first row; ↓ moves focus to the first row.
 - While a search is open: group headings (วันนี้ / เมื่อวาน / ก่อนหน้านี้) with no row left are hidden; marks (● / ■) and ■ กำลังทำงาน stay on their rows. No spinner while Codex searches.
-- **No match:** "ไม่พบแชตที่ชื่อมี “{คำค้น}”" as a `.list-note`, where the empty-list line sits; temporary rows stay above it; the field keeps its text.
+- **Still loading the remaining pages:** never "ไม่พบ…" yet. With no matching row so far, a `.list-note` "กำลังค้นแชตก่อนหน้านี้" (no spinner); matching rows show as they come.
+- **No match** (every page loaded): "ไม่พบแชตที่ชื่อมี “{คำค้น}”" as a `.list-note`, where the empty-list line sits; temporary rows stay above it; the field keeps its text.
 - **Loading the rest fails** (Codex stopped, timeout): the filtered loaded rows stay; under them "ค้นแชตก่อนหน้านี้ไม่ได้ ที่เห็นคือแชตที่โหลดไว้แล้ว" with ลองอีกครั้ง (`role="alert"`, `.act`).
 - **Temporary rows** ("แชตใหม่ · ยังไม่มีข้อความ"): always shown above the results, whatever is typed (they have no name yet; hiding them would hide the chat being written).
 - The open chat's row: shown only if it matches (the chat itself stays open).
@@ -48,7 +49,7 @@ Seven saved threads in an empty temp folder (deleted after), searched with `thre
 - [ ] Typing filters the loaded rows at once; the first letter loads the remaining pages once per session; they are kept after clearing; a page that comes later only adds matching rows.
 - [ ] A chat on a page not loaded yet is found (fake hub with 120 chats).
 - [ ] ⌘F, Esc (clear, then back to the box; the drawer closes at ≤ 560 px), ×, Enter, ↓ as above; Esc in the field never sends `chat_stop`.
-- [ ] No match and search-failed lines with the copy above; `role="status"` count; empty group headings hidden; temporary rows always shown.
+- [ ] Loading, no-match and search-failed lines with the copy above (no "ไม่พบ" before every page is loaded); `role="status"` count; empty group headings hidden; temporary rows always shown.
 - [ ] Seeded web test (S8 harness): random typing and clearing mixed with S8 events; property: the rows shown are always the matching subset of what a full list would show, marks unchanged, nothing typed in any chat's box changes.
 - [ ] e2e at 1200 and 420 px: field ≥ 44 px high as a target, ≥ 12 px from +, the row does not wrap; screenshots of empty, typing, results, no match.
 - [ ] Numbers in the code PR: JS and CSS size against `main`; time to load every page on the fake with 120 chats and on the owner's real list (the number of chats only, never titles). Over 1,000 chats or over 2 s: tell Engineering Lead first.

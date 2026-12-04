@@ -133,7 +133,7 @@ class Codex:
             if result is None:
                 result = DECLINE.get(method, {"decision": "decline"})
             log(f"  ⇐ REQUEST {method} keys={','.join(sorted(params))}")
-            for k in ("kind", "reason", "command", "cwd", "networkApprovalContext", "grantRoot", "permissions", "availableDecisions",
+            for k in ("kind", "reason", "command", "cwd", "additionalPermissions", "networkApprovalContext", "grantRoot", "permissions", "availableDecisions",
                       "proposedExecpolicyAmendment", "proposedNetworkPolicyAmendments", "serverName", "mode", "message",
                       "requestedSchema", "_meta", "url"):
                 if params.get(k) is not None:

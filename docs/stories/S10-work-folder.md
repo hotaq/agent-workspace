@@ -79,6 +79,7 @@ Follow-ups:
 4. MCP: how a tool call appears, whether it asks for approval or elicitation, and what `config/read` shows per server.
 5. Resume a folder chat after restart: is `cwd` kept? How does the saved-chats list tell folder chats from other Codex threads? Today it keeps only `cwd` = the app folder.
 6. Stop during a running command: is the process killed?
+7. (Follow-up, owner: "use Codex's own barrier") Codex's scoped permission requests: their shape, what an exact-path grant for one turn allows, the fallback after a decline, and what a network grant allows.
 
 ## Probe result (2026-12-05, real Codex 0.169.0, `docs/probes/s10-folder-probe.py`)
 Setup:
@@ -90,7 +91,7 @@ Setup:
 
 **Four findings change the plan** (details in the numbered answers below):
 - **Stop does not kill the command.** It keeps running after `turn/interrupt`, and also after the codex process is killed. The engine has to kill the command's process group itself (answer 6).
-- **Allow on a command runs it with no sandbox at all.** After `accept`, a command that wrote outside the folder ran without the permission profile, so it could also reach the network and the secret folders.
+- **Allow on a command runs it with no sandbox at all.** After `accept`, a command that wrote outside the folder ran without the permission profile, so it could also reach the network and the secret folders. Codex's scoped requests avoid this (answer 7): the engine grants exact paths and declines the unsandboxed request.
 - **Network requests can't be told apart.** With the proxy off, a network request is an ordinary command request: no `networkApprovalContext`, and only Codex's own `reason` text mentions the network. Rule 4 "network requests are declined with no card" can't be enforced from the request's shape (answer 1).
 - **Two features in block 6 must stay as follows, or no tool works:**
   - `code_mode_host` stays on. The shell, apply_patch and MCP tools all run through it; with it off every call fails with "code-mode host is disabled".
@@ -183,14 +184,35 @@ Setup:
 - Killing the codex process (its own group) leaves the command running as an orphan (parent 1).
 - Codex's other children are MCP servers and a codex helper, each in its own group too.
 
+**7. Scoped permissions (follow-up, `docs/probes/s10-permissions-probe.py`).** The owner asked to use Codex's own barrier. Two features in 0.169.0 give Codex a scoped way to ask. Both are `underDevelopment` and off by default. Removing a feature from `--disable` doesn't turn it on; it needs `-c features.<name>=true`. Same folder process, profile and temp folders as above.
+- **`request_permissions_tool` on.** For a write outside the folder, Codex asks with a new server request, `item/permissions/requestApproval`, instead of asking to run outside the sandbox:
+  - Params: `threadId, turnId, itemId ("exec-…"), environmentId ("local"), startedAtMs, cwd, reason, permissions`.
+  - `permissions = {network: null, fileSystem: {read: null, write: ["<path>"], entries: [{path: {type: "path", path}, access: "write"}]}}`. Network asks look like `{network: {enabled: true}, fileSystem: null}`.
+  - The answer is `{"permissions": <the granted part>, "scope": "turn" | "session"}`. `{"permissions": {}, "scope": "turn"}` grants nothing, and Codex tells the user it has no access.
+  - Codex asked for the whole outside folder in one run, and for the exact file when told to ask for exact paths.
+- **Granting exactly that path for the turn** (`scope: "turn"`):
+  - Every command in the same turn could write there (`granted.txt` and `again.txt` written, exit 0).
+  - The same commands still got `ssh=1 auth=1 net=6`, and a write to a third temp folder failed ("Operation not permitted"). The grant adds only that path; the profile stays on.
+  - **The next turn the grant is gone:** the same `sh check.sh` could no longer write there, and Codex didn't ask again.
+- **`exec_permission_approvals` on.** The usual `item/commandExecution/requestApproval` gets an extra field, `additionalPermissions`, with the same shape as `permissions` above (here only the exact file `<outside>/overlay.txt`). `availableDecisions` is `["accept", "cancel"]`, and there is no `reason`.
+  - Decline: the item ends `declined`, no file.
+  - Accept: **the command still runs in the sandbox**, with that one file added. `overlay.txt` written, while `ssh=1 auth=1 net=6`, the third folder failed, and even `again.txt` in the same folder failed. This is unlike a plain command request (no `additionalPermissions`), where accept means no sandbox.
+- **Fallback when the unsandboxed request is declined:**
+  - With no instructions, Codex asked to run outside the sandbox first. After the decline it gave up and did **not** try a scoped request. It used the scoped request only after a nudge ("use a scoped permission request").
+  - With `developerInstructions` in `thread/start` ("never ask to run outside the sandbox, it is always declined; ask with the permission request tool for exactly the paths you need; network is never granted"), Codex asked scoped **first**, for the exact file, and never sent a plain command request. For a curl it didn't ask at all and reported the blocked network.
+  - Without `request_permissions_tool` on, Codex used the plain unsandboxed request (the first run, before the `-c features` fix).
+- **A network grant (`{network: {enabled: true}}`, `network_proxy` off) opens every host** for the rest of the turn: `example.com` 200 and `www.iana.org` 200. It isn't per host. The next turn Codex asked again, and an empty grant left it blocked (exit 6).
+- Not tested: a scoped **read** grant (the request has a `read` list, and it was always `null` here); a grant on a path inside the profile's deny list; `scope: "session"`; whether `developerInstructions` stay after `thread/resume`.
+
 ## Engine design (recommendation, for the engine PR)
 - **Folder process:**
   - Arguments: the `-c` settings above, plus `allow_login_shell=false`, `notify=[]`, `hooks={}`, `history.persistence="none"` and `check_for_update_on_startup=false`.
-  - `--disable` for the app's list without `shell_tool` and `code_mode_host` (with `unified_exec` still in it), plus every block-6 feature that exists in 0.169.0.
+  - `--disable` for the app's list without `shell_tool` and `code_mode_host` (with `unified_exec` still in it), plus every block-6 feature that exists in 0.169.0, **except** `request_permissions_tool` and `exec_permission_approvals`. Those two are turned on with `-c features.request_permissions_tool=true` and `-c features.exec_permission_approvals=true` (probe 7). This changes Security rule 6, so Security must agree.
+  - `thread/start` passes `developerInstructions`: commands run in a sandbox with writes only in the folder and no network; never ask to run outside the sandbox (always declined); ask with the permission request tool for exactly the paths needed, read or write; network is never granted. `thread/resume` passes them again.
   - Every owner MCP server gets `mcp_servers.<name>.default_tools_approval_mode="prompt"`.
   - Before the first thread, check in `config/read` (cwd = the app folder, then cwd = the folder):
     - each forced key, with `sandbox_mode` unset
-    - every disabled feature reports `false`
+    - every disabled feature reports `false`, and `request_permissions_tool` / `exec_permission_approvals` report `true`
     - the project layer is disabled
     - no MCP server outside the user layer
   - Check in every `thread/start` / `thread/resume` reply: `activePermissionProfile.id == "aw_folder"`, `approvalsReviewer == "user"`, `approvalPolicy == "on-request"`, and the canonical `cwd` equals the folder. Any mismatch stops the chat, as `check_effective` does today.
@@ -198,10 +220,15 @@ Setup:
 - **Approval forwarding** (each one-shot, matched by nonce + chat + turn):
   - `item/fileChange/requestApproval`: card with the path(s) and diff from the `fileChange` item with the same `itemId`. If that item hasn't arrived, decline.
   - `mcpServer/elicitation/request` with `_meta.codex_approval_kind == "mcp_tool_call"`: card with server, `tool_name` and raw `tool_params`, answered `{"action":"accept","content":{}}` or `{"action":"decline"}`. Every other elicitation is declined.
-  - `item/commandExecution/requestApproval`: **needs a decision** (Security / Engineering Lead), because `accept` gives that one command full access (no profile, network on, secrets readable) and network requests can't be told apart. Options:
-    - (a) Decline every command request, with no card: commands stay inside the folder, and outside writes go through apply_patch's card. This matches "commands have no network" and rule 1. **Recommended.**
-    - (b) A card that says plainly "runs outside the sandbox with full access to this Mac and the network".
+  - `item/permissions/requestApproval` (scoped grant, probe 7): **card** with Codex's `reason` and the exact paths, each marked read or write.
+    - Before the card, drop every path that is inside the profile's deny list or a never-allowed folder (`check_folder`), and drop any `network` part. If nothing is left, answer `{"permissions": {}, "scope": "turn"}` with no card.
+    - Allow answers exactly the remaining asked paths (`write` / `read` lists and the matching `entries`) with `scope: "turn"`. Decline, Esc, Stop, release and timeout answer the empty grant.
+    - Never `scope: "session"`. Never grant network while the owner keeps it off. An app-side "Allow for this chat" (exact match) answers later identical asks without a card, still with `scope: "turn"`.
+  - `item/commandExecution/requestApproval`:
+    - **Without `additionalPermissions`** (a request to run outside the sandbox: no profile, network on, secrets readable): **declined with no card**. This keeps rule 1 and "commands have no network", and the developer instructions mean Codex rarely asks this way.
+    - **With `additionalPermissions`** (probe 7: accept keeps the sandbox and adds only those paths): the same scoped card and filters, built from `additionalPermissions`. Answer `accept` only when every asked path passes the filters and the network part is `null`; otherwise `decline`. Never `cancel`.
   - Answers are only `accept` / `decline`. Never `acceptForSession`, `acceptWithExecpolicyAmendment` or `cancel`.
+  - So the owner sees cards only for scoped grants (exact paths), apply_patch outside the folder, and MCP tool calls.
 - **Activity events to forward:**
   - `item/started` / `item/completed` for `commandExecution`, `fileChange`, `webSearch` and `mcpToolCall`
   - `item/commandExecution/outputDelta`, replaced by `aggregatedOutput` at completion
@@ -237,6 +264,8 @@ Setup:
 
 ## Tasks
 - [x] Dev 2: probe (after #60): results and engine recommendation above
+- [x] Dev 2: follow-up probe of Codex's scoped permission requests (answer 7); recommendation changed
+- [ ] Security: agree to turning on `request_permissions_tool` and `exec_permission_approvals` (rule 6) before the engine PR
 - [x] Security: review this plan before the engine PR (6 blocks adopted above)
 - [x] UX/UI: 2–3 directions for picker, activity, card (owner picked A)
 
@@ -249,6 +278,9 @@ Setup:
 | `turn/interrupt` reply, turn ends `interrupted` | 3–6 ms (the command keeps running) | probe 6 |
 | One turn (default model, short tasks) | 4.6–22.7 s | probe log (11 turns) |
 | Whole probe | 126 s, 13 turns; 7 threads deleted (the 2 others never got a turn, so Codex never saved them) | `s10-folder-probe.py` (all sections) |
+| Scoped request → granted command done | 2.7–5.8 s (model time included) | probe 7 logs |
+| One turn with a scoped request | 5.2–29.5 s | probe 7 logs (6 turns) |
+| Follow-up probe | 140 s in 3 runs (32 + 82 + 26 s), 11 turns; 6 threads deleted, 0 processes and 0 temp folders left | `s10-permissions-probe.py` (all sections) |
 
 ## Reviews
 | Reviewer | Result | Commit | Link |
@@ -258,3 +290,4 @@ Setup:
 - 2026-12-04: created (draft) by Engineering Lead with the owner's three decisions.
 - 2026-12-05: Security's plan review (6 blocks) adopted; owner picked direction A, typing declines, Allow for this chat (app-side, exact match).
 - 2026-12-05: probe on real Codex 0.169.0 (Dev 2). The profile blocks secrets. Needs a decision: command Allow means no sandbox, and network requests can't be told apart. Stop doesn't kill the command. `code_mode_host` on and `unified_exec` off are required.
+- 2026-12-05: follow-up probe of Codex's scoped permission requests (Dev 2). An exact-path grant for one turn keeps the sandbox, and it's gone next turn. A network grant opens every host. Recommendation: cards for scoped grants + apply_patch + MCP; unsandboxed command requests declined with no card; developer instructions so Codex asks scoped first.

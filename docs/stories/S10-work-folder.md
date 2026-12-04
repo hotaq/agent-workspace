@@ -43,6 +43,8 @@ The owner picks a folder for a chat, and Codex can read and edit files and run c
      - the app's data and chats folders
      - `/tmp`, `$TMPDIR`
      - `/System`, `/Library`, `/Applications`, `/private`, `/etc`, `/var`, `/usr`, `/bin`, `/sbin`, `/opt`, `/dev`, `/cores`, `/Volumes`
+
+   If the OS denies access while resolving a hidden home symlink, compare the folder against the link's stored target path with `..` resolved lexically. This fallback cannot resolve another symlink within that path. The deny-read profile in rule 1 still covers the sensitive paths it lists. If the stored target cannot be read, refuse the folder.
 4. **Approvals.**
    - Force `approvals_reviewer="user"` (in `-c`, `thread/start` and `thread/resume`), turn `guardian_approval` off, and check both.
    - Answer only one-shot `accept` / `decline`.

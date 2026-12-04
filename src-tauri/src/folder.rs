@@ -8,7 +8,7 @@ use std::io::{self, ErrorKind};
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::ptr;
 
 const SYSTEM_FOLDERS: [&str; 13] = [
@@ -198,12 +198,20 @@ fn check_folder_with(
         {
             continue;
         }
-        let target = match canonicalize(&entry.path()) {
+        let link = entry.path();
+        let target = match canonicalize(&link) {
             Ok(target) => target,
             Err(err)
                 if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
                     || err.raw_os_error() == Some(libc::ELOOP) =>
             {
+                continue;
+            }
+            Err(err) if err.kind() == ErrorKind::PermissionDenied => {
+                let target = home.join(fs::read_link(&link).map_err(|_| CannotCheck)?);
+                if overlaps(&folder, &lexical_path(&target)) {
+                    return Err(HiddenHome);
+                }
                 continue;
             }
             Err(_) => return Err(CannotCheck),
@@ -225,6 +233,19 @@ fn is_hidden(name: &OsStr) -> bool {
 
 fn overlaps(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
+}
+
+// Only for the target string of a hidden link that the filesystem could not resolve.
+fn lexical_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        if component == Component::ParentDir {
+            normalized.pop();
+        } else {
+            normalized.push(component.as_os_str());
+        }
+    }
+    normalized
 }
 
 fn same_file(a: &Metadata, b: &Metadata) -> bool {
@@ -415,6 +436,32 @@ mod tests {
         symlink(".loop", f.0.join("home/.loop")).unwrap();
         symlink("missing", f.0.join("home/.missing")).unwrap();
         assert!(f.check(&project).is_ok());
+    }
+
+    #[test]
+    fn an_unreadable_hidden_link_only_blocks_overlapping_folders() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if user_id() == 0 {
+            return; // Root can traverse mode 000 directories.
+        }
+        let f = Fixture::new();
+        let unrelated = f.dir("work/project");
+        let protected = f.dir("work/reserved");
+        let locked = f.dir("work/reserved/locked");
+        f.dir("work/reserved/locked/child");
+        let alias = f.dir("home").join(".blocked");
+        symlink("../work/project/../reserved/locked/child", &alias).unwrap();
+
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let denied = canonicalize(&alias);
+        let separate = f.check(&unrelated);
+        let overlapping = f.check(&protected);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert_eq!(denied.unwrap_err().kind(), ErrorKind::PermissionDenied);
+        assert!(separate.is_ok());
+        assert_eq!(overlapping, Err(FolderRefusal::HiddenHome));
     }
 
     #[test]

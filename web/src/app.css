@@ -166,27 +166,27 @@ textarea:disabled { cursor: not-allowed; }
 .chats-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 2px; margin-bottom: 10px; }
 /* S9 bottom bar (direction 1): ✎ New chat ⌘N and 🔍, or the search field. Working markup only: UX/UI styles it */
 .chats { display: flex; flex-direction: column; }
+.chats-bottom .icon { width: var(--control); height: var(--control); } /* 🔍 and ×: 32 px targets (story) */
 .chats-bottom { position: sticky; bottom: -10px; margin: auto -8px -10px; padding: 6px 8px 10px; display: flex; align-items: center; gap: 4px; background: var(--bg); border-top: 1px solid var(--rule); }
-.new-row { flex: 1; min-width: 0; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-start; column-gap: 8px; }
-.new-row .title { width: auto; flex: 1; min-width: 0; }
+.new-row { flex: 1; min-width: 0; }
 .new-row .pen svg { width: var(--icon); height: var(--icon); display: block; }
 .new-row .keys { color: var(--ink-2); font-size: var(--text-small); }
-.new-row .meta { width: 100%; }
 .search { flex: 1; min-width: 0; display: flex; align-items: center; min-height: var(--control); border-radius: var(--r-action); background: var(--surface); }
 .search:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
 .search input { flex: 1; min-width: 0; height: var(--control); padding: 0 10px; border: 0; background: transparent; color: var(--ink); font: inherit; font-size: var(--text-meta); outline: none; }
 .search input::placeholder { color: var(--ink-2); }
 .search input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; display: none; }
-.row { width: 100%; min-height: var(--control); padding: 6px 10px; display: flex; flex-direction: column; justify-content: center; border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; }
+/* a row: one line, its name then its end (the mark; UX/UI system B) */
+.row { width: 100%; min-height: var(--control); padding: 6px 10px; display: flex; align-items: center; gap: 8px; border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; }
 .row:hover { background: var(--outline-hover); }
 .row[aria-current="true"] { background: var(--surface); }
-.row .title { width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row .meta { display: flex; align-items: center; gap: 6px; font-size: var(--text-small); color: var(--ink-2); }
+.row .title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .end { flex: none; display: flex; align-items: center; gap: 6px; font-size: var(--text-small); color: var(--ink-2); }
+.row .end.error { color: var(--err); }
 /* the mark: the 8 px square of the header status (round for "done"); the glyph inside is for no one (aria-hidden) */
 .row-mark { flex: none; width: var(--status-mark); height: var(--status-mark); font-size: 0; background: var(--ink); }
 .row-mark.done { border-radius: var(--r-round); }
 .row-mark.error { background: var(--err); }
-.why.done { color: var(--ink); }
 .list-note { margin: 14px 10px; font-size: var(--text-meta); color: var(--ink-2); }
 .list-note p { margin: 0 0 8px; }
 .chats .more { margin: 12px 10px; }

@@ -22,11 +22,11 @@ The field:
 ## Reply actions (owner, 2026-12-04: one ⋯ with a menu instead of the "Copy" text button; more items go in it later)
 Under each finished answer (done, or stopped with text), never while it streams or for an error:
 - Markup: each reply is `div.reply` (`.latest` on the last one) with its `.codex`, then `div.acts` (`role="group"`, aria-label "Reply actions"; `.open` while its menu is open) holding one `button.ib.reply-more` (aria-label and title "More", `aria-haspopup="menu"`, `aria-expanded`). No copy icon: it did the same as "Copy text" (owner: "มันมีปุ่ม copy สองอัน", then "เอา ⋯ อันเดียว").
-- **Shown** on hover or focus, and always on the latest reply; hidden ones keep their room (opacity, so nothing moves and Tab still reaches them).
+- **Shown** on hover or focus, and always on the latest reply; hidden ones keep their room (opacity, so nothing moves and Tab still reaches them). "Latest" is the last turn on screen: while a new turn runs (no ⋯ yet), the answer before it shows its ⋯ on hover or focus only.
 - **⋯** opens `div.menu[role=menu]` (aria-label "Reply options"; `.up` when there is no room below it in the chat) with `button.mi[role=menuitem]`:
-  - "Copy text": the answer as the screen shows it (no Markdown marks: `plainText`, list items "• " or their number, table cells tab-separated, code as typed, a link as its text).
+  - "Copy text": the answer as the screen shows it, each answer block read as drawn (blocks split by a steer are separate Markdown) (no Markdown marks: `plainText`, list items "• " or their number, table cells tab-separated, code as typed, a link as its text).
   - "Copy as Markdown": the answer as Codex wrote it (your steers left out).
-- Focus goes to the first item (↑ on ⋯: the last). ↑ ↓ Home End move and wrap; Tab and Shift+Tab stay inside; Esc, a pick or a click outside closes it and focus goes back to ⋯. Esc in the menu never stops a running turn.
+- Focus goes to the first item (↑ on ⋯: the last). ↑ ↓ Home End move and wrap; Tab and Shift+Tab stay inside; Esc, a pick or a click outside closes it and focus goes back to ⋯ (a click into a text box leaves focus there; focus moves after the press is done, as WebKit moves it to the page during the press). Esc in the menu never stops a running turn.
 - **After a copy**, ⋯ shows ✓ with a `span.tip` "Copied" for 1.5 s (× and "Couldn’t copy" when the clipboard refuses); a `role="status"` line says the same; copying again restarts the 1.5 s.
 - **Code blocks**: one `button.ib.code-copy` (aria-label and title "Copy code"), the same ✓ and tip; it copies the code as typed.
 - A mouse press on any of these never takes focus (`preventDefault` on mousedown): a code copy leaves focus in the text box; the open menu takes focus as a menu does. Tests press as WebKit does: mousedown → blur → click.
@@ -60,12 +60,13 @@ Seven saved threads in an empty temp folder (deleted after), searched with `thre
 
 ## Behaviour
 - ⌘F focuses the field (and shows the list first if it is hidden, or opens the drawer at ≤ 560 px). ⌘F while in the field selects its text.
-- Esc in the field: clears it if it has text; if it is empty, the bar turns back (✎ New chat and 🔍), focus goes back to the open chat's box, and at ≤ 560 px the drawer closes too (so focus never lands on a box the drawer covers). Esc never stops a turn while focus is in the field (as the drawer's Esc, S8).
-- Enter in the field opens the first row; ↓ moves focus to the first row.
+- Esc in the field (also with a modifier, or an input method's own Esc, which only stays in the field): clears it if it has text; if it is empty, the bar turns back (✎ New chat and 🔍), focus goes back to the open chat's box, and at ≤ 560 px the drawer closes too (so focus never lands on a box the drawer covers). Esc never stops a turn while focus is in the field (as the drawer's Esc, S8).
+- Enter in the field opens the first row shown (with an empty field: the first chat); ↓ moves focus to the first row.
+- The new chat becoming ready (or a start error) never moves focus out of the search field; ✎ pressed while its new chat is open puts focus in its box.
 - While a search is open: group headings (Today / Yesterday / Earlier) with no row left are hidden; marks (● / ■) and the working ■ stay on their rows. No spinner while Codex searches.
 - **Still loading the remaining pages:** never "No chats match…" yet. With no matching row so far, a `.list-note` "Searching older chats…" (no spinner); matching rows show as they come.
 - **No match** (every page loaded): "No chats match “{text}”" as a `.list-note`, where the empty-list line sits; the field keeps its text.
-- **Loading the rest fails** (Codex stopped, timeout): the filtered loaded rows stay; under them "Couldn’t search older chats. Showing loaded chats only." with Try again (`role="alert"`, `.act`).
+- **Loading the rest fails** (Codex stopped, timeout): the filtered loaded rows stay; under them "Couldn’t search older chats. Showing loaded chats only." with Try again (`role="alert"`, `.act`), which asks for that page again. A page asked by "Show older chats" that fails while a search is open shows this line too (not the list's error). A search's page that fails after its search was cleared (a new search session started) marks nothing; the new search asks for it again.
 - **The "✎ New chat" row** is in the bottom bar, not in the results: a search never filters it (the new chat has no name yet). While the field is open it takes the bar; the ✎ row (and its mark) is back with Esc or ×, and the list button's dot and label still count its mark.
 - The open chat's row: shown only if it matches (the chat itself stays open).
 - Clearing the field brings back the full list as it was (rows, paging), without a new `chat_list` if nothing changed meanwhile.
@@ -100,19 +101,20 @@ Seven saved threads in an empty temp folder (deleted after), searched with `thre
 ## Numbers
 | Measure | Value | Source |
 |---|---|---|
-| JS bundle | 325,288 B (gzip 99,933) vs `main` 319,621 B (gzip 97,640): +5,667 B (+2,293 gzip). ⋯ only is +151 B over copy icon + ⋯: the copy feedback moved onto ⋯ (its own ✓ / tip / status) | `vite build`, PR #61 vs `main` 2748281 |
-| CSS bundle | 16,947 B (gzip 4,229) vs `main` 15,873 B (gzip 3,938): +1,074 B (+291 gzip) | same |
-| Build time | 0.26–0.32 s vs `main` 0.26 s (3 runs each) | `vite build` |
-| Unit tests | 295 in 18.7–20.7 s vs `main` 249 in 14.4 s (wall; the 20.7 s run was at load 4.9, the others near 3.3). The seeded tests run in files of their own, side by side: one file was 34 s | `vitest run`, 2 runs each |
-| e2e (WebKit) | 12 in 4.3 s vs `main` 10 in 3.8 s | `playwright test` |
+| JS bundle | 325,860 B (gzip 100,096) vs `main` 319,621 B (gzip 97,640): +6,239 B (+2,456 gzip) | `vite build`, PR #61 vs `main` 2748281 |
+| CSS bundle | 16,867 B (gzip 4,211) vs `main` 15,873 B (gzip 3,938): +994 B (+273 gzip) | same |
+| Build time | 0.27–0.29 s vs `main` 0.26 s (3 runs each) | `vite build` |
+| Unit tests | 306 in 17.0–17.4 s vs `main` 249 in 14.1–15.0 s (wall, both at load ≈ 4.5). The seeded tests run in four files side by side (S8; S9 in two halves of 125 rounds): with them in one file it was 34 s, with S9's 250 rounds in one file 22.5 s | `vitest run`, 2 runs each |
+| e2e (WebKit) | 13 in 5.2 s vs `main` 10 in 3.8 s | `playwright test` |
 | Filter per keystroke | 0.005 ms at 120 chats, 0.04 ms at 1,000, 0.34 ms at 10,000 | `searchView`, 200 runs |
 | Copy text of a long answer | 0.32 ms for 4,018 characters | `plainText`, 100 runs |
 | Owner's real list | 7 chats, 1 page; `thread/list` 20–45 ms | real build, 2026-12-04 |
-| Every page on the fake with 120 chats | 2 more pages after the first, one at a time; nothing on screen waits for them (rows from loaded pages show at once) | `Chats.test.tsx` "a chat on page 3 of 120" |
+| Every page with 120 chats | Not measured on real Codex (the owner has 7 chats; making 120 real chats was not worth it). Estimate: 1 extra `thread/list` call at 100 a page, ≈ 70–90 ms (S9 probe), so about 0.1 s until every row is searched; rows from loaded pages show at once. On the fake (50 a page): 2 extra calls, one at a time | probe + `Chats.test.tsx` "a chat on page 3 of 120" |
 
 ## Reviews
 | Reviewer | Result | Commit | Link |
 |---|---|---|---|
+| Tester | round 1: 7 blocks (Esc with a modifier / IME, focus pulled from the field, a page failure on the wrong search, bar on 3 lines and marks 0 × 0, Enter on an empty field, menu outside click focus, Copy text across a steer), fixed with a test each | faf27f4, 84e532a | PR #61 comments |
 
 ## Log
 - 2026-12-04: created (draft) by Dev 2 on the owner's request; sent to Engineering Lead.
@@ -121,3 +123,4 @@ Seven saved threads in an empty temp folder (deleted after), searched with `thre
 - 2026-12-04: the owner chose round 4 direction 1 (bottom bar); "Where it sits" and "One new chat at a time" updated (Engineering Lead's rule).
 - 2026-12-04: owner's picks (Engineering Lead): English screen words, reply icons with a ⋯ menu, design system B; UX/UI's class names for rows and reply actions (rows: mark only, no time). Story, numbers and PR #61 updated by Dev 2.
 - 2026-12-04: the owner kept only ⋯ under a reply (the copy icon did the same as "Copy text"); the copy feedback moved to ⋯. Bottom bar markup order: icon → label → ⌘N (UX/UI's PR lays it on one line).
+- 2026-12-04: Tester round 1 fixed (12 new tests fail on the old code); the S9 seeded rounds run in two halves side by side.

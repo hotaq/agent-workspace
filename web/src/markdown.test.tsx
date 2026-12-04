@@ -380,6 +380,11 @@ describe("plainText: the answer as the screen shows it, for the reply's Copy and
     expect(plainText("3. three\n4. four\n   - inner\n\n- [ ] todo\n- [x] done")).toBe("3. three\n4. four\n  • inner\n\n• [ ] todo\n• [x] done");
   });
 
+  test("a block ending in \"] \" is not a checkbox: the next block keeps its blank line (Tester, #61)", () => {
+    expect(plainText("see [1] \n\nnext")).toBe("see [1] \n\nnext");
+    expect(plainText("a `[x] `\n\nnext")).toBe("a [x] \n\nnext");
+  });
+
   test("a link as its text, an image as its alt text; entities decoded as on screen", () => {
     expect(plainText("see [the docs](https://a.b/c) and ![a cat](x.png) &amp; &lt;b&gt;")).toBe("see the docs and a cat & <b>");
   });

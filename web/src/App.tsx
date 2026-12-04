@@ -457,7 +457,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
       api.invoke("chat_close").catch(() => {});
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && activeRef.current && phaseRef.current === "working") {
+      if (e.key === "Escape" && !e.isComposing && activeRef.current && phaseRef.current === "working") {
         e.preventDefault();
         latest.current.stop();
       }
@@ -479,6 +479,10 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     const before = prevPhase.current;
     prevPhase.current = phase;
     if (!activeRef.current) return; // focus moves only in the chat on screen
+    // never out of another text field, such as the list's search field while the chat starts (Tester, #61)
+    const at = document.activeElement;
+    const elsewhere = at instanceof HTMLInputElement || (at instanceof HTMLTextAreaElement && at !== box.current);
+    if (elsewhere && (phase === "start_error" || before === "starting")) return;
     if (phase === "start_error") startAction.current?.focus();
     else if (phase === "ready" && before === "starting") box.current?.focus();
     else if (phase === "ready" && before === "working") {
@@ -812,11 +816,16 @@ const TurnView = memo(function TurnView({ turn: t, latest, now, canAct, onAct, o
       {/* a reply: the answer, then its icons once it is finished (S9; .latest keeps them shown on the last one) */}
       <div className={latest ? "reply latest" : "reply"}>
         <div className="codex"><span className="sr">Codex: </span>{body}</div>
-        {actions && <ReplyActions text={() => plainText(text)} markdown={text} />}
+        {actions && <ReplyActions text={() => shownText(t.segs)} markdown={text} />}
       </div>
     </>
   );
 });
+
+/** An answer as the screen shows it (Copy text): each answer block as its own Markdown, as drawn, your steers left out
+ *  (one Markdown over the joined text could read a block differently, e.g. after an unclosed fence; Tester, #61) */
+const shownText = (segs: Seg[]) =>
+  groups(segs).flatMap((b) => (b.kind === "answer" ? [plainText(b.text)] : [])).join("\n\n");
 
 /** Answer parts next to each other read as one text (a blank line between messages); a steer stands alone */
 function groups(segs: Seg[]) {

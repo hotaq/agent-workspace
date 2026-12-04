@@ -58,12 +58,16 @@ test("1200 px: the list beside the chat; rows ≥ 32 px; the column stays ≤ 68
   expect(Math.abs(fresh.y + fresh.height / 2 - (find.y + find.height / 2))).toBeLessThanOrEqual(1); // side by side
   expect(find.x).toBeGreaterThanOrEqual(fresh.x + fresh.width);
   expect(find.x + find.width).toBeLessThanOrEqual(navBox.x + navBox.width);
+  expect(fresh.height).toBeLessThanOrEqual(40); // ✎ New chat ⌘N on one line (Tester, #61: it was 68 px, three lines)
+  expect([Math.round(find.width), Math.round(find.height)]).toEqual([32, 32]); // 🔍: a 32 px target
   const hb = (await page.locator("nav .list-hide").boundingBox())!;
   expect(hb.x - navBox.x).toBeLessThan(20);
   // 🔍 turns the bar into the field (≥ 32 px high), Esc on it empty turns it back
   await page.locator("nav .chats-bottom .find").click();
   const fieldBox = (await page.locator("nav .chats-bottom input[type=search]").boundingBox())!;
   expect(fieldBox.height).toBeGreaterThanOrEqual(32);
+  const x = (await page.locator("nav .chats-bottom .clear").boundingBox())!;
+  expect([Math.round(x.width), Math.round(x.height)]).toEqual([32, 32]); // ×: a 32 px target
   await expect(page.locator("nav .chats-bottom input[type=search]")).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(page.locator("nav .chats-bottom .find")).toBeVisible();
@@ -122,4 +126,18 @@ test("420 px: the drawer opens over the chat with a scrim, 100% − 56 px; close
   await expect(drawer).toHaveCount(0);
   await settle(page, "chat_open", true, { chat: "c-1", loaded: false, turns: [], lastTurn: 0 });
   expect(await hitsBox()).toBe(true);
+});
+
+test("1200 px: a row's mark is drawn (8 × 8) at the end of its one line: the new chat working (Tester, #61)", async ({ page }) => {
+  await open(page, 1200);
+  await page.locator("section.pane:not([hidden]) textarea").fill("question");
+  await page.locator("section.pane:not([hidden]) textarea").press("Enter");
+  const mark = page.locator("nav .new-row .end .row-mark.working");
+  await expect(mark).toHaveCount(1);
+  const m = (await mark.boundingBox())!;
+  expect([Math.round(m.width), Math.round(m.height)]).toEqual([8, 8]);
+  const fresh = (await page.locator("nav .new-row").boundingBox())!;
+  expect(fresh.height).toBeLessThanOrEqual(40); // still one line with its mark
+  expect(m.x + m.width).toBeLessThanOrEqual(fresh.x + fresh.width);
+  await settle(page, "chat_send", true, { text: "answer", turn: 1 });
 });

@@ -1,5 +1,5 @@
-// S9 seeded: random typing and clearing mixed with S8 events (docs/stories/S9-search.md).
-// Its own file so the test runner runs it beside the other chat list tests (S9: the test time).
+// S9 seeded: random typing and clearing mixed with S8 events (docs/stories/S9-search.md). The rounds run in two halves,
+// chats.s9seeded-a and -b, so the test runner runs them side by side (S9: the test time); together they are all RUNS.
 import { act } from "react";
 import { describe, expect, test } from "vitest";
 import { NEW_ROW } from "./Chats.tsx";
@@ -7,11 +7,13 @@ import { type ChatRow } from "./chat.ts";
 import { random, round } from "./s8schedule.ts";
 import { FAILED_NOTE, LOADING_NOTE } from "./search.ts";
 import { T } from "./copy.ts";
-import { NO_MATCH, RUNS, apply, click, dom, fakeHub, field, fieldOf, key, mountShell, notes, pending, roots, row, savedShown, statusOf, typeIn, view, withOpens, type Env, useHarness } from "./chats.test.kit.tsx";
+import { NO_MATCH, RUNS, apply, click, dom, fakeHub, field, fieldOf, key, mountShell, notes, pending, roots, row, savedShown, statusOf, typeIn, view, withOpens, type Env } from "./chats.test.kit.tsx";
 
-useHarness();
-
-describe("S9 seeded: random typing and clearing mixed with S8 events", () => {
+/** Rounds [half × RUNS/2, (half + 1) × RUNS/2) of the S9 seeded test */
+export function s9Seeded(half: 0 | 1) {
+const from = half * Math.floor(RUNS / 2);
+const to = half === 0 ? Math.floor(RUNS / 2) : RUNS;
+describe(`S9 seeded: random typing and clearing mixed with S8 events (rounds ${from}–${to - 1})`, () => {
   /** Older chats, on pages 1–3 of the plain list: page 1 has the round's chats and EXTRA[0..10] */
   const EXTRA = Array.from({ length: 70 }, (_, i) => row(`x${i}`, 3 + (i % 5), ["chat-1 notes", "Apple pie", "แกงเขียวหวาน", "CHAT-0 again", "", "plain"][i % 6] + (i % 6 === 4 ? "" : ` ${i}`)));
   const PAGES: Record<string, { chats: ChatRow[]; next: string | null }> = { p1: { chats: EXTRA.slice(10, 60), next: "p2" }, p2: { chats: EXTRA.slice(60), next: null } };
@@ -28,9 +30,9 @@ describe("S9 seeded: random typing and clearing mixed with S8 events", () => {
     return { hub, host, solo: null, typed: new Map(), log: [], n: new Map() };
   }
 
-  test(`${RUNS} rounds: the rows shown are the matching subset of the full list, marks unchanged, no chat changes, Esc never stops`, async () => {
+  test(`${to - from} rounds: the rows shown are the matching subset of the full list, marks unchanged, no chat changes, Esc never stops`, async () => {
     const seen = { loading: 0, no_match: 0, failed: 0, found: 0, filtered: 0 };
-    for (let run = 0; run < RUNS; run++) {
+    for (let run = from; run < to; run++) {
       const { seed, chats, order: mixed } = round(20261204 + run);
       const order = withOpens(mixed, chats);
       const r = random(seed ^ 0x59);
@@ -42,28 +44,37 @@ describe("S9 seeded: random typing and clearing mixed with S8 events", () => {
       let failed = false;
       let served = 10; // EXTRA rows the searched window has
       let lastAll = false;
+      // search sessions: the screen starts a new one each time the field is cleared; a page that fails marks only the
+      // session that asked for it (Tester, #61). Each page is tagged with the session that was open when it was asked.
+      let session = 0;
+      const asked = new Map<unknown, number>();
+      const tag = () => env.hub.pending.forEach((p) => p.cmd === "chat_list" && !asked.has(p) && asked.set(p, session));
+      const cleared = () => (session++, (q = ""), (failed = false));
       for (const [n, step] of order.entries()) {
         // the owner clears the search when the row they want is hidden by it
         if (step.kind === "switch" && dom(plain.host).rowOf(step.to) && !dom(env.host).rowOf(step.to)) {
           await click(env.host.querySelector("nav .search button.clear")); // × turns the bar back
-          q = "";
-          failed = false;
+          cleared();
         }
+        tag();
         await apply(plain, step, chats);
         await apply(env, step, chats);
+        tag();
         // 0–2 search actions after each step
         for (let k = Math.floor(r() * 3); k > 0; k--) {
           const pick = r();
           const page = env.hub.pending.find((p) => p.cmd === "chat_list");
           if (pick < 0.35) {
-            q = WORDS[Math.floor(r() * WORDS.length)];
-            await typeIn(await field(env.host), q); // opens the field from 🔍 first if the bar is back
+            const word = WORDS[Math.floor(r() * WORDS.length)];
+            await typeIn(await field(env.host), word); // opens the field from 🔍 first if the bar is back
+            if (word === "" && q !== "") cleared();
+            q = word;
           } else if (pick < 0.45 && open()) {
             await key(open()!, { key: "Escape" }); // clears the text, or turns the empty field back into the bar
-            q = "";
+            cleared();
           } else if (pick < 0.5 && open()) {
             await click(env.host.querySelector("nav .search button.clear"));
-            q = "";
+            cleared();
           } else if (pick < 0.55) {
             await key(window, { key: "f", metaKey: true });
             expect(document.activeElement, why(n, "⌘F")).toBe(open());
@@ -77,8 +88,9 @@ describe("S9 seeded: random typing and clearing mixed with S8 events", () => {
             await env.hub.resolve("chat_list", undefined, PAGES[cursor]);
             served += PAGES[cursor].chats.length;
           } else if (pick < 0.9 && page) {
+            const mine = asked.get(page) === session;
             await env.hub.reject("chat_list", undefined, "timeout");
-            failed = q.trim() !== ""; // a cleared search's page failing: the next search asks again
+            if (q.trim() !== "" && mine) failed = true; // a cleared search's page failing: the next search asks again
           } else if (failed) {
             const retry = env.host.querySelector<HTMLButtonElement>("nav [role=alert] button.act");
             if (retry) {
@@ -87,6 +99,7 @@ describe("S9 seeded: random typing and clearing mixed with S8 events", () => {
             }
           }
           if (q === "") failed = false;
+          tag();
         }
         const ctx = `q=${JSON.stringify(q)} served=${served} failed=${failed}`;
         // nothing in any chat changes, and Esc in the field never sent a Stop
@@ -131,6 +144,8 @@ describe("S9 seeded: random typing and clearing mixed with S8 events", () => {
         host.remove();
       }
     }
-    if (RUNS >= 250) for (const [k, v] of Object.entries(seen)) expect(v, `coverage of ${k}`).toBeGreaterThan(RUNS / 5);
+    // each half reaches every case often (both halves together: each case in more than a fifth of all rounds)
+    if (RUNS >= 250) for (const [k, v] of Object.entries(seen)) expect(v, `coverage of ${k}`).toBeGreaterThan((to - from) / 5);
   }, 600_000);
 });
+}

@@ -96,11 +96,13 @@ export function plainText(md: string): string {
 
 function plainBlocks(tokens: Token[], sep: string): string {
   let out = "";
+  let box = false;
   for (const t of tokens) {
     if (t.type === "space" || t.type === "def" || t.type === "hr") continue;
     const text = plainBlock(t);
     // a task item's checkbox goes on the line of its text
-    out += out === "" || out.endsWith("] ") ? text : sep + text;
+    out += out === "" || box ? text : sep + text;
+    box = t.type === "checkbox";
   }
   return out;
 }

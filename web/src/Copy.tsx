@@ -10,6 +10,8 @@ import { T } from "./copy.ts";
 
 /** How long a copy icon shows ✓ (or ×) and its tip after a press */
 export const COPY_MS = 1500;
+/** The room between ⋯ and its menu (app.css .menu: 4 px), counted when deciding to open it upward */
+const MENU_GAP = 4;
 
 type Result = "idle" | "done" | "failed";
 
@@ -101,18 +103,24 @@ export function ReplyActions({ text, markdown }: { text: () => string; markdown:
   useLayoutEffect(() => {
     if (!open || !menu.current || !more.current) return setUp(false);
     const view = more.current.closest("main")?.getBoundingClientRect();
-    const below = more.current.getBoundingClientRect().bottom + menu.current.getBoundingClientRect().height;
+    const below = more.current.getBoundingClientRect().bottom + MENU_GAP + menu.current.getBoundingClientRect().height;
     setUp(!!view && below > view.bottom);
   }, [open]);
   useEffect(() => {
     if (!open) return;
     focusItem(first.current);
-    // a press outside the menu (⋯ toggles on its own): focus goes back to ⋯ before the press moves it anywhere else
+    // a press outside the menu (⋯ toggles on its own) closes it; once the press is done, focus goes back to ⋯ unless
+    // the press put it in something that takes focus (a text box). Focusing in mousedown itself loses to WebKit, which
+    // moves focus to the page after it (Tester, #61).
     const outside = (e: MouseEvent) => {
       const at = e.target as Node;
       if (menu.current?.contains(at) || more.current?.contains(at)) return;
       setOpen(false);
-      more.current?.focus();
+      const button = more.current;
+      setTimeout(() => {
+        const now = document.activeElement;
+        if (!now || now === document.body || now === button) button?.focus();
+      }, 0);
     };
     document.addEventListener("mousedown", outside, true);
     return () => document.removeEventListener("mousedown", outside, true);

@@ -1,10 +1,13 @@
 // S8 and S9 web tests: the chat list, the drawer, marks, the cap, search. The seeded tests are in chats.s8seeded and
-// chats.s9seeded (run side by side); the harness is chats.test.kit.tsx (test code: the source checks skip it). A fake Tauri stands in for Rust; never real Codex.
+// chats.s9seeded-a / -b (run side by side); the harness is chats.test.kit.tsx (test code: the source checks skip it).
+// A fake Tauri stands in for Rust; never real Codex.
+import { readFileSync } from "node:fs";
 import { act } from "react";
 import { describe, expect, test, vi } from "vitest";
 import { EMPTY_LIST, MAX_PANES, NEW_ROW, scopedApi } from "./Chats.tsx";
 import { NOT_SAVED, PIECE, type Api, type HistoryTurn } from "./chat.ts";
 import { round } from "./s8schedule.ts";
+import { FAILED_NOTE } from "./search.ts";
 import { T } from "./copy.ts";
 import { NO_MATCH, at, click, dom, fakeHub, field, fieldOf, key, many, mountShell, notes, pageOf, pagedShell, pending, row, sameBatch, savedShown, send, setNarrow, shell, statusOf, type, typeIn, useHarness } from "./chats.test.kit.tsx";
 
@@ -920,5 +923,86 @@ describe("S9 search", () => {
     expect(savedShown(host)).toEqual(["hello world"]);
     expect(marks()).toEqual(["hello world:●"]);
   });
-});
 
+  // ---------- found in review (Tester, #61 round 1) ----------
+
+  test("Esc with a modifier, or an input method's own Esc, stays in the field: never a Stop; the box's composing Esc neither", async () => {
+    const { hub, host, boxOf } = await shell([row("a")]);
+    await send(boxOf(), "question");
+    await typeIn(await field(host), "q");
+    await key(fieldOf(host)!, { key: "Escape", altKey: true });
+    const composing = await key(fieldOf(host)!, { key: "Escape", isComposing: true });
+    expect(composing.defaultPrevented).toBe(false); // the input method keeps its Esc
+    expect(fieldOf(host)!.value).toBe("q");
+    expect(hub.count("chat_stop")).toBe(0);
+    await key(boxOf(), { key: "Escape", isComposing: true });
+    expect(hub.count("chat_stop")).toBe(0);
+    await key(boxOf(), { key: "Escape" }); // an ordinary Esc out of the field still stops (S4)
+    expect(hub.count("chat_stop")).toBe(1);
+  });
+
+  for (const narrowCase of [false, true]) {
+    test(`the new chat becoming ready never pulls focus or typing out of the search field (${narrowCase ? "420" : "1200"} px)`, async () => {
+      setNarrow(narrowCase);
+      const hub = fakeHub();
+      const host = await mountShell(hub);
+      await hub.resolve("chat_list", undefined, { chats: [row("a", 0, "Alpha")], next: null });
+      await key(window, { key: "f", metaKey: true }); // chat_new still waits
+      await typeIn(fieldOf(host)!, "Alp");
+      await hub.resolve("chat_new");
+      expect(document.activeElement).toBe(fieldOf(host));
+      expect(fieldOf(host)!.value).toBe("Alp");
+      expect(dom(host).boxOf().value).toBe("");
+    });
+  }
+
+  test("a mouse click on ✎ while its new chat is open leaves focus in its box, not on the page", async () => {
+    const { newRow, boxOf } = await shell([row("a")]);
+    boxOf().focus();
+    await act(async () => {
+      newRow()!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      (document.activeElement as HTMLElement | null)?.blur(); // WebKit: a press on a button moves focus to the page
+    });
+    await click(newRow());
+    expect(document.activeElement).toBe(boxOf());
+  });
+
+  test("a cleared search's page fails after the next search began: no fail line, and the new search asks for it again", async () => {
+    const { hub, host } = await pagedShell(many(60));
+    await typeIn(await field(host), "x");
+    await typeIn(await field(host), "");
+    await typeIn(await field(host), "y");
+    expect(pending(hub)).toEqual(["p1"]); // still the first search's page: one at a time
+    await hub.reject("chat_list", undefined, "timeout");
+    expect(host.querySelector("nav [role=alert]")).toBeNull();
+    expect(pending(hub)).toEqual(["p1"]); // asked again, for this search
+  });
+
+  test("Show older chats fails while a search is open: the search's fail line (not the list's), Try again asks that page again", async () => {
+    const { hub, host } = await pagedShell(many(120));
+    await click(host.querySelector("nav button.more"));
+    await typeIn(await field(host), "chat");
+    await hub.reject("chat_list", undefined, "timeout");
+    expect(notes(host)).toEqual([FAILED_NOTE + T.error.retry]);
+    expect(host.querySelector("nav")!.textContent).not.toContain(T.list.failed);
+    expect(savedShown(host)).toHaveLength(50); // what matched stays
+    await click(host.querySelector("nav [role=alert] button.act"));
+    expect(pending(hub)).toEqual(["p1"]);
+    expect(hub.count("chat_list")).toBe(3); // the first page, the failed one, the retry: never the first page again
+  });
+
+  test("Enter in the empty field opens the first row", async () => {
+    const { hub, host } = await shell([row("a", 0, "alpha"), row("b", 0, "beta")]);
+    await key(window, { key: "f", metaKey: true });
+    await key(fieldOf(host)!, { key: "Enter" });
+    expect(hub.calls.filter(([c]) => c === "chat_open")).toEqual([["chat_open", { chat: "a" }]]);
+  });
+
+  test("rows are one line with their mark at the end; 🔍 and × are 32 px targets (working CSS)", () => {
+    const css = readFileSync("web/src/app.css", "utf8");
+    expect(css).toMatch(/\n\.row \{[^}]*display: flex; align-items: center;/);
+    expect(css).toMatch(/\n\.row \.title \{ flex: 1; min-width: 0;/);
+    expect(css).toMatch(/\n\.row \.end \{[^}]*display: flex;/); // the 8 px mark is a flex item, so it has its size
+    expect(css).toMatch(/\n\.chats-bottom \.icon \{ width: var\(--control\); height: var\(--control\); \}/);
+  });
+});

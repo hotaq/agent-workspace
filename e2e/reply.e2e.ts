@@ -64,10 +64,17 @@ for (const width of [1200, 420]) {
     await expect(page.locator(".menu")).toHaveCount(0);
     await expect(first.locator(".reply-more")).toBeFocused();
 
-    // a click outside closes it; Copy as Markdown copies the answer as written
+    // a click on empty space closes it and focus comes back to ⋯ (Tester, #61: it fell to the page); Copy as Markdown
+    // copies the answer as written
     await first.locator(".reply-more").click();
     await page.locator("main").click({ position: { x: 5, y: 5 } });
     await expect(page.locator(".menu")).toHaveCount(0);
+    await expect(first.locator(".reply-more")).toBeFocused();
+    // a click into the text box closes it and leaves focus in the box
+    await first.locator(".reply-more").click();
+    await page.locator("textarea").click();
+    await expect(page.locator(".menu")).toHaveCount(0);
+    await expect(page.locator("textarea")).toBeFocused();
     await last.locator(".reply-more").click();
     const menu = (await page.locator(".menu").boundingBox())!;
     const main = (await page.locator("main").boundingBox())!;

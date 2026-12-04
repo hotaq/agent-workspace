@@ -159,22 +159,33 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   const pageBusy = useRef(false);
   /** Bumped when the first page loads again: a later page asked for before it is dropped */
   const listGen = useRef(0);
+  /** Bumped when the field is cleared: a search's page that fails marks only the search that asked for it (Tester, #61) */
+  const searchGen = useRef(0);
+  /** A page after the first settled: the search asks for its next page again (pageBusy is a ref, not state) */
+  const [, setPageDone] = useState(0);
 
   /** A pane's id for marks and rows: its chat once known */
   const idOf = (p: Pane) => p.chat ?? p.key;
   const paneOf = (key: string) => panesRef.current.find((p) => p.key === key);
 
-  /** The first page (no cursor), or the page at `cursor`. A search's page that fails shows the search's fail line
-   *  (`search`), not the list's */
+  /** The first page (no cursor), or the page at `cursor`. A later page that fails while a search is open shows the
+   *  search's fail line, whose Try again asks for that page again; a search's page that fails after its search was
+   *  cleared marks nothing (the next search asks again); Show older chats failing with no search open is the list's */
   const loadList = useCallback(
     (cursor?: string, search = false) => {
       if (cursor && pageBusy.current) return;
       if (cursor) pageBusy.current = true;
       else setListState("loading");
       const gen = cursor ? listGen.current : ++listGen.current;
+      const asked = searchGen.current;
+      const settled = () => {
+        if (!cursor) return;
+        pageBusy.current = false;
+        setPageDone((n) => n + 1);
+      };
       api.invoke<{ chats: ChatRow[]; next: string | null }>("chat_list", cursor ? { cursor } : {}).then(
         (page) => {
-          if (cursor) pageBusy.current = false;
+          settled();
           if (gen !== listGen.current) return;
           setRows((rs) => {
             const have = new Set(rs.map((r) => r.chat));
@@ -184,11 +195,11 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
           setListState("ok");
         },
         (e: ErrorPayload) => {
-          if (cursor) pageBusy.current = false;
+          settled();
           if (gen !== listGen.current) return;
-          // a page of a search the owner already cleared: the next search simply asks again
-          if (search) setSearchFailed(searchKey(queryRef.current) !== "");
-          else setListState(e ?? { kind: "internal", message: "" });
+          const searching = searchKey(queryRef.current) !== "";
+          if (cursor && searching && (!search || asked === searchGen.current)) setSearchFailed(true);
+          else if (!search) setListState(e ?? { kind: "internal", message: "" });
         },
       );
     },
@@ -201,7 +212,10 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     // one new chat Codex has not saved at a time (S9, Engineering Lead): ✎ or ⌘N goes back to it, as its row does
     const unsaved = list.find((p) => !p.saved && p.opening === undefined);
     if (chat === null && unsaved && unsaved.key === open) {
-      if (narrow) setListShown(false); // picking the open chat's row closes the drawer, and changes nothing else
+      // picking the open chat's row closes the drawer and changes nothing else; focus goes to its box, never to the
+      // page (a mouse press on a row moves focus off the box in WebKit; Tester, #61)
+      if (narrow) setListShown(false);
+      shellRef.current?.querySelector<HTMLElement>("section.pane:not([hidden]) textarea")?.focus();
       return;
     }
     const now = performance.now() + list.length; // strictly later than any earlier use
@@ -465,6 +479,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   }
 
   const clearSearch = () => {
+    searchGen.current++;
     setQuery("");
     setSearchFailed(false);
   };
@@ -479,6 +494,8 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   };
   const onFieldKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
     const what = fieldKey({ key: e.key, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing }, query);
+    // every Esc stays in the field, also one with a modifier or an input method's own: it never stops a turn (Tester, #61)
+    if (e.key === "Escape") e.stopPropagation();
     if (what === null) return;
     // the field's keys stay in it: an Esc here never reaches the chat (no Stop) nor the drawer's own Esc
     e.preventDefault();
@@ -491,7 +508,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
       if (narrow) setListShown(false); // the drawer would cover the box
       shellRef.current?.querySelector<HTMLElement>("section.pane:not([hidden]) textarea")?.focus();
     } else if (what === "open_first") {
-      const r = found.on ? found.rows[0] : undefined;
+      const r = found.rows[0]; // the first row shown: the first match, or with an empty field the first chat
       if (r) show(r.chat, r.title);
     } else (first ?? listRef.current?.querySelector<HTMLElement>("button.row"))?.focus();
   };

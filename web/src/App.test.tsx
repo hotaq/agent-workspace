@@ -1139,10 +1139,24 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
       await click(mores()[0]);
       await act(async () => items()[0].dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })));
       expect(menu()).not.toBeNull();
-      await act(async () => $("main")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })));
+      // as WebKit does it: the press on empty space moves focus to the page after mousedown; focus comes back to ⋯ after
+      await act(async () => {
+        $("main")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        (document.activeElement as HTMLElement | null)?.blur();
+      });
       expect(menu()).toBeNull();
       expect(mores()[0].getAttribute("aria-expanded")).toBe("false");
+      await act(async () => new Promise((done) => setTimeout(done, 0)));
       expect(document.activeElement).toBe(mores()[0]);
+      // a press that puts focus in a text box (the chat's box) leaves it there
+      await click(mores()[0]);
+      await act(async () => {
+        box().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        box().focus();
+      });
+      await act(async () => new Promise((done) => setTimeout(done, 0)));
+      expect(menu()).toBeNull();
+      expect(document.activeElement).toBe(box());
     });
 
     test("a mouse press never takes focus (mousedown → blur → click): ⋯ and the menu items still work", async () => {
@@ -1283,6 +1297,23 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await click($("button.reply-more"));
     await click($(".menu .mi")); // Copy text
     expect(writes).toEqual(["Part one.\n\nShort."]);
+  });
+
+  test("Copy text reads each answer block as the screen draws it: an unclosed fence before a steer never swallows the next block (Tester, #61)", async () => {
+    const writes: string[] = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t: string) => void writes.push(t) } });
+    await working("~~~js\nconst a = 1");
+    await sendText("shorter please");
+    await tauri.resolve("chat_steer", { turn: 1 });
+    await tauri.piece("m2", "# Heading");
+    await tauri.resolve("chat_send", ["~~~js\nconst a = 1", "# Heading"]);
+    expect($(".codex h3")!.textContent).toBe("Heading"); // drawn as a heading
+    await click($("button.reply-more"));
+    await click($(".menu .mi")); // Copy text
+    expect(writes).toEqual(["const a = 1\n\nHeading"]);
+    await click($("button.reply-more"));
+    await click([...host.querySelectorAll(".menu .mi")][1]); // Copy as Markdown: as written, the steer left out
+    expect(writes[1]).toBe("~~~js\nconst a = 1\n\n# Heading");
   });
 
   test("a steer before any text: the block shows, then the answer under it with the mark", async () => {

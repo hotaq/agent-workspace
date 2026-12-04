@@ -20,6 +20,17 @@ The top row of the list (after #56): ◫ (hide the list) on the left, the search
 - Match rule on the screen: case-insensitive substring after trimming; Thai as typed (no tone-mark or vowel folding). The screen's rule must give the same rows as Codex's for the probe's examples; where they differ, Codex's answer wins once it comes.
 - **Probe first (half a day, before code):** on real Codex 0.169.0, check that `searchTerm` matches `preview` (not only `name`, which is null), its case rule, Thai and emoji, and that it pages with `cursor`. If it does not match `preview`, fall back to part 1 only (the loaded rows) plus loading every page while a search is open, and say so here.
 
+## Probe result (2026-12-04, real Codex 0.169.0, `docs/probes/s9-search-probe.py`)
+Seven saved threads in an empty temp folder (deleted after), searched with `thread/list` `searchTerm`:
+- It matches `preview` (the first question): "Apple pie" → that chat; Thai ("แกง" → both curries, "แกงเขียว" → one) and emoji work.
+- **Case-sensitive**: "apple" finds nothing; "APPLE" finds only the chat that has "APPLE"; "Apple pie" finds "Apple pie…".
+- It matches the **whole first question**, not the one line the list shows: a word on its second line, and a word 400 characters in, both match.
+- It also matches `name` when one is set (the app never sets one).
+- It does not match the second question. No trimming ("  apple  " finds nothing); `""` lists all; `%` and `_` are plain characters.
+- Pages with `cursor` work (limit 2: 4 pages, no repeats). About 70–90 ms a call for 7 threads.
+
+**So `searchTerm` does not fit the rule on screen** (case-insensitive, on the title shown): typing "apple" would miss "Apple pie", and a row could match on text it does not show. **Proposed (waiting for Engineering Lead): the fallback.** While a search is open, the screen loads every remaining page of the plain list (no `searchTerm`, pages of 50, once per search session, kept until the list changes) and filters the titles on screen, case-insensitive (`toLocaleLowerCase`), on the one-line title. No Rust change. Cost: one `thread/list` call per 50 chats (≈ 0.1 s each here); rows show from the loaded pages at once, the rest as pages come.
+
 ## Behaviour
 - ⌘F focuses the field (and shows the list first if it is hidden, or opens the drawer at ≤ 560 px). ⌘F while in the field selects its text.
 - Esc in the field: clears it if it has text; if it is empty, focus goes back to the open chat's box, and at ≤ 560 px the drawer closes too (so focus never lands on a box the drawer covers). Esc never stops a turn while focus is in the field (as the drawer's Esc, S8).
@@ -34,7 +45,7 @@ The top row of the list (after #56): ◫ (hide the list) on the left, the search
 - A chat that gets its row while a search is open (first turn taken, S8) shows only if it matches.
 
 ## Acceptance criteria
-- [ ] Probe result written here (searchTerm on preview, case, Thai, paging).
+- [x] Probe result written here (searchTerm on preview, case, Thai, paging).
 - [ ] Typing filters the loaded rows at once; 250 ms later rows from Codex replace them; a reply for older text is dropped (only the latest search wins).
 - [ ] A chat on a page not loaded yet is found (fake hub with 120 chats).
 - [ ] ⌘F, Esc (clear, then back to the box; the drawer closes at ≤ 560 px), ×, Enter, ↓ as above; Esc in the field never sends `chat_stop`.

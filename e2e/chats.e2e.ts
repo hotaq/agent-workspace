@@ -46,32 +46,40 @@ test("1200 px: the list beside the chat; rows ≥ 32 px; the column stays ≤ 68
   await expect(nav).toBeVisible();
   const navBox = (await nav.boundingBox())!;
   expect(Math.round(navBox.width)).toBe(248);
-  const rows = page.locator("nav button.row");
-  await expect(rows).toHaveCount(4); // the new chat + 3
-  for (const h of await rows.evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height))) expect(h).toBeGreaterThanOrEqual(32);
-  expect((await page.locator("nav .new-chat").boundingBox())!.height).toBeGreaterThanOrEqual(32);
-  // new chat: a round button at the top right of the list, 32 px wide too, with its whole focus ring inside the list (owner, #56)
-  const nb = (await page.locator("nav .new-chat").boundingBox())!;
-  expect(nb.width).toBeGreaterThanOrEqual(32);
-  expect(nb.x + nb.width + 4).toBeLessThanOrEqual(navBox.x + navBox.width);
-  expect(nb.y - 4).toBeGreaterThanOrEqual(navBox.y);
-  await expect(page.locator("nav .new-chat")).toHaveAttribute("aria-label", "แชตใหม่");
-  // the hide button sits at the left of the top row, + at the right (owner, #56)
+  const rows = page.locator("nav section button.row");
+  await expect(rows).toHaveCount(3);
+  for (const h of await page.locator("nav button.row").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height))) expect(h).toBeGreaterThanOrEqual(32);
+  // no + (owner, S9 round 4); the bottom bar (direction 1): ✎ New chat ⌘N and 🔍 at the bottom of the list, one line
+  await expect(page.locator(".new-chat")).toHaveCount(0);
+  const bar = (await page.locator("nav .chats-bottom").boundingBox())!;
+  expect(Math.abs(bar.y + bar.height - (navBox.y + navBox.height))).toBeLessThanOrEqual(1);
+  const fresh = (await page.locator("nav .chats-bottom .new-row").boundingBox())!;
+  const find = (await page.locator("nav .chats-bottom .find").boundingBox())!;
+  expect(Math.abs(fresh.y + fresh.height / 2 - (find.y + find.height / 2))).toBeLessThanOrEqual(1); // side by side
+  expect(find.x).toBeGreaterThanOrEqual(fresh.x + fresh.width);
+  expect(find.x + find.width).toBeLessThanOrEqual(navBox.x + navBox.width);
+  expect(fresh.height).toBeLessThanOrEqual(40); // ✎ New chat ⌘N on one line (Tester, #61: it was 68 px, three lines)
+  expect([Math.round(find.width), Math.round(find.height)]).toEqual([32, 32]); // 🔍: a 32 px target
   const hb = (await page.locator("nav .list-hide").boundingBox())!;
   expect(hb.x - navBox.x).toBeLessThan(20);
-  expect(nb.x - (hb.x + hb.width)).toBeGreaterThanOrEqual(12);
-  // at least 12 px of air between the + circle (32 px in its target) and the first row below it (owner, #56)
-  const firstRow = (await rows.first().boundingBox())!;
-  expect(firstRow.y - (nb.y + nb.height / 2 + 13)).toBeGreaterThanOrEqual(12);
+  // 🔍 turns the bar into the field (≥ 32 px high), Esc on it empty turns it back
+  await page.locator("nav .chats-bottom .find").click();
+  const fieldBox = (await page.locator("nav .chats-bottom input[type=search]").boundingBox())!;
+  expect(fieldBox.height).toBeGreaterThanOrEqual(32);
+  const x = (await page.locator("nav .chats-bottom .clear").boundingBox())!;
+  expect([Math.round(x.width), Math.round(x.height)]).toEqual([32, 32]); // ×: a 32 px target
+  await expect(page.locator("nav .chats-bottom input[type=search]")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("nav .chats-bottom .find")).toBeVisible();
   // the list never sits over the chat
   const b = (await box(page).boundingBox())!;
   expect(b.x).toBeGreaterThanOrEqual(navBox.x + navBox.width);
   await columnAtMost680(page);
   // a long title is cut on one line
-  const title = rows.nth(1).locator(".title");
+  const title = rows.nth(0).locator(".title");
   expect(await title.evaluate((e) => e.scrollWidth > e.clientWidth && getComputedStyle(e).textOverflow === "ellipsis")).toBe(true);
   // open a saved chat: the open row has the surface background
-  await rows.nth(2).click();
+  await rows.nth(1).click();
   await settle(page, "chat_open", true, { chat: "c-2", loaded: false, turns: [{ status: "completed", items: [{ kind: "user", text: "q" }, { kind: "answer", text: "a" }] }], lastTurn: 0 });
   const current = page.locator('nav button.row[aria-current="true"]');
   await expect(current).toHaveCount(1);
@@ -80,9 +88,7 @@ test("1200 px: the list beside the chat; rows ≥ 32 px; the column stays ≤ 68
   await page.keyboard.press("Meta+Backslash");
   await expect(nav).toHaveCount(0);
   await expect(page.locator("section.pane:not([hidden]) header .chat-name")).toHaveText("อธิบาย Rust ownership");
-  // hidden list: at least 12 px between the targets of ◫ and + in the header (owner, #56)
-  const [tb, pb] = [(await page.locator("section.pane:not([hidden]) header .list-toggle").boundingBox())!, (await page.locator("section.pane:not([hidden]) header .new-chat").boundingBox())!];
-  expect(pb.x - (tb.x + tb.width)).toBeGreaterThanOrEqual(12);
+  await expect(page.locator("section.pane:not([hidden]) header .new-chat")).toHaveCount(0); // no + in the header either
   await columnAtMost680(page);
   await ringsFit(page);
 });
@@ -120,4 +126,18 @@ test("420 px: the drawer opens over the chat with a scrim, 100% − 56 px; close
   await expect(drawer).toHaveCount(0);
   await settle(page, "chat_open", true, { chat: "c-1", loaded: false, turns: [], lastTurn: 0 });
   expect(await hitsBox()).toBe(true);
+});
+
+test("1200 px: a row's mark is drawn (8 × 8) at the end of its one line: the new chat working (Tester, #61)", async ({ page }) => {
+  await open(page, 1200);
+  await page.locator("section.pane:not([hidden]) textarea").fill("question");
+  await page.locator("section.pane:not([hidden]) textarea").press("Enter");
+  const mark = page.locator("nav .new-row .end .row-mark.working");
+  await expect(mark).toHaveCount(1);
+  const m = (await mark.boundingBox())!;
+  expect([Math.round(m.width), Math.round(m.height)]).toEqual([8, 8]);
+  const fresh = (await page.locator("nav .new-row").boundingBox())!;
+  expect(fresh.height).toBeLessThanOrEqual(40); // still one line with its mark
+  expect(m.x + m.width).toBeLessThanOrEqual(fresh.x + fresh.width);
+  await settle(page, "chat_send", true, { text: "answer", turn: 1 });
 });

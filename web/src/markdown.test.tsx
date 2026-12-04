@@ -4,7 +4,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
 import { Tokenizer } from "marked";
-import { MAX_MARKDOWN, MAX_TABLE_CELLS, MAX_TABLE_COLS, Markdown, safeUrl } from "./markdown.tsx";
+import { MAX_MARKDOWN, MAX_TABLE_CELLS, MAX_TABLE_COLS, Markdown, plainText, safeUrl } from "./markdown.tsx";
+import { COPY_MS } from "./Copy.tsx";
+import { T } from "./copy.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -54,7 +56,9 @@ describe("each supported element", () => {
   test("code block with a language: a bar with the language and Copy, the code in pre > code, sideways scroll reachable by Tab", async () => {
     await show("```rust\nfn main() {\n\tlet x = 1;\n}\n```");
     expect($(".code-lang")!.textContent).toBe("rust");
-    expect($("button.code-copy")!.textContent).toBe("คัดลอก");
+    const copy = $<HTMLButtonElement>("button.code-copy")!;
+    expect([copy.getAttribute("aria-label"), copy.title, copy.textContent]).toEqual([T.codeCopy, T.codeCopy, ""]); // an icon (S9)
+    expect(copy.querySelector("svg")!.getAttribute("aria-hidden")).toBe("true");
     expect($(".code pre code")!.textContent).toBe("fn main() {\n\tlet x = 1;\n}");
     expect($(".code pre")!.getAttribute("tabindex")).toBe("0");
   });
@@ -66,17 +70,28 @@ describe("each supported element", () => {
     expect($$("button.code-copy")).toHaveLength(2);
   });
 
-  test("Copy copies the raw code, without the language; says so for 2 s", async () => {
+  test("the copy icon copies the raw code, without the language: ✓ and Copied for 1.5 s; a press never takes focus", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const writeText = vi.fn(() => Promise.resolve());
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     await show("```ts\nconst a = 1 < 2;\n```");
-    await act(async () => $<HTMLButtonElement>("button.code-copy")!.click());
+    const copy = () => $<HTMLButtonElement>("button.code-copy")!;
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    copy().dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    await act(async () => copy().click());
     expect(writeText).toHaveBeenCalledWith("const a = 1 < 2;");
-    expect($("button.code-copy")!.textContent).toBe("คัดลอกแล้ว");
-    expect($(".code [role=status]")!.textContent).toBe("คัดลอกแล้ว");
-    await act(async () => vi.advanceTimersByTime(2000));
-    expect($("button.code-copy")!.textContent).toBe("คัดลอก");
+    expect(copy().dataset.result).toBe("done");
+    expect(copy().querySelector(".tip")!.textContent).toBe(T.copy.done);
+    expect(copy().querySelector(".tip")!.getAttribute("aria-hidden")).toBe("true");
+    expect($(".code [role=status]")!.textContent).toBe(T.copy.done);
+    expect(copy().getAttribute("aria-label")).toBe(T.codeCopy); // the name stays; the status line says what happened
+    await act(async () => vi.advanceTimersByTime(COPY_MS - 1));
+    expect(copy().dataset.result).toBe("done");
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(copy().dataset.result).toBeUndefined();
+    expect(copy().querySelector(".tip")).toBeNull();
+    expect($(".code [role=status]")!.textContent).toBe("");
   });
 
   test("lists: bullets, numbers with their start, nested; task items show [ ] and [x] as text (no checkbox)", async () => {
@@ -351,5 +366,36 @@ describe("style and source rules", () => {
     expect(read("./markdown.tsx")).toMatch(/import \{ Lexer, Tokenizer, type Token, type Tokens \} from "marked";/); // the lexer only, never marked's HTML renderer
     expect(read("./app.css")).not.toMatch(/monospace|Menlo|SF Mono/);
     expect(read("./tokens.css")).toMatch(/--font-mono: ui-monospace, "SF Mono", Menlo, monospace;/);
+  });
+});
+
+describe("plainText: the answer as the screen shows it, for the reply's Copy and Copy text (S9)", () => {
+  test("no Markdown marks; blocks one blank line apart; line breaks kept", () => {
+    expect(plainText("# Title\n\nSome **bold**, *em*, ~~del~~ and `code`.\nNext line\n\n---\n\n> quoted")).toBe(
+      "Title\n\nSome bold, em, del and code.\nNext line\n\nquoted",
+    );
+  });
+
+  test("lists one item per line with • or the number from its start; nested items indented; task items as shown", () => {
+    expect(plainText("3. three\n4. four\n   - inner\n\n- [ ] todo\n- [x] done")).toBe("3. three\n4. four\n  • inner\n\n• [ ] todo\n• [x] done");
+  });
+
+  test("a block ending in \"] \" is not a checkbox: the next block keeps its blank line (Tester, #61)", () => {
+    expect(plainText("see [1] \n\nnext")).toBe("see [1] \n\nnext");
+    expect(plainText("a `[x] `\n\nnext")).toBe("a [x] \n\nnext");
+  });
+
+  test("a link as its text, an image as its alt text; entities decoded as on screen", () => {
+    expect(plainText("see [the docs](https://a.b/c) and ![a cat](x.png) &amp; &lt;b&gt;")).toBe("see the docs and a cat & <b>");
+  });
+
+  test("code as typed; table cells tab-separated, header first", () => {
+    expect(plainText("```js\nlet a = 1 < 2;\n```\n\n| a | b |\n|---|---|\n| 1 | `x` |")).toBe("let a = 1 < 2;\n\na\tb\n1\tx");
+  });
+
+  test("raw HTML and an answer too long for Markdown are copied as typed", () => {
+    expect(plainText("<b>hi</b>")).toBe("<b>hi</b>");
+    const long = `${"a".repeat(MAX_MARKDOWN)} **b**\n\n\nnext`;
+    expect(plainText(long)).toBe(`${"a".repeat(MAX_MARKDOWN)} **b**\n\nnext`);
   });
 });

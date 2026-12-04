@@ -5,7 +5,7 @@
 // the app opens exactly the checked URL outside the window (the webview never follows a link itself).
 import { memo, type ReactNode } from "react";
 import { Lexer, Tokenizer, type Token, type Tokens } from "marked";
-import { Copy } from "./Copy.tsx";
+import { CodeCopy } from "./Copy.tsx";
 import { paragraphs } from "./chat.ts";
 
 /** Longer answers are shown as plain paragraphs: the lexer runs on every piece while streaming */
@@ -84,6 +84,89 @@ function lex(text: string): Token[] | null {
   }
 }
 
+/**
+ * An answer as the screen shows it, as plain text (the reply's Copy and Copy text, S9): no Markdown marks; paragraphs
+ * and blocks one blank line apart, list items one per line ("• ", or the number), table cells tab-separated, code as
+ * typed, a link as its text. Text the screen shows as typed (too long, raw HTML) is copied as typed.
+ */
+export function plainText(md: string): string {
+  const tokens = lex(md);
+  return tokens ? plainBlocks(tokens, "\n\n") : paragraphs(md).join("\n\n");
+}
+
+function plainBlocks(tokens: Token[], sep: string): string {
+  let out = "";
+  let box = false;
+  for (const t of tokens) {
+    if (t.type === "space" || t.type === "def" || t.type === "hr") continue;
+    const text = plainBlock(t);
+    // a task item's checkbox goes on the line of its text
+    out += out === "" || box ? text : sep + text;
+    box = t.type === "checkbox";
+  }
+  return out;
+}
+
+function plainBlock(t: Token): string {
+  switch (t.type) {
+    case "paragraph":
+    case "heading":
+      return plainInline((t as Tokens.Paragraph).tokens);
+    case "text": {
+      const x = t as Tokens.Text;
+      return x.tokens ? plainInline(x.tokens) : decode(x.text);
+    }
+    case "code":
+      return (t as Tokens.Code).text;
+    case "blockquote":
+      return plainBlocks((t as Tokens.Blockquote).tokens, "\n\n");
+    case "list": {
+      const l = t as Tokens.List;
+      const start = l.start === "" ? 1 : Number(l.start);
+      return l.items
+        .map((item, i) => `${l.ordered ? `${start + i}.` : "•"} ${plainBlocks(item.tokens, "\n").replace(/\n/g, "\n  ")}`)
+        .join("\n");
+    }
+    case "table": {
+      const tb = t as Tokens.Table;
+      return [tb.header, ...tb.rows].map((row) => row.map((c) => plainInline(c.tokens)).join("\t")).join("\n");
+    }
+    case "checkbox":
+      return (t as Tokens.Checkbox).checked ? "[x] " : "[ ] ";
+    default:
+      return "raw" in t ? t.raw.replace(/\n+$/, "") : "";
+  }
+}
+
+function plainInline(tokens: Token[] | undefined): string {
+  return (tokens ?? [])
+    .map((t) => {
+      switch (t.type) {
+        case "text": {
+          const x = t as Tokens.Text;
+          return x.tokens ? plainInline(x.tokens) : decode(x.text);
+        }
+        case "escape":
+        case "codespan":
+          return (t as Tokens.Codespan).text;
+        case "strong":
+        case "em":
+        case "del":
+        case "link":
+          return plainInline((t as Tokens.Strong).tokens);
+        case "image":
+          return decode((t as Tokens.Image).text);
+        case "br":
+          return "\n";
+        case "checkbox":
+          return (t as Tokens.Checkbox).checked ? "[x] " : "[ ] ";
+        default:
+          return "raw" in t ? t.raw : "";
+      }
+    })
+    .join("");
+}
+
 const Mark = () => <span className="mark" aria-hidden="true" />;
 
 /** Block tokens. `mark`: put the stream mark at the end of the last one. `streaming`: the answer is still arriving. */
@@ -145,7 +228,7 @@ function CodeBlock({ token, mark, open }: { token: Tokens.Code; mark: boolean; o
     <div className="code">
       <div className="code-bar">
         {lang ? <span className="code-lang">{lang}</span> : <span />}
-        {!open && <Copy text={token.text} className="code-copy label" />}
+        {!open && <CodeCopy text={token.text} />}
       </div>
       <pre tabIndex={0}>
         <code>{token.text}{mark && <Mark />}</code>

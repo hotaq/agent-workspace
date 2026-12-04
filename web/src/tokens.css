@@ -115,9 +115,8 @@
   --gap-answer: 22px;
   --gap-para: 10px;
   --control: 32px;
-  --control-small: 26px; /* copy button */
+  --control-small: 28px; /* the icons under a reply and on a code block (S9) */
   --round: 30px; /* Send, Stop and the spinner in the text box */
-  --control-code: 24px; /* copy button on a code block bar (S6) */
   --code-bar: 28px;
   --box-max: 160px;
   --mark: 9px;

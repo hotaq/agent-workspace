@@ -1,4 +1,4 @@
-/* Layout and states from spec.md (direction "1 เธรด"). Values come from tokens.css only. No motion (spec 8) except the spinner in the text box (theme-gray). */
+/* Layout and states from spec.md (direction "1 thread"). Values come from tokens.css only. No motion (spec 8) except the spinner in the text box (theme-gray). */
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 body { font: var(--w-regular) var(--text) / var(--leading) var(--font-text); color: var(--ink); background: var(--bg); }
@@ -31,7 +31,8 @@ main { flex: 1; position: relative; overflow-y: auto; padding: 18px var(--side) 
 .blank > p { margin: 0 0 4px; font-size: var(--text-meta); color: var(--ink-2); }
 
 .you { margin: 0 0 var(--gap-you) auto; width: fit-content; max-width: var(--you-width); background: var(--you-bg); color: var(--you-ink); padding: 9px 14px; border-radius: var(--r-write); white-space: pre-wrap; overflow-wrap: anywhere; }
-.codex { margin: 0 0 var(--gap-answer); }
+/* a reply: the answer and its icons (S9), then the gap to the next question */
+.reply { margin: 0 0 var(--gap-answer); }
 .codex p { margin: 0 0 var(--gap-para); white-space: pre-wrap; overflow-wrap: anywhere; }
 .codex p:last-child { margin: 0; }
 
@@ -58,9 +59,6 @@ main { flex: 1; position: relative; overflow-y: auto; padding: 18px var(--side) 
 .code { margin: 0 0 var(--gap-para); border: 1px solid var(--edge); border-radius: var(--r-control); background: var(--surface); min-width: 0; }
 .code-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px 0 12px; min-height: var(--code-bar); border-bottom: 1px solid var(--rule); }
 .code-lang { font-size: var(--text-small); color: var(--ink-2); font-family: var(--font-label); font-weight: var(--label-weight); font-stretch: var(--label-stretch); letter-spacing: var(--label-tracking); }
-.code-copy { min-height: var(--control-code); padding: 0 10px; border-radius: var(--r-action); background: transparent; color: var(--ink); font-size: var(--text-small); }
-.code-copy:hover { background: var(--outline-hover); }
-.code-copy:active { background: var(--outline-active); }
 .code pre { margin: 0; padding: 10px 12px 12px; overflow-x: auto; font: var(--w-regular) var(--text-code) / 1.6 var(--font-mono); tab-size: 4; white-space: pre; }
 .code pre code { font: inherit; background: none; padding: 0; color: var(--ink); }
 .table-wrap { margin: 0 0 var(--gap-para); overflow-x: auto; }
@@ -72,9 +70,20 @@ main { flex: 1; position: relative; overflow-y: auto; padding: 18px var(--side) 
 .codex .after { margin-top: 10px; }
 .codex .wait:only-child, .codex .after:only-child { margin-top: 0; }
 .note { margin: 0 0 var(--gap-you); } /* Codex was started again: a line before the turn */
-.copy { min-height: var(--control-small); margin-top: 8px; padding: 0 10px; border-radius: var(--r-control); background: transparent; color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--edge); font-size: var(--text-small); }
-.copy:hover { color: var(--ink); background: var(--outline-hover); }
-.copy:active { background: var(--outline-active); }
+/* S9 reply actions and copy icons, with the class names of UX/UI's system B: working rules only, UX/UI styles them.
+   28 px targets; shown on hover or focus and always on the latest reply; hidden ones keep their room (opacity, so Tab
+   still reaches them) */
+.acts { position: relative; display: flex; width: fit-content; margin-top: 4px; opacity: 0; }
+.reply:hover .acts, .reply:focus-within .acts, .reply.latest .acts, .acts.open { opacity: 1; }
+.ib { position: relative; width: var(--control-small); height: var(--control-small); flex: none; display: inline-grid; place-items: center; padding: 0; border-radius: var(--r-action); background: transparent; color: var(--ink-2); }
+.ib svg { width: var(--icon); height: var(--icon); }
+.ib:hover, .ib[aria-expanded="true"], .ib.done { background: var(--outline-hover); color: var(--ink); }
+.tip { position: absolute; top: calc(100% + 4px); left: 0; padding: 2px 6px; border-radius: var(--r-action); background: var(--surface); color: var(--ink); font-size: var(--text-small); white-space: nowrap; pointer-events: none; }
+.code-bar .tip { top: 50%; left: auto; right: calc(100% + 4px); transform: translateY(-50%); }
+.menu { position: absolute; z-index: 5; top: calc(100% + 4px); left: calc(var(--control-small) + 4px); display: flex; flex-direction: column; padding: 4px; border: 1px solid var(--edge); border-radius: var(--r-control); background: var(--surface); }
+.menu.up { top: auto; bottom: calc(100% + 4px); }
+.mi { height: var(--control-small); padding: 0 10px; border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; white-space: nowrap; }
+.mi:hover, .mi:focus-visible { background: var(--outline-hover); }
 
 .err { border: 1px solid var(--err-border); border-radius: var(--r-control); padding: 12px 14px; background: var(--surface); margin-top: var(--gap-para); }
 .err:first-child { margin-top: 0; }
@@ -152,19 +161,32 @@ textarea:disabled { cursor: not-allowed; }
 .chats { width: var(--nav-width); flex: none; overflow-y: auto; padding: 10px 8px; border-right: 1px solid var(--rule); background: var(--bg); }
 .chats ul { list-style: none; margin: 0; padding: 0; }
 .chats .group { margin: 16px 10px 6px; font-size: var(--text-small); color: var(--ink-2); }
-/* top of the list: the hide button on the left, the new-chat circle on the right (owner, #56); search goes between them in a later PR */
+/* top of the list: the hide button (◫ moves to the window's title bar in the S9 title bar PR) */
 /* about 16 px of air above the + circle and below it to the first row (10 px + the 6 px round the 32 px circle in its 44 px target) (owner, #56) */
 .chats-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 2px; margin-bottom: 10px; }
-.row { width: 100%; min-height: var(--control); padding: 6px 10px; display: flex; flex-direction: column; justify-content: center; border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; }
+/* S9 bottom bar (direction 1): ✎ New chat ⌘N and 🔍, or the search field. Working markup only: UX/UI styles it */
+.chats { display: flex; flex-direction: column; }
+.chats-bottom .icon { width: var(--control); height: var(--control); } /* 🔍 and ×: 32 px targets (story) */
+.chats-bottom { position: sticky; bottom: -10px; margin: auto -8px -10px; padding: 6px 8px 10px; display: flex; align-items: center; gap: 4px; background: var(--bg); border-top: 1px solid var(--rule); }
+.new-row { flex: 1; min-width: 0; }
+.new-row .pen svg { width: var(--icon); height: var(--icon); display: block; }
+.new-row .keys { color: var(--ink-2); font-size: var(--text-small); }
+.search { flex: 1; min-width: 0; display: flex; align-items: center; min-height: var(--control); border-radius: var(--r-action); background: var(--surface); }
+.search:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+.search input { flex: 1; min-width: 0; height: var(--control); padding: 0 10px; border: 0; background: transparent; color: var(--ink); font: inherit; font-size: var(--text-meta); outline: none; }
+.search input::placeholder { color: var(--ink-2); }
+.search input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; display: none; }
+/* a row: one line, its name then its end (the mark; UX/UI system B) */
+.row { width: 100%; min-height: var(--control); padding: 6px 10px; display: flex; align-items: center; gap: 8px; border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; }
 .row:hover { background: var(--outline-hover); }
 .row[aria-current="true"] { background: var(--surface); }
-.row .title { width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row .meta { display: flex; align-items: center; gap: 6px; font-size: var(--text-small); color: var(--ink-2); }
+.row .title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .end { flex: none; display: flex; align-items: center; gap: 6px; font-size: var(--text-small); color: var(--ink-2); }
+.row .end.error { color: var(--err); }
 /* the mark: the 8 px square of the header status (round for "done"); the glyph inside is for no one (aria-hidden) */
 .row-mark { flex: none; width: var(--status-mark); height: var(--status-mark); font-size: 0; background: var(--ink); }
 .row-mark.done { border-radius: var(--r-round); }
 .row-mark.error { background: var(--err); }
-.why.done { color: var(--ink); }
 .list-note { margin: 14px 10px; font-size: var(--text-meta); color: var(--ink-2); }
 .list-note p { margin: 0 0 8px; }
 .chats .more { margin: 12px 10px; }
@@ -174,14 +196,7 @@ textarea:disabled { cursor: not-allowed; }
 .icon svg { width: var(--icon); height: var(--icon); }
 /* -6 px: the icon sits close to the header's edges, and the focus ring (2 px + 2 px offset) still has room to show (Tester, #56) */
 header .icon { align-self: center; margin: -6px; }
-/* new chat (owner, #56): a 26 px circle in the primary colors, inside a 32 px round target (30 px in the header) (compact sizes, S9) */
-.icon.new-chat { width: var(--control); height: var(--control); border-radius: var(--r-round); color: var(--primary-ink); background: radial-gradient(circle, var(--primary) 13px, transparent 13.5px); }
-/* hover: a 3 px --soft halo round the circle, so it shows on a white button */
-.icon.new-chat:hover { color: var(--primary-ink); background: radial-gradient(circle, var(--primary-hover) 13px, var(--soft) 13.5px 15.5px, transparent 16px); }
-.icon.new-chat:active { background: radial-gradient(circle, var(--primary-active) 13px, transparent 13.5px); }
-header .icon.new-chat { width: var(--round); height: var(--round); }
-header .icon.new-chat:hover { background: radial-gradient(circle, var(--primary-hover) 13px, var(--soft) 13.5px 14.5px, transparent 15px); } /* the halo stays inside the 30 px header button */
-/* 12 px between the targets of ◫ and + in the header: 6 px margin + 12 px gap − 6 px margin of + */
+/* the chat's name 12 px after the list button's target: 6 px margin + 12 px gap − 6 px */
 header .list-toggle { margin-right: 6px; }
 /* the dot sits just off the icon's top right corner, its page-color ring clear of the icon's lines (30 px button, 16 px icon) */
 .icon .dot { position: absolute; top: 1px; right: 1px; width: var(--status-mark); height: var(--status-mark); border-radius: var(--r-round); background: var(--ink); box-shadow: 0 0 0 2px var(--bg); }

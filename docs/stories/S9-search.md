@@ -1,0 +1,64 @@
+# S9: Search the saved chats
+
+Status: draft · Owner: Dev 2 (logic, Rust, working markup), then UX/UI (styling) · PR: — · Plan step: after 8
+
+## Goal
+The owner types a few letters in the list's top row and sees only the chats whose name matches, also chats that were not loaded yet, and opens one.
+
+## Where it sits
+The top row of the list (after #56): ◫ (hide the list) on the left, the search field in the middle, the round + (new chat) on the right, at least 12 px from +. A dark capsule with a magnifier, as in the owner's picture (`Shared/Transfers/072c917c…/image.png`). Look and Thai copy: UX/UI (asked separately).
+
+## What it searches
+- **The chat's name only**: the `title` the list shows (Codex's `preview`, the first question, cut to one line). Not the text inside chats: Codex 0.169.0 cannot search it, and reading every rollout file ourselves would mean a store of our own (S8 decision: Codex's storage only).
+- **All saved chats, not only the loaded pages.** Two parts:
+  1. At once, as you type: the rows already loaded are filtered on the screen (no wait, no Codex call).
+  2. After 250 ms with no typing: `chat_list { cursor?, search }` → Codex `thread/list` with `searchTerm` (0.169.0: "substring filter for the extracted thread title"), same `cwd`, pages of 50. Its rows replace the filtered ones; "ดูแชตก่อนหน้านี้" pages the search, not the full list.
+- Match rule on the screen: case-insensitive substring after trimming; Thai as typed (no tone-mark or vowel folding). The screen's rule must give the same rows as Codex's for the probe's examples; where they differ, Codex's answer wins once it comes.
+- **Probe first (half a day, before code):** on real Codex 0.169.0, check that `searchTerm` matches `preview` (not only `name`, which is null), its case rule, Thai and emoji, and that it pages with `cursor`. If it does not match `preview`, fall back to part 1 only (the loaded rows) plus loading every page while a search is open, and say so here.
+
+## Behaviour
+- ⌘F focuses the field (and shows the list first if it is hidden, or opens the drawer at ≤ 560 px). ⌘F while in the field selects its text.
+- Esc in the field: clears it if it has text; if it is empty, focus goes back to the open chat's box. Esc never stops a turn while focus is in the field (as the drawer's Esc, S8).
+- Enter in the field opens the first row; ↓ moves focus to the first row.
+- While a search is open: groups (วันนี้ / เมื่อวาน / ก่อนหน้านี้) stay, marks (● / ■) and ■ กำลังทำงาน stay on their rows.
+- **No match:** one quiet line in the list (copy from UX/UI), and the field keeps its text.
+- **Search fails** (Codex stopped, timeout): the filtered loaded rows stay; a quiet line says the rest could not be searched, with ลองอีกครั้ง.
+- **Temporary rows** ("แชตใหม่ · ยังไม่มีข้อความ"): always shown above the results, whatever is typed (they have no name yet; hiding them would hide the chat being written).
+- The open chat's row: shown only if it matches (the chat itself stays open).
+- Clearing the field brings back the full list as it was (rows, paging), without a new `chat_list` if nothing changed meanwhile.
+- The field's text is not kept across app starts.
+- A chat that gets its row while a search is open (first turn taken, S8) shows only if it matches.
+
+## Acceptance criteria
+- [ ] Probe result written here (searchTerm on preview, case, Thai, paging).
+- [ ] Typing filters the loaded rows at once; 250 ms later rows from Codex replace them; a reply for older text is dropped (only the latest search wins).
+- [ ] A chat on a page not loaded yet is found (fake hub with 120 chats).
+- [ ] ⌘F, Esc (clear, then back to the box), Enter, ↓ as above; Esc in the field never sends `chat_stop`.
+- [ ] No match and search-failed lines; temporary rows always shown.
+- [ ] Seeded web test (S8 harness): random typing and clearing mixed with S8 events; property: the rows shown are always the matching subset of what a full list would show, marks unchanged, nothing typed in any chat's box changes.
+- [ ] e2e at 1200 and 420 px: field ≥ 44 px high as a target, ≥ 12 px from +, the row does not wrap; screenshots of empty, typing, results, no match.
+- [ ] Numbers: JS and CSS size against `main`; time from last key to Codex rows on 120 chats (fake) and on the owner's real list.
+
+## Out of scope
+- The filter icon in the picture (no filters exist yet; Engineering Lead's advice). The field leaves room for it later.
+- Searching the text inside chats; rename; delete.
+- Highlighting the matched letters (UX/UI may ask; then a small follow-up).
+
+## Open choices (for Engineering Lead to take to the owner if needed)
+1. Search all chats through Codex (recommended above) or only the loaded pages (simpler, no Rust change, but misses old chats).
+2. Esc on an empty field: back to the box (above) or hide the list.
+
+## Tasks
+- [ ] Dev 2: probe, then code + tests in one PR with working markup
+- [ ] UX/UI: look and copy before code (asked), styling after
+
+## Numbers
+| Measure | Value | Source |
+|---|---|---|
+
+## Reviews
+| Reviewer | Result | Commit | Link |
+|---|---|---|---|
+
+## Log
+- 2026-12-04: created (draft) by Dev 2 on the owner's request; sent to Engineering Lead.

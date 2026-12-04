@@ -676,35 +676,69 @@ pub fn kill_command_groups(parent: u32) {
     end_groups(&command_groups(parent));
 }
 
-/// True while process group `group` has live members and every one of them runs in a sandbox: a command group
-/// seen earlier whose leader may have exited (a group id is only reused once the group is empty, and an unrelated
-/// group would not be sandboxed)
+/// True while process group `group` has live members and every one of them runs in a sandbox (or is entering it): a
+/// command group seen earlier whose leader may have exited (a group id is only reused once the group is empty, and
+/// an unrelated group would not be sandboxed). Checked again right before every signal to a whole group.
 pub fn sandboxed_group(group: libc::pid_t) -> bool {
     let members: Vec<libc::pid_t> = group_members(group).into_iter().filter(|&p| !zombie(p)).collect();
     !members.is_empty() && members.iter().all(|&p| sandboxed(p) || is_sandbox_exec(p))
 }
 
-/// Process groups left running in `folder` whose leader exited before anyone saw it (a command such as
-/// `(sleep 50; touch late) & exit` ends in a few milliseconds): this user's sandboxed processes that launchd has
-/// adopted (parent 1), that are not their group's leader, whose leader is gone, and whose working folder is
-/// `folder` or inside it. Launchd's own agents lead their own groups, so they never match.
+/// Every process folder process `parent` starts goes into `seen`, until `gone` (Lead's ruling on #72: each
+/// command's group is known from its start, also when its leader exits first). A command's group id is its first
+/// process's id, a child of `parent`, so `seen` also says which groups are this chat's and no other's (Tester #75).
+/// macOS: a kqueue fork notice wakes this at once (posix_spawn and fork both send it) and the children are listed
+/// then, before a command's `sandbox-exec` (about 4 ms) is over; it also looks every 100 ms. Entries whose process
+/// and group are both gone are dropped every second.
 #[cfg(target_os = "macos")]
-pub fn orphan_groups(folder: &Path) -> Vec<libc::pid_t> {
-    let uid = crate::codex::user_id();
-    let mut groups = HashSet::new();
-    for pid in all_pids() {
-        let Some(info) = bsd_info(pid) else { continue };
-        let group = info.pbi_pgid as libc::pid_t;
-        if info.pbi_uid != uid || info.pbi_ppid != 1 || group == pid || group <= 1 || groups.contains(&group) {
-            continue;
+pub fn track_children(parent: u32, seen: &Mutex<HashSet<libc::pid_t>>, gone: &std::sync::atomic::AtomicBool) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let Ok(pid) = libc::pid_t::try_from(parent) else { return };
+    if pid <= 0 {
+        return;
+    }
+    // SAFETY: kqueue takes no arguments; the descriptor is closed below.
+    let kq = unsafe { libc::kqueue() };
+    if kq >= 0 {
+        // SAFETY: a plain C struct of integers and a pointer: all zeros is a valid value.
+        let mut watch: libc::kevent = unsafe { std::mem::zeroed() };
+        watch.ident = pid as usize;
+        watch.filter = libc::EVFILT_PROC;
+        watch.flags = libc::EV_ADD | libc::EV_CLEAR;
+        watch.fflags = libc::NOTE_FORK | libc::NOTE_EXIT;
+        // SAFETY: one change in, no events out.
+        unsafe { libc::kevent(kq, &watch, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+    }
+    let mut pruned = Instant::now();
+    while !gone.load(SeqCst) {
+        let mut exited = false;
+        if kq >= 0 {
+            // SAFETY: as above.
+            let mut events: [libc::kevent; 8] = unsafe { std::mem::zeroed() };
+            let wait = libc::timespec { tv_sec: 0, tv_nsec: 100_000_000 };
+            // SAFETY: no changes in, at most 8 events out into `events`.
+            let n = unsafe { libc::kevent(kq, std::ptr::null(), 0, events.as_mut_ptr(), 8, &wait) };
+            exited = events[..usize::try_from(n).unwrap_or(0)].iter().any(|e| e.fflags & libc::NOTE_EXIT != 0);
+        } else {
+            std::thread::sleep(Duration::from_millis(20));
         }
-        // SAFETY: signal 0 to the leader's pid only checks that it exists.
-        let leader_gone = unsafe { libc::kill(group, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-        if leader_gone && sandboxed(pid) && cwd_of(pid).is_some_and(|cwd| cwd.starts_with(folder)) {
-            groups.insert(group);
+        let found = children(parent);
+        let mut seen = seen.lock().unwrap();
+        seen.extend(found);
+        if pruned.elapsed() >= Duration::from_secs(1) {
+            // SAFETY: signal 0 only checks that the process exists.
+            seen.retain(|&p| unsafe { libc::kill(p, 0) } == 0 || !group_members(p).is_empty());
+            pruned = Instant::now();
+        }
+        drop(seen);
+        if exited {
+            break;
         }
     }
-    groups.into_iter().collect()
+    if kq >= 0 {
+        // SAFETY: our own descriptor, closed once.
+        unsafe { libc::close(kq) };
+    }
 }
 
 /// The direct children of `parent` (macOS `proc_listchildpids`)
@@ -724,18 +758,6 @@ fn children(parent: u32) -> Vec<libc::pid_t> {
     }
     // the count of pids on current macOS (some versions give bytes): unused slots stay 0 either way
     pids.truncate((n as usize).min(pids.len()));
-    pids.retain(|&p| p > 0);
-    pids
-}
-
-/// Every process id on the system (macOS `proc_listallpids`)
-#[cfg(target_os = "macos")]
-fn all_pids() -> Vec<libc::pid_t> {
-    let mut pids = vec![0 as libc::pid_t; 16_384];
-    let bytes = libc::c_int::try_from(pids.len() * std::mem::size_of::<libc::pid_t>()).unwrap_or(0);
-    // SAFETY: the buffer holds `bytes` bytes; the call writes at most that many.
-    let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
-    pids.truncate(usize::try_from(n).unwrap_or(0).min(pids.len()));
     pids.retain(|&p| p > 0);
     pids
 }
@@ -771,22 +793,6 @@ fn bsd_info(pid: libc::pid_t) -> Option<libc::proc_bsdinfo> {
 fn zombie(pid: libc::pid_t) -> bool {
     const SZOMB: u32 = 5; // <sys/proc.h>
     bsd_info(pid).is_none_or(|i| i.pbi_status == SZOMB)
-}
-
-/// Process `pid`'s working folder (macOS `proc_pidinfo`, `PROC_PIDVNODEPATHINFO`)
-#[cfg(target_os = "macos")]
-fn cwd_of(pid: libc::pid_t) -> Option<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
-    // SAFETY: a plain C struct of integers and byte arrays: all zeros is a valid value.
-    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
-    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_vnodepathinfo>()).ok()?;
-    // SAFETY: `info` holds `size` bytes, the most the call writes.
-    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, (&raw mut info).cast(), size) };
-    if n != size {
-        return None;
-    }
-    let raw: Vec<u8> = info.pvi_cdir.vip_path.iter().flatten().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
-    (!raw.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&raw)))
 }
 
 /// True when process `pid` runs Seatbelt's `/usr/bin/sandbox-exec` (Codex starts every command through it; it
@@ -841,9 +847,7 @@ fn zombie(_pid: libc::pid_t) -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn orphan_groups(_folder: &Path) -> Vec<libc::pid_t> {
-    vec![]
-}
+pub fn track_children(_parent: u32, _seen: &Mutex<HashSet<libc::pid_t>>, _gone: &std::sync::atomic::AtomicBool) {}
 
 // ---- the app's record of its folder chats (rule 2) ----
 
@@ -1867,7 +1871,7 @@ mod tests {
     }
 
     /// A shell that exits at once leaves its background job in the group, adopted by launchd: Stop still ends it
-    /// (found in the chat's folder although nobody saw its leader)
+    /// (the tracker saw the shell start)
     #[cfg(target_os = "macos")]
     #[test]
     fn stop_ends_a_group_whose_leader_exited_first() {
@@ -1878,8 +1882,7 @@ mod tests {
             group = g;
             // the leader is gone and its job lives on, outside Codex's children
             fake.wait_until(|| !group_members(g).contains(&g) && !group_members(g).is_empty());
-            assert!(orphan_groups(&root.project()).contains(&g), "found in the chat's folder");
-            assert!(!orphan_groups(&root.0.join("project2")).contains(&g), "not another folder's");
+            assert!(chat.conversation.command_groups().contains(&g), "known as this chat's");
             chat.conversation.stop();
         });
         assert_eq!(result, Err(CodexError::Stopped));
@@ -1900,7 +1903,7 @@ mod tests {
         let result = with_command(&chat, &fake, "tracked command", |g| {
             group = g;
             fake.wait_until(|| !group_members(g).contains(&g) && !group_members(g).is_empty()); // the shell exited (0.3 s)
-            assert!(!orphan_groups(&root.project()).contains(&g), "its job is outside the folder now");
+            assert!(chat.conversation.command_groups().contains(&g), "still this chat's, outside the folder");
             chat.conversation.stop();
         });
         assert_eq!(result, Err(CodexError::Stopped));
@@ -1952,6 +1955,43 @@ mod tests {
         drop(turn);
         drop(chat);
         fake.assert_none_running();
+    }
+
+    /// Two chats in the same folder (Tester #75): closing one, or stopping its own command, never ends the other's
+    /// command, also one whose leader exited first; the other chat's own Stop does
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn two_chats_in_one_folder_never_end_each_others_commands() {
+        let (root, fake, fake2) = (Root::new(), FolderFake::new("ok"), FolderFake::new("ok"));
+        let chat = new_chat(&root.workspace(&fake), &root).unwrap();
+        let mut group = 0;
+        let result = with_command(&chat, &fake, "orphan command", |g| {
+            group = g;
+            fake.wait_until(|| !group_members(g).contains(&g) && !group_members(g).is_empty());
+            // the other chat, in the same folder, stops its own command
+            let other = new_chat(&root.workspace(&fake2), &root).unwrap();
+            assert_eq!(other.folder, chat.folder);
+            assert!(!other.conversation.command_groups().contains(&g), "not the other chat's");
+            let mut its = 0;
+            let stopped = with_command(&other, &fake2, "slow command", |g2| {
+                its = g2;
+                other.conversation.stop();
+            });
+            assert_eq!(stopped, Err(CodexError::Stopped));
+            fake2.wait_until(|| !group_alive(its));
+            // and it is closed
+            let again = new_chat(&root.workspace(&fake2), &root).unwrap();
+            again.conversation.close();
+            drop((other, again));
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(group_alive(g), "the first chat's command still runs");
+            chat.conversation.stop();
+        });
+        assert_eq!(result, Err(CodexError::Stopped));
+        fake.wait_until(|| !group_alive(group));
+        drop(chat);
+        fake.assert_none_running();
+        fake2.assert_none_running();
     }
 
     /// Closing a chat ends a group whose leader exited first, too (the process is paused first, so it starts nothing)

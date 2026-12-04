@@ -475,6 +475,12 @@ impl Conversation {
         self.proc.pid()
     }
 
+    /// The command groups Stop would end now (S10 tests)
+    #[cfg(test)]
+    pub(crate) fn command_groups(&self) -> Vec<libc::pid_t> {
+        self.proc.command_groups()
+    }
+
     /// One request on this conversation's app-server (S10 tests delete the threads they made)
     #[cfg(test)]
     pub(crate) fn request(&self, method: &'static str, params: Value) -> Result<Value, CodexError> {
@@ -973,9 +979,6 @@ fn check_config(read: &Value) -> Result<Vec<String>, CodexError> {
     Ok(on)
 }
 
-/// How often a folder process's children are looked at for new command groups
-const TRACK_EVERY: Duration = Duration::from_millis(20);
-
 /// S10: the server requests of a folder process the owner may answer (Security rules 4, 5, 7): a scoped permission
 /// request, an apply_patch approval, and an MCP tool-call prompt (form mode only). Every other request, the command
 /// approval included, is declined in the reader, also when a turn runs.
@@ -1062,7 +1065,8 @@ pub(crate) struct Proc {
     /// An S10 folder process: the chat's folder. Its commands' process groups are killed on Stop, release and quit,
     /// and its approval requests go to the turn that is running (see the reader in [`Proc::spawn_with`])
     folder: Option<PathBuf>,
-    /// An S10 folder process: every command group seen since it started (see [`Proc::command_groups`])
+    /// An S10 folder process: every process it started (`crate::workspace::track_children`); a command's group id
+    /// is one of them, so these say which groups are this chat's (see [`Proc::command_groups`])
     groups: Arc<Mutex<std::collections::HashSet<libc::pid_t>>>,
     /// An S10 folder process: held while Codex is paused; true once it is closing (paused for good)
     pause: Mutex<bool>,
@@ -1154,17 +1158,9 @@ impl Proc {
         });
         let groups: Arc<Mutex<std::collections::HashSet<libc::pid_t>>> = Arc::default();
         if folder.is_some() {
-            // every command group from the moment it starts, so one whose leader exits first is still known
+            // every process it starts, from the moment it starts: a group whose leader exits first is still known
             let (seen, gone, pid) = (groups.clone(), dead.clone(), child.id());
-            std::thread::spawn(move || {
-                while !gone.load(SeqCst) {
-                    let found = crate::workspace::command_groups(pid);
-                    if !found.is_empty() {
-                        seen.lock().unwrap().extend(found);
-                    }
-                    std::thread::sleep(TRACK_EVERY);
-                }
-            });
+            std::thread::spawn(move || crate::workspace::track_children(pid, &seen, &gone));
         }
         let child = Arc::new(std::sync::Mutex::new(child));
         Ok(Self { child, folder: folder.map(|(f, _)| f.to_owned()), groups, pause: Mutex::new(false), writer, ids: AtomicU64::new(0), replies, lanes, dead })
@@ -1175,21 +1171,23 @@ impl Proc {
         self.child.lock().map(|c| c.id()).unwrap_or(0)
     }
 
-    /// A folder process: the process groups of its commands that are still there (none for any other process):
+    /// A folder process: the process groups of its commands that are still there, and only its own (none for any
+    /// other process):
     /// - its children now that lead their own group in the sandbox (`crate::workspace::command_groups`)
-    /// - every group seen since it started that still has members, all of them sandboxed (the leader may have
-    ///   exited first, leaving a background job in the group)
-    /// - groups whose leader exited before it was ever seen, left running in the chat's folder
-    ///   (`crate::workspace::orphan_groups`)
+    /// - the group of every process it started (the tracker saw each one) that still has members, all of them
+    ///   sandboxed: the leader may have exited first, leaving a background job in the group. Another chat's
+    ///   commands, also in the same folder, are never in it.
     pub(crate) fn command_groups(&self) -> Vec<libc::pid_t> {
-        let Some(folder) = &self.folder else { return vec![] };
-        let mut groups: std::collections::HashSet<libc::pid_t> = crate::workspace::orphan_groups(folder).into_iter().collect();
+        if self.folder.is_none() {
+            return vec![];
+        }
+        let mut groups: std::collections::HashSet<libc::pid_t> = std::collections::HashSet::new();
         if self.alive() {
             groups.extend(crate::workspace::command_groups(self.pid()));
         }
         let mut seen = self.groups.lock().unwrap();
-        seen.retain(|&g| crate::workspace::sandboxed_group(g));
-        groups.extend(seen.iter().copied());
+        seen.extend(groups.iter().copied());
+        groups.extend(seen.iter().copied().filter(|&g| crate::workspace::sandboxed_group(g)));
         groups.into_iter().collect()
     }
 
@@ -1223,9 +1221,11 @@ impl Proc {
     /// A signal to Codex itself while it runs
     fn signal(&self, signal: libc::c_int) {
         let Ok(mut child) = self.child.lock() else { return }; // held: the child is not reaped (its pid not reused) meanwhile
-        if !self.dead.load(SeqCst) && matches!(child.try_wait(), Ok(None)) {
+        let pid = libc::pid_t::try_from(child.id()).unwrap_or(0);
+        // never pid 0 or below: that would signal the app's own process group (Security #75)
+        if pid > 0 && !self.dead.load(SeqCst) && matches!(child.try_wait(), Ok(None)) {
             // SAFETY: a signal to our own child, not yet reaped; no memory is touched.
-            unsafe { libc::kill(child.id() as libc::pid_t, signal) };
+            unsafe { libc::kill(pid, signal) };
         }
     }
 

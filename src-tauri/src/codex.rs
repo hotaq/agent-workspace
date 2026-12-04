@@ -298,12 +298,6 @@ impl Turns {
         }
     }
 
-    /// The label of the turn that is reserved or running, if any
-    pub fn running_label(&self) -> Option<u64> {
-        let t = self.state.lock().unwrap();
-        (t.running != 0).then_some(t.label)
-    }
-
     /// For a chat known to be saved (it was in the list)
     pub fn mark_saved(&self) {
         self.state.lock().unwrap().saved = true;
@@ -314,17 +308,20 @@ impl Turns {
     /// as soon as the id comes). A label that has not begun yet is kept: that turn begins stopped (a Stop that came
     /// in before its send). The deadline moves to `wait` from now: later only (a hub's chat waits for Codex), or to
     /// exactly that (a private conversation closes sooner). Nothing for a turn that ended, already stopping, or ending.
-    fn stop(&self, label: Option<u64>, wait: Duration, later_only: bool) {
+    /// Returns the label of the turn this Stop stopped now, if any (not one that has not begun yet: nothing of it
+    /// waits for the owner).
+    fn stop(&self, label: Option<u64>, wait: Duration, later_only: bool) -> Option<u64> {
         let mut t = self.state.lock().unwrap();
         if let Some(l) = label
             && l > t.last_label
         {
             t.stop_upto = t.stop_upto.max(l); // not begun yet
-            return;
+            return None;
         }
         if t.running == 0 || label.is_some_and(|l| l != t.label) || t.stop_asked || t.ending {
-            return;
+            return None;
         }
+        let stopped = t.label;
         t.stop_asked = true;
         let at = Instant::now() + wait;
         t.deadline = Some(match t.deadline {
@@ -340,6 +337,7 @@ impl Turns {
         }
         drop(t);
         self.changed.notify_all();
+        Some(stopped)
     }
 
     /// S10: ends the commands a folder process runs now, on a thread of their own. Called under the state lock
@@ -641,13 +639,14 @@ impl Conversation {
     /// Does nothing when no turn has begun.
     pub fn stop(&self) {
         let (wait, later_only) = if self.shared { (STOP_WAIT, true) } else { (STOP_GRACE, false) };
-        self.turns.stop(None, wait, later_only);
+        let _ = self.turns.stop(None, wait, later_only);
     }
 
     /// Stop for a hub's chat, for its turn `label` (`None`: whichever runs): also while it has no conversation yet
     /// (it is being opened for this turn), and before the turn has begun (see [`Turns`])
-    pub fn stop_chat(turns: &Turns, label: Option<u64>) {
-        turns.stop(label, STOP_WAIT, true);
+    /// Returns the label of the turn it stopped now, if any (see `Turns::stop`).
+    pub fn stop_chat(turns: &Turns, label: Option<u64>) -> Option<u64> {
+        turns.stop(label, STOP_WAIT, true)
     }
 
     /// Ends this conversation now, even in the middle of a turn (that `send` returns [`CodexError::Closed`]):
@@ -1082,6 +1081,9 @@ pub(crate) struct Proc {
     groups: Arc<Mutex<std::collections::HashSet<libc::pid_t>>>,
     /// An S10 folder process: held while Codex is paused; true once it is closing (paused for good)
     pause: Mutex<bool>,
+    /// Signals sent to Codex itself (tests)
+    #[cfg(test)]
+    signals: AtomicU64,
     /// Lines for the writer thread; taking it out closes Codex's stdin (no other copy exists)
     writer: Arc<Mutex<Option<Sender<String>>>>,
     ids: AtomicU64,
@@ -1175,7 +1177,7 @@ impl Proc {
             std::thread::spawn(move || crate::workspace::track_children(pid, &seen, &gone));
         }
         let child = Arc::new(std::sync::Mutex::new(child));
-        Ok(Self { child, folder: folder.map(|(f, _)| f.to_owned()), groups, pause: Mutex::new(false), writer, ids: AtomicU64::new(0), replies, lanes, dead })
+        Ok(Self { child, folder: folder.map(|(f, _)| f.to_owned()), groups, pause: Mutex::new(false), #[cfg(test)] signals: AtomicU64::new(0), writer, ids: AtomicU64::new(0), replies, lanes, dead })
     }
 
     /// The process id (for an S10 folder process: the parent of its commands)
@@ -1219,6 +1221,9 @@ impl Proc {
     /// it cannot start a command in between), then resumed unless it is closing. Returns the groups signalled; the
     /// caller gives them 1 s and then SIGKILL ([`crate::workspace::finish_groups`]).
     fn pause_and_term(&self) -> Vec<libc::pid_t> {
+        if self.folder.is_none() {
+            return vec![]; // a text-only process (a hub other chats share) runs no commands: never paused
+        }
         let closing = self.pause.lock().unwrap();
         if *closing {
             return vec![]; // `kill` ends everything
@@ -1232,6 +1237,8 @@ impl Proc {
 
     /// A signal to Codex itself while it runs
     fn signal(&self, signal: libc::c_int) {
+        #[cfg(test)]
+        self.signals.fetch_add(1, SeqCst);
         let Ok(mut child) = self.child.lock() else { return }; // held: the child is not reaped (its pid not reused) meanwhile
         let pid = libc::pid_t::try_from(child.id()).unwrap_or(0);
         // never pid 0 or below: that would signal the app's own process group (Security #75)
@@ -1817,6 +1824,19 @@ mod tests {
         // the command approval was declined and the unknown request got an error, not an answer
         assert_eq!(fake.ask(SHORT).unwrap(), "It is 12:00. command=decline other=error");
         fake.assert_none_running();
+    }
+
+    /// Lead #75: a per-turn Stop pauses (and resumes) only a folder process, never a text-only hub other chats share
+    #[test]
+    fn only_a_folder_process_is_paused_on_stop() {
+        let dir = std::env::temp_dir();
+        let hub = Proc::spawn_with("/bin/cat", &dir, vec![], None).unwrap();
+        assert!(hub.pause_and_term().is_empty());
+        assert_eq!(hub.signals.load(SeqCst), 0, "a text-only process is never paused");
+        let folder = Proc::spawn_with("/bin/cat", &dir, vec![], Some((&dir, &[]))).unwrap();
+        folder.pause_and_term();
+        assert_eq!(folder.signals.load(SeqCst), 2, "paused and resumed");
+        assert!(folder.alive() && hub.alive());
     }
 
     /// Security 2b: experimental API fields are asked for only by the folder process (`workspace`), never here

@@ -542,10 +542,9 @@ impl Chats {
     /// Stop in `entry` for the turn `label` (`None`: whichever runs): also before its conversation is open for the
     /// turn, and before the turn is reserved (see [`Turns`])
     fn stop(&self, entry: &Entry, label: Option<u64>) {
-        let running = entry.turn.running_label();
-        Conversation::stop_chat(&entry.turn, label);
-        // then the cards of that turn only (Security/Tester #75): a late Stop of an older turn leaves a newer turn's
-        if let (Some(approvals), Some(stopped)) = (entry.approvals(), label.or(running)) {
+        // then the cards of the turn it really stopped, and only those (Lead/Security/Tester #75): a late Stop of an
+        // older turn, or one for a turn that has not begun yet, closes no card
+        if let (Some(stopped), Some(approvals)) = (Conversation::stop_chat(&entry.turn, label), entry.approvals()) {
             approvals.stop(stopped);
         }
     }
@@ -1934,6 +1933,24 @@ mod tests {
         wait_for(&t.events, |e| e.iter().any(|(n, p)| *n == APPROVAL_CLOSED && p["nonce"] == card["nonce"] && p["reason"] == "quit"));
         assert_eq!(send.join().unwrap().unwrap_err()["kind"], "closed");
         folder.assert_none_running();
+    }
+
+    /// Lead #75: a Stop for a turn that has not begun yet stops nothing that runs, so it closes no card; a Stop of
+    /// the running turn closes its card
+    #[test]
+    fn a_stop_for_a_turn_not_begun_closes_no_card() {
+        let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+        let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+        let send = t.send_in_background(&chat, &format!("ask files {}", t.project().join("out.txt").display()));
+        let first = nth_card(&t, 1);
+        assert_eq!(t.call("chat_stop", json!({ "chat": chat, "turn": 5 })), Ok(Value::Null));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(events_named(&t, APPROVAL_CLOSED).is_empty(), "no card closed");
+        approve(&t, &chat, &first, "once").unwrap(); // it still waits for the owner
+        let second = nth_card(&t, 2);
+        assert_eq!(t.call("chat_stop", json!({ "chat": chat, "turn": 1 })), Ok(Value::Null));
+        wait_for(&t.events, |e| e.iter().any(|(n, p)| *n == APPROVAL_CLOSED && p["nonce"] == second["nonce"] && p["reason"] == "stopped"));
+        send.join().unwrap().unwrap();
     }
 
     /// Security #75: requests an ended turn left behind (also an MCP prompt with no turn id) are declined before the

@@ -370,4 +370,7 @@ Setup:
     - A per-turn Stop pauses Codex while it lists and signals the groups. Close pauses it for good.
   - **Limits:**
     - A command's child that starts a new session (`setsid`) is not tracked. It stays in the sandbox.
+    - The fork notice wakes the tracker, which then lists Codex's children. A command whose first process exits before that listing is not tracked, and it stays in the sandbox. A probe caught 40 of 40 shells that exit at once; `sandbox-exec` alone takes about 4 ms.
+    - Every group is checked again (group > 1, every member sandboxed) right before each SIGTERM and SIGKILL.
+    - Deferred to PR 3, before any card shows: a late MCP prompt with no `turnId` (probe what Codex 0.169.0 sends), the card timer threads, and the 20-page folder list cap.
     - The TOCTOU note from 2a stands.

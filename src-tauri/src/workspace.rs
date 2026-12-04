@@ -673,11 +673,20 @@ pub fn end_groups(groups: &[libc::pid_t]) {
     finish_groups(groups);
 }
 
-/// SIGTERM to each whole group
+/// True when `group` may get a signal to the whole group now: never 0, 1 or below (that would reach the app's own
+/// group, launchd or every process), and only while all its live members are sandboxed (Lead/Security #75: checked
+/// right before each signal, also after the 1 s wait)
+fn may_signal(group: libc::pid_t) -> bool {
+    group > 1 && sandboxed_group(group)
+}
+
+/// SIGTERM to each whole group that still [`may_signal`]
 pub fn term_groups(groups: &[libc::pid_t]) {
     for &group in groups {
-        // SAFETY: a signal to a process group of ours; no memory is touched.
-        unsafe { libc::kill(-group, libc::SIGTERM) };
+        if may_signal(group) {
+            // SAFETY: a signal to a sandboxed process group of ours (checked just above); no memory is touched.
+            unsafe { libc::kill(-group, libc::SIGTERM) };
+        }
     }
 }
 
@@ -687,14 +696,16 @@ pub fn finish_groups(groups: &[libc::pid_t]) {
         return;
     }
     // SAFETY: signal 0 only checks that the group still exists.
-    let alive = |g: libc::pid_t| unsafe { libc::kill(-g, 0) } == 0;
+    let alive = |g: libc::pid_t| g > 1 && unsafe { libc::kill(-g, 0) } == 0;
     let until = Instant::now() + Duration::from_secs(1);
     while groups.iter().any(|&g| alive(g)) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(20));
     }
-    for &group in groups.iter().filter(|&&g| alive(g)) {
-        // SAFETY: as above.
-        unsafe { libc::kill(-group, libc::SIGKILL) };
+    for &group in groups.iter().filter(|&&g| g > 1 && alive(g)) {
+        if may_signal(group) {
+            // SAFETY: as in `term_groups`, checked again after the wait.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
     }
 }
 
@@ -2059,6 +2070,22 @@ mod tests {
         fake.wait_until(|| !group_alive(group));
         drop(chat);
         fake.assert_none_running();
+    }
+
+    /// Lead #75: the ownership check runs right before each signal. A group that is not (or no longer) all sandboxed
+    /// gets neither SIGTERM nor SIGKILL, and group ids 0, 1 and below are never signalled.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_group_that_is_not_sandboxed_never_gets_a_signal() {
+        use std::os::unix::process::CommandExt;
+        assert!(!may_signal(0) && !may_signal(1) && !may_signal(-1) && !may_signal(-42));
+        let mut plain = std::process::Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap();
+        let group = plain.id() as i32;
+        assert!(!may_signal(group), "not sandboxed");
+        end_groups(&[group]);
+        assert!(group_alive(group) && plain.try_wait().unwrap().is_none(), "left alone");
+        plain.kill().unwrap();
+        plain.wait().unwrap();
     }
 
     #[cfg(target_os = "macos")]

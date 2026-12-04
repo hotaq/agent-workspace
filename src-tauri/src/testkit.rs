@@ -171,6 +171,11 @@ impl FolderFake {
         self.read("group").trim().parse().ok()
     }
 
+    /// The process group of the command started as a Stop came in ("command during stop")
+    pub fn command_group2(&self) -> Option<i32> {
+        self.read("group2").trim().parse().ok()
+    }
+
     pub fn wait_until(&self, done: impl Fn() -> bool) {
         let until = std::time::Instant::now() + SHORT;
         while !done() {

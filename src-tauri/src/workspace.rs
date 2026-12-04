@@ -642,12 +642,22 @@ pub fn command_groups(parent: u32) -> Vec<libc::pid_t> {
 
 /// SIGTERM to each whole group, then SIGKILL after 1 s to any still there
 pub fn end_groups(groups: &[libc::pid_t]) {
-    if groups.is_empty() {
-        return;
-    }
+    term_groups(groups);
+    finish_groups(groups);
+}
+
+/// SIGTERM to each whole group
+pub fn term_groups(groups: &[libc::pid_t]) {
     for &group in groups {
         // SAFETY: a signal to a process group of ours; no memory is touched.
         unsafe { libc::kill(-group, libc::SIGTERM) };
+    }
+}
+
+/// After [`term_groups`]: SIGKILL to any group still there after 1 s
+pub fn finish_groups(groups: &[libc::pid_t]) {
+    if groups.is_empty() {
+        return;
     }
     // SAFETY: signal 0 only checks that the group still exists.
     let alive = |g: libc::pid_t| unsafe { libc::kill(-g, 0) } == 0;
@@ -664,6 +674,37 @@ pub fn end_groups(groups: &[libc::pid_t]) {
 /// Ends the commands a folder process `parent` runs now ([`command_groups`], then [`end_groups`])
 pub fn kill_command_groups(parent: u32) {
     end_groups(&command_groups(parent));
+}
+
+/// True while process group `group` has live members and every one of them runs in a sandbox: a command group
+/// seen earlier whose leader may have exited (a group id is only reused once the group is empty, and an unrelated
+/// group would not be sandboxed)
+pub fn sandboxed_group(group: libc::pid_t) -> bool {
+    let members: Vec<libc::pid_t> = group_members(group).into_iter().filter(|&p| !zombie(p)).collect();
+    !members.is_empty() && members.iter().all(|&p| sandboxed(p) || is_sandbox_exec(p))
+}
+
+/// Process groups left running in `folder` whose leader exited before anyone saw it (a command such as
+/// `(sleep 50; touch late) & exit` ends in a few milliseconds): this user's sandboxed processes that launchd has
+/// adopted (parent 1), that are not their group's leader, whose leader is gone, and whose working folder is
+/// `folder` or inside it. Launchd's own agents lead their own groups, so they never match.
+#[cfg(target_os = "macos")]
+pub fn orphan_groups(folder: &Path) -> Vec<libc::pid_t> {
+    let uid = crate::codex::user_id();
+    let mut groups = HashSet::new();
+    for pid in all_pids() {
+        let Some(info) = bsd_info(pid) else { continue };
+        let group = info.pbi_pgid as libc::pid_t;
+        if info.pbi_uid != uid || info.pbi_ppid != 1 || group == pid || group <= 1 || groups.contains(&group) {
+            continue;
+        }
+        // SAFETY: signal 0 to the leader's pid only checks that it exists.
+        let leader_gone = unsafe { libc::kill(group, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        if leader_gone && sandboxed(pid) && cwd_of(pid).is_some_and(|cwd| cwd.starts_with(folder)) {
+            groups.insert(group);
+        }
+    }
+    groups.into_iter().collect()
 }
 
 /// The direct children of `parent` (macOS `proc_listchildpids`)
@@ -685,6 +726,67 @@ fn children(parent: u32) -> Vec<libc::pid_t> {
     pids.truncate((n as usize).min(pids.len()));
     pids.retain(|&p| p > 0);
     pids
+}
+
+/// Every process id on the system (macOS `proc_listallpids`)
+#[cfg(target_os = "macos")]
+fn all_pids() -> Vec<libc::pid_t> {
+    let mut pids = vec![0 as libc::pid_t; 16_384];
+    let bytes = libc::c_int::try_from(pids.len() * std::mem::size_of::<libc::pid_t>()).unwrap_or(0);
+    // SAFETY: the buffer holds `bytes` bytes; the call writes at most that many.
+    let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    pids.truncate(usize::try_from(n).unwrap_or(0).min(pids.len()));
+    pids.retain(|&p| p > 0);
+    pids
+}
+
+/// The members of process group `group` (macOS `proc_listpgrppids`)
+#[cfg(target_os = "macos")]
+fn group_members(group: libc::pid_t) -> Vec<libc::pid_t> {
+    if group <= 1 {
+        return vec![];
+    }
+    let mut pids = vec![0 as libc::pid_t; 4096];
+    let bytes = libc::c_int::try_from(pids.len() * std::mem::size_of::<libc::pid_t>()).unwrap_or(0);
+    // SAFETY: the buffer holds `bytes` bytes; the call writes at most that many.
+    let n = unsafe { libc::proc_listpgrppids(group, pids.as_mut_ptr().cast(), bytes) };
+    pids.truncate(usize::try_from(n).unwrap_or(0).min(pids.len()));
+    pids.retain(|&p| p > 0);
+    pids
+}
+
+/// Process `pid`'s owner, parent, group and state (macOS `proc_pidinfo`, `PROC_PIDTBSDINFO`)
+#[cfg(target_os = "macos")]
+fn bsd_info(pid: libc::pid_t) -> Option<libc::proc_bsdinfo> {
+    // SAFETY: a plain C struct of integers and byte arrays: all zeros is a valid value.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
+    // SAFETY: `info` holds `size` bytes, the most the call writes.
+    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    (n == size).then_some(info)
+}
+
+/// True for a process that has exited and waits to be reaped
+#[cfg(target_os = "macos")]
+fn zombie(pid: libc::pid_t) -> bool {
+    const SZOMB: u32 = 5; // <sys/proc.h>
+    bsd_info(pid).is_none_or(|i| i.pbi_status == SZOMB)
+}
+
+/// Process `pid`'s working folder (macOS `proc_pidinfo`, `PROC_PIDVNODEPATHINFO`)
+#[cfg(target_os = "macos")]
+fn cwd_of(pid: libc::pid_t) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: a plain C struct of integers and byte arrays: all zeros is a valid value.
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_vnodepathinfo>()).ok()?;
+    // SAFETY: `info` holds `size` bytes, the most the call writes.
+    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, (&raw mut info).cast(), size) };
+    if n != size {
+        return None;
+    }
+    let raw: Vec<u8> = info.pvi_cdir.vip_path.iter().flatten().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+    (!raw.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&raw)))
 }
 
 /// True when process `pid` runs Seatbelt's `/usr/bin/sandbox-exec` (Codex starts every command through it; it
@@ -728,10 +830,28 @@ fn is_sandbox_exec(_pid: libc::pid_t) -> bool {
     false
 }
 
+#[cfg(not(target_os = "macos"))]
+fn group_members(_group: libc::pid_t) -> Vec<libc::pid_t> {
+    vec![]
+}
+
+#[cfg(not(target_os = "macos"))]
+fn zombie(_pid: libc::pid_t) -> bool {
+    true
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn orphan_groups(_folder: &Path) -> Vec<libc::pid_t> {
+    vec![]
+}
+
 // ---- the app's record of its folder chats (rule 2) ----
 
 /// Most folder chats kept in the record
 pub const MAX_RECORDED: usize = 10_000;
+
+/// Largest record file read or written (bytes); the oldest chats go first to stay under it
+pub const MAX_RECORD_BYTES: usize = 8 << 20;
 
 /// `(thread id, real folder path)` of every folder chat the app started, in `<app data>/folder-chats/record.json`:
 /// a private folder (0700, this user's, not a link) and a private file (0600). This record, never `thread/list`,
@@ -778,7 +898,7 @@ impl FolderRecord {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
             other => other.map_err(|_| self.unsafe_record())?,
         };
-        if !meta.file_type().is_file() || meta.permissions().mode() & 0o077 != 0 || meta.uid() != crate::codex::user_id() || meta.len() > 8 << 20 {
+        if !meta.file_type().is_file() || meta.permissions().mode() & 0o077 != 0 || meta.uid() != crate::codex::user_id() || meta.len() > MAX_RECORD_BYTES as u64 {
             return Err(self.unsafe_record());
         }
         let text = std::fs::read_to_string(&self.file).map_err(|_| self.unsafe_record())?;
@@ -797,14 +917,21 @@ impl FolderRecord {
         chats.iter().map(entry).collect::<Option<Vec<_>>>().ok_or_else(|| self.unsafe_record())
     }
 
+    fn doc(chats: &[(String, PathBuf)]) -> String {
+        json!({ "version": 1, "chats": chats.iter().map(|(t, f)| json!({ "thread": t, "folder": f })).collect::<Vec<_>>() }).to_string()
+    }
+
     fn write(&self, chats: &[(String, PathBuf)]) -> Result<(), CodexError> {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
-        let doc = json!({ "version": 1, "chats": chats.iter().map(|(t, f)| json!({ "thread": t, "folder": f })).collect::<Vec<_>>() });
+        let doc = Self::doc(chats);
+        if doc.len() > MAX_RECORD_BYTES {
+            return Err(self.unsafe_record()); // never written: it could not be read back
+        }
         let tmp = self.file.with_extension(format!("json.{}.tmp", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
         let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|_| self.unsafe_record())?;
-        let written = out.write_all(doc.to_string().as_bytes()).and_then(|_| out.sync_all()).and_then(|_| std::fs::rename(&tmp, &self.file));
+        let written = out.write_all(doc.as_bytes()).and_then(|_| out.sync_all()).and_then(|_| std::fs::rename(&tmp, &self.file));
         if written.is_err() {
             let _ = std::fs::remove_file(&tmp);
             return Err(self.unsafe_record());
@@ -833,6 +960,10 @@ impl FolderRecord {
         chats.push((thread.to_owned(), folder.to_owned()));
         let over = chats.len().saturating_sub(MAX_RECORDED);
         chats.drain(..over); // the oldest go first
+        while chats.len() > 1 && Self::doc(&chats).len() > MAX_RECORD_BYTES {
+            let drop = (chats.len() / 10).max(1).min(chats.len() - 1); // also the oldest, a tenth at a time
+            chats.drain(..drop);
+        }
         self.write(&chats)
     }
 
@@ -933,7 +1064,7 @@ impl Workspace {
         let get = |n: &str| std::env::var(n).ok();
         let start = |mcp: &Mcp| -> Result<Proc, CodexError> {
             let env = folder_env(get, &mcp.env_vars);
-            let proc = handle.spawn(|| Proc::spawn_with(&self.program, &dir.0, folder_args(self.guard.deny(), mcp), Some(&env)))?;
+            let proc = handle.spawn(|| Proc::spawn_with(&self.program, &dir.0, folder_args(self.guard.deny(), mcp), Some((folder, &env))))?;
             proc.handshake_with(folder_initialize_params(), deadline)?;
             Ok(proc)
         };
@@ -1469,6 +1600,31 @@ mod tests {
     }
 
     #[test]
+    fn the_record_stays_small_enough_to_read_back() {
+        let root = Root::new();
+        let r = FolderRecord::at(&root.0.join("data"));
+        let long = PathBuf::from(format!("/{}", "x".repeat(4000)));
+        let id = |n: usize| format!("01a23c62-33c1-7d61-99f5-{n:012x}");
+        let many: Vec<(String, PathBuf)> = (0..2_500).map(|n| (id(n), long.clone())).collect();
+        assert!(FolderRecord::doc(&many).len() > MAX_RECORD_BYTES);
+        assert!(r.chats().unwrap().is_empty()); // makes the private folder
+        r.write(&many[..1]).unwrap();
+        assert!(r.write(&many).is_err(), "a file that could not be read back is never written");
+        // adding trims the oldest instead
+        let file = root.0.join("data/folder-chats/record.json");
+        // the most entries that fit (every entry is the same size), so one more is too many
+        let per = FolderRecord::doc(&many[..2]).len() - FolderRecord::doc(&many[..1]).len();
+        let full = (MAX_RECORD_BYTES - (FolderRecord::doc(&many[..1]).len() - per)) / per;
+        assert!(FolderRecord::doc(&many[..full]).len() <= MAX_RECORD_BYTES && FolderRecord::doc(&many[..=full]).len() > MAX_RECORD_BYTES);
+        std::fs::write(&file, FolderRecord::doc(&many[..full])).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        r.add(&id(2_499), &long).unwrap();
+        let kept = r.chats().unwrap();
+        assert!(kept.len() < full && kept[0].0 == id(2_499), "the newest stays, the oldest went");
+        assert!(std::fs::metadata(root.0.join("data/folder-chats/record.json")).unwrap().len() <= MAX_RECORD_BYTES as u64);
+    }
+
+    #[test]
     fn the_record_folder_must_be_private() {
         let root = Root::new();
         let dir = root.0.join("data/folder-chats");
@@ -1666,6 +1822,127 @@ mod tests {
             fake.wait_until(|| !group_alive(second));
         });
         drop(turn);
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    /// Runs `text` in a new turn of `chat` on its own thread until the fake's command has started; then `act`, and
+    /// the turn's result
+    #[cfg(target_os = "macos")]
+    fn with_command(chat: &FolderChat, fake: &FolderFake, text: &str, act: impl FnOnce(i32)) -> Result<Vec<String>, CodexError> {
+        std::thread::scope(|s| {
+            let worker = s.spawn(|| {
+                let turn = chat.conversation.turns().begin(1, SHORT).unwrap();
+                chat.conversation.run_with(&turn, text, |_| {}, |_| {})
+            });
+            fake.wait_until(|| fake.command_group().is_some());
+            act(fake.command_group().unwrap());
+            worker.join().unwrap()
+        })
+    }
+
+    /// A shell that exits at once leaves its background job in the group, adopted by launchd: Stop still ends it
+    /// (found in the chat's folder although nobody saw its leader)
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn stop_ends_a_group_whose_leader_exited_first() {
+        let (root, fake) = (Root::new(), FolderFake::new("ok"));
+        let chat = new_chat(&root.workspace(&fake), &root).unwrap();
+        let mut group = 0;
+        let result = with_command(&chat, &fake, "orphan command", |g| {
+            group = g;
+            // the leader is gone and its job lives on, outside Codex's children
+            fake.wait_until(|| !group_members(g).contains(&g) && !group_members(g).is_empty());
+            assert!(orphan_groups(&root.project()).contains(&g), "found in the chat's folder");
+            assert!(!orphan_groups(&root.0.join("project2")).contains(&g), "not another folder's");
+            chat.conversation.stop();
+        });
+        assert_eq!(result, Err(CodexError::Stopped));
+        fake.wait_until(|| !group_alive(group));
+        drop(chat);
+        fake.assert_none_running();
+        assert!(!root.project().join("late").exists());
+    }
+
+    /// A job that left the folder (`cd /`) before its shell exited is still ended: its group was seen while the
+    /// shell ran
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn stop_ends_a_group_seen_earlier_whose_job_left_the_folder() {
+        let (root, fake) = (Root::new(), FolderFake::new("ok"));
+        let chat = new_chat(&root.workspace(&fake), &root).unwrap();
+        let mut group = 0;
+        let result = with_command(&chat, &fake, "tracked command", |g| {
+            group = g;
+            fake.wait_until(|| !group_members(g).contains(&g) && !group_members(g).is_empty()); // the shell exited (0.3 s)
+            assert!(!orphan_groups(&root.project()).contains(&g), "its job is outside the folder now");
+            chat.conversation.stop();
+        });
+        assert_eq!(result, Err(CodexError::Stopped));
+        fake.wait_until(|| !group_alive(group));
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    /// Codex starts another command while the Stop comes in: the stopped turn's end looks again and ends it too
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_command_started_during_stop_is_ended_too() {
+        let (root, fake) = (Root::new(), FolderFake::new("ok"));
+        let chat = new_chat(&root.workspace(&fake), &root).unwrap();
+        let result = with_command(&chat, &fake, "command during stop", |_| chat.conversation.stop());
+        assert_eq!(result, Err(CodexError::Stopped));
+        let (first, second) = (fake.command_group().unwrap(), fake.command_group2().expect("the fake started a second command"));
+        fake.wait_until(|| !group_alive(first) && !group_alive(second));
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    /// A per-turn Stop pauses Codex only while it lists and signals the groups (Lead, 2b): Codex runs again after it
+    /// and answers the next turn
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn stop_pauses_codex_only_briefly() {
+        let (root, fake) = (Root::new(), FolderFake::new("ok"));
+        let chat = new_chat(&root.workspace(&fake), &root).unwrap();
+        let mut group = 0;
+        let result = with_command(&chat, &fake, "slow command", |g| {
+            group = g;
+            chat.conversation.stop();
+        });
+        assert_eq!(result, Err(CodexError::Stopped));
+        fake.wait_until(|| !group_alive(group));
+        const SSTOP: u32 = 4; // <sys/proc.h>
+        let pid = chat.conversation.process_id() as libc::pid_t;
+        assert_ne!(bsd_info(pid).map(|i| i.pbi_status), Some(SSTOP), "Codex was resumed");
+        // the next turn may begin once the Stop's clean-up thread is done (Busy until then)
+        let until = Instant::now() + SHORT;
+        let turn = loop {
+            match chat.conversation.turns().begin(2, SHORT) {
+                Err(CodexError::Busy) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+                other => break other.unwrap(),
+            }
+        };
+        assert!(chat.conversation.run_with(&turn, "hello", |_| {}, |_| {}).is_ok(), "and answers");
+        drop(turn);
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    /// Closing a chat ends a group whose leader exited first, too (the process is paused first, so it starts nothing)
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn closing_ends_a_group_whose_leader_exited_first() {
+        let (root, fake) = (Root::new(), FolderFake::new("ok"));
+        let chat = new_chat(&root.workspace(&fake), &root).unwrap();
+        let mut group = 0;
+        let result = with_command(&chat, &fake, "orphan command", |g| {
+            group = g;
+            fake.wait_until(|| !group_members(g).contains(&g) && !group_members(g).is_empty());
+            chat.conversation.close();
+        });
+        assert!(result.is_err());
+        fake.wait_until(|| !group_alive(group));
         drop(chat);
         fake.assert_none_running();
     }

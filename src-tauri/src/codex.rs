@@ -330,14 +330,14 @@ impl Turns {
     /// S10: ends the commands a folder process runs now, on a thread of their own. Called under the state lock
     /// while this turn runs (or as it ends), so the groups listed are this turn's; [`Turns::begin`] waits for it.
     fn end_commands(&self, proc: &Proc) {
-        let groups = proc.command_groups();
+        let groups = proc.pause_and_term(); // Codex is paused only while they are listed and sent SIGTERM
         if groups.is_empty() {
             return;
         }
         let cleaning = self.cleaning.clone();
         cleaning.fetch_add(1, SeqCst);
         std::thread::spawn(move || {
-            crate::workspace::end_groups(&groups);
+            crate::workspace::finish_groups(&groups);
             cleaning.fetch_sub(1, SeqCst);
         });
     }
@@ -898,6 +898,9 @@ fn check_config(read: &Value) -> Result<Vec<String>, CodexError> {
     Ok(on)
 }
 
+/// How often a folder process's children are looked at for new command groups
+const TRACK_EVERY: Duration = Duration::from_millis(20);
+
 /// The reply to an approval request: always no. Requests we do not know get a JSON-RPC error.
 fn decline(method: &str) -> Result<Value, &'static str> {
     match method {
@@ -970,8 +973,12 @@ type Lanes = Arc<Mutex<HashMap<String, (u64, Sender<Value>)>>>;
 /// When the process ends, every waiting caller and every lane sees its channel close.
 pub(crate) struct Proc {
     child: Arc<std::sync::Mutex<Child>>,
-    /// An S10 folder process: its commands' process groups are killed on Stop, release and quit
-    folder: bool,
+    /// An S10 folder process: the chat's folder. Its commands' process groups are killed on Stop, release and quit
+    folder: Option<PathBuf>,
+    /// An S10 folder process: every command group seen since it started (see [`Proc::command_groups`])
+    groups: Arc<Mutex<std::collections::HashSet<libc::pid_t>>>,
+    /// An S10 folder process: held while Codex is paused; true once it is closing (paused for good)
+    pause: Mutex<bool>,
     /// Lines for the writer thread; taking it out closes Codex's stdin (no other copy exists)
     writer: Arc<Mutex<Option<Sender<String>>>>,
     ids: AtomicU64,
@@ -986,11 +993,11 @@ impl Proc {
         Self::spawn_with(program, cwd, safe_args(user_mcp), None)
     }
 
-    /// Starts `program` with `args` in `cwd`. `env`: `None` keeps this process's environment (text-only chats);
-    /// `Some` starts it with exactly those variables, and marks an S10 folder process.
-    pub(crate) fn spawn_with(program: &str, cwd: &Path, args: Vec<String>, env: Option<&[(String, String)]>) -> Result<Self, CodexError> {
+    /// Starts `program` with `args` in `cwd`. `folder`: `None` for a text-only process (this process's environment);
+    /// `Some((chat folder, variables))` for an S10 folder process, started with exactly those variables.
+    pub(crate) fn spawn_with(program: &str, cwd: &Path, args: Vec<String>, folder: Option<(&Path, &[(String, String)])>) -> Result<Self, CodexError> {
         let mut command = Command::new(program);
-        if let Some(vars) = env {
+        if let Some((_, vars)) = folder {
             command.env_clear().envs(vars.iter().map(|(k, v)| (k, v)));
         }
         let mut child = command
@@ -1052,8 +1059,22 @@ impl Proc {
             routes.lock().unwrap().clear(); // the process is gone: waiting callers see the channel close
             to_lanes.lock().unwrap().clear();
         });
+        let groups: Arc<Mutex<std::collections::HashSet<libc::pid_t>>> = Arc::default();
+        if folder.is_some() {
+            // every command group from the moment it starts, so one whose leader exits first is still known
+            let (seen, gone, pid) = (groups.clone(), dead.clone(), child.id());
+            std::thread::spawn(move || {
+                while !gone.load(SeqCst) {
+                    let found = crate::workspace::command_groups(pid);
+                    if !found.is_empty() {
+                        seen.lock().unwrap().extend(found);
+                    }
+                    std::thread::sleep(TRACK_EVERY);
+                }
+            });
+        }
         let child = Arc::new(std::sync::Mutex::new(child));
-        Ok(Self { child, folder: env.is_some(), writer, ids: AtomicU64::new(0), replies, lanes, dead })
+        Ok(Self { child, folder: folder.map(|(f, _)| f.to_owned()), groups, pause: Mutex::new(false), writer, ids: AtomicU64::new(0), replies, lanes, dead })
     }
 
     /// The process id (for an S10 folder process: the parent of its commands)
@@ -1061,21 +1082,58 @@ impl Proc {
         self.child.lock().map(|c| c.id()).unwrap_or(0)
     }
 
-    /// A folder process: ends every command it is running now and waits for them (up to about 1 s).
-    pub(crate) fn kill_commands(&self) {
-        crate::workspace::end_groups(&self.command_groups());
-    }
-
-    /// A folder process: the process groups of the commands it runs now (see `crate::workspace::command_groups`);
-    /// none for any other process, or once it has ended
+    /// A folder process: the process groups of its commands that are still there (none for any other process):
+    /// - its children now that lead their own group in the sandbox (`crate::workspace::command_groups`)
+    /// - every group seen since it started that still has members, all of them sandboxed (the leader may have
+    ///   exited first, leaving a background job in the group)
+    /// - groups whose leader exited before it was ever seen, left running in the chat's folder
+    ///   (`crate::workspace::orphan_groups`)
     pub(crate) fn command_groups(&self) -> Vec<libc::pid_t> {
-        if self.folder && self.alive() { crate::workspace::command_groups(self.pid()) } else { vec![] }
+        let Some(folder) = &self.folder else { return vec![] };
+        let mut groups: std::collections::HashSet<libc::pid_t> = crate::workspace::orphan_groups(folder).into_iter().collect();
+        if self.alive() {
+            groups.extend(crate::workspace::command_groups(self.pid()));
+        }
+        let mut seen = self.groups.lock().unwrap();
+        seen.retain(|&g| crate::workspace::sandboxed_group(g));
+        groups.extend(seen.iter().copied());
+        groups.into_iter().collect()
     }
 
-    /// Stops the process now (a folder process's commands first) and reaps it.
+    /// Stops the process now and reaps it. A folder process is paused first (it cannot start another command), then
+    /// its commands are ended, then it is killed.
     pub(crate) fn kill(&self) {
-        self.kill_commands();
+        if self.folder.is_some() {
+            let mut closing = self.pause.lock().unwrap(); // waits for a Stop's short pause; none resumes it after this
+            *closing = true;
+            self.signal(libc::SIGSTOP);
+            crate::workspace::end_groups(&self.command_groups());
+        }
         kill_and_reap(&self.child);
+    }
+
+    /// A per-turn Stop of a folder process: Codex is paused while its command groups are listed and sent SIGTERM (so
+    /// it cannot start a command in between), then resumed unless it is closing. Returns the groups signalled; the
+    /// caller gives them 1 s and then SIGKILL ([`crate::workspace::finish_groups`]).
+    fn pause_and_term(&self) -> Vec<libc::pid_t> {
+        let closing = self.pause.lock().unwrap();
+        if *closing {
+            return vec![]; // `kill` ends everything
+        }
+        self.signal(libc::SIGSTOP);
+        let groups = self.command_groups();
+        crate::workspace::term_groups(&groups);
+        self.signal(libc::SIGCONT);
+        groups
+    }
+
+    /// A signal to Codex itself while it runs
+    fn signal(&self, signal: libc::c_int) {
+        let Ok(mut child) = self.child.lock() else { return }; // held: the child is not reaped (its pid not reused) meanwhile
+        if !self.dead.load(SeqCst) && matches!(child.try_wait(), Ok(None)) {
+            // SAFETY: a signal to our own child, not yet reaped; no memory is touched.
+            unsafe { libc::kill(child.id() as libc::pid_t, signal) };
+        }
     }
 
     /// Starts an app-server in `cwd` and checks it: version, sign-in, and the effective config. If the user's Codex
@@ -1222,9 +1280,12 @@ impl Proc {
 }
 
 impl Drop for Proc {
-    /// Always stop the process: close stdin (the app-server exits on EOF), give it a moment, then kill it.
+    /// Always stop the process: close stdin (the app-server exits on EOF), give it a moment, then kill it. A folder
+    /// process is killed at once, after its commands (they would be left running: S10 probe 6).
     fn drop(&mut self) {
-        self.kill_commands(); // before Codex goes: its commands would be left running (S10 probe 6)
+        if self.folder.is_some() {
+            return self.kill();
+        }
         drop(self.writer.lock().unwrap().take());
         let until = Instant::now() + Duration::from_millis(500);
         while Instant::now() < until {

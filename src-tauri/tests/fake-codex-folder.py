@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
-"""Fake S10 folder `codex app-server` for the Rust tests (workspace.rs): JSON-RPC lines on stdin/stdout, no network,
-no model. It reports settings the way Codex 0.169.0 did in docs/probes/s10-*-probe.py, built from the flags it got.
+"""Fake S10 folder `codex app-server` for the Rust tests (workspace.rs): JSON-RPC lines on
+stdin/stdout, no network, no model. Needs Python 3.11 or later (tomllib; macOS's /usr/bin/python3 3.9 is too old). It reports settings the way Codex 0.169.0 did in docs/probes/s10-*-probe.py, built from the flags it got.
 
 FAKE_MODE: ok | mcp | mcp_from_project | sandbox_set | project_layer | feature_on | wrong_profile | no_profile |
 resume_missing | profile_merged | login_shell. FAKE_DIR gets: pids (pid and working folder per start), args and env (names only) of the latest
-start, requests.jsonl (every request), group (the process group of a running "slow command").
+start, requests.jsonl (every request), group (the process group of a running command; group2: one started while
+a Stop comes in).
+
+Turn texts: "do work" (activity, then one request of each kind), "slow command", "orphan command" (its shell exits at once,
+leaving a background job in the group), "tracked command" (the background job leaves the folder, then its shell exits),
+"command during stop" (another command starts as the Stop comes in).
 """
-import json, os, queue, subprocess, sys, threading, tomllib, uuid
+import json, os, queue, subprocess, sys, threading, uuid
+
+assert sys.version_info >= (3, 11), "the fake needs Python 3.11 or later (tomllib)"
+import tomllib  # noqa: E402
 
 mode = os.environ.get("FAKE_MODE", "ok")
 out_dir = os.environ["FAKE_DIR"]
@@ -184,25 +192,37 @@ def work_turn(tid, turn):
     note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "completed", "items": []}})
 
 
-def slow_command(tid, turn):
-    """Starts a real command in a sandbox and its own process group, as Codex does; turn/interrupt ends the
-    turn but leaves the command running (S10 probe 6)."""
-    note(tid, turn, "item/started", {"item": {"type": "commandExecution", "id": "c9", "command": "sleep", "cwd": threads[tid], "status": "inProgress"}})
-    late = os.path.join(threads[tid], "late")
-    child = subprocess.Popen(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/bin/sh", "-c", f"(sleep 30; touch '{late}') & sleep 30"],
+def start_command(tid, script, name="group"):
+    """A real command in a sandbox and its own process group, in the chat's folder, as Codex runs it"""
+    child = subprocess.Popen(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/bin/sh", "-c", script], cwd=threads[tid],
                              env={"CODEX_SANDBOX": "seatbelt", "PATH": "/usr/bin:/bin"},
                              start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    with open(os.path.join(out_dir, "group"), "w") as f:
+    with open(os.path.join(out_dir, name), "w") as f:
         f.write(str(child.pid))
     threading.Thread(target=child.wait, daemon=True).start()  # reaped when killed, so the group really goes
+
+
+def slow_command(tid, turn, kind):
+    """Starts a real command (see `start_command`); turn/interrupt ends the turn but leaves the command running
+    (S10 probe 6)"""
+    note(tid, turn, "item/started", {"item": {"type": "commandExecution", "id": "c9", "command": "sleep", "cwd": threads[tid], "status": "inProgress"}})
+    late = os.path.join(threads[tid], "late")
+    script = {
+        "orphan": f"(sleep 30; touch '{late}') & exit 0",
+        "tracked": f"cd /; (sleep 30; touch '{late}') & sleep 0.3; exit 0",
+    }.get(kind, f"(sleep 30; touch '{late}') & sleep 30")
+    start_command(tid, script)
     while True:
         msg = read()
         if msg.get("method") == "turn/interrupt":
+            if kind == "during_stop":  # Codex starts one more command as the Stop comes in
+                start_command(tid, f"(sleep 30; touch '{late}2') & sleep 30", "group2")
             reply(msg, {})
             note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "interrupted", "items": []}})
             return
 
 
+COMMANDS = {"slow command": "slow", "orphan command": "orphan", "tracked command": "tracked", "command during stop": "during_stop"}
 n = 0
 while True:
     req = read()
@@ -231,8 +251,8 @@ while True:
         n += 1
         tid, turn, text = p["threadId"], f"u{n}", p["input"][0]["text"]
         reply(req, {"turn": {"id": turn, "status": "inProgress", "items": []}})
-        if "slow command" in text:
-            slow_command(tid, turn)
+        if text in COMMANDS:
+            slow_command(tid, turn, COMMANDS[text])
         else:
             work_turn(tid, turn)
     elif method in ("turn/interrupt", "thread/unsubscribe"):

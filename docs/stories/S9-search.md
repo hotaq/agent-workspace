@@ -17,7 +17,7 @@ The field (look and Thai copy from UX/UI, merged by Engineering Lead; the capsul
 - `<input type="search">`, placeholder "ค้นหาแชต", aria-label "ค้นหาแชตจากชื่อ", title "ค้นหาแชต (⌘F)". WebKit's own cancel button is hidden.
 - A clear button × only while there is text, aria-label "ล้างคำค้น": it does what the first Esc does, and focus goes back into the field.
 - A `.sr` line with `role="status"`: "พบ N แชต", or that none was found, said once every page is loaded (not while pages still come).
-- Target ≥ 44 px; the whole capsule (label) is clickable; the focus ring goes round the capsule. No new tokens. No highlight of the matched letters. Exact sizes and spacing: from the mock (above).
+- Target ≥ 32 px (compact sizes, 32 px targets on a Mac with a mouse: Engineering Lead, 2026-12-04); the whole capsule (label) is clickable; the focus ring goes round the capsule. No new tokens. No highlight of the matched letters. Exact sizes and spacing: from the mock (above).
 
 ## One new chat at a time (Engineering Lead, 2026-12-04)
 With no temporary rows, one row ("✎ แชตใหม่") stands for the new chat Codex has not saved yet, so there is at most one such chat:
@@ -67,7 +67,7 @@ Seven saved threads in an empty temp folder (deleted after), searched with `thre
 - [ ] ⌘F, Esc (clear, then back to the box; the drawer closes at ≤ 560 px), ×, Enter, ↓ as above; Esc in the field never sends `chat_stop`.
 - [ ] Loading, no-match and search-failed lines with the copy above (no "ไม่พบ" before every page is loaded); `role="status"` count; empty group headings hidden; the ✎ row never filtered.
 - [ ] Seeded web test (S8 harness): random typing and clearing mixed with S8 events; property: the rows shown are always the matching subset of what a full list would show, marks unchanged, nothing typed in any chat's box changes.
-- [ ] e2e at 1200 and 420 px: field ≥ 44 px high as a target, ≥ 12 px from +, the row does not wrap; screenshots of empty, typing, results, no match.
+- [ ] e2e at 1200 and 420 px: field ≥ 32 px high as a target (Engineering Lead, 2026-12-04), the bottom bar (✎ แชตใหม่ ⌘N, 🔍, or the field with ×) does not wrap; screenshots of empty, typing, results, no match.
 - [ ] Numbers in the code PR: JS and CSS size against `main`; time to load every page on the fake with 120 chats and on the owner's real list (the number of chats only, never titles). Over 1,000 chats or over 2 s: tell Engineering Lead first.
 
 ## Out of scope

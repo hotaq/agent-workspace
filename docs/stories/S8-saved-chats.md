@@ -60,7 +60,7 @@ Chats are saved on this Mac. A list on the left shows past chats; clicking one o
   - The header status is the open chat's status.
 - [ ] **Order table first:** the story's Logic notes hold a full table of events × chats (start, delta, done, error, stop, steer, queue, switch, resume, Codex dies) before code. A seeded test replays random event orders across 2–3 chats from round 1: 250 orders in CI and many more on the Mac.
 - [ ] The intro line changes to "แชตนี้บันทึกไว้ในเครื่อง ปิดแอปแล้วเปิดกลับมาคุยต่อได้"; the empty list says "ยังไม่มีแชตที่บันทึก แชตใหม่จะขึ้นที่นี่หลังส่งข้อความแรก".
-- [ ] e2e (WebKit) layout checks for the list and the drawer at 1200 and 420 px: rows at least 44 px high, the chat column still at most 680 px, and the drawer does not cover the box when closed.
+- [ ] e2e (WebKit) layout checks for the list and the drawer at 1200 and 420 px: rows at least 32 px high (was 44; compact sizes, 32 px targets on a Mac with a mouse: Engineering Lead, 2026-12-04), the chat column still at most 680 px, and the drawer does not cover the box when closed.
 - [ ] The PR lists:
   - JS and app size change, CI times and memory with 1 vs 3 chats open.
   - Before/after screenshots at 1200 and 420 px from a real run on real Codex (example prompts).

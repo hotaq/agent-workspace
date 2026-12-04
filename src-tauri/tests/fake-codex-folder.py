@@ -1,12 +1,22 @@
 #!/usr/bin/env python3
-"""Fake S10 folder `codex app-server` for the Rust tests (workspace.rs): JSON-RPC lines on stdin/stdout, no network,
-no model. It reports settings the way Codex 0.169.0 did in docs/probes/s10-*-probe.py, built from the flags it got.
+"""Fake S10 folder `codex app-server` for the Rust tests (workspace.rs, approvals and chat.rs): JSON-RPC lines on
+stdin/stdout, no network, no model. Needs Python 3.11 or later (tomllib; macOS's /usr/bin/python3 3.9 is too old). It reports settings the way Codex 0.169.0 did in docs/probes/s10-*-probe.py, built from the flags it got.
 
 FAKE_MODE: ok | mcp | mcp_from_project | sandbox_set | project_layer | feature_on | wrong_profile | no_profile |
 resume_missing | profile_merged | login_shell. FAKE_DIR gets: pids (pid and working folder per start), args and env (names only) of the latest
-start, requests.jsonl (every request), group (the process group of a running "slow command").
+start, requests.jsonl (every request), group (the process group of a running command; group2: one started while
+a Stop comes in).
+
+Turn texts: "do work" (activity, then one request of each kind), "ask files <path>" (cards: a scoped write of
+<path> twice, an MCP call twice, an apply_patch of <path>), "late request" (requests after the turn ended), "report late",
+"slow command", "orphan command" (its shell exits at once,
+leaving a background job in the group), "tracked command" (the background job leaves the folder, then its shell exits),
+"command during stop" (another command starts as the Stop comes in).
 """
-import json, os, queue, subprocess, sys, threading, tomllib, uuid
+import json, os, queue, subprocess, sys, threading, uuid
+
+assert sys.version_info >= (3, 11), "the fake needs Python 3.11 or later (tomllib)"
+import tomllib  # noqa: E402
 
 mode = os.environ.get("FAKE_MODE", "ok")
 out_dir = os.environ["FAKE_DIR"]
@@ -63,6 +73,20 @@ def ask(rid, method, params):
         if msg.get("id") == rid and "method" not in msg:
             return msg.get("result")
         waiting.append(msg)
+
+
+def collect(ids):
+    """The client's results to the server requests `ids`, in that order (sent together, answered in any order)"""
+    got = {}
+    while len(got) < len(ids):
+        msg = inbox.get()
+        if msg is None:
+            os._exit(0)
+        if msg.get("id") in ids and "method" not in msg:
+            got[msg["id"]] = msg.get("result")
+        else:
+            waiting.append(msg)
+    return [got[i] for i in ids]
 
 
 def reply(req, result):
@@ -184,25 +208,87 @@ def work_turn(tid, turn):
     note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "completed", "items": []}})
 
 
-def slow_command(tid, turn):
-    """Starts a real command in a sandbox and its own process group, as Codex does; turn/interrupt ends the
-    turn but leaves the command running (S10 probe 6)."""
-    note(tid, turn, "item/started", {"item": {"type": "commandExecution", "id": "c9", "command": "sleep", "cwd": threads[tid], "status": "inProgress"}})
-    late = os.path.join(threads[tid], "late")
-    child = subprocess.Popen(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/bin/sh", "-c", f"(sleep 30; touch '{late}') & sleep 30"],
+def ask_files(tid, turn, path):
+    """Cards: a scoped write of `path` (asked twice: "Allow for this chat" answers the second), an MCP call (twice),
+    four requests that must be declined with no card, and an apply_patch of `path` after its fileChange item; the answer reports what came back to each"""
+    base = {"threadId": tid, "turnId": turn}
+    perms = {"network": {"enabled": True}, "fileSystem": {"read": None, "write": [path], "entries": [{"path": {"type": "path", "path": path}, "access": "write"}]}}
+    got = []
+    for n in (1, 2):
+        got.append(ask(200 + n, "item/permissions/requestApproval", dict(base, itemId=f"exec-{n}", environmentId="local", startedAtMs=0, cwd=threads[tid], reason="write it", permissions=perms)))
+    meta = {"codex_approval_kind": "mcp_tool_call", "tool_name": "echo", "tool_params": {"text": "hi"}}
+    for n in (1, 2):
+        got.append(ask(210 + n, "mcpServer/elicitation/request", dict(base, serverName="demo", mode="form", message="Allow?", requestedSchema={"type": "object", "properties": {}}, _meta=meta)))
+    # never a card (Security 2b): a command approval, a request Codex may add later, a URL prompt, a prompt that is no tool call
+    form = dict(base, serverName="demo", message="Allow?", requestedSchema={"type": "object", "properties": {}})
+    got.append({"command": ask(230, "item/commandExecution/requestApproval", dict(base, itemId="c9", command="curl https://example.com", cwd=threads[tid], reason="net")),
+                "unknown": ask(231, "item/tool/requestUserInput", dict(base, itemId="u1", questions=[])),
+                "url": ask(232, "mcpServer/elicitation/request", dict(base, serverName="demo", mode="url", message="Open", url="https://example.com", elicitationId="e1")),
+                "plain": ask(233, "mcpServer/elicitation/request", dict(form, mode="form", _meta=None))})
+    change = {"type": "fileChange", "id": "f7", "status": "inProgress", "changes": [{"path": path, "kind": {"type": "add"}, "diff": "+x\n"}]}
+    note(tid, turn, "item/started", {"item": change})
+    got.append(ask(220, "item/fileChange/requestApproval", dict(base, itemId="f7", startedAtMs=0, reason="patch", grantRoot=None)))
+    note(tid, turn, "item/completed", {"item": {"type": "agentMessage", "id": "a2", "text": json.dumps(got, separators=(",", ":"))}})
+    note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "completed", "items": []}})
+
+
+late = []
+
+
+def late_requests(tid, turn):
+    """The turn ends, then requests of it come: a scoped write and an MCP prompt with no turn id (answers kept for
+    "report late")"""
+    note(tid, turn, "item/completed", {"item": {"type": "agentMessage", "id": "a4", "text": "done"}})
+    note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "completed", "items": []}})
+    perms = {"network": None, "fileSystem": {"read": None, "write": None, "entries": [{"path": {"type": "path", "path": os.path.join(threads[tid], "late.txt")}, "access": "write"}]}}
+    send({"id": 300, "method": "item/permissions/requestApproval", "params": {"threadId": tid, "turnId": turn, "itemId": "exec-9", "environmentId": "local",
+                                                                              "startedAtMs": 0, "cwd": threads[tid], "reason": "late", "permissions": perms}})
+    send({"id": 301, "method": "mcpServer/elicitation/request", "params": {"threadId": tid, "turnId": None, "serverName": "demo", "mode": "form", "message": "Allow?",
+                                                                            "requestedSchema": {"type": "object", "properties": {}},
+                                                                            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": "echo", "tool_params": {}}}})
+    late.extend(collect([300, 301]))
+
+
+def report_late(tid, turn):
+    """A scoped write with no turn id during this turn, then the answers to every late request"""
+    perms = {"network": None, "fileSystem": {"read": None, "write": None, "entries": [{"path": {"type": "path", "path": os.path.join(threads[tid], "x.txt")}, "access": "write"}]}}
+    late.append(ask(302, "item/permissions/requestApproval", {"threadId": tid, "turnId": None, "itemId": "exec-8", "environmentId": "local", "startedAtMs": 0,
+                                                              "cwd": threads[tid], "reason": "no turn", "permissions": perms}))
+    note(tid, turn, "item/completed", {"item": {"type": "agentMessage", "id": "a3", "text": json.dumps(late, separators=(",", ":"))}})
+    note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "completed", "items": []}})
+
+
+def start_command(tid, script, name="group"):
+    """A real command in a sandbox and its own process group, in the chat's folder, as Codex runs it"""
+    child = subprocess.Popen(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/bin/sh", "-c", script], cwd=threads[tid],
                              env={"CODEX_SANDBOX": "seatbelt", "PATH": "/usr/bin:/bin"},
                              start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    with open(os.path.join(out_dir, "group"), "w") as f:
+    with open(os.path.join(out_dir, name), "w") as f:
         f.write(str(child.pid))
     threading.Thread(target=child.wait, daemon=True).start()  # reaped when killed, so the group really goes
+
+
+def slow_command(tid, turn, kind):
+    """Starts a real command (see `start_command`); turn/interrupt ends the turn but leaves the command running
+    (S10 probe 6)"""
+    note(tid, turn, "item/started", {"item": {"type": "commandExecution", "id": "c9", "command": "sleep", "cwd": threads[tid], "status": "inProgress"}})
+    late = os.path.join(threads[tid], "late")
+    script = {
+        "orphan": f"(sleep 30; touch '{late}') & exit 0",
+        "tracked": f"cd /; (sleep 30; touch '{late}') & sleep 0.3; exit 0",
+    }.get(kind, f"(sleep 30; touch '{late}') & sleep 30")
+    start_command(tid, script)
     while True:
         msg = read()
         if msg.get("method") == "turn/interrupt":
+            if kind == "during_stop":  # Codex starts one more command as the Stop comes in
+                start_command(tid, f"(sleep 30; touch '{late}2') & sleep 30", "group2")
             reply(msg, {})
             note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "interrupted", "items": []}})
             return
 
 
+COMMANDS = {"slow command": "slow", "orphan command": "orphan", "tracked command": "tracked", "command during stop": "during_stop"}
 n = 0
 while True:
     req = read()
@@ -231,10 +317,18 @@ while True:
         n += 1
         tid, turn, text = p["threadId"], f"u{n}", p["input"][0]["text"]
         reply(req, {"turn": {"id": turn, "status": "inProgress", "items": []}})
-        if "slow command" in text:
-            slow_command(tid, turn)
+        if text.startswith("ask files "):
+            ask_files(tid, turn, text[len("ask files "):])
+        elif text == "late request":
+            late_requests(tid, turn)
+        elif text == "report late":
+            report_late(tid, turn)
+        elif text in COMMANDS:
+            slow_command(tid, turn, COMMANDS[text])
         else:
             work_turn(tid, turn)
+    elif method == "thread/turns/list":
+        reply(req, {"data": [], "nextCursor": None})
     elif method in ("turn/interrupt", "thread/unsubscribe"):
         reply(req, {})
     elif "id" in req and method:

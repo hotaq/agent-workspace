@@ -305,7 +305,9 @@ Setup:
 
 ## PRs (FLOW 6E, by layer)
 1. Probe + results in this story (Dev 2). Docs: CI + Engineering Lead.
-2. Engine (Rust): folder per chat, settings, approval requests forwarded instead of declined, activity events. CI + Tester + Security.
+2. Engine (Rust), in two PRs (Engineering Lead, 2026-12-05):
+   - 2a: the folder process per chat, its settings and checks, rule 8's filter, activity events, Stop, the folder-chat record; every request still declined. CI + Tester + Security.
+   - 2b: chat commands for folder chats, approvals forwarded with rules 8–10, the 300 s timeout. CI + Tester + Security.
 3. Screens: folder picker, activity items, approval card. UX/UI shows the owner 2–3 directions before code (skill `ui-direction-review-with-owner`); Dev 2 does the logic, UX/UI the look. CI + Tester + UX/UI.
 
 ## Out of scope
@@ -348,3 +350,4 @@ Setup:
 - 2026-12-05: probe on real Codex 0.169.0 (Dev 2). The profile blocks secrets. Needs a decision: command Allow means no sandbox, and network requests can't be told apart. Stop doesn't kill the command. `code_mode_host` on and `unified_exec` off are required.
 - 2026-12-05: follow-up probe of Codex's scoped permission requests (Dev 2). An exact-path grant for one turn keeps the sandbox, and it's gone next turn. A network grant opens every host. Recommendation: cards for scoped grants + apply_patch + MCP; unsandboxed command requests declined with no card; developer instructions so Codex asks scoped first.
 - 2026-12-05: Security approved scoped grants with conditions (rules 7–10). Probe 8 (Dev 2): granular rejects escalations inside Codex and keeps scoped asks; with the instructions Codex asks scoped 3 of 3 times, and apply_patch outside becomes a grant. `.env` globs block read and write. Session grants end at restart. developerInstructions survive resume and can't be replaced there. `exec_permission_approvals` stays off.
+- 2026-12-05: engine PR 2a (Dev 2): the folder process, its checks, rule 8's filter, activity, Stop and the folder-chat record in `src-tauri/src/workspace.rs`; approvals still all declined until PR 2b. Real Codex 0.169.0: the settings pass every check, Stop kills a sandboxed command, and `.env` files 1–9 folders deep stay blocked without `glob_scan_max_depth`.

@@ -1,0 +1,1389 @@
+//! S10: Codex works in a folder the owner picked (the engine, PR 2a; docs/stories/S10-work-folder.md).
+//!
+//! Each folder chat gets its own `codex app-server` (never the text-only one), started from a private empty folder
+//! with only the core environment variables, and with Codex's own barrier on (Security rules 1, 7 and 9):
+//! - the filesystem permission profile `aw_folder`: writes only in the chat's folder, the secret folders and `.env`
+//!   files denied, no network
+//! - approval policy `granular`: Codex itself rejects every request to run outside the sandbox and keeps only scoped
+//!   permission requests and MCP tool prompts
+//! - only `request_permissions_tool` turned on among the permission features; the rest of block 6 and more off
+//!
+//! Every setting is read back (`config/read` from the private folder, then from the chat's folder) and every thread
+//! reply is checked; anything else stops the chat before a turn (fail closed). Until PR 2b forwards approvals, every
+//! request is declined and every scoped permission request gets nothing ([`crate::codex`]'s `decline`).
+//!
+//! Also here: [`Guard`] (rule 8, the path filter every grant goes through), [`Activity`] (what a turn did, as plain
+//! text), [`kill_command_groups`] (Stop ends a running command) and [`FolderRecord`] (which folder chats are the app's).
+
+use crate::codex::{initialize_params, valid_id, CodexError, Conversation, Proc, StartHandle, Turns, WorkDir};
+use crate::folder::{check_folder, FolderRefusal};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The permission profile every folder chat runs with
+pub const PROFILE: &str = "aw_folder";
+
+/// Features turned off in a folder process (`config/read` must report each `false`): the text-only list without
+/// `shell_tool` and `code_mode_host` (commands, apply_patch and MCP need them), every block-6 feature of 0.169.0 except
+/// `request_permissions_tool` (rule 7), and `goals`, `skill_search`, `workspace_dependencies`, `sleep_tool` (rule 9).
+pub const FEATURES_OFF: [&str; 53] = [
+    // the app's text-only list (codex.rs) minus shell_tool and code_mode_host
+    "hooks", "unified_exec", "shell_snapshot", "browser_use", "browser_use_external", "computer_use", "in_app_browser",
+    "image_generation", "plugins", "remote_plugin", "apps", "tool_suggest", "memories",
+    // block 6 (rule 6) as named by Codex 0.169.0's experimentalFeature/list
+    "agent_message_board", "agent_message_board_mcp", "auth_elicitation", "code_mode", "code_mode_buffered_exec",
+    "code_mode_host_grpc", "code_mode_host_output_truncation", "code_mode_interrupt", "code_mode_only",
+    "code_mode_only_strict_3p_tools", "code_mode_prewarm", "code_mode_tool_description_first", "code_mode_tool_search",
+    "daemon_auto_start", "enable_fanout", "enable_mcp_apps", "exec_permission_approvals", "external_agent_memory_import",
+    "guardian_approval", "js_repl", "js_repl_tools_only", "multi_agent", "multi_agent_mode", "multi_agent_v2",
+    "multi_agent_v2_dynamic_tools", "network_proxy", "realtime_conversation", "remote_control", "request_rule",
+    "respect_system_proxy", "shell_snapshot_v2", "shell_zsh_fork", "skill_mcp_dependency_install",
+    "system_proxy_fallback", "unified_exec_zsh_fork", "worktrees",
+    // rule 9
+    "goals", "skill_search", "workspace_dependencies", "sleep_tool",
+];
+
+/// The one permission feature turned on (rule 7); `config/read` must report it `true`
+pub const FEATURE_ON: &str = "request_permissions_tool";
+
+/// Denied in the profile and never granted, under the account's home folder (rules 1 and 9)
+pub const HOME_DENY: [&str; 18] = [
+    ".ssh", ".codex", ".aws", ".gnupg", ".kube", ".config", "Library", ".docker", ".npmrc", ".netrc", ".pypirc",
+    ".git-credentials", ".claude", ".gemini", ".agents", ".password-store", ".1password", ".local",
+];
+
+/// Environment variables a folder process keeps (everything else is dropped); MCP servers add the names they declare
+const CORE_ENV: [&str; 10] = ["HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "CODEX_HOME"];
+
+/// Told to Codex at `thread/start` (it survives `thread/resume`, which cannot replace it: S10 probe 8)
+const INSTRUCTIONS: &str = "Commands run in a sandbox: writes only inside the working folder, no network. Never ask to \
+run a command outside the sandbox (that is always declined). When you need more, ask with the permission request tool \
+for exactly the files you need (read or write); network is never granted.";
+
+/// The approval policy of every folder chat (rule 7)
+pub fn granular() -> Value {
+    json!({ "granular": { "sandbox_approval": false, "rules": false, "skill_approval": false, "request_permissions": true, "mcp_elicitations": true } })
+}
+
+/// A TOML basic string (quotes, backslashes and control characters escaped)
+fn toml_str(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 || c == '\u{7f}' => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The `-c` value of the profile: `:workspace` (the chat's folder writable), temp folders read-only, `deny` denied,
+/// `.env` files denied anywhere in the folder, no network. No `glob_scan_max_depth`: the default reaches deeper
+/// (Security, #68).
+fn profile_toml(deny: &[PathBuf]) -> String {
+    let mut fs = vec![r#"":tmpdir"="read""#.to_owned(), r#"":slash_tmp"="read""#.to_owned()];
+    fs.extend(deny.iter().map(|p| format!("{}=\"deny\"", toml_str(&p.to_string_lossy()))));
+    fs.push(r#"":workspace_roots"={"."="write", "**/*.env"="deny", "**/*.env.*"="deny"}"#.to_owned());
+    format!("permissions={{{PROFILE}={{extends=\":workspace\", filesystem={{{}}}, network={{enabled=false}}}}}}", fs.join(", "))
+}
+
+/// Command line of a folder process. `mcp`: the user's MCP servers, each forced to ask before every tool call (rule 5).
+fn folder_args(deny: &[PathBuf], mcp: &[String]) -> Vec<String> {
+    let mut args: Vec<String> = ["app-server", "--listen", "stdio://"].map(String::from).to_vec();
+    for feature in FEATURES_OFF {
+        args.extend(["--disable".into(), feature.into()]);
+    }
+    let mut settings: Vec<String> = [
+        "approval_policy={granular={sandbox_approval=false, rules=false, skill_approval=false, request_permissions=true, mcp_elicitations=true}}",
+        "approvals_reviewer=\"user\"", "web_search=\"cached\"", "project_doc_max_bytes=0", "allow_symlinked_codex_home=false",
+        "shell_environment_policy.inherit=\"core\"", "sandbox_workspace_write.network_access=false",
+        "sandbox_workspace_write.writable_roots=[]", "sandbox_workspace_write.exclude_slash_tmp=true",
+        "sandbox_workspace_write.exclude_tmpdir_env_var=true", "notify=[]", "hooks={}", "allow_login_shell=false",
+        "history.persistence=\"none\"", "check_for_update_on_startup=false",
+    ]
+    .map(String::from)
+    .to_vec();
+    settings.push(format!("features.{FEATURE_ON}=true"));
+    settings.push(format!("default_permissions=\"{PROFILE}\""));
+    settings.push(profile_toml(deny));
+    settings.extend(mcp.iter().map(|name| format!("mcp_servers.{name}.default_tools_approval_mode=\"prompt\"")));
+    for setting in settings {
+        args.extend(["-c".into(), setting]);
+    }
+    args
+}
+
+/// A plain environment variable name (`A-Z a-z 0-9 _`, not starting with a digit)
+fn env_name(name: &str) -> bool {
+    !name.is_empty() && !name.as_bytes()[0].is_ascii_digit() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// The environment of a folder process: [`CORE_ENV`] and the variables the user's MCP servers declare (`env_vars`),
+/// each only if set here. `get` reads this process's environment.
+fn folder_env(get: impl Fn(&str) -> Option<String>, declared: &[String]) -> Vec<(String, String)> {
+    let mut names: Vec<&str> = CORE_ENV.to_vec();
+    names.extend(declared.iter().map(String::as_str).filter(|n| env_name(n)));
+    let mut seen = HashSet::new();
+    names.into_iter().filter(|n| seen.insert(*n)).filter_map(|n| get(n).map(|v| (n.to_owned(), v))).collect()
+}
+
+/// The user's MCP servers a folder process sees, and the environment variables they declare
+#[derive(Debug, Default, PartialEq)]
+struct Mcp {
+    names: Vec<String>,
+    env_vars: Vec<String>,
+}
+
+/// Checks a folder process's `config/read` (with `includeLayers`): every forced setting, the features, no
+/// `sandbox_mode` anywhere (it would switch the profile off), no enabled project layer, and MCP servers only from the
+/// user's own config. `forced`: the MCP servers already forced to `prompt` (`None` on the first read, which only
+/// collects them).
+fn check_folder_config(read: &Value, forced: Option<&[String]>) -> Result<Mcp, CodexError> {
+    let config = read["config"].as_object().ok_or(CodexError::Protocol("config/read without a config object"))?;
+    let get = |key: &str| config.get(key).unwrap_or(&Value::Null);
+    if !get("sandbox_mode").is_null() {
+        return Err(CodexError::Unsafe("a Codex config sets sandbox_mode, which turns the folder protection off: remove it to use folder chats"));
+    }
+    let sww = get("sandbox_workspace_write");
+    let forced_ok = get("approval_policy") == &granular()
+        && get("approvals_reviewer") == "user"
+        && get("web_search") == "cached"
+        && get("project_doc_max_bytes") == 0
+        && get("allow_symlinked_codex_home") == false
+        && get("shell_environment_policy")["inherit"] == "core"
+        && get("default_permissions") == PROFILE
+        && sww["network_access"] == false
+        && sww["writable_roots"] == json!([])
+        && sww["exclude_slash_tmp"] == true
+        && sww["exclude_tmpdir_env_var"] == true;
+    if !forced_ok {
+        return Err(CodexError::Unsafe("Codex did not take the folder chat settings"));
+    }
+    let features = get("features").as_object().ok_or(CodexError::Protocol("config without features"))?;
+    if FEATURES_OFF.iter().any(|f| features.get(*f) != Some(&json!(false))) || features.get(FEATURE_ON) != Some(&json!(true)) {
+        return Err(CodexError::Unsafe("a Codex feature could not be set for folder chats"));
+    }
+    for layer in read["layers"].as_array().ok_or(CodexError::Protocol("config/read without layers"))? {
+        if layer["name"]["type"] == "project" && layer["disabledReason"].as_str().is_none_or(str::is_empty) {
+            return Err(CodexError::Unsafe("a project's .codex config would apply to this folder"));
+        }
+    }
+    let servers = match get("mcp_servers") {
+        Value::Null => return Ok(Mcp::default()),
+        Value::Object(servers) => servers,
+        _ => return Err(CodexError::Protocol("mcp_servers is not a table")),
+    };
+    let mut mcp = Mcp::default();
+    for (name, server) in servers {
+        let server = server.as_object().ok_or(CodexError::Protocol("an MCP server entry is not a table"))?;
+        if server.get("enabled") == Some(&json!(false)) {
+            continue;
+        }
+        if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return Err(CodexError::Unsafe("an MCP server name in the Codex config cannot be set from the command line"));
+        }
+        let from_user = ["command", "url"].iter().any(|k| read["origins"][format!("mcp_servers.{name}.{k}")]["name"]["type"] == "user");
+        if !from_user {
+            return Err(CodexError::Unsafe("an MCP server comes from somewhere other than your own Codex config"));
+        }
+        if let Some(forced) = forced
+            && (!forced.contains(name) || server.get("default_tools_approval_mode") != Some(&json!("prompt")))
+        {
+            return Err(CodexError::Unsafe("an MCP server would run tools without asking"));
+        }
+        mcp.names.push(name.clone());
+        let declared = server.get("env_vars").and_then(Value::as_array).into_iter().flatten();
+        mcp.env_vars.extend(declared.filter_map(|v| v.as_str().or_else(|| v["name"].as_str())).map(str::to_owned));
+    }
+    mcp.names.sort();
+    Ok(mcp)
+}
+
+/// Unix seconds → "2026-12-02 10:05" (UTC)
+fn utc_now() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let (days, rem) = ((secs / 86_400) as i64, secs % 86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02} {:02}:{:02}", rem / 3_600, rem % 3_600 / 60)
+}
+
+fn folder_initialize_params() -> Value {
+    let mut p = initialize_params();
+    p["capabilities"] = json!({ "experimentalApi": true }); // thread replies carry activePermissionProfile only then
+    p
+}
+
+/// `thread/start` of a folder chat: no `sandbox` (it would switch the profile off), the granular policy, a saved chat
+fn thread_start_params(folder: &Path) -> Value {
+    json!({
+        "cwd": folder,
+        "approvalPolicy": granular(),
+        "approvalsReviewer": "user",
+        "ephemeral": false,
+        "developerInstructions": format!("The current time is {} UTC. {INSTRUCTIONS}", utc_now()),
+    })
+}
+
+/// `thread/resume` of a folder chat: the same settings again, no instructions (they are kept from the start)
+fn thread_resume_params(id: &str, folder: &Path) -> Value {
+    json!({ "threadId": id, "cwd": folder, "approvalPolicy": granular(), "approvalsReviewer": "user", "excludeTurns": true })
+}
+
+/// A folder thread's reply must show our profile, policy, reviewer and folder
+fn check_effective(reply: &Value, folder: &Path) -> Result<(), CodexError> {
+    let here = reply["cwd"].as_str().and_then(|c| std::fs::canonicalize(c).ok());
+    let ok = reply["activePermissionProfile"]["id"] == PROFILE
+        && reply["approvalPolicy"] == granular()
+        && reply["approvalsReviewer"] == "user"
+        && here.is_some()
+        && here == std::fs::canonicalize(folder).ok();
+    if !ok {
+        return Err(CodexError::Unsafe("Codex did not take the folder chat settings for this chat"));
+    }
+    Ok(())
+}
+
+// ---- rule 8: the path filter ----
+
+/// Read or write, as a grant asks
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Access {
+    Read,
+    Write,
+}
+
+/// One path that passed [`Guard::path`]: its real path, built by us
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
+pub struct Grant {
+    pub path: PathBuf,
+    pub access: Access,
+}
+
+type Checker = Box<dyn Fn(&Path) -> Result<PathBuf, FolderRefusal> + Send + Sync>;
+
+/// Security rule 8: no path reaches Codex unless it passes here (a grant beneath a denied path can open it).
+pub struct Guard {
+    /// `check_folder` (rule 3), giving the folder's real path
+    check: Checker,
+    /// The profile's deny list, real paths where they exist
+    deny: Vec<PathBuf>,
+}
+
+impl Guard {
+    /// The app's guard: `check_folder` with the app's data and chats folders, and the deny list under the account's home
+    pub fn new(app_data: &Path, chats: &Path) -> Result<Self, CodexError> {
+        let home = crate::folder::account_home(crate::codex::user_id()).ok_or(CodexError::Unsafe("the home folder could not be found"))?;
+        let (data, chat_dir) = (app_data.to_owned(), chats.to_owned());
+        let check: Checker = Box::new(move |p| check_folder(p, &data, &chat_dir).map(|f| f.as_path().to_owned()));
+        Ok(Self::with(check, &home, app_data))
+    }
+
+    fn with(check: Checker, home: &Path, app_data: &Path) -> Self {
+        let mut deny: Vec<PathBuf> = HOME_DENY.iter().map(|d| home.join(d)).collect();
+        deny.push(app_data.to_owned());
+        let deny = deny.into_iter().map(|p| std::fs::canonicalize(&p).unwrap_or(p)).collect();
+        Self { check, deny }
+    }
+
+    /// The deny list (for the profile)
+    pub fn deny(&self) -> &[PathBuf] {
+        &self.deny
+    }
+
+    /// A chat's folder (rule 3), as its real path
+    pub fn folder(&self, path: &Path) -> Result<PathBuf, FolderRefusal> {
+        (self.check)(path)
+    }
+
+    /// One path Codex asked for, or `None`. It must be absolute and plain (no `.` or `..`), with no symbolic link
+    /// anywhere on it, and name a file: an existing regular file, or a new one in an existing folder. Folders are never
+    /// granted (a folder grant would open its `.git` and `.env` files). The file's folder must pass `check_folder`, and
+    /// the file must not be or lie under the deny list, a `.git`, `.codex` or `.agents` folder, or be a `.env` file.
+    /// The answer is built from the real folder path and the file name.
+    pub fn path(&self, raw: &str, access: Access) -> Option<Grant> {
+        let path = Path::new(raw);
+        // checked on the text: Path drops "." and doubled or trailing slashes before anyone sees them
+        let plain = raw.strip_prefix('/').is_some_and(|rest| rest.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != ".."));
+        if !plain || path.components().any(|c| !matches!(c, Component::RootDir | Component::Normal(_))) {
+            return None;
+        }
+        let name = path.file_name()?;
+        let parent = path.parent()?;
+        let mut at = PathBuf::new();
+        for part in parent.components() {
+            at.push(part);
+            if std::fs::symlink_metadata(&at).ok()?.file_type().is_symlink() {
+                return None;
+            }
+        }
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_file() => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return None, // a folder, a link or anything else
+        }
+        let folder = (self.check)(parent).ok()?;
+        let real = folder.join(name);
+        real.to_str()?; // the answer is JSON text
+        let banned = |n: &str| [".git", ".codex", ".agents"].contains(&n) || n == ".env" || n.ends_with(".env") || n.contains(".env.");
+        if real.components().any(|c| banned(&c.as_os_str().to_string_lossy())) || self.deny.iter().any(|d| real.starts_with(d) || d.starts_with(&real)) {
+            return None;
+        }
+        Some(Grant { path: real, access })
+    }
+
+    /// The grants of a permission request (`permissions` of `item/permissions/requestApproval`, or a command's
+    /// `additionalPermissions`): only `fileSystem.entries` of type `path` with access `read` or `write`, each through
+    /// [`Guard::path`]. Globs, special entries, `globScanMaxDepth`, the legacy `read`/`write` lists and network are
+    /// never granted.
+    pub fn grants(&self, permissions: &Value) -> Vec<Grant> {
+        let mut out: Vec<Grant> = vec![];
+        for entry in permissions["fileSystem"]["entries"].as_array().into_iter().flatten() {
+            let access = match entry["access"].as_str() {
+                Some("read") => Access::Read,
+                Some("write") => Access::Write,
+                _ => continue,
+            };
+            if entry["path"]["type"] != "path" {
+                continue;
+            }
+            if let Some(grant) = entry["path"]["path"].as_str().and_then(|p| self.path(p, access))
+                && !out.contains(&grant)
+            {
+                out.push(grant);
+            }
+        }
+        out
+    }
+
+    /// The paths of an apply_patch request (`changes[].path` of the matching `fileChange` item), all through
+    /// [`Guard::path`] for write; `None` when any fails (then the request is declined). `grantRoot` is never used.
+    pub fn patch(&self, changes: &Value) -> Option<Vec<PathBuf>> {
+        let changes = changes.as_array().filter(|c| !c.is_empty())?;
+        changes.iter().map(|c| c["path"].as_str().and_then(|p| self.path(p, Access::Write)).map(|g| g.path)).collect()
+    }
+}
+
+/// The answer to a scoped permission request: exactly `grants`, for this turn only (an empty list grants nothing)
+pub fn grant_answer(grants: &[Grant]) -> Value {
+    if grants.is_empty() {
+        return json!({ "permissions": {}, "scope": "turn" });
+    }
+    let paths = |a: Access| grants.iter().filter(|g| g.access == a).map(|g| json!(g.path)).collect::<Vec<_>>();
+    let mut fs = json!({
+        "entries": grants.iter().map(|g| json!({ "path": { "type": "path", "path": g.path }, "access": g.access })).collect::<Vec<_>>(),
+    });
+    for (key, access) in [("read", Access::Read), ("write", Access::Write)] {
+        let list = paths(access);
+        if !list.is_empty() {
+            fs[key] = json!(list);
+        }
+    }
+    json!({ "permissions": { "fileSystem": fs }, "scope": "turn" })
+}
+
+// ---- activity ----
+
+/// Longest text of one activity field we pass on (bytes); longer text ends with "…"
+pub const MAX_ACTIVITY_TEXT: usize = 64 * 1024;
+
+/// One thing a folder chat's turn did, for the screen: plain text only (escape sequences and control characters
+/// removed, long text cut)
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Activity {
+    /// Codex's item id (the turn id for a diff)
+    pub item: String,
+    /// `command`, `fileChange`, `webSearch`, `mcpToolCall` or `diff`
+    pub kind: &'static str,
+    /// `started`, `output` (a piece of command output), `completed` or `updated` (the turn's diff)
+    pub phase: &'static str,
+    /// Codex's status (`inProgress`, `completed`, `failed`, `declined`), when it gives one
+    pub status: Option<String>,
+    pub detail: Value,
+}
+
+/// `text` without terminal escape sequences (CSI, OSC and other ESC sequences) or control characters other than
+/// newline and tab, cut at [`MAX_ACTIVITY_TEXT`]
+pub fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().min(MAX_ACTIVITY_TEXT));
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.next() {
+                Some('[') => {
+                    // CSI: parameters and intermediates, then one final byte @..~
+                    while let Some(&n) = chars.peek() {
+                        chars.next();
+                        if ('@'..='~').contains(&n) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | '_' | '^') => {
+                    // OSC / DCS / APC / PM: up to BEL or ST (ESC \)
+                    while let Some(n) = chars.next() {
+                        if n == '\u{7}' || (n == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\u{9b}' => {
+                for n in chars.by_ref() {
+                    if ('@'..='~').contains(&n) {
+                        break;
+                    }
+                }
+            }
+            '\n' | '\t' => out.push(c),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+        if out.len() >= MAX_ACTIVITY_TEXT {
+            let mut cut = MAX_ACTIVITY_TEXT;
+            while !out.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            out.truncate(cut);
+            out.push('…');
+            break;
+        }
+    }
+    out
+}
+
+fn text_of(v: &Value) -> Value {
+    v.as_str().map_or(Value::Null, |s| json!(plain(s)))
+}
+
+impl Activity {
+    /// The activity in one notification [`Conversation::run_with`] passed on, or `None`
+    pub fn read(msg: &Value) -> Option<Self> {
+        let p = &msg["params"];
+        let method = msg["method"].as_str()?;
+        if method == "item/commandExecution/outputDelta" {
+            return Some(Self { item: p["itemId"].as_str()?.into(), kind: "command", phase: "output", status: None, detail: json!({ "delta": text_of(&p["delta"]) }) });
+        }
+        if method == "turn/diff/updated" {
+            return Some(Self { item: p["turnId"].as_str()?.into(), kind: "diff", phase: "updated", status: None, detail: json!({ "diff": text_of(&p["diff"]) }) });
+        }
+        let phase = match method {
+            "item/started" => "started",
+            "item/completed" => "completed",
+            _ => return None,
+        };
+        let it = &p["item"];
+        let (kind, detail) = match it["type"].as_str()? {
+            "commandExecution" => (
+                "command",
+                json!({ "command": text_of(&it["command"]), "cwd": text_of(&it["cwd"]), "exitCode": it["exitCode"], "durationMs": it["durationMs"], "output": text_of(&it["aggregatedOutput"]) }),
+            ),
+            "fileChange" => {
+                let changes: Vec<Value> = it["changes"].as_array().into_iter().flatten()
+                    .map(|c| json!({ "path": text_of(&c["path"]), "kind": c["kind"]["type"].as_str().map(plain), "diff": text_of(&c["diff"]) }))
+                    .collect();
+                ("fileChange", json!({ "changes": changes }))
+            }
+            "webSearch" => {
+                let results: Vec<Value> = it["results"].as_array().into_iter().flatten()
+                    .map(|r| json!({ "title": text_of(&r["title"]), "url": text_of(&r["url"]) }))
+                    .collect();
+                ("webSearch", json!({ "query": text_of(&it["query"]), "results": results }))
+            }
+            "mcpToolCall" => {
+                let result: Vec<Value> = it["result"]["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "text").map(|c| text_of(&c["text"])).collect();
+                let arguments = if it["arguments"].is_null() { Value::Null } else { json!(plain(&it["arguments"].to_string())) };
+                ("mcpToolCall", json!({ "server": text_of(&it["server"]), "tool": text_of(&it["tool"]), "arguments": arguments, "result": result, "error": text_of(&it["error"]["message"]) }))
+            }
+            _ => return None,
+        };
+        Some(Self { item: it["id"].as_str()?.into(), kind, phase, status: it["status"].as_str().map(plain), detail })
+    }
+}
+
+// ---- Stop: a running command's process group ----
+
+/// Ends the commands a folder process `parent` runs now: each of its children that leads its own process group and
+/// runs in Codex's sandbox (so MCP servers and helpers, which run outside it, are left alone) gets
+/// SIGTERM on its whole group, then SIGKILL after 1 s if the group is still there. Codex goes on running a command
+/// after `turn/interrupt` and after Codex itself is killed (S10 probe 6), so Stop, release and quit call this.
+pub fn kill_command_groups(parent: u32) {
+    let groups: Vec<libc::pid_t> = children(parent)
+        .into_iter()
+        // SAFETY: getpgid reads the process table only.
+        .filter(|&pid| unsafe { libc::getpgid(pid) } == pid && sandboxed(pid))
+        .collect();
+    if groups.is_empty() {
+        return;
+    }
+    for &group in &groups {
+        // SAFETY: a signal to a process group of ours; no memory is touched.
+        unsafe { libc::kill(-group, libc::SIGTERM) };
+    }
+    // SAFETY: signal 0 only checks that the group still exists.
+    let alive = |g: libc::pid_t| unsafe { libc::kill(-g, 0) } == 0;
+    let until = Instant::now() + Duration::from_secs(1);
+    while groups.iter().any(|&g| alive(g)) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for &group in groups.iter().filter(|&&g| alive(g)) {
+        // SAFETY: as above.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+}
+
+/// The direct children of `parent` (macOS `proc_listchildpids`)
+fn children(parent: u32) -> Vec<libc::pid_t> {
+    let Ok(parent) = libc::pid_t::try_from(parent) else { return vec![] };
+    let mut pids = vec![0 as libc::pid_t; 4096];
+    let bytes = libc::c_int::try_from(pids.len() * std::mem::size_of::<libc::pid_t>()).unwrap_or(0);
+    // SAFETY: the buffer holds `bytes` bytes; the call writes at most that many.
+    let n = unsafe { libc::proc_listchildpids(parent, pids.as_mut_ptr().cast(), bytes) };
+    if n <= 0 {
+        return vec![];
+    }
+    // the count of pids on current macOS (some versions give bytes): unused slots stay 0 either way
+    pids.truncate((n as usize).min(pids.len()));
+    pids.retain(|&p| p > 0);
+    pids
+}
+
+unsafe extern "C" {
+    /// libsystem_sandbox: with no operation, 1 when process `pid` runs in a sandbox (Codex runs every command in its
+    /// Seatbelt sandbox; MCP servers and its helpers run outside it)
+    fn sandbox_check(pid: libc::pid_t, operation: *const libc::c_char, filter: libc::c_int, ...) -> libc::c_int;
+}
+
+/// True when process `pid` runs in a sandbox
+fn sandboxed(pid: libc::pid_t) -> bool {
+    // SAFETY: no operation name and no filter arguments: the call only looks the process up.
+    unsafe { sandbox_check(pid, std::ptr::null(), 0) == 1 }
+}
+
+// ---- the app's record of its folder chats (rule 2) ----
+
+/// Most folder chats kept in the record
+pub const MAX_RECORDED: usize = 10_000;
+
+/// `(thread id, real folder path)` of every folder chat the app started, in `<app data>/folder-chats.json` (0600; the
+/// app data folder is this user's). This record, never `thread/list`, decides which folder chats are the app's.
+pub struct FolderRecord {
+    file: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl FolderRecord {
+    pub fn at(app_data: &Path) -> Self {
+        Self { file: app_data.join("folder-chats.json"), lock: Mutex::new(()) }
+    }
+
+    fn unsafe_record(&self) -> CodexError {
+        CodexError::UnsafeFolder(self.file.to_string_lossy().into_owned())
+    }
+
+    fn read(&self) -> Result<Vec<(String, PathBuf)>, CodexError> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let meta = match std::fs::symlink_metadata(&self.file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            other => other.map_err(|_| self.unsafe_record())?,
+        };
+        if !meta.file_type().is_file() || meta.permissions().mode() & 0o077 != 0 || meta.uid() != crate::codex::user_id() || meta.len() > 8 << 20 {
+            return Err(self.unsafe_record());
+        }
+        let text = std::fs::read_to_string(&self.file).map_err(|_| self.unsafe_record())?;
+        let doc: Value = serde_json::from_str(&text).map_err(|_| self.unsafe_record())?;
+        let chats = doc["chats"].as_array().ok_or_else(|| self.unsafe_record())?;
+        Ok(chats
+            .iter()
+            .filter_map(|c| Some((c["thread"].as_str().filter(|t| valid_id(t))?.to_owned(), PathBuf::from(c["folder"].as_str()?))))
+            .collect())
+    }
+
+    fn write(&self, chats: &[(String, PathBuf)]) -> Result<(), CodexError> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let doc = json!({ "version": 1, "chats": chats.iter().map(|(t, f)| json!({ "thread": t, "folder": f })).collect::<Vec<_>>() });
+        let tmp = self.file.with_extension(format!("json.{}.tmp", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|_| self.unsafe_record())?;
+        let written = out.write_all(doc.to_string().as_bytes()).and_then(|_| out.sync_all()).and_then(|_| std::fs::rename(&tmp, &self.file));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(self.unsafe_record());
+        }
+        Ok(())
+    }
+
+    /// Every recorded folder chat, newest first
+    pub fn chats(&self) -> Result<Vec<(String, PathBuf)>, CodexError> {
+        let _l = self.lock.lock().unwrap();
+        let mut chats = self.read()?;
+        chats.reverse();
+        Ok(chats)
+    }
+
+    /// The recorded folder of `thread`
+    pub fn folder_of(&self, thread: &str) -> Result<Option<PathBuf>, CodexError> {
+        let _l = self.lock.lock().unwrap();
+        Ok(self.read()?.into_iter().find(|(t, _)| t == thread).map(|(_, f)| f))
+    }
+
+    pub fn add(&self, thread: &str, folder: &Path) -> Result<(), CodexError> {
+        let _l = self.lock.lock().unwrap();
+        let mut chats = self.read()?;
+        chats.retain(|(t, _)| t != thread);
+        chats.push((thread.to_owned(), folder.to_owned()));
+        let over = chats.len().saturating_sub(MAX_RECORDED);
+        chats.drain(..over); // the oldest go first
+        self.write(&chats)
+    }
+
+    pub fn remove(&self, thread: &str) -> Result<(), CodexError> {
+        let _l = self.lock.lock().unwrap();
+        let mut chats = self.read()?;
+        let before = chats.len();
+        chats.retain(|(t, _)| t != thread);
+        if chats.len() == before { Ok(()) } else { self.write(&chats) }
+    }
+}
+
+// ---- folder chats ----
+
+/// One open folder chat: its conversation (on its own process) and its folder's real path
+pub struct FolderChat {
+    // field order = drop order: the process (and its commands) stops before its private folder is removed
+    pub conversation: Conversation,
+    pub folder: PathBuf,
+    _dir: WorkDir,
+}
+
+/// Starts and reopens folder chats
+pub struct Workspace {
+    program: String,
+    guard: Guard,
+    record: FolderRecord,
+}
+
+impl Workspace {
+    /// `app_data`: the app's data folder (the record lives there); `chats`: the text-only chats folder (both are
+    /// refused as work folders and denied to Codex)
+    pub fn new(program: &str, app_data: &Path, chats: &Path) -> Result<Self, CodexError> {
+        Ok(Self::with(program, Guard::new(app_data, chats)?, FolderRecord::at(app_data)))
+    }
+
+    pub fn with(program: &str, guard: Guard, record: FolderRecord) -> Self {
+        Self { program: program.to_owned(), guard, record }
+    }
+
+    pub fn guard(&self) -> &Guard {
+        &self.guard
+    }
+
+    pub fn record(&self) -> &FolderRecord {
+        &self.record
+    }
+
+    /// A new folder chat in `folder` (checked by rule 3 first). It is recorded at once; Codex saves it from its first turn.
+    pub fn new_chat(&self, folder: &Path, timeout: Duration, handle: &StartHandle) -> Result<FolderChat, CodexError> {
+        let deadline = Instant::now() + timeout;
+        let folder = self.guard.folder(folder).map_err(CodexError::FolderRefused)?;
+        let (proc, dir) = self.open(&folder, deadline, handle)?;
+        let started = proc.request("thread/start", thread_start_params(&folder), deadline)?;
+        check_effective(&started, &folder)?;
+        let id = started["thread"]["id"].as_str().filter(|id| valid_id(id)).ok_or(CodexError::Protocol("thread/start without a thread id"))?.to_owned();
+        let lane = proc.lane(&id)?;
+        self.record.add(&id, &folder)?;
+        Ok(FolderChat { conversation: Conversation::on(&proc, id, lane, false, Arc::default()), folder, _dir: dir })
+    }
+
+    /// Opens a recorded folder chat again: the record names its folder, which must pass rule 3 again and still be the
+    /// same real path; then a new folder process resumes it and its settings are checked.
+    pub fn open_chat(&self, id: &str, turns: Arc<Turns>, timeout: Duration, handle: &StartHandle) -> Result<FolderChat, CodexError> {
+        let deadline = Instant::now() + timeout;
+        if !valid_id(id) {
+            return Err(CodexError::BadId);
+        }
+        let recorded = self.record.folder_of(id)?.ok_or(CodexError::NotOurs)?;
+        let folder = self.guard.folder(&recorded).map_err(CodexError::FolderRefused)?;
+        if folder != recorded {
+            return Err(CodexError::Unsafe("the chat's folder is not the same folder any more"));
+        }
+        let (proc, dir) = self.open(&folder, deadline, handle)?;
+        let lane = proc.lane(id)?;
+        let resumed = match proc.request("thread/resume", thread_resume_params(id, &folder), deadline) {
+            Err(CodexError::Rpc { code: -32600, .. }) => {
+                self.record.remove(id)?;
+                return Err(CodexError::Missing);
+            }
+            other => other?,
+        };
+        check_effective(&resumed, &folder)?;
+        turns.mark_saved();
+        Ok(FolderChat { conversation: Conversation::on(&proc, id.to_owned(), lane, false, turns), folder, _dir: dir })
+    }
+
+    /// A checked folder process for `folder`. The first start (core environment, MCP servers as configured) reads
+    /// which MCP servers the user has; with any, it starts again with each forced to `prompt` and the environment
+    /// variables they declare. Its config is then checked from its private folder and from `folder`.
+    fn open(&self, folder: &Path, deadline: Instant, handle: &StartHandle) -> Result<(Arc<Proc>, WorkDir), CodexError> {
+        let closed = |e| if handle.cancelled() { CodexError::Closed } else { e };
+        let dir = WorkDir::new()?;
+        let get = |n: &str| std::env::var(n).ok();
+        let start = |mcp: &Mcp| -> Result<Proc, CodexError> {
+            let env = folder_env(get, &mcp.env_vars);
+            let proc = handle.spawn(|| Proc::spawn_with(&self.program, &dir.0, folder_args(self.guard.deny(), &mcp.names), Some(&env)))?;
+            proc.handshake_with(folder_initialize_params(), deadline)?;
+            Ok(proc)
+        };
+        let read = |proc: &Proc, cwd: &Path| proc.request("config/read", json!({ "cwd": cwd, "includeLayers": true }), deadline);
+        let mut proc = start(&Mcp::default()).map_err(closed)?;
+        let mcp = check_folder_config(&read(&proc, &dir.0).map_err(closed)?, None)?;
+        let mut again: Vec<&Path> = vec![folder];
+        if !mcp.names.is_empty() {
+            drop(proc); // stopped before the next one starts
+            proc = start(&mcp).map_err(closed)?;
+            again.insert(0, &dir.0);
+        }
+        for cwd in again {
+            let again = check_folder_config(&read(&proc, cwd).map_err(closed)?, Some(&mcp.names))?;
+            if again.names != mcp.names {
+                return Err(CodexError::Unsafe("the MCP servers changed while the folder chat started"));
+            }
+        }
+        Ok((Arc::new(proc), dir))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::{FolderFake, SHORT};
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    /// A test root standing in for the user's projects: `check` accepts real folders inside it only
+    struct Root(PathBuf);
+    impl Root {
+        fn new() -> Self {
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!("aw-ws-{}-{n}", std::process::id()));
+            std::fs::create_dir_all(p.join("project")).unwrap();
+            std::fs::create_dir_all(p.join("home/.ssh")).unwrap();
+            std::fs::create_dir_all(p.join("data")).unwrap();
+            Self(std::fs::canonicalize(p).unwrap())
+        }
+        fn project(&self) -> PathBuf {
+            self.0.join("project")
+        }
+        fn guard(&self) -> Guard {
+            let root = self.0.clone();
+            let refused = self.0.join("refused");
+            let check: Checker = Box::new(move |p| {
+                let meta = std::fs::symlink_metadata(p).map_err(|_| FolderRefusal::CannotCheck)?;
+                if meta.file_type().is_symlink() {
+                    return Err(FolderRefusal::Symlink);
+                }
+                let real = std::fs::canonicalize(p).map_err(|_| FolderRefusal::CannotCheck)?;
+                if !real.is_dir() {
+                    return Err(FolderRefusal::NotDirectory);
+                }
+                if !real.starts_with(&root) || real == root || real.starts_with(&refused) {
+                    return Err(FolderRefusal::System);
+                }
+                Ok(real)
+            });
+            Guard::with(check, &self.0.join("home"), &self.0.join("data"))
+        }
+        fn workspace(&self, fake: &FolderFake) -> Workspace {
+            Workspace::with(&fake.program(), self.guard(), FolderRecord::at(&self.0.join("data")))
+        }
+    }
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn schema(file: &str) -> Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("codex-schema/0.169.0").join(file);
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn assert_fits(value: &Value, schema: &Value) {
+        let props = schema["properties"].as_object().unwrap();
+        for key in value.as_object().unwrap().keys() {
+            assert!(props.contains_key(key), "{key} is not in the schema");
+        }
+        for key in schema["required"].as_array().into_iter().flatten() {
+            assert!(value.get(key.as_str().unwrap()).is_some(), "required {key} missing");
+        }
+    }
+
+    // ---- settings ----
+
+    #[test]
+    fn the_folder_process_turns_codexs_own_barrier_on() {
+        let deny = vec![PathBuf::from("/Users/a/.ssh"), PathBuf::from("/Users/a/we\"ird")];
+        let args = folder_args(&deny, &["demo".into()]).join(" ");
+        for part in ["--disable exec_permission_approvals", "--disable guardian_approval", "--disable goals", "--disable sleep_tool", "--disable unified_exec"] {
+            assert!(args.contains(part), "missing {part}");
+        }
+        assert!(!args.contains("--disable request_permissions_tool") && !args.contains("--disable shell_tool") && !args.contains("--disable code_mode_host "));
+        assert!(args.contains("-c features.request_permissions_tool=true"));
+        assert!(args.contains("approval_policy={granular={sandbox_approval=false, rules=false, skill_approval=false, request_permissions=true, mcp_elicitations=true}}"));
+        assert!(args.contains("default_permissions=\"aw_folder\""));
+        assert!(args.contains(r#""/Users/a/.ssh"="deny""#) && args.contains(r#""/Users/a/we\"ird"="deny""#));
+        assert!(args.contains(r#"":workspace_roots"={"."="write", "**/*.env"="deny", "**/*.env.*"="deny"}"#));
+        assert!(args.contains("network={enabled=false}"));
+        assert!(args.contains("mcp_servers.demo.default_tools_approval_mode=\"prompt\""));
+        assert!(!args.contains("sandbox_mode") && !args.contains("glob_scan_max_depth"), "sandbox_mode would switch the profile off");
+        assert_eq!(FEATURES_OFF.len(), FEATURES_OFF.iter().collect::<HashSet<_>>().len(), "no feature twice");
+    }
+
+    #[test]
+    fn toml_strings_are_escaped() {
+        assert_eq!(toml_str("a\"b\\c\nd\u{7f}"), "\"a\\\"b\\\\c\\u000Ad\\u007F\"");
+    }
+
+    #[test]
+    fn the_environment_keeps_core_and_declared_variables_only() {
+        let env = |n: &str| ["HOME", "PATH", "AWS_SECRET", "DEMO_TOKEN", "1BAD"].contains(&n).then(|| format!("v-{n}"));
+        let names: Vec<String> = folder_env(env, &["DEMO_TOKEN".into(), "1BAD".into(), "A-B".into()]).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(names, ["HOME", "PATH", "DEMO_TOKEN"]);
+    }
+
+    fn good_config() -> Value {
+        let mut features = serde_json::Map::new();
+        for f in FEATURES_OFF {
+            features.insert(f.into(), json!(false));
+        }
+        features.insert(FEATURE_ON.into(), json!(true));
+        json!({
+            "config": {
+                "approval_policy": granular(), "approvals_reviewer": "user", "web_search": "cached", "project_doc_max_bytes": 0,
+                "allow_symlinked_codex_home": false, "shell_environment_policy": { "inherit": "core" }, "default_permissions": PROFILE,
+                "sandbox_workspace_write": { "network_access": false, "writable_roots": [], "exclude_slash_tmp": true, "exclude_tmpdir_env_var": true },
+                "features": features,
+                "mcp_servers": { "demo": { "command": "demo-mcp", "enabled": true, "default_tools_approval_mode": "prompt", "env_vars": ["DEMO_TOKEN"] } },
+            },
+            "origins": { "mcp_servers.demo.command": { "name": { "type": "user", "file": "/u/.codex/config.toml" }, "version": "1" } },
+            "layers": [{ "name": { "type": "user", "file": "/u/.codex/config.toml" }, "version": "1", "config": {} },
+                       { "name": { "type": "project", "dotCodexFolder": "/p/.codex" }, "version": "1", "config": {}, "disabledReason": "add /p as a trusted project" }],
+        })
+    }
+
+    #[test]
+    fn a_checked_config_gives_the_mcp_servers_and_their_variables() {
+        let mcp = check_folder_config(&good_config(), Some(&["demo".into()])).unwrap();
+        assert_eq!(mcp, Mcp { names: vec!["demo".into()], env_vars: vec!["DEMO_TOKEN".into()] });
+        let mut c = good_config();
+        c["config"]["mcp_servers"]["demo"]["default_tools_approval_mode"] = json!("auto");
+        assert!(check_folder_config(&c, None).is_ok(), "the first read only collects");
+        assert!(matches!(check_folder_config(&c, Some(&["demo".into()])), Err(CodexError::Unsafe(_))));
+        assert!(matches!(check_folder_config(&good_config(), Some(&[])), Err(CodexError::Unsafe(_))), "a server we did not force");
+    }
+
+    #[test]
+    fn the_config_check_fails_closed() {
+        type Change = Box<dyn Fn(&mut Value)>;
+        let cases: Vec<(&str, Change)> = vec![
+            ("sandbox_mode anywhere", Box::new(|c| c["config"]["sandbox_mode"] = json!("workspace-write"))),
+            ("another policy", Box::new(|c| c["config"]["approval_policy"] = json!("on-request"))),
+            ("granular with sandbox prompts", Box::new(|c| c["config"]["approval_policy"]["granular"]["sandbox_approval"] = json!(true))),
+            ("another reviewer", Box::new(|c| c["config"]["approvals_reviewer"] = json!("auto_review"))),
+            ("live web search", Box::new(|c| c["config"]["web_search"] = json!("live"))),
+            ("another profile", Box::new(|c| c["config"]["default_permissions"] = json!(":workspace"))),
+            ("network in the legacy keys", Box::new(|c| c["config"]["sandbox_workspace_write"]["network_access"] = json!(true))),
+            ("a feature on", Box::new(|c| c["config"]["features"]["exec_permission_approvals"] = json!(true))),
+            ("a feature missing", Box::new(|c| { c["config"]["features"].as_object_mut().unwrap().remove("goals"); })),
+            ("the permission tool off", Box::new(|c| c["config"]["features"][FEATURE_ON] = json!(false))),
+            ("a project layer in use", Box::new(|c| c["layers"][1]["disabledReason"] = Value::Null)),
+            ("no layers", Box::new(|c| c["layers"] = Value::Null)),
+            ("an MCP server from a project", Box::new(|c| c["origins"]["mcp_servers.demo.command"]["name"]["type"] = json!("project"))),
+            ("an odd MCP name", Box::new(|c| c["config"]["mcp_servers"] = json!({ "a.b": { "command": "x" } }))),
+        ];
+        for (what, change) in cases {
+            let mut c = good_config();
+            change(&mut c);
+            assert!(check_folder_config(&c, Some(&["demo".into()])).is_err(), "{what} must stop the chat");
+        }
+    }
+
+    #[test]
+    fn thread_replies_must_show_the_profile_policy_reviewer_and_folder() {
+        let root = Root::new();
+        let ok = json!({ "activePermissionProfile": { "id": PROFILE }, "approvalPolicy": granular(), "approvalsReviewer": "user", "cwd": root.project() });
+        assert!(check_effective(&ok, &root.project()).is_ok());
+        for (key, value) in [("activePermissionProfile", json!({ "id": ":workspace" })), ("approvalPolicy", json!("on-request")), ("approvalsReviewer", json!("auto_review")), ("cwd", json!(root.0))] {
+            let mut bad = ok.clone();
+            bad[key] = value;
+            assert!(check_effective(&bad, &root.project()).is_err(), "{key}");
+        }
+        let mut missing = ok.clone();
+        missing.as_object_mut().unwrap().remove("activePermissionProfile");
+        assert!(check_effective(&missing, &root.project()).is_err());
+    }
+
+    #[test]
+    fn folder_requests_match_the_schema() {
+        let start = thread_start_params(Path::new("/tmp/x"));
+        assert_fits(&start, &schema("v2/ThreadStartParams.json"));
+        assert!(start.get("sandbox").is_none());
+        assert_fits(&thread_resume_params("01a23c62-33c1-7d61-99f5-20e3981d2012", Path::new("/tmp/x")), &schema("v2/ThreadResumeParams.json"));
+        assert_fits(&json!({ "cwd": "/tmp/x", "includeLayers": true }), &schema("v2/ConfigReadParams.json"));
+        let init = folder_initialize_params();
+        assert_fits(&init, &schema("experimental/InitializeParams.json"));
+        assert_fits(&init["capabilities"], &schema("experimental/InitializeParams.json")["definitions"]["InitializeCapabilities"]);
+        // the granular policy has every required field of the schema's GranularAskForApproval
+        let policy = &schema("v2/ThreadStartParams.json")["definitions"]["AskForApproval"]["oneOf"][1]["properties"]["granular"];
+        assert_fits(&granular()["granular"], policy);
+        for file in ["experimental/ThreadStartResponse.json", "experimental/ThreadResumeResponse.json"] {
+            assert!(schema(file)["properties"].get("activePermissionProfile").is_some(), "{file}");
+        }
+    }
+
+    // ---- rule 8 ----
+
+    #[test]
+    fn a_file_in_a_checked_folder_passes_as_its_real_path() {
+        let root = Root::new();
+        let g = root.guard();
+        std::fs::write(root.project().join("notes.md"), "x").unwrap();
+        let file = root.project().join("notes.md");
+        assert_eq!(g.path(file.to_str().unwrap(), Access::Write), Some(Grant { path: file.clone(), access: Access::Write }));
+        assert_eq!(g.path(root.project().join("new.txt").to_str().unwrap(), Access::Read).unwrap().access, Access::Read);
+    }
+
+    #[test]
+    fn the_filter_refuses_everything_else() {
+        let root = Root::new();
+        let g = root.guard();
+        let p = root.project();
+        std::fs::create_dir_all(p.join("sub")).unwrap();
+        std::fs::create_dir_all(p.join(".git")).unwrap();
+        std::fs::create_dir_all(root.0.join("refused")).unwrap();
+        std::fs::write(root.0.join("home/.ssh/id"), "x").unwrap();
+        symlink(p.join("sub"), p.join("link-dir")).unwrap();
+        std::fs::write(p.join("real.txt"), "x").unwrap();
+        symlink(p.join("real.txt"), p.join("link.txt")).unwrap();
+        let s = |x: PathBuf| x.to_string_lossy().into_owned();
+        for (what, raw) in [
+            ("relative", "project/a.txt".to_owned()),
+            ("dot dot", format!("{}/sub/../a.txt", s(p.clone()))),
+            ("dot", format!("{}/./a.txt", s(p.clone()))),
+            ("double slash", format!("{}//a.txt", s(p.clone()))),
+            ("trailing slash", format!("{}/real.txt/", s(p.clone()))),
+            ("a folder", s(p.join("sub"))),
+            ("a new file in a missing folder", s(p.join("missing/a.txt"))),
+            ("a link on the way", s(p.join("link-dir/a.txt"))),
+            ("a link as the file", s(p.join("link.txt"))),
+            (".env", s(p.join(".env"))),
+            ("x.env", s(p.join("prod.env"))),
+            (".env.local", s(p.join("sub/.env.local"))),
+            ("inside .git", s(p.join(".git/config"))),
+            (".codex", s(p.join(".codex"))),
+            ("the deny list", s(root.0.join("home/.ssh/id"))),
+            ("a refused folder", s(root.0.join("refused/a.txt"))),
+            ("outside the root", "/etc/hosts".to_owned()),
+            ("the root itself", s(root.0.join("a.txt"))),
+        ] {
+            assert_eq!(g.path(&raw, Access::Write), None, "{what}: {raw}");
+        }
+    }
+
+    #[test]
+    fn only_plain_path_entries_are_granted_and_the_answer_fits_the_schema() {
+        let root = Root::new();
+        let g = root.guard();
+        let file = root.project().join("a.txt");
+        let request = json!({
+            "network": { "enabled": true },
+            "fileSystem": {
+                "read": ["/etc"], "write": [file], "globScanMaxDepth": 9,
+                "entries": [
+                    { "path": { "type": "path", "path": file }, "access": "write" },
+                    { "path": { "type": "path", "path": file }, "access": "write" },
+                    { "path": { "type": "glob_pattern", "pattern": "**/*" }, "access": "write" },
+                    { "path": { "type": "special", "value": { "kind": "root" } }, "access": "read" },
+                    { "path": { "type": "path", "path": file }, "access": "deny" },
+                    { "path": { "type": "path", "path": "/etc/hosts" }, "access": "read" },
+                ],
+            },
+        });
+        let grants = g.grants(&request);
+        assert_eq!(grants, [Grant { path: file.clone(), access: Access::Write }]);
+        let answer = grant_answer(&grants);
+        assert_eq!(answer["scope"], "turn");
+        assert!(answer["permissions"].get("network").is_none());
+        assert_eq!(answer["permissions"]["fileSystem"]["write"], json!([file]));
+        assert!(answer["permissions"]["fileSystem"].get("read").is_none() && answer["permissions"]["fileSystem"].get("globScanMaxDepth").is_none());
+        let response = schema("PermissionsRequestApprovalResponse.json");
+        assert_fits(&answer, &response);
+        assert!(response["definitions"]["PermissionGrantScope"]["enum"].as_array().unwrap().contains(&json!("turn")), "{}", response["definitions"]);
+        assert_eq!(grant_answer(&[]), json!({ "permissions": {}, "scope": "turn" }));
+        assert!(g.grants(&json!({ "fileSystem": { "write": [file] } })).is_empty(), "the legacy lists alone grant nothing");
+    }
+
+    #[test]
+    fn a_patch_passes_only_when_every_path_does() {
+        let root = Root::new();
+        let g = root.guard();
+        let (a, b) = (root.project().join("a.rs"), root.project().join(".env"));
+        assert_eq!(g.patch(&json!([{ "path": a }])), Some(vec![a.clone()]));
+        assert_eq!(g.patch(&json!([{ "path": a }, { "path": b }])), None);
+        assert_eq!(g.patch(&json!([])), None);
+        assert_eq!(g.patch(&json!(null)), None);
+    }
+
+    // ---- activity ----
+
+    #[test]
+    fn escapes_and_control_characters_are_removed() {
+        assert_eq!(plain("\u{1b}[31mred\u{1b}[0m ok\u{7}\r\n\u{1b}]8;;https://x\u{1b}\\link\u{1b}]8;;\u{7}\ttab\u{9b}2Jz"), "red ok\nlink\ttabz");
+        let long = "é".repeat(MAX_ACTIVITY_TEXT);
+        let cut = plain(&long);
+        assert!(cut.len() <= MAX_ACTIVITY_TEXT + 3 && cut.ends_with('…'));
+    }
+
+    #[test]
+    fn each_kind_of_activity_is_read_as_plain_text() {
+        let cmd = Activity::read(&json!({ "method": "item/completed", "params": { "item": {
+            "type": "commandExecution", "id": "c1", "status": "failed", "command": "/bin/zsh -c 'ls'", "cwd": "/p",
+            "exitCode": 3, "durationMs": 12, "aggregatedOutput": "\u{1b}[1mhi\u{1b}[0m", "processId": "x" } } })).unwrap();
+        assert_eq!((cmd.kind, cmd.phase, cmd.status.as_deref()), ("command", "completed", Some("failed")));
+        assert_eq!(cmd.detail, json!({ "command": "/bin/zsh -c 'ls'", "cwd": "/p", "exitCode": 3, "durationMs": 12, "output": "hi" }));
+        let delta = Activity::read(&json!({ "method": "item/commandExecution/outputDelta", "params": { "itemId": "c1", "delta": "a\u{1b}[2Kb" } })).unwrap();
+        assert_eq!((delta.phase, delta.detail["delta"].as_str()), ("output", Some("ab")));
+        let patch = Activity::read(&json!({ "method": "item/started", "params": { "item": { "type": "fileChange", "id": "f1", "status": "inProgress",
+            "changes": [{ "path": "/p/a", "kind": { "type": "add" }, "diff": "+x" }] } } })).unwrap();
+        assert_eq!(patch.detail["changes"][0], json!({ "path": "/p/a", "kind": "add", "diff": "+x" }));
+        let web = Activity::read(&json!({ "method": "item/completed", "params": { "item": { "type": "webSearch", "id": "w1", "query": "rust",
+            "results": [{ "title": "T", "url": "https://r", "snippet": "s" }] } } })).unwrap();
+        assert_eq!(web.detail, json!({ "query": "rust", "results": [{ "title": "T", "url": "https://r" }] }));
+        let mcp = Activity::read(&json!({ "method": "item/completed", "params": { "item": { "type": "mcpToolCall", "id": "m1", "status": "completed",
+            "server": "s", "tool": "echo", "arguments": { "text": "hi" }, "result": { "content": [{ "type": "text", "text": "echo: hi" }] } } } })).unwrap();
+        assert_eq!(mcp.detail["result"], json!(["echo: hi"]));
+        assert_eq!(mcp.detail["arguments"], json!("{\"text\":\"hi\"}"));
+        let diff = Activity::read(&json!({ "method": "turn/diff/updated", "params": { "turnId": "u1", "diff": "--- a" } })).unwrap();
+        assert_eq!((diff.kind, diff.item.as_str()), ("diff", "u1"));
+        assert!(Activity::read(&json!({ "method": "item/completed", "params": { "item": { "type": "agentMessage", "id": "a" } } })).is_none());
+    }
+
+    // ---- Stop ----
+
+    #[test]
+    fn this_process_is_not_sandboxed() {
+        assert!(!sandboxed(std::process::id() as libc::pid_t));
+    }
+
+    #[test]
+    fn only_sandboxed_group_leaders_of_the_parent_are_killed() {
+        use std::os::unix::process::CommandExt;
+        // a command in a sandbox, as Codex runs it; and a helper outside it (as an MCP server runs)
+        let spawn = |sandboxed: bool| {
+            let mut c = std::process::Command::new(if sandboxed { "/usr/bin/sandbox-exec" } else { "/bin/sh" });
+            if sandboxed {
+                c.args(["-p", "(version 1)(allow default)", "/bin/sh"]);
+            }
+            c.args(["-c", "sleep 30 & sleep 30"]).process_group(0);
+            c.spawn().unwrap()
+        };
+        let (mut command, mut helper) = (spawn(true), spawn(false));
+        let group = command.id() as libc::pid_t;
+        std::thread::sleep(Duration::from_millis(200)); // the background sleep has started
+        kill_command_groups(std::process::id());
+        command.wait().unwrap();
+        // SAFETY: signal 0 checks the group only.
+        assert_ne!(unsafe { libc::kill(-group, 0) }, 0, "the whole group is gone, the background sleep too");
+        assert!(helper.try_wait().unwrap().is_none(), "a child outside the sandbox is left alone");
+        // SAFETY: our own test child's group.
+        unsafe { libc::kill(-(helper.id() as libc::pid_t), libc::SIGKILL) };
+        helper.wait().unwrap();
+    }
+
+    // ---- the record ----
+
+    #[test]
+    fn the_record_keeps_folder_chats_privately() {
+        let root = Root::new();
+        let r = FolderRecord::at(&root.0.join("data"));
+        let (a, b) = ("01a23c62-33c1-7d61-99f5-20e3981d2012", "01a23c62-33c1-7d61-99f5-20e3981d2013");
+        assert_eq!(r.chats().unwrap(), vec![]);
+        r.add(a, &root.project()).unwrap();
+        r.add(b, Path::new("/elsewhere")).unwrap();
+        r.add(a, &root.project()).unwrap(); // again: moves to the front, not twice
+        assert_eq!(r.chats().unwrap().iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), [a, b]);
+        assert_eq!(r.folder_of(b).unwrap(), Some(PathBuf::from("/elsewhere")));
+        let mode = std::fs::metadata(root.0.join("data/folder-chats.json")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        r.remove(b).unwrap();
+        assert_eq!(r.folder_of(b).unwrap(), None);
+        assert!(std::fs::read_dir(root.0.join("data")).unwrap().count() == 1, "no temp file left");
+    }
+
+    #[test]
+    fn an_unsafe_record_file_is_refused() {
+        let root = Root::new();
+        let file = root.0.join("data/folder-chats.json");
+        let r = FolderRecord::at(&root.0.join("data"));
+        std::fs::write(&file, "{\"chats\": []}").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(r.chats(), Err(CodexError::UnsafeFolder(_))), "readable by others");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(root.0.join("elsewhere.json"), "{\"chats\": []}").unwrap();
+        symlink(root.0.join("elsewhere.json"), &file).unwrap();
+        assert!(matches!(r.chats(), Err(CodexError::UnsafeFolder(_))), "a link");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, "not json").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(r.chats().is_err() && r.add("01a23c62-33c1-7d61-99f5-20e3981d2012", Path::new("/x")).is_err(), "never overwritten");
+    }
+
+    // ---- with the fake folder app-server (tests/fake-codex-folder.py) ----
+
+    fn new_chat(ws: &Workspace, root: &Root) -> Result<FolderChat, CodexError> {
+        ws.new_chat(&root.project(), SHORT, &StartHandle::default())
+    }
+
+    #[test]
+    fn a_new_folder_chat_starts_checked_and_is_recorded() {
+        let (root, fake) = (Root::new(), FolderFake::new("ok"));
+        let ws = root.workspace(&fake);
+        let chat = new_chat(&ws, &root).unwrap();
+        assert_eq!(chat.folder, root.project());
+        assert_eq!(ws.record().folder_of(chat.conversation.thread_id()).unwrap(), Some(root.project()));
+        let start = fake.request("thread/start");
+        assert_eq!(start["cwd"], json!(root.project()));
+        assert_eq!(start["approvalPolicy"], granular());
+        assert!(start.get("sandbox").is_none() && start["developerInstructions"].as_str().unwrap().contains("Never ask to run a command outside the sandbox"));
+        assert_eq!(fake.request("initialize")["capabilities"]["experimentalApi"], true);
+        let reads: Vec<Value> = fake.requests("config/read");
+        assert_eq!(reads.len(), 2, "from the private folder, then from the chat's folder");
+        assert!(reads.iter().all(|r| r["includeLayers"] == true));
+        assert_eq!(reads[1]["cwd"], json!(root.project()));
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    #[test]
+    fn the_folder_process_gets_only_the_core_environment() {
+        let (root, fake) = (Root::new(), FolderFake::new("ok"));
+        let _chat = new_chat(&root.workspace(&fake), &root).unwrap();
+        let env = fake.env();
+        assert!(env.contains(&"HOME".to_owned()) && env.contains(&"PATH".to_owned()));
+        assert!(!env.iter().any(|k| k.starts_with("CARGO") || k.starts_with("RUST")), "{env:?}");
+    }
+
+    #[test]
+    fn with_mcp_servers_it_starts_again_with_each_forced_to_prompt_and_their_variables() {
+        let (root, fake) = (Root::new(), FolderFake::new("mcp"));
+        let _chat = new_chat(&root.workspace(&fake), &root).unwrap();
+        assert_eq!(fake.start_count(), 2);
+        assert!(fake.args().contains("mcp_servers.demo.default_tools_approval_mode=\"prompt\""));
+        assert!(fake.env().contains(&"CARGO_MANIFEST_DIR".to_owned()), "the variable the server declares");
+        assert!(!fake.env().contains(&"CARGO_PKG_NAME".to_owned()));
+    }
+
+    #[test]
+    fn unsafe_folder_processes_never_start_a_thread() {
+        for mode in ["sandbox_set", "project_layer", "mcp_from_project", "feature_on", "wrong_profile", "no_profile"] {
+            let (root, fake) = (Root::new(), FolderFake::new(mode));
+            let err = new_chat(&root.workspace(&fake), &root).err().unwrap_or_else(|| panic!("{mode} started"));
+            assert!(matches!(err, CodexError::Unsafe(_)), "{mode}: {err:?}");
+            if !mode.ends_with("profile") {
+                assert!(fake.requests("thread/start").is_empty(), "{mode}");
+            }
+            assert!(root.workspace(&fake).record().chats().unwrap().is_empty(), "{mode} was recorded");
+            fake.assert_none_running();
+        }
+    }
+
+    #[test]
+    fn a_refused_folder_starts_nothing() {
+        let (root, fake) = (Root::new(), FolderFake::new("ok"));
+        std::fs::create_dir_all(root.0.join("refused")).unwrap();
+        let err = root.workspace(&fake).new_chat(&root.0.join("refused"), SHORT, &StartHandle::default()).err().unwrap();
+        assert_eq!(err, CodexError::FolderRefused(FolderRefusal::System));
+        assert_eq!(err.kind(), "folder_refused");
+        assert!(fake.never_started());
+    }
+
+    #[test]
+    fn a_turn_passes_its_activity_on_and_every_request_is_declined() {
+        let (root, fake) = (Root::new(), FolderFake::new("ok"));
+        let chat = new_chat(&root.workspace(&fake), &root).unwrap();
+        let mut seen = vec![];
+        let turn = chat.conversation.turns().begin(1, SHORT).unwrap();
+        let answer = chat.conversation.run_with(&turn, "do work", |_| {}, |m| seen.extend(Activity::read(m))).unwrap();
+        drop(turn);
+        let kinds: Vec<(&str, &str)> = seen.iter().map(|a| (a.kind, a.phase)).collect();
+        assert_eq!(kinds, [("command", "started"), ("command", "output"), ("command", "completed"), ("fileChange", "started"), ("fileChange", "completed"), ("diff", "updated"), ("webSearch", "completed"), ("mcpToolCall", "completed")]);
+        assert_eq!(seen[2].detail["output"], "hi\n");
+        // the fake reports what came back to each server request
+        assert_eq!(answer.last().unwrap(), "permissions={\"permissions\":{},\"scope\":\"turn\"} command=decline patch=decline mcp=decline");
+    }
+
+    #[test]
+    fn stop_kills_the_running_command_of_this_chat_only() {
+        let root = Root::new();
+        std::fs::create_dir_all(root.0.join("project2")).unwrap();
+        let (fa, fb) = (FolderFake::new("ok"), FolderFake::new("ok"));
+        let a = new_chat(&root.workspace(&fa), &root).unwrap();
+        let b = root.workspace(&fb).new_chat(&root.0.join("project2"), SHORT, &StartHandle::default()).unwrap();
+        let run = |chat: &FolderChat| {
+            let turn = chat.conversation.turns().begin(1, SHORT).unwrap();
+            let r = chat.conversation.run_with(&turn, "slow command", |_| {}, |_| {});
+            drop(turn);
+            r
+        };
+        std::thread::scope(|s| {
+            let ra = s.spawn(|| run(&a));
+            let rb = s.spawn(|| run(&b));
+            fa.wait_until(|| fa.command_group().is_some());
+            fb.wait_until(|| fb.command_group().is_some());
+            a.conversation.stop();
+            assert_eq!(ra.join().unwrap(), Err(CodexError::Stopped));
+            let ga = fa.command_group().unwrap();
+            fa.wait_until(|| !group_alive(ga));
+            assert!(group_alive(fb.command_group().unwrap()), "the other chat's command goes on");
+            b.conversation.stop();
+            assert_eq!(rb.join().unwrap(), Err(CodexError::Stopped));
+        });
+        let gb = fb.command_group().unwrap();
+        fb.wait_until(|| !group_alive(gb));
+        assert!(!root.project().join("late").exists());
+    }
+
+    #[test]
+    fn closing_a_folder_chat_kills_its_command_before_codex() {
+        let (root, fake) = (Root::new(), FolderFake::new("ok"));
+        let chat = Arc::new(new_chat(&root.workspace(&fake), &root).unwrap());
+        let c2 = chat.clone();
+        let worker = std::thread::spawn(move || {
+            let turn = c2.conversation.turns().begin(1, SHORT).unwrap();
+            let r = c2.conversation.run_with(&turn, "slow command", |_| {}, |_| {});
+            drop(turn);
+            r
+        });
+        fake.wait_until(|| fake.command_group().is_some());
+        chat.conversation.close();
+        assert!(worker.join().unwrap().is_err());
+        let group = fake.command_group().unwrap();
+        // gone well before its 30 s sleep ends (its zombies may take a moment to be reaped)
+        fake.wait_until(|| !group_alive(group));
+        drop(chat);
+        fake.assert_none_running();
+    }
+
+    fn group_alive(group: i32) -> bool {
+        // SAFETY: signal 0 checks the group only.
+        unsafe { libc::kill(-group, 0) == 0 }
+    }
+
+    /// The real Codex 0.169.0 takes every folder setting and passes every check (no model turn, so nothing is saved
+    /// and no MCP server starts). Run by hand: `cargo test real_codex -- --ignored`.
+    #[test]
+    #[ignore = "needs the real codex 0.169.0, signed in"]
+    fn real_codex_takes_the_folder_settings() {
+        let root = Root::new();
+        let ws = Workspace::with("codex", root.guard(), FolderRecord::at(&root.0.join("data")));
+        let chat = ws.new_chat(&root.project(), Duration::from_secs(60), &StartHandle::default()).expect("the real Codex refused the folder settings");
+        assert_eq!(chat.folder, root.project());
+        let id = chat.conversation.thread_id().to_owned();
+        drop(chat);
+        let again = ws.open_chat(&id, Arc::default(), Duration::from_secs(60), &StartHandle::default());
+        assert!(matches!(again, Ok(_) | Err(CodexError::Missing)), "{:?}", again.err()); // never saved: no turn
+    }
+
+    /// Stop ends a real command that Codex runs in its sandbox, and the folder gets nothing written outside it. One
+    /// short model turn. Run by hand: `cargo test real_codex -- --ignored`.
+    #[test]
+    #[ignore = "needs the real codex 0.169.0, signed in; one model turn"]
+    fn real_codex_stop_kills_the_sandboxed_command() {
+        let root = Root::new();
+        let ws = Workspace::with("codex", root.guard(), FolderRecord::at(&root.0.join("data")));
+        let chat = ws.new_chat(&root.project(), Duration::from_secs(60), &StartHandle::default()).unwrap();
+        let codex = chat.conversation.process_id();
+        let found = std::sync::atomic::AtomicI32::new(0);
+        std::thread::scope(|s| {
+            let worker = s.spawn(|| {
+                let turn = chat.conversation.turns().begin(1, Duration::from_secs(120)).unwrap();
+                chat.conversation.run_with(&turn, "Run this exact shell command once and wait for it: (sleep 50; touch late) & sleep 60", |_| {}, |_| {})
+            });
+            let until = Instant::now() + Duration::from_secs(90);
+            while Instant::now() < until {
+                // SAFETY: getpgid reads the process table only.
+                if let Some(&g) = children(codex).iter().find(|&&p| unsafe { libc::getpgid(p) } == p && sandboxed(p)) {
+                    found.store(g, std::sync::atomic::Ordering::SeqCst);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let group = found.load(std::sync::atomic::Ordering::SeqCst);
+            assert_ne!(group, 0, "Codex never ran the command in its sandbox");
+            chat.conversation.stop();
+            assert_eq!(worker.join().unwrap(), Err(CodexError::Stopped));
+            let gone = Instant::now() + Duration::from_secs(5);
+            while group_alive(group) && Instant::now() < gone {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(!group_alive(group), "the command's group outlived Stop");
+        });
+        // the turn saved this test thread in Codex's history: deleted, so nothing of the test is left
+        let id = chat.conversation.thread_id().to_owned();
+        assert!(chat.conversation.request("thread/delete", json!({ "threadId": id })).is_ok());
+        drop(chat);
+        assert!(!root.project().join("late").exists());
+    }
+
+    #[test]
+    fn a_recorded_chat_reopens_in_its_folder_with_the_settings_checked() {
+        let (root, fake) = (Root::new(), FolderFake::new("ok"));
+        let ws = root.workspace(&fake);
+        let id = new_chat(&ws, &root).unwrap().conversation.thread_id().to_owned();
+        let chat = ws.open_chat(&id, Arc::default(), SHORT, &StartHandle::default()).unwrap();
+        assert_eq!(chat.folder, root.project());
+        let resume = fake.request("thread/resume");
+        assert_eq!((resume["threadId"].as_str(), &resume["approvalPolicy"]), (Some(id.as_str()), &granular()));
+        assert!(resume.get("developerInstructions").is_none() && resume.get("sandbox").is_none());
+        assert!(chat.conversation.turns().saved());
+    }
+
+    #[test]
+    fn reopening_fails_closed() {
+        let (root, fake) = (Root::new(), FolderFake::new("ok"));
+        let ws = root.workspace(&fake);
+        let open = |id: &str| ws.open_chat(id, Arc::default(), SHORT, &StartHandle::default()).err().unwrap();
+        assert_eq!(open("not-an-id"), CodexError::BadId);
+        assert_eq!(open("01a23c62-33c1-7d61-99f5-20e3981d2099"), CodexError::NotOurs, "not in the record");
+        let id = new_chat(&ws, &root).unwrap().conversation.thread_id().to_owned();
+        // the folder became a link: refused by rule 3 before any process starts
+        let starts = fake.start_count();
+        std::fs::rename(root.project(), root.0.join("moved")).unwrap();
+        symlink(root.0.join("moved"), root.project()).unwrap();
+        assert_eq!(open(&id), CodexError::FolderRefused(FolderRefusal::Symlink));
+        assert_eq!(fake.start_count(), starts);
+        std::fs::remove_file(root.project()).unwrap();
+        std::fs::rename(root.0.join("moved"), root.project()).unwrap();
+        // Codex no longer has it: dropped from the record
+        let gone = FolderFake::new("resume_missing");
+        let ws2 = Workspace::with(&gone.program(), root.guard(), FolderRecord::at(&root.0.join("data")));
+        assert_eq!(ws2.open_chat(&id, Arc::default(), SHORT, &StartHandle::default()).err().unwrap(), CodexError::Missing);
+        assert_eq!(ws2.record().folder_of(&id).unwrap(), None);
+    }
+}

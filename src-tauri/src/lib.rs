@@ -1,6 +1,7 @@
 pub mod chat;
 pub mod codex;
 pub mod folder;
+pub mod workspace;
 #[cfg(test)]
 mod testkit;
 

@@ -95,6 +95,8 @@ pub enum CodexError {
     NotOurs,
     /// A saved chat whose file is gone
     Missing,
+    /// S10: the work folder may not be used (security rule 3)
+    FolderRefused(crate::folder::FolderRefusal),
 }
 
 impl std::fmt::Display for CodexError {
@@ -123,6 +125,7 @@ impl std::fmt::Display for CodexError {
             Self::BadId => write!(f, "that is not a chat id"),
             Self::NotOurs => write!(f, "that chat is not one of this app's chats"),
             Self::Missing => write!(f, "the saved chat could not be found"),
+            Self::FolderRefused(why) => write!(f, "{why}"),
         }
     }
 }
@@ -153,6 +156,7 @@ impl CodexError {
             Self::BadId => "bad_id",
             Self::NotOurs => "not_ours",
             Self::Missing => "missing",
+            Self::FolderRefused(_) => "folder_refused",
         }
     }
 }
@@ -310,6 +314,13 @@ impl Turns {
         if let (Some(id), Some((proc, thread))) = (&t.id, &t.route) {
             interrupt_on(proc, thread, id); // the id of this very turn: read under the same lock
         }
+        if let Some((proc, _)) = &t.route
+            && proc.folder
+        {
+            // S10: Codex goes on running a command after turn/interrupt; its process group is killed here
+            let proc = proc.clone();
+            std::thread::spawn(move || proc.kill_commands());
+        }
         drop(t);
         self.changed.notify_all();
     }
@@ -408,7 +419,7 @@ impl Conversation {
     }
 
     /// The conversation of `thread_id` on `proc`; it becomes the one of `turns` that may run turns
-    fn on(proc: &Arc<Proc>, thread_id: String, lane: Lane, shared: bool, turns: Arc<Turns>) -> Self {
+    pub(crate) fn on(proc: &Arc<Proc>, thread_id: String, lane: Lane, shared: bool, turns: Arc<Turns>) -> Self {
         static SERIAL: AtomicU64 = AtomicU64::new(0);
         let serial = SERIAL.fetch_add(1, SeqCst) + 1;
         turns.state.lock().unwrap().open = serial;
@@ -418,6 +429,18 @@ impl Conversation {
     /// Codex's id of this thread
     pub fn thread_id(&self) -> &str {
         &self.thread_id
+    }
+
+    /// The process id of this conversation's app-server (S10 tests look for its commands)
+    #[cfg(test)]
+    pub(crate) fn process_id(&self) -> u32 {
+        self.proc.pid()
+    }
+
+    /// One request on this conversation's app-server (S10 tests delete the threads they made)
+    #[cfg(test)]
+    pub(crate) fn request(&self, method: &'static str, params: Value) -> Result<Value, CodexError> {
+        self.proc.request(method, params, Instant::now() + Duration::from_secs(10))
     }
 
     /// The chat's turn
@@ -455,7 +478,14 @@ impl Conversation {
     }
 
     /// Runs the turn that has begun (`turn`, from this chat's [`Turns::begin`]): starting → running → idle.
-    pub fn run(&self, turn: &TurnGuard, text: &str, mut on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
+    pub fn run(&self, turn: &TurnGuard, text: &str, on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
+        self.run_with(turn, text, on_piece, |_| {})
+    }
+
+    /// [`Conversation::run`] that also passes the turn's activity on (S10 folder chats): `item/started` and
+    /// `item/completed` of commands, file changes, web searches and MCP tool calls, command output deltas and
+    /// `turn/diff/updated`, each as Codex sent it (`crate::workspace::Activity` reads them).
+    pub fn run_with(&self, turn: &TurnGuard, text: &str, mut on_piece: impl FnMut(&Piece), mut on_activity: impl FnMut(&Value)) -> Result<Vec<String>, CodexError> {
         debug_assert!(Arc::ptr_eq(&turn.turns, &self.turns));
         if text.len() > MAX_TEXT_BYTES {
             return Err(CodexError::TextTooLong);
@@ -493,7 +523,7 @@ impl Conversation {
                 self.turns.state.lock().unwrap().shown.insert(client_id.to_owned(), after);
                 self.turns.changed.notify_all();
             };
-            lane.answer(&turn_id, &until, &mut on_piece, &mut shown)
+            lane.answer(&turn_id, &until, &mut on_piece, &mut shown, &mut on_activity)
         })();
         let (turn_id, stop_asked, owner_closed) = {
             let t = self.turns.state.lock().unwrap();
@@ -527,7 +557,7 @@ impl Conversation {
         // It is taken as hung and stopped: every chat, this one too, sees "Codex dies", and the hub starts again on
         // the next use.
         self.turns.state.lock().unwrap().open = 0;
-        kill_and_reap(&self.proc.child);
+        self.proc.kill();
         self.turns.changed.notify_all();
         Err(if owner_closed { CodexError::Closed } else { CodexError::ProcessDied })
     }
@@ -684,7 +714,7 @@ pub(crate) fn steer_client_id() -> String {
 /// after `thread/unsubscribe`.
 fn cut_off(proc: &Proc, shared: bool, thread: &str, generation: u64) {
     if !shared {
-        return kill_and_reap(&proc.child);
+        return proc.kill();
     }
     let mut lanes = proc.lanes.lock().unwrap();
     if lanes.get(thread).is_none_or(|l| l.0 != generation) {
@@ -721,13 +751,13 @@ impl StartHandle {
         }
     }
 
-    fn cancelled(&self) -> bool {
+    pub(crate) fn cancelled(&self) -> bool {
         self.state.lock().unwrap().0
     }
 
     /// Starts a process unless the start was cancelled, and registers it. The lock is held from the check to
     /// the registration, so once `cancel` has returned no process of this start runs, now or later.
-    fn spawn(&self, start: impl FnOnce() -> Result<Proc, CodexError>) -> Result<Proc, CodexError> {
+    pub(crate) fn spawn(&self, start: impl FnOnce() -> Result<Proc, CodexError>) -> Result<Proc, CodexError> {
         let mut state = self.state.lock().unwrap();
         if state.0 {
             return Err(CodexError::Closed);
@@ -743,7 +773,7 @@ type Replies = Arc<Mutex<HashMap<u64, Sender<Value>>>>;
 
 // ---- requests (shapes from codex-schema/0.169.0) ----
 
-fn initialize_params() -> Value {
+pub(crate) fn initialize_params() -> Value {
     json!({ "clientInfo": { "name": "agent-workspace", "version": env!("CARGO_PKG_VERSION") } })
 }
 
@@ -853,6 +883,8 @@ fn decline(method: &str) -> Result<Value, &'static str> {
             Ok(json!({ "decision": { "denied": { "rejection": "agent-workspace does not allow commands or file changes" } } }))
         }
         "mcpServer/elicitation/request" => Ok(json!({ "action": "decline" })),
+        // S10: a scoped permission request (folder chats) is answered with nothing granted, for this turn only
+        "item/permissions/requestApproval" => Ok(json!({ "permissions": {}, "scope": "turn" })),
         _ => Err("agent-workspace does not allow this request"),
     }
 }
@@ -878,10 +910,10 @@ fn version_in(user_agent: &str) -> String {
 
 /// `$TMPDIR/agent-workspace-codex-<pid>-<n>`, mode 0700, removed when dropped. Codex runs and reads its
 /// project config here, so no project's `.codex` folder or hooks apply.
-struct WorkDir(PathBuf);
+pub(crate) struct WorkDir(pub(crate) PathBuf);
 
 impl WorkDir {
-    fn new() -> Result<Self, CodexError> {
+    pub(crate) fn new() -> Result<Self, CodexError> {
         use std::os::unix::fs::DirBuilderExt;
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -913,8 +945,10 @@ type Lanes = Arc<Mutex<HashMap<String, (u64, Sender<Value>)>>>;
 /// - anything else is dropped (account notices, threads nobody here has open)
 ///
 /// When the process ends, every waiting caller and every lane sees its channel close.
-struct Proc {
+pub(crate) struct Proc {
     child: Arc<std::sync::Mutex<Child>>,
+    /// An S10 folder process: its commands' process groups are killed on Stop, release and quit
+    folder: bool,
     /// Lines for the writer thread; taking it out closes Codex's stdin (no other copy exists)
     writer: Arc<Mutex<Option<Sender<String>>>>,
     ids: AtomicU64,
@@ -926,8 +960,18 @@ struct Proc {
 
 impl Proc {
     fn spawn(program: &str, cwd: &Path, user_mcp: &[String]) -> Result<Self, CodexError> {
-        let mut child = Command::new(program)
-            .args(safe_args(user_mcp))
+        Self::spawn_with(program, cwd, safe_args(user_mcp), None)
+    }
+
+    /// Starts `program` with `args` in `cwd`. `env`: `None` keeps this process's environment (text-only chats);
+    /// `Some` starts it with exactly those variables, and marks an S10 folder process.
+    pub(crate) fn spawn_with(program: &str, cwd: &Path, args: Vec<String>, env: Option<&[(String, String)]>) -> Result<Self, CodexError> {
+        let mut command = Command::new(program);
+        if let Some(vars) = env {
+            command.env_clear().envs(vars.iter().map(|(k, v)| (k, v)));
+        }
+        let mut child = command
+            .args(args)
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -986,7 +1030,25 @@ impl Proc {
             to_lanes.lock().unwrap().clear();
         });
         let child = Arc::new(std::sync::Mutex::new(child));
-        Ok(Self { child, writer, ids: AtomicU64::new(0), replies, lanes, dead })
+        Ok(Self { child, folder: env.is_some(), writer, ids: AtomicU64::new(0), replies, lanes, dead })
+    }
+
+    /// The process id (for an S10 folder process: the parent of its commands)
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.lock().map(|c| c.id()).unwrap_or(0)
+    }
+
+    /// A folder process: ends every command it is running now (see `crate::workspace::kill_command_groups`).
+    pub(crate) fn kill_commands(&self) {
+        if self.folder && self.alive() {
+            crate::workspace::kill_command_groups(self.pid());
+        }
+    }
+
+    /// Stops the process now (a folder process's commands first) and reaps it.
+    pub(crate) fn kill(&self) {
+        self.kill_commands();
+        kill_and_reap(&self.child);
     }
 
     /// Starts an app-server in `cwd` and checks it: version, sign-in, and the effective config. If the user's Codex
@@ -1012,7 +1074,7 @@ impl Proc {
         Ok(proc)
     }
 
-    fn alive(&self) -> bool {
+    pub(crate) fn alive(&self) -> bool {
         !self.dead.load(SeqCst) && matches!(self.child.lock().map(|mut c| c.try_wait()), Ok(Ok(None)))
     }
 
@@ -1042,7 +1104,7 @@ impl Proc {
         self.replies.lock().unwrap().remove(&id);
     }
 
-    fn request(&self, method: &'static str, params: Value, deadline: Instant) -> Result<Value, CodexError> {
+    pub(crate) fn request(&self, method: &'static str, params: Value, deadline: Instant) -> Result<Value, CodexError> {
         let id = self.next_id();
         let reply = self.register(id).ok_or(CodexError::ProcessDied)?;
         if let Err(e) = self.send(&json!({ "id": id, "method": method, "params": params })) {
@@ -1091,8 +1153,14 @@ impl Proc {
     }
 
     /// initialize + version check + initialized + sign-in check
-    fn handshake(&self, deadline: Instant) -> Result<(), CodexError> {
-        let init = self.request("initialize", initialize_params(), deadline)?;
+    pub(crate) fn handshake(&self, deadline: Instant) -> Result<(), CodexError> {
+        self.handshake_with(initialize_params(), deadline)
+    }
+
+    /// [`Proc::handshake`] with other `initialize` params (an S10 folder process opts into the experimental API: its
+    /// thread replies report the active permission profile only then)
+    pub(crate) fn handshake_with(&self, params: Value, deadline: Instant) -> Result<(), CodexError> {
+        let init = self.request("initialize", params, deadline)?;
         let agent = init["userAgent"].as_str().ok_or(CodexError::Protocol("initialize without userAgent"))?;
         let found = version_in(agent);
         if found != CODEX_VERSION {
@@ -1113,7 +1181,7 @@ impl Proc {
     }
 
     /// Routes `thread_id`'s notifications to a new lane (replacing an older lane of the same thread)
-    fn lane(&self, thread_id: &str) -> Result<Lane, CodexError> {
+    pub(crate) fn lane(&self, thread_id: &str) -> Result<Lane, CodexError> {
         static GEN: AtomicU64 = AtomicU64::new(0);
         let generation = GEN.fetch_add(1, SeqCst);
         let (tx, lines) = mpsc::channel();
@@ -1129,6 +1197,7 @@ impl Proc {
 impl Drop for Proc {
     /// Always stop the process: close stdin (the app-server exits on EOF), give it a moment, then kill it.
     fn drop(&mut self) {
+        self.kill_commands(); // before Codex goes: its commands would be left running (S10 probe 6)
         drop(self.writer.lock().unwrap().take());
         let until = Instant::now() + Duration::from_millis(500);
         while Instant::now() < until {
@@ -1142,7 +1211,7 @@ impl Drop for Proc {
 }
 
 /// One thread's notifications, in the order Codex sent them
-struct Lane {
+pub(crate) struct Lane {
     lines: Receiver<Value>,
     thread: String,
     generation: u64,
@@ -1165,6 +1234,7 @@ impl Lane {
         until: &dyn Fn() -> Option<Instant>,
         on_piece: &mut impl FnMut(&Piece),
         on_shown: &mut impl FnMut(&str, usize),
+        on_activity: &mut impl FnMut(&Value),
     ) -> Result<Vec<String>, CodexError> {
         // Every agent message of the turn, in the order it began: its completed text, or the streamed text when
         // Codex never completes it (0.169.0 does not complete the message a steer cut off, docs/probes/s7-steer-probe.log run A)
@@ -1198,6 +1268,12 @@ impl Lane {
                         *part(&mut parts, params["item"]["id"].as_str().unwrap_or("")) = text.to_owned(); // the full text wins
                     }
                 }
+                Some("item/started" | "item/completed")
+                    if ["commandExecution", "fileChange", "webSearch", "mcpToolCall"].contains(&params["item"]["type"].as_str().unwrap_or("")) =>
+                {
+                    on_activity(&msg);
+                }
+                Some("item/commandExecution/outputDelta" | "turn/diff/updated") => on_activity(&msg),
                 Some("item/started") if params["item"]["type"] == "userMessage" => {
                     if let Some(client_id) = params["item"]["clientId"].as_str() {
                         on_shown(client_id, parts.iter().filter(|p| !p.1.is_empty()).count());
@@ -1223,7 +1299,7 @@ impl Lane {
     /// After an interrupt: true when Codex confirms turn `turn_id` ended before `deadline`.
     fn ended(&mut self, turn_id: &str, deadline: Instant) -> bool {
         matches!(
-            self.answer(turn_id, &|| (Instant::now() < deadline).then_some(deadline), &mut |_| {}, &mut |_, _| {}),
+            self.answer(turn_id, &|| (Instant::now() < deadline).then_some(deadline), &mut |_| {}, &mut |_, _| {}, &mut |_| {}),
             Ok(_) | Err(CodexError::Stopped | CodexError::TurnFailed { .. } | CodexError::Protocol(_))
         )
     }
@@ -1352,7 +1428,7 @@ impl Hub {
 
     /// Stops the process now: every chat of this hub ends
     pub fn close(&self) {
-        kill_and_reap(&self.proc.child);
+        self.proc.kill();
     }
 
     /// A new saved chat (`ephemeral: false`). Codex writes nothing until its first message.
@@ -2273,8 +2349,13 @@ mod tests {
             assert!(value.starts_with("de"), "{method} must be a refusal, got {value}");
             assert!(methods("ServerRequest.json").contains(&method.into()), "{method}");
         }
-        // every other server request (permissions, tool calls, user input, auth refresh...) gets a JSON-RPC error
-        assert!(decline("item/permissions/requestApproval").is_err() && decline("item/tool/call").is_err());
+        // a scoped permission request (S10) gets nothing, for this turn only
+        let nothing = decline("item/permissions/requestApproval").unwrap();
+        assert_eq!(nothing, json!({ "permissions": {}, "scope": "turn" }));
+        assert_fits(&nothing, &schema("PermissionsRequestApprovalResponse.json"));
+        assert!(methods("ServerRequest.json").contains(&"item/permissions/requestApproval".into()));
+        // every other server request (tool calls, user input, auth refresh...) gets a JSON-RPC error
+        assert!(decline("item/tool/call").is_err() && decline("item/tool/requestUserInput").is_err());
     }
 
     #[test]

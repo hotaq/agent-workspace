@@ -151,9 +151,10 @@ textarea:disabled { cursor: not-allowed; }
 .pane[hidden] { display: none; }
 .chats { width: var(--nav-width); flex: none; overflow-y: auto; padding: 10px 8px; border-right: 1px solid var(--rule); background: var(--bg); }
 .chats ul { list-style: none; margin: 0; padding: 0; }
-.chats .group { margin: 14px 10px 4px; font-size: var(--text-small); color: var(--ink-2); }
+.chats .group { margin: 16px 10px 6px; font-size: var(--text-small); color: var(--ink-2); }
 /* top of the list: the hide button on the left, the new-chat circle on the right (owner, #56); search goes between them in a later PR */
-.chats-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 2px; }
+/* about 16 px of air above the + circle and below it to the first row (10 px + the 6 px round the 32 px circle in its 44 px target) (owner, #56) */
+.chats-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 2px; margin-bottom: 10px; }
 .row { width: 100%; min-height: var(--control); padding: 6px 10px; display: flex; flex-direction: column; justify-content: center; border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; }
 .row:hover { background: var(--outline-hover); }
 .row[aria-current="true"] { background: var(--surface); }

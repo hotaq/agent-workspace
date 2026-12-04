@@ -40,10 +40,10 @@ for (const width of [1200, 420]) {
       const r = (await b.boundingBox())!;
       expect([Math.round(r.width), Math.round(r.height)]).toEqual([28, 28]);
     }
-    expect(await opacity(page, ".reply.latest .acts")).toBe("1");
-    expect(await opacity(page, ".reply:not(.latest) .acts")).toBe("0");
+    await expect.poll(() => opacity(page, ".reply.latest .acts")).toBe("1");
+    await expect.poll(() => opacity(page, ".reply:not(.latest) .acts")).toBe("0");
     await first.locator(".codex").hover();
-    expect(await opacity(page, ".reply:not(.latest) .acts")).toBe("1");
+    await expect.poll(() => opacity(page, ".reply:not(.latest) .acts")).toBe("1");
 
     // Copy text: the text as shown; ✓ and the tip on ⋯, focus back on ⋯
     const items = page.locator(".menu [role=menuitem]");

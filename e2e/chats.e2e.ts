@@ -61,7 +61,7 @@ test("1200 px: the list beside the chat; rows ≥ 32 px; the column stays ≤ 68
   expect(fresh.height).toBeLessThanOrEqual(40); // ✎ New chat ⌘N on one line (Tester, #61: it was 68 px, three lines)
   expect([Math.round(find.width), Math.round(find.height)]).toEqual([32, 32]); // 🔍: a 32 px target
   const hb = (await page.locator("nav .list-hide").boundingBox())!;
-  expect(hb.x - navBox.x).toBeLessThan(20);
+  expect(navBox.x + navBox.width - (hb.x + hb.width)).toBeLessThan(20); // ◫ on the right of the list's top row (owner, S9)
   // 🔍 turns the bar into the field (≥ 32 px high), Esc on it empty turns it back
   await page.locator("nav .chats-bottom .find").click();
   const fieldBox = (await page.locator("nav .chats-bottom input[type=search]").boundingBox())!;
@@ -75,15 +75,26 @@ test("1200 px: the list beside the chat; rows ≥ 32 px; the column stays ≤ 68
   const b = (await box(page).boundingBox())!;
   expect(b.x).toBeGreaterThanOrEqual(navBox.x + navBox.width);
   await columnAtMost680(page);
-  // a long title is cut on one line
+  // a long title is cut on one line and fades out (S9 system B: a mask, no "…")
   const title = rows.nth(0).locator(".title");
-  expect(await title.evaluate((e) => e.scrollWidth > e.clientWidth && getComputedStyle(e).textOverflow === "ellipsis")).toBe(true);
+  expect(await title.evaluate((e) => e.scrollWidth > e.clientWidth && getComputedStyle(e).webkitMaskImage.startsWith("linear-gradient"))).toBe(true);
+  // rows are one 32 px line, groups 16 px apart, text 16 px in from the list's edge
+  const geo = await page.locator("nav").evaluate((nav) => {
+    const n = nav.getBoundingClientRect(), r = (e: Element) => e.getBoundingClientRect();
+    const rows = [...nav.querySelectorAll("section button.row")], heads = [...nav.querySelectorAll("section .group")];
+    return { h: rows.map((e) => r(e).height), x: rows.map((e) => r(e.querySelector(".title")!).left - n.left), inset: rows.map((e) => [r(e).left - n.left, n.right - r(e).right]),
+      gaps: heads.slice(1).map((h) => r(h).top - r(h.closest("section")!.previousElementSibling!.querySelector("li:last-child")!).bottom) };
+  });
+  expect(geo.h.every((h) => Math.abs(h - 32) <= 0.5)).toBe(true);
+  expect(geo.x.every((x) => Math.abs(x - 16) <= 0.5)).toBe(true);
+  expect(geo.inset.every(([l, r]) => Math.abs(l - 4) <= 0.5 && Math.abs(r - 5) <= 0.5)).toBe(true); // 4 px, and the 1 px line on the right
+  expect(geo.gaps.every((g) => g >= 12 && g <= 16.5)).toBe(true);
   // open a saved chat: the open row has the surface background
   await rows.nth(1).click();
   await settle(page, "chat_open", true, { chat: "c-2", loaded: false, turns: [{ status: "completed", items: [{ kind: "user", text: "q" }, { kind: "answer", text: "a" }] }], lastTurn: 0 });
   const current = page.locator('nav button.row[aria-current="true"]');
   await expect(current).toHaveCount(1);
-  expect(await current.evaluate((e) => getComputedStyle(e).backgroundColor)).not.toBe("rgba(0, 0, 0, 0)");
+  await expect.poll(() => current.evaluate((e) => getComputedStyle(e).backgroundColor)).not.toBe("rgba(0, 0, 0, 0)"); // after its 120 ms fade
   await columnAtMost680(page);
   await page.keyboard.press("Meta+Backslash");
   await expect(nav).toHaveCount(0);

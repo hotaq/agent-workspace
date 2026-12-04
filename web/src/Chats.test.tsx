@@ -1003,7 +1003,7 @@ describe("S9 search", () => {
     expect(css).toMatch(/\n\.row \{[^}]*display: flex; align-items: center;/);
     expect(css).toMatch(/\n\.row \.title \{ flex: 1; min-width: 0;/);
     expect(css).toMatch(/\n\.row \.end \{[^}]*display: flex;/); // the 8 px mark is a flex item, so it has its size
-    expect(css).toMatch(/\n\.chats-bottom \.icon \{ width: var\(--control\); height: var\(--control\); \}/);
+    expect(css).toMatch(/\n\.icon \{ width: var\(--control\); height: var\(--control\);/); // every icon button is 32 px (system B), 🔍 and × too
   });
 
   // ---------- found in review (Tester, #61 round 2) ----------

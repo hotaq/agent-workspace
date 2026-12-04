@@ -42,3 +42,9 @@ Also: `blocked` (write why and who can unblock it) and `dropped` (write why).
 | Dev 2 | Builds the story on a branch, fills in tasks and numbers; owns state, events, logic tests, Rust and app permissions. Mixed work: Dev 2 does the logic first, UX/UI styles it in the next PR |
 | Tester | Checks acceptance criteria and numbers; performance regressions count as bugs |
 | Security | Reviews stories that touch files, permissions, processes, or outside data |
+
+## Watch WebKit test videos
+
+Open the CI run in GitHub Actions and download `e2e-videos-<attempt>` under **Artifacts**. Unzip it and open a `.webm` file in a browser. Videos are kept for seven days. Tests tagged `@motion` always keep their videos. The other tests keep them on failure.
+
+To record locally, run `npm run e2e -- --project=webkit-motion` and open the videos under `test-results/`. The job log shows each animation's browser-reported duration, frame count and largest `requestAnimationFrame` gap. The 55 ms limit allows three nominal 60 Hz intervals plus 5 ms of scheduling tolerance. CI runs these tests on one worker after the other WebKit tests so the measurements do not compete for frames. Read the gap in the log to judge pacing, since the video has its own capture rate.

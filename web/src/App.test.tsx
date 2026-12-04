@@ -626,7 +626,7 @@ describe("helpers and style rules", () => {
     expect(rule(".send:disabled"), ".send:disabled").toMatch(/background: var\(--soft\);.*color: var\(--ink-2\);/);
     expect(rule(".btn")).toMatch(/width: var\(--round\);.*height: var\(--round\);.*border-radius: var\(--r-round\);/);
     expect(read("./App.tsx")).toMatch(/<rect x="5" y="5" width="8" height="8" rx="1.5"/);
-    expect(css).toContain("@media (prefers-reduced-motion: reduce) { .spin::after { animation: none; } }"); // the one motion stops
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\*::after \{ animation: none !important; \}/); // the spinner stops
   });
 });
 

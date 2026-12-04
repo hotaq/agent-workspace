@@ -1,10 +1,15 @@
 //! Checks a selected workspace folder before the engine uses it (S10, security rule 3).
 
+use crate::codex::user_id;
 use std::env;
+use std::ffi::{CStr, OsStr};
 use std::fs::{self, Metadata};
 use std::io::{self, ErrorKind};
+use std::mem::MaybeUninit;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::ptr;
 
 const SYSTEM_FOLDERS: [&str; 13] = [
     "/System",
@@ -55,7 +60,9 @@ impl std::fmt::Display for FolderRefusal {
             Self::RootOrHome => "Your home folder and folders above it can't be used.",
             Self::HiddenHome => "Hidden folders in your home folder can't be used.",
             Self::HomeSystem => "Library and Applications in your home folder can't be used.",
-            Self::AppData => "The app's data folders and their parents can't be used.",
+            Self::AppData => {
+                "The app's data folders, their parents and their subfolders can't be used."
+            }
             Self::Temporary => "System temporary folders can't be used.",
             Self::System => "System folders can't be used.",
         })
@@ -71,14 +78,17 @@ pub fn check_folder(
     app_data: &Path,
     chats: &Path,
 ) -> Result<CanonicalFolder, FolderRefusal> {
-    let home = env::home_dir().ok_or(FolderRefusal::CannotCheck)?;
+    let uid = user_id();
+    let home = account_home(uid).ok_or(FolderRefusal::CannotCheck)?;
     let tmpdir = env::var_os("TMPDIR")
         .filter(|p| !p.is_empty())
-        .map(PathBuf::from);
+        .map(std::path::absolute)
+        .transpose()
+        .map_err(|_| FolderRefusal::CannotCheck)?;
     let temp = Path::new("/tmp");
     check_folder_with(
         path,
-        uid(),
+        uid,
         Roots {
             home: &home,
             app_data,
@@ -89,9 +99,38 @@ pub fn check_folder(
     )
 }
 
-fn uid() -> u32 {
-    // SAFETY: POSIX getuid takes no pointers and cannot fail.
-    unsafe { libc::getuid() }
+fn account_home(uid: u32) -> Option<PathBuf> {
+    let mut buf = vec![0_u8; 4096];
+    loop {
+        let mut account = MaybeUninit::<libc::passwd>::uninit();
+        let mut result = ptr::null_mut();
+        // SAFETY: All out pointers refer to writable storage for the sizes given.
+        let status = unsafe {
+            libc::getpwuid_r(
+                uid,
+                account.as_mut_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut result,
+            )
+        };
+        if status == libc::ERANGE && buf.len() < 1024 * 1024 {
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        if status != 0 || result.is_null() {
+            return None;
+        }
+        // SAFETY: A successful lookup with a non-null result initialized account.
+        let account = unsafe { account.assume_init() };
+        if account.pw_uid != uid || account.pw_dir.is_null() {
+            return None;
+        }
+        // SAFETY: pw_dir names a NUL-terminated string in buf, which remains live while copied.
+        let bytes = unsafe { CStr::from_ptr(account.pw_dir) }.to_bytes();
+        let path = Path::new(OsStr::from_bytes(bytes));
+        return path.is_absolute().then(|| path.to_owned());
+    }
 }
 
 struct Roots<'a> {
@@ -127,6 +166,12 @@ fn check_folder_with(
     if home.starts_with(&folder) {
         return Err(RootOrHome);
     }
+    if let Ok(relative) = folder.strip_prefix(&home)
+        && let Some(first) = relative.components().next()
+        && is_hidden(first.as_os_str())
+    {
+        return Err(HiddenHome);
+    }
 
     let library = home.join("Library");
     let applications = home.join("Applications");
@@ -148,19 +193,23 @@ fn check_folder_with(
     // Hidden home directories can also be links to directories elsewhere.
     for entry in fs::read_dir(&home).map_err(|_| CannotCheck)? {
         let entry = entry.map_err(|_| CannotCheck)?;
-        if !entry.file_name().as_encoded_bytes().starts_with(b".") {
+        if !is_hidden(&entry.file_name())
+            || !entry.file_type().map_err(|_| CannotCheck)?.is_symlink()
+        {
             continue;
         }
-        let path = entry.path();
-        match fs::metadata(&path) {
-            Ok(meta) if meta.is_dir() => {
-                if overlaps(&folder, &canonicalize(&path).map_err(|_| CannotCheck)?) {
-                    return Err(HiddenHome);
-                }
+        let target = match canonicalize(&entry.path()) {
+            Ok(target) => target,
+            Err(err)
+                if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+                    || err.raw_os_error() == Some(libc::ELOOP) =>
+            {
+                continue;
             }
-            Ok(_) => {}
-            Err(err) if err.kind() == ErrorKind::NotFound => {}
             Err(_) => return Err(CannotCheck),
+        };
+        if overlaps(&folder, &target) && fs::metadata(&target).map_err(|_| CannotCheck)?.is_dir() {
+            return Err(HiddenHome);
         }
     }
 
@@ -168,6 +217,10 @@ fn check_folder_with(
         return Err(NotOwned);
     }
     Ok(CanonicalFolder(folder))
+}
+
+fn is_hidden(name: &OsStr) -> bool {
+    name.as_bytes().starts_with(b".")
 }
 
 fn overlaps(a: &Path, b: &Path) -> bool {
@@ -230,7 +283,7 @@ mod tests {
         }
 
         fn check(&self, path: &Path) -> Result<CanonicalFolder, FolderRefusal> {
-            self.check_as(path, uid())
+            self.check_as(path, user_id())
         }
 
         fn check_as(&self, path: &Path, owner: u32) -> Result<CanonicalFolder, FolderRefusal> {
@@ -268,7 +321,7 @@ mod tests {
             Err(FolderRefusal::RootOrHome)
         );
         assert_eq!(
-            f.check_as(&ordinary, uid() ^ 1),
+            f.check_as(&ordinary, user_id() ^ 1),
             Err(FolderRefusal::NotOwned)
         );
     }
@@ -356,6 +409,15 @@ mod tests {
     }
 
     #[test]
+    fn broken_hidden_links_do_not_block_an_unrelated_project() {
+        let f = Fixture::new();
+        let project = f.dir("home/Projects/x");
+        symlink(".loop", f.0.join("home/.loop")).unwrap();
+        symlink("missing", f.0.join("home/.missing")).unwrap();
+        assert!(f.check(&project).is_ok());
+    }
+
+    #[test]
     fn public_check_refuses_the_system_temp_directory() {
         let temp = canonicalize(Path::new("/tmp")).unwrap();
         // A sibling keeps the app-data rule from also applying to the temp directory.
@@ -363,6 +425,31 @@ mod tests {
         assert_eq!(
             check_folder(&temp, &app_data, &app_data.join("chats")),
             Err(FolderRefusal::Temporary)
+        );
+    }
+
+    #[test]
+    fn account_home_is_independent_of_home_environment() {
+        const EXPECTED: &str = "AW_TEST_ACCOUNT_HOME";
+        // Only the child receives a different HOME; the parallel test process keeps its environment.
+        if let Some(expected) = env::var_os(EXPECTED) {
+            assert!(account_home(user_id()).as_deref() == Some(Path::new(&expected)));
+            return;
+        }
+        let f = Fixture::new();
+        let home = account_home(user_id()).expect("an account home for the test user");
+        let alternate = f.dir("home");
+        assert_ne!(alternate, home);
+        let result = std::process::Command::new(env::current_exe().unwrap())
+            .arg("account_home_is_independent_of_home_environment")
+            .env("HOME", alternate)
+            .env(EXPECTED, home)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
         );
     }
 

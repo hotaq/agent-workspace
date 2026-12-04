@@ -7,7 +7,7 @@ edition = "2024"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-libc = "0.2" # POSIX getuid for work-folder ownership
+libc = "0.2" # POSIX account lookup for the work-folder check
 tauri = { version = "2", features = [] }
 serde_json = "1" # already in the tree through tauri; talks JSON-RPC with Codex
 serde = { version = "1", features = ["derive"] } # already in the tree through tauri; typed event payloads

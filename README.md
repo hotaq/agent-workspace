@@ -16,17 +16,18 @@ Needs Node 24 and Rust (stable) on macOS. On Linux, also `libwebkit2gtk-4.1-dev`
 
 ```sh
 npm ci                     # installs the Tauri CLI and TypeScript (dev tools only)
-npm run tauri dev          # builds the Rust app and opens the "agent-workspace" window
+npm run tauri dev          # builds the Rust app and opens the "Thoth" window
 npm run typecheck          # TypeScript type check
 npm test                   # web tests (node --test)
 cd src-tauri && cargo test # Rust tests
-npm run tauri build -- --no-bundle   # release build: src-tauri/target/release/agent-workspace
+npm run tauri build        # release app: src-tauri/target/release/bundle/macos/Thoth.app (with the Pylon icon)
+npm run tauri build -- --no-bundle   # the bare binary only: src-tauri/target/release/agent-workspace (no Dock icon)
 ```
 
 Layout: `web/` is the page the window shows, `src-tauri/` is the Rust app, `tests/` holds the web tests.
 
 ## Codex
-`src-tauri/src/codex.rs` starts `codex app-server`, sends one message and returns the answer (`codex::ask`). It is written for **Codex 0.169.0** (`CODEX_VERSION`). Another version stops with a clear error: "Codex X is installed, but agent-workspace was written for Codex 0.169.0".
+`src-tauri/src/codex.rs` starts `codex app-server`, sends one message and returns the answer (`codex::ask`). It is written for **Codex 0.169.0** (`CODEX_VERSION`). Another version stops with a clear error: "Codex X is installed, but Thoth was written for Codex 0.169.0".
 
 - Sign in once with `codex login`. The app never reads or writes Codex's sign-in files.
 - Codex runs read-only in a private empty folder (mode 0700, deleted afterwards) and can't run commands or change files.

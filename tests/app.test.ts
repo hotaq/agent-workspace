@@ -1,7 +1,7 @@
 // @vitest-environment node
 // App config: window, CSP, permissions and bundled files (S1 + S4)
 import { expect, test } from "vitest";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const conf = JSON.parse(read("src-tauri/tauri.conf.json"));
@@ -18,6 +18,13 @@ test("the page title says Thoth; the app's identifier (its data and chats folder
 
 test("the CSP is as strict as before", () => {
   expect(conf.app.security.csp).toBe("default-src 'self'");
+});
+
+test("tauri build makes only Thoth.app, with the Pylon icons that exist in src-tauri/icons", () => {
+  expect(conf.bundle.active).toBe(true);
+  expect(conf.bundle.targets).toEqual(["app"]);
+  expect(conf.bundle.icon).toContain("icons/icon.icns");
+  for (const f of conf.bundle.icon) expect(existsSync(new URL(`../src-tauri/${f}`, import.meta.url)), f).toBe(true);
 });
 
 test("the webview may listen for events, open http, https and mailto links outside the app (S6, owner approved), and move or zoom the window from its top row (S9 overlay title bar): nothing else", () => {

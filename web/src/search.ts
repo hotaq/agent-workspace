@@ -2,9 +2,10 @@
 // under it, and what the status line says (docs/stories/S9-search.md "What it searches", "Behaviour"). The look
 // (where the field sits, icons) may change with the owner's mock; nothing here depends on it.
 import type { ChatRow } from "./chat.ts";
+import { T } from "./copy.ts";
 
-/** The title a row shows: what a search matches (one line; S8 rows show "แชต" for an empty one) */
-export const shownTitle = (r: ChatRow) => r.title || "แชต";
+/** The title a row shows: what a search matches (one line; an empty one shows T.list.untitled) */
+export const shownTitle = (r: ChatRow) => r.title || T.list.untitled;
 
 /** The search text as matched: trimmed, lower case (Thai as typed, no tone-mark or vowel folding) */
 export const searchKey = (q: string) => q.trim().toLocaleLowerCase();
@@ -16,7 +17,7 @@ export const matches = (title: string, key: string) => key === "" || title.toLoc
  * Where loading the rest of the list stands:
  * - `more`: pages are left (or one is on its way)
  * - `all`: every page is loaded
- * - `failed`: loading the rest failed; ลองอีกครั้ง tries again
+ * - `failed`: loading the rest failed; the retry button tries again
  */
 export type Paging = "more" | "all" | "failed";
 
@@ -33,10 +34,10 @@ export type SearchView = {
   status: string;
 };
 
-export const LOADING_NOTE = "กำลังค้นแชตก่อนหน้านี้";
-export const FAILED_NOTE = "ค้นแชตก่อนหน้านี้ไม่ได้ ที่เห็นคือแชตที่โหลดไว้แล้ว";
-export const noMatchNote = (q: string) => `ไม่พบแชตที่ชื่อมี “${q.trim()}”`;
-export const foundStatus = (n: number) => `พบ ${n} แชต`;
+export const LOADING_NOTE = T.search.loading;
+export const FAILED_NOTE = T.search.failed;
+export const noMatchNote = T.search.noMatch;
+export const foundStatus = T.search.found;
 
 /** What the list shows for search text `q` over the rows loaded so far */
 export function searchView(rows: ChatRow[], q: string, paging: Paging): SearchView {

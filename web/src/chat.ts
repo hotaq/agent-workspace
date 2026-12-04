@@ -1,4 +1,5 @@
-// What the screen needs from Tauri (S3 commands and events) and the Thai copy for each error kind (spec.md 5).
+// What the screen needs from Tauri (S3 commands and events) and the copy for each error kind (spec.md 5; words in copy.ts).
+import { type GroupKey, T } from "./copy.ts";
 
 /** `chat_*` commands reject with this (S3 `ErrorPayload`); `message` is English for logs and never shown.
  *  `turn` is set when it ended a `chat_send`. */
@@ -67,64 +68,54 @@ export const byteLength = (text: string) => new TextEncoder().encode(text).lengt
 export type ErrorAction = "start" | "resend" | "none";
 export type ErrorCopy = { title: string; body: string; code?: string; action: ErrorAction; label?: string };
 
-const RETRY_START = "ลองเปิด Codex อีกครั้ง";
-const RESTART = "เปิด Codex ใหม่";
-const RESEND = "ส่งข้อความเดิมอีกครั้ง";
-const RETRY = "ลองอีกครั้ง";
-
+const E = T.error;
 const COPY: Record<string, ErrorCopy> = {
-  not_installed: { title: "ไม่พบ Codex ในเครื่องนี้", body: "แอปนี้คุยผ่านโปรแกรม Codex CLI ติดตั้ง Codex แล้วกดลองเปิดอีกครั้ง", action: "start", label: RETRY_START },
-  not_signed_in: { title: "Codex ยังไม่ได้ลงชื่อเข้าใช้", body: "เปิด Terminal แล้วรันคำสั่งนี้หนึ่งครั้ง จากนั้นกดลองเปิดอีกครั้ง", code: "codex login", action: "start", label: RETRY_START },
-  wrong_version: { title: "แอปยังไม่รองรับ Codex เวอร์ชันที่ติดตั้งอยู่", body: "อัปเดตแอปหรือเปลี่ยน Codex เป็นเวอร์ชันที่แอปรองรับ แล้วกดลองเปิดอีกครั้ง", action: "start", label: RETRY_START },
+  not_installed: { ...E.not_installed, action: "start", label: E.retryStart },
+  not_signed_in: { ...E.not_signed_in, code: "codex login", action: "start", label: E.retryStart },
+  wrong_version: { ...E.wrong_version, action: "start", label: E.retryStart },
   // S8 (decision 4): the next send starts Codex again and resumes the chat, so there is nothing to press
-  process_died: { title: "Codex ปิดตัวไปก่อนตอบเสร็จ", body: "ข้อความกลับมาอยู่ในกล่องแล้ว ส่งอีกครั้งได้เลย Codex จะเปิดใหม่และยังจำแชตนี้ได้ ยกเว้นคำตอบที่ค้างอยู่", action: "none" },
-  unsafe_folder: { title: "โฟลเดอร์แชตต้องว่าง", body: "ย้ายไฟล์ในโฟลเดอร์นี้ไปไว้ที่อื่น แล้วกดลองอีกครั้ง", action: "start", label: RETRY },
-  timeout: { title: "Codex ไม่ตอบภายใน 2 นาที", body: "รอบนี้ถูกยกเลิกแล้ว บทสนทนายังคุยต่อได้", action: "resend", label: RESEND },
-  turn_failed: { title: "Codex ตอบรอบนี้ไม่สำเร็จ", body: "ลองส่งอีกครั้ง ถ้ายังไม่ได้อาจถึงขีดจำกัดการใช้งานของ Codex", action: "resend", label: RESEND },
-  text_too_long: { title: "ข้อความยาวเกินไป", body: "ข้อความยาวเกิน 64 KB ลองตัดให้สั้นลงแล้วส่งใหม่", action: "none" },
+  process_died: { ...E.process_died, action: "none" },
+  unsafe_folder: { ...E.unsafe_folder, action: "start", label: E.retry },
+  timeout: { ...E.timeout, action: "resend", label: E.resend },
+  turn_failed: { ...E.turn_failed, action: "resend", label: E.resend },
+  text_too_long: { ...E.text_too_long, action: "none" },
 };
-const OTHER: ErrorCopy = { title: "เกิดข้อผิดพลาดระหว่างคุยกับ Codex", body: "ลองเปิด Codex ใหม่ ข้อความบนจอยังอยู่ครบ", action: "start", label: RESTART };
+const OTHER: ErrorCopy = { ...E.other, action: "start", label: E.restart };
 
-export const OPEN_AGAIN = "แชตยังอยู่ในเครื่อง กดลองอีกครั้งได้";
+export const OPEN_AGAIN = E.openAgain;
 /** S8: opening a saved chat failed for one of these. No button: trying again gives the same answer (UX/UI, #53) */
 const OPEN: Record<string, ErrorCopy> = {
-  missing: { title: "เปิดแชตนี้ไม่ได้", body: "ไม่พบไฟล์ของแชตนี้ในเครื่องแล้ว", action: "none" },
-  not_ours: { title: "เปิดแชตนี้ไม่ได้", body: "แชตนี้ไม่ใช่แชตของแอปนี้", action: "none" },
-  bad_id: { title: "เปิดแชตนี้ไม่ได้", body: "แชตนี้ไม่ใช่แชตของแอปนี้", action: "none" },
-  unsafe: { title: "เปิดแชตนี้ไม่ได้", body: "Codex ไม่รับการตั้งค่าที่ปลอดภัยของแอปสำหรับแชตนี้", action: "none" },
+  missing: { title: E.openTitle, body: E.missing, action: "none" },
+  not_ours: { title: E.openTitle, body: E.notOurs, action: "none" },
+  bad_id: { title: E.openTitle, body: E.notOurs, action: "none" },
+  unsafe: { title: E.openTitle, body: E.unsafe, action: "none" },
 };
 
 /**
- * Thai copy for an error kind; `closed` that the app did not cause reads as `process_died`; unknown kinds get the
- * general copy. `opening`: the error came from opening a saved chat.
+ * The copy for an error kind (copy.ts); `closed` that the app did not cause reads as `process_died`; unknown kinds
+ * get the general copy. `opening`: the error came from opening a saved chat.
  */
 export function errorCopy(kind: string, opening = false): ErrorCopy {
   if (opening && Object.hasOwn(OPEN, kind)) return OPEN[kind];
   // other kinds (timeout, Codex stopped, …) while opening: the chat is still on this Mac; try again
-  if (opening) return { title: "เปิดแชตนี้ไม่ได้", body: OPEN_AGAIN, action: "start", label: RETRY };
+  if (opening) return { title: E.openTitle, body: OPEN_AGAIN, action: "start", label: E.retry };
   if (kind === "closed") return COPY.process_died;
   return Object.hasOwn(COPY, kind) ? COPY[kind] : OTHER;
 }
 
-/** "N วิ", and from 60 s "M นาที S วิ" */
-function elapsed(ms: number): string {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  return s < 60 ? `${s} วิ` : `${Math.floor(s / 60)} นาที ${s % 60} วิ`;
-}
-
-/** "กำลังรอคำตอบ · N วิ" while a turn waits for its first piece */
-export const waitingText = (ms: number) => `กำลังรอคำตอบ · ${elapsed(ms)}`;
+/** The waiting line while a turn waits for its first piece */
+export const waitingText = T.waiting;
 
 /** Under the box right after Stop, until Codex confirms the turn ended (S8, Security #53; copy UX/UI) */
-export const STOPPING_HINT = "กำลังหยุด ส่งได้เมื่อหยุดเสร็จ";
+export const STOPPING_HINT = T.hint.stopping;
 /** From 5 s after Stop, while Codex has not confirmed yet */
 export const STOPPING_LONG_MS = 5000;
-export const stoppingLongText = (ms: number) => `ยังรอ Codex หยุด · ${elapsed(ms)} · ข้อความในกล่องยังอยู่`;
+export const stoppingLongText = T.hint.stoppingLong;
 
-/** "พิมพ์ได้เมื่อเปิดเสร็จ · N วิ" while Codex starts */
-export const startingText = (ms: number) => `พิมพ์ได้เมื่อเปิดเสร็จ · ${elapsed(ms)}`;
-/** In the chat, under the last turn: no "กำลังเปิด Codex" title there, so the line says it */
-export const restartingText = (ms: number) => `กำลังเปิด Codex ใหม่ · ${elapsed(ms)}`;
+/** While Codex starts */
+export const startingText = T.starting;
+/** In the chat, under the last turn: no starting title there, so the line says it */
+export const restartingText = T.restarting;
 
 /** Puts text on the clipboard (web API, no Tauri permission); rejects when the system refuses */
 export const copyText = (text: string) => navigator.clipboard.writeText(text);
@@ -187,23 +178,22 @@ export function queueLines(a: QueuePart[], b: QueuePart[]): QueuePart[] {
 export type ChatRow = { chat: string; title: string; createdAt: number; updatedAt: number };
 export type HistoryTurn = { status: string; items: { kind: "user" | "steer" | "answer"; text: string }[] };
 export type Opened = { chat: string; loaded: boolean; turns: HistoryTurn[]; lastTurn: number };
-export const NOT_SAVED = "ไม่ได้บันทึกคำตอบ เพราะรอบนี้หยุดก่อนตอบเสร็จ";
-export const RESTARTED = "เปิด Codex ใหม่แล้ว Codex ยังจำแชตนี้ได้ ยกเว้นคำตอบที่ค้างอยู่ตอนปิดตัว";
+export const NOT_SAVED = T.notSaved;
+export const RESTARTED = T.restarted;
 
-const MONTHS = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
 const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 
-/** Which group a chat goes in by its last change (seconds), seen from `now` (ms): วันนี้, เมื่อวาน or ก่อนหน้านี้ */
-export function chatGroup(updatedAt: number, now: number): "วันนี้" | "เมื่อวาน" | "ก่อนหน้านี้" {
+/** Which group a chat goes in by its last change (seconds), seen from `now` (ms); its heading is T.list.group[key] */
+export function chatGroup(updatedAt: number, now: number): GroupKey {
   const days = Math.round((day(new Date(now)) - day(new Date(updatedAt * 1000))) / 86_400_000);
-  return days <= 0 ? "วันนี้" : days === 1 ? "เมื่อวาน" : "ก่อนหน้านี้";
+  return days <= 0 ? "today" : days === 1 ? "yesterday" : "earlier";
 }
 
-/** Today and yesterday: "HH:MM"; older: "28 พ.ย." */
+/** Today and yesterday: "HH:MM"; older: the day and the month's short name (T.list.months) */
 export function chatTime(updatedAt: number, now: number): string {
   const d = new Date(updatedAt * 1000);
-  if (chatGroup(updatedAt, now) !== "ก่อนหน้านี้") return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  return `${d.getDate()} ${MONTHS[d.getMonth()]}`;
+  if (chatGroup(updatedAt, now) !== "earlier") return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return `${d.getDate()} ${T.list.months[d.getMonth()]}`;
 }
 
 /** The first line of a question, as a chat's title */

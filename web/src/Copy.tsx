@@ -1,8 +1,9 @@
-// The "คัดลอก" button: under a finished answer (S5) and on each code block (S6).
+// The copy button (T.copy): under a finished answer (S5) and on each code block (S6).
 import { useEffect, useState } from "react";
 import { copyText } from "./chat.ts";
+import { T } from "./copy.ts";
 
-const COPIED = { idle: "คัดลอก", done: "คัดลอกแล้ว", failed: "คัดลอกไม่ได้" };
+const COPIED = T.copy;
 
 /** Copies `text` (web clipboard API, no Tauri permission); says how it went for 2 s after each press */
 export function Copy({ text, className }: { text: string; className: string }) {

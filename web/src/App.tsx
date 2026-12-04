@@ -2,6 +2,7 @@
 // queue and steer while Codex answers (S7, option B) in docs/stories/S7-queue-steer.md.
 // Codex text is always rendered as React text, never as HTML.
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { T } from "./copy.ts";
 import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "./chat.ts";
 import { Copy } from "./Copy.tsx";
 import { Markdown } from "./markdown.tsx";
@@ -65,16 +66,16 @@ const FOLLOW_PX = 48;
 /** Height of the stuck question bar before it was ever measured (one line, app.css .ask) */
 const ASK_PX = 34;
 
-const STEER_LABEL = "แทรกเข้าไปในคำตอบนี้ (Enter)";
+const STEER_LABEL = T.steer;
 const STEER_ICON = (
   <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 3v6.5a2.5 2.5 0 0 0 2.5 2.5H14M10.5 8.5L14 12l-3.5 3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
 );
 const STOP_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" fill="currentColor" /></svg>;
 /** Shown under the box when text came back into it (S7 spec 4) */
-const NOTICE = { queue_back: "ข้อความที่รอส่งกลับมาอยู่ในกล่องแล้ว", steer_back: "แทรกไม่ได้ ข้อความกลับมาอยู่ในกล่องแล้ว" } as const;
+const NOTICE = T.notice;
 type Notice = keyof typeof NOTICE | null;
 
-const STATUS: Record<Phase, string> = { starting: "กำลังเปิด", start_error: "เปิดไม่ได้", ready: "พร้อม", working: "กำลังทำงาน" };
+const STATUS: Record<Phase, string> = T.status;
 
 /**
  * One chat (S4 + S7). `api` is scoped to this chat: `chat_start` opens it (a new chat, or a saved one, whose saved turns
@@ -630,7 +631,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     addToQueue([{ turn: currentRef.current ?? nextId.current, text }]); // you queued it in the turn that runs
     clearBox();
     setNotice(null);
-    setSaid("ต่อคิวแล้ว");
+    setSaid(T.queuedSaid);
     return true;
   };
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -674,8 +675,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     <>
       <header>
         {toolbar}
-        <h1>agent-workspace</h1>
-        <p className="status label" role="status" data-phase={phase}>Codex · {halting ? "กำลังหยุด" : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
+        <h1>{T.app}</h1>
+        <p className="status label" role="status" data-phase={phase}>Codex · {halting ? T.status.stopping : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
         {asked && <div className="ask" aria-hidden="true"><p>{asked.you}</p></div>}
       </header>
       <main ref={main} onScroll={onScroll}>
@@ -683,16 +684,16 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
           <div className="col blank">
             {phase === "starting" && !opening && (
               <>
-                <h2>กำลังเปิด Codex</h2>
+                <h2>{T.startingTitle}</h2>
                 <p>{startingText(now - startedAt)}</p>
               </>
             )}
-            {phase === "starting" && opening !== undefined && slowOpen && <h2 className="opening" role="status">กำลังเปิดแชต “{opening}”</h2>}
+            {phase === "starting" && opening !== undefined && slowOpen && <h2 className="opening" role="status">{T.openingChat(opening)}</h2>}
             {(phase === "ready" || working) && (
               <>
-                <h2>ถาม Codex ได้เลย</h2>
-                <p>Codex ตอบเป็นข้อความเท่านั้น ยังรันคำสั่งหรือแก้ไฟล์ในเครื่องไม่ได้</p>
-                <p>แชตนี้บันทึกไว้ในเครื่อง ปิดแอปแล้วเปิดกลับมาคุยต่อได้ · ข้อความแรกอาจรอนานกว่าปกติ</p>
+                <h2>{T.emptyTitle}</h2>
+                <p>{T.emptyTextOnly}</p>
+                <p>{T.emptySaved}</p>
               </>
             )}
             {startError}
@@ -710,22 +711,22 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
       <footer>
         {working && !follow && (
           <div className="jump-wrap">
-            <button className="jump" type="button" onClick={jump}>↓ ไปคำตอบล่าสุด</button>
+            <button className="jump" type="button" onClick={jump}>{T.jump}</button>
           </div>
         )}
         {queue !== null && (
-          <div className="queued" role="group" aria-label="ข้อความที่รอส่ง">
-            <button className="q-edit" type="button" title="คลิกเพื่อแก้" aria-label={`แก้ข้อความที่รอส่ง: ${queue}`} onClick={editQueue}>
-              <span className="q-label">รอส่ง · </span>{queue}
+          <div className="queued" role="group" aria-label={T.queue.group}>
+            <button className="q-edit" type="button" title={T.queue.editTitle} aria-label={T.queue.edit(queue)} onClick={editQueue}>
+              <span className="q-label">{T.queue.label}</span>{queue}
             </button>
-            <button className="q-act" type="button" aria-label={halting ? "กำลังหยุด" : STEER_LABEL} title={halting ? "กำลังหยุด" : STEER_LABEL} disabled={!working || halting} onClick={steerQueue}>{STEER_ICON}</button>
-            <button className="q-x" type="button" aria-label="ลบข้อความที่รอส่ง" onClick={dropQueue}>
+            <button className="q-act" type="button" aria-label={halting ? T.stopping : STEER_LABEL} title={halting ? T.stopping : STEER_LABEL} disabled={!working || halting} onClick={steerQueue}>{STEER_ICON}</button>
+            <button className="q-x" type="button" aria-label={T.queue.drop} onClick={dropQueue}>
               <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.8" /></svg>
             </button>
           </div>
         )}
         <div className={canType ? "box" : "box off"}>
-          <label className="sr" htmlFor={`box${uid}`}>ถึง Codex</label>
+          <label className="sr" htmlFor={`box${uid}`}>{T.boxLabel}</label>
           <textarea
             id={`box${uid}`}
             ref={box}
@@ -733,40 +734,40 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
             value={text}
             disabled={!canType}
             aria-describedby={`hint${uid}`}
-            placeholder={halting ? "รอหยุดเสร็จ" : phase === "starting" ? (opening !== undefined ? "รอเปิดแชตเสร็จ" : "รอ Codex เปิดเสร็จ") : phase === "start_error" ? (opening !== undefined ? "ส่งได้เมื่อเปิดแชตสำเร็จ" : "ส่งได้เมื่อเปิด Codex สำเร็จ") : working ? "ถาม Codex · Enter แทรก" : "ถาม Codex"}
+            placeholder={halting ? T.placeholder.stopping : phase === "starting" ? (opening !== undefined ? T.placeholder.opening : T.placeholder.starting) : phase === "start_error" ? (opening !== undefined ? T.placeholder.openFailed : T.placeholder.startFailed) : working ? T.placeholder.working : T.placeholder.ready}
             onChange={(e) => setBoxState(edited(boxState.current, e.target.value))}
             onKeyDown={onKeyDown}
           />
           {halting ? (
             <>
               {!hasText && <span className="spin" aria-hidden="true" />}
-              <button className={hasText ? "btn stop soft" : "btn stop"} type="button" aria-label="กำลังหยุด" title="กำลังหยุด" disabled>{STOP_ICON}</button>
-              {hasText && <button className="btn steer-btn" type="button" aria-label="กำลังหยุด" title="กำลังหยุด" disabled>{STEER_ICON}</button>}
+              <button className={hasText ? "btn stop soft" : "btn stop"} type="button" aria-label={T.stopping} title={T.stopping} disabled>{STOP_ICON}</button>
+              {hasText && <button className="btn steer-btn" type="button" aria-label={T.stopping} title={T.stopping} disabled>{STEER_ICON}</button>}
             </>
           ) : working && hasText ? (
             <>
-              <button className="btn stop soft" type="button" aria-label="หยุด (Esc)" title="หยุด (Esc)" onClick={stop}>{STOP_ICON}</button>
-              <button className="btn steer-btn" type="button" aria-label={STEER_LABEL} title={`${STEER_LABEL} · Tab ต่อคิว`} disabled={tooLong} onClick={steerFromBox}>{STEER_ICON}</button>
+              <button className="btn stop soft" type="button" aria-label={T.stop} title={T.stop} onClick={stop}>{STOP_ICON}</button>
+              <button className="btn steer-btn" type="button" aria-label={STEER_LABEL} title={T.steerTitle} disabled={tooLong} onClick={steerFromBox}>{STEER_ICON}</button>
             </>
           ) : working ? (
             <>
               <span className="spin" aria-hidden="true" />
-              <button className="btn stop" type="button" aria-label="หยุด (Esc)" title="หยุด (Esc)" onClick={stop}>{STOP_ICON}</button>
+              <button className="btn stop" type="button" aria-label={T.stop} title={T.stop} onClick={stop}>{STOP_ICON}</button>
             </>
           ) : (
-            <button className="btn send" type="button" aria-label="ส่ง (Enter)" title="ส่ง (Enter) · Shift+Enter ขึ้นบรรทัดใหม่" disabled={!canSend} onClick={sendFromBox}>
+            <button className="btn send" type="button" aria-label={T.send} title={T.sendTitle} disabled={!canSend} onClick={sendFromBox}>
               <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V4M4 8.5L9 3.5l5 5" fill="none" stroke="currentColor" strokeWidth="2" /></svg>
             </button>
           )}
         </div>
         <p className={tooLong || busy || notice || steerHint || halting ? "hint" : "hint sr"} id={`hint${uid}`}>
-          {tooLong ? "ข้อความยาวเกินไป ลองตัดให้สั้นลง"
+          {tooLong ? T.hint.tooLong
             : halting ? (now - (stopAt ?? now) >= STOPPING_LONG_MS ? stoppingLongText(now - (stopAt ?? now)) : STOPPING_HINT)
-            : busy ? "Codex ยังตอบรอบก่อนอยู่ ส่งได้เมื่อตอบเสร็จ"
+            : busy ? T.hint.busy
             : notice ? NOTICE[notice]
-            : steerHint ? <>Enter แทรกเข้าไปในคำตอบนี้ · <span className="key">Tab</span> ต่อคิวไว้ส่งทีหลัง</>
-            : working ? <>Esc หยุด<span> · Enter แทรก · Tab ต่อคิว</span></>
-            : <>Enter ส่ง<span> · Shift+Enter ขึ้นบรรทัดใหม่</span></>}
+            : steerHint ? <>{T.hint.steer[0]}<span className="key">{T.hint.steer[1]}</span>{T.hint.steer[2]}</>
+            : working ? <>{T.hint.working[0]}<span>{T.hint.working[1]}</span></>
+            : <>{T.hint.ready[0]}<span>{T.hint.ready[1]}</span></>}
         </p>
       </footer>
     </>
@@ -788,8 +789,8 @@ const TurnView = memo(function TurnView({ turn: t, now, canAct, onAct, onOpen }:
         {blocks.map((b, i) =>
           b.kind === "steer" ? (
             <div className="steer" key={`s${b.key}`} data-pending={b.pending || undefined}>
-              <p className="s-label">แทรกระหว่างตอบ</p>
-              <p className="you"><span className="sr">คุณแทรก: </span>{b.text}</p>
+              <p className="s-label">{T.steerLabel}</p>
+              <p className="you"><span className="sr">{T.youSteered}</span>{b.text}</p>
             </div>
           ) : (
             <Markdown key={`a${i}`} text={b.text} streaming={streaming && b === last} onOpen={onOpen} />
@@ -797,7 +798,7 @@ const TurnView = memo(function TurnView({ turn: t, now, canAct, onAct, onOpen }:
         )}
         {streaming && last?.kind !== "answer" && <Markdown text="" streaming onOpen={onOpen} />}
         {t.state === "waiting" && <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>}
-        {t.state === "stopped" && <p className="after">{text.trim() !== "" ? "หยุดแล้ว คำตอบที่ได้มาแล้วยังอยู่" : "หยุดแล้ว"}</p>}
+        {t.state === "stopped" && <p className="after">{text.trim() !== "" ? T.stoppedKept : T.stopped}</p>}
         {t.state === "unsaved" && <p className="after">{NOT_SAVED}</p>}
         {(t.state === "done" || t.state === "stopped") && text !== "" && <Copy text={text} className="copy label" />}
         {t.state === "error" && <ErrorBox kind={t.kind ?? "internal"} used={t.used} canAct={canAct} onAct={() => onAct(t)} />}
@@ -807,7 +808,7 @@ const TurnView = memo(function TurnView({ turn: t, now, canAct, onAct, onOpen }:
   return (
     <>
       {t.restarted && <p className="after note" role="status">{RESTARTED}</p>}
-      <p className="you" data-turn={t.id}><span className="sr">คุณ: </span>{t.you}</p>
+      <p className="you" data-turn={t.id}><span className="sr">{T.you}</span>{t.you}</p>
       <div className="codex"><span className="sr">Codex: </span>{body}</div>
     </>
   );
@@ -830,7 +831,7 @@ function ErrorBox({ kind, path, used, canAct, start, opening, onAct, actionRef }
   const copy = errorCopy(kind, opening);
   // starting Codex that failed can be tried again (process_died has no button inside a chat: the next send restarts)
   // a saved chat that cannot be opened for good (missing, not ours, unsafe) keeps no button
-  const c = start && !opening && copy.action === "none" ? { ...copy, action: "start" as const, label: "ลองอีกครั้ง" } : copy;
+  const c = start && !opening && copy.action === "none" ? { ...copy, action: "start" as const, label: T.error.retry } : copy;
   return (
     <div className="err" role="alert">
       <h2>

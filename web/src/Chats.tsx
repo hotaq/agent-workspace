@@ -5,13 +5,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChatPane, type Phase } from "./App.tsx";
 import { type Api, type ChatRow, type ErrorPayload, chatGroup, chatTime, titleOf } from "./chat.ts";
-import { FAILED_NOTE, LOADING_NOTE, type Paging, fieldKey, noMatchNote, searchKey, searchView, wantsPage } from "./search.ts";
+import { type GroupKey, T } from "./copy.ts";
+import { FAILED_NOTE, LOADING_NOTE, type Paging, fieldKey, noMatchNote, searchKey, searchView, shownTitle, wantsPage } from "./search.ts";
 
 /** The screen keeps the turns of at most this many chats (S8 "Screen cap") */
 export const MAX_PANES = 5;
 /** The bottom bar's new-chat row (S9 direction 1): also the new chat Codex has not saved yet (one at a time) */
-export const NEW_ROW = "แชตใหม่";
-export const EMPTY_LIST = "ยังไม่มีแชตที่บันทึก แชตใหม่จะขึ้นที่นี่หลังส่งข้อความแรก";
+export const NEW_ROW = T.list.newChat;
+export const EMPTY_LIST = T.list.empty;
 const NARROW = "(max-width: 560px)";
 /** The list button (a panel with its side bar); design/S8-saved-chats/notes.md. No + since S9 (owner, round 4): ✎ แชตใหม่ in the
  *  list's bottom bar, and ⌘N */
@@ -436,11 +437,11 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   const anyMark = shownMarks.has("done") || shownMarks.has("error");
   // the button says which marks wait, as the rows do (● ตอบเสร็จ, ■ ตอบไม่สำเร็จ)
   const listLabel =
-    "แชตที่บันทึกไว้" +
-    (shownMarks.has("done") && shownMarks.has("error") ? " · มีแชตที่ตอบเสร็จและแชตที่ตอบไม่สำเร็จ" : shownMarks.has("error") ? " · มีแชตที่ตอบไม่สำเร็จ" : shownMarks.has("done") ? " · มีแชตที่ตอบเสร็จ" : "");
+    T.list.toggle +
+    (shownMarks.has("done") && shownMarks.has("error") ? T.list.marksBoth : shownMarks.has("error") ? T.list.marksError : shownMarks.has("done") ? T.list.marksDone : "");
   const found = searchView(rows, query, paging);
   // only groups with a row: a search hides the empty headings
-  const groups: [string, ChatRow[]][] = [];
+  const groups: [GroupKey, ChatRow[]][] = [];
   for (const r of found.rows) {
     const g = chatGroup(r.updatedAt, now);
     const last = groups.at(-1);
@@ -483,12 +484,12 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   const toolbar = (
     <>
       {(!listShown || narrow) && (
-        <button type="button" ref={toggleRef} className="icon list-toggle" aria-label={listLabel} aria-expanded={listShown} onClick={() => setListShown((v) => !v)} title="แชตที่บันทึกไว้ (⌘\)">
+        <button type="button" ref={toggleRef} className="icon list-toggle" aria-label={listLabel} aria-expanded={listShown} onClick={() => setListShown((v) => !v)} title={T.list.toggleTitle}>
           {PANEL_ICON}
           {anyMark && <span className="dot" aria-hidden="true" />}
         </button>
       )}
-      {!listShown && !narrow && <span className="chat-name">{rows.find((r) => r.chat === openPane?.chat)?.title ?? openPane?.opening ?? "แชตใหม่"}</span>}
+      {!listShown && !narrow && <span className="chat-name">{rows.find((r) => r.chat === openPane?.chat)?.title ?? openPane?.opening ?? T.list.newChat}</span>}
     </>
   );
 
@@ -496,26 +497,26 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     <div className="shell" data-narrow={narrow || undefined} ref={shellRef}>
       {listShown && narrow && <div className="scrim" aria-hidden="true" onClick={() => setListShown(false)} />}
       {listShown && (
-        <nav className={narrow ? "chats drawer" : "chats"} aria-label="แชตที่บันทึก" ref={listRef}>
+        <nav className={narrow ? "chats drawer" : "chats"} aria-label={T.list.nav} ref={listRef}>
           <div className="chats-top">
             {/* hides the list as ⌘\ does, and closes the drawer as the scrim does */}
-            <button type="button" className="icon list-hide" aria-label="ซ่อนรายการแชต" title="ซ่อนรายการแชต (⌘\)" onMouseDown={keepFocus} onClick={hideList}>
+            <button type="button" className="icon list-hide" aria-label={T.list.hide} title={T.list.hideTitle} onMouseDown={keepFocus} onClick={hideList}>
               {PANEL_ICON}
             </button>
           </div>
-          {listState === "loading" && rows.length === 0 && <p className="list-note">กำลังโหลดรายการแชต</p>}
+          {listState === "loading" && rows.length === 0 && <p className="list-note">{T.list.loading}</p>}
           {typeof listState === "object" && (
             <div className="list-note" role="alert">
-              <p>โหลดรายการแชตไม่ได้{listState.path && <> <code className="path">{listState.path}</code></>}</p>
-              <button type="button" className="act" onClick={() => loadList()}>ลองอีกครั้ง</button>
+              <p>{T.list.failed}{listState.path && <> <code className="path">{listState.path}</code></>}</p>
+              <button type="button" className="act" onClick={() => loadList()}>{T.error.retry}</button>
             </div>
           )}
           {listState === "ok" && rows.length === 0 && !found.on && <p className="list-note">{EMPTY_LIST}</p>}
           {found.note === "loading" && listState === "ok" && <p className="list-note">{LOADING_NOTE}</p>}
           {found.note === "no_match" && <p className="list-note">{noMatchNote(query)}</p>}
           {groups.map(([g, rs]) => (
-            <section key={g} aria-label={g}>
-              <h3 className="group label">{g}</h3>
+            <section key={g} aria-label={T.list.group[g]}>
+              <h3 className="group label">{T.list.group[g]}</h3>
               <ul>
                 {rs.map((r) => {
                   const pane = paneByChat.get(r.chat);
@@ -524,17 +525,17 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
                   return (
                     <li key={r.chat}>
                       <button type="button" className="row" aria-current={r.chat === openId ? "true" : undefined} onClick={() => show(r.chat, r.title)}>
-                        <span className="title">{r.title || "แชต"}</span>
+                        <span className="title">{shownTitle(r)}</span>
                         {/* design/S8-saved-chats/answers.md 1: answering wins over a mark (a queue sending in the background) */}
                         <span className="meta">
                           {working ? (
                             <>
-                              <span className="row-mark working" aria-hidden="true">■</span> {pane && halting[pane.key] ? "กำลังหยุด" : "กำลังทำงาน"}
+                              <span className="row-mark working" aria-hidden="true">■</span> {pane && halting[pane.key] ? T.list.stopping : T.list.working}
                             </>
                           ) : mark ? (
                             <>
                               <span className={`row-mark ${mark}`} aria-hidden="true">{mark === "done" ? "●" : "■"}</span>{" "}
-                              <span className={`why ${mark}`}>{mark === "done" ? "ตอบเสร็จ" : "ตอบไม่สำเร็จ"}</span> · <span className="time">{chatTime(r.updatedAt, now)}</span>
+                              <span className={`why ${mark}`}>{mark === "done" ? T.list.done : T.list.error}</span> · <span className="time">{chatTime(r.updatedAt, now)}</span>
                             </>
                           ) : (
                             <span className="time">{chatTime(r.updatedAt, now)}</span>
@@ -550,12 +551,12 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
           {found.note === "failed" && typeof listState !== "object" && (
             <div className="list-note" role="alert">
               <p>{FAILED_NOTE}</p>
-              <button type="button" className="act" onClick={() => setSearchFailed(false)}>ลองอีกครั้ง</button>
+              <button type="button" className="act" onClick={() => setSearchFailed(false)}>{T.error.retry}</button>
             </div>
           )}
           {next !== null && !found.on && (
             <button type="button" className="act more" onClick={() => loadList(next)}>
-              ดูแชตก่อนหน้านี้
+              {T.list.more}
             </button>
           )}
           <p className="sr" role="status">{found.status}</p>
@@ -563,33 +564,33 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
           <div className="chats-bottom">
             {searchOpen ? (
               <label className="search">
-                <input ref={searchRef} type="search" placeholder="ค้นหาแชต" aria-label="ค้นหาแชตจากชื่อ" title="ค้นหาแชต (⌘F)" value={query} onChange={(e) => (e.target.value === "" ? clearSearch() : setQuery(e.target.value))} onKeyDown={onFieldKey} />
+                <input ref={searchRef} type="search" placeholder={T.search.placeholder} aria-label={T.search.field} title={T.search.openTitle} value={query} onChange={(e) => (e.target.value === "" ? clearSearch() : setQuery(e.target.value))} onKeyDown={onFieldKey} />
                 {/* × turns the bar back, as Esc on the empty field does; focus goes to 🔍 */}
-                <button type="button" className="icon clear" aria-label="ปิดการค้นหา" onMouseDown={keepFocus} onClick={() => ((wantFind.current = true), closeSearch())}>
+                <button type="button" className="icon clear" aria-label={T.search.close} onMouseDown={keepFocus} onClick={() => ((wantFind.current = true), closeSearch())}>
                   {CLEAR_ICON}
                 </button>
               </label>
             ) : (
               <>
                 {/* new chat, and the new chat Codex has not saved yet (one at a time): its marks show here */}
-                <button type="button" className="row new-row" aria-current={fresh && fresh.key === open ? "true" : undefined} title="แชตใหม่ (⌘N)" onClick={() => show(null)}>
+                <button type="button" className="row new-row" aria-current={fresh && fresh.key === open ? "true" : undefined} title={T.list.newChatTitle} onClick={() => show(null)}>
                   <span className="pen" aria-hidden="true">{PEN_ICON}</span>
                   <span className="title">{NEW_ROW}</span>
-                  <span className="keys" aria-hidden="true">⌘N</span>
+                  <span className="keys" aria-hidden="true">{T.list.newChatKeys}</span>
                   {fresh && phases[fresh.key] === "working" ? (
                     <span className="meta">
-                      <span className="row-mark working" aria-hidden="true">■</span> {halting[fresh.key] ? "กำลังหยุด" : "กำลังทำงาน"}
+                      <span className="row-mark working" aria-hidden="true">■</span> {halting[fresh.key] ? T.list.stopping : T.list.working}
                     </span>
                   ) : (
                     freshMark && (
                       <span className="meta">
                         <span className={`row-mark ${freshMark}`} aria-hidden="true">{freshMark === "done" ? "●" : "■"}</span>{" "}
-                        <span className={`why ${freshMark}`}>{freshMark === "done" ? "ตอบเสร็จ" : "ตอบไม่สำเร็จ"}</span>
+                        <span className={`why ${freshMark}`}>{freshMark === "done" ? T.list.done : T.list.error}</span>
                       </span>
                     )
                   )}
                 </button>
-                <button type="button" ref={findRef} className="icon find" aria-label="ค้นหาแชต" title="ค้นหาแชต (⌘F)" onMouseDown={keepFocus} onClick={openSearch}>
+                <button type="button" ref={findRef} className="icon find" aria-label={T.search.open} title={T.search.openTitle} onMouseDown={keepFocus} onClick={openSearch}>
                   {SEARCH_ICON}
                 </button>
               </>

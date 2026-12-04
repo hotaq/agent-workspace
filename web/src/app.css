@@ -99,7 +99,8 @@ footer { position: relative; padding: 0 var(--side) var(--s3); }
 /* One row: a capsule drawn with the line (B), with the text and round buttons; 4 + 32 + 4 = 40 px for one line; the label is for screen readers; the hint under the box shows warnings only */
 .box { display: flex; align-items: flex-end; gap: var(--s1); max-width: var(--column); margin: 0 auto; border: 0; border-radius: var(--r-box); background: transparent; box-shadow: inset 0 0 0 1px var(--rule); padding: var(--s1); }
 .box.off { background: transparent; box-shadow: none; border: 1px dashed var(--edge); } /* starting or start error: you cannot type yet */
-.box:focus-within { outline: var(--ring) solid var(--focus); outline-offset: var(--ring); }
+/* text fields show focus with a lighter line, not the white ring (owner disliked its weight); buttons and rows keep the ring */
+.box:focus-within { outline: none; box-shadow: inset 0 0 0 1px var(--field-focus); }
 /* the ring is on the whole box, never on the text area inside it (beats the global :focus-visible) */
 .box textarea:focus-visible { outline: none; }
 textarea { display: block; flex: 1; min-width: 0; font: inherit; color: var(--ink); background: transparent; border: 0; padding: calc(6px + var(--nudge)) var(--s1) calc(6px - var(--nudge)) var(--s2); line-height: var(--lh-1); min-height: var(--round); max-height: var(--box-max); resize: none; outline: none; overflow-y: hidden; }
@@ -165,9 +166,10 @@ textarea:disabled { cursor: not-allowed; }
 .new-row .title { -webkit-mask-image: none; mask-image: none; }
 .new-row .pen svg { width: 14px; height: 14px; display: block; }
 .new-row .keys { color: var(--ink-2); font: var(--label-weight) var(--text-small) / 1 var(--font-label); letter-spacing: var(--act-tracking); }
-.search { flex: 1; min-width: 0; display: flex; align-items: center; height: var(--control); border-radius: var(--r-action); background: transparent; box-shadow: inset 0 0 0 1px var(--rule); }
-.search:focus-within { outline: var(--ring) solid var(--focus); outline-offset: var(--ring); }
-.search input { flex: 1; min-width: 0; height: var(--control); padding: calc(2 * var(--nudge)) var(--s3) 0; line-height: var(--lh-1); border: 0; background: transparent; color: var(--ink); outline: none; }
+/* the field sits inside the bar: 8 px from its left, right, top and bottom; its text at x = 16, like New chat */
+.search { flex: 1; min-width: 0; display: flex; align-items: center; height: var(--control); margin-left: var(--s1); border-radius: var(--r-action); background: transparent; box-shadow: inset 0 0 0 1px var(--rule); }
+.search:focus-within { box-shadow: inset 0 0 0 1px var(--field-focus); }
+.search input { flex: 1; min-width: 0; height: var(--control); padding: calc(2 * var(--nudge)) var(--s2) 0; line-height: var(--lh-1); border: 0; background: transparent; color: var(--ink); outline: none; }
 .search input::placeholder { color: var(--ink-2); }
 .search input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; display: none; }
 /* a row: one 32 px line, no time line; the text 1 px down (Thai sits high); selected = a soft rounded fill, no bar */

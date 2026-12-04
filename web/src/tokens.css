@@ -69,6 +69,7 @@
   /* color by role */
   --frame: var(--edge);
   --focus: var(--ink);
+  --field-focus: var(--ink-2); /* a focused text field: its 1 px line turns lighter (no ring) */
   --mark-color: var(--ink);
   --err-border: var(--err);
   --err-glyph: var(--bg);

@@ -34,6 +34,30 @@ async function ringsFit(page: Page) {
   expect(fits.every(Boolean)).toBe(true);
 }
 
+/** The search field sits inside the bottom bar: ≥ 4 px clear on every side, its text at x = 16 like New chat; text fields
+ *  show focus with a lighter 1 px line, never the 2 px ring (owner, #63) */
+async function fieldInBar(page: Page) {
+  const m = await page.locator("nav .chats-bottom").evaluate((bar) => {
+    const nav = bar.closest("nav")!.getBoundingClientRect(), b = bar.getBoundingClientRect();
+    const field = bar.querySelector(".search")!, input = bar.querySelector("input")!, f = field.getBoundingClientRect();
+    const fs = getComputedStyle(field), is = getComputedStyle(input);
+    const ring = (s: CSSStyleDeclaration) => (s.outlineStyle === "none" ? 0 : parseFloat(s.outlineWidth) + Math.max(0, parseFloat(s.outlineOffset)));
+    const out = Math.max(ring(fs), ring(is));
+    return { clear: [f.left - out - b.left, b.right - (f.right + out), f.top - out - b.top, b.bottom - (f.bottom + out)], textX: input.getBoundingClientRect().left + parseFloat(is.paddingLeft) - nav.left, out, line: fs.boxShadow, focused: document.activeElement === input };
+  });
+  expect(m.focused).toBe(true);
+  for (const c of m.clear) expect(c).toBeGreaterThanOrEqual(4);
+  expect(Math.abs(m.textX - 16)).toBeLessThanOrEqual(0.5);
+  expect(m.out).toBe(0);
+  expect(m.line).toContain("inset");
+}
+async function softFocus(page: Page) {
+  const t = page.locator("section.pane:not([hidden]) textarea");
+  await t.focus();
+  const m = await t.evaluate((el) => [getComputedStyle(el), getComputedStyle(el.closest(".box")!)].map((s) => (s.outlineStyle === "none" ? 0 : parseFloat(s.outlineWidth))));
+  expect(m).toEqual([0, 0]);
+}
+
 async function columnAtMost680(page: Page) {
   const w = await box(page).evaluate((el) => el.getBoundingClientRect().width);
   expect(w).toBeLessThanOrEqual(680.5);
@@ -69,9 +93,11 @@ test("1200 px: the list beside the chat; rows ≥ 32 px; the column stays ≤ 68
   const x = (await page.locator("nav .chats-bottom .clear").boundingBox())!;
   expect([Math.round(x.width), Math.round(x.height)]).toEqual([32, 32]); // ×: a 32 px target
   await expect(page.locator("nav .chats-bottom input[type=search]")).toBeFocused();
+  await fieldInBar(page);
   await page.keyboard.press("Escape");
   await expect(page.locator("nav .chats-bottom .find")).toBeVisible();
   // the list never sits over the chat
+  await softFocus(page);
   const b = (await box(page).boundingBox())!;
   expect(b.x).toBeGreaterThanOrEqual(navBox.x + navBox.width);
   await columnAtMost680(page);
@@ -117,6 +143,7 @@ test("420 px: the drawer opens over the chat with a scrim, 100% − 56 px; close
   expect(await hitsBox()).toBe(true);
   await columnAtMost680(page);
   await expect(page.locator("section.pane:not([hidden]) header .chat-name")).toHaveCount(0); // no name at 420
+  await softFocus(page);
   await ringsFit(page);
   await page.locator("section.pane:not([hidden]) header .list-toggle").click();
   const drawer = page.locator("nav.chats.drawer");
@@ -124,6 +151,10 @@ test("420 px: the drawer opens over the chat with a scrim, 100% − 56 px; close
   expect(Math.round((await drawer.boundingBox())!.width)).toBe(420 - 56);
   await expect(page.locator(".scrim")).toBeVisible();
   for (const h of await page.locator("nav button.row").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height))) expect(h).toBeGreaterThanOrEqual(32);
+  await page.locator("nav .chats-bottom .find").click();
+  await fieldInBar(page);
+  await page.locator("nav .chats-bottom .clear").click(); // × turns the field back into the bar
+  await expect(page.locator("nav .chats-bottom .find")).toBeVisible();
   // Esc closes the drawer only
   await page.keyboard.press("Escape");
   await expect(drawer).toHaveCount(0);

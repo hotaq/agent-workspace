@@ -6,8 +6,8 @@ import { readFileSync, readdirSync } from "node:fs";
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const conf = JSON.parse(read("src-tauri/tauri.conf.json"));
 
-test("one window titled agent-workspace, opens centered at 1200×800 (owner, S5), no smaller than 420×480", () => {
-  expect(conf.app.windows).toEqual([{ title: "agent-workspace", width: 1200, height: 800, center: true, minWidth: 420, minHeight: 480 }]);
+test("one window titled agent-workspace, opens centered at 1200×800 (owner, S5), no smaller than 420×480; the title bar is the app's own (overlay, S9: the traffic lights over its top row, no title text)", () => {
+  expect(conf.app.windows).toEqual([{ title: "agent-workspace", width: 1200, height: 800, center: true, minWidth: 420, minHeight: 480, titleBarStyle: "Overlay", hiddenTitle: true, trafficLightPosition: { x: 18, y: 22 } }]);
 });
 
 test("the page title says agent-workspace", () => {
@@ -18,7 +18,7 @@ test("the CSP is as strict as before", () => {
   expect(conf.app.security.csp).toBe("default-src 'self'");
 });
 
-test("the webview may listen for events and open http, https and mailto links outside the app (S6, owner approved): nothing else", () => {
+test("the webview may listen for events, open http, https and mailto links outside the app (S6, owner approved), and move or zoom the window from its top row (S9 overlay title bar): nothing else", () => {
   const dir = new URL("../src-tauri/capabilities/", import.meta.url);
   expect(readdirSync(dir)).toEqual(["main.json"]);
   const cap = JSON.parse(readFileSync(new URL("main.json", dir), "utf8"));
@@ -26,6 +26,8 @@ test("the webview may listen for events and open http, https and mailto links ou
   expect(cap.permissions).toEqual([
     "core:event:allow-listen",
     "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
     { identifier: "opener:allow-open-url", allow: [{ url: "https://*" }, { url: "http://*" }, { url: "mailto:*" }] },
   ]);
   expect(cap.remote).toBeUndefined();

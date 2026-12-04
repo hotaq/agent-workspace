@@ -222,3 +222,80 @@ test("1200 and 420 px: a row focused from the keyboard, going down then up a lon
     expect(seen.size).toBeGreaterThan(60); // most rows checked in both directions
   }
 });
+
+// S9 overlay title bar (the Desktop Safari engine says Macintosh, and the fake sets __TAURI_INTERNALS__, so the page
+// runs as the macOS app does): the traffic lights sit over the top-left 78 × 40 px; nothing clickable is there, the
+// top row at the window's left edge moves the window, and ◫ lines up with the chat's header
+const LIGHTS = { w: 78, h: 40 };
+async function lightsFree(page: Page) {
+  const hits = await page.evaluate(({ w, h }) => {
+    const out: string[] = [];
+    for (let x = 2; x < w; x += 4) for (let y = 2; y < h; y += 4) {
+      const e = document.elementFromPoint(x, y);
+      if (e?.closest("button, input, a, textarea, [role=button]")) out.push(`${x},${y} ${e.outerHTML.slice(0, 60)}`);
+    }
+    return out;
+  }, LIGHTS);
+  expect(hits).toEqual([]);
+}
+/** What a press at (x, y) does, as Tauri's drag.js decides: true when it moves the window */
+const drags = (page: Page, x: number, y: number) =>
+  page.evaluate(([x, y]) => {
+    for (let e = document.elementFromPoint(x, y); e; e = e.parentElement) {
+      const attr = e.getAttribute("data-tauri-drag-region");
+      if (attr === null && e.matches("a, button, input, select, textarea, label, summary, [tabindex]:not([tabindex='-1']), [role=button]")) return false;
+      if (attr === "false") return false;
+      if (attr === "deep") return true;
+    }
+    return false;
+  }, [x, y] as const);
+
+test("overlay title bar at 1200 px: room for the traffic lights, ◫ at the list's right on the 40 px top row, the top row moves the window (list shown and hidden)", async ({ page }) => {
+  await open(page, 1200);
+  expect(await page.evaluate(() => document.documentElement.dataset.titlebar)).toBe("overlay");
+  await lightsFree(page);
+  const nav = (await page.locator("nav.chats").boundingBox())!;
+  const top = (await page.locator("nav .chats-top").boundingBox())!;
+  const hide = (await page.locator("nav .list-hide").boundingBox())!;
+  const header = (await page.locator("section.pane:not([hidden]) header").boundingBox())!;
+  expect([top.y, top.height, header.y, header.height]).toEqual([0, 40, 0, 40]); // one 40 px row across
+  expect(Math.abs(hide.y + hide.height / 2 - 20)).toBeLessThanOrEqual(0.5); // ◫ centred on it, as the lights are
+  expect(hide.x + hide.width).toBeLessThanOrEqual(nav.x + nav.width);
+  expect(await drags(page, 120, 20)).toBe(true); // the list's top row, between the lights and ◫
+  expect(await drags(page, hide.x + hide.width / 2, hide.y + hide.height / 2)).toBe(false); // ◫ is a button
+  expect(await drags(page, 700, header.y + 4)).toBe(true); // the chat's header
+  expect(await drags(page, 700, header.y + header.height + 40)).toBe(false); // the chat itself
+  expect(await drags(page, 120, 120)).toBe(false); // the list's rows
+  await page.keyboard.press("Meta+Backslash");
+  await expect(page.locator("nav.chats")).toHaveCount(0);
+  await lightsFree(page);
+  const toggle = (await page.locator("section.pane:not([hidden]) header .list-toggle").boundingBox())!;
+  expect(toggle.x).toBeGreaterThanOrEqual(LIGHTS.w); // its target starts after the lights
+  expect(Math.abs(toggle.y + toggle.height / 2 - 20)).toBeLessThanOrEqual(0.5);
+  expect(await drags(page, 400, 10)).toBe(true);
+  await ringsFit(page);
+});
+
+test("overlay title bar at 420 px: the lights stay clear with the drawer closed and open; both top rows move the window; the chat behind the drawer is inert", async ({ page }) => {
+  await open(page, 420);
+  await lightsFree(page);
+  expect(await drags(page, 300, 10)).toBe(true);
+  await page.locator("section.pane:not([hidden]) header .list-toggle").click();
+  await expect(page.locator("nav.chats.drawer")).toBeVisible();
+  await lightsFree(page);
+  expect(await drags(page, 100, 20)).toBe(true);
+  const drawer = (await page.locator("nav.chats.drawer").boundingBox())!;
+  const hide = (await page.locator("nav .list-hide").boundingBox())!;
+  expect(drawer.x + drawer.width - (hide.x + hide.width)).toBeLessThan(20);
+  // inert behind the drawer (Engineering Lead, S9): the box cannot take focus, and the screen reader tree skips the chat
+  const behind = await page.evaluate(() => {
+    const pane = document.querySelector<HTMLElement>("section.pane:not([hidden])")!, box = pane.querySelector("textarea")!;
+    box.focus();
+    return { inert: pane.inert, focused: document.activeElement === box };
+  });
+  expect(behind).toEqual({ inert: true, focused: false });
+  await page.keyboard.press("Escape");
+  await expect(page.locator("nav.chats")).toHaveCount(0);
+  await expect(page.locator("section.pane:not([hidden]) header .list-toggle")).toBeFocused(); // inert is gone first
+  expect(await page.locator("section.pane:not([hidden])").evaluate((p) => (p as HTMLElement).inert)).toBe(false);
+});

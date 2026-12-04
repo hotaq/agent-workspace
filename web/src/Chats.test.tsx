@@ -707,7 +707,7 @@ describe("scopedApi", () => {
     await s.invoke("chat_send", { text: "x" });
     await s.invoke("chat_close");
     await s.invoke("chat_start");
-    expect(seen).toEqual([["chat_new", undefined], ["chat_send", { text: "x", chat: "n1" }], ["chat_open", { chat: "n1" }]]);
+    expect(seen).toEqual([["chat_new", { last: true }], ["chat_send", { text: "x", chat: "n1" }], ["chat_open", { chat: "n1" }]]);
     expect(made).toEqual(["n1"]);
     h!({ payload: { chat: "n1", text: "mine" } });
     h!({ payload: { chat: "n2", text: "other" } });

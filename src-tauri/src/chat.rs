@@ -151,6 +151,9 @@ pub struct Opened {
     /// The last turn number this chat gave a `chat_send` in this run (the screen numbers on from it)
     #[serde(rename = "lastTurn")]
     pub last_turn: u64,
+    /// A folder chat's folder (its real path)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 /// `kind` is stable (see [`CodexError::kind`], plus `not_started`, `not_open`); `message` is for people and never
@@ -168,6 +171,9 @@ pub struct ErrorPayload {
     /// `unsafe_folder`: the folder to clear
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// `folder_refused`: which rule refused it ([`FolderRefusal::code`]; the screen has the words)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<&'static str>,
 }
 
 impl From<&CodexError> for ErrorPayload {
@@ -176,7 +182,11 @@ impl From<&CodexError> for ErrorPayload {
             CodexError::UnsafeFolder(path) => Some(path.clone()),
             _ => None,
         };
-        Self { kind: e.kind(), message: e.to_string(), turn: None, chat: None, path }
+        let why = match e {
+            CodexError::FolderRefused(why) => Some(why.code()),
+            _ => None,
+        };
+        Self { kind: e.kind(), message: e.to_string(), turn: None, chat: None, path, why }
     }
 }
 
@@ -193,15 +203,15 @@ impl ErrorPayload {
 }
 
 fn not_open() -> ErrorPayload {
-    ErrorPayload { kind: "not_open", message: "open or start that chat first".into(), turn: None, chat: None, path: None }
+    ErrorPayload { kind: "not_open", message: "open or start that chat first".into(), turn: None, chat: None, path: None, why: None }
 }
 
 fn worker_failed() -> ErrorPayload {
-    ErrorPayload { kind: "internal", message: "the chat worker stopped unexpectedly".into(), turn: None, chat: None, path: None }
+    ErrorPayload { kind: "internal", message: "the chat worker stopped unexpectedly".into(), turn: None, chat: None, path: None, why: None }
 }
 
 fn not_waiting() -> ErrorPayload {
-    ErrorPayload { kind: "not_waiting", message: "that request no longer waits for an answer".into(), turn: None, chat: None, path: None }
+    ErrorPayload { kind: "not_waiting", message: "that request no longer waits for an answer".into(), turn: None, chat: None, path: None, why: None }
 }
 
 fn no_folder_chats() -> CodexError {
@@ -697,7 +707,13 @@ impl Chats {
     /// Opens a recorded folder chat (rule 3 again, a new folder process, its settings checked)
     fn open_folder(&self, chat: &str, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<Opened, ErrorPayload> {
         let in_chat = |e: CodexError| ErrorPayload::from(&e).in_chat(chat);
-        let loaded = |entry: &Entry| Opened { chat: chat.to_owned(), loaded: true, turns: vec![], last_turn: entry.turns.load(Ordering::SeqCst) };
+        let loaded = |entry: &Entry| Opened {
+            chat: chat.to_owned(),
+            loaded: true,
+            turns: vec![],
+            last_turn: entry.turns.load(Ordering::SeqCst),
+            folder: entry.folder.as_ref().map(|(f, _)| f.to_string_lossy().into_owned()),
+        };
         let lock = self.open_lock(chat);
         let _one = lock.lock().unwrap();
         let known = self.entry(chat);
@@ -721,6 +737,7 @@ impl Chats {
             conv.close(); // a close came after it started: it never saw this chat (Tester/Security #75)
             return Err(in_chat(CodexError::Closed));
         }
+        let shown = folder.to_string_lossy().into_owned();
         let last_turn = match map.get(chat) {
             Some(entry) => {
                 *entry.conv.lock().unwrap() = Some((conv, since));
@@ -733,7 +750,23 @@ impl Chats {
                 0
             }
         };
-        Ok(Opened { chat: chat.to_owned(), loaded: false, turns, last_turn })
+        Ok(Opened { chat: chat.to_owned(), loaded: false, turns, last_turn, folder: Some(shown) })
+    }
+
+    /// The folder of the newest recorded folder chat whose folder still passes rule 3 as it is (not moved, not a link)
+    fn last_folder(&self) -> Option<PathBuf> {
+        let ws = self.workspace.as_ref()?;
+        let mut tried: Vec<PathBuf> = vec![];
+        for (_, folder) in ws.record().chats().ok()? {
+            if tried.contains(&folder) {
+                continue;
+            }
+            if ws.guard().folder(&folder).ok().as_ref() == Some(&folder) {
+                return Some(folder);
+            }
+            tried.push(folder);
+        }
+        None
     }
 
     /// True when `chat` is one of the app's recorded folder chats
@@ -768,7 +801,7 @@ impl Chats {
     /// in for); a second one waits and then finds it open.
     fn open(&self, chat: &str, since: u64) -> Result<Opened, ErrorPayload> {
         let key = self.key_of(chat);
-        let loaded = |entry: &Entry| Opened { chat: key.clone(), loaded: true, turns: vec![], last_turn: entry.turns.load(Ordering::SeqCst) };
+        let loaded = |entry: &Entry| Opened { chat: key.clone(), loaded: true, turns: vec![], last_turn: entry.turns.load(Ordering::SeqCst), folder: None };
         let open_in = |entry: &Entry| entry.live_since(since).map_err(|e| ErrorPayload::from(&e).in_chat(&key)).map(|c| c.is_some());
         if let Some(entry) = self.entry(&key)
             && open_in(&entry)?
@@ -804,7 +837,7 @@ impl Chats {
                 0
             }
         };
-        Ok(Opened { chat: key, loaded: false, turns, last_turn })
+        Ok(Opened { chat: key, loaded: false, turns, last_turn, folder: None })
     }
 }
 
@@ -815,13 +848,18 @@ fn closed_emitter<R: Runtime>(app: &AppHandle<R>) -> impl Fn(ClosedPayload) + Se
 }
 
 #[tauri::command]
-pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>) -> Result<NewChat, ErrorPayload> {
+pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>) -> Result<NewChat, ErrorPayload> {
     let chats = chats(&state);
     let since = chats.epoch();
-    match folder {
-        Some(folder) => work(move || chats.new_folder_chat(Path::new(&folder), since, closed_emitter(&app))).await,
-        None => work(move || chats.new_chat(since)).await,
-    }
+    work(move || {
+        // `last`: the folder of the newest folder chat, if it still passes rule 3; else a text-only chat (S10 default)
+        let folder = folder.map(PathBuf::from).or_else(|| last.unwrap_or(false).then(|| chats.last_folder()).flatten());
+        match folder {
+            Some(folder) => chats.new_folder_chat(&folder, since, closed_emitter(&app)),
+            None => chats.new_chat(since),
+        }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2009,7 +2047,9 @@ mod tests {
             std::fs::create_dir_all(t.data.join("data")).unwrap();
             let err = t.call("chat_new", json!({ "folder": refused })).unwrap_err();
             assert_eq!(err["kind"], "folder_refused", "{refused:?}");
+            assert!(err["why"].is_string(), "the screen names the rule: {err}");
         }
+        assert_eq!(t.call("chat_new", json!({ "folder": "/" })).unwrap_err()["why"], "system");
         assert!(folder.never_started());
         // without folder chats (not macOS), a folder chat is refused and text-only chats are unchanged
         let plain = TestApp::new(&HubFake::new("ok", (0, 0), &[]).program());
@@ -2026,9 +2066,34 @@ mod tests {
         folder.assert_none_running();
         let opened = t.call("chat_open", json!({ "chat": chat })).unwrap();
         assert_eq!((&opened["loaded"], &opened["turns"]), (&json!(false), &json!([])));
+        let real = std::fs::canonicalize(t.project()).unwrap();
+        assert_eq!(opened["folder"], json!(real), "the screen shows its folder");
         assert!(folder.start_count() > starts, "a new folder process");
         assert_eq!(folder.request("thread/resume")["threadId"], json!(chat));
-        assert_eq!(t.call("chat_open", json!({ "chat": chat })).unwrap()["loaded"], true);
+        let again = t.call("chat_open", json!({ "chat": chat })).unwrap();
+        assert_eq!((&again["loaded"], &again["folder"]), (&json!(true), &json!(real)));
+    }
+
+    /// S10 default: a new chat offers the folder of the newest folder chat, while that folder still passes rule 3
+    /// as it is; else (none, moved, a link now) the chat is text-only
+    #[test]
+    fn a_new_chat_takes_the_last_folder_that_still_passes() {
+        let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+        let plain = t.call("chat_new", json!({ "last": true })).unwrap();
+        assert!(plain.get("folder").is_none() && folder.never_started(), "no folder chat yet: text-only");
+        let real = std::fs::canonicalize(t.project()).unwrap();
+        let first = t.call("chat_new", json!({ "folder": t.project() })).unwrap();
+        assert_eq!(first["folder"], json!(real));
+        let other = t.data.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let other = std::fs::canonicalize(other).unwrap();
+        t.call("chat_new", json!({ "folder": other })).unwrap();
+        assert_eq!(t.call("chat_new", json!({ "last": true })).unwrap()["folder"], json!(other), "the newest");
+        std::fs::rename(&other, t.data.join("other-moved")).unwrap();
+        assert_eq!(t.call("chat_new", json!({ "last": true })).unwrap()["folder"], json!(real), "a moved one is skipped");
+        std::os::unix::fs::symlink(t.data.join("other-moved"), &other).unwrap();
+        assert_eq!(t.call("chat_new", json!({ "last": true })).unwrap()["folder"], json!(real), "a link now: skipped");
+        assert!(t.call("chat_new", json!({})).unwrap().get("folder").is_none(), "no `last`: text-only, as before");
     }
 
     #[test]

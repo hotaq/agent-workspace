@@ -338,6 +338,9 @@ Setup:
 | One turn with a scoped request | 5.2–29.5 s | probe 7 logs (6 turns) |
 | Follow-up probe | 140 s in 3 runs (32 + 82 + 26 s), 11 turns; 6 threads deleted, 0 processes and 0 temp folders left | `s10-permissions-probe.py` (all sections) |
 | Granular: scoped ask → write done | 2.8–3.9 s (model time included) | probe 8 (4 shell writes) |
+| MCP prompt `turnId` (PR 3) | 4 of 4 prompts carry the running turn's id, each while an `mcpToolCall` item of the same server + tool is open; 0 null. 17.5 s, 1 thread deleted, 0 processes left | `s10-folder-probe.py mcp_turn` |
+| Folder list paging (PR 3) | 2,201 CLI threads in one folder: found after 23 pages, within the 10 s budget; budget 0 → `partial` | `chat.rs` test |
+| Screen JS (PR 3, logic only, before UX/UI's CSS) | 345,742 B (+19,360 B, +5.9%); gzip 105,963 B (+5,642 B) | `vite build`, main vs branch |
 | Probe 8 | 313 s in 7 runs, 35 turns; 22 threads deleted, 0 processes and 0 temp folders left | `s10-permissions-probe.py` `granular|deny_glob|session|proxy`, `s10-security-probe.py` |
 
 ## Reviews
@@ -374,3 +377,22 @@ Setup:
     - Every group is checked again (group > 1, every member sandboxed) right before each SIGTERM and SIGKILL.
     - Deferred to PR 3, before any card shows: a late MCP prompt with no `turnId` (probe what Codex 0.169.0 sends), the card timer threads, and the 20-page folder list cap.
     - The TOCTOU note from 2a stands.
+- 2026-12-05: PR 3 (screens), the logic part (Dev 2; the look is UX/UI's, same branch, split by file):
+  - **Before any card shows** (Lead's ruling on #75):
+    - Real Codex 0.169.0 sends `turnId` on every MCP prompt (probe `mcp_turn`), so a prompt with no `turnId` is always declined.
+    - A card's timer thread ends when its card does (answered or closed).
+    - The folder list has no page cap. It pages until every recorded chat is found, within 10 s, and else says `partial`.
+  - **Folder chip:**
+    - A new chat starts in the last folder: `chat_new { last: true }`. Rust picks the newest recorded folder that still passes rule 3 as it is; with none, the chat is text-only.
+    - Before the first message, the chip's menu moves the chat. The new chat is made first, then the old one is let go, so a refused folder changes nothing.
+    - A refused folder shows Rust's reason code (`why`), in words from `copy.ts`.
+    - After the first message, or for a saved chat, the folder is plain text. `chat_open` returns `folder`.
+  - **Steps:** one line per item (`data-kind`, `data-state`), using native `<details>`. A running step is open, and a finished one starts closed. A command shows its last 4 lines and "Show all N lines". Its output is capped at 256 KiB, and a body is drawn only while open.
+  - **Card:**
+    - Decline comes first and gets focus (not while you are typing). Esc declines it; with no card, Esc is Stop.
+    - Allow once / Allow for this chat. The status says "Needs you".
+    - The card turns into its line at once. If Rust had closed it first, the line says why.
+    - Owner pick: a message sent while a card waits declines it and goes to Codex as a steer.
+  - **Still open:**
+    - "Choose folder…" needs a native folder dialog in Rust (a new dependency, waiting for Lead).
+    - Saved folder chats in the list after a restart (`chat_folders`): a follow-up.

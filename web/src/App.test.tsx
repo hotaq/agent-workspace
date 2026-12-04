@@ -119,7 +119,7 @@ afterEach(async () => {
 describe("start", () => {
   test("starting: listens for pieces first, then chat_start; the box waits", async () => {
     await mount();
-    expect(tauri.listened).toEqual([PIECE]); // only pieces: done/error repeat the chat_send promise
+    expect(tauri.listened).toEqual([PIECE, "chat://activity", "chat://approval", "chat://approval-closed"]); // pieces first, then S10's steps and cards; done/error repeat the chat_send promise
     expect(tauri.calls).toEqual([["chat_start", undefined]]);
     expect(status()).toBe(`Codex · ${T.status.starting}`);
     expect($("main h2")!.textContent).toBe(T.startingTitle);

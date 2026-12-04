@@ -3,7 +3,7 @@ import { type GroupKey, T } from "./copy.ts";
 
 /** `chat_*` commands reject with this (S3 `ErrorPayload`); `message` is English for logs and never shown.
  *  `turn` is set when it ended a `chat_send`. */
-export type ErrorPayload = { kind: string; message: string; turn?: number; chat?: string; path?: string };
+export type ErrorPayload = { kind: string; message: string; turn?: number; chat?: string; path?: string; why?: string };
 /** Each `chat_send` gets the next turn number from Rust (1, 2, …); its result and all its events carry it */
 export type PiecePayload = { turn: number; item: string; text: string };
 /** What `chat_send` resolves with: `parts` are the turn's agent messages in order (S7: more than one after a
@@ -177,7 +177,8 @@ export function queueLines(a: QueuePart[], b: QueuePart[]): QueuePart[] {
 /** Saved chats (S8) */
 export type ChatRow = { chat: string; title: string; createdAt: number; updatedAt: number };
 export type HistoryTurn = { status: string; items: { kind: "user" | "steer" | "answer"; text: string }[] };
-export type Opened = { chat: string; loaded: boolean; turns: HistoryTurn[]; lastTurn: number };
+/** `folder`: a folder chat's folder (S10) */
+export type Opened = { chat: string; loaded: boolean; turns: HistoryTurn[]; lastTurn: number; folder?: string };
 export const NOT_SAVED = T.notSaved;
 export const RESTARTED = T.restarted;
 

@@ -1,0 +1,125 @@
+// S10 mock A: one quiet line per step of a folder chat's turn (native <details>), and the line each card leaves.
+// Split with UX/UI (#PR 3): this file's props, ARIA, labels, details/summary, order and data-* are the logic's; the
+// look (app.css) and the icons (each `.ico` span) are UX/UI's. Every text is React text, never HTML.
+import { memo, useState } from "react";
+import { T } from "./copy.ts";
+import { type LogLine, type Row, type Step, diffLines, hasBody, logState, logText, outputLines, stepView } from "./folder.ts";
+
+const Ico = () => <span className="ico" aria-hidden="true" />;
+
+export const Steps = memo(function Steps({ rows }: { rows: Row[] }) {
+  if (rows.length === 0) return null;
+  return (
+    <div className="steps" data-testid="steps">
+      {rows.map((r) => (r.row === "log" ? <Log key={r.id} line={r} /> : <StepLine key={r.id} step={r} />))}
+    </div>
+  );
+});
+
+function Log({ line }: { line: LogLine }) {
+  return (
+    <div className="step flat answered" data-kind={line.kind} data-state={logState(line)} data-testid="step-log">
+      <div className="sum">
+        <Ico />
+        <span className="verb">{logText(line)}</span>
+        <span className="tgt">{line.target}</span>
+        <span className="meta" />
+      </div>
+    </div>
+  );
+}
+
+/** A running step is open; a finished one starts closed and opens on click; one that finishes keeps how it was */
+function StepLine({ step }: { step: Step }) {
+  const [open, setOpen] = useState(step.state === "running");
+  const v = stepView(step);
+  const running = step.state === "running";
+  const meta =
+    v.add !== undefined ? (
+      <span className="meta"><span className="add">+{v.add}</span> <span className="del">−{v.del}</span></span>
+    ) : (
+      <span className="meta">{v.bad && v.meta ? <span className="bad">{v.meta}</span> : v.meta}</span>
+    );
+  const sum = (
+    <>
+      {running && step.kind === "cmd" ? <span className="spin-s" aria-hidden="true" /> : <Ico />}
+      <span className="verb">{v.verb}</span>
+      <span className="tgt" title={step.kind === "cmd" || step.kind === "blocked" ? step.command : undefined}>{v.target}</span>
+      {meta}
+    </>
+  );
+  const data = { "data-kind": step.kind, "data-state": step.state, "data-testid": "step" };
+  if (!hasBody(step)) {
+    return (
+      <div className="step flat" {...data}>
+        <div className="sum">{sum}</div>
+      </div>
+    );
+  }
+  return (
+    <details className="step" open={open} onToggle={(e) => setOpen(e.currentTarget.open)} {...data}>
+      <summary>
+        {sum}
+        <span className="ico chev" aria-hidden="true" />
+      </summary>
+      <div className="step-body">{open && <Body step={step} />}</div>
+    </details>
+  );
+}
+
+function Body({ step }: { step: Step }) {
+  const [all, setAll] = useState(false);
+  switch (step.kind) {
+    case "cmd":
+    case "blocked": {
+      const out = outputLines(step.out);
+      const running = step.state === "running";
+      if (out.total === 0) return <p className="res">{T.step.noOutput}</p>;
+      const more = !running && out.total > out.tail.length;
+      return (
+        <>
+          <pre className={running ? "live" : undefined}>{(all ? out.all : out.tail).join("\n")}</pre>
+          {more && (
+            <button className="lines" type="button" aria-expanded={all} onClick={() => setAll((a) => !a)}>
+              {all ? T.step.showLess : T.step.showAll(out.total)}
+            </button>
+          )}
+        </>
+      );
+    }
+    case "edit":
+    case "file": {
+      const files = (step.files ?? []).filter((f) => f.diff !== "");
+      return (
+        <>
+          {files.map((f, i) => (
+            <div className="file" key={i}>
+              {files.length > 1 && <p className="f-path">{f.path}</p>}
+              <pre className="diff">
+                {diffLines(f.diff).map((l, j) => (
+                  <span key={j} className={l.cls || undefined}>{l.text}{"\n"}</span>
+                ))}
+              </pre>
+            </div>
+          ))}
+        </>
+      );
+    }
+    case "web":
+      return (
+        <ul className="urls">
+          {(step.urls ?? []).map((u, i) => (
+            <li key={i} title={u.title ?? undefined}>{u.url}</li>
+          ))}
+        </ul>
+      );
+    case "mcp":
+      return (
+        <>
+          {step.args && <pre>{step.args}</pre>}
+          {(step.result ?? []).length > 0 && <p className="res">{step.result!.join("\n")}</p>}
+          {step.error && <p className="res bad">{step.error}</p>}
+        </>
+      );
+  }
+}

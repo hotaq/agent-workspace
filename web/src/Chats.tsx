@@ -65,18 +65,34 @@ type Ending = { kind: "done" | "error"; seq: number };
  * The Api one pane sees. `chat_start` makes the chat (`chat_new`) or opens it (`chat_open`); every other command
  * gets `chat`; pieces of other chats are dropped. `chat_close` is the window's, not a pane's (see App).
  */
-export function scopedApi(api: Api, pane: { chat: string | null }, made: (chat: string) => void): Api {
+export function scopedApi(api: Api, pane: { chat: string | null; folder?: string | null }, made: (chat: string) => void): Api {
+  /** S10 `pane.folder`: unset: the last folder (Rust picks it, if it still passes); null: text only; else that folder */
+  const newArgs = () => (pane.folder === undefined ? { last: true } : pane.folder === null ? undefined : { folder: pane.folder });
   return {
     invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
       if (cmd === "chat_close") return Promise.resolve(undefined as T);
       if (cmd === "chat_start") {
         if (pane.chat !== null) return api.invoke<T>("chat_open", { chat: pane.chat });
-        return api.invoke<{ chat: string }>("chat_new").then((r) => {
+        return api.invoke<{ chat: string; folder?: string }>("chat_new", newArgs()).then((r) => {
           pane.chat = r.chat;
           made(r.chat);
-          return null as T;
+          return { chat: r.chat, loaded: false, turns: [], lastTurn: 0, folder: r.folder } as T;
         });
       }
+      if (cmd === "chat_refolder") {
+        // S10: a new chat with no message yet moves to another folder (or none): the new chat is made first (Rust
+        // checks the folder), then the old one is let go, so a refused folder leaves the chat as it was
+        const want = typeof args?.folder === "string" ? args.folder : null;
+        return api.invoke<{ chat: string; folder?: string }>("chat_new", want === null ? undefined : { folder: want }).then((r) => {
+          const old = pane.chat;
+          pane.chat = r.chat;
+          pane.folder = want;
+          made(r.chat);
+          if (old !== null && old !== r.chat) api.invoke("chat_release", { chat: old }).catch(() => {});
+          return { folder: r.folder ?? null } as T;
+        });
+      }
+      if (cmd === "chat_choose_folder") return api.invoke<T>(cmd);
       return api.invoke<T>(cmd, { ...args, chat: pane.chat });
     },
     listen<T>(event: string, handler: (e: { payload: T }) => void) {

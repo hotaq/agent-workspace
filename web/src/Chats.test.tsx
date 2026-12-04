@@ -632,30 +632,48 @@ describe("keys and the drawer", () => {
     });
   }
 
+  /** A mouse click as WebKit does it: mousedown first, which moves focus to the page unless the button prevents it */
+  async function mouseClick(el: HTMLElement) {
+    await act(async () => {
+      const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      el.dispatchEvent(down);
+      if (!down.defaultPrevented) (document.activeElement as HTMLElement | null)?.blur();
+    });
+    await click(el);
+  }
+
+  // a mouse click on ◫ or +: the press never takes focus (Tester, #57)
   for (const narrowCase of [false, true]) {
-    test(`a mouse click on ◫ (${narrowCase ? "drawer" : "list shown"}): mousedown moves focus to the page first (WebKit), still it ends on the list button (Tester, #57)`, async () => {
+    const where = narrowCase ? "drawer at 420" : "list at 1200";
+    test(`a mouse click on ◫ from a row (${where}): focus ends on the list button`, async () => {
       narrowNow = narrowCase;
       const { $, pane } = await shell([row("a")]);
       if (narrowCase) await click($("header .list-toggle"));
       $("nav button.row")!.focus();
-      const hide = $("nav .list-hide")!;
-      await act(async () => {
-        hide.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-        (document.activeElement as HTMLElement).blur(); // what WebKit does on a press of a button
-      });
-      expect(document.activeElement).toBe(document.body);
-      await click(hide);
+      await mouseClick($("nav .list-hide")!);
       expect($("nav")).toBeNull();
       expect(document.activeElement).toBe(pane()!.querySelector("header .list-toggle"));
     });
+
+    test(`a mouse click on ◫ while typing in the box (${where}): focus stays in the box`, async () => {
+      narrowNow = narrowCase;
+      const { $, boxOf } = await shell([row("a")]);
+      if (narrowCase) await click($("header .list-toggle"));
+      boxOf().focus();
+      await mouseClick($("nav .list-hide")!);
+      expect($("nav")).toBeNull();
+      expect(document.activeElement).toBe(boxOf());
+    });
   }
 
-  test("a mouse click on ◫ while focus is in the box: focus stays in the box", async () => {
-    const { $, boxOf } = await shell([row("a")]);
-    boxOf().focus();
-    await click($("nav .list-hide"));
-    expect($("nav")).toBeNull();
-    expect(document.activeElement).toBe(boxOf());
+  test("a mouse press on + (the list's and the header's) never takes focus", async () => {
+    const { $, pane } = await shell([row("a")]);
+    for (const plus of [$("nav .new-chat")!, pane()!.querySelector<HTMLElement>("header .new-chat")].filter((x): x is HTMLElement => x !== null)) {
+      const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      plus.dispatchEvent(down);
+      expect(down.defaultPrevented).toBe(true);
+    }
+    expect($("nav .new-chat")).not.toBeNull();
   });
 
   test("⌘\\ while focus is in the box hides the list and leaves focus in the box", async () => {

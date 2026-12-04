@@ -356,3 +356,10 @@ Setup:
   - **Config check:** the `aw_folder` profile must read back exactly (no merged keys). Every MCP tool's own `approval_mode` is forced to `prompt` and checked. `allow_login_shell`, `notify`, hooks, history and update checks are checked too.
   - **Rule 8:** names and the deny list are compared without case (`.ENV`, `.Git`), and `.aws` is added.
   - **Record:** it lives in a private 0700 folder. A file with any bad entry or another version is refused and never overwritten. A failed resume keeps the chat.
+- 2026-12-05: engine PR 2b (Dev 2). Lead's ruling on #72: track every command group from its start.
+  - **Commands:** `chat_new { folder }`, `chat_folders`, `chat_approve`, events `chat://activity`, `chat://approval`, `chat://approval-closed` (`src-tauri/src/chat.rs`).
+  - **Approvals** (`src-tauri/src/approvals.rs`):
+    - Cards for scoped grants, apply_patch and MCP calls. Each has a nonce plus its turn and is taken once.
+    - Rule 8's filter runs again at the answer. "Allow for this chat" matches exact `(path, access)` or `(server, tool, raw arguments)`.
+    - Cards decline after 300 s, and on Stop, release, quit and turn end. Requests after a Stop are declined with no card.
+  - **Stop:** a 20 ms tracker records every command group, so a group whose leader exited is still ended. Groups adopted by launchd are found by their working folder. A stopped turn's end looks again, and close pauses Codex before ending its commands.

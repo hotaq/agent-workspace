@@ -18,14 +18,31 @@
 //! - `chat_release { chat }`: the screen no longer keeps that idle chat; Codex is told so (`thread/unsubscribe`)
 //! - `chat_close`: stops Codex, also one still starting (used when the window closes)
 //!
+//! S10 folder chats (each on its own folder process, `crate::workspace`):
+//! - `chat_new { folder }`: a new chat in that folder (checked by rule 3 first: kind `folder_refused`) →
+//!   `{ chat, folder }`
+//! - `chat_folders`: the app's saved folder chats, newest first → `[{ chat, title, createdAt, updatedAt, folder }]`.
+//!   Each one is in the app's record, Codex lists it in its folder, and the folder still passes rule 3.
+//! - `chat_open`, `chat_send`, `chat_steer`, `chat_stop`, `chat_release` work on them too. A folder chat's turn also
+//!   emits `chat://activity` ([`ActivityPayload`]: commands, output, file changes, diffs, web searches, MCP calls)
+//!   and `chat://approval` ([`Card`]); a card that closes without an answer emits `chat://approval-closed`
+//!   ([`ClosedPayload`]: timeout, stopped, ended, released, quit).
+//! - `chat_approve { chat, turn, nonce, decision }`: the owner's answer to one card (`decline`, `once`, `chat`), taken
+//!   once; kind `not_waiting` when that card no longer waits.
+//!
 //! Every command error is an [`ErrorPayload`]. A `busy` error is only returned, not emitted, because the
 //! turn that is running keeps sending its own events. The chats folder is checked before Codex starts: if it is not
 //! a private empty folder, every command fails with kind `unsafe_folder` and its `path`.
 
+use crate::approvals::{Approvals, CARD_TIMEOUT, Card, Closed, Context, Decision, Outcome};
 use crate::codex::{self, ChatInfo, CodexError, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, Piece, STEER_TIMEOUT, StartHandle, TurnGuard, Turns};
+use crate::workspace::{Activity, Workspace};
 use serde::Serialize;
+use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Runtime, State};
@@ -33,6 +50,35 @@ use tauri::{AppHandle, Emitter, Runtime, State};
 pub const PIECE: &str = "chat://piece";
 pub const DONE: &str = "chat://done";
 pub const ERROR: &str = "chat://error";
+pub const ACTIVITY: &str = "chat://activity";
+pub const APPROVAL: &str = "chat://approval";
+pub const APPROVAL_CLOSED: &str = "chat://approval-closed";
+
+/// One step of a folder chat's turn (`chat://activity`)
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ActivityPayload {
+    pub chat: String,
+    pub turn: u64,
+    #[serde(flatten)]
+    pub activity: Activity,
+}
+
+/// A card that closed without the owner's answer (`chat://approval-closed`)
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ClosedPayload {
+    pub chat: String,
+    pub turn: u64,
+    pub nonce: String,
+    pub reason: &'static str,
+}
+
+/// One saved folder chat (`chat_folders`)
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct FolderChatInfo {
+    #[serde(flatten)]
+    pub info: ChatInfo,
+    pub folder: String,
+}
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct PiecePayload {
@@ -77,6 +123,9 @@ pub struct Steered {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct NewChat {
     pub chat: String,
+    /// A folder chat's folder (its real path)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -143,6 +192,20 @@ fn worker_failed() -> ErrorPayload {
     ErrorPayload { kind: "internal", message: "the chat worker stopped unexpectedly".into(), turn: None, chat: None, path: None }
 }
 
+fn not_waiting() -> ErrorPayload {
+    ErrorPayload { kind: "not_waiting", message: "that request no longer waits for an answer".into(), turn: None, chat: None, path: None }
+}
+
+fn no_folder_chats() -> CodexError {
+    CodexError::Unsafe("folder chats are not available on this computer")
+}
+
+/// How much longer than a card a turn waits, so a card's own timeout always comes first
+const CARD_GRACE: Duration = Duration::from_secs(15);
+
+/// Most `thread/list` pages read per folder when listing folder chats
+const FOLDER_LIST_PAGES: usize = 20;
+
 /// The app's chats: one Codex app-server for all of them, and what the app keeps of each chat it has used.
 pub struct Chats {
     program: String,
@@ -158,6 +221,12 @@ pub struct Chats {
     /// One lock per Codex thread id, held while that thread is opened (resumed), so it is never opened twice at once
     /// (a second lane would replace the first and leave a conversation with no route)
     opens: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// S10: starts and opens folder chats; `None` where folder chats are not available
+    workspace: Option<Arc<Workspace>>,
+    /// S10: folder processes being started, so a close can stop them mid-start
+    folder_starts: Mutex<Vec<std::sync::Weak<StartHandle>>>,
+    /// How long a card waits for the owner ([`CARD_TIMEOUT`]; shorter in tests)
+    card_timeout: Duration,
 }
 
 /// The hub is set to `Starting` before Codex is started, so `chat_close` and app exit can always find the process and
@@ -179,11 +248,17 @@ struct Entry {
     turn: Arc<Turns>,
     /// The last turn number this chat gave a `chat_send`
     turns: AtomicU64,
+    /// S10: a folder chat's folder (real path) and its cards
+    folder: Option<(PathBuf, Arc<Approvals>)>,
 }
 
 impl Entry {
     fn new(thread: &str, conv: Option<(Arc<Conversation>, u64)>, turn: Arc<Turns>) -> Arc<Self> {
-        Arc::new(Self { thread: Mutex::new(thread.into()), conv: Mutex::new(conv), turn, turns: AtomicU64::new(0) })
+        Arc::new(Self { thread: Mutex::new(thread.into()), conv: Mutex::new(conv), turn, turns: AtomicU64::new(0), folder: None })
+    }
+
+    fn approvals(&self) -> Option<&Arc<Approvals>> {
+        self.folder.as_ref().map(|(_, a)| a)
     }
 
     /// Its conversation, if it is open in a running Codex
@@ -204,6 +279,11 @@ impl Entry {
 impl Chats {
     /// `program` is the Codex executable ("codex" in the app; a fake in tests); `folder` the app's chats folder
     pub fn new(program: &str, folder: PathBuf) -> Self {
+        Self::with_workspace(program, folder, None)
+    }
+
+    /// [`Chats::new`] with folder chats (S10)
+    pub fn with_workspace(program: &str, folder: PathBuf, workspace: Option<Workspace>) -> Self {
         Self {
             program: program.into(),
             folder,
@@ -212,7 +292,21 @@ impl Chats {
             opening: Mutex::new(()),
             chats: Mutex::default(),
             opens: Mutex::default(),
+            workspace: workspace.map(Arc::new),
+            folder_starts: Mutex::default(),
+            card_timeout: CARD_TIMEOUT,
         }
+    }
+
+    /// Cards wait `timeout` instead of [`CARD_TIMEOUT`] (tests)
+    #[cfg(test)]
+    fn with_card_timeout(mut self, timeout: Duration) -> Self {
+        self.card_timeout = timeout;
+        self
+    }
+
+    fn workspace(&self) -> Result<Arc<Workspace>, CodexError> {
+        self.workspace.clone().ok_or_else(no_folder_chats)
     }
 
     /// What a command notes when it comes in, for [`Chats::hub`]
@@ -303,6 +397,12 @@ impl Chats {
         if let Some(conv) = entry.live_since(since)? {
             return Ok(conv); // opened while this waited
         }
+        if entry.folder.is_some() {
+            // its folder process stopped (or the chat was released): it is opened again from the record
+            let (chat, _) = self.start_folder(since, |ws, handle| ws.open_chat(&thread, entry.turn.clone(), DEFAULT_TIMEOUT, handle))?;
+            *entry.conv.lock().unwrap() = Some((chat.clone(), since));
+            return Ok(chat);
+        }
         let hub = self.hub(since)?;
         let conv = match hub.open_chat_in(&thread, entry.turn.clone(), DEFAULT_TIMEOUT) {
             Ok((conv, _)) => conv,
@@ -328,7 +428,17 @@ impl Chats {
             self.closes.fetch_add(1, Ordering::SeqCst);
             std::mem::replace(&mut *slot, Slot::Empty)
         };
+        for start in self.folder_starts.lock().unwrap().drain(..) {
+            if let Some(start) = start.upgrade() {
+                start.cancel(); // a folder process still starting
+            }
+        }
         for entry in self.chats.lock().unwrap().values() {
+            if let Some(approvals) = entry.approvals() {
+                approvals.close_all(Closed::Quit);
+                approvals.forget();
+            }
+            // a folder chat's process: its commands end first (`Proc::kill`)
             if let Some((conv, _)) = entry.conv.lock().unwrap().take() {
                 conv.close();
             }
@@ -351,12 +461,63 @@ impl Chats {
     }
 
     /// Runs the reserved `turn` in `entry`, for a command that came in at `since` (blocking)
+    #[cfg(test)]
     fn run(&self, entry: &Entry, since: u64, turn: &TurnGuard, text: &str, on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
+        self.run_folder(entry, since, turn, 0, text, on_piece, |_| {}, |_| {})
+    }
+
+    /// [`Chats::run`] that also passes a folder chat's activity and cards on (`label`: the `chat_send` turn). Every
+    /// card of the turn that still waits when it ends is declined.
+    #[allow(clippy::too_many_arguments)]
+    fn run_folder(
+        &self,
+        entry: &Entry,
+        since: u64,
+        turn: &TurnGuard,
+        label: u64,
+        text: &str,
+        on_piece: impl FnMut(&Piece),
+        mut on_activity: impl FnMut(Activity),
+        mut on_card: impl FnMut(Card),
+    ) -> Result<Vec<String>, CodexError> {
         if self.epoch() != since {
             return Err(CodexError::Closed); // came in before a close (checked again when its conversation is found)
         }
         let conv = self.conversation(entry, since)?;
-        conv.run(turn, text, on_piece)
+        let (Some(approvals), Some(ws)) = (entry.approvals(), self.workspace.as_ref()) else {
+            return conv.run(turn, text, on_piece);
+        };
+        // the turn's file changes by item id: an apply_patch approval shows the real diff of its item (rule 4)
+        let items: RefCell<HashMap<String, Value>> = RefCell::default();
+        let result = conv.run_full(
+            turn,
+            text,
+            on_piece,
+            |msg| {
+                let item = &msg["params"]["item"];
+                if item["type"] == "fileChange"
+                    && let Some(id) = item["id"].as_str()
+                {
+                    items.borrow_mut().insert(id.to_owned(), item.clone());
+                }
+                if let Some(activity) = Activity::read(msg) {
+                    on_activity(activity);
+                }
+            },
+            |req, this_turn| {
+                if !this_turn || conv.turns().phase() == codex::Phase::Stopping {
+                    return conv.decline_request(req); // a request of another turn (one that ended), or after a Stop
+                }
+                let items = items.borrow();
+                let cx = Context { guard: ws.guard(), label, items: &items, reply: conv.replier() };
+                if let Outcome::Card(card) = approvals.request(req, cx) {
+                    conv.turns().hold(Instant::now() + self.card_timeout + CARD_GRACE);
+                    on_card(card);
+                }
+            },
+        );
+        approvals.end_turn(label);
+        result
     }
 
     /// [`Chats::reserve`] and [`Chats::run`] at once
@@ -369,6 +530,9 @@ impl Chats {
     /// Stop in `entry` for the turn `label` (`None`: whichever runs): also before its conversation is open for the
     /// turn, and before the turn is reserved (see [`Turns`])
     fn stop(&self, entry: &Entry, label: Option<u64>) {
+        if let Some(approvals) = entry.approvals() {
+            approvals.close_all(Closed::Stopped); // the cards first, so Codex is not left waiting on one
+        }
         Conversation::stop_chat(&entry.turn, label);
     }
 }
@@ -389,7 +553,144 @@ impl Chats {
         let chat = conv.thread_id().to_owned();
         let turn = conv.turns().clone();
         self.chats.lock().unwrap().insert(chat.clone(), Entry::new(&chat, Some((Arc::new(conv), since)), turn));
-        Ok(NewChat { chat })
+        Ok(NewChat { chat, folder: None })
+    }
+
+    /// Starts a folder process with `start`, so a close that comes meanwhile stops it: after a close since `since`
+    /// it fails with `Closed`, and the chat it opened is closed.
+    fn start_folder<T>(
+        &self,
+        since: u64,
+        start: impl FnOnce(&Workspace, &StartHandle) -> Result<(crate::workspace::FolderChat, T), CodexError>,
+    ) -> Result<(Arc<Conversation>, T), CodexError> {
+        let ws = self.workspace()?;
+        let handle = Arc::new(StartHandle::default());
+        {
+            let mut starts = self.folder_starts.lock().unwrap();
+            if self.epoch() != since {
+                return Err(CodexError::Closed);
+            }
+            starts.retain(|s| s.strong_count() > 0);
+            starts.push(Arc::downgrade(&handle));
+        }
+        let (chat, more) = start(&ws, &handle).map_err(|e| if handle.cancelled() { CodexError::Closed } else { e })?;
+        if self.epoch() != since {
+            chat.conversation.close(); // closed while it started
+            return Err(CodexError::Closed);
+        }
+        Ok((chat.conversation, more))
+    }
+
+    /// The cards of folder chat `chat`, emitting `chat://approval-closed` through `emit`
+    fn approvals_for(&self, chat: &str, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Arc<Approvals> {
+        let key = chat.to_owned();
+        Approvals::new(chat, self.card_timeout, move |nonce, turn, why| emit(ClosedPayload { chat: key.clone(), turn, nonce: nonce.to_owned(), reason: why.as_str() }))
+    }
+
+    /// A new folder chat in `folder` (rule 3 first)
+    fn new_folder_chat(&self, folder: &Path, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<NewChat, ErrorPayload> {
+        let (conv, real) = self
+            .start_folder(since, |ws, handle| ws.new_chat(folder, DEFAULT_TIMEOUT, handle).map(|c| {
+                let real = c.folder.clone();
+                (c, real)
+            }))
+            .map_err(|e| ErrorPayload::from(&e))?;
+        let chat = conv.thread_id().to_owned();
+        let turn = conv.turns().clone();
+        let approvals = self.approvals_for(&chat, emit);
+        let entry = Arc::new(Entry {
+            thread: Mutex::new(chat.clone()),
+            conv: Mutex::new(Some((conv, since))),
+            turn,
+            turns: AtomicU64::new(0),
+            folder: Some((real.clone(), approvals)),
+        });
+        self.chats.lock().unwrap().insert(chat.clone(), entry);
+        Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()) })
+    }
+
+    /// The app's saved folder chats, newest first: in the record, listed by Codex in their folder (so saved, with
+    /// that folder as `cwd`), and the folder passes rule 3 again
+    fn folder_list(&self, since: u64) -> Result<Vec<FolderChatInfo>, ErrorPayload> {
+        let err = |e: CodexError| ErrorPayload::from(&e);
+        let ws = self.workspace().map_err(err)?;
+        let recorded = ws.record().chats().map_err(err)?;
+        if recorded.is_empty() {
+            return Ok(vec![]);
+        }
+        let hub = self.hub(since).map_err(err)?;
+        let mut by_folder: Vec<(PathBuf, Vec<String>)> = vec![];
+        for (thread, folder) in recorded {
+            match by_folder.iter_mut().find(|(f, _)| *f == folder) {
+                Some((_, ids)) => ids.push(thread),
+                None => by_folder.push((folder, vec![thread])),
+            }
+        }
+        let mut out = vec![];
+        for (folder, mut ids) in by_folder {
+            if ws.guard().folder(&folder).ok().as_ref() != Some(&folder) {
+                continue; // moved, replaced by a link, or refused now
+            }
+            let mut cursor: Option<String> = None;
+            for _ in 0..FOLDER_LIST_PAGES {
+                let (page, next) = hub.list_in(&folder, cursor.as_deref(), DEFAULT_TIMEOUT).map_err(err)?;
+                for info in page {
+                    if let Some(at) = ids.iter().position(|id| *id == info.chat) {
+                        ids.swap_remove(at);
+                        out.push(FolderChatInfo { info, folder: folder.to_string_lossy().into_owned() });
+                    }
+                }
+                match next {
+                    Some(next) if !ids.is_empty() && Some(&next) != cursor.as_ref() => cursor = Some(next),
+                    _ => break,
+                }
+            }
+        }
+        out.sort_by_key(|c| std::cmp::Reverse(c.info.updated_at));
+        Ok(out)
+    }
+
+    /// Opens a recorded folder chat (rule 3 again, a new folder process, its settings checked)
+    fn open_folder(&self, chat: &str, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<Opened, ErrorPayload> {
+        let in_chat = |e: CodexError| ErrorPayload::from(&e).in_chat(chat);
+        let loaded = |entry: &Entry| Opened { chat: chat.to_owned(), loaded: true, turns: vec![], last_turn: entry.turns.load(Ordering::SeqCst) };
+        let lock = self.open_lock(chat);
+        let _one = lock.lock().unwrap();
+        let known = self.entry(chat);
+        if let Some(entry) = &known
+            && entry.live_since(since).map_err(in_chat)?.is_some()
+        {
+            return Ok(loaded(entry));
+        }
+        let turn = known.as_ref().map_or_else(Arc::default, |e| e.turn.clone());
+        let (conv, (folder, turns)) = self
+            .start_folder(since, |ws, handle| {
+                ws.open_chat(chat, turn.clone(), DEFAULT_TIMEOUT, handle).map(|(c, history)| {
+                    let folder = c.folder.clone();
+                    (c, (folder, history))
+                })
+            })
+            .map_err(in_chat)?;
+        let mut map = self.chats.lock().unwrap();
+        let last_turn = match map.get(chat) {
+            Some(entry) => {
+                *entry.conv.lock().unwrap() = Some((conv, since));
+                entry.turns.load(Ordering::SeqCst)
+            }
+            None => {
+                let approvals = self.approvals_for(chat, emit);
+                let entry = Entry { thread: Mutex::new(chat.to_owned()), conv: Mutex::new(Some((conv, since))), turn, turns: AtomicU64::new(0), folder: Some((folder, approvals)) };
+                map.insert(chat.to_owned(), Arc::new(entry));
+                0
+            }
+        };
+        Ok(Opened { chat: chat.to_owned(), loaded: false, turns, last_turn })
+    }
+
+    /// True when `chat` is one of the app's recorded folder chats
+    fn is_folder_chat(&self, chat: &str) -> bool {
+        self.entry(chat).is_some_and(|e| e.folder.is_some())
+            || self.workspace.as_ref().is_some_and(|ws| codex::valid_id(chat) && ws.record().folder_of(chat).ok().flatten().is_some())
     }
 
     fn list(&self, cursor: Option<&str>, since: u64) -> Result<ChatPage, ErrorPayload> {
@@ -458,11 +759,36 @@ impl Chats {
     }
 }
 
+/// Emits a card that closed without an answer (`chat://approval-closed`)
+fn closed_emitter<R: Runtime>(app: &AppHandle<R>) -> impl Fn(ClosedPayload) + Send + Sync + 'static {
+    let app = app.clone();
+    move |payload| drop(app.emit(APPROVAL_CLOSED, payload))
+}
+
 #[tauri::command]
-pub async fn chat_new(state: State<'_, Arc<Chats>>) -> Result<NewChat, ErrorPayload> {
+pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>) -> Result<NewChat, ErrorPayload> {
     let chats = chats(&state);
     let since = chats.epoch();
-    work(move || chats.new_chat(since)).await
+    match folder {
+        Some(folder) => work(move || chats.new_folder_chat(Path::new(&folder), since, closed_emitter(&app))).await,
+        None => work(move || chats.new_chat(since)).await,
+    }
+}
+
+#[tauri::command]
+pub async fn chat_folders(state: State<'_, Arc<Chats>>) -> Result<Vec<FolderChatInfo>, ErrorPayload> {
+    let chats = chats(&state);
+    let since = chats.epoch();
+    work(move || chats.folder_list(since)).await
+}
+
+/// The owner's answer to one card of folder chat `chat`'s turn `turn`, taken once
+#[tauri::command]
+pub fn chat_approve(state: State<'_, Arc<Chats>>, chat: String, turn: u64, nonce: String, decision: Decision) -> Result<(), ErrorPayload> {
+    let chats = chats(&state);
+    let entry = chats.entry(&chat).ok_or_else(not_open)?;
+    let (Some(approvals), Some(ws)) = (entry.approvals(), chats.workspace.as_ref()) else { return Err(not_waiting()) };
+    if approvals.answer(&nonce, turn, decision, ws.guard()) { Ok(()) } else { Err(not_waiting()) }
 }
 
 #[tauri::command]
@@ -473,10 +799,10 @@ pub async fn chat_list(state: State<'_, Arc<Chats>>, cursor: Option<String>) -> 
 }
 
 #[tauri::command]
-pub async fn chat_open(state: State<'_, Arc<Chats>>, chat: String) -> Result<Opened, ErrorPayload> {
+pub async fn chat_open<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, chat: String) -> Result<Opened, ErrorPayload> {
     let chats = chats(&state);
     let since = chats.epoch();
-    work(move || chats.open(&chat, since)).await
+    work(move || if chats.is_folder_chat(&chat) { chats.open_folder(&chat, since, closed_emitter(&app)) } else { chats.open(&chat, since) }).await
 }
 
 #[tauri::command]
@@ -489,9 +815,16 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
     let reserved = Chats::reserve(&entry, turn, &text);
     work(move || {
         let result = reserved.and_then(|guard| {
-            chats.run(&entry, since, &guard, &text, |p| {
-                let _ = app.emit(PIECE, PiecePayload { chat: chat.clone(), turn, item: p.item.clone(), text: p.text.clone() });
-            })
+            chats.run_folder(
+                &entry,
+                since,
+                &guard,
+                turn,
+                &text,
+                |p| drop(app.emit(PIECE, PiecePayload { chat: chat.clone(), turn, item: p.item.clone(), text: p.text.clone() })),
+                |activity| drop(app.emit(ACTIVITY, ActivityPayload { chat: chat.clone(), turn, activity })),
+                |card| drop(app.emit(APPROVAL, card)),
+            )
         });
         let result = result.map(|parts| Answer::new(turn, parts));
         match &result {
@@ -534,9 +867,14 @@ impl Chats {
     fn release(&self, chat: &str) {
         let Some(entry) = self.entry(chat) else { return };
         let mut conv = entry.conv.lock().unwrap();
-        // idle → released, decided under the turn's lock (never while a turn has begun, also one still opening)
+        // idle → released, decided under the turn's lock (never while a turn has begun, also one still opening). A
+        // folder chat's process stops (its commands first); "Allow for this chat" ends with it.
         if conv.as_ref().is_some_and(|(c, _)| c.release()) {
             conv.take();
+            if let Some(approvals) = entry.approvals() {
+                approvals.close_all(Closed::Released);
+                approvals.forget();
+            }
         }
     }
 }
@@ -596,13 +934,31 @@ mod tests {
 
     impl TestApp {
         fn new(program: &str) -> Self {
+            Self::build(|data| crate::app_in(mock_builder(), program, data.join("chats")))
+        }
+
+        /// With folder chats (S10): `hub` runs the text-only chats and the list, `folder` each folder chat; the work
+        /// folder is `<data>/project`
+        fn folder(hub: &str, folder: &str, card_timeout: Duration) -> Self {
+            Self::build(|data| {
+                std::fs::create_dir_all(data.join("project")).unwrap();
+                let ws = Workspace::for_tests(folder, data);
+                crate::app_with(mock_builder(), Chats::with_workspace(hub, data.join("chats"), Some(ws)).with_card_timeout(card_timeout))
+            })
+        }
+
+        fn project(&self) -> PathBuf {
+            std::fs::canonicalize(self.data.join("project")).unwrap()
+        }
+
+        fn build(make: impl FnOnce(&Path) -> tauri::Builder<MockRuntime>) -> Self {
             static N: AtomicU64 = AtomicU64::new(0);
             let data = std::env::temp_dir().join(format!("aw-chats-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
             std::fs::create_dir_all(&data).unwrap();
-            let app = crate::app_in(mock_builder(), program, data.join("chats")).build(mock_context(noop_assets())).unwrap();
+            let app = make(&data).build(mock_context(noop_assets())).unwrap();
             let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
             let events: Events = Default::default();
-            for name in [PIECE, DONE, ERROR] {
+            for name in [PIECE, DONE, ERROR, ACTIVITY, APPROVAL, APPROVAL_CLOSED] {
                 let events = events.clone();
                 app.listen_any(name, move |e| events.lock().unwrap().push((name, serde_json::from_str(e.payload()).unwrap())));
             }
@@ -1443,5 +1799,166 @@ mod tests {
         }
         let piece = PiecePayload { chat: "c".into(), turn: 7, item: "m1".into(), text: "Hi".into() };
         assert_eq!(serde_json::to_value(piece).unwrap(), json!({ "chat": "c", "turn": 7, "item": "m1", "text": "Hi" }));
+    }
+
+    // ---- S10: folder chats ----
+
+    fn events_named(t: &TestApp, name: &str) -> Vec<Value> {
+        t.events.lock().unwrap().iter().filter(|(n, _)| *n == name).map(|(_, p)| p.clone()).collect()
+    }
+
+    /// The `n`th card (from 1), once it has come
+    fn nth_card(t: &TestApp, n: usize) -> Value {
+        wait_for(&t.events, |e| e.iter().filter(|(name, _)| *name == APPROVAL).count() >= n);
+        events_named(t, APPROVAL)[n - 1].clone()
+    }
+
+    fn approve(t: &TestApp, chat: &str, card: &Value, decision: &str) -> Result<Value, Value> {
+        t.call("chat_approve", json!({ "chat": chat, "turn": card["turn"], "nonce": card["nonce"], "decision": decision }))
+    }
+
+    fn grant(path: &Path) -> Value {
+        json!({ "permissions": { "fileSystem": { "entries": [{ "path": { "type": "path", "path": path }, "access": "write" }], "write": [path] } }, "scope": "turn" })
+    }
+
+    fn folder_app(card_timeout: Duration) -> (TestApp, HubFake, crate::testkit::FolderFake) {
+        let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+        (TestApp::folder(&hub.program(), &folder.program(), card_timeout), hub, folder)
+    }
+
+    #[test]
+    fn a_folder_chat_shows_its_activity_and_asks_with_cards() {
+        let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+        let made = t.call("chat_new", json!({ "folder": t.data.join("project") })).unwrap();
+        let chat = made["chat"].as_str().unwrap().to_owned();
+        assert_eq!(made["folder"], json!(t.project()), "its real path");
+        let out = t.project().join("out.txt");
+        let send = t.send_in_background(&chat, &format!("ask files {}", out.display()));
+        let first = nth_card(&t, 1);
+        assert_eq!((&first["kind"], &first["paths"], &first["chat"], &first["turn"]), (&json!("files"), &json!([{ "path": out, "access": "write" }]), &json!(chat), &json!(1)));
+        let wrong = json!({ "turn": 1, "nonce": "0".repeat(32) });
+        assert_eq!(approve(&t, &chat, &wrong, "once").unwrap_err()["kind"], "not_waiting");
+        assert_eq!(approve(&t, &chat, &json!({ "turn": 2, "nonce": first["nonce"] }), "once").unwrap_err()["kind"], "not_waiting", "another turn");
+        approve(&t, &chat, &first, "once").unwrap();
+        assert_eq!(approve(&t, &chat, &first, "once").unwrap_err()["kind"], "not_waiting", "taken once");
+        approve(&t, &chat, &nth_card(&t, 2), "chat").unwrap(); // the same ask again: allow once is not remembered
+        let tool = nth_card(&t, 3);
+        assert_eq!((&tool["kind"], &tool["server"], &tool["tool"], &tool["arguments"]), (&json!("mcp"), &json!("demo"), &json!("echo"), &json!("{\"text\":\"hi\"}")));
+        approve(&t, &chat, &tool, "chat").unwrap();
+        // the second tool call and the patch of the allowed file are answered with no card
+        let answer = send.join().unwrap().unwrap();
+        let got: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
+        let accept = json!({ "action": "accept", "content": {} });
+        assert_eq!(got, json!([grant(&out), grant(&out), accept, accept, no_card(), { "decision": "accept" }]));
+        assert_eq!(events_named(&t, APPROVAL).len(), 3);
+        let activity = events_named(&t, ACTIVITY);
+        assert!(activity.iter().any(|a| a["chat"] == chat.as_str() && a["turn"] == 1 && a["kind"] == "fileChange" && a["item"] == "f7"), "{activity:?}");
+        assert!(events_named(&t, APPROVAL_CLOSED).is_empty());
+        let start = folder.request("thread/start");
+        assert_eq!(start["cwd"], json!(t.project()));
+    }
+
+    /// What the four requests that never get a card received (Security 2b): no, or an error for the unknown one
+    fn no_card() -> Value {
+        json!({ "command": { "decision": "decline" }, "unknown": null, "url": { "action": "decline" }, "plain": { "action": "decline" } })
+    }
+
+    #[test]
+    fn a_card_nobody_answers_is_declined_when_it_times_out() {
+        let (t, _hub, _folder) = folder_app(Duration::from_millis(150));
+        let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+        let out = t.project().join("out.txt");
+        let answer = t.send_in_background(&chat, &format!("ask files {}", out.display())).join().unwrap().unwrap();
+        let got: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
+        let none = json!({ "permissions": {}, "scope": "turn" });
+        let declined = json!({ "action": "decline" });
+        assert_eq!(got, json!([none, none, declined, declined, no_card(), { "decision": "decline" }]));
+        let closed = events_named(&t, APPROVAL_CLOSED);
+        assert_eq!(closed.len(), 5);
+        assert!(closed.iter().all(|c| c["reason"] == "timeout" && c["chat"] == chat.as_str()), "{closed:?}");
+    }
+
+    #[test]
+    fn stop_declines_the_waiting_card_and_every_later_request() {
+        let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+        let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+        let send = t.send_in_background(&chat, &format!("ask files {}", t.project().join("out.txt").display()));
+        let card = nth_card(&t, 1);
+        assert_eq!(t.call("chat_stop", json!({ "chat": chat })), Ok(Value::Null));
+        wait_for(&t.events, |e| e.iter().any(|(n, p)| *n == APPROVAL_CLOSED && p["nonce"] == card["nonce"] && p["reason"] == "stopped"));
+        // the fake goes on asking (it reads the interrupt only after its turn): each later request is declined
+        let answer = send.join().unwrap().unwrap();
+        let got: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
+        let none = json!({ "permissions": {}, "scope": "turn" });
+        let declined = json!({ "action": "decline" });
+        assert_eq!(got, json!([none, none, declined, declined, no_card(), { "decision": "decline" }]));
+        assert_eq!(events_named(&t, APPROVAL).len(), 1, "no card after the Stop");
+    }
+
+    #[test]
+    fn quitting_declines_a_waiting_card_and_stops_the_folder_process() {
+        let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+        let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+        let send = t.send_in_background(&chat, &format!("ask files {}", t.project().join("out.txt").display()));
+        let card = nth_card(&t, 1);
+        assert_eq!(t.call("chat_close", json!({})), Ok(Value::Null));
+        wait_for(&t.events, |e| e.iter().any(|(n, p)| *n == APPROVAL_CLOSED && p["nonce"] == card["nonce"] && p["reason"] == "quit"));
+        assert_eq!(send.join().unwrap().unwrap_err()["kind"], "closed");
+        folder.assert_none_running();
+    }
+
+    #[test]
+    fn a_refused_folder_starts_nothing() {
+        let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+        for refused in [t.data.join("data"), t.data.clone(), PathBuf::from("/")] {
+            std::fs::create_dir_all(t.data.join("data")).unwrap();
+            let err = t.call("chat_new", json!({ "folder": refused })).unwrap_err();
+            assert_eq!(err["kind"], "folder_refused", "{refused:?}");
+        }
+        assert!(folder.never_started());
+        // without folder chats (not macOS), a folder chat is refused and text-only chats are unchanged
+        let plain = TestApp::new(&HubFake::new("ok", (0, 0), &[]).program());
+        assert_eq!(plain.call("chat_new", json!({ "folder": t.project() })).unwrap_err()["kind"], "unsafe");
+        assert_eq!(plain.call("chat_folders", json!({})).unwrap_err()["kind"], "unsafe");
+    }
+
+    #[test]
+    fn a_released_folder_chat_reopens_in_its_folder() {
+        let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+        let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+        let starts = folder.start_count();
+        t.call("chat_release", json!({ "chat": chat })).unwrap();
+        folder.assert_none_running();
+        let opened = t.call("chat_open", json!({ "chat": chat })).unwrap();
+        assert_eq!((&opened["loaded"], &opened["turns"]), (&json!(false), &json!([])));
+        assert!(folder.start_count() > starts, "a new folder process");
+        assert_eq!(folder.request("thread/resume")["threadId"], json!(chat));
+        assert_eq!(t.call("chat_open", json!({ "chat": chat })).unwrap()["loaded"], true);
+    }
+
+    #[test]
+    fn the_folder_list_shows_only_recorded_chats_codex_confirms_in_a_folder_that_passes() {
+        let (t, hub, _folder) = folder_app(CARD_TIMEOUT);
+        let project = t.project();
+        let id = |n: u32| format!("01a23c62-33c1-7d61-99f5-{n:012x}");
+        let thread = |n: u32, cwd: &Path, title: &str| (id(n), json!({ "id": id(n), "cwd": cwd, "createdAt": 1_700_000_000 + n, "updatedAt": 1_700_000_000 + n,
+            "preview": title, "missing": false, "turns": [] }));
+        let gone = t.data.join("gone");
+        std::fs::create_dir_all(&gone).unwrap();
+        let gone = std::fs::canonicalize(gone).unwrap();
+        // 1 and 2: the app's, saved; 3: recorded, never saved; 4: a CLI thread in the same folder; 5: a folder now refused
+        let store: serde_json::Map<String, Value> = [thread(1, &project, "first"), thread(2, &project, "second"), thread(4, &project, "cli"), thread(5, &gone, "moved")].into_iter().collect();
+        hub.set_store(&Value::Object(store));
+        let chats = t.app.state::<Arc<Chats>>();
+        let ws = chats.workspace.as_ref().unwrap();
+        for (n, folder) in [(1, &project), (2, &project), (3, &project), (5, &gone)] {
+            ws.record().add(&id(n), folder).unwrap();
+        }
+        std::fs::rename(&gone, t.data.join("data-moved")).unwrap();
+        std::os::unix::fs::symlink(t.data.join("data-moved"), &gone).unwrap(); // the folder became a link
+        let list = t.call("chat_folders", json!({})).unwrap();
+        let shown: Vec<(&str, &str, &str)> = list.as_array().unwrap().iter().map(|c| (c["chat"].as_str().unwrap(), c["title"].as_str().unwrap(), c["folder"].as_str().unwrap())).collect();
+        let p = project.to_string_lossy();
+        assert_eq!(shown, [(id(2).as_str(), "second", p.as_ref()), (id(1).as_str(), "first", p.as_ref())]);
     }
 }

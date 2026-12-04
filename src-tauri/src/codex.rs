@@ -289,6 +289,15 @@ impl Turns {
         self.state.lock().unwrap().saved
     }
 
+    /// S10: a card waits for the owner until `until`: the running turn's deadline moves there if it is sooner (a
+    /// turn's own timeout never ends it while a card is open). Nothing once it is stopping or ending.
+    pub fn hold(&self, until: Instant) {
+        let mut t = self.state.lock().unwrap();
+        if t.running != 0 && !t.stop_asked && !t.ending {
+            t.deadline = t.deadline.map(|d| d.max(until));
+        }
+    }
+
     /// For a chat known to be saved (it was in the list)
     pub fn mark_saved(&self) {
         self.state.lock().unwrap().saved = true;
@@ -449,6 +458,12 @@ impl Conversation {
         Self { lane_gen: lane.generation, shared, lane: std::sync::Mutex::new(lane), proc: proc.clone(), thread_id, turns, serial, _dir: None }
     }
 
+    /// Keeps `dir` (the process's private folder) until this conversation is dropped (S10 folder chats)
+    pub(crate) fn with_dir(mut self, dir: WorkDir) -> Self {
+        self._dir = Some(dir);
+        self
+    }
+
     /// Codex's id of this thread
     pub fn thread_id(&self) -> &str {
         &self.thread_id
@@ -507,8 +522,21 @@ impl Conversation {
 
     /// [`Conversation::run`] that also passes the turn's activity on (S10 folder chats): `item/started` and
     /// `item/completed` of commands, file changes, web searches and MCP tool calls, command output deltas and
-    /// `turn/diff/updated`, each as Codex sent it (`crate::workspace::Activity` reads them).
-    pub fn run_with(&self, turn: &TurnGuard, text: &str, mut on_piece: impl FnMut(&Piece), mut on_activity: impl FnMut(&Value)) -> Result<Vec<String>, CodexError> {
+    /// `turn/diff/updated`, each as Codex sent it (`crate::workspace::Activity` reads them). Every request is declined.
+    pub fn run_with(&self, turn: &TurnGuard, text: &str, on_piece: impl FnMut(&Piece), on_activity: impl FnMut(&Value)) -> Result<Vec<String>, CodexError> {
+        self.run_full(turn, text, on_piece, on_activity, |req, _| self.decline_request(req))
+    }
+
+    /// [`Conversation::run_with`] where `on_request` gets each forwarded server request (S10 approvals, see
+    /// `forwarded`) and whether it is this turn's; it must answer every one, now or later ([`Conversation::replier`]).
+    pub fn run_full(
+        &self,
+        turn: &TurnGuard,
+        text: &str,
+        mut on_piece: impl FnMut(&Piece),
+        mut on_activity: impl FnMut(&Value),
+        mut on_request: impl FnMut(&Value, bool),
+    ) -> Result<Vec<String>, CodexError> {
         debug_assert!(Arc::ptr_eq(&turn.turns, &self.turns));
         if text.len() > MAX_TEXT_BYTES {
             return Err(CodexError::TextTooLong);
@@ -546,7 +574,7 @@ impl Conversation {
                 self.turns.state.lock().unwrap().shown.insert(client_id.to_owned(), after);
                 self.turns.changed.notify_all();
             };
-            lane.answer(&turn_id, &until, &mut on_piece, &mut shown, &mut on_activity)
+            lane.answer(&turn_id, &until, &mut on_piece, &mut shown, &mut on_activity, &mut on_request)
         })();
         let (turn_id, stop_asked, owner_closed) = {
             let t = self.turns.state.lock().unwrap();
@@ -559,7 +587,7 @@ impl Conversation {
             // the turn's own timeout (no Stop): interrupt it and give Codex a moment to confirm
             (Err(CodexError::Timeout), Some(turn_id)) if !stop_asked => {
                 self.interrupt(turn_id);
-                lane.ended(turn_id, Instant::now() + STOP_GRACE)
+                lane.ended(turn_id, Instant::now() + STOP_GRACE, &mut |req, _| self.decline_request(req))
             }
             _ => false, // no turn id yet, a Stop that was not confirmed in time, or the process failed
         };
@@ -715,6 +743,53 @@ impl Conversation {
 
     fn interrupt(&self, turn_id: &str) {
         interrupt_on(&self.proc, &self.thread_id, turn_id);
+    }
+
+    /// Answers a server request with no (see [`decline`])
+    pub fn decline_request(&self, req: &Value) {
+        let reply = match decline(req["method"].as_str().unwrap_or("")) {
+            Ok(result) => json!({ "id": req["id"], "result": result }),
+            Err(why) => json!({ "id": req["id"], "error": { "code": -32000, "message": why } }),
+        };
+        let _ = self.proc.send(&reply);
+    }
+
+    /// Answers server requests of this conversation's process later, from any thread (S10 approvals)
+    pub fn replier(&self) -> Replier {
+        Replier(Answerer::Proc(self.proc.clone()))
+    }
+}
+
+/// Answers server requests of one app-server ([`Conversation::replier`]); nothing once it has gone
+#[derive(Clone)]
+pub struct Replier(Answerer);
+
+/// Tests: the `(id, result)` pairs a [`Replier::kept`] was given
+#[cfg(test)]
+pub type Kept = Arc<Mutex<Vec<(Value, Value)>>>;
+
+#[derive(Clone)]
+enum Answerer {
+    Proc(Arc<Proc>),
+    /// Tests: every `(id, result)` is kept
+    #[cfg(test)]
+    Kept(Kept),
+}
+
+impl Replier {
+    pub fn reply(&self, id: &Value, result: Value) {
+        match &self.0 {
+            Answerer::Proc(proc) => proc.reply(id, result),
+            #[cfg(test)]
+            Answerer::Kept(kept) => kept.lock().unwrap().push((id.clone(), result)),
+        }
+    }
+
+    /// Tests: a replier that keeps what it is given
+    #[cfg(test)]
+    pub fn kept() -> (Self, Kept) {
+        let kept: Kept = Arc::default();
+        (Self(Answerer::Kept(kept.clone())), kept)
     }
 }
 
@@ -901,6 +976,17 @@ fn check_config(read: &Value) -> Result<Vec<String>, CodexError> {
 /// How often a folder process's children are looked at for new command groups
 const TRACK_EVERY: Duration = Duration::from_millis(20);
 
+/// S10: the server requests of a folder process the owner may answer (Security rules 4, 5, 7): a scoped permission
+/// request, an apply_patch approval, and an MCP tool-call prompt (form mode only). Every other request, the command
+/// approval included, is declined in the reader, also when a turn runs.
+fn forwarded(method: &str, params: &Value) -> bool {
+    match method {
+        "item/permissions/requestApproval" | "item/fileChange/requestApproval" => true,
+        "mcpServer/elicitation/request" => params["mode"] == "form" && params["_meta"]["codex_approval_kind"] == "mcp_tool_call",
+        _ => false,
+    }
+}
+
 /// The reply to an approval request: always no. Requests we do not know get a JSON-RPC error.
 fn decline(method: &str) -> Result<Value, &'static str> {
     match method {
@@ -973,7 +1059,8 @@ type Lanes = Arc<Mutex<HashMap<String, (u64, Sender<Value>)>>>;
 /// When the process ends, every waiting caller and every lane sees its channel close.
 pub(crate) struct Proc {
     child: Arc<std::sync::Mutex<Child>>,
-    /// An S10 folder process: the chat's folder. Its commands' process groups are killed on Stop, release and quit
+    /// An S10 folder process: the chat's folder. Its commands' process groups are killed on Stop, release and quit,
+    /// and its approval requests go to the turn that is running (see the reader in [`Proc::spawn_with`])
     folder: Option<PathBuf>,
     /// An S10 folder process: every command group seen since it started (see [`Proc::command_groups`])
     groups: Arc<Mutex<std::collections::HashSet<libc::pid_t>>>,
@@ -1027,11 +1114,17 @@ impl Proc {
         let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stdout = child.stdout.take().expect("stdout is piped");
         let (routes, to_lanes, out, gone) = (replies.clone(), lanes.clone(), writer.clone(), dead.clone());
+        let forwards = folder.is_some();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
                 let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
                 match (value.get("id"), value.get("method").and_then(Value::as_str)) {
+                    // S10: a request the owner may answer goes to its thread's running turn (which answers it)
+                    (Some(_), Some(method)) if forwards && forwarded(method, &value["params"]) && {
+                        let lane = value["params"]["threadId"].as_str().and_then(|t| to_lanes.lock().unwrap().get(t).map(|l| l.1.clone()));
+                        lane.is_some_and(|lane| lane.send(value.clone()).is_ok())
+                    } => {}
                     (Some(id), Some(method)) => {
                         let reply = match decline(method) {
                             Ok(result) => json!({ "id": id, "result": result }),
@@ -1134,6 +1227,11 @@ impl Proc {
             // SAFETY: a signal to our own child, not yet reaped; no memory is touched.
             unsafe { libc::kill(child.id() as libc::pid_t, signal) };
         }
+    }
+
+    /// Answers the server request `id` (S10 approvals)
+    pub(crate) fn reply(&self, id: &Value, result: Value) {
+        let _ = self.send(&json!({ "id": id, "result": result }));
     }
 
     /// Starts an app-server in `cwd` and checks it: version, sign-in, and the effective config. If the user's Codex
@@ -1323,6 +1421,7 @@ impl Lane {
         on_piece: &mut impl FnMut(&Piece),
         on_shown: &mut impl FnMut(&str, usize),
         on_activity: &mut impl FnMut(&Value),
+        on_request: &mut impl FnMut(&Value, bool),
     ) -> Result<Vec<String>, CodexError> {
         // Every agent message of the turn, in the order it began: its completed text, or the streamed text when
         // Codex never completes it (0.169.0 does not complete the message a steer cut off, docs/probes/s7-steer-probe.log run A)
@@ -1343,6 +1442,11 @@ impl Lane {
             };
             let params = &msg["params"];
             let this_turn = params["turnId"] == turn_id || params["turn"]["id"] == turn_id;
+            if msg.get("id").is_some() {
+                // S10: a forwarded server request; an MCP prompt may come without a turn id (it is this turn's)
+                on_request(&msg, this_turn || params["turnId"].is_null());
+                continue;
+            }
             match msg["method"].as_str() {
                 _ if !this_turn => {}
                 Some("item/agentMessage/delta") => {
@@ -1384,10 +1488,11 @@ impl Lane {
         }
     }
 
-    /// After an interrupt: true when Codex confirms turn `turn_id` ended before `deadline`.
-    fn ended(&mut self, turn_id: &str, deadline: Instant) -> bool {
+    /// After an interrupt: true when Codex confirms turn `turn_id` ended before `deadline`. `decline` answers any
+    /// request that still comes.
+    fn ended(&mut self, turn_id: &str, deadline: Instant, decline: &mut impl FnMut(&Value, bool)) -> bool {
         matches!(
-            self.answer(turn_id, &|| (Instant::now() < deadline).then_some(deadline), &mut |_| {}, &mut |_, _| {}, &mut |_| {}),
+            self.answer(turn_id, &|| (Instant::now() < deadline).then_some(deadline), &mut |_| {}, &mut |_, _| {}, &mut |_| {}, decline),
             Ok(_) | Err(CodexError::Stopped | CodexError::TurnFailed { .. } | CodexError::Protocol(_))
         )
     }
@@ -1533,11 +1638,17 @@ impl Hub {
 
     /// One page of the app's chats, newest first: only threads whose `cwd` is the app folder
     pub fn list(&self, cursor: Option<&str>, timeout: Duration) -> Result<(Vec<ChatInfo>, Option<String>), CodexError> {
-        let page = self.proc.request("thread/list", thread_list_params(&self.folder, cursor, LIST_PAGE), Instant::now() + timeout)?;
+        self.list_in(&self.folder, cursor, timeout)
+    }
+
+    /// One page of the saved threads whose `cwd` is `folder`, newest first (S10: confirms the app's folder chats;
+    /// read only, nothing is resumed)
+    pub fn list_in(&self, folder: &Path, cursor: Option<&str>, timeout: Duration) -> Result<(Vec<ChatInfo>, Option<String>), CodexError> {
+        let page = self.proc.request("thread/list", thread_list_params(folder, cursor, LIST_PAGE), Instant::now() + timeout)?;
         let data = page["data"].as_array().ok_or(CodexError::Protocol("thread/list without data"))?;
         let chats = data
             .iter()
-            .filter(|t| t["cwd"].as_str().map(Path::new) == Some(self.folder.as_path())) // never trust the filter alone
+            .filter(|t| t["cwd"].as_str().map(Path::new) == Some(folder)) // never trust the filter alone
             .filter_map(|t| {
                 let id = t["id"].as_str().filter(|id| valid_id(id))?;
                 let title = t["preview"].as_str().unwrap_or("").lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_owned();
@@ -1606,22 +1717,26 @@ impl Hub {
 
     /// The chat's latest turns (at most [`HISTORY_TURNS`]), oldest first
     fn history(&self, id: &str, deadline: Instant) -> Result<Vec<HistoryTurn>, CodexError> {
-        let mut turns = vec![];
-        let mut cursor: Option<String> = None;
-        while turns.len() < HISTORY_TURNS {
-            let page = self.proc.request("thread/turns/list", turns_list_params(id, cursor.as_deref()), deadline)?;
-            let data = page["data"].as_array().ok_or(CodexError::Protocol("thread/turns/list without data"))?;
-            turns.extend(data.iter().map(history_turn));
-            match page["nextCursor"].as_str() {
-                Some(next) if Some(next) != cursor.as_deref() && !data.is_empty() => cursor = Some(next.to_owned()),
-                _ => break,
-            }
-        }
-        turns.truncate(HISTORY_TURNS);
-        turns.reverse(); // pages come newest first
-        Ok(turns)
+        history_of(&self.proc, id, deadline)
     }
+}
 
+/// The latest turns (at most [`HISTORY_TURNS`]) of thread `id` on `proc`, oldest first
+pub(crate) fn history_of(proc: &Proc, id: &str, deadline: Instant) -> Result<Vec<HistoryTurn>, CodexError> {
+    let mut turns = vec![];
+    let mut cursor: Option<String> = None;
+    while turns.len() < HISTORY_TURNS {
+        let page = proc.request("thread/turns/list", turns_list_params(id, cursor.as_deref()), deadline)?;
+        let data = page["data"].as_array().ok_or(CodexError::Protocol("thread/turns/list without data"))?;
+        turns.extend(data.iter().map(history_turn));
+        match page["nextCursor"].as_str() {
+            Some(next) if Some(next) != cursor.as_deref() && !data.is_empty() => cursor = Some(next.to_owned()),
+            _ => break,
+        }
+    }
+    turns.truncate(HISTORY_TURNS);
+    turns.reverse(); // pages come newest first
+    Ok(turns)
 }
 
 fn history_turn(turn: &Value) -> HistoryTurn {
@@ -1688,6 +1803,12 @@ mod tests {
         // the command approval was declined and the unknown request got an error, not an answer
         assert_eq!(fake.ask(SHORT).unwrap(), "It is 12:00. command=decline other=error");
         fake.assert_none_running();
+    }
+
+    /// Security 2b: experimental API fields are asked for only by the folder process (`workspace`), never here
+    #[test]
+    fn text_only_chats_do_not_ask_for_the_experimental_api() {
+        assert_eq!(initialize_params().get("capabilities"), None);
     }
 
     #[test]

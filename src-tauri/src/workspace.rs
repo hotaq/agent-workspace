@@ -15,7 +15,7 @@
 //! Also here: [`Guard`] (rule 8, the path filter every grant goes through), [`Activity`] (what a turn did, as plain
 //! text), [`kill_command_groups`] (Stop ends a running command) and [`FolderRecord`] (which folder chats are the app's).
 
-use crate::codex::{initialize_params, valid_id, CodexError, Conversation, Proc, StartHandle, Turns, WorkDir};
+use crate::codex::{history_of, initialize_params, valid_id, CodexError, Conversation, HistoryTurn, Proc, StartHandle, Turns, WorkDir};
 use crate::folder::{check_folder, FolderRefusal};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -978,12 +978,11 @@ impl FolderRecord {
 
 // ---- folder chats ----
 
-/// One open folder chat: its conversation (on its own process) and its folder's real path
+/// One open folder chat: its conversation (on its own process, which keeps its private folder) and its folder's
+/// real path
 pub struct FolderChat {
-    // field order = drop order: the process (and its commands) stops before its private folder is removed
-    pub conversation: Conversation,
+    pub conversation: Arc<Conversation>,
     pub folder: PathBuf,
-    _dir: WorkDir,
 }
 
 /// Starts and reopens folder chats
@@ -1008,6 +1007,29 @@ impl Workspace {
         Self { program: program.to_owned(), guard, record }
     }
 
+    /// A workspace for other modules' tests: any real folder inside `root` (not `root` itself) is a work folder;
+    /// the record lives in `root/data`, the deny list under `root/home`
+    #[cfg(test)]
+    pub(crate) fn for_tests(program: &str, root: &Path) -> Self {
+        let base = std::fs::canonicalize(root).unwrap();
+        let inside = base.clone();
+        let check: Checker = Box::new(move |p| {
+            let meta = std::fs::symlink_metadata(p).map_err(|_| FolderRefusal::CannotCheck)?;
+            if meta.file_type().is_symlink() {
+                return Err(FolderRefusal::Symlink);
+            }
+            let real = std::fs::canonicalize(p).map_err(|_| FolderRefusal::CannotCheck)?;
+            if !real.is_dir() {
+                return Err(FolderRefusal::NotDirectory);
+            }
+            if !real.starts_with(&inside) || real == inside || real.starts_with(inside.join("data")) || real.starts_with(inside.join("home")) {
+                return Err(FolderRefusal::System);
+            }
+            Ok(real)
+        });
+        Self::with(program, Guard::with(check, &base.join("home"), &base.join("data")), FolderRecord::at(&base.join("data")))
+    }
+
     pub fn guard(&self) -> &Guard {
         &self.guard
     }
@@ -1026,13 +1048,14 @@ impl Workspace {
         let id = started["thread"]["id"].as_str().filter(|id| valid_id(id)).ok_or(CodexError::Protocol("thread/start without a thread id"))?.to_owned();
         let lane = proc.lane(&id)?;
         self.record.add(&id, &folder)?;
-        Ok(FolderChat { conversation: Conversation::on(&proc, id, lane, false, Arc::default()), folder, _dir: dir })
+        let conversation = Conversation::on(&proc, id, lane, false, Arc::default()).with_dir(dir);
+        Ok(FolderChat { conversation: Arc::new(conversation), folder })
     }
 
     /// Opens a recorded folder chat again: the record names its folder, which must pass rule 3 again and still be the
-    /// same real path; then a new folder process resumes it and its settings are checked. [`CodexError::Missing`] when
-    /// Codex cannot resume it; the record still keeps it.
-    pub fn open_chat(&self, id: &str, turns: Arc<Turns>, timeout: Duration, handle: &StartHandle) -> Result<FolderChat, CodexError> {
+    /// same real path; then a new folder process resumes it, its settings are checked, and its latest turns are
+    /// loaded. [`CodexError::Missing`] when Codex cannot resume it; the record still keeps it.
+    pub fn open_chat(&self, id: &str, turns: Arc<Turns>, timeout: Duration, handle: &StartHandle) -> Result<(FolderChat, Vec<HistoryTurn>), CodexError> {
         let deadline = Instant::now() + timeout;
         if !valid_id(id) {
             return Err(CodexError::BadId);
@@ -1051,8 +1074,10 @@ impl Workspace {
             other => other?,
         };
         check_effective(&resumed, &folder)?;
+        let history = history_of(&proc, id, deadline)?;
         turns.mark_saved();
-        Ok(FolderChat { conversation: Conversation::on(&proc, id.to_owned(), lane, false, turns), folder, _dir: dir })
+        let conversation = Conversation::on(&proc, id.to_owned(), lane, false, turns).with_dir(dir);
+        Ok((FolderChat { conversation: Arc::new(conversation), folder }, history))
     }
 
     /// A checked folder process for `folder`. The first start (core environment, MCP servers as configured) reads
@@ -2015,8 +2040,9 @@ mod tests {
         let (root, fake) = (Root::new(), FolderFake::new("ok"));
         let ws = root.workspace(&fake);
         let id = new_chat(&ws, &root).unwrap().conversation.thread_id().to_owned();
-        let chat = ws.open_chat(&id, Arc::default(), SHORT, &StartHandle::default()).unwrap();
+        let (chat, history) = ws.open_chat(&id, Arc::default(), SHORT, &StartHandle::default()).unwrap();
         assert_eq!(chat.folder, root.project());
+        assert!(history.is_empty(), "the fake keeps no turns");
         let resume = fake.request("thread/resume");
         assert_eq!((resume["threadId"].as_str(), &resume["approvalPolicy"]), (Some(id.as_str()), &granular()));
         assert!(resume.get("developerInstructions").is_none() && resume.get("sandbox").is_none());

@@ -1,3 +1,4 @@
+pub mod approvals;
 pub mod chat;
 pub mod codex;
 pub mod folder;
@@ -45,17 +46,22 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             chat::chat_steer,
             chat::chat_stop,
             chat::chat_release,
-            chat::chat_close
+            chat::chat_close,
+            chat::chat_folders,
+            chat::chat_approve
         ])
 }
 
 /// The app's commands and state on any runtime. `codex` is the Codex executable; the chats folder is
-/// `<app data>/codex-chats` (S8).
+/// `<app data>/codex-chats` (S8). Folder chats (S10) record their chats in the app data folder, which they (and the
+/// chats folder) can never use as a work folder; where they are not available (not macOS) only text-only chats run.
 pub fn app<R: Runtime>(builder: tauri::Builder<R>, codex: &str) -> tauri::Builder<R> {
     let codex = codex.to_owned();
     with_commands(builder).setup(move |app| {
-        let folder = app.path().app_data_dir()?.join("codex-chats");
-        app.manage(std::sync::Arc::new(chat::Chats::new(&codex, folder)));
+        let data = app.path().app_data_dir()?;
+        let folder = data.join("codex-chats");
+        let workspace = workspace::Workspace::new(&codex, &data, &folder).ok();
+        app.manage(std::sync::Arc::new(chat::Chats::with_workspace(&codex, folder, workspace)));
         Ok(())
     })
 }
@@ -63,6 +69,12 @@ pub fn app<R: Runtime>(builder: tauri::Builder<R>, codex: &str) -> tauri::Builde
 /// [`app`] with the chats folder given (tests)
 pub fn app_in<R: Runtime>(builder: tauri::Builder<R>, codex: &str, folder: std::path::PathBuf) -> tauri::Builder<R> {
     with_commands(builder).manage(std::sync::Arc::new(chat::Chats::new(codex, folder)))
+}
+
+/// [`app_in`] with folder chats (tests)
+#[cfg(test)]
+pub(crate) fn app_with(builder: tauri::Builder<tauri::test::MockRuntime>, chats: chat::Chats) -> tauri::Builder<tauri::test::MockRuntime> {
+    with_commands(builder).manage(std::sync::Arc::new(chats))
 }
 
 pub fn run() {

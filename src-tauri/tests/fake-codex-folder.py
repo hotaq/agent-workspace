@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fake S10 folder `codex app-server` for the Rust tests (workspace.rs): JSON-RPC lines on
+"""Fake S10 folder `codex app-server` for the Rust tests (workspace.rs, approvals and chat.rs): JSON-RPC lines on
 stdin/stdout, no network, no model. Needs Python 3.11 or later (tomllib; macOS's /usr/bin/python3 3.9 is too old). It reports settings the way Codex 0.169.0 did in docs/probes/s10-*-probe.py, built from the flags it got.
 
 FAKE_MODE: ok | mcp | mcp_from_project | sandbox_set | project_layer | feature_on | wrong_profile | no_profile |
@@ -7,7 +7,8 @@ resume_missing | profile_merged | login_shell. FAKE_DIR gets: pids (pid and work
 start, requests.jsonl (every request), group (the process group of a running command; group2: one started while
 a Stop comes in).
 
-Turn texts: "do work" (activity, then one request of each kind), "slow command", "orphan command" (its shell exits at once,
+Turn texts: "do work" (activity, then one request of each kind), "ask files <path>" (cards: a scoped write of
+<path> twice, an MCP call twice, an apply_patch of <path>), "slow command", "orphan command" (its shell exits at once,
 leaving a background job in the group), "tracked command" (the background job leaves the folder, then its shell exits),
 "command during stop" (another command starts as the Stop comes in).
 """
@@ -192,6 +193,30 @@ def work_turn(tid, turn):
     note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "completed", "items": []}})
 
 
+def ask_files(tid, turn, path):
+    """Cards: a scoped write of `path` (asked twice: "Allow for this chat" answers the second), an MCP call (twice),
+    four requests that must be declined with no card, and an apply_patch of `path` after its fileChange item; the answer reports what came back to each"""
+    base = {"threadId": tid, "turnId": turn}
+    perms = {"network": {"enabled": True}, "fileSystem": {"read": None, "write": [path], "entries": [{"path": {"type": "path", "path": path}, "access": "write"}]}}
+    got = []
+    for n in (1, 2):
+        got.append(ask(200 + n, "item/permissions/requestApproval", dict(base, itemId=f"exec-{n}", environmentId="local", startedAtMs=0, cwd=threads[tid], reason="write it", permissions=perms)))
+    meta = {"codex_approval_kind": "mcp_tool_call", "tool_name": "echo", "tool_params": {"text": "hi"}}
+    for n in (1, 2):
+        got.append(ask(210 + n, "mcpServer/elicitation/request", dict(base, serverName="demo", mode="form", message="Allow?", requestedSchema={"type": "object", "properties": {}}, _meta=meta)))
+    # never a card (Security 2b): a command approval, a request Codex may add later, a URL prompt, a prompt that is no tool call
+    form = dict(base, serverName="demo", message="Allow?", requestedSchema={"type": "object", "properties": {}})
+    got.append({"command": ask(230, "item/commandExecution/requestApproval", dict(base, itemId="c9", command="curl https://example.com", cwd=threads[tid], reason="net")),
+                "unknown": ask(231, "item/tool/requestUserInput", dict(base, itemId="u1", questions=[])),
+                "url": ask(232, "mcpServer/elicitation/request", dict(base, serverName="demo", mode="url", message="Open", url="https://example.com", elicitationId="e1")),
+                "plain": ask(233, "mcpServer/elicitation/request", dict(form, mode="form", _meta=None))})
+    change = {"type": "fileChange", "id": "f7", "status": "inProgress", "changes": [{"path": path, "kind": {"type": "add"}, "diff": "+x\n"}]}
+    note(tid, turn, "item/started", {"item": change})
+    got.append(ask(220, "item/fileChange/requestApproval", dict(base, itemId="f7", startedAtMs=0, reason="patch", grantRoot=None)))
+    note(tid, turn, "item/completed", {"item": {"type": "agentMessage", "id": "a2", "text": json.dumps(got, separators=(",", ":"))}})
+    note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "completed", "items": []}})
+
+
 def start_command(tid, script, name="group"):
     """A real command in a sandbox and its own process group, in the chat's folder, as Codex runs it"""
     child = subprocess.Popen(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/bin/sh", "-c", script], cwd=threads[tid],
@@ -251,10 +276,14 @@ while True:
         n += 1
         tid, turn, text = p["threadId"], f"u{n}", p["input"][0]["text"]
         reply(req, {"turn": {"id": turn, "status": "inProgress", "items": []}})
-        if text in COMMANDS:
+        if text.startswith("ask files "):
+            ask_files(tid, turn, text[len("ask files "):])
+        elif text in COMMANDS:
             slow_command(tid, turn, COMMANDS[text])
         else:
             work_turn(tid, turn)
+    elif method == "thread/turns/list":
+        reply(req, {"data": [], "nextCursor": None})
     elif method in ("turn/interrupt", "thread/unsubscribe"):
         reply(req, {})
     elif "id" in req and method:

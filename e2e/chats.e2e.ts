@@ -189,3 +189,36 @@ test("1200 px: a row's mark is drawn (8 × 8) at the end of its one line: the ne
   expect(m.x + m.width).toBeLessThanOrEqual(fresh.x + fresh.width);
   await settle(page, "chat_send", true, { text: "answer", turn: 1 });
 });
+
+test("1200 and 420 px: a row focused from the keyboard, going down then up a long list, stays between the sticky top row and the bottom bar (Dev 2, #63)", async ({ page }) => {
+  const many = Array.from({ length: 40 }, (_, i) => ({ chat: `m-${i}`, title: `ตัวอย่างแชต ${i + 1}`, createdAt: now - 60 * (i + 1), updatedAt: now - 60 * (i + 1) }));
+  for (const width of [1200, 420]) {
+    await fakeTauri(page);
+    await page.setViewportSize({ width, height: 700 });
+    await page.goto("/");
+    await settle(page, "chat_list", true, { chats: many, next: null });
+    await settle(page, "chat_new", true, { chat: "new-1" });
+    if (width === 420) await page.locator("section.pane:not([hidden]) header .list-toggle").click();
+    const nav = page.locator("nav.chats");
+    await nav.locator("button.row").first().focus();
+    // a focused row: its whole 32 px inside the band from the top row's bottom to the bottom bar's top
+    const band = () => nav.evaluate((n) => {
+      const a = document.activeElement as HTMLElement;
+      if (!a.matches("button.row:not(.new-row)")) return null;
+      const r = a.getBoundingClientRect();
+      return { top: r.top - n.querySelector(".chats-top")!.getBoundingClientRect().bottom, bottom: n.querySelector(".chats-bottom")!.getBoundingClientRect().top - r.bottom, title: a.textContent };
+    });
+    const seen = new Set<string>();
+    for (const key of ["Alt+Tab", "Alt+Shift+Tab"]) {
+      for (let i = 0; i < 39; i++) {
+        await page.keyboard.press(key);
+        const b = await band();
+        if (!b) continue;
+        seen.add(`${key}${b.title}`);
+        expect(b.top, `${width} ${key} ${b.title}`).toBeGreaterThanOrEqual(-0.5);
+        expect(b.bottom, `${width} ${key} ${b.title}`).toBeGreaterThanOrEqual(-0.5);
+      }
+    }
+    expect(seen.size).toBeGreaterThan(60); // most rows checked in both directions
+  }
+});

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { ChatPane as App } from "./App.tsx";
 import { type Api, type Seg, type BoxState, PIECE, emptyBox, putBack, edited, queueLines, waitingText, startingText, restartingText, errorCopy, paragraphs, addPiece, applyParts, answerParts, answerText, joinBack } from "./chat.ts";
+import { T } from "./copy.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -119,45 +120,45 @@ describe("start", () => {
     await mount();
     expect(tauri.listened).toEqual([PIECE]); // only pieces: done/error repeat the chat_send promise
     expect(tauri.calls).toEqual([["chat_start", undefined]]);
-    expect(status()).toBe("Codex · กำลังเปิด");
-    expect($("main h2")!.textContent).toBe("กำลังเปิด Codex");
+    expect(status()).toBe(`Codex · ${T.status.starting}`);
+    expect($("main h2")!.textContent).toBe(T.startingTitle);
     expect(box().disabled).toBe(true);
-    expect(box().placeholder).toBe("รอ Codex เปิดเสร็จ");
+    expect(box().placeholder).toBe(T.placeholder.starting);
     expect($<HTMLButtonElement>("button.send")!.disabled).toBe(true);
   });
 
   test("ready and empty: the empty screen, focus in the box", async () => {
     await ready();
-    expect(status()).toBe("Codex · พร้อม");
-    expect($("main h2")!.textContent).toBe("ถาม Codex ได้เลย");
-    expect($("main")!.textContent).toContain("ยังรันคำสั่งหรือแก้ไฟล์ในเครื่องไม่ได้");
+    expect(status()).toBe(`Codex · ${T.status.ready}`);
+    expect($("main h2")!.textContent).toBe(T.emptyTitle);
+    expect($("main")!.textContent).toContain(T.emptyTextOnly);
     expect(document.activeElement).toBe(box());
-    expect(box().placeholder).toBe("ถาม Codex");
-    expect($("button.send")!.getAttribute("aria-label")).toBe("ส่ง (Enter)");
+    expect(box().placeholder).toBe(T.placeholder.ready);
+    expect($("button.send")!.getAttribute("aria-label")).toBe(T.send);
   });
 
   test.each([
-    ["not_installed", "ไม่พบ Codex ในเครื่องนี้", "ลองเปิด Codex อีกครั้ง"],
-    ["not_signed_in", "Codex ยังไม่ได้ลงชื่อเข้าใช้", "ลองเปิด Codex อีกครั้ง"],
-    ["wrong_version", "แอปยังไม่รองรับ Codex เวอร์ชันที่ติดตั้งอยู่", "ลองเปิด Codex อีกครั้ง"],
-    ["rpc", "เกิดข้อผิดพลาดระหว่างคุยกับ Codex", "เปิด Codex ใหม่"],
-    ["something_new", "เกิดข้อผิดพลาดระหว่างคุยกับ Codex", "เปิด Codex ใหม่"],
+    ["not_installed", T.error.not_installed.title, T.error.retryStart],
+    ["not_signed_in", T.error.not_signed_in.title, T.error.retryStart],
+    ["wrong_version", T.error.wrong_version.title, T.error.retryStart],
+    ["rpc", T.error.other.title, T.error.restart],
+    ["something_new", T.error.other.title, T.error.restart],
   ])("start error %s: Thai copy, focus on the action, which starts again", async (kind, title, label) => {
     await mount();
     await tauri.reject("chat_start", kind);
-    expect(status()).toBe("Codex · เปิดไม่ได้");
+    expect(status()).toBe(`Codex · ${T.status.start_error}`);
     expect(alerts()).toHaveLength(1);
     expect(alerts()[0].querySelector("h2")!.textContent).toBe(title);
     expect(host.textContent).not.toContain("SECRET");
     expect(box().disabled).toBe(true);
-    expect(box().placeholder).toBe("ส่งได้เมื่อเปิด Codex สำเร็จ");
+    expect(box().placeholder).toBe(T.placeholder.startFailed);
     const action = alerts()[0].querySelector("button")!;
     expect(action.textContent).toBe(label);
     expect(document.activeElement).toBe(action);
     await click(action);
     await click(action); // the second press does nothing while starting
     expect(tauri.count("chat_start")).toBe(2);
-    expect(status()).toBe("Codex · กำลังเปิด");
+    expect(status()).toBe(`Codex · ${T.status.starting}`);
     await tauri.resolve("chat_start");
     expect(alerts()).toHaveLength(0);
     expect(document.activeElement).toBe(box());
@@ -177,14 +178,14 @@ describe("a turn", () => {
     expect(tauri.calls.at(-1)).toEqual(["chat_send", { text: "สวัสดี\nบรรทัดสอง" }]);
     expect(box().value).toBe("");
     expect(document.activeElement).toBe(box());
-    expect($(".you")!.textContent).toBe("คุณ: สวัสดี\nบรรทัดสอง");
-    expect(status()).toBe("Codex · กำลังทำงาน");
-    expect($(".wait")!.textContent).toBe("กำลังรอคำตอบ · 0 วิ");
+    expect($(".you")!.textContent).toBe(`${T.you}สวัสดี\nบรรทัดสอง`);
+    expect(status()).toBe(`Codex · ${T.status.working}`);
+    expect($(".wait")!.textContent).toBe(T.waiting(0));
     await act(async () => vi.advanceTimersByTime(3000));
-    expect($(".wait")!.textContent).toBe("กำลังรอคำตอบ · 3 วิ");
+    expect($(".wait")!.textContent).toBe(T.waiting(3000));
     expect($("button.send")).toBeNull();
-    expect($("button.stop")!.getAttribute("aria-label")).toBe("หยุด (Esc)");
-    expect($(".hint")!.textContent).toBe("Esc หยุด · Enter แทรก · Tab ต่อคิว");
+    expect($("button.stop")!.getAttribute("aria-label")).toBe(T.stop);
+    expect($(".hint")!.textContent).toBe(T.hint.working.join(""));
   });
 
   test("send with the button", async () => {
@@ -210,7 +211,7 @@ describe("a turn", () => {
     expect($(".mark")).toBeNull();
     // S7: Rust's parts (one per agent message) match the shown parts, so the whole answer stays
     expect(ps).toEqual([...host.querySelectorAll(".codex p")].map((p) => p.textContent));
-    expect(status()).toBe("Codex · พร้อม");
+    expect(status()).toBe(`Codex · ${T.status.ready}`);
     expect($("button.send")).not.toBeNull();
   });
 
@@ -241,7 +242,7 @@ describe("a turn", () => {
     expect($(".codex p")!.textContent).toBe('<img src=x onerror="alert(1)"> bold code');
     expect($(".codex strong")!.textContent).toBe("bold");
     expect($(".codex p code")!.textContent).toBe("code");
-    expect($(".you")!.textContent).toBe("คุณ: <b>me</b> **plain**");
+    expect($(".you")!.textContent).toBe(`${T.you}<b>me</b> **plain**`);
   });
 
   test("a link in an answer opens through the opener command with the checked URL; a refused open does nothing more (S6)", async () => {
@@ -278,20 +279,20 @@ describe("stop", () => {
     expect(tauri.count("chat_stop")).toBe(1);
     expect($("button.stop")).not.toBeNull(); // stays until the turn ends
     await tauri.reject("chat_send", "stopped");
-    expect($(".after")!.textContent).toBe("หยุดแล้ว คำตอบที่ได้มาแล้วยังอยู่");
+    expect($(".after")!.textContent).toBe(T.stoppedKept);
     expect($(".codex p")!.textContent).toBe("1 2 3");
     expect(alerts()).toHaveLength(0); // stopped is not an error
-    expect(status()).toBe("Codex · พร้อม");
+    expect(status()).toBe(`Codex · ${T.status.ready}`);
     expect(document.activeElement).toBe(box()); // focus was on Stop, which is gone
   });
 
-  test("Esc anywhere stops; stopped before any piece shows only หยุดแล้ว", async () => {
+  test("Esc anywhere stops; stopped before any piece shows only the stopped line", async () => {
     await ready();
     await sendText("q");
     await key(document.body, { key: "Escape" });
     expect(tauri.count("chat_stop")).toBe(1);
     await tauri.reject("chat_send", "stopped");
-    expect(answers()).toEqual(["Codex: หยุดแล้ว"]);
+    expect(answers()).toEqual([`Codex: ${T.stopped}`]);
   });
 
   test("Stop names its turn, and a Stop before Codex got the message gives the message back (Security and Tester, #53 round 2)", async () => {
@@ -304,7 +305,7 @@ describe("stop", () => {
     expect(answers()).toEqual([]); // nothing was sent, nothing is saved: no turn stays on screen only
     expect(box().value).toBe("first question\n\na new draft"); // the message first, then what was typed since
     expect(alerts()).toHaveLength(0);
-    expect(status()).toBe("Codex · พร้อม");
+    expect(status()).toBe(`Codex · ${T.status.ready}`);
     await sendText("second");
     await key(document.body, { key: "Escape" });
     expect(tauri.calls.at(-1)).toEqual(["chat_stop", { turn: 2 }]);
@@ -337,7 +338,7 @@ describe("stop", () => {
     await sendText("b");
     await tauri.piece("m1", "b answer");
     expect($(".mark")).not.toBeNull();
-    expect(status()).toBe("Codex · กำลังทำงาน");
+    expect(status()).toBe(`Codex · ${T.status.working}`);
   });
 });
 
@@ -358,7 +359,7 @@ describe("busy and long text", () => {
     await tauri.reject("chat_send", "busy");
     expect(host.querySelectorAll(".you")).toHaveLength(0);
     expect(box().value).toBe("hello");
-    expect($(".hint")!.textContent).toBe("Codex ยังตอบรอบก่อนอยู่ ส่งได้เมื่อตอบเสร็จ");
+    expect($(".hint")!.textContent).toBe(T.hint.busy);
     expect($(".hint")!.className).toBe("hint"); // a warning: shown, not screen-reader only
     expect(alerts()).toHaveLength(0);
   });
@@ -367,13 +368,13 @@ describe("busy and long text", () => {
     await ready();
     await type("ก".repeat(21846)); // 3 bytes each: 65,538 bytes
     expect($<HTMLButtonElement>("button.send")!.disabled).toBe(true);
-    expect($(".hint")!.textContent).toBe("ข้อความยาวเกินไป ลองตัดให้สั้นลง");
+    expect($(".hint")!.textContent).toBe(T.hint.tooLong);
     expect($(".hint")!.className).toBe("hint"); // a warning: shown
     await key(box(), { key: "Enter" });
     expect(tauri.count("chat_send")).toBe(0);
     await type("ก".repeat(21845)); // 65,535 bytes: fine
     expect($<HTMLButtonElement>("button.send")!.disabled).toBe(false);
-    expect($(".hint")!.textContent).toBe("Enter ส่ง · Shift+Enter ขึ้นบรรทัดใหม่");
+    expect($(".hint")!.textContent).toBe(T.hint.ready.join(""));
     expect($(".hint")!.className).toBe("hint sr"); // key hint: screen readers only
   });
 
@@ -381,7 +382,7 @@ describe("busy and long text", () => {
     await ready();
     await sendText("long");
     await tauri.reject("chat_send", "text_too_long");
-    expect(alerts()[0].querySelector("h2")!.textContent).toBe("ข้อความยาวเกินไป");
+    expect(alerts()[0].querySelector("h2")!.textContent).toBe(T.error.text_too_long.title);
     expect(alerts()[0].querySelector("button")).toBeNull();
     expect(box().value).toBe("long");
   });
@@ -395,17 +396,17 @@ describe("turn errors", () => {
     await tauri.reject("chat_send", kind);
     expect($(".codex p")!.textContent).toBe("partial");
     expect(alerts()).toHaveLength(1);
-    expect(alerts()[0].querySelector("h2")!.textContent).toBe("Codex ปิดตัวไปก่อนตอบเสร็จ");
-    expect(alerts()[0].textContent).toContain("ข้อความกลับมาอยู่ในกล่องแล้ว ส่งอีกครั้งได้เลย Codex จะเปิดใหม่และยังจำแชตนี้ได้ ยกเว้นคำตอบที่ค้างอยู่");
+    expect(alerts()[0].querySelector("h2")!.textContent).toBe(T.error.process_died.title);
+    expect(alerts()[0].textContent).toContain(T.error.process_died.body);
     expect(alerts()[0].querySelector("button")).toBeNull(); // nothing to press: the next send restarts
     expect(box().value).toBe("question");
-    expect(status()).toBe("Codex · พร้อม");
+    expect(status()).toBe(`Codex · ${T.status.ready}`);
     const starts = tauri.count("chat_start");
     await key(box(), { key: "Enter" });
     expect(tauri.count("chat_start")).toBe(starts); // Rust restarts and resumes inside this one send
     expect(tauri.calls.at(-1)).toEqual(["chat_send", { text: "question" }]);
     const notes = [...host.querySelectorAll(".note")].map((n) => n.textContent);
-    expect(notes).toEqual(["เปิด Codex ใหม่แล้ว Codex ยังจำแชตนี้ได้ ยกเว้นคำตอบที่ค้างอยู่ตอนปิดตัว"]);
+    expect(notes).toEqual([T.restarted]);
     await tauri.resolve("chat_send", "fine");
     expect(answers().at(-1)).toBe("Codex: fine");
     await sendText("next");
@@ -413,12 +414,12 @@ describe("turn errors", () => {
   });
 
   test.each([
-    ["timeout", "Codex ไม่ตอบภายใน 2 นาที", "ส่งข้อความเดิมอีกครั้ง", "chat_send"],
-    ["turn_failed", "Codex ตอบรอบนี้ไม่สำเร็จ", "ส่งข้อความเดิมอีกครั้ง", "chat_send"],
-    ["not_started", "เกิดข้อผิดพลาดระหว่างคุยกับ Codex", "เปิด Codex ใหม่", "chat_start"],
-    ["protocol", "เกิดข้อผิดพลาดระหว่างคุยกับ Codex", "เปิด Codex ใหม่", "chat_start"],
-    ["unsafe", "เกิดข้อผิดพลาดระหว่างคุยกับ Codex", "เปิด Codex ใหม่", "chat_start"],
-    ["internal", "เกิดข้อผิดพลาดระหว่างคุยกับ Codex", "เปิด Codex ใหม่", "chat_start"],
+    ["timeout", T.error.timeout.title, T.error.resend, "chat_send"],
+    ["turn_failed", T.error.turn_failed.title, T.error.resend, "chat_send"],
+    ["not_started", T.error.other.title, T.error.restart, "chat_start"],
+    ["protocol", T.error.other.title, T.error.restart, "chat_start"],
+    ["unsafe", T.error.other.title, T.error.restart, "chat_start"],
+    ["internal", T.error.other.title, T.error.restart, "chat_start"],
   ])("%s during the stream: partial text stays, Thai copy, the action works once", async (kind, title, label, calls) => {
     await ready();
     await sendText("question");
@@ -429,7 +430,7 @@ describe("turn errors", () => {
     expect(alerts()[0].querySelector("h2")!.textContent).toBe(title);
     expect(host.textContent).not.toContain("SECRET");
     expect(document.activeElement).not.toBe(alerts()[0].querySelector("button")); // turn errors do not take focus
-    expect(status()).toBe("Codex · พร้อม");
+    expect(status()).toBe(`Codex · ${T.status.ready}`);
     const before = tauri.count(calls);
     const action = alerts()[0].querySelector("button")!;
     expect(action.textContent).toBe(label);
@@ -440,10 +441,10 @@ describe("turn errors", () => {
       expect(tauri.calls.at(-1)).toEqual(["chat_send", { text: "question" }]);
       expect(host.querySelectorAll(".you")).toHaveLength(2);
     } else {
-      expect(status()).toBe("Codex · กำลังเปิด");
+      expect(status()).toBe(`Codex · ${T.status.starting}`);
       expect(host.querySelectorAll(".you")).toHaveLength(1); // the transcript stays
       await tauri.resolve("chat_start");
-      expect(status()).toBe("Codex · พร้อม");
+      expect(status()).toBe(`Codex · ${T.status.ready}`);
     }
   });
 
@@ -531,7 +532,7 @@ describe("scrolling while streaming", () => {
     const m = layout(1000);
     await sendText("q");
     await scrollTo(m, 100);
-    expect($(".jump")!.textContent).toBe("↓ ไปคำตอบล่าสุด");
+    expect($(".jump")!.textContent).toBe(T.jump);
     layout(1500);
     await tauri.piece("m1", "more text");
     expect(m.scrollTop).toBe(100); // never pulled down while reading
@@ -585,12 +586,13 @@ describe("scrolling while streaming", () => {
 
 describe("helpers and style rules", () => {
   test("waiting and starting time format", () => {
-    expect(waitingText(0)).toBe("กำลังรอคำตอบ · 0 วิ");
-    expect(waitingText(59_999)).toBe("กำลังรอคำตอบ · 59 วิ");
-    expect(waitingText(65_000)).toBe("กำลังรอคำตอบ · 1 นาที 5 วิ");
-    expect(startingText(3_400)).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 3 วิ");
-    expect(startingText(61_000)).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 1 นาที 1 วิ");
-    expect(restartingText(3_400)).toBe("กำลังเปิด Codex ใหม่ · 3 วิ");
+    expect(waitingText(0)).toBe(T.waiting(0));
+    expect(waitingText(59_999)).toBe(T.waiting(59000));
+    expect(waitingText(65_000)).toBe(T.waiting(65000));
+    expect(T.waiting(65_000)).not.toBe(T.waiting(5_000)); // minutes and seconds, not 65 s cut to 5
+    expect(startingText(3_400)).toBe(T.starting(3000));
+    expect(startingText(61_000)).toBe(T.starting(61000));
+    expect(restartingText(3_400)).toBe(T.restarting(3000));
   });
 
   test("paragraphs split on blank lines and keep single line breaks", () => {
@@ -599,7 +601,7 @@ describe("helpers and style rules", () => {
 
   test("stopped and busy are not error copy; closed reads as process_died", () => {
     expect(errorCopy("closed")).toBe(errorCopy("process_died"));
-    expect(errorCopy("toString").title).toBe("เกิดข้อผิดพลาดระหว่างคุยกับ Codex");
+    expect(errorCopy("toString").title).toBe(T.error.other.title);
   });
 
   test("colors, fonts and sizes live only in tokens.css (a theme changes one file)", () => {
@@ -639,7 +641,7 @@ describe("found in review (Tester, ab5e3cf and 853b28f)", () => {
     expect(answers()[0]).toBe("Codex: answer A");
     expect(answers()[1]).toContain("answer B");
     expect(answers()[1]).not.toContain("LATE A");
-    expect(status()).toBe("Codex · พร้อม"); // not stuck
+    expect(status()).toBe(`Codex · ${T.status.ready}`); // not stuck
   });
 
   test("Stop during a resend, and Rust closes Codex: the turn ends with its text, nothing starts or sends by itself", async () => {
@@ -689,7 +691,7 @@ describe("found in review (Tester, ab5e3cf and 853b28f)", () => {
     await tauri.reject("chat_send", "closed");
     expect(tauri.count("chat_start")).toBe(2);
     expect(tauri.count("chat_send")).toBe(3);
-    expect(status()).toBe("Codex · พร้อม");
+    expect(status()).toBe(`Codex · ${T.status.ready}`);
     expect(alerts().length).toBe(2); // the timeout, then the closed process
   });
 
@@ -715,16 +717,16 @@ describe("found in review (Tester, ab5e3cf and 853b28f)", () => {
     expect(tauri.count("chat_send")).toBe(2);
     await tauri.reject("chat_send", "closed"); // Rust closed the process after the timeout
     expect(alerts()).toHaveLength(1); // no second error box
-    expect(status()).toBe("Codex · กำลังเปิด");
+    expect(status()).toBe(`Codex · ${T.status.starting}`);
     expect(tauri.count("chat_start")).toBe(2);
     await tauri.resolve("chat_start");
     expect(tauri.count("chat_send")).toBe(3);
     expect(tauri.calls.at(-1)).toEqual(["chat_send", { text: "hello" }]);
-    expect(status()).toBe("Codex · กำลังทำงาน");
+    expect(status()).toBe(`Codex · ${T.status.working}`);
     await tauri.resolve("chat_send", "hi");
     expect(host.querySelectorAll(".you")).toHaveLength(2); // the failed turn and the one that worked
     expect(answers().at(-1)).toBe("Codex: hi");    const notes = [...host.querySelectorAll(".note")];
-    expect(notes.map((n) => n.textContent)).toEqual(["เปิด Codex ใหม่แล้ว Codex ยังจำแชตนี้ได้ ยกเว้นคำตอบที่ค้างอยู่ตอนปิดตัว"]); // UX/UI: one line, before the resent turn, stays
+    expect(notes.map((n) => n.textContent)).toEqual([T.restarted]); // UX/UI: one line, before the resent turn, stays
     expect(notes[0].getAttribute("role")).toBe("status");
     expect(notes[0].nextElementSibling?.className).toBe("you");
     expect(host.querySelectorAll(".you")[1].previousElementSibling).toBe(notes[0]);
@@ -737,7 +739,7 @@ describe("found in review (Tester, ab5e3cf and 853b28f)", () => {
     await click($(".act"));
     await tauri.reject("chat_send", "closed");
     await tauri.reject("chat_start", "not_installed");
-    expect(status()).toBe("Codex · เปิดไม่ได้");
+    expect(status()).toBe(`Codex · ${T.status.start_error}`);
     expect(tauri.count("chat_send")).toBe(2);
     expect(host.querySelector(".note")).toBeNull(); // the start error says it instead
   });
@@ -791,22 +793,22 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     expect(order).toEqual(["jump", "TEXTAREA", "btn stop"]);
   });
 
-  test("4: one row: text box and button together; the hint under the box; ถึง Codex is a screen reader label", async () => {
+  test("4: one row: text box and button together; the hint under the box; the box label is for screen readers", async () => {
     await ready();
     const inBox = [...$(".box")!.children].map((e) => e.tagName + "." + e.className);
     expect(inBox).toEqual(["LABEL.sr", "TEXTAREA.", "BUTTON.btn send"]);
     const label = $<HTMLLabelElement>(".box label")!;
-    expect(label.textContent).toBe("ถึง Codex");
+    expect(label.textContent).toBe(T.boxLabel);
     expect(label.htmlFor).toBe(box().id);
     const hint = $(".box")!.nextElementSibling!;
     expect(hint.className).toBe("hint sr"); // theme-gray: key hints are for screen readers; the button title shows them
-    expect(hint.textContent).toBe("Enter ส่ง · Shift+Enter ขึ้นบรรทัดใหม่");
+    expect(hint.textContent).toBe(T.hint.ready.join(""));
     expect(box().getAttribute("aria-describedby")).toBe(hint.id);
     expect(host.querySelector(".row")).toBeNull();
     await sendText("q");
     expect([...$(".box")!.children].map((e) => e.className).slice(-2)).toEqual(["spin", "btn stop"]);
     expect($(".spin")!.getAttribute("aria-hidden")).toBe("true"); // the header status says กำลังตอบ
-    expect($(".box")!.nextElementSibling!.textContent).toBe("Esc หยุด · Enter แทรก · Tab ต่อคิว");
+    expect($(".box")!.nextElementSibling!.textContent).toBe(T.hint.working.join(""));
   });
 
   test("5: empty and starting sit just above the text box; one title size at every width", () => {
@@ -817,8 +819,8 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
   test("6: the new empty-view copy", async () => {
     await ready();
     expect([...host.querySelectorAll(".blank > p")].map((p) => p.textContent)).toEqual([
-      "Codex ตอบเป็นข้อความเท่านั้น ยังรันคำสั่งหรือแก้ไฟล์ในเครื่องไม่ได้",
-      "แชตนี้บันทึกไว้ในเครื่อง ปิดแอปแล้วเปิดกลับมาคุยต่อได้ · ข้อความแรกอาจรอนานกว่าปกติ",
+      T.emptyTextOnly,
+      T.emptySaved,
     ]);
   });
 
@@ -857,15 +859,15 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
   test("9: starting counts seconds like waiting, and starts from 0 again on each start", async () => {
     await mount();
     const line = () => $(".blank > p")!.textContent;
-    expect(line()).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 0 วิ");
+    expect(line()).toBe(T.starting(0));
     await act(async () => vi.advanceTimersByTime(3000));
-    expect(line()).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 3 วิ");
+    expect(line()).toBe(T.starting(3000));
     await tauri.reject("chat_start", "not_installed");
     await act(async () => vi.advanceTimersByTime(5000));
     await click(alerts()[0].querySelector("button"));
-    expect(line()).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 0 วิ");
+    expect(line()).toBe(T.starting(0));
     await act(async () => vi.advanceTimersByTime(65_000));
-    expect(line()).toBe("พิมพ์ได้เมื่อเปิดเสร็จ · 1 นาที 5 วิ");
+    expect(line()).toBe(T.starting(65000));
   });
 
   test("9: starting again in a chat (after an internal error) counts seconds under the transcript", async () => {
@@ -874,9 +876,9 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     await tauri.reject("chat_send", "internal");
     expect($(".starting")).toBeNull();
     await click(alerts()[0].querySelector("button"));
-    expect($(".starting")!.textContent).toBe("กำลังเปิด Codex ใหม่ · 0 วิ"); // no title in the chat, so the line says it (S5 note)
+    expect($(".starting")!.textContent).toBe(T.restarting(0)); // no title in the chat, so the line says it (S5 note)
     await act(async () => vi.advanceTimersByTime(3000));
-    expect($(".starting")!.textContent).toBe("กำลังเปิด Codex ใหม่ · 3 วิ");
+    expect($(".starting")!.textContent).toBe(T.restarting(3000));
     expect($(".col")!.lastElementChild).toBe($(".starting")); // under the last turn
     await tauri.resolve("chat_start");
     expect($(".starting")).toBeNull();
@@ -1025,12 +1027,12 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
       await tauri.resolve("chat_send", "Hello\n\nworld");
       await sendText("q2");
       await tauri.resolve("chat_send", "second");
-      expect(copies().map((b) => b.textContent)).toEqual(["คัดลอก", "คัดลอก"]);
+      expect(copies().map((b) => b.textContent)).toEqual([T.copy.idle, T.copy.idle]);
       await click(copies()[0]);
       expect(writeText).toHaveBeenCalledWith("Hello\n\nworld");
-      expect(copies()[0].textContent).toBe("คัดลอกแล้ว");
-      expect(copies()[1].textContent).toBe("คัดลอก");
-      expect($(".codex .sr[role=status]")!.textContent).toBe("คัดลอกแล้ว");
+      expect(copies()[0].textContent).toBe(T.copy.done);
+      expect(copies()[1].textContent).toBe(T.copy.idle);
+      expect($(".codex .sr[role=status]")!.textContent).toBe(T.copy.done);
       expect(tauri.calls.filter(([c]) => !["chat_start", "chat_send"].includes(c))).toEqual([]); // no Tauri command
     });
 
@@ -1041,17 +1043,17 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
       await tauri.resolve("chat_send", "answer");
       await click(copies()[0]);
       await act(async () => vi.advanceTimersByTime(2000));
-      expect(copies()[0].textContent).toBe("คัดลอก");
+      expect(copies()[0].textContent).toBe(T.copy.idle);
       await click(copies()[0]); // copied again 1.8 s after the first: the label stays 2 s after the last copy
       await act(async () => vi.advanceTimersByTime(1800));
       await click(copies()[0]);
       await act(async () => vi.advanceTimersByTime(1900));
-      expect(copies()[0].textContent).toBe("คัดลอกแล้ว");
+      expect(copies()[0].textContent).toBe(T.copy.done);
       await act(async () => vi.advanceTimersByTime(100));
-      expect(copies()[0].textContent).toBe("คัดลอก");
+      expect(copies()[0].textContent).toBe(T.copy.idle);
       writeText.mockImplementationOnce(() => Promise.reject(new Error("denied")));
       await click(copies()[0]);
-      expect(copies()[0].textContent).toBe("คัดลอกไม่ได้");
+      expect(copies()[0].textContent).toBe(T.copy.failed);
     });
 
     test("a stopped answer with text can be copied; a stop with no text, an error or busy has no copy", async () => {
@@ -1090,17 +1092,17 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
 
   test("box has text while Codex answers: soft Stop + steer icon button, the hint shown, the new placeholder", async () => {
     await working();
-    expect(box().placeholder).toBe("ถาม Codex · Enter แทรก");
+    expect(box().placeholder).toBe(T.placeholder.working);
     expect([...$(".box")!.children].map((e) => e.className).slice(-2)).toEqual(["spin", "btn stop"]);
     expect($(".hint")!.className).toBe("hint sr");
     await type("shorter please");
     expect([...$(".box")!.children].map((e) => e.className).slice(-2)).toEqual(["btn stop soft", "btn steer-btn"]);
     const b = $<HTMLButtonElement>(".steer-btn")!;
-    expect(b.getAttribute("aria-label")).toBe("แทรกเข้าไปในคำตอบนี้ (Enter)");
-    expect(b.title).toBe("แทรกเข้าไปในคำตอบนี้ (Enter) · Tab ต่อคิว");
+    expect(b.getAttribute("aria-label")).toBe(T.steer);
+    expect(b.title).toBe(T.steerTitle);
     expect(b.querySelector("svg path")!.getAttribute("d")).toBe("M5 3v6.5a2.5 2.5 0 0 0 2.5 2.5H14M10.5 8.5L14 12l-3.5 3.5");
     expect($(".hint")!.className).toBe("hint"); // shown, not screen-reader only
-    expect($(".hint")!.textContent).toBe("Enter แทรกเข้าไปในคำตอบนี้ · Tab ต่อคิวไว้ส่งทีหลัง");
+    expect($(".hint")!.textContent).toBe(T.hint.steer.join(""));
     expect($(".hint .key")!.textContent).toBe("Tab");
     await type("   ");
     expect($(".spin")).not.toBeNull(); // only spaces is an empty box
@@ -1112,7 +1114,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     expect(tauri.calls.at(-1)).toEqual(["chat_steer", { text: "shorter please", turn: 1 }]);
     expect(tauri.count("chat_send")).toBe(1);
     expect(box().value).toBe("");
-    expect(steers()).toEqual(["แทรกระหว่างตอบคุณแทรก: shorter please"]);
+    expect(steers()).toEqual([`${T.steerLabel}${T.youSteered}shorter please`]);
     expect($(".steer")!.hasAttribute("data-pending")).toBe(true);
     await tauri.piece("m1", " still part one"); // the old message goes on above the block
     await tauri.resolve("chat_steer", { turn: 1 });
@@ -1120,12 +1122,12 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await tauri.piece("m2", "Short.");
     const order = [...$(".codex")!.children].map((e) => e.className || e.tagName);
     expect(order.indexOf("steer")).toBeGreaterThan(0);
-    expect($(".codex")!.textContent).toMatch(/Part one\. still part one.*แทรกระหว่างตอบ.*Short\./);
+    expect($(".codex")!.textContent).toMatch(new RegExp(`Part one\\. still part one.*${T.steerLabel}.*Short\\.`));
     expect(host.querySelectorAll(".mark")).toHaveLength(1);
     expect($(".steer + .md .mark, .steer ~ * .mark")).not.toBeNull(); // the mark is with the answer after the steer
     await tauri.resolve("chat_send", ["Part one. still part one", "Short."]);
     // done keeps the answer from before the steer (the S4 rule would have kept only "Short.")
-    expect($(".codex")!.textContent).toMatch(/Part one\. still part one.*แทรกระหว่างตอบ.*Short\./);
+    expect($(".codex")!.textContent).toMatch(new RegExp(`Part one\\. still part one.*${T.steerLabel}.*Short\\.`));
     expect(steers()).toHaveLength(1);
     expect(tauri.count("chat_send")).toBe(1);
   });
@@ -1150,7 +1152,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await tauri.resolve("chat_steer", { turn: 1 });
     await tauri.piece("m2", "ตอบ");
     expect($(".wait")).toBeNull();
-    expect($(".codex")!.textContent).toMatch(/แทรกระหว่างตอบ.*ตอบ/);
+    expect($(".codex")!.textContent).toMatch(new RegExp(`${T.steerLabel}.*ตอบ`));
   });
 
   test("Enter does not steer: while composing Thai, only spaces, over 64 KB, or after Stop was pressed", async () => {
@@ -1185,12 +1187,12 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     expect(tab.defaultPrevented).toBe(true);
     expect(box().value).toBe("");
     expect(strip()!.getAttribute("role")).toBe("group");
-    expect(strip()!.getAttribute("aria-label")).toBe("ข้อความที่รอส่ง");
-    expect(stripText()).toBe("รอส่ง · next question");
-    expect($(".q-edit")!.getAttribute("aria-label")).toBe("แก้ข้อความที่รอส่ง: next question");
-    expect($(".q-edit")!.title).toBe("คลิกเพื่อแก้");
-    expect(status()).toBe("Codex · กำลังทำงาน · ต่อคิวแล้ว");
-    expect($("header .status .sr")!.textContent).toBe(" · ต่อคิวแล้ว");
+    expect(strip()!.getAttribute("aria-label")).toBe(T.queue.group);
+    expect(stripText()).toBe(`${T.queue.label}next question`);
+    expect($(".q-edit")!.getAttribute("aria-label")).toBe(T.queue.edit("next question"));
+    expect($(".q-edit")!.title).toBe(T.queue.editTitle);
+    expect(status()).toBe(`Codex · ${T.status.working} · ${T.queuedSaid}`);
+    expect($("header .status .sr")!.textContent).toBe(` · ${T.queuedSaid}`);
     // empty box: Tab moves focus as usual (no trap)
     expect((await key(box(), { key: "Tab" })).defaultPrevented).toBe(false);
     await type("and this");
@@ -1199,7 +1201,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     expect((await key(box(), { key: "Tab", keyCode: 229 })).defaultPrevented).toBe(false);
     expect(box().value).toBe("and this");
     await key(box(), { key: "Tab" });
-    expect(stripText()).toBe("รอส่ง · next question\nand this");
+    expect(stripText()).toBe(`${T.queue.label}next question\nand this`);
     expect(host.querySelectorAll(".queued")).toHaveLength(1);
     expect(tauri.count("chat_send")).toBe(1);
   });
@@ -1218,9 +1220,9 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await key(box(), { key: "Tab" });
     const buttons = [...strip()!.querySelectorAll("button")];
     expect(buttons.map((b) => b.className)).toEqual(["q-edit", "q-act", "q-x"]);
-    expect(buttons[1].getAttribute("aria-label")).toBe("แทรกเข้าไปในคำตอบนี้ (Enter)");
-    expect(buttons[1].title).toBe("แทรกเข้าไปในคำตอบนี้ (Enter)");
-    expect(buttons[2].getAttribute("aria-label")).toBe("ลบข้อความที่รอส่ง");
+    expect(buttons[1].getAttribute("aria-label")).toBe(T.steer);
+    expect(buttons[1].title).toBe(T.steer);
+    expect(buttons[2].getAttribute("aria-label")).toBe(T.queue.drop);
     expect(buttons.every((b) => b.type === "button")).toBe(true);
   });
 
@@ -1231,8 +1233,8 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await tauri.resolve("chat_send", "Part one.");
     expect(tauri.calls.filter(([c]) => c === "chat_send").map(([, a]) => a)).toEqual([{ text: "q" }, { text: "next question" }]);
     expect(strip()).toBeNull();
-    expect([...host.querySelectorAll(".you[data-turn]")].map((e) => e.textContent)).toEqual(["คุณ: q", "คุณ: next question"]);
-    expect(status()).toBe("Codex · กำลังทำงาน");
+    expect([...host.querySelectorAll(".you[data-turn]")].map((e) => e.textContent)).toEqual([`${T.you}q`, `${T.you}next question`]);
+    expect(status()).toBe(`Codex · ${T.status.working}`);
     await tauri.resolve("chat_send", "Answer two.");
     expect(tauri.count("chat_send")).toBe(2); // sent once
   });
@@ -1254,7 +1256,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
       // S8 decision 4: after Codex closed, the sent message comes back too, first (it is the oldest)
       expect(box().value).toBe(how === "Codex closed" ? "q\n\nqueued text\n\ntyped after" : "queued text\n\ntyped after");
       expect($(".hint")!.className).toBe("hint");
-      expect($(".hint")!.textContent).toBe("ข้อความที่รอส่งกลับมาอยู่ในกล่องแล้ว");
+      expect($(".hint")!.textContent).toBe(T.notice.queue_back);
       await sendText("again");
       expect($(".hint")!.className).toBe("hint sr"); // the notice goes with the next send
     });
@@ -1299,7 +1301,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await sendText("too late");
     await tauri.reject("chat_steer", "not_running");
     expect(steers()).toHaveLength(0);
-    expect(stripText()).toBe("รอส่ง · too late\nqueued");
+    expect(stripText()).toBe(`${T.queue.label}too late\nqueued`);
     expect($(".hint")!.className).toBe("hint sr"); // nothing went wrong from the owner's side
     await tauri.resolve("chat_send", "Part one.");
     expect(tauri.calls.filter(([c]) => c === "chat_send").at(-1)).toEqual(["chat_send", { text: "too late\nqueued" }]);
@@ -1350,7 +1352,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     expect(box().value).toBe("steer text\n\nqueued");
     expect(steers()).toHaveLength(0);
     expect(tauri.count("chat_send")).toBe(1);
-    expect($(".hint")!.textContent).toBe("ข้อความที่รอส่งกลับมาอยู่ในกล่องแล้ว");
+    expect($(".hint")!.textContent).toBe(T.notice.queue_back);
   });
 
   test("a steer that misses a turn that then fails goes back in the box, not to the queue", async () => {
@@ -1372,9 +1374,9 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
       await tauri.reject("chat_steer", kind);
       expect(box().value).toBe("steer text\n\ntyped");
       expect($(".hint")!.className).toBe("hint");
-      expect($(".hint")!.textContent).toBe("แทรกไม่ได้ ข้อความกลับมาอยู่ในกล่องแล้ว");
-      expect(stripText()).toBe("รอส่ง · draft"); // the queue is untouched
-      expect(status()).toBe("Codex · กำลังทำงาน");
+      expect($(".hint")!.textContent).toBe(T.notice.steer_back);
+      expect(stripText()).toBe(`${T.queue.label}draft`); // the queue is untouched
+      expect(status()).toBe(`Codex · ${T.status.working}`);
       expect(alerts()).toHaveLength(0);
     });
   }
@@ -1388,7 +1390,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await tauri.resolve("chat_steer", { turn: 1 });
     await tauri.piece("m2", "Both.");
     await tauri.resolve("chat_send", ["Part one.", "Both."]);
-    expect(steers()).toEqual(["แทรกระหว่างตอบคุณแทรก: one", "แทรกระหว่างตอบคุณแทรก: two"]);
+    expect(steers()).toEqual([`${T.steerLabel}${T.youSteered}one`, `${T.steerLabel}${T.youSteered}two`]);
     expect($(".codex")!.textContent).toMatch(/Part one\..*one.*two.*Both\./);
   });
 
@@ -1399,7 +1401,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await tauri.resolve("chat_send", "Part one.");
     await type("typed");
     await tauri.reject("chat_send", "busy");
-    expect(stripText()).toBe("รอส่ง · queued");
+    expect(stripText()).toBe(`${T.queue.label}queued`);
     expect(box().value).toBe("typed");
     expect($<HTMLButtonElement>(".q-act")!.disabled).toBe(true); // nothing runs to steer into
   });
@@ -1424,7 +1426,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     expect(answers()[0]).toContain("Part one.");
     expect(box().value).toBe("queued");
     expect(strip()).toBeNull();
-    expect($(".hint")!.textContent).toBe("ข้อความที่รอส่งกลับมาอยู่ในกล่องแล้ว");
+    expect($(".hint")!.textContent).toBe(T.notice.queue_back);
   });
 
   for (const order of ["done first", "steer result first"] as const) {
@@ -1459,7 +1461,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
       await Promise.resolve();
       tauri.pending.chat_send.shift()!.reject({ kind: "busy", message: "x", turn: 2 });
     });
-    expect(stripText()).toBe("รอส่ง · queued");
+    expect(stripText()).toBe(`${T.queue.label}queued`);
     expect(box().value).toBe("draft");
   });
 
@@ -1490,7 +1492,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await sendText("steer A");
     await key(box(), { key: "Escape" });
     await tauri.reject("chat_send", "stopped"); // A ends; its steer has not answered yet
-    expect(status()).toBe("Codex · พร้อม");
+    expect(status()).toBe(`Codex · ${T.status.ready}`);
     expect(box().value).toBe("");
     await sendText("question B");
     await type("queue B");
@@ -1587,7 +1589,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await click($(".q-act")); // B's queue becomes a steer
     await tauri.reject("chat_steer", "rpc");
     expect(box().value).toBe("steer A\n\nqueue A\n\nqueue B\n\ndraft");
-    expect(status()).toBe("Codex · กำลังทำงาน");
+    expect(status()).toBe(`Codex · ${T.status.working}`);
   });
 
   test("A's queue waits through A's busy end, B's refused steer came back first: A's queue still goes first (seeds 20261324, 20261476)", async () => {
@@ -1603,7 +1605,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await type("");
     await type("queue B");
     await key(box(), { key: "Tab" });
-    expect(stripText()).toBe("รอส่ง · queue A\nqueue B");
+    expect(stripText()).toBe(`${T.queue.label}queue A\nqueue B`);
     await type("draft");
     await tauri.reject("chat_send", "timeout"); // each queue line goes back under the turn it came from
     expect(box().value).toBe("queue A\n\nqueue B\n\ndraft");
@@ -1646,7 +1648,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await tauri.resolve("chat_send", "Part one."); // the queue is sent as turn 2
     await sendText("steer 2");
     await tauri.reject("chat_send", "busy"); // back into the queue
-    expect(stripText()).toBe("รอส่ง · queue A");
+    expect(stripText()).toBe(`${T.queue.label}queue A`);
     await tauri.reject("chat_steer", "rpc"); // turn 2's steer comes back
     expect(box().value).toBe("steer 2");
     await click($(".q-edit"));
@@ -1705,7 +1707,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
         const n = ++sentCount;
         for (const t of tokens(text)) (origin.set(t, turn), kind.set(t, k), rank.set(t, k === 1 ? n : 0));
       };
-      const stripNow = () => (strip() ? tokens($(".q-edit")!.textContent!.replace("รอส่ง · ", "")) : []);
+      const stripNow = () => (strip() ? tokens($(".q-edit")!.textContent!.replace(T.queue.label, "")) : []);
       const userSent = new Set<string>(); // tokens you sent yourself (not by the app)
       const busySends = new Set<number>(); // chat_send calls (by index) that got busy, or queued sends that failed (S8: their text went back to the box)
       const accepted = new Set<string>(); // texts of accepted steers
@@ -1734,8 +1736,8 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
       };
       for (let i = 0; i < N; i++) {
         const p = plans[i];
-        const byQueue = status() !== "Codex · พร้อม"; // the app sent the queue as this turn
-        if (status() === "Codex · พร้อม") {
+        const byQueue = status() !== `Codex · ${T.status.ready}`; // the app sent the queue as this turn
+        if (status() === `Codex · ${T.status.ready}`) {
           // you send turn i; what came back into the box goes with it (your choice, so it is yours)
           const before = box().value;
           tokens(before).forEach((t) => userSent.add(t)); // now part of turn i's message
@@ -1743,7 +1745,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
           await type(before === "" ? `U${i}` : `${before}\n\nU${i}`);
           await key(box(), { key: "Enter" });
         }
-        if (status() !== "Codex · กำลังทำงาน") continue;
+        if (status() !== `Codex · ${T.status.working}`) continue;
         await tauri.piece("m1", "x");
         if (p.queue && box().value === "") {
           mark(`Q${i}`, i, 2);
@@ -1751,7 +1753,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
           await key(box(), { key: "Tab" });
         }
         if (p.strip && strip() && !$<HTMLButtonElement>(".q-act")!.disabled) {
-          const text = $(".q-edit")!.textContent!.replace("รอส่ง · ", "");
+          const text = $(".q-edit")!.textContent!.replace(T.queue.label, "");
           mark(text, i, 1); // you sent it into turn i as a steer: part of it now
           await click($(".q-act"));
           await steerNow(text, p.strip, i);
@@ -1785,10 +1787,10 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
       for (const x of later.filter((x) => x.after >= N)) await settleSteer(x.text, x.result);
       for (const x of tauri.pending.chat_steer?.map((p) => p.args?.text as string) ?? []) await settleSteer(x, "not_running");
       if (box().value !== "") await type(`${box().value}\n\nD`); // a draft typed at the end, after what came back
-      for (let guard = 0; status() === "Codex · กำลังทำงาน" && guard < 5; guard++) await tauri.resolve("chat_send", "z");
+      for (let guard = 0; status() === `Codex · ${T.status.working}` && guard < 5; guard++) await tauri.resolve("chat_send", "z");
       // the rules
       const boxTokens = box().value.split(/\n+/).filter(Boolean);
-      const stripTokens = strip() ? $(".q-edit")!.textContent!.replace("รอส่ง · ", "").split(/\n+/).filter(Boolean) : [];
+      const stripTokens = strip() ? $(".q-edit")!.textContent!.replace(T.queue.label, "").split(/\n+/).filter(Boolean) : [];
       const sent = sends().flatMap((t, n) => (busySends.has(n) ? [] : t.split(/\n+/)));
       const steered = [...accepted].flatMap((t) => t.split(/\n+/));
       for (const token of origin.keys()) {
@@ -1854,7 +1856,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await tauri.resolve("chat_steer", { turn: 1, after: 1 }); // Rust: one message came before the steer
     await tauri.piece("m2", "after");
     await tauri.resolve("chat_send", ["before", "after"]);
-    expect($(".codex")!.textContent).toMatch(/before.*แทรกระหว่างตอบ.*after/);
+    expect($(".codex")!.textContent).toMatch(new RegExp(`before.*${T.steerLabel}.*after`));
   });
 
   test("an accepted steer that resolves after done moves to where Rust saw it", async () => {
@@ -1863,7 +1865,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     await tauri.piece("m2", "after");
     await tauri.resolve("chat_send", ["before", "after"]);
     await tauri.resolve("chat_steer", { turn: 1, after: 1 });
-    expect($(".codex")!.textContent).toMatch(/before.*แทรกระหว่างตอบ.*after/);
+    expect($(".codex")!.textContent).toMatch(new RegExp(`before.*${T.steerLabel}.*after`));
   });
 
   test("chat_steer names the turn it means: Rust's number of the running chat_send (Security 2)", async () => {

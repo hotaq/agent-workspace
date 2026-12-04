@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
 import { Tokenizer } from "marked";
 import { MAX_MARKDOWN, MAX_TABLE_CELLS, MAX_TABLE_COLS, Markdown, safeUrl } from "./markdown.tsx";
+import { T } from "./copy.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -54,7 +55,7 @@ describe("each supported element", () => {
   test("code block with a language: a bar with the language and Copy, the code in pre > code, sideways scroll reachable by Tab", async () => {
     await show("```rust\nfn main() {\n\tlet x = 1;\n}\n```");
     expect($(".code-lang")!.textContent).toBe("rust");
-    expect($("button.code-copy")!.textContent).toBe("คัดลอก");
+    expect($("button.code-copy")!.textContent).toBe(T.copy.idle);
     expect($(".code pre code")!.textContent).toBe("fn main() {\n\tlet x = 1;\n}");
     expect($(".code pre")!.getAttribute("tabindex")).toBe("0");
   });
@@ -73,10 +74,10 @@ describe("each supported element", () => {
     await show("```ts\nconst a = 1 < 2;\n```");
     await act(async () => $<HTMLButtonElement>("button.code-copy")!.click());
     expect(writeText).toHaveBeenCalledWith("const a = 1 < 2;");
-    expect($("button.code-copy")!.textContent).toBe("คัดลอกแล้ว");
-    expect($(".code [role=status]")!.textContent).toBe("คัดลอกแล้ว");
+    expect($("button.code-copy")!.textContent).toBe(T.copy.done);
+    expect($(".code [role=status]")!.textContent).toBe(T.copy.done);
     await act(async () => vi.advanceTimersByTime(2000));
-    expect($("button.code-copy")!.textContent).toBe("คัดลอก");
+    expect($("button.code-copy")!.textContent).toBe(T.copy.idle);
   });
 
   test("lists: bullets, numbers with their start, nested; task items show [ ] and [x] as text (no checkbox)", async () => {

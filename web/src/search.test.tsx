@@ -2,6 +2,7 @@
 import { describe, expect, test } from "vitest";
 import type { ChatRow } from "./chat.ts";
 import { FAILED_NOTE, LOADING_NOTE, fieldKey, foundStatus, matches, noMatchNote, searchKey, searchView, shownTitle, wantsPage } from "./search.ts";
+import { T } from "./copy.ts";
 
 const r = (chat: string, title: string): ChatRow => ({ chat, title, createdAt: 0, updatedAt: 0 });
 const rows = [r("a", "Apple pie"), r("b", "แกงเขียวหวาน"), r("c", "แกงส้ม"), r("d", ""), r("e", "APPLE 2 🍎")];
@@ -20,8 +21,8 @@ describe("the match rule (story: trim, case-insensitive substring of the title s
     expect(titles("แกงเขยว")).toEqual([]); // a missing vowel is not folded away
   });
   test("an empty title is matched as shown (แชต)", () => {
-    expect(shownTitle(rows[3])).toBe("แชต");
-    expect(titles("แชต")).toEqual(["d"]);
+    expect(shownTitle(rows[3])).toBe(T.list.untitled);
+    expect(titles(T.list.untitled)).toEqual(["d"]);
   });
   test("only spaces is no search: every row, no line, no status", () => {
     expect(searchView(rows, "   ", "more")).toEqual({ on: false, rows, note: null, status: "" });
@@ -42,13 +43,13 @@ describe("the lines and the status", () => {
   test("every page loaded: the count, or ไม่พบ with the text as typed (trimmed)", () => {
     expect(searchView(rows, "apple", "all")).toMatchObject({ note: null, status: foundStatus(2) });
     expect(searchView(rows, " zz ", "all")).toMatchObject({ note: "no_match", status: noMatchNote("zz") });
-    expect(noMatchNote(" zz ")).toBe("ไม่พบแชตที่ชื่อมี “zz”");
-    expect(foundStatus(2)).toBe("พบ 2 แชต");
+    expect(noMatchNote(" zz ")).toBe(T.search.noMatch("zz")); // the text as typed, trimmed
+    expect(foundStatus(2)).toBe(T.search.found(2));
   });
   test("loading failed: the fail line under what matched, also when nothing did; no status", () => {
     expect(searchView(rows, "apple", "failed")).toMatchObject({ note: "failed", status: "" });
     expect(searchView(rows, "zz", "failed")).toMatchObject({ note: "failed", rows: [] });
-    expect([LOADING_NOTE, FAILED_NOTE]).toEqual(["กำลังค้นแชตก่อนหน้านี้", "ค้นแชตก่อนหน้านี้ไม่ได้ ที่เห็นคือแชตที่โหลดไว้แล้ว"]);
+    expect([LOADING_NOTE, FAILED_NOTE]).toEqual([T.search.loading, T.search.failed]);
   });
   test("a page is asked for only while searching, with pages left, none on its way, not failed", () => {
     expect(wantsPage("a", "c2", "more", false)).toBe(true);

@@ -80,6 +80,14 @@ pub struct FolderChatInfo {
     pub folder: String,
 }
 
+/// `chat_folders`: the app's saved folder chats, newest first. `partial` when listing stopped at its time limit
+/// before every recorded chat was looked for (the screen says some may be missing).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct FolderList {
+    pub chats: Vec<FolderChatInfo>,
+    pub partial: bool,
+}
+
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct PiecePayload {
     pub chat: String,
@@ -203,8 +211,9 @@ fn no_folder_chats() -> CodexError {
 /// How much longer than a card a turn waits, so a card's own timeout always comes first
 const CARD_GRACE: Duration = Duration::from_secs(15);
 
-/// Most `thread/list` pages read per folder when listing folder chats
-const FOLDER_LIST_PAGES: usize = 20;
+/// How long listing folder chats may page through Codex's lists in all (Tester #75: no page cap; a folder with
+/// many CLI threads is paged until each recorded chat is found, or this runs out and the list is `partial`)
+const FOLDER_LIST_BUDGET: Duration = Duration::from_secs(10);
 
 /// The app's chats: one Codex app-server for all of them, and what the app keeps of each chat it has used.
 pub struct Chats {
@@ -634,13 +643,20 @@ impl Chats {
 
     /// The app's saved folder chats, newest first: in the record, listed by Codex in their folder (so saved, with
     /// that folder as `cwd`), and the folder passes rule 3 again
-    fn folder_list(&self, since: u64) -> Result<Vec<FolderChatInfo>, ErrorPayload> {
+    fn folder_list(&self, since: u64) -> Result<FolderList, ErrorPayload> {
+        self.folder_list_within(since, FOLDER_LIST_BUDGET)
+    }
+
+    /// [`Chats::folder_list`] with paging allowed for `budget` in all
+    fn folder_list_within(&self, since: u64, budget: Duration) -> Result<FolderList, ErrorPayload> {
         let err = |e: CodexError| ErrorPayload::from(&e);
         let ws = self.workspace().map_err(err)?;
         let recorded = ws.record().chats().map_err(err)?;
         if recorded.is_empty() {
-            return Ok(vec![]);
+            return Ok(FolderList { chats: vec![], partial: false });
         }
+        let until = Instant::now() + budget;
+        let mut partial = false;
         let hub = self.hub(since).map_err(err)?;
         let mut by_folder: Vec<(PathBuf, Vec<String>)> = vec![];
         for (thread, folder) in recorded {
@@ -655,8 +671,13 @@ impl Chats {
                 continue; // moved, replaced by a link, or refused now
             }
             let mut cursor: Option<String> = None;
-            for _ in 0..FOLDER_LIST_PAGES {
-                let (page, next) = hub.list_in(&folder, cursor.as_deref(), DEFAULT_TIMEOUT).map_err(err)?;
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    partial = true; // out of time with chats of this folder still to look for
+                    break;
+                }
+                let (page, next) = hub.list_in(&folder, cursor.as_deref(), left.min(DEFAULT_TIMEOUT)).map_err(err)?;
                 for info in page {
                     if let Some(at) = ids.iter().position(|id| *id == info.chat) {
                         ids.swap_remove(at);
@@ -665,12 +686,12 @@ impl Chats {
                 }
                 match next {
                     Some(next) if !ids.is_empty() && Some(&next) != cursor.as_ref() => cursor = Some(next),
-                    _ => break,
+                    _ => break, // every recorded chat found, or the list ended (the rest were never saved)
                 }
             }
         }
         out.sort_by_key(|c| std::cmp::Reverse(c.info.updated_at));
-        Ok(out)
+        Ok(FolderList { chats: out, partial })
     }
 
     /// Opens a recorded folder chat (rule 3 again, a new folder process, its settings checked)
@@ -804,7 +825,7 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
 }
 
 #[tauri::command]
-pub async fn chat_folders(state: State<'_, Arc<Chats>>) -> Result<Vec<FolderChatInfo>, ErrorPayload> {
+pub async fn chat_folders(state: State<'_, Arc<Chats>>) -> Result<FolderList, ErrorPayload> {
     let chats = chats(&state);
     let since = chats.epoch();
     work(move || chats.folder_list(since)).await
@@ -1953,8 +1974,8 @@ mod tests {
         send.join().unwrap().unwrap();
     }
 
-    /// Security #75: requests an ended turn left behind (also an MCP prompt with no turn id) are declined before the
-    /// next turn begins, and a request with no turn id that is no MCP prompt is never this turn's: no card for any
+    /// Security #75: requests an ended turn left behind are declined before the next turn begins, and a request with
+    /// no turn id is never this turn's, also an MCP prompt while the turn runs (Lead's ruling, PR 3 probe): no card
     #[test]
     fn requests_left_from_an_earlier_turn_never_become_cards() {
         let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
@@ -1964,7 +1985,7 @@ mod tests {
         let answer = t.send_in_background(&chat, "report late").join().unwrap().unwrap();
         let got: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
         let none = json!({ "permissions": {}, "scope": "turn" });
-        assert_eq!(got, json!([none, { "action": "decline" }, none]));
+        assert_eq!(got, json!([none, { "action": "decline" }, none, { "action": "decline" }]));
         assert!(events_named(&t, APPROVAL).is_empty(), "no card");
     }
 
@@ -2031,8 +2052,30 @@ mod tests {
         std::fs::rename(&gone, t.data.join("data-moved")).unwrap();
         std::os::unix::fs::symlink(t.data.join("data-moved"), &gone).unwrap(); // the folder became a link
         let list = t.call("chat_folders", json!({})).unwrap();
-        let shown: Vec<(&str, &str, &str)> = list.as_array().unwrap().iter().map(|c| (c["chat"].as_str().unwrap(), c["title"].as_str().unwrap(), c["folder"].as_str().unwrap())).collect();
+        assert_eq!(list["partial"], false);
+        let shown: Vec<(&str, &str, &str)> = list["chats"].as_array().unwrap().iter().map(|c| (c["chat"].as_str().unwrap(), c["title"].as_str().unwrap(), c["folder"].as_str().unwrap())).collect();
         let p = project.to_string_lossy();
         assert_eq!(shown, [(id(2).as_str(), "second", p.as_ref()), (id(1).as_str(), "first", p.as_ref())]);
+    }
+
+    /// Tester #75: no page cap. A recorded chat behind more than 20 pages of CLI threads in its folder is found;
+    /// with no time left the list says it is partial
+    #[test]
+    fn the_folder_list_pages_on_past_many_cli_threads_or_says_it_is_partial() {
+        let (t, hub, _folder) = folder_app(CARD_TIMEOUT);
+        let project = t.project();
+        let id = |n: u32| format!("01a23c62-33c1-7d61-99f5-{n:012x}");
+        let thread = |n: u32| (id(n), json!({ "id": id(n), "cwd": project, "createdAt": 1_700_000_000 + n, "updatedAt": 1_700_000_000 + n,
+            "preview": format!("t{n}"), "missing": false, "turns": [] }));
+        // ours is the oldest; 2,200 newer CLI threads in the same folder fill 22 pages first
+        let store: serde_json::Map<String, Value> = (1..=2_201).map(thread).collect();
+        hub.set_store(&Value::Object(store));
+        let chats = t.app.state::<Arc<Chats>>().inner().clone();
+        chats.workspace.as_ref().unwrap().record().add(&id(1), &project).unwrap();
+        let list = t.call("chat_folders", json!({})).unwrap();
+        assert_eq!((list["partial"].clone(), list["chats"][0]["chat"].clone()), (json!(false), json!(id(1))));
+        assert!(hub.methods().iter().filter(|m| *m == "thread/list").count() >= 23, "paged past 20 pages");
+        let none = chats.folder_list_within(chats.epoch(), Duration::ZERO).unwrap();
+        assert_eq!((none.partial, none.chats.len()), (true, 0));
     }
 }

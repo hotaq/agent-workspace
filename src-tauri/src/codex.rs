@@ -1462,10 +1462,10 @@ impl Lane {
             let params = &msg["params"];
             let this_turn = params["turnId"] == turn_id || params["turn"]["id"] == turn_id;
             if msg.get("id").is_some() {
-                // S10: a forwarded server request. Only an MCP prompt may come without a turn id (`turnId` is optional
-                // in its schema): it is this turn's, as the lane was emptied before the turn began.
-                let mcp_prompt = msg["method"] == "mcpServer/elicitation/request" && params["turnId"].is_null();
-                on_request(&msg, this_turn || mcp_prompt);
+                // S10: a forwarded server request, this turn's only with this turn's id. `turnId` is optional in the
+                // MCP prompt's schema, but Codex 0.169.0 sent it with every tool-call prompt (PR 3 probe, 4 of 4,
+                // `s10-folder-probe.py mcp_turn`), so one without it is declined (Lead's ruling on #75).
+                on_request(&msg, this_turn);
                 continue;
             }
             match msg["method"].as_str() {

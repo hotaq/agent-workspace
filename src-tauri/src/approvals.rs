@@ -129,6 +129,8 @@ struct Pending {
     label: u64,
     asked: Asked,
     reply: Replier,
+    /// Dropped with the card (answered or closed): its timer thread wakes at once and ends (Tester #75)
+    _timer: std::sync::mpsc::Sender<()>,
 }
 
 impl Pending {
@@ -176,6 +178,9 @@ pub struct Approvals {
     state: Mutex<State>,
     /// Told when a card closes without the owner's answer: `(nonce, turn, why)`
     on_closed: OnClosed,
+    /// Card timer threads still running (tests)
+    #[cfg(test)]
+    timers: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// A new card nonce: 128 random bits from the system, as hex; `None` if the system gives none (then the request is
@@ -193,7 +198,14 @@ fn text(v: &Value) -> Option<String> {
 
 impl Approvals {
     pub fn new(chat: &str, timeout: Duration, on_closed: impl Fn(&str, u64, Closed) + Send + Sync + 'static) -> Arc<Self> {
-        Arc::new(Self { chat: chat.to_owned(), timeout, state: Mutex::default(), on_closed: Box::new(on_closed) })
+        Arc::new(Self {
+            chat: chat.to_owned(),
+            timeout,
+            state: Mutex::default(),
+            on_closed: Box::new(on_closed),
+            #[cfg(test)]
+            timers: Arc::default(),
+        })
     }
 
     /// A forwarded request of the running turn: answered now, or a card (its timer starts now). `on_card` gets the
@@ -254,17 +266,27 @@ impl Approvals {
             cx.reply.reply(&id, asked.decline());
             return Outcome::Answered;
         };
-        st.pending.insert(nonce.clone(), Pending { id, label: cx.label, asked, reply: cx.reply });
+        let (timer, ended) = std::sync::mpsc::channel::<()>();
+        st.pending.insert(nonce.clone(), Pending { id, label: cx.label, asked, reply: cx.reply, _timer: timer });
         let expires_in_ms = u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX);
         let card = Card { chat: self.chat.clone(), turn: cx.label, nonce: nonce.clone(), ask, expires_in_ms };
         on_card(&card);
         drop(st);
         let (weak, timer_nonce, timeout) = (Arc::downgrade(self), nonce.clone(), self.timeout);
+        #[cfg(test)]
+        let running = {
+            self.timers.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.timers.clone()
+        };
         std::thread::spawn(move || {
-            std::thread::sleep(timeout);
-            if let Some(approvals) = weak.upgrade() {
+            // the card's end drops the sender: this wakes at once; only a full wait closes the card
+            if ended.recv_timeout(timeout) == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                && let Some(approvals) = weak.upgrade()
+            {
                 approvals.close(&timer_nonce, Closed::Timeout);
             }
+            #[cfg(test)]
+            running.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         });
         Outcome::Card(card)
     }
@@ -589,6 +611,34 @@ mod tests {
         assert!(!a.answer(&newer.nonce, 2, Decision::Once, root.guard()));
         // turn 3 asks as usual
         assert!(matches!(ask_in(&a, &root, tool(4, json!({})), &HashMap::new(), 3).0, Outcome::Card(_)));
+    }
+
+    /// Tester #75: a card's timer ends with the card (answered, stopped or closed), not after its full wait
+    #[test]
+    fn a_cards_timer_ends_when_the_card_does() {
+        let root = Root::new();
+        let (a, _) = approvals(CARD_TIMEOUT);
+        let gone = |a: &Approvals| {
+            let until = std::time::Instant::now() + Duration::from_secs(2);
+            while a.timers.load(std::sync::atomic::Ordering::SeqCst) != 0 && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            a.timers.load(std::sync::atomic::Ordering::SeqCst) == 0
+        };
+        let one = card(ask(&a, &root, tool(1, json!({})), &HashMap::new()).0);
+        assert_eq!(a.timers.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(a.answer(&one.nonce, 1, Decision::Once, root.guard()));
+        assert!(gone(&a), "answered");
+        ask(&a, &root, tool(2, json!({})), &HashMap::new());
+        a.stop(1);
+        assert!(gone(&a), "stopped");
+        // turn 1 was stopped: the next cards are turns 2 and 3
+        ask_in(&a, &root, tool(3, json!({ "x": 1 })), &HashMap::new(), 2);
+        ask_in(&a, &root, tool(4, json!({ "x": 2 })), &HashMap::new(), 3);
+        assert_eq!(a.timers.load(std::sync::atomic::Ordering::SeqCst), 2);
+        a.end_turn(3);
+        a.close_all(Closed::Quit);
+        assert!(gone(&a), "ended and closed");
     }
 
     #[test]

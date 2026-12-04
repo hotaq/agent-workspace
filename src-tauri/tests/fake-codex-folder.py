@@ -254,6 +254,10 @@ def report_late(tid, turn):
     perms = {"network": None, "fileSystem": {"read": None, "write": None, "entries": [{"path": {"type": "path", "path": os.path.join(threads[tid], "x.txt")}, "access": "write"}]}}
     late.append(ask(302, "item/permissions/requestApproval", {"threadId": tid, "turnId": None, "itemId": "exec-8", "environmentId": "local", "startedAtMs": 0,
                                                               "cwd": threads[tid], "reason": "no turn", "permissions": perms}))
+    # an MCP tool-call prompt with no turn id while this turn runs (Codex 0.169.0 always sent one): declined
+    late.append(ask(303, "mcpServer/elicitation/request", {"threadId": tid, "turnId": None, "serverName": "demo", "mode": "form", "message": "Allow?",
+                                                           "requestedSchema": {"type": "object", "properties": {}},
+                                                           "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": "echo", "tool_params": {}}}))
     note(tid, turn, "item/completed", {"item": {"type": "agentMessage", "id": "a3", "text": json.dumps(late, separators=(",", ":"))}})
     note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "completed", "items": []}})
 

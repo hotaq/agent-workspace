@@ -1,5 +1,5 @@
 // S8 layout A in a real engine (docs/stories/S8-saved-chats.md, criterion "e2e (WebKit) layout checks"): the list at
-// 1200 px and the drawer at 420 px. Rows are at least 44 px high, the chat column stays at most 680 px, and a closed
+// 1200 px and the drawer at 420 px. Rows are at least 32 px high (compact sizes: 32 px targets on a Mac with a mouse, Engineering Lead, S9), the chat column stays at most 680 px, and a closed
 // drawer never covers the text box.
 import { expect, type Page, test } from "@playwright/test";
 import { fakeTauri, settle } from "./fake-tauri.ts";
@@ -40,19 +40,19 @@ async function columnAtMost680(page: Page) {
   expect(w).toBeGreaterThan(200);
 }
 
-test("1200 px: the list beside the chat; rows ≥ 44 px; the column stays ≤ 680 px; ⌘\\ hides the list", async ({ page }) => {
+test("1200 px: the list beside the chat; rows ≥ 32 px; the column stays ≤ 680 px; ⌘\\ hides the list", async ({ page }) => {
   await open(page, 1200);
   const nav = page.locator("nav.chats");
   await expect(nav).toBeVisible();
   const navBox = (await nav.boundingBox())!;
-  expect(Math.round(navBox.width)).toBe(272);
+  expect(Math.round(navBox.width)).toBe(248);
   const rows = page.locator("nav button.row");
   await expect(rows).toHaveCount(4); // the new chat + 3
-  for (const h of await rows.evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height))) expect(h).toBeGreaterThanOrEqual(44);
-  expect((await page.locator("nav .new-chat").boundingBox())!.height).toBeGreaterThanOrEqual(44);
-  // new chat: a round button at the top right of the list, 44 px wide too, with its whole focus ring inside the list (owner, #56)
+  for (const h of await rows.evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height))) expect(h).toBeGreaterThanOrEqual(32);
+  expect((await page.locator("nav .new-chat").boundingBox())!.height).toBeGreaterThanOrEqual(32);
+  // new chat: a round button at the top right of the list, 32 px wide too, with its whole focus ring inside the list (owner, #56)
   const nb = (await page.locator("nav .new-chat").boundingBox())!;
-  expect(nb.width).toBeGreaterThanOrEqual(44);
+  expect(nb.width).toBeGreaterThanOrEqual(32);
   expect(nb.x + nb.width + 4).toBeLessThanOrEqual(navBox.x + navBox.width);
   expect(nb.y - 4).toBeGreaterThanOrEqual(navBox.y);
   await expect(page.locator("nav .new-chat")).toHaveAttribute("aria-label", "แชตใหม่");
@@ -60,9 +60,9 @@ test("1200 px: the list beside the chat; rows ≥ 44 px; the column stays ≤ 68
   const hb = (await page.locator("nav .list-hide").boundingBox())!;
   expect(hb.x - navBox.x).toBeLessThan(20);
   expect(nb.x - (hb.x + hb.width)).toBeGreaterThanOrEqual(12);
-  // at least 12 px of air between the + circle (32 px in its target) and the first row below it (owner, #56)
+  // at least 12 px of air between the + circle (26 px in its target) and the first row below it (owner, #56)
   const firstRow = (await rows.first().boundingBox())!;
-  expect(firstRow.y - (nb.y + nb.height / 2 + 16)).toBeGreaterThanOrEqual(12);
+  expect(firstRow.y - (nb.y + nb.height / 2 + 13)).toBeGreaterThanOrEqual(12);
   // the list never sits over the chat
   const b = (await box(page).boundingBox())!;
   expect(b.x).toBeGreaterThanOrEqual(navBox.x + navBox.width);
@@ -106,7 +106,7 @@ test("420 px: the drawer opens over the chat with a scrim, 100% − 56 px; close
   await expect(drawer).toBeVisible();
   expect(Math.round((await drawer.boundingBox())!.width)).toBe(420 - 56);
   await expect(page.locator(".scrim")).toBeVisible();
-  for (const h of await page.locator("nav button.row").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height))) expect(h).toBeGreaterThanOrEqual(44);
+  for (const h of await page.locator("nav button.row").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height))) expect(h).toBeGreaterThanOrEqual(32);
   // Esc closes the drawer only
   await page.keyboard.press("Escape");
   await expect(drawer).toHaveCount(0);

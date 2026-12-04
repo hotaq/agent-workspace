@@ -86,15 +86,16 @@
   --font-mono: ui-monospace, "SF Mono", Menlo, monospace; /* code in answers (S6); system fonts, nothing bundled */
   --w-regular: 400;
   --w-bold: 600;
-  --text: 15.5px;
-  --leading: 1.75;
-  --text-small: 13px;
-  --text-meta: 14px;
-  --text-code: 13px; /* code blocks (S6) */
-  --md-heading: 18px; /* # and ## in answers: answer text, never page titles (S6) */
-  --name-size: 18px; /* app name (the status is what you look for) */
+  /* compact sizes (owner, S9 round 2; Engineering Lead: 32 px targets on a Mac with a mouse) */
+  --text: 13.5px;
+  --leading: 1.6;
+  --text-small: 11.5px;
+  --text-meta: 13px;
+  --text-code: 12px; /* code blocks (S6) */
+  --md-heading: 15px; /* # and ## in answers: answer text, never page titles (S6) */
+  --name-size: 15px; /* app name (the status is what you look for) */
   --name-weight: 300;
-  --title-size: 34px; /* empty and starting title, every width (S5: it sits just above the text box) */
+  --title-size: 26px; /* empty and starting title, every width (S5: it sits just above the text box) */
   --title-weight: 300;
   --title-leading: 1.15;
   --title-stretch: 70%;
@@ -106,26 +107,26 @@
   /* size and spacing */
   --frame-width: 0; /* no window frame (owner, after S4) */
   --column: 680px;
-  --side: 20px;
+  --side: 16px;
   --side-narrow: 12px;
   --you-width: 80%;
   --you-width-narrow: 92%;
-  --gap-you: 18px;
-  --gap-answer: 30px;
-  --gap-para: 12px;
-  --control: 44px;
-  --control-small: 32px; /* copy button */
-  --round: 40px; /* Send, Stop and the spinner in the text box */
-  --control-code: 28px; /* copy button on a code block bar (S6) */
-  --code-bar: 32px;
-  --box-max: 180px;
+  --gap-you: 14px;
+  --gap-answer: 22px;
+  --gap-para: 10px;
+  --control: 32px;
+  --control-small: 26px; /* copy button */
+  --round: 30px; /* Send, Stop and the spinner in the text box */
+  --control-code: 24px; /* copy button on a code block bar (S6) */
+  --code-bar: 28px;
+  --box-max: 160px;
   --mark: 9px;
   --status-mark: 8px; /* square before the header status */
-  --icon: 18px;
+  --icon: 16px;
 
   /* radius */
-  --r-write: 18px; /* your message block */
-  --r-box: 28px; /* the text box capsule */
+  --r-write: 14px; /* your message block */
+  --r-box: 20px; /* the text box capsule */
   --r-round: 50%; /* Send, Stop, spinner */
   --r-control: 10px;
   --r-action: 10px;
@@ -133,7 +134,7 @@
   --r-mark: 0;
 
   /* S8 chat list (layout A) */
-  --nav-width: 272px;
+  --nav-width: 248px;
   --scrim: rgb(0 0 0 / .55); /* under the drawer at ≤ 560 px */
 
   /* focus */

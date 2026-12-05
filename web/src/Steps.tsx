@@ -24,7 +24,7 @@ function Log({ line }: { line: LogLine }) {
       <div className="sum">
         <Glyph name={logState(line) === "done" ? "ok" : "no"} />
         <span className="verb">{logText(line)}</span>
-        <span className="tgt">{line.target}</span>
+        <span className="tgt" title={line.target || undefined}>{line.target}</span>
         <span className="meta" />
       </div>
     </div>
@@ -46,7 +46,7 @@ function StepLine({ step, folder }: { step: Step; folder: string | null }) {
     <>
       {running && step.kind === "cmd" ? <span className="spin-s" aria-hidden="true" /> : <Glyph name={KIND_GLYPH[step.kind]} />}
       <span className="verb">{v.verb}</span>
-      <span className="tgt" title={step.kind === "cmd" || step.kind === "blocked" ? step.command : step.kind === "edit" && step.files?.length === 1 ? step.files[0].path : undefined}>{v.target}</span>
+      <span className="tgt" title={fullTarget(step, v.target)}>{v.target}</span>
       {meta}
     </>
   );
@@ -67,6 +67,13 @@ function StepLine({ step, folder }: { step: Step; folder: string | null }) {
       <div className="step-body">{open && <Body step={step} folder={folder} />}</div>
     </details>
   );
+}
+
+/** The tooltip: the whole target, as a cut-off line can't show it (a command, a full path, a URL or the text looked for) */
+function fullTarget(step: Step, shown: string): string | undefined {
+  if (step.kind === "cmd" || step.kind === "blocked") return step.command;
+  if ((step.kind === "edit" || step.kind === "file") && step.files?.length === 1) return step.files[0].path;
+  return shown || undefined;
 }
 
 function Body({ step, folder }: { step: Step; folder: string | null }) {

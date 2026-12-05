@@ -311,6 +311,19 @@ describe("a folder chat's turn", () => {
     expect($("[data-testid=ask-card]")).toBeNull();
   });
 
+  test("a cut-off line still shows its whole target as a tooltip: an opened URL, a card's log line (UX/UI, #76 round 1)", async () => {
+    await folderChat();
+    await send("go");
+    const url = "https://docs.example.org/reference/global-objects/date/get-week-number-in-january";
+    await tauri.emit(ACTIVITY, act_({ item: "w1", kind: "webSearch", phase: "completed", turn: 1, detail: { query: "", results: null, action: { type: "openPage", url, pattern: null } } }));
+    expect($("[data-testid=step] .tgt")!.getAttribute("title")).toBe(url);
+    await card({ nonce: "a" });
+    await key(document.activeElement!, "Escape");
+    const log = $("[data-testid=step-log] .tgt")!;
+    expect(log.getAttribute("title")).toBe(log.textContent);
+    expect(log.textContent).not.toBe("");
+  });
+
   test("owner pick: a message typed while a card waits declines it and goes to Codex as the reason", async () => {
     await folderChat();
     await send("go");

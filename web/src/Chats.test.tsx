@@ -1177,15 +1177,67 @@ describe("saved folder chats (S10)", () => {
     expect(dom(host).rowsShown().map((b) => b.textContent)).toEqual(["text", "same id", "old folder"]);
   });
 
-  test("listing ran out of time or failed: the list says some folder chats may be missing; on a system without folder chats it says nothing", async () => {
-    let { hub, host } = await shell([row("a", 0)]);
-    await hub.resolve("chat_folders", undefined, { chats: [], partial: true });
-    expect(host.querySelector(".folders-short")!.textContent).toBe(T.list.foldersPartial);
-    ({ hub, host } = await shell([row("a", 0)]));
+  test("listing ran out of time or failed: the list says some folder chats may be missing, with Try again; on a system without folder chats it says nothing", async () => {
+    let { hub, host } = await shell([row("a", 0)], null);
+    await hub.resolve("chat_folders", undefined, { chats: [frow("f1", 1, "found first")], partial: true });
+    expect(host.querySelector(".folders-short")!.textContent).toBe(T.list.foldersPartial + T.error.retry);
+    expect(dom(host).rowsShown().map((b) => b.textContent)).toEqual(["a", "found first"]); // what was found stays
+    // Try again (Tester, #76): all of them are asked for again; the text-only list is not
+    await click(host.querySelector(".folders-short button"));
+    expect(host.querySelector(".folders-short")).toBeNull();
+    expect([hub.count("chat_folders"), hub.count("chat_list")]).toEqual([2, 1]);
+    await hub.resolve("chat_folders", undefined, { chats: [frow("f1", 1, "found first"), frow("f2", 2, "found later")], partial: false });
+    expect(dom(host).rowsShown().map((b) => b.textContent)).toEqual(["a", "found first", "found later"]);
+    expect(host.querySelector(".folders-short")).toBeNull();
+    ({ hub, host } = await shell([row("a", 0)], null));
     await hub.reject("chat_folders", undefined, "timeout");
-    expect(host.querySelector(".folders-short")!.textContent).toBe(T.list.foldersPartial);
-    ({ hub, host } = await shell([row("a", 0)]));
+    expect(host.querySelector(".folders-short")!.textContent).toBe(T.list.foldersPartial + T.error.retry);
+    await click(host.querySelector(".folders-short button"));
+    await hub.resolve("chat_folders", undefined, { chats: [], partial: false });
+    expect(host.querySelector(".folders-short")).toBeNull();
+    ({ hub, host } = await shell([row("a", 0)], null));
     await hub.reject("chat_folders", undefined, "unsafe");
     expect(host.querySelector(".folders-short")).toBeNull();
+  });
+
+  test("a search before the folder chats came says Searching, never No chats match, and asks for no page; then it finds the folder chat", async () => {
+    const { hub, host } = await shell([row("a", 0, "notes")], null);
+    await typeIn(await field(host), "demo");
+    expect(notes(host)).toEqual([T.search.loading]); // Tester, #76: it said No chats match first
+    expect(statusOf(host)).toBe("");
+    expect(hub.count("chat_list")).toBe(1);
+    await hub.resolve("chat_folders", undefined, { chats: [frow("f1", 1, "demo fix")], partial: false });
+    expect(notes(host)).toEqual([]);
+    expect(statusOf(host)).toBe(T.search.found(1));
+    expect(dom(host).rowsShown().map((b) => b.textContent)).toEqual(["demo fix"]);
+  });
+
+  test("a new chat moved to another folder while the window left it: the old chat is let go once and the new one too (Tester, #76)", async () => {
+    const hub = fakeHub();
+    const host = await mountShell(hub);
+    await hub.resolve("chat_list", undefined, { chats: [row("s1", 1, "saved")], next: null });
+    await hub.resolve("chat_new", undefined, { chat: "n1", folder: "/Users/x/Projects/demo-app" });
+    await hub.resolve("chat_folders", undefined, { chats: [], partial: false });
+    const { pane, rowOf } = dom(host);
+    await click(pane()!.querySelector("button.folder"));
+    await click([...host.querySelectorAll("[role=menuitemradio]")].find((i) => i.textContent!.startsWith(T.folder.none)) ?? null);
+    expect(hub.pending.map((p) => p.cmd)).toEqual(["chat_new"]); // the move waits for Codex
+    await click(rowOf("saved")); // the new chat (nothing sent) leaves the screen meanwhile
+    await hub.resolve("chat_new", undefined, { chat: "n2" });
+    expect(hub.calls.filter(([c]) => c === "chat_release")).toEqual([["chat_release", { chat: "n1" }], ["chat_release", { chat: "n2" }]]);
+  });
+
+  test("a new chat moved to another folder: the old chat is let go once, the new one stays", async () => {
+    const hub = fakeHub();
+    const host = await mountShell(hub);
+    await hub.resolve("chat_list", undefined, { chats: [], next: null });
+    await hub.resolve("chat_new", undefined, { chat: "n1", folder: "/Users/x/Projects/demo-app" });
+    await hub.resolve("chat_folders", undefined, { chats: [], partial: false });
+    const { pane } = dom(host);
+    await click(pane()!.querySelector("button.folder"));
+    await click([...host.querySelectorAll("[role=menuitemradio]")].find((i) => i.textContent!.startsWith(T.folder.none)) ?? null);
+    await hub.resolve("chat_new", undefined, { chat: "n2" });
+    expect(hub.calls.filter(([c]) => c === "chat_release")).toEqual([["chat_release", { chat: "n1" }]]);
+    expect(pane()!.querySelector("button.folder")!.textContent).toBe(T.folder.none);
   });
 });

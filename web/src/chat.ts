@@ -95,8 +95,13 @@ const OPEN: Record<string, ErrorCopy> = {
  * The copy for an error kind (copy.ts); `closed` that the app did not cause reads as `process_died`; unknown kinds
  * get the general copy. `opening`: the error came from opening a saved chat.
  */
-export function errorCopy(kind: string, opening = false): ErrorCopy {
+export function errorCopy(kind: string, opening = false, why?: string): ErrorCopy {
   if (opening && Object.hasOwn(OPEN, kind)) return OPEN[kind];
+  // S10: a saved folder chat whose folder is refused now says why (Rust `FolderRefusal::code`); the folder can be fixed
+  if (opening && kind === "folder_refused") {
+    const reason = why !== undefined && Object.hasOwn(T.folder.why, why) ? T.folder.why[why as keyof typeof T.folder.why] : T.folder.why.other;
+    return { title: E.openTitle, body: E.folderRefused(reason), action: "start", label: E.retry };
+  }
   // other kinds (timeout, Codex stopped, …) while opening: the chat is still on this Mac; try again
   if (opening) return { title: E.openTitle, body: OPEN_AGAIN, action: "start", label: E.retry };
   if (kind === "closed") return COPY.process_died;

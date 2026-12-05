@@ -93,12 +93,16 @@ export async function mountShell(hub: Hub, maxPanes = MAX_PANES) {
 export const at = (x: number, h = 12) => Math.floor(new Date(2026, 11, 3, h, 0).getTime() / 1000) - x * 86_400; // x days before 3 Dec 2026
 export const row = (chat: string, days = 0, title = chat): ChatRow => ({ chat, title, createdAt: at(days), updatedAt: at(days) });
 
-/** The window with a list of `rows`, the new chat made, the list loaded */
-export async function shell(rows: ChatRow[] = []) {
+/** S10: the saved folder chats came (none): until they come, a search never says "No chats match" */
+export const NO_FOLDERS = { chats: [], partial: false };
+/** The window with a list of `rows`, the new chat made, the list loaded; `folders`: what `chat_folders` answers
+ *  (null: it is left waiting) */
+export async function shell(rows: ChatRow[] = [], folders: object | null = NO_FOLDERS) {
   const hub = fakeHub();
   const host = await mountShell(hub);
   await hub.resolve("chat_list", undefined, { chats: rows, next: null });
   await hub.resolve("chat_new");
+  if (folders !== null) await hub.resolve("chat_folders", undefined, folders);
   return { hub, host, ...dom(host) };
 }
 
@@ -361,6 +365,7 @@ export async function pagedShell(all: ChatRow[]) {
   const host = await mountShell(hub);
   await hub.resolve("chat_list", undefined, pageOf(all, 0));
   await hub.resolve("chat_new");
+  await hub.resolve("chat_folders", undefined, NO_FOLDERS);
   return { hub, host, ...dom(host) };
 }
 export const pending = (hub: Hub) => hub.pending.filter((p) => p.cmd === "chat_list").map((p) => p.args.cursor);

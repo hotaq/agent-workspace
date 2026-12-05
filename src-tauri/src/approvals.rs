@@ -72,6 +72,19 @@ pub enum Outcome {
     Card(Card),
 }
 
+/// What an Allow really granted after the filter ran again at the answer (Tester #76: the screen says this, not the
+/// button pressed). A decline is `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Granted {
+    /// Everything the card showed
+    All,
+    /// Only some of its paths: the others no longer pass
+    Part,
+    /// Nothing: no path passes any more, so it was declined
+    None,
+}
+
 /// Why a card closed without an answer from the owner (`chat://approval-closed`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Closed {
@@ -294,44 +307,50 @@ impl Approvals {
     /// The owner's answer to the card `nonce` of turn `label`; `false` when no such card waits (answered, closed, or
     /// another turn's). Allowed files go through the filter again: one that no longer passes is not granted.
     pub fn answer(&self, nonce: &str, label: u64, decision: Decision, guard: &Guard) -> bool {
+        self.answer_granted(nonce, label, decision, guard).is_some()
+    }
+
+    /// [`Approvals::answer`], saying what was granted: `None` when no card waits (`Some(None)` for a decline)
+    pub fn answer_granted(&self, nonce: &str, label: u64, decision: Decision, guard: &Guard) -> Option<Option<Granted>> {
         let mut st = self.state.lock().unwrap();
         if st.pending.get(nonce).is_none_or(|p| p.label != label) {
-            return false;
+            return None;
         }
         let pending = st.pending.remove(nonce).expect("checked above");
         if decision == Decision::Decline {
             drop(st);
             pending.decline();
-            return true;
+            return Some(None);
         }
-        let result = match &pending.asked {
+        let (result, granted) = match &pending.asked {
             Asked::Files(grants) => {
                 let still: Vec<Grant> = grants.iter().filter(|g| guard.path(&g.path.to_string_lossy(), g.access).as_ref() == Some(*g)).cloned().collect();
                 if decision == Decision::Chat {
                     st.files.extend(still.iter().cloned());
                 }
-                grant_answer(&still)
+                let granted = if still.is_empty() { Granted::None } else if still.len() < grants.len() { Granted::Part } else { Granted::All };
+                (grant_answer(&still), granted)
             }
             Asked::Patch(paths) => {
                 if !guard.still_writable(paths) {
-                    pending.asked.decline()
+                    (pending.asked.decline(), Granted::None)
                 } else {
                     if decision == Decision::Chat {
                         st.files.extend(paths.iter().map(|path| Grant { path: path.clone(), access: Access::Write }));
                     }
-                    accept_patch()
+                    (accept_patch(), Granted::All)
                 }
             }
             Asked::Mcp(server, tool, arguments) => {
                 if decision == Decision::Chat {
                     st.tools.insert((server.clone(), tool.clone(), arguments.clone()));
                 }
-                accept_tool()
+                (accept_tool(), Granted::All)
             }
         };
         drop(st);
         pending.reply.reply(&pending.id, result);
-        true
+        Some(Some(granted))
     }
 
     /// Declines one waiting card (its timer)
@@ -524,8 +543,26 @@ mod tests {
         let out = root.file("out.txt");
         let (outcome, kept) = ask(&a, &root, files(1, &[(&out, "write")]), &HashMap::new());
         std::os::unix::fs::symlink("/etc/hosts", &out).unwrap(); // swapped while the card waited
-        assert!(a.answer(&card(outcome).nonce, 1, Decision::Once, root.guard()));
+        assert_eq!(a.answer_granted(&card(outcome).nonce, 1, Decision::Once, root.guard()), Some(Some(Granted::None)), "the screen is told");
         assert_eq!(only(&kept), grant_answer(&[]));
+    }
+
+    /// Tester #76: the screen learns what an Allow really granted: all, part (a path failed the filter again) or none
+    #[test]
+    fn an_answer_says_what_it_granted() {
+        let root = Root::new();
+        let (a, _) = approvals(CARD_TIMEOUT);
+        let (one, two) = (root.file("one.txt"), root.file("two.txt"));
+        let (outcome, kept) = ask(&a, &root, files(1, &[(&one, "write"), (&two, "write")]), &HashMap::new());
+        std::os::unix::fs::symlink("/etc/hosts", &two).unwrap();
+        assert_eq!(a.answer_granted(&card(outcome).nonce, 1, Decision::Once, root.guard()), Some(Some(Granted::Part)));
+        assert_eq!(only(&kept), grant_answer(&[Grant { path: one.clone(), access: Access::Write }]));
+        let (outcome, _) = ask(&a, &root, files(2, &[(&one, "read")]), &HashMap::new());
+        let c = card(outcome);
+        assert_eq!(a.answer_granted(&c.nonce, 1, Decision::Chat, root.guard()), Some(Some(Granted::All)));
+        assert_eq!(a.answer_granted(&c.nonce, 1, Decision::Chat, root.guard()), None, "taken once");
+        let (outcome, _) = ask(&a, &root, tool(3, json!({})), &HashMap::new());
+        assert_eq!(a.answer_granted(&card(outcome).nonce, 1, Decision::Decline, root.guard()), Some(None));
     }
 
     #[test]

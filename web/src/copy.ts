@@ -104,6 +104,8 @@ export const T = {
     missing: "This chat’s file is no longer on this Mac.",
     notOurs: "This chat wasn’t made by this app.",
     unsafe: "Codex refused this app’s safe settings for this chat.",
+    /** S10: a saved folder chat whose folder no longer passes (moved, now a link, …): why, then the folder */
+    folderRefused: (why: string) => `This chat’s work folder can’t be used now. ${why} Fix the folder, then click Try again.`,
   },
 
   // the chat list (S8)
@@ -120,7 +122,7 @@ export const T = {
     failed: "Couldn’t load chats",
     empty: "No saved chats yet. A chat shows up here after its first message.",
     /** S10: listing the saved folder chats ran out of time or failed */
-    foldersPartial: "Some folder chats couldn’t be listed. Open the app again to try again.",
+    foldersPartial: "Some folder chats couldn’t be listed.",
     more: "Show older chats",
     /** a saved chat with no title */
     untitled: "Untitled chat",
@@ -202,6 +204,9 @@ export const T = {
       ended: "Not needed: Codex went on",
       released: "Declined: the chat closed",
       quit: "Declined: the app closed",
+      /** You allowed, but Rust checked the files again and some (partial) or all (recheck) no longer passed */
+      partial: "You allowed some: the other files changed",
+      recheck: "Not allowed: the files changed since Codex asked",
     },
   },
   /** The Allow / Decline card */

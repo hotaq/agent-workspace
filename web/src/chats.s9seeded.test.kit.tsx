@@ -26,6 +26,7 @@ describe(`S9 seeded: random typing and clearing mixed with S8 events (rounds ${f
     const host = await mountShell(hub);
     await hub.resolve("chat_list", undefined, { chats: [...chats.map((c) => row(c)), ...EXTRA.slice(0, 10)], next: "p1" });
     await hub.resolve("chat_new");
+    await hub.resolve("chat_folders", undefined, { chats: [], partial: false });
     await click(dom(host).rowOf(chats[0]));
     return { hub, host, solo: null, typed: new Map(), log: [], n: new Map() };
   }

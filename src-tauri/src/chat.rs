@@ -136,6 +136,12 @@ pub struct NewChat {
     pub folder: Option<String>,
 }
 
+/// `chat_approve`: what the answer granted (`null` for a decline)
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Approved {
+    pub granted: Option<crate::approvals::Granted>,
+}
+
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct ChatPage {
     pub chats: Vec<ChatInfo>,
@@ -385,8 +391,9 @@ impl Chats {
                 let hub = Arc::new(hub);
                 *slot = Slot::Ready(hub.clone());
                 drop(slot);
-                // chats of the hub that stopped are not open any more: each is resumed when used
-                for entry in self.chats.lock().unwrap().values() {
+                // chats of the hub that stopped are not open any more: each is resumed when used. A folder chat runs in
+                // its own process, which this hub never had: it stays open (Tester #76)
+                for entry in self.chats.lock().unwrap().values().filter(|e| e.folder.is_none()) {
                     entry.conv.lock().unwrap().take();
                 }
                 Ok(hub)
@@ -687,7 +694,15 @@ impl Chats {
                     partial = true; // out of time with chats of this folder still to look for
                     break;
                 }
-                let (page, next) = hub.list_in(&folder, cursor.as_deref(), left.min(DEFAULT_TIMEOUT)).map_err(err)?;
+                let (page, next) = match hub.list_in(&folder, cursor.as_deref(), left.min(DEFAULT_TIMEOUT)) {
+                    Ok(page) => page,
+                    // the time ran out while a page was on its way: what was found stays (Tester #76)
+                    Err(CodexError::Timeout) => {
+                        partial = true;
+                        break;
+                    }
+                    Err(e) => return Err(err(e)),
+                };
                 for info in page {
                     if let Some(at) = ids.iter().position(|id| *id == info.chat) {
                         ids.swap_remove(at);
@@ -706,7 +721,14 @@ impl Chats {
 
     /// Opens a recorded folder chat (rule 3 again, a new folder process, its settings checked)
     fn open_folder(&self, chat: &str, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<Opened, ErrorPayload> {
-        let in_chat = |e: CodexError| ErrorPayload::from(&e).in_chat(chat);
+        let in_chat = |e: CodexError| {
+            let mut p = ErrorPayload::from(&e).in_chat(chat);
+            if matches!(e, CodexError::FolderRefused(_)) {
+                // its folder was moved, replaced by a link or refused now: the screen names it with the reason (Tester #76)
+                p.path = self.workspace.as_ref().and_then(|ws| ws.record().folder_of(chat).ok().flatten()).map(|f| f.to_string_lossy().into_owned());
+            }
+            p
+        };
         let loaded = |entry: &Entry| Opened {
             chat: chat.to_owned(),
             loaded: true,
@@ -900,11 +922,12 @@ pub async fn chat_choose_folder<R: Runtime>(app: AppHandle<R>, state: State<'_, 
 
 /// The owner's answer to one card of folder chat `chat`'s turn `turn`, taken once
 #[tauri::command]
-pub fn chat_approve(state: State<'_, Arc<Chats>>, chat: String, turn: u64, nonce: String, decision: Decision) -> Result<(), ErrorPayload> {
+pub fn chat_approve(state: State<'_, Arc<Chats>>, chat: String, turn: u64, nonce: String, decision: Decision) -> Result<Approved, ErrorPayload> {
     let chats = chats(&state);
     let entry = chats.entry(&chat).ok_or_else(not_open)?;
     let (Some(approvals), Some(ws)) = (entry.approvals(), chats.workspace.as_ref()) else { return Err(not_waiting()) };
-    if approvals.answer(&nonce, turn, decision, ws.guard()) { Ok(()) } else { Err(not_waiting()) }
+    // what was really granted after the filter ran again (`granted` is null for a decline)
+    approvals.answer_granted(&nonce, turn, decision, ws.guard()).map(|granted| Approved { granted }).ok_or_else(not_waiting)
 }
 
 #[tauri::command]
@@ -2086,6 +2109,19 @@ mod tests {
         assert_eq!(plain.call("chat_folders", json!({})).unwrap_err()["kind"], "unsafe");
     }
 
+    /// Tester #76: a saved folder chat whose folder became a link fails `folder_refused` with the reason and its folder
+    #[test]
+    fn reopening_a_folder_chat_whose_folder_is_now_refused_says_why_and_where() {
+        let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+        let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+        let real = std::fs::canonicalize(t.project()).unwrap();
+        t.call("chat_release", json!({ "chat": chat })).unwrap();
+        std::fs::rename(&real, t.data.join("moved")).unwrap();
+        std::os::unix::fs::symlink(t.data.join("moved"), &real).unwrap();
+        let err = t.call("chat_open", json!({ "chat": chat })).unwrap_err();
+        assert_eq!((&err["kind"], &err["why"], &err["path"], &err["chat"]), (&json!("folder_refused"), &json!("symlink"), &json!(real), &json!(chat)));
+    }
+
     #[test]
     fn a_released_folder_chat_reopens_in_its_folder() {
         let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
@@ -2190,5 +2226,53 @@ mod tests {
         assert!(hub.methods().iter().filter(|m| *m == "thread/list").count() >= 23, "paged past 20 pages");
         let none = chats.folder_list_within(chats.epoch(), Duration::ZERO).unwrap();
         assert_eq!((none.partial, none.chats.len()), (true, 0));
+    }
+
+    /// Tester #76: the time runs out while a page is on its way: the chats found so far stay, and the list is partial
+    #[test]
+    fn a_folder_list_that_runs_out_of_time_on_a_page_keeps_what_it_found() {
+        let (hub, folder) = (HubFake::new("list_slow", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+        let t = TestApp::folder(&hub.program(), &folder.program(), CARD_TIMEOUT);
+        let project = t.project();
+        let id = |n: u32| format!("01a23c62-33c1-7d61-99f5-{n:012x}");
+        let thread = |n: u32| (id(n), json!({ "id": id(n), "cwd": project, "createdAt": 1_700_000_000 + n, "updatedAt": 1_700_000_000 + n,
+            "preview": format!("t{n}"), "missing": false, "turns": [] }));
+        hub.set_store(&Value::Object((1..=150).map(thread).collect()));
+        let chats = t.app.state::<Arc<Chats>>().inner().clone();
+        let record = chats.workspace.as_ref().unwrap().record();
+        record.add(&id(1), &project).unwrap(); // on page 2, which comes after 8 s
+        record.add(&id(150), &project).unwrap(); // the newest: page 1
+        let list = chats.folder_list_within(chats.epoch(), Duration::from_secs(3)).unwrap(); // page 1 in time, also on a busy CI
+        assert!(list.partial);
+        assert_eq!(list.chats.iter().map(|c| c.info.chat.clone()).collect::<Vec<_>>(), [id(150)]);
+    }
+
+    /// Tester #76: a text-only hub that starts (again) drops only its own chats; a folder chat runs in its own process
+    /// and stays open
+    #[test]
+    fn a_new_text_hub_leaves_folder_chats_open() {
+        let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+        let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+        let text = t.call("chat_new", json!({})).unwrap()["chat"].as_str().unwrap().to_owned(); // starts the hub now
+        let chats = t.app.state::<Arc<Chats>>();
+        assert!(chats.entry(&chat).unwrap().conv.lock().unwrap().is_some(), "the folder chat is still open");
+        assert!(chats.entry(&text).unwrap().conv.lock().unwrap().is_some());
+        let starts = folder.start_count();
+        t.send_in_background(&chat, "late request").join().unwrap().unwrap(); // a turn that ends at once
+        assert_eq!(folder.start_count(), starts, "no new folder process: it was never dropped");
+    }
+
+    /// Tester #76: `chat_approve` says what was really granted (null for a decline)
+    #[test]
+    fn chat_approve_says_what_it_granted() {
+        let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+        let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+        let out = t.project().join("out.txt");
+        let send = t.send_in_background(&chat, &format!("ask files {}", out.display()));
+        assert_eq!(approve(&t, &chat, &nth_card(&t, 1), "once").unwrap(), json!({ "granted": "all" }));
+        assert_eq!(approve(&t, &chat, &nth_card(&t, 2), "decline").unwrap(), json!({ "granted": null }));
+        assert_eq!(approve(&t, &chat, &nth_card(&t, 3), "chat").unwrap(), json!({ "granted": "all" }));
+        assert_eq!(approve(&t, &chat, &nth_card(&t, 4), "decline").unwrap(), json!({ "granted": null })); // the patch
+        send.join().unwrap().unwrap();
     }
 }

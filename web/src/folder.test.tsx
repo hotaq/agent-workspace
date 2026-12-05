@@ -31,10 +31,23 @@ describe("steps (folder.ts)", () => {
     rows = addActivity(rows, cmd("completed", { command: "/bin/zsh -c 'npm test'", exitCode: 3, output: "line1\nline2\nline3\n" }, "failed"));
     expect(step(rows)).toMatchObject({ state: "failed", exit: 3, out: "line1\nline2\nline3\n" }); // the first line came only here (probe 2)
     expect(stepView(step(rows))).toMatchObject({ verb: T.step.ran, meta: "exit 3", bad: true });
-    // late pieces and a late start change nothing once it ended
+    // late pieces and a late start change nothing once it ended (6c below: a cut whole output)
     expect(addActivity(rows, cmd("output", { delta: "late" }))).toBe(rows);
     expect(addActivity(rows, cmd("started", { command: "x" }, "inProgress"))).toBe(rows);
     expect(rows).toHaveLength(1);
+  });
+
+  test("a long output: Rust's whole output is its cut tail after …; the deltas win when they hold more (Tester, #76)", () => {
+    const deltas = Array.from({ length: 9000 }, (_, i) => `line ${i}`).join("\n") + "\n"; // ~85 KB
+    let rows = addActivity([], cmd("started", { command: "seq" }, "inProgress"));
+    rows = addActivity(rows, cmd("output", { delta: deltas }));
+    const cut = "…" + deltas.slice(deltas.length - 64 * 1024).replace(/^[^\n]*\n/, "");
+    const done = addActivity(rows, cmd("completed", { command: "seq", exitCode: 0, output: cut }, "completed"));
+    expect(step(done).out).toBe(deltas);
+    expect(outputLines(step(done).out).tail.at(-1)).toBe("line 8999");
+    // no deltas came (or fewer): the cut whole output is what there is
+    const none = addActivity(addActivity([], cmd("started", { command: "seq" }, "inProgress")), cmd("completed", { command: "seq", exitCode: 0, output: cut }, "completed"));
+    expect(step(none).out).toBe(cut);
   });
 
   test("a declined command is Blocked; exit 0 is done; unknown kinds and the turn's diff add no line", () => {
@@ -259,7 +272,7 @@ describe("a folder chat's turn", () => {
     expect($$(".codex").at(-1)!.textContent).toContain("Done.");
   });
 
-  test("an activity of an older turn, or after its turn ended, is dropped", async () => {
+  test("a start of an older turn, or after its turn ended, is dropped", async () => {
     await folderChat();
     await send("one");
     await tauri.resolve("chat_send");
@@ -382,6 +395,94 @@ describe("a folder chat's turn", () => {
     expect(lines()).toHaveLength(2);
   });
 
+  test("Rust granted less than you allowed (it checks the files again): the line says so; all, or a decline, as you answered (Tester, #76)", async () => {
+    await folderChat();
+    await send("go");
+    await card(files([["/Users/x/Projects/shared/a.json", "read"], ["/Users/x/Projects/shared/b.json", "read"]], "a"));
+    await click($$(".ask-btns button")[1]);
+    await tauri.resolve("chat_approve", { granted: "part" });
+    await card({ nonce: "b" });
+    await click($$(".ask-btns button")[2]);
+    await tauri.resolve("chat_approve", { granted: "none" });
+    await card({ nonce: "c" });
+    await click($$(".ask-btns button")[1]);
+    await tauri.resolve("chat_approve", { granted: "all" });
+    await card({ nonce: "d" });
+    await click($$(".ask-btns button")[0]);
+    await tauri.resolve("chat_approve", { granted: null });
+    expect(lines().map((l) => [l[1], l[2]])).toEqual([
+      ["done", T.step.log.partial],
+      ["declined", T.step.log.recheck],
+      ["done", T.step.log.once],
+      ["declined", T.step.log.declined],
+    ]);
+  });
+
+  test("Rust says the card no longer waits before it says why: the line says why once it comes (Tester, #76)", async () => {
+    await folderChat();
+    await send("go");
+    await card({ nonce: "a" });
+    await click($$(".ask-btns button")[1]);
+    await tauri.reject("chat_approve", "not_waiting");
+    expect(lines()[0][2]).toBe(T.step.log.ended);
+    await tauri.emit(APPROVAL_CLOSED, { chat: "c", turn: 1, nonce: "a", reason: "timeout" });
+    expect(lines()[0][2]).toBe(T.step.log.timeout);
+    expect(lines()).toHaveLength(1);
+    // a card answered in time: a close that comes after changes nothing
+    await card({ nonce: "b" });
+    await click($$(".ask-btns button")[1]);
+    await tauri.resolve("chat_approve", { granted: "all" });
+    await tauri.emit(APPROVAL_CLOSED, { chat: "c", turn: 1, nonce: "b", reason: "ended" });
+    expect(lines()[1][2]).toBe(T.step.log.once);
+  });
+
+  test("Rust closes the card that has focus: focus goes to the next card's Decline, then to the box (Tester, #76)", async () => {
+    await folderChat();
+    await send("go");
+    await card({ nonce: "a" });
+    await tauri.emit(APPROVAL, { ...mcp("b"), turn: 1 });
+    expect(document.activeElement).toBe($(".ask-btns button"));
+    await tauri.emit(APPROVAL_CLOSED, { chat: "c", turn: 1, nonce: "a", reason: "timeout" });
+    expect($("[data-testid=ask-card] h2")!.textContent).toBe(T.ask.tool);
+    expect(document.activeElement).toBe($(".ask-btns button"));
+    await tauri.emit(APPROVAL_CLOSED, { chat: "c", turn: 1, nonce: "b", reason: "timeout" });
+    expect($("[data-testid=ask-card]")).toBeNull();
+    expect(document.activeElement).toBe(box());
+  });
+
+  test("the queued message sent while a card waits declines it and goes as the reason, as the box does (Tester, #76)", async () => {
+    await folderChat();
+    await send("go");
+    await type("Use the local config.");
+    await key(box(), "Tab");
+    expect($(".queued")).not.toBeNull();
+    await card();
+    await click($(".queued .q-act"));
+    expect(tauri.last("chat_approve")).toEqual({ turn: 1, nonce: "n1", decision: "decline" });
+    expect(tauri.last("chat_steer")).toEqual({ text: "Use the local config.", turn: 1 });
+    expect($(".queued")).toBeNull();
+    expect($("[data-testid=ask-card]")).toBeNull();
+    expect(lines()[0][2]).toBe(T.step.log.reply);
+  });
+
+  test("a step's end that comes after its turn's end still shows (exit 3, output); a turn that fails ends its running steps failed (Tester, #76)", async () => {
+    await folderChat();
+    await send("go");
+    await tauri.emit(ACTIVITY, { ...cmd("started", { command: "npm test" }, "inProgress"), turn: 1 });
+    await tauri.resolve("chat_send", "ok");
+    expect(lines()).toEqual([["cmd", "done", T.step.ran, "npm test"]]); // as it stands when the turn ended
+    await tauri.emit(ACTIVITY, { ...cmd("completed", { command: "npm test", exitCode: 3, output: "FAIL a.test\n" }, "failed"), turn: 1 });
+    expect(lines()).toEqual([["cmd", "failed", T.step.ran, "npm test"]]);
+    expect($("[data-testid=step] .meta")!.textContent).toBe(T.step.exit(3));
+    await send("again");
+    await tauri.emit(ACTIVITY, { ...cmd("started", { command: "npm run build" }, "inProgress", "c2"), turn: 2 });
+    await tauri.reject("chat_send", "turn_failed");
+    expect(lines()[1]).toEqual(["cmd", "failed", T.step.ran, "npm run build"]);
+    // a late end of the first turn still goes to the first turn
+    await tauri.emit(ACTIVITY, { ...cmd("completed", { command: "npm test", exitCode: 0, output: "ok\n" }, "completed"), turn: 1 });
+    expect(lines().map((l) => l[1])).toEqual(["done", "failed"]);
+  });
+
   test("a turn that ends with a card still there: the card closes as not needed", async () => {
     await folderChat();
     await send("go");
@@ -448,6 +549,33 @@ describe("the folder chip", () => {
     expect(tauri.count("chat_refolder")).toBe(2);
   });
 
+  test("one folder dialog at a time; a message sent while it was open keeps the chat where it is (Security, #76)", async () => {
+    await folderChat();
+    await click(chip());
+    await click($$("[role=menu] [role^=menuitem]")[1]); // Choose folder…
+    await click(chip());
+    await click($$("[role=menu] [role^=menuitem]")[1]); // again, while the dialog is open
+    expect(tauri.count("chat_choose_folder")).toBe(1);
+    await click(chip());
+    await click($$("[role=menu] [role^=menuitem]")[2]); // No folder, while the dialog is open
+    expect(tauri.count("chat_refolder")).toBe(0);
+    await send("hi"); // the chat has a message now: it stays in its folder
+    await tauri.resolve("chat_choose_folder", "/Users/x/Projects/other");
+    expect(tauri.count("chat_refolder")).toBe(0);
+    expect($(".folder.fixed")!.textContent).toBe("demo-app");
+  });
+
+  test("a saved folder chat whose folder is refused now: the error says why and where; Try again (Tester, #76)", async () => {
+    await mount("Old folder chat");
+    await tauri.reject("chat_start", "folder_refused", { why: "symlink", path: DIR });
+    const err = $(".err")!;
+    expect(err.querySelector("h2")!.textContent).toBe(T.error.openTitle);
+    expect(err.querySelector("p")!.textContent).toBe(`${T.error.folderRefused(T.folder.why.symlink)} ${DIR}`);
+    expect(err.querySelector("button")!.textContent).toBe(T.error.retry);
+    await click(err.querySelector("button"));
+    expect(tauri.count("chat_start")).toBe(2);
+  });
+
   test("after the first message the folder is plain text; a saved folder chat shows it fixed; a text-only one shows no chip", async () => {
     await folderChat();
     await send("hi");
@@ -469,7 +597,7 @@ describe("the folder chip", () => {
 });
 
 describe("scopedApi (S10)", () => {
-  test("a new chat asks for the last folder; refolder makes the new chat first, then lets the old one go; a refusal keeps the old", async () => {
+  test("a new chat asks for the last folder; refolder makes the new chat first, then hands the old one to `made` (it lets it go); a refusal keeps the old", async () => {
     const seen: [string, unknown][] = [];
     let fail = false;
     const api: Api = {
@@ -481,21 +609,21 @@ describe("scopedApi (S10)", () => {
       listen: async () => () => {},
     };
     const pane = { chat: null as string | null };
-    const made: string[] = [];
-    const s = scopedApi(api, pane, (c) => made.push(c));
+    const made: [string, string | null | undefined][] = [];
+    const s = scopedApi(api, pane, (c, old) => made.push([c, old]));
     expect(await s.invoke("chat_start")).toEqual({ chat: "n1", loaded: false, turns: [], lastTurn: 0, folder: undefined });
     expect(await s.invoke("chat_refolder", { folder: "/p" })).toEqual({ folder: "/p" });
-    expect(seen.slice(1)).toEqual([["chat_new", { folder: "/p" }], ["chat_release", { chat: "n1" }]]);
+    expect(seen.slice(1)).toEqual([["chat_new", { folder: "/p" }]]); // the old one is `made`'s to let go (Tester, #76)
     expect(pane.chat).toBe("n2");
     fail = true;
     await expect(s.invoke("chat_refolder", { folder: "/System" })).rejects.toEqual({ kind: "folder_refused", why: "system" });
     expect(pane.chat).toBe("n2");
-    expect(seen.filter(([c]) => c === "chat_release")).toHaveLength(1);
     fail = false;
     await s.invoke("chat_close");
     expect(await s.invoke("chat_refolder", { folder: null })).toEqual({ folder: null });
-    expect(seen.slice(-2)).toEqual([["chat_new", undefined], ["chat_release", { chat: "n2" }]]);
-    expect(made).toEqual(["n1", "n2", "n5"]);
+    expect(seen.slice(-1)).toEqual([["chat_new", undefined]]);
+    expect(seen.filter(([c]) => c === "chat_release")).toHaveLength(0);
+    expect(made).toEqual([["n1", undefined], ["n2", "n1"], ["n4", "n2"]]);
     // the next start of a new pane uses what was picked: no folder now
     const again = scopedApi(api, { chat: null, folder: null }, () => {});
     await again.invoke("chat_start");

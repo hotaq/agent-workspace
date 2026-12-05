@@ -8,7 +8,7 @@ import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxSt
 import { Mark } from "./Brand.tsx";
 import { ReplyActions } from "./Copy.tsx";
 import { Markdown, plainText } from "./markdown.tsx";
-import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Row, ACTIVITY, APPROVAL, APPROVAL_CLOSED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, logLine, refusedText } from "./folder.ts";
+import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Granted, type LogHow, type Row, type TurnEnd, ACTIVITY, APPROVAL, APPROVAL_CLOSED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, grantedHow, logLine, refusedText } from "./folder.ts";
 import { Steps } from "./Steps.tsx";
 import { AskCard } from "./AskCard.tsx";
 import { FolderChip, type FolderPick } from "./FolderChip.tsx";
@@ -33,14 +33,18 @@ export type Turn = {
   rows?: Row[];
   /** S10: its cards that wait for you, oldest first (the first one shows) */
   cards?: Card[];
+  /** S10: Rust's number of its `chat_send`, once it ended: a step's end that comes after the turn's still shows */
+  rustTurn?: number;
+  /** S10: how it ended, for its steps (a step's end that comes later is closed the same way if it is not one) */
+  end?: TurnEnd;
 };
 
 /** S10: a turn that ended: steps still running end as they stand, and its waiting cards close (Rust declined them) */
-function wrapUp(t: Turn, how: "done" | "stopped", folder: string, done: Set<string>): Turn {
+function wrapUp(t: Turn, how: TurnEnd, folder: string, done: Set<string>): Turn {
   const cards = t.cards ?? [];
-  if (cards.length === 0 && !(t.rows ?? []).some((r) => r.row === "step" && r.state === "running")) return t;
+  if (cards.length === 0 && !(t.rows ?? []).some((r) => r.row === "step" && r.state === "running")) return { ...t, end: how };
   for (const c of cards) done.add(c.nonce);
-  return { ...t, cards: [], rows: [...endSteps(t.rows ?? [], how), ...cards.map((c) => logLine(c, how === "stopped" ? "stopped" : "ended", folder))] };
+  return { ...t, end: how, cards: [], rows: [...endSteps(t.rows ?? [], how), ...cards.map((c) => logLine(c, how === "stopped" ? "stopped" : "ended", folder))] };
 }
 
 /** A saved chat's turns as the screen shows them (S8): steers where they were sent, then the answer */
@@ -105,6 +109,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const [phase, setPhaseState] = useState<Phase>("starting");
   const [startKind, setStartKind] = useState("internal");
   const [startPath, setStartPath] = useState<string | undefined>();
+  /** S10: why a saved folder chat's folder was refused when it opened */
+  const [startWhy, setStartWhy] = useState<string | undefined>();
   const [slowOpen, setSlowOpen] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [text, setText] = useState(draft);
@@ -129,6 +135,11 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const [knownFolder, setKnownFolder] = useState<string | null>(null);
   const [folderErr, setFolderErr] = useState<string | null>(null);
   const [refolding, setRefolding] = useState(false);
+  const refoldingRef = useRef(false);
+  /** S10: the folder dialog is open (Rust's; one at a time) */
+  const choosing = useRef(false);
+  const openingRef = useRef(opening);
+  openingRef.current = opening;
 
   // Refs hold what event handlers must read right away (before React renders again)
   const phaseRef = useRef<Phase>("starting");
@@ -176,7 +187,9 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const cardsDone = useRef(new Set<string>());
   /** Cards you answered that Rust had closed first: why it closed them */
   const closedWhy = useRef(new Map<string, ClosedPayload["reason"]>());
-  /** Focus was in a card you answered: it goes to the next card, or the box */
+  /** Cards you answered that Rust said no longer waited, before it said why it closed them: their lines */
+  const notWaiting = useRef(new Map<string, { turnId: number; id: string }>());
+  /** Focus was in a card you answered, or that Rust closed: it goes to the next card, or the box */
   const refocus = useRef(false);
   /** The running turn showed a step (Codex took the turn) */
   const tookTurn = useRef(false);
@@ -276,6 +289,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
         if (closing.current) return;
         setStartKind(e?.kind ?? "internal");
         setStartPath(e?.path);
+        setStartWhy(typeof e?.why === "string" ? e.why : undefined);
         setPhase("start_error");
         hooksRef.current?.onOpenError?.(e?.kind ?? "internal");
       },
@@ -290,7 +304,10 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     if (currentRef.current !== id) return;
     currentRef.current = null;
     const stopAsked = stopping.current;
-    updateTurn(id, (t) => wrapUp(t, stopAsked || ("error" in outcome && outcome.error?.kind === "stopped") ? "stopped" : "done", baseName(folderRef.current ?? ""), cardsDone.current));
+    const failed = "error" in outcome && outcome.error?.kind !== "stopped";
+    const how: TurnEnd = stopAsked || ("error" in outcome && !failed) ? "stopped" : failed ? "failed" : "done";
+    const rustTurn = turn ?? currentRust.current;
+    updateTurn(id, (t) => ({ ...wrapUp(t, how, baseName(folderRef.current ?? ""), cardsDone.current), rustTurn }));
     stopping.current = false;
     setStopAt(null);
     const update = (change: (t: Turn) => Turn | null) => updateTurn(id, change);
@@ -496,7 +513,11 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   /** S10: a step of the running turn started, printed or ended */
   const onActivity = (a: ActivityPayload) => {
     const id = runningFor(a.turn);
-    if (id !== null) updateTurn(id, (t) => ({ ...t, rows: addActivity(t.rows ?? [], a) }));
+    if (id !== null) return updateTurn(id, (t) => ({ ...t, rows: addActivity(t.rows ?? [], a) }));
+    // a step's end that came after its turn's end (the two take different paths from Rust): it still shows, as it
+    // ended (exit code, output) (Tester, #76). Only ends: a start or output after the turn's end adds nothing.
+    if (typeof a?.turn !== "number" || a.phase !== "completed") return;
+    setTurns((ts) => ts.map((t) => (t.rustTurn === a.turn && t.end ? { ...t, rows: endSteps(addActivity(t.rows ?? [], a), t.end) } : t)));
   };
 
   /** S10: Codex asks to go outside the folder: a card in the running turn */
@@ -510,9 +531,18 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     if (typeof p?.nonce !== "string") return;
     if (cardsDone.current.has(p.nonce)) {
       closedWhy.current.set(p.nonce, p.reason); // you answered it, but Rust had closed it first
+      const late = notWaiting.current.get(p.nonce);
+      // Rust said it no longer waited before it said why: the line says why now (Tester, #76)
+      if (late) {
+        notWaiting.current.delete(p.nonce);
+        setLine(late.turnId, late.id, p.reason);
+      }
       return;
     }
     cardsDone.current.add(p.nonce);
+    // focus was in the card that waits (the one shown): it goes to the next card, or the box (Tester, #76)
+    const at = document.activeElement;
+    if (at instanceof HTMLElement && main.current?.contains(at) && at.closest(".ask-card") !== null) refocus.current = true;
     const name = baseName(folderRef.current ?? "");
     setTurns((ts) =>
       ts.map((t) => {
@@ -532,11 +562,22 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     const name = baseName(folderRef.current ?? "");
     const line = logLine(c, how, name);
     updateTurn(turnId, (t) => ({ ...t, cards: (t.cards ?? []).filter((x) => x.nonce !== c.nonce), rows: [...(t.rows ?? []), line] }));
-    api.invoke("chat_approve", { turn: c.turn, nonce: c.nonce, decision: decisionOf(how) }).catch(() => {
-      const why = closedWhy.current.get(c.nonce) ?? "ended";
-      updateTurn(turnId, (t) => ({ ...t, rows: (t.rows ?? []).map((r) => (r === line ? { ...line, how: why } : r)) }));
-    });
+    api.invoke<{ granted?: Granted | null } | null>("chat_approve", { turn: c.turn, nonce: c.nonce, decision: decisionOf(how) }).then(
+      // Rust checks the files again before it grants them: the line says what it granted (Tester, #76)
+      (r) => {
+        const shown = grantedHow(how, r?.granted);
+        if (shown !== how) setLine(turnId, line.id, shown);
+      },
+      () => {
+        const why = closedWhy.current.get(c.nonce);
+        if (why === undefined) notWaiting.current.set(c.nonce, { turnId, id: line.id }); // why comes after
+        setLine(turnId, line.id, why ?? "ended");
+      },
+    );
   };
+  /** The line a card left in turn `turnId` says `how` now */
+  const setLine = (turnId: number, id: string, how: LogHow) =>
+    updateTurn(turnId, (t) => ({ ...t, rows: (t.rows ?? []).map((r) => (r.row === "log" && r.id === id ? { ...r, how } : r)) }));
 
   /** The card that waits in the running turn (the first one), with its turn */
   const waitingCard = (): { id: number; card: Card } | null => {
@@ -564,10 +605,11 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   /** S10: the chip's pick in a new chat with no message yet: a new chat in that folder (Rust checks it, rule 3);
    *  the old one is let go only once the new one is made, so a refused folder changes nothing */
   const pickFolder = (pick: FolderPick) => {
-    if (refolding || opening !== undefined || turns.length > 0) return;
-    if (phaseRef.current !== "ready" && phaseRef.current !== "start_error") return;
+    if (!canRefold()) return;
     const go = (path: string | null) => {
+      if (!canRefold()) return; // again after the dialog: a message, another pick or an open may have come meanwhile (Security, #76)
       if (folderKnown && path === folderRef.current && phaseRef.current === "ready") return setFolderErr(null);
+      refoldingRef.current = true;
       setRefolding(true);
       setFolderErr(null);
       const before = phaseRef.current;
@@ -582,17 +624,30 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
           setFolderErr(path === null ? errorCopy(e?.kind ?? "internal").title : refusedText(path, e));
           setPhase(before);
         },
-      ).finally(() => setRefolding(false));
+      ).finally(() => {
+        refoldingRef.current = false;
+        setRefolding(false);
+      });
     };
     if (pick === null || typeof pick === "object") return go(pick === null ? null : pick.path);
-    // Rust shows the native dialog and checks the pick (rule 3) before it comes back; cancelled: null
+    // Rust shows the native dialog and checks the pick (rule 3) before it comes back; cancelled: null. One dialog at
+    // a time; no other pick while it is open (Security, #76)
+    choosing.current = true;
     api.invoke<string | null>("chat_choose_folder").then(
-      (path) => typeof path === "string" && go(path),
+      (path) => {
+        choosing.current = false;
+        if (typeof path === "string") go(path);
+      },
       (e: ErrorPayload) => {
+        choosing.current = false;
         if (!closing.current) setFolderErr(e?.path ? refusedText(e.path, e) : errorCopy(e?.kind ?? "internal").title);
       },
     );
   };
+  /** The chip may move the chat now: a new chat with no message, not opening, no move or dialog under way, and ready
+   *  (or Codex failed to start). Read from refs: it is checked again when the dialog comes back. */
+  const canRefold = () =>
+    !refoldingRef.current && !choosing.current && openingRef.current === undefined && turnsRef.current.length === 0 && (phaseRef.current === "ready" || phaseRef.current === "start_error");
 
   // The handlers above change with each render; the listeners below call the latest one
   const latest = useRef({ onPiece, onActivity, onCard, onCardClosed, start, stop, escape, answer: answerCard, pin: () => {} });
@@ -835,7 +890,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   };
   const steerQueue = () => {
     const q = queueRef.current;
-    if (q !== null && steer(q)) clearQueue();
+    // S10: while a card waits, the queued message declines it and goes to Codex as the reason, as the box's does (Tester, #76)
+    if (q !== null && (waitingCard() ? replyDecline(q) : steer(q))) clearQueue();
   };
   const dropQueue = () => {
     clearQueue();
@@ -843,7 +899,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   };
 
   const startError = phase === "start_error" && (
-    <ErrorBox kind={startKind} path={startPath} canAct start opening={opening !== undefined} onAct={() => latest.current.start()} actionRef={startAction} />
+    <ErrorBox kind={startKind} path={startPath} why={startWhy} canAct start opening={opening !== undefined} onAct={() => latest.current.start()} actionRef={startAction} />
   );
   const blank = turns.length === 0;
   /** S10: a card waits in the running turn */
@@ -1037,8 +1093,8 @@ function groups(segs: Seg[]) {
   return out;
 }
 
-function ErrorBox({ kind, path, used, canAct, start, opening, onAct, actionRef }: { kind: string; path?: string; used?: boolean; canAct: boolean; start?: boolean; opening?: boolean; onAct: () => void; actionRef?: React.Ref<HTMLButtonElement> }) {
-  const copy = errorCopy(kind, opening);
+function ErrorBox({ kind, path, why, used, canAct, start, opening, onAct, actionRef }: { kind: string; path?: string; why?: string; used?: boolean; canAct: boolean; start?: boolean; opening?: boolean; onAct: () => void; actionRef?: React.Ref<HTMLButtonElement> }) {
+  const copy = errorCopy(kind, opening, why);
   // starting Codex that failed can be tried again (process_died has no button inside a chat: the next send restarts)
   // a saved chat that cannot be opened for good (missing, not ours, unsafe) keeps no button
   const c = start && !opening && copy.action === "none" ? { ...copy, action: "start" as const, label: T.error.retry } : copy;

@@ -63,8 +63,12 @@ export type Step = {
   result?: string[];
   error?: string | null;
 };
+/** What Rust granted when you allowed (`chat_approve` `granted`): it checks the files again first (rule 3) */
+export type Granted = "all" | "part" | "none";
+/** `partial` / `recheck`: you allowed, and Rust granted only some files, or none */
+export type LogHow = Answer | CloseReason | "partial" | "recheck";
 /** The line a card leaves behind */
-export type LogLine = { row: "log"; id: string; kind: StepKind; how: Answer | CloseReason; target: string };
+export type LogLine = { row: "log"; id: string; kind: StepKind; how: LogHow; target: string };
 export type Row = Step | LogLine;
 
 /** Kept output per command: the tail (Rust caps each text it sends; this caps what deltas add up to) */
@@ -104,7 +108,10 @@ export function addActivity(rows: Row[], a: ActivityPayload): Row[] {
         const exit = typeof d.exitCode === "number" ? d.exitCode : null;
         const state = stateOf(a.status, a.phase, exit);
         const whole = str(d.output);
-        next = { ...base, kind: state === "declined" ? "blocked" : "cmd", state, command: str(d.command) ?? base.command ?? "", exit, out: ended && whole !== null ? keepTail(whole) : base.out };
+        // Rust sends at most the last 64 KiB of the whole output, from a line start, after "…": the deltas, kept up
+        // to MAX_OUT, win when they hold more (Tester, #76)
+        const cut = whole !== null && whole.startsWith("…") && base.out.length > whole.length - 1;
+        next = { ...base, kind: state === "declined" ? "blocked" : "cmd", state, command: str(d.command) ?? base.command ?? "", exit, out: ended && whole !== null && !cut ? keepTail(whole) : base.out };
         break;
       }
       case "fileChange": {
@@ -139,8 +146,10 @@ export function addActivity(rows: Row[], a: ActivityPayload): Row[] {
   return at >= 0 ? rows.map((r, i) => (i === at ? next! : r)) : [...rows, next!];
 }
 
-/** Every step still running is closed as it stands when its turn ends (no completed item will come) */
-export const endSteps = (rows: Row[], how: "done" | "stopped"): Row[] =>
+/** How a turn ended, for its steps still running: `failed` when it ended in an error (Tester, #76) */
+export type TurnEnd = "done" | "stopped" | "failed";
+/** Every step still running is closed as it stands when its turn ends; a completed item that comes later still wins */
+export const endSteps = (rows: Row[], how: TurnEnd): Row[] =>
   rows.some((r) => r.row === "step" && r.state === "running")
     ? rows.map((r) => (r.row === "step" && r.state === "running" ? { ...r, state: how === "done" ? "done" : "failed" } : r))
     : rows;
@@ -281,14 +290,20 @@ export function cardView(c: Card, folder: string): CardView {
 }
 
 /** The line a card leaves behind once answered or closed */
-export function logLine(c: Card, how: Answer | CloseReason, folder: string): LogLine {
+export function logLine(c: Card, how: LogHow, folder: string): LogLine {
   const v = cardView(c, folder);
   return { row: "log", id: `card-${c.nonce}`, kind: v.kind, how, target: v.target };
 }
 
 export const logText = (l: LogLine) => T.step.log[l.how];
 /** `data-state` of a log line */
-export const logState = (l: LogLine): StepState => (l.how === "once" || l.how === "chat" ? "done" : "declined");
+export const logState = (l: LogLine): StepState => (l.how === "once" || l.how === "chat" || l.how === "partial" ? "done" : "declined");
+
+/** The line after Rust answered your Allow: `part` or `none` when it granted less than you allowed, else as you answered */
+export function grantedHow(how: Answer, granted: Granted | null | undefined): LogHow {
+  if (how !== "once" && how !== "chat") return how;
+  return granted === "part" ? "partial" : granted === "none" ? "recheck" : how;
+}
 
 /** The `chat_approve` decision for an answer (`reply` declines; the message then goes to Codex as a steer) */
 export const decisionOf = (a: Answer): "once" | "chat" | "decline" => (a === "once" || a === "chat" ? a : "decline");

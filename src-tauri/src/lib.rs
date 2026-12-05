@@ -188,21 +188,22 @@ mod tests {
     fn the_webview_may_not_open_dialogs_itself() {
         let app = super::app(mock_builder(), "codex").build(super::context()).unwrap();
         let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
-        for cmd in ["open", "save", "message", "ask", "confirm"] {
+        // and tauri-plugin-fs (a library of the dialog plugin) is not registered: its commands are refused too (Security #76)
+        for cmd in ["plugin:dialog|open", "plugin:dialog|save", "plugin:dialog|message", "plugin:dialog|ask", "plugin:dialog|confirm", "plugin:fs|read_file", "plugin:fs|read_dir", "plugin:fs|write_file"] {
             let res = get_ipc_response(
                 &webview,
                 InvokeRequest {
-                    cmd: format!("plugin:dialog|{cmd}"),
+                    cmd: cmd.into(),
                     callback: tauri::ipc::CallbackFn(0),
                     error: tauri::ipc::CallbackFn(1),
                     url: "tauri://localhost".parse().unwrap(),
-                    body: tauri::ipc::InvokeBody::Json(serde_json::json!({ "options": { "directory": true }, "message": "x" })),
+                    body: tauri::ipc::InvokeBody::Json(serde_json::json!({ "options": { "directory": true }, "message": "x", "path": "/etc/hosts" })),
                     headers: Default::default(),
                     invoke_key: INVOKE_KEY.to_string(),
                 },
             );
             let err = format!("{:?}", res.expect_err(cmd));
-            assert!(err.contains("not allowed"), "{cmd}: {err}");
+            assert!(err.contains("not allowed") || err.contains("not found"), "{cmd}: {err}");
         }
     }
 

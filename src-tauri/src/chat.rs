@@ -753,6 +753,20 @@ impl Chats {
         Ok(Opened { chat: chat.to_owned(), loaded: false, turns, last_turn, folder: Some(shown) })
     }
 
+    /// The folder picked in the dialog, if it passes rule 3: its real path (`None`: nothing picked)
+    fn chosen_folder(&self, picked: Option<PathBuf>) -> Result<Option<String>, ErrorPayload> {
+        let Some(path) = picked else { return Ok(None) };
+        let ws = self.workspace().map_err(|e| ErrorPayload::from(&e))?;
+        match ws.guard().folder(&path) {
+            Ok(real) => Ok(Some(real.to_string_lossy().into_owned())),
+            Err(why) => {
+                let mut e = ErrorPayload::from(&CodexError::FolderRefused(why));
+                e.path = Some(path.to_string_lossy().into_owned());
+                Err(e)
+            }
+        }
+    }
+
     /// The folder of the newest recorded folder chat whose folder still passes rule 3 as it is (not moved, not a link)
     fn last_folder(&self) -> Option<PathBuf> {
         let ws = self.workspace.as_ref()?;
@@ -867,6 +881,21 @@ pub async fn chat_folders(state: State<'_, Arc<Chats>>) -> Result<FolderList, Er
     let chats = chats(&state);
     let since = chats.epoch();
     work(move || chats.folder_list(since)).await
+}
+
+/// "Choose folder…" (S10, owner: tauri-plugin-dialog from Rust only): the native folder dialog, then rule 3 on the
+/// pick before the screen gets it. `None`: cancelled. A refused folder fails `folder_refused` with its `why` and path.
+#[tauri::command]
+pub async fn chat_choose_folder<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>) -> Result<Option<String>, ErrorPayload> {
+    use tauri_plugin_dialog::DialogExt;
+    let chats = chats(&state);
+    work(move || {
+        let picked = app.dialog().file().blocking_pick_folder();
+        // a pick that is not a local path (not on macOS) can't be checked
+        let path = picked.map(|p| p.into_path().map_err(|_| ErrorPayload::from(&CodexError::FolderRefused(crate::folder::FolderRefusal::CannotCheck)))).transpose()?;
+        chats.chosen_folder(path)
+    })
+    .await
 }
 
 /// The owner's answer to one card of folder chat `chat`'s turn `turn`, taken once
@@ -2072,6 +2101,25 @@ mod tests {
         assert_eq!(folder.request("thread/resume")["threadId"], json!(chat));
         let again = t.call("chat_open", json!({ "chat": chat })).unwrap();
         assert_eq!((&again["loaded"], &again["folder"]), (&json!(true), &json!(real)));
+    }
+
+    /// S10 "Choose folder…": the dialog's pick passes rule 3 before the screen gets it (its real path); a refused one
+    /// fails with why and the path picked; cancelled is `None`; without folder chats it fails `unsafe`
+    #[test]
+    fn a_chosen_folder_is_checked_before_the_screen_gets_it() {
+        let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+        let chats = t.app.state::<Arc<Chats>>();
+        let real = std::fs::canonicalize(t.project()).unwrap();
+        assert_eq!(chats.chosen_folder(Some(t.project())).unwrap(), Some(real.to_string_lossy().into_owned()));
+        assert_eq!(chats.chosen_folder(None).unwrap(), None);
+        let err = chats.chosen_folder(Some(PathBuf::from("/"))).unwrap_err();
+        assert_eq!((err.kind, err.why, err.path.as_deref()), ("folder_refused", Some("system"), Some("/")));
+        let link = t.data.join("link");
+        std::os::unix::fs::symlink(t.project(), &link).unwrap();
+        assert_eq!(chats.chosen_folder(Some(link)).unwrap_err().why, Some("symlink"));
+        assert!(folder.never_started(), "checking starts nothing");
+        let plain = TestApp::new(&HubFake::new("ok", (0, 0), &[]).program());
+        assert_eq!(plain.app.state::<Arc<Chats>>().chosen_folder(Some(PathBuf::from("/tmp"))).unwrap_err().kind, "unsafe");
     }
 
     /// S10 default: a new chat offers the folder of the newest folder chat, while that folder still passes rule 3

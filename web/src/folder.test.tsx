@@ -411,6 +411,11 @@ describe("the folder chip", () => {
     await click($$("[role=menu] [role^=menuitem]")[1]);
     await tauri.resolve("chat_choose_folder", null); // cancelled: nothing changes
     expect(tauri.count("chat_refolder")).toBe(2);
+    await click(chip());
+    await click($$("[role=menu] [role^=menuitem]")[1]);
+    await tauri.reject("chat_choose_folder", "folder_refused", { why: "hidden_home", path: "/Users/x/.config" }); // Rust checked the pick
+    expect($(".folder-err")!.textContent).toBe(`.config (/Users/x/.config). ${T.folder.why.hidden_home}`);
+    expect(tauri.count("chat_refolder")).toBe(2);
   });
 
   test("after the first message the folder is plain text; a saved folder chat shows it fixed; a text-only one shows no chip", async () => {

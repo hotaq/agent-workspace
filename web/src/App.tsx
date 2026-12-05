@@ -584,9 +584,12 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
       ).finally(() => setRefolding(false));
     };
     if (pick === null || typeof pick === "object") return go(pick === null ? null : pick.path);
+    // Rust shows the native dialog and checks the pick (rule 3) before it comes back; cancelled: null
     api.invoke<string | null>("chat_choose_folder").then(
       (path) => typeof path === "string" && go(path),
-      () => {},
+      (e: ErrorPayload) => {
+        if (!closing.current) setFolderErr(e?.path ? refusedText(e.path, e) : errorCopy(e?.kind ?? "internal").title);
+      },
     );
   };
 

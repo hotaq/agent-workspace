@@ -45,6 +45,13 @@ test("the opener plugin is pinned in Rust; the screen calls its command itself (
   expect(lib).not.toMatch(/on_new_window/); // no handler: WebKit opens no new window
 });
 
+test("S10: the dialog plugin is pinned and used from Rust only: no npm package, no capability (owner, 2026-12-05)", () => {
+  expect(read("src-tauri/Cargo.toml")).toMatch(/^tauri-plugin-dialog = "=2\.9\.0"/m);
+  expect(JSON.parse(read("package.json")).dependencies["@tauri-apps/plugin-dialog"]).toBeUndefined();
+  expect(read("src-tauri/capabilities/main.json")).not.toMatch(/dialog/);
+  expect(read("src-tauri/src/chat.rs")).toMatch(/fn chat_choose_folder[\s\S]*blocking_pick_folder\(\)[\s\S]*chats\.chosen_folder\(path\)/);
+});
+
 test("each bundled font ships with its license, and only those fonts", () => {
   expect(readdirSync(new URL("../web/src/fonts/", import.meta.url)).sort()).toEqual(["NotoSansThai-subset.woff2", "Oswald-subset.woff2"]);
   for (const name of ["NotoSansThai", "Oswald"]) {

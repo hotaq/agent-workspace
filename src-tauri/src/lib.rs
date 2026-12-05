@@ -38,6 +38,9 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         // The plugin's own click script is off: it would open any link, not only the ones the screen checked.
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(stay_on_app_page())
+        // S10 "Choose folder…": the folder dialog is opened by `chat_choose_folder` in Rust only. capabilities/main.json
+        // grants the webview no dialog permission, so the plugin's own commands stay refused.
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             chat::chat_new,
             chat::chat_list,
@@ -48,7 +51,8 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             chat::chat_release,
             chat::chat_close,
             chat::chat_folders,
-            chat::chat_approve
+            chat::chat_approve,
+            chat::chat_choose_folder
         ])
 }
 
@@ -170,6 +174,29 @@ mod tests {
                     error: tauri::ipc::CallbackFn(1),
                     url: "tauri://localhost".parse().unwrap(),
                     body: tauri::ipc::InvokeBody::Json(body),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.to_string(),
+                },
+            );
+            let err = format!("{:?}", res.expect_err(cmd));
+            assert!(err.contains("not allowed"), "{cmd}: {err}");
+        }
+    }
+
+    /// S10: the dialog plugin is there for `chat_choose_folder` (Rust) only; the webview may call none of its commands
+    #[test]
+    fn the_webview_may_not_open_dialogs_itself() {
+        let app = super::app(mock_builder(), "codex").build(super::context()).unwrap();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        for cmd in ["open", "save", "message", "ask", "confirm"] {
+            let res = get_ipc_response(
+                &webview,
+                InvokeRequest {
+                    cmd: format!("plugin:dialog|{cmd}"),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().unwrap(),
+                    body: tauri::ipc::InvokeBody::Json(serde_json::json!({ "options": { "directory": true }, "message": "x" })),
                     headers: Default::default(),
                     invoke_key: INVOKE_KEY.to_string(),
                 },

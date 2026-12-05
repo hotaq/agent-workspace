@@ -340,6 +340,7 @@ Setup:
 | Granular: scoped ask → write done | 2.8–3.9 s (model time included) | probe 8 (4 shell writes) |
 | MCP prompt `turnId` (PR 3) | 4 of 4 prompts carry the running turn's id, each while an `mcpToolCall` item of the same server + tool is open; 0 null. 17.5 s, 1 thread deleted, 0 processes left | `s10-folder-probe.py mcp_turn` |
 | Folder list paging (PR 3) | 2,201 CLI threads in one folder: found after 23 pages, within the 10 s budget; budget 0 → `partial` | `chat.rs` test |
+| Folder dialog dependency (PR 3) | `tauri-plugin-dialog` 2.9.0 (+ `rfd` 0.18.0, `tauri-plugin-fs` 2.8.0 as a library, `objc2-uniform-type-identifiers` 0.3.2: 4 new crates); release binary 3,586,640 → 3,769,456 B (+182,816 B, +5.1%) | `cargo build --release`, before/after |
 | Screen JS (PR 3, logic only, before UX/UI's CSS) | 345,742 B (+19,360 B, +5.9%); gzip 105,963 B (+5,642 B) | `vite build`, main vs branch |
 | Probe 8 | 313 s in 7 runs, 35 turns; 22 threads deleted, 0 processes and 0 temp folders left | `s10-permissions-probe.py` `granular|deny_glob|session|proxy`, `s10-security-probe.py` |
 
@@ -394,5 +395,4 @@ Setup:
     - The card turns into its line at once. If Rust had closed it first, the line says why.
     - Owner pick: a message sent while a card waits declines it and goes to Codex as a steer.
   - **Saved folder chats in the list** (Lead: in PR 3): `chat_folders` is loaded once at launch, and again on Try again if it failed. Its chats are placed among the rows by date. One older than the last loaded page waits until its page (or every page) has loaded. If listing ran out of time or failed, the list says some folder chats couldn't be listed. A folder row opens with its folder fixed.
-  - **Still open:**
-    - "Choose folder…" needs a native folder dialog in Rust (a new dependency, waiting for Lead).
+  - **"Choose folder…"** (owner: tauri-plugin-dialog). `chat_choose_folder` opens the native folder dialog from Rust only. capabilities/main.json is unchanged, and the webview's `plugin:dialog|*` calls are refused (test). Rule 3 runs on the pick before the screen gets it; a refused pick fails `folder_refused` with `why` and the path.

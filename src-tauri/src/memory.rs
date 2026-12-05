@@ -513,8 +513,9 @@ impl Memory {
     /// The notes part for a new chat: all chats, plus `folder`'s in a folder chat. A store that can't be read adds
     /// nothing (the chat still starts; the Memory page shows the problem).
     pub fn section_for(&self, folder: Option<&Path>) -> String {
-        let scope = folder.map_or(Scope::All, |f| Scope::Folder(f.to_path_buf()));
-        let Ok(_l) = self.hold(&scope) else { return section(&[], None) };
+        // the lock needs only the store folder: a broken `folders/` drops this folder's notes, never the global ones
+        // (each read checks its own scope; Tester #91 round 2)
+        let Ok(_l) = self.hold(&Scope::All) else { return section(&[], None) };
         let all = self.read(&Scope::All).unwrap_or_default();
         let here = folder.map(|f| (f, self.read(&Scope::Folder(f.to_path_buf())).unwrap_or_default()));
         section(&all, here.as_ref().map(|(f, n)| (*f, n.as_slice())))
@@ -577,8 +578,14 @@ pub fn codex_file(codex_home: &Path) -> Option<CodexFile> {
         if text.trim().is_empty() && !cut {
             continue; // Codex takes the first non-empty one
         }
-        let text = text.trim_end_matches('\u{fffd}'); // a character cut in half at the cap
-        return Some(CodexFile { name, text: Some(plain(text)), cut, problem: None });
+        // a character cut in half at the cap is one U+FFFD at the end; a file's own bad bytes stay as they are
+        let mut text = plain(if cut { text.strip_suffix('\u{fffd}').unwrap_or(&text) } else { &text });
+        // bytes that aren't UTF-8 become 3-byte U+FFFD: the text sent back keeps the cap too (Tester #91 round 2)
+        let cut = cut || text.len() > CODEX_FILE_BYTES;
+        if text.len() > CODEX_FILE_BYTES {
+            text.truncate(text.floor_char_boundary(CODEX_FILE_BYTES));
+        }
+        return Some(CodexFile { name, text: Some(text), cut, problem: None });
     }
     None
 }
@@ -916,6 +923,22 @@ mod tests {
     }
 
     #[test]
+    fn a_broken_folder_store_drops_only_that_folders_notes() {
+        let t = Tmp::new();
+        let m = t.memory();
+        let here = PathBuf::from("/Users/sample/Projects/demo");
+        m.add(&Scope::All, "Answer in Thai.").unwrap();
+        m.add(&Scope::Folder(here.clone()), "Use tabs.").unwrap();
+        let folders = t.0.join("memory/folders");
+        std::fs::set_permissions(&folders, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let text = m.section_for(Some(&here));
+        std::fs::set_permissions(&folders, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(text.contains("## All chats\n- Answer in Thai."), "{text}");
+        assert!(!text.contains("Use tabs."), "{text}");
+        assert_eq!(text, m.section_for(None), "the same as a text-only chat");
+    }
+
+    #[test]
     fn m2_a_chat_gets_at_most_16_kib_of_notes() {
         let t = Tmp::new();
         let m = t.memory();
@@ -1132,5 +1155,9 @@ Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answ
         put("AGENTS.md", &format!("{}ก", "a".repeat(CODEX_FILE_BYTES - 1)));
         let f = codex_file(home).unwrap();
         assert!(f.cut && f.text.as_ref().unwrap().chars().all(|c| c == 'a'), "{:?}", f.text.as_ref().map(|t| t.len()));
+        // a file that isn't UTF-8 grows when shown (each bad byte is 3 bytes); what is sent back keeps the cap
+        std::fs::write(home.join("AGENTS.md"), b"a\xff".repeat(12_000)).unwrap(); // 24,000 B on disk, 48,000 B as text
+        let f = codex_file(home).unwrap();
+        assert!(f.cut && f.text.as_ref().unwrap().len() <= CODEX_FILE_BYTES, "{:?}", f.text.as_ref().map(|t| t.len()));
     }
 }

@@ -1099,18 +1099,15 @@ impl Proc {
     }
 
     /// Starts `program` with `args` in `cwd`. macOS resolves the app's Codex and uses a restricted environment.
-    /// An S10 folder process uses the exact environment calculated by the workspace instead.
+    /// A folder process keeps the S10 environment, plus package metadata for a native npm launch.
     pub(crate) fn spawn_with(program: &str, cwd: &Path, args: Vec<String>, folder: Option<(&Path, &[(String, String)])>) -> Result<Self, CodexError> {
-        let command = Command::new(program);
-        #[cfg(target_os = "macos")]
-        let command = if program == "codex" {
-            crate::codex_launch::local().ok_or(CodexError::NotInstalled)?.command()
-        } else {
-            command
-        };
-        let mut command = command;
+        let mut command = Command::new(program);
         if let Some((_, vars)) = folder {
             command.env_clear().envs(vars.iter().map(|(k, v)| (k, v)));
+        }
+        #[cfg(target_os = "macos")]
+        if program == "codex" {
+            command = crate::codex_launch::local().ok_or(CodexError::NotInstalled)?.command(folder.map(|(_, vars)| vars));
         }
         let mut child = command
             .args(args)

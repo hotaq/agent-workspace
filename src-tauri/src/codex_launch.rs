@@ -1,7 +1,13 @@
 //! Executable lookup for macOS GUI launches, which do not have a login shell's PATH.
 
+use std::collections::VecDeque;
+use std::ffi::CString;
+use std::io::{BufRead, BufReader, ErrorKind, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::{fs, io::Read, os::unix::fs::MetadataExt, process::Command};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+use std::{fs, os::unix::fs::MetadataExt};
 
 const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 const CORE_ENV: &[&str] = &[
@@ -18,23 +24,39 @@ const CORE_ENV: &[&str] = &[
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Launch {
     codex: PathBuf,
-    node: Option<PathBuf>,
+    node: Option<(PathBuf, Vec<String>)>,
+    npm_root: Option<PathBuf>,
 }
 
 impl Launch {
-    pub(crate) fn command(&self) -> Command {
-        let mut command = if let Some(node) = &self.node {
+    pub(crate) fn command(&self, folder_env: Option<&[(String, String)]>) -> Command {
+        let mut command = if let Some((node, options)) = &self.node {
             let mut command = Command::new(node);
-            command.arg(&self.codex);
+            command.args(options).arg(&self.codex);
             command
         } else {
             Command::new(&self.codex)
         };
-        command.env_clear().env("PATH", SYSTEM_PATH);
-        for key in CORE_ENV {
-            if let Some(value) = std::env::var_os(key) {
-                command.env(key, value);
+        command.env_clear();
+        if let Some(vars) = folder_env {
+            command.envs(vars.iter().map(|(key, value)| (key, value)));
+        } else {
+            command.env("PATH", SYSTEM_PATH);
+            for key in CORE_ENV {
+                if let Some(value) = std::env::var_os(key) {
+                    command.env(key, value);
+                }
             }
+        }
+        if let Some(root) = &self.npm_root {
+            // codex.js 0.169.0 keeps PATH, sets the package root and replaces
+            // manager indicators. This shortcut is for the npm layout.
+            command
+                .env_remove("CODEX_MANAGED_BY_BUN")
+                .env_remove("CODEX_MANAGED_BY_PNPM")
+                .env_remove("CODEX_MANAGED_BY_VITE_PLUS")
+                .env("CODEX_MANAGED_BY_NPM", "1")
+                .env("CODEX_MANAGED_PACKAGE_ROOT", root);
         }
         command
     }
@@ -59,53 +81,312 @@ pub(crate) fn local() -> Option<Launch> {
 }
 
 fn resolve(dirs: &[PathBuf], node_paths: &[PathBuf], uid: u32) -> Option<Launch> {
-    const NPM_SHEBANG: &[u8] = b"#!/usr/bin/env node\n";
     dirs.iter().find_map(|dir| {
         let codex = trusted_executable(&dir.join("codex"), uid)?;
-        let mut first_line = [0; NPM_SHEBANG.len()];
-        let mut file = fs::File::open(&codex).ok()?;
-        let npm = file.read_exact(&mut first_line).is_ok() && first_line == NPM_SHEBANG;
-        let node = if npm {
-            Some(
-                node_paths
-                    .iter()
-                    .find_map(|path| trusted_executable(path, uid))?,
-            )
+        let mut first_line = Vec::new();
+        BufReader::new(fs::File::open(&codex).ok()?.take(512))
+            .read_until(b'\n', &mut first_line)
+            .ok()?;
+        let shebang = std::str::from_utf8(&first_line)
+            .ok()
+            .and_then(|line| line.strip_prefix("#!"))
+            .unwrap_or_default();
+        let words = shebang.split_ascii_whitespace().collect::<Vec<_>>();
+        let options = match words.as_slice() {
+            ["/usr/bin/env", "node"] => Some(&words[2..]),
+            ["/usr/bin/env", "-S", "node", options @ ..] => {
+                // Pass simple Node flags verbatim. env -S quoting, escapes and
+                // substitutions would need a separate grammar.
+                if !first_line.ends_with(b"\n")
+                    || options.iter().any(|opt| {
+                        !opt.starts_with('-') || opt.contains(['\'', '"', '\\', '$', '#'])
+                    })
+                {
+                    return None;
+                }
+                Some(options)
+            }
+            _ => None,
+        };
+        let node = if let Some(options) = options {
+            if let Some(launch) = npm_launch(&codex, uid).ok()? {
+                return Some(launch);
+            }
+            let node = node_paths
+                .iter()
+                .filter_map(|path| trusted_executable(path, uid))
+                .find(|path| node_starts(path))?;
+            Some((node, options.iter().map(|opt| (*opt).to_owned()).collect()))
         } else {
             None
         };
-        Some(Launch { codex, node })
+        Some(Launch {
+            codex,
+            node,
+            npm_root: None,
+        })
     })
 }
 
-fn trusted_executable(path: &Path, uid: u32) -> Option<PathBuf> {
-    if !path.is_absolute() {
-        return None;
+/// A missing or different layout uses the original launcher. An unsafe file
+/// found in the known layout is different: don't let the launcher run it anyway.
+fn npm_launch(launcher: &Path, uid: u32) -> Result<Option<Launch>, ()> {
+    let Some(root) = launcher.parent().and_then(Path::parent) else {
+        return Ok(None);
+    };
+    if !launcher.ends_with("bin/codex.js") || !root.ends_with("node_modules/@openai/codex") {
+        return Ok(None);
     }
+    let scope = root.parent().ok_or(())?;
+    let modules = scope.parent().ok_or(())?;
+    // ponytail: handle the plain npm layout. Let other package managers run
+    // their own discovery and set their own management indicators via Node.
+    if modules.join(".modules.yaml").exists()
+        || root
+            .components()
+            .any(|part| matches!(part.as_os_str().to_str(), Some(".pnpm" | ".bun")))
+        || root
+            .ancestors()
+            .any(|dir| dir.ends_with("packages") && dir.join("@openai/codex.json").exists())
+    {
+        return Ok(None);
+    }
+
+    let manifest = root.join("package.json");
+    let metadata = match manifest.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    if !metadata.is_file() || !trusted(&manifest, &metadata, uid) {
+        return Err(());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(manifest)
+        .map_err(|_| ())?
+        .take(64 * 1024)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ())?;
+    let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Ok(None);
+    };
+    if manifest["name"] != "@openai/codex" || manifest["version"] != crate::codex::CODEX_VERSION {
+        return Ok(None);
+    }
+
+    let (architecture, platform_package) = match std::env::consts::ARCH {
+        "aarch64" => ("aarch64", "codex-darwin-arm64"),
+        "x86_64" => ("x86_64", "codex-darwin-x64"),
+        _ => return Ok(None),
+    };
+    let binary = format!("vendor/{architecture}-apple-darwin/bin/codex");
+    for package in [
+        root.join("node_modules/@openai").join(platform_package),
+        scope.join(platform_package),
+        root.to_owned(),
+    ] {
+        let candidate = package.join(&binary);
+        match checked_symlinks(&candidate, uid) {
+            Ok(resolved) => {
+                let codex = checked_executable(resolved, uid).ok_or(())?;
+                return Ok(Some(Launch {
+                    codex,
+                    node: None,
+                    npm_root: Some(root.to_owned()),
+                }));
+            }
+            Err(ErrorKind::NotFound) => {}
+            Err(_) => return Err(()),
+        }
+    }
+    Ok(None)
+}
+
+fn node_starts(path: &Path) -> bool {
+    let Ok(mut child) = Command::new(path)
+        .arg("--version")
+        .env_clear()
+        .env("PATH", SYSTEM_PATH)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = Instant::now() + Duration::from_millis(750);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(2)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+fn trusted_executable(path: &Path, uid: u32) -> Option<PathBuf> {
+    checked_executable(checked_symlinks(path, uid).ok()?, uid)
+}
+
+fn checked_executable(path: PathBuf, uid: u32) -> Option<PathBuf> {
     let path = path.canonicalize().ok()?;
     let file = path.symlink_metadata().ok()?;
-    if !file.is_file() || file.mode() & 0o111 == 0 || !trusted(&file, uid) {
+    if !file.is_file()
+        || file.mode() & 0o111 == 0
+        || file.mode() & 0o6000 != 0
+        || !trusted(&path, &file, uid)
+        || !executable_by_us(&path)
+    {
         return None;
     }
-    // Check the resolved chain so a symlink cannot send us to a binary another user can replace.
+    // canonicalize can also change spellings and macOS firmlink paths.
     for dir in path.ancestors().skip(1) {
         let metadata = dir.symlink_metadata().ok()?;
-        if !metadata.is_dir() || !trusted(&metadata, uid) {
+        if !metadata.is_dir() || !trusted(dir, &metadata, uid) {
             return None;
         }
     }
     Some(path)
 }
 
-fn trusted(metadata: &fs::Metadata, uid: u32) -> bool {
+fn checked_symlinks(path: &Path, uid: u32) -> Result<PathBuf, ErrorKind> {
+    if !path.is_absolute() {
+        return Err(ErrorKind::InvalidInput);
+    }
+    let mut pending = path
+        .components()
+        .map(|part| part.as_os_str().to_owned())
+        .collect::<VecDeque<_>>();
+    let mut resolved = PathBuf::from("/");
+    let mut hops = 0;
+    while let Some(part) = pending.pop_front() {
+        if part == "/" {
+            resolved = PathBuf::from("/");
+            if !trusted(
+                &resolved,
+                &resolved.symlink_metadata().map_err(|error| error.kind())?,
+                uid,
+            ) {
+                return Err(ErrorKind::PermissionDenied);
+            }
+            continue;
+        }
+        if part == ".." {
+            resolved.pop();
+            continue;
+        }
+        let next = resolved.join(part);
+        let metadata = next.symlink_metadata().map_err(|error| error.kind())?;
+        if metadata.is_symlink() {
+            hops += 1;
+            if hops > 40 || !trusted_owner(&metadata, uid) || !acl_allows_no_writes(&next) {
+                return Err(ErrorKind::PermissionDenied);
+            }
+            let target = next.read_link().map_err(|error| error.kind())?;
+            for part in target.components().rev() {
+                pending.push_front(part.as_os_str().to_owned());
+            }
+        } else {
+            if !pending.is_empty() && (!metadata.is_dir() || !trusted(&next, &metadata, uid)) {
+                return Err(ErrorKind::PermissionDenied);
+            }
+            resolved = next;
+        }
+    }
+    Ok(resolved)
+}
+
+fn executable_by_us(path: &Path) -> bool {
+    unsafe extern "C" {
+        fn access(path: *const std::ffi::c_char, mode: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    // X_OK is 1 on Unix. access uses the real uid, the identity used to check ownership.
+    CString::new(path.as_os_str().as_bytes())
+        .is_ok_and(|path| unsafe { access(path.as_ptr(), 1) == 0 })
+}
+
+fn trusted_owner(metadata: &fs::Metadata, uid: u32) -> bool {
+    metadata.uid() == 0 || metadata.uid() == uid
+}
+
+fn trusted(path: &Path, metadata: &fs::Metadata, uid: u32) -> bool {
     let mode = metadata.mode();
     // The sticky bit protects existing owned entries in /tmp. macOS administrators
     // (GID 80) can maintain Homebrew directories and are already trusted like root.
     let sticky_directory = metadata.is_dir() && mode & 0o1000 != 0;
     let admin_directory = cfg!(target_os = "macos") && metadata.is_dir() && metadata.gid() == 80;
-    (metadata.uid() == 0 || metadata.uid() == uid)
+    trusted_owner(metadata, uid)
         && (mode & 0o002 == 0 || sticky_directory)
         && (mode & 0o020 == 0 || sticky_directory || admin_directory)
+        && acl_allows_no_writes(path)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn acl_allows_no_writes(_: &Path) -> bool {
+    true
+}
+
+#[cfg(target_os = "macos")]
+fn acl_allows_no_writes(path: &Path) -> bool {
+    use std::ffi::{c_char, c_int, c_void};
+    use std::io::{Error, ErrorKind};
+    use std::ptr::null_mut;
+    unsafe extern "C" {
+        fn acl_get_link_np(path: *const c_char, kind: c_int) -> *mut c_void;
+        fn acl_get_entry(acl: *mut c_void, id: c_int, entry: *mut *mut c_void) -> c_int;
+        fn acl_get_tag_type(entry: *mut c_void, tag: *mut c_int) -> c_int;
+        fn acl_get_permset_mask_np(entry: *mut c_void, mask: *mut u64) -> c_int;
+        fn acl_free(acl: *mut c_void) -> c_int;
+    }
+
+    const EXTENDED: c_int = 0x100;
+    const ALLOW: c_int = 1;
+    const DENY: c_int = 2;
+    const FIRST: c_int = 0;
+    const NEXT: c_int = -1;
+    // Darwin sys/acl.h: write/add-file, delete, append/add-directory,
+    // delete-child, write attributes, write extended attributes, write ACL, change owner.
+    const WRITE_MASK: u64 =
+        (1 << 2) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 8) | (1 << 10) | (1 << 12) | (1 << 13);
+
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // The path C string lives across the call. Keep the allocated ACL alive
+    // while inspecting entries, then free it exactly once.
+    unsafe {
+        let acl = acl_get_link_np(path.as_ptr(), EXTENDED);
+        if acl.is_null() {
+            return Error::last_os_error().kind() == ErrorKind::NotFound;
+        }
+        let mut id = FIRST;
+        let accepted = loop {
+            let mut entry = null_mut();
+            if acl_get_entry(acl, id, &mut entry) != 0 {
+                // Darwin returns EINVAL after the final entry.
+                break Error::last_os_error().kind() == ErrorKind::InvalidInput;
+            }
+            if entry.is_null() {
+                break false;
+            }
+            let mut tag = 0;
+            let mut mask = 0;
+            if acl_get_tag_type(entry, &mut tag) != 0
+                || (tag != ALLOW && tag != DENY)
+                || (tag == ALLOW
+                    && (acl_get_permset_mask_np(entry, &mut mask) != 0 || mask & WRITE_MASK != 0))
+            {
+                break false;
+            }
+            id = NEXT;
+        };
+        acl_free(acl);
+        accepted
+    }
 }
 
 #[cfg(test)]
@@ -145,19 +426,118 @@ mod tests {
         }
     }
 
+    fn package_fixture(install: &Install, name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let root = install.0.join("node_modules/@openai/codex");
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(
+            root.join("package.json"),
+            format!(r#"{{"name":"{name}","version":"0.169.0"}}"#),
+        )
+        .unwrap();
+        let launcher = install.executable(
+            "node_modules/@openai/codex/bin/codex.js",
+            b"#!/usr/bin/env node\n",
+        );
+        symlink(&launcher, install.0.join("codex")).unwrap();
+        let vendor = root.join(format!(
+            "vendor/{}-apple-darwin/bin",
+            std::env::consts::ARCH
+        ));
+        (root, launcher, vendor)
+    }
+
+    #[test]
+    fn official_npm_layout_uses_the_checked_native_binary() {
+        let install = Install::new();
+        let (root, _launcher, vendor) = package_fixture(&install, "@openai/codex");
+        fs::create_dir_all(&vendor).unwrap();
+        let native = vendor.join("codex");
+        fs::write(&native, b"binary").unwrap();
+        fs::set_permissions(&native, fs::Permissions::from_mode(0o755)).unwrap();
+        let launch = resolve(std::slice::from_ref(&install.0), &[], install.uid()).unwrap();
+        let folder_env = [
+            ("PATH".into(), "/usr/bin".into()),
+            ("CODEX_MANAGED_BY_PNPM".into(), "1".into()),
+        ];
+        let command = launch.command(Some(&folder_env));
+        assert_eq!(command.get_program(), native.as_os_str());
+        let vars = command
+            .get_envs()
+            .collect::<std::collections::HashMap<_, _>>();
+        use std::ffi::OsStr;
+        assert_eq!(
+            vars[OsStr::new("CODEX_MANAGED_PACKAGE_ROOT")],
+            Some(root.as_os_str())
+        );
+        assert_eq!(
+            vars[OsStr::new("CODEX_MANAGED_BY_NPM")],
+            Some(OsStr::new("1"))
+        );
+        assert_eq!(
+            vars.get(OsStr::new("CODEX_MANAGED_BY_PNPM"))
+                .copied()
+                .flatten(),
+            None
+        );
+        assert_eq!(vars[OsStr::new("PATH")], Some(OsStr::new("/usr/bin")));
+    }
+
+    #[test]
+    fn an_unsafe_official_vendor_path_is_not_retried_through_node() {
+        let install = Install::new();
+        let (_root, _launcher, vendor) = package_fixture(&install, "@openai/codex");
+        fs::create_dir_all(&vendor).unwrap();
+        let native = vendor.join("codex");
+        fs::write(&native, b"binary").unwrap();
+        fs::set_permissions(&native, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&vendor, fs::Permissions::from_mode(0o777)).unwrap();
+        let node = install.executable("node", b"#!/bin/sh\nexit 0\n");
+        assert_eq!(
+            resolve(std::slice::from_ref(&install.0), &[node], install.uid()),
+            None
+        );
+    }
+
+    #[test]
+    fn other_package_names_and_missing_vendor_layouts_keep_the_checked_node_launcher() {
+        for name in ["@other/codex", "@openai/codex"] {
+            let install = Install::new();
+            let (_root, launcher, vendor) = package_fixture(&install, name);
+            if name != "@openai/codex" {
+                fs::create_dir_all(&vendor).unwrap();
+                let native = vendor.join("codex");
+                fs::write(&native, b"unedited layout").unwrap();
+                fs::set_permissions(&native, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let node = install.executable("node", b"#!/bin/sh\nexit 0\n");
+            let launch = resolve(
+                std::slice::from_ref(&install.0),
+                std::slice::from_ref(&node),
+                install.uid(),
+            )
+            .unwrap();
+            let command = launch.command(None);
+            assert_eq!(command.get_program(), node.as_os_str());
+            assert_eq!(
+                command.get_args().collect::<Vec<_>>(),
+                [launcher.as_os_str()]
+            );
+        }
+    }
+
     #[test]
     fn resolves_npm_launcher_and_node_without_shell_path() {
         let install = Install::new();
         let codex = install.executable("codex.js", b"#!/usr/bin/env node\n");
         symlink("codex.js", install.0.join("codex")).unwrap();
-        let node = install.executable("node24", b"node");
+        let node = install.executable("node24", b"#!/bin/sh\nexit 0\n");
         let launch = resolve(
             std::slice::from_ref(&install.0),
             std::slice::from_ref(&node),
             install.uid(),
         )
         .unwrap();
-        let command = launch.command();
+        let command = launch.command(None);
         assert_eq!(command.get_program(), node.as_os_str());
         assert_eq!(command.get_args().collect::<Vec<_>>(), [codex.as_os_str()]);
         assert!(
@@ -178,8 +558,38 @@ mod tests {
         let codex = install.executable("codex", b"binary");
         assert_eq!(
             resolve(&[linked.0.clone(), install.0.clone()], &[], install.uid()),
-            Some(Launch { codex, node: None }),
+            Some(Launch {
+                codex,
+                node: None,
+                npm_root: None
+            }),
         );
+    }
+
+    #[test]
+    fn refuses_a_symlink_in_a_writable_path_directory() {
+        let install = Install::new();
+        let codex = install.executable("codex", b"binary");
+        let untrusted = Install::new();
+        symlink(codex, untrusted.0.join("codex")).unwrap();
+        fs::set_permissions(&untrusted.0, fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(
+            resolve(std::slice::from_ref(&untrusted.0), &[], install.uid()),
+            None,
+        );
+    }
+
+    #[test]
+    fn refuses_setid_executables() {
+        let install = Install::new();
+        let codex = install.executable("codex", b"binary");
+        for mode in [0o4755, 0o2755] {
+            fs::set_permissions(&codex, fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(
+                resolve(std::slice::from_ref(&install.0), &[], install.uid()),
+                None,
+            );
+        }
     }
 
     #[test]
@@ -192,5 +602,66 @@ mod tests {
             resolve(std::slice::from_ref(&install.0), &[node], install.uid()),
             None
         );
+    }
+
+    #[test]
+    fn env_s_launcher_keeps_node_options_and_skips_a_node_that_cannot_start() {
+        let install = Install::new();
+        let codex = install.executable("codex", b"#!/usr/bin/env -S node --no-warnings\n");
+        let broken = install.executable("broken-node", b"#!/bin/sh\nexit 1\n");
+        let usable = install.executable("usable-node", b"#!/bin/sh\nexit 0\n");
+        let launch = resolve(
+            std::slice::from_ref(&install.0),
+            &[broken, usable.clone()],
+            install.uid(),
+        )
+        .unwrap();
+        let command = launch.command(None);
+        assert_eq!(command.get_program(), usable.as_os_str());
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [std::ffi::OsStr::new("--no-warnings"), codex.as_os_str()],
+        );
+    }
+
+    #[test]
+    fn skips_a_file_this_user_cannot_execute() {
+        let install = Install::new();
+        if install.uid() == 0 {
+            return; // root can execute if any of the execute bits is set
+        }
+        let file = install.executable("codex", b"not runnable by the owner");
+        fs::set_permissions(file, fs::Permissions::from_mode(0o601)).unwrap();
+        let fallback = Install::new();
+        let codex = fallback.executable("codex", b"binary");
+        assert_eq!(
+            resolve(&[install.0.clone(), fallback.0.clone()], &[], install.uid()),
+            Some(Launch {
+                codex,
+                node: None,
+                npm_root: None
+            }),
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn refuses_acl_permission_to_write_a_launcher_or_its_directory() {
+        let install = Install::new();
+        let codex = install.executable("codex", b"binary");
+        let add_acl = |path: &Path, rule: &str| {
+            assert!(
+                Command::new("/bin/chmod")
+                    .args(["+a", rule])
+                    .arg(path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        add_acl(&codex, "group:everyone allow read");
+        assert!(trusted_executable(&codex, install.uid()).is_some());
+        add_acl(&install.0, "group:everyone allow add_file");
+        assert_eq!(trusted_executable(&codex, install.uid()), None);
     }
 }

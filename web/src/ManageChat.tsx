@@ -7,6 +7,7 @@ import { focusWithDeferredRing } from "./focus.ts";
 import { shownTitle } from "./search.ts";
 
 const words = T.manage;
+const MAX_ARCHIVE_PAGES = 100;
 export type EditChat = { kind: "rename"; name: string } | { kind: "archive" | "unarchive" | "delete" };
 
 export async function archivedChats(api: Api): Promise<{ rows: ChatRow[]; partial: boolean }> {
@@ -17,18 +18,21 @@ export async function archivedChats(api: Api): Promise<{ rows: ChatRow[]; partia
   const rows = new Map<string, ChatRow>();
   const seen = new Set<string>();
   let cursor: string | null = null;
-  do {
-    const page: { chats: ChatRow[]; next: string | null } = await api.invoke("chat_list", { archived: true, ...(cursor ? { cursor } : {}) });
-    for (const row of page.chats) rows.set(row.chat, row);
-    cursor = page.next;
-    if (cursor !== null) {
-      if (seen.has(cursor)) throw new Error("Repeated archive cursor");
+  let partial = false;
+  try {
+    for (let attempt = 0; attempt < MAX_ARCHIVE_PAGES; attempt++) {
+      const page: { chats: ChatRow[]; next: string | null } = await api.invoke("chat_list", { archived: true, ...(cursor ? { cursor } : {}) });
+      for (const row of page.chats) rows.set(row.chat, row);
+      cursor = page.next;
+      if (cursor === null || seen.has(cursor)) break;
       seen.add(cursor);
     }
-  } while (cursor !== null);
+  } catch {
+    partial = true;
+  }
   const folderRows = await folders;
   for (const row of folderRows.chats) rows.set(row.chat, row);
-  return { rows: [...rows.values()].sort((a, b) => b.updatedAt - a.updatedAt), partial: folderRows.partial };
+  return { rows: [...rows.values()].sort((a, b) => b.updatedAt - a.updatedAt), partial: partial || cursor !== null || folderRows.partial };
 }
 
 type Mode = "menu" | "rename" | "confirm" | null;
@@ -56,6 +60,7 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
   const input = useRef<HTMLInputElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const confirm = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDivElement>(null);
   const inputActive = useRef(false);
   const applying = useRef(false);
   const restore = useRef<"row" | "more" | null>(null);
@@ -65,7 +70,10 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
     else if (mode === "rename") {
       input.current?.focus();
       input.current?.select();
-    } else if (mode === "confirm" && cancel.current) return focusWithDeferredRing(cancel.current);
+    } else if (mode === "confirm" && cancel.current) {
+      dialog.current?.scrollIntoView({ block: "nearest" });
+      return focusWithDeferredRing(cancel.current);
+    }
     else if (restore.current) {
       (restore.current === "row" ? main : more).current?.focus();
       restore.current = null;
@@ -125,7 +133,7 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
     e.stopPropagation();
     if (context) setMode("menu");
     else if (change) rename();
-    else if (!busy) setMode("confirm");
+    else setMode("confirm");
   };
   const menuKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "Escape") {
@@ -200,9 +208,10 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
         </div>
       )}
       {mode === "confirm" && (
-        <div className="menu row-menu confirm" data-chat-action role="alertdialog" aria-modal="true" aria-labelledby={id} onKeyDown={confirmKey}>
+        <div ref={dialog} className="menu row-menu confirm" data-chat-action role="alertdialog" aria-modal="true"
+          aria-labelledby={id} aria-describedby={`${id}-delete-note`} onKeyDown={confirmKey}>
           <h4 id={id}>{words.confirm(title)}</h4>
-          <p>{words.permanent}{!archived && ` ${words.archiveInstead}`}</p>
+          <p id={`${id}-delete-note`}>{busy ? words.busy : <>{words.permanent}{!archived && ` ${words.archiveInstead}`}</>}</p>
           <div className="btns">
             <button type="button" className="act quiet" ref={cancel} onClick={() => close()}>{words.cancel}</button>
             <button type="button" className="act danger" ref={confirm} disabled={busy} onClick={() => finish("delete")}>{words.delete}</button>

@@ -378,7 +378,7 @@ pre.diff .d-at { color: var(--ink-2); }
 .rename-hint { margin: var(--s1) var(--s3) 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
 
 /* delete: a small popover under the row, the list's width; Cancel is focused; Delete is a red line, never a red fill */
-.row-menu.confirm { left: var(--s1); padding: var(--s3); }
+.row-menu.confirm { position: relative; inset: auto; margin: var(--s1) var(--s1) 0; padding: var(--s3); }
 .confirm h4 { margin: 0 0 var(--s1); font: var(--w-bold) var(--text-ui) / var(--lh-1) var(--font-ui); color: var(--ink); overflow-wrap: anywhere; }
 .confirm p { margin: 0 0 var(--s3); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
 .confirm .btns { display: flex; justify-content: flex-end; gap: var(--s2); }

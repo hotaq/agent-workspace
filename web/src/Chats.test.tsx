@@ -88,6 +88,47 @@ describe("S12 saved chat management", () => {
     await screen.hub.resolve("chat_open", "a");
     expect(screen.boxOf("a").value).toBe("Unsent draft");
   });
+
+  test("archiving the open chat keeps the neighbor focused after the replacement is ready", async () => {
+    const screen = await shell([row("a"), row("b", 1)]);
+    await click(screen.rowOf("a"));
+    await screen.hub.resolve("chat_open", "a");
+    await click(screen.$('[data-managed-chat="a"] .row-more'));
+    await click([...screen.host.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent === "Archive") ?? null);
+    await screen.hub.resolve("chat_archive", "a");
+    expect(document.activeElement).toBe(screen.rowOf("b"));
+    await screen.hub.resolve("chat_new");
+    expect(document.activeElement).toBe(screen.rowOf("b"));
+  });
+
+  test("a late archive does not take focus from another chat's composer", async () => {
+    const screen = await shell([row("a"), row("b", 1)]);
+    await click(screen.rowOf("a"));
+    await screen.hub.resolve("chat_open", "a");
+    await click(screen.$('[data-managed-chat="a"] .row-more'));
+    await click([...screen.host.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent === "Archive") ?? null);
+    await click(screen.rowOf("b"));
+    await screen.hub.resolve("chat_open", "b");
+    screen.boxOf("b").focus();
+    await screen.hub.resolve("chat_archive", "a");
+    expect(document.activeElement).toBe(screen.boxOf("b"));
+  });
+
+  test("⌘⌫ still explains Delete is unavailable while its chat is busy", async () => {
+    const screen = await shell([row("a")]);
+    await click(screen.rowOf("a"));
+    await screen.hub.resolve("chat_open", "a");
+    await send(screen.boxOf("a"), "Hello");
+    const target = screen.rowOf("a")!;
+    target.focus();
+    await key(target, { key: "Backspace", metaKey: true });
+    const dialog = screen.$('[role="alertdialog"]')!;
+    expect(dialog.textContent).toContain(T.manage.busy);
+    expect(dialog.querySelector<HTMLButtonElement>(".danger")!.disabled).toBe(true);
+    expect(document.activeElement).toBe(dialog.querySelector(".quiet"));
+    expect(screen.hub.count("chat_delete")).toBe(0);
+    await screen.hub.resolve("chat_send", "a");
+  });
 });
 
 describe("the list", () => {

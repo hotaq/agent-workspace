@@ -59,6 +59,8 @@ type Pane = {
    *  it. Before that it shows as a temporary row, and the cap never drops it: Codex could not open it again
    *  (Security, #53 final round) */
   saved: boolean;
+  /** A replacement opened by a list action must leave focus in the list. */
+  keepListFocus?: boolean;
   /** When it was last opened, for the cap */
   used: number;
 };
@@ -114,7 +116,7 @@ function PaneHost({ api, pane, active, behind, toolbar, made, hooks }: { api: Ap
   const [scoped] = useState(() => scopedApi(api, { chat: pane.chat }, (chat, old) => made(pane.key, chat, old ?? null)));
   return (
     <section className="pane" hidden={!active} inert={behind || undefined} data-chat={pane.chat ?? undefined}>
-      <ChatPane api={scoped} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} />
+      <ChatPane api={scoped} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} keepListFocus={pane.keepListFocus} />
     </section>
   );
 }
@@ -332,10 +334,10 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     let key: string;
     if (target) {
       key = target.key;
-      list = list.map((p) => (p === target ? { ...p, used: now } : p));
+      list = list.map((p) => (p === target ? { ...p, used: now, keepListFocus: keepDrawer } : p));
     } else {
       key = chat ?? `new-${++newCount.current}`;
-      const pane: Pane = { key, chat, opening: chat === null ? undefined : (title ?? ""), draft: chat === null ? "" : (drafts.current.get(chat) ?? ""), sent: false, saved: chat !== null, used: now };
+      const pane: Pane = { key, chat, opening: chat === null ? undefined : (title ?? ""), draft: chat === null ? "" : (drafts.current.get(chat) ?? ""), sent: false, saved: chat !== null, used: now, keepListFocus: keepDrawer };
       list = [...list, pane];
       if (chat !== null) chatOfKey.current.set(key, chat);
       list = trim(list, key);
@@ -363,12 +365,15 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     setArchiveState("loading");
     archivedChats(api).then(({ rows: loaded, partial }) => {
       if (request !== archiveRequest.current) return;
-      const byId = new Map(loaded.map((r) => [r.chat, r]));
-      for (const [chat, row] of archiveEdits.current) {
-        if (row) byId.set(chat, row);
-        else byId.delete(chat);
-      }
-      setArchives([...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt));
+      setArchives((previous) => {
+        const byId = new Map((partial ? previous : []).map((r) => [r.chat, r]));
+        for (const row of loaded) byId.set(row.chat, row);
+        for (const [chat, row] of archiveEdits.current) {
+          if (row) byId.set(chat, row);
+          else byId.delete(chat);
+        }
+        return [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+      });
       setArchiveState(partial ? "partial" : "ready");
     }, () => {
       if (request === archiveRequest.current) setArchiveState("partial");
@@ -392,7 +397,9 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     if (archiveViewRef.current === archived) {
       const buttons = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-managed-chat]") ?? [])];
       const index = buttons.findIndex((b) => b.dataset.managedChat === row.chat);
-      neighbor.current = { chat: (buttons[index + 1] ?? buttons[index - 1])?.dataset.managedChat, archived };
+      if (buttons[index]?.contains(document.activeElement)) {
+        neighbor.current = { chat: (buttons[index + 1] ?? buttons[index - 1])?.dataset.managedChat, archived };
+      }
     }
     if (action.kind === "unarchive") {
       hiddenActive.current.delete(row.chat);

@@ -72,7 +72,7 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
   }, [mode]);
 
   useEffect(() => {
-    if (mode !== "menu") return;
+    if (mode !== "menu" && mode !== "confirm") return;
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Node && !root.current?.contains(event.target)) setMode(null);
     };

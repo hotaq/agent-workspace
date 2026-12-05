@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { act } from "react";
 import { describe, expect, test, vi } from "vitest";
 import { EMPTY_LIST, MAX_PANES, NEW_ROW, scopedApi } from "./Chats.tsx";
+import { archivedChats } from "./ManageChat.tsx";
 import { NOT_SAVED, PIECE, type Api, type HistoryTurn } from "./chat.ts";
 import { round } from "./s8schedule.ts";
 import { FAILED_NOTE } from "./search.ts";
@@ -14,6 +15,21 @@ import { NO_MATCH, at, click, dom, fakeHub, field, fieldOf, key, many, mountShel
 useHarness();
 
 describe("S12 saved chat management", () => {
+  test("the Archived count includes paged text and folder chats", async () => {
+    const invoke = vi.fn()
+      .mockResolvedValueOnce({ chats: [row("folder", 1)], partial: false })
+      .mockResolvedValueOnce({ chats: [row("text-1", 0)], next: "more" })
+      .mockResolvedValueOnce({ chats: [row("text-2", 2)], next: null });
+    const archived = await archivedChats({ invoke, listen: async () => () => {} });
+    expect(archived.rows.map((r) => r.chat)).toEqual(["text-1", "folder", "text-2"]);
+    expect(invoke.mock.calls).toEqual([
+      ["chat_folders", { archived: true }],
+      ["chat_list", { archived: true }],
+      ["chat_list", { archived: true, cursor: "more" }],
+    ]);
+    expect(archived.partial).toBe(false);
+  });
+
   test("⌘⌫ opens the named confirm, Enter cancels by default and the confirmed delete focuses the neighbor", async () => {
     const screen = await shell([row("a", 0, "One chat"), row("b", 1, "Next chat")]);
     const a = screen.rowOf("One chat")!;

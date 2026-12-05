@@ -248,8 +248,10 @@ test("1200 and 420 px: a row focused from the keyboard, going down then up a lon
       return { top: r.top - n.querySelector(".chats-top")!.getBoundingClientRect().bottom, bottom: n.querySelector(".chats-bottom")!.getBoundingClientRect().top - r.bottom, title: a.textContent };
     });
     const seen = new Set<string>();
+    // Each saved chat now has both a row and a keyboard-reachable options button.
+    const steps = await nav.locator("section button").count() - 2;
     for (const key of ["Alt+Tab", "Alt+Shift+Tab"]) {
-      for (let i = 0; i < 39; i++) {
+      for (let i = 0; i < steps; i++) {
         await page.keyboard.press(key);
         const b = await band();
         if (!b) continue;

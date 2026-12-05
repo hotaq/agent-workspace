@@ -11,7 +11,8 @@ Turn texts: "do work" (activity, then one request of each kind), "ask files <pat
 <path> twice, an MCP call twice, an apply_patch of <path>), "late request" (requests after the turn ended), "report late",
 "write refused <path>,<path>" (one scoped write request of each), "slow command", "orphan command" (its shell exits at once,
 leaving a background job in the group), "tracked command" (the background job leaves the folder, then its shell exits),
-"command during stop" (another command starts as the Stop comes in).
+"command during stop" (another command starts as the Stop comes in), "say:<a>|<b>|…" (answers exactly "<a><b>…",
+one piece each).
 """
 import json, os, queue, subprocess, sys, threading, uuid
 
@@ -352,6 +353,12 @@ while True:
             report_late(tid, turn)
         elif text in COMMANDS:
             slow_command(tid, turn, COMMANDS[text])
+        elif text.startswith("say:"):
+            pieces = text[4:].split("|")
+            for k, piece in enumerate(pieces):
+                note(tid, turn, "item/agentMessage/delta", {"itemId": "a1", "delta": piece})
+            note(tid, turn, "item/completed", {"item": {"type": "agentMessage", "id": "a1", "text": "".join(pieces)}})
+            note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "completed", "items": []}})
         else:
             work_turn(tid, turn)
     elif method == "mcpServerStatus/list":

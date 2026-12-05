@@ -30,13 +30,25 @@
 //! - `chat_approve { chat, turn, nonce, decision }`: the owner's answer to one card (`decline`, `once`, `chat`), taken
 //!   once; kind `not_waiting` when that card no longer waits.
 //!
+//! S11 PR 3, notes Codex proposes ([`crate::suggest`]; Security #87 block 2):
+//! - A turn's answer comes without its suggestion block (live, in its result and `chat://done`, and in saved history).
+//!   Each proposed note, at most 3 a turn, emits `chat://suggestion` ([`SuggestionPayload`]) after `chat://done`, with
+//!   a one-use `suggestionId` (128 random bits). It expires when the note is saved or dismissed, on Stop, when the
+//!   chat is released, archived or deleted, and when the app closes. Without a store, none is offered.
+//! - `memory_suggestion_save { chat, suggestionId, text? }`: Accept (no `text`) or Edit → Save note. The scope is the
+//!   chat's own, from its record, never from the screen or the text: a folder chat's folder (rule 3 again), a text-only
+//!   chat's all chats. The store checks M2 + M3 again; on an error (`secret_detected`, `memory_full`, a failed write)
+//!   the suggestion stays open, so Edit, Try again and Dismiss still work. → the saved note.
+//! - `memory_suggestion_dismiss { chat, suggestionId }`: Dismiss, also Esc. Kind `suggestion_gone` for an id that is
+//!   not open in that chat (used, expired, another chat's, or made up), for both commands.
+//!
 //! Every command error is an [`ErrorPayload`]. A `busy` error is only returned, not emitted, because the
 //! turn that is running keeps sending its own events. The chats folder is checked before Codex starts: if it is not
 //! a private empty folder, every command fails with kind `unsafe_folder` and its `path`.
 
 use crate::approvals::{Approvals, CARD_TIMEOUT, Card, Closed, Context, Decision, Outcome};
 use crate::codex::{self, ChatInfo, CodexError, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, Piece, STEER_TIMEOUT, StartHandle, TurnGuard, Turns};
-use crate::memory::{Memory, Scope};
+use crate::memory::{Memory, Note, Scope};
 use crate::workspace::{Activity, Workspace};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -55,6 +67,10 @@ pub const ACTIVITY: &str = "chat://activity";
 pub const APPROVAL: &str = "chat://approval";
 pub const APPROVAL_CLOSED: &str = "chat://approval-closed";
 pub const FOLDER_RESTARTED: &str = "chat://folder-restarted";
+pub const SUGGESTION: &str = "chat://suggestion";
+
+/// More open suggestions than this in one chat: the oldest expire
+const MAX_OPEN_SUGGESTIONS: usize = 9;
 
 enum ChatCommand {
     Rename(String),
@@ -128,6 +144,33 @@ pub struct DonePayload {
     pub turn: u64,
     pub text: String,
     pub parts: Vec<String>,
+}
+
+/// `chat://suggestion`: one note Codex proposes for the chat's own scope (S11). `folder` is a folder chat's folder
+/// name for the card's title; absent in a text-only chat (all chats).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct SuggestionPayload {
+    pub chat: String,
+    pub turn: u64,
+    #[serde(rename = "suggestionId")]
+    pub suggestion_id: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// An open suggestion of one chat
+struct Suggested {
+    id: String,
+    text: String,
+}
+
+/// A chat's open suggestions, and how many times they all expired: a turn offers its notes only if none expired
+/// since it began, decided under this one lock (Tester #93: a Stop or a release while the turn ends)
+#[derive(Default)]
+struct Open {
+    list: Vec<Suggested>,
+    expiries: u64,
 }
 
 /// The result of `chat_send`: `parts` are the turn's agent messages in order (more than one after
@@ -233,6 +276,10 @@ impl ErrorPayload {
     }
 }
 
+fn suggestion_gone() -> ErrorPayload {
+    ErrorPayload { kind: "suggestion_gone", message: "this suggestion is no longer open".into(), turn: None, chat: None, path: None, why: None }
+}
+
 fn not_open() -> ErrorPayload {
     ErrorPayload { kind: "not_open", message: "open or start that chat first".into(), turn: None, chat: None, path: None, why: None }
 }
@@ -305,11 +352,25 @@ struct Entry {
     turns: AtomicU64,
     /// S10: a folder chat's folder (real path) and its cards
     folder: Option<(PathBuf, Arc<Approvals>)>,
+    /// S11: notes Codex proposed that wait for the owner, oldest first
+    suggestions: Mutex<Open>,
 }
 
 impl Entry {
     fn new(thread: &str, conv: Option<(Arc<Conversation>, u64)>, turn: Arc<Turns>) -> Arc<Self> {
-        Arc::new(Self { thread: Mutex::new(thread.into()), conv: Mutex::new(conv), turn, turns: AtomicU64::new(0), folder: None })
+        Arc::new(Self { thread: Mutex::new(thread.into()), conv: Mutex::new(conv), turn, turns: AtomicU64::new(0), folder: None, suggestions: Mutex::default() })
+    }
+
+    /// Every open suggestion expires (Stop, release, archive, delete, close)
+    fn expire_suggestions(&self) {
+        let mut open = self.suggestions.lock().unwrap();
+        open.list.clear();
+        open.expiries += 1;
+    }
+
+    /// For [`Chats::offer`]: taken when a turn begins
+    fn expiries(&self) -> u64 {
+        self.suggestions.lock().unwrap().expiries
     }
 
     fn approvals(&self) -> Option<&Arc<Approvals>> {
@@ -523,6 +584,7 @@ impl Chats {
             }
         }
         for entry in self.chats.lock().unwrap().values() {
+            entry.expire_suggestions();
             if let Some(approvals) = entry.approvals() {
                 approvals.close_all(Closed::Quit);
                 approvals.forget();
@@ -634,12 +696,99 @@ impl Chats {
     /// Stop in `entry` for the turn `label` (`None`: whichever runs): also before its conversation is open for the
     /// turn, and before the turn is reserved (see [`Turns`])
     fn stop(&self, entry: &Entry, label: Option<u64>) {
+        entry.expire_suggestions(); // S11: Stop dismisses the notes Codex proposed
         // then the cards of the turn it really stopped, and only those (Lead/Security/Tester #75): a late Stop of an
         // older turn, or one for a turn that has not begun yet, closes no card
         if let (Some(stopped), Some(approvals)) = (Conversation::stop_chat(&entry.turn, label), entry.approvals()) {
             approvals.stop(stopped);
         }
     }
+}
+
+impl Chats {
+    /// The turn's answer as shown and the notes it proposes. A complete block that ends any part is hidden, as live
+    /// and in history (Engineering Lead's ruling, #93); only the last part's notes are offered (Tester #93).
+    fn split_answer(parts: Vec<String>) -> (Vec<String>, Vec<String>) {
+        let last = parts.len().saturating_sub(1);
+        let mut notes = vec![];
+        let parts = parts
+            .into_iter()
+            .enumerate()
+            .map(|(i, part)| {
+                let (shown, proposed) = crate::suggest::split(&part);
+                if i == last {
+                    notes = proposed;
+                }
+                shown
+            })
+            .collect();
+        (parts, notes)
+    }
+
+    /// Opens `notes` in `entry`, each under a new one-use id, and emits each through `emit`, all under the chat's
+    /// suggestions lock: none if an expiry came since the turn began (`since`, from [`Entry::expiries`]), and an
+    /// expiry never falls between a note being opened and its event. Without a store none is offered.
+    fn offer(&self, entry: &Entry, since: u64, chat: &str, turn: u64, notes: Vec<String>, mut emit: impl FnMut(SuggestionPayload)) {
+        if self.memory.is_none() || notes.is_empty() {
+            return;
+        }
+        let folder = entry.folder.as_ref().map(|(path, _)| crate::memory::folder_name(path));
+        let mut open = entry.suggestions.lock().unwrap();
+        if open.expiries != since {
+            return; // stopped, released, archived, deleted or closed while it ran
+        }
+        for text in notes.into_iter().take(crate::suggest::MAX_PER_TURN) {
+            let Some(id) = crate::approvals::nonce() else { continue }; // no random bits from the system: no card
+            open.list.push(Suggested { id: id.clone(), text: text.clone() });
+            emit(SuggestionPayload { chat: chat.to_owned(), turn, suggestion_id: id, text, folder: folder.clone() });
+        }
+        let extra = open.list.len().saturating_sub(MAX_OPEN_SUGGESTIONS);
+        open.list.drain(..extra);
+    }
+
+    /// Accept (`text`: none) or Edit → Save note of open suggestion `id` in `chat`, into the chat's own scope
+    fn save_suggestion(&self, chat: &str, id: &str, text: Option<&str>) -> Result<Note, ErrorPayload> {
+        let memory = self.memory().ok_or_else(crate::memory::unavailable)?;
+        let entry = self.entry(chat).ok_or_else(suggestion_gone)?;
+        // held while it saves: the same id saved twice at once saves once
+        let mut open = entry.suggestions.lock().unwrap();
+        let at = open.list.iter().position(|s| s.id == id).ok_or_else(suggestion_gone)?;
+        // (b) the scope lock: from the chat's own record; a folder chat's folder must still pass rule 3
+        let scope = match &entry.folder {
+            None => Scope::All,
+            Some((path, _)) => {
+                let refused = |why| ErrorPayload::from(&CodexError::FolderRefused(why));
+                let real = self.workspace().map_err(|e| ErrorPayload::from(&e))?.guard().folder(path).map_err(refused)?;
+                if real != *path {
+                    return Err(refused(crate::folder::FolderRefusal::CannotCheck)); // moved or replaced since the chat began
+                }
+                Scope::Folder(real)
+            }
+        };
+        // (c) M2 + M3 again, on the text as it will be saved
+        let note = memory.add(&scope, text.unwrap_or(&open.list[at].text)).map_err(|e| crate::memory::payload(&e))?;
+        open.list.remove(at);
+        Ok(note)
+    }
+
+    fn dismiss_suggestion(&self, chat: &str, id: &str) -> Result<(), ErrorPayload> {
+        let entry = self.entry(chat).ok_or_else(suggestion_gone)?;
+        let mut open = entry.suggestions.lock().unwrap();
+        let at = open.list.iter().position(|s| s.id == id).ok_or_else(suggestion_gone)?;
+        open.list.remove(at);
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub async fn memory_suggestion_save(state: State<'_, Arc<Chats>>, chat: String, suggestion_id: String, text: Option<String>) -> Result<Note, ErrorPayload> {
+    let chats = chats(&state);
+    work(move || chats.save_suggestion(&chat, &suggestion_id, text.as_deref())).await
+}
+
+#[tauri::command]
+pub fn memory_suggestion_dismiss(state: State<'_, Arc<Chats>>, chat: String, suggestion_id: String) -> Result<(), ErrorPayload> {
+    chats(&state).dismiss_suggestion(&chat, &suggestion_id)
 }
 
 /// Runs blocking work on a worker thread
@@ -709,6 +858,7 @@ impl Chats {
             turn,
             turns: AtomicU64::new(0),
             folder: Some((real.clone(), approvals)),
+            suggestions: Mutex::default(),
         });
         #[cfg(test)]
         if let Some(gap) = self.before_keep.lock().unwrap().take() {
@@ -845,7 +995,7 @@ impl Chats {
             }
             None => {
                 let approvals = self.approvals_for(chat, emit);
-                let entry = Entry { thread: Mutex::new(chat.to_owned()), conv: Mutex::new(Some((conv, since))), turn, turns: AtomicU64::new(0), folder: Some((folder, approvals)) };
+                let entry = Entry { thread: Mutex::new(chat.to_owned()), conv: Mutex::new(Some((conv, since))), turn, turns: AtomicU64::new(0), folder: Some((folder, approvals)), suggestions: Mutex::default() };
                 map.insert(chat.to_owned(), Arc::new(entry));
                 0
             }
@@ -964,6 +1114,7 @@ impl Chats {
             // Codex can unload the thread before reporting an archive/delete error. Keep an unsuccessful chat's
             // entry, but drop its stale conversation so the next open/send resumes it.
             if let Some(entry) = &entry {
+                entry.expire_suggestions();
                 if let Some(approvals) = entry.approvals() {
                     approvals.close_all(Closed::Released);
                     approvals.forget();
@@ -1156,7 +1307,9 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
     let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
     // reserved here, before the worker: a Stop that comes after this finds the turn (one before it is kept by number)
     let reserved = Chats::reserve(&entry, turn, &text);
+    let expiries = entry.expiries(); // S11: a Stop or release from here on drops this turn's suggestions
     work(move || {
+        let mut gate = crate::suggest::Gate::default(); // S11: the suggestion block never shows while it streams
         let result = reserved.and_then(|guard| {
             chats.run_folder(
                 &entry,
@@ -1164,19 +1317,36 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
                 &guard,
                 turn,
                 &text,
-                |p| drop(app.emit(PIECE, PiecePayload { chat: chat.clone(), turn, item: p.item.clone(), text: p.text.clone() })),
+                |p| {
+                    let text = gate.pass(&p.item, &p.text);
+                    if !text.is_empty() {
+                        drop(app.emit(PIECE, PiecePayload { chat: chat.clone(), turn, item: p.item.clone(), text }));
+                    }
+                },
                 |activity| drop(app.emit(ACTIVITY, ActivityPayload { chat: chat.clone(), turn, activity })),
                 |card| drop(app.emit(APPROVAL, card)),
                 || drop(app.emit(FOLDER_RESTARTED, serde_json::json!({ "chat": chat }))),
             )
         });
-        let result = result.map(|parts| Answer::new(turn, parts));
-        match &result {
-            Ok(a) => drop(app.emit(DONE, DonePayload { chat: chat.clone(), turn, text: a.text.clone(), parts: a.parts.clone() })),
+        let result = result.map(|parts| {
+            let (parts, notes) = Chats::split_answer(parts);
+            (Answer::new(turn, parts), notes)
+        });
+        match result {
+            Ok((ref a, ref notes)) => {
+                drop(app.emit(DONE, DonePayload { chat: chat.clone(), turn, text: a.text.clone(), parts: a.parts.clone() }));
+                chats.offer(&entry, expiries, &chat, turn, notes.clone(), |s| drop(app.emit(SUGGESTION, s)));
+            }
             Err(CodexError::Busy) => {}
-            Err(e) => drop(app.emit(ERROR, ErrorPayload::from(e).in_turn(turn).in_chat(&chat))),
+            Err(ref e) => {
+                // no answer replaces the live text: what the gate still held comes out first (Tester #93)
+                for (item, text) in gate.rest() {
+                    drop(app.emit(PIECE, PiecePayload { chat: chat.clone(), turn, item, text }));
+                }
+                drop(app.emit(ERROR, ErrorPayload::from(e).in_turn(turn).in_chat(&chat)));
+            }
         }
-        result.map_err(|e| ErrorPayload::from(&e).in_turn(turn).in_chat(&chat))
+        result.map(|(a, _)| a).map_err(|e| ErrorPayload::from(&e).in_turn(turn).in_chat(&chat))
     })
     .await
     .map_err(|e| if e.kind == "internal" { e.in_turn(turn) } else { e })
@@ -1227,6 +1397,7 @@ impl Chats {
         // folder chat's process stops (its commands first); "Allow for this chat" ends with it.
         if conv.as_ref().is_some_and(|(c, _)| c.release()) {
             conv.take();
+            entry.expire_suggestions();
             if let Some(approvals) = entry.approvals() {
                 approvals.close_all(Closed::Released);
                 approvals.forget();
@@ -1323,7 +1494,7 @@ mod tests {
             let app = make(&data).build(mock_context(noop_assets())).unwrap();
             let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
             let events: Events = Default::default();
-            for name in [PIECE, DONE, ERROR, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED] {
+            for name in [PIECE, DONE, ERROR, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, SUGGESTION] {
                 let events = events.clone();
                 app.listen_any(name, move |e| events.lock().unwrap().push((name, serde_json::from_str(e.payload()).unwrap())));
             }
@@ -2767,7 +2938,8 @@ mod tests {
         // a text-only chat: all chats only, after the time line
         t.new_chat();
         let told = hub.start_instructions().last().unwrap().as_str().unwrap().to_owned();
-        assert_eq!(after_time(&told), format!("\n\n{header}\n\n## All chats\n- Answer in Thai."));
+        let line = crate::suggest::INSTRUCTION;
+        assert_eq!(after_time(&told), format!("\n{line}\n\n{header}\n\n## All chats\n- Answer in Thai."));
         let preview = t.call("memory_preview", json!({})).unwrap();
         assert_eq!(preview["notes"], json!(format!("{header}\n\n## All chats\n- Answer in Thai.")));
         assert_eq!(after_time(preview["text"].as_str().unwrap()), after_time(&told), "the preview is the string Codex got");
@@ -2827,9 +2999,232 @@ mod tests {
     fn without_a_store_chats_are_told_no_notes_and_the_memory_commands_say_so() {
         let hub = HubFake::new("ok", (0, 0), &[]);
         let t = TestApp::new(&hub.program());
-        t.new_chat();
+        let chat = t.new_chat();
         let told = hub.start_instructions().last().unwrap().as_str().unwrap().to_owned();
-        assert_eq!(after_time(&told), "", "only the time line");
+        assert_eq!(after_time(&told), format!("\n{}", crate::suggest::INSTRUCTION), "the time and the suggestion line only");
         assert_eq!(t.call("memory_list", json!({})).unwrap_err()["kind"], "memory_unavailable");
+        // a block is still cut from the answer, but no suggestion is offered: it could not be saved
+        let answer = t.call("chat_send", json!({ "chat": chat, "text": format!("say:Ok.\n{}", block(&["- Answer in Thai."])) })).unwrap();
+        assert_eq!(answer["parts"], json!(["Ok."]));
+        assert!(events_named(&t, SUGGESTION).is_empty());
     }
+
+    // ---- S11 PR 3: notes Codex proposes ----
+
+    fn block(lines: &[&str]) -> String {
+        format!("{}\n{}\n```", crate::suggest::OPEN, lines.join("\n"))
+    }
+
+    fn suggestions(t: &TestApp, chat: &str) -> Vec<Value> {
+        events_named(t, SUGGESTION).into_iter().filter(|s| s["chat"] == chat).collect()
+    }
+
+    #[test]
+    fn a_text_chat_proposes_into_all_chats_and_never_shows_the_block() {
+        let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+        let t = TestApp::folder_memory(&hub.program(), &folder.program());
+        let chat = t.new_chat();
+        // the opening line comes split over two pieces
+        let said = "say:Sure, noted.\n\n```thoth-|memory-suggest\n- Answer in Thai.\n- Use tabs.\n```\n";
+        let answer = t.call("chat_send", json!({ "chat": chat, "text": said })).unwrap();
+        assert_eq!((answer["text"].clone(), answer["parts"].clone()), (json!("Sure, noted."), json!(["Sure, noted."])));
+        wait_for(&t.events, |e| e.iter().filter(|(n, _)| *n == SUGGESTION).count() == 2);
+        let live: String = events_named(&t, PIECE).iter().map(|p| p["text"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(live, "Sure, noted.\n\n", "the block never streams");
+        let done = events_named(&t, DONE);
+        assert_eq!(done[0]["parts"], json!(["Sure, noted."]));
+        let offered = suggestions(&t, &chat);
+        assert_eq!(offered.iter().map(|s| s["text"].clone()).collect::<Vec<_>>(), [json!("Answer in Thai."), json!("Use tabs.")]);
+        assert!(offered.iter().all(|s| s["turn"] == 1 && s.get("folder").is_none() && s["suggestionId"].as_str().unwrap().len() == 32), "{offered:?}");
+        assert_ne!(offered[0]["suggestionId"], offered[1]["suggestionId"]);
+        // the order of events: the answer first, then its suggestions
+        let names: Vec<_> = t.events.lock().unwrap().iter().map(|(n, _)| *n).filter(|n| [DONE, SUGGESTION].contains(n)).collect();
+        assert_eq!(names, [DONE, SUGGESTION, SUGGESTION]);
+
+        // Accept saves into all chats, once
+        let (a, b) = (offered[0]["suggestionId"].clone(), offered[1]["suggestionId"].clone());
+        let saved = t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": a })).unwrap();
+        assert_eq!(saved["text"], "Answer in Thai.");
+        assert_eq!(t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": a })).unwrap_err()["kind"], "suggestion_gone");
+        assert_eq!(t.call("memory_suggestion_dismiss", json!({ "chat": chat, "suggestionId": a })).unwrap_err()["kind"], "suggestion_gone");
+        // Dismiss, once
+        t.call("memory_suggestion_dismiss", json!({ "chat": chat, "suggestionId": b })).unwrap();
+        assert_eq!(t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": b })).unwrap_err()["kind"], "suggestion_gone");
+        let notes = t.call("memory_list", json!({})).unwrap()["notes"].clone();
+        assert_eq!(notes.as_array().unwrap().iter().map(|n| n["text"].clone()).collect::<Vec<_>>(), [json!("Answer in Thai.")]);
+        // a made-up id, or one in another chat, is gone too
+        assert_eq!(t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": "0".repeat(32) })).unwrap_err()["kind"], "suggestion_gone");
+        assert_eq!(t.call("memory_suggestion_save", json!({ "chat": "nope", "suggestionId": a })).unwrap_err()["kind"], "suggestion_gone");
+
+        // opened again from Codex's saved history: shown without the block, and nothing is offered again
+        t.call("chat_release", json!({ "chat": chat })).unwrap();
+        let opened = t.call("chat_open", json!({ "chat": chat })).unwrap();
+        let answers: Vec<_> = opened["turns"].as_array().unwrap().iter().flat_map(|t| t["items"].as_array().unwrap().clone()).filter(|i| i["kind"] == "answer").collect();
+        assert_eq!(answers.iter().map(|i| i["text"].clone()).collect::<Vec<_>>(), [json!("Sure, noted.")]);
+        assert_eq!(events_named(&t, SUGGESTION).len(), 2);
+    }
+
+    #[test]
+    fn a_steered_turn_shows_the_same_parts_live_when_done_and_in_history() {
+        // Tester #93 round 2: part 1 ends with a block, a steer, then part 2 (Engineering Lead's ruling: live == history)
+        let b = block(&["- x"]);
+        let parts = vec![format!("first\n{b}\n"), "second".to_owned()];
+        let mut gate = crate::suggest::Gate::default();
+        let live: Vec<String> = parts.iter().enumerate().map(|(i, p)| gate.pass(&format!("m{i}"), p).trim_end().to_owned()).collect();
+        let (done, notes) = Chats::split_answer(parts.clone());
+        let turn = json!({ "status": "completed", "items": [
+            { "type": "userMessage", "content": [{ "type": "text", "text": "go" }] },
+            { "type": "agentMessage", "text": parts[0] },
+            { "type": "userMessage", "content": [{ "type": "text", "text": "and then" }] },
+            { "type": "agentMessage", "text": parts[1] },
+        ] });
+        let history: Vec<String> = crate::codex::history_turn(&turn).items.into_iter().filter(|i| i.kind == "answer").map(|i| i.text).collect();
+        assert_eq!(live, ["first", "second"]);
+        assert_eq!(done, live);
+        assert_eq!(history, live);
+        assert!(notes.is_empty(), "part 1 opens no card");
+    }
+
+    #[test]
+    fn a_turn_that_fails_after_a_complete_block_never_shows_it() {
+        let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+        let t = TestApp::folder_memory(&hub.program(), &folder.program());
+        // Tester #93 round 2: the block is complete (with and without a last newline), then Codex dies
+        for (n, end) in ["```", "```\n"].into_iter().enumerate() {
+            let chat = t.new_chat();
+            t.call("chat_send", json!({ "chat": chat, "text": format!("say:Hi.\n|```thoth-memory-suggest\n- x\n{end}|<die>") })).unwrap_err();
+            let seen: Vec<_> = t.events.lock().unwrap().iter().filter(|(_, p)| p["chat"] == chat).map(|(n, p)| (*n, p["text"].clone())).collect();
+            assert_eq!(seen, [(PIECE, json!("Hi.\n")), (ERROR, Value::Null)], "case {n}: no piece of the block");
+            assert!(suggestions(&t, &chat).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_turn_with_no_answer_still_shows_what_the_gate_held_before_its_error() {
+        let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+        let t = TestApp::folder_memory(&hub.program(), &folder.program());
+        let chat = t.new_chat();
+        // Codex dies in the middle of a block: no final answer comes to replace the live text (Tester #93)
+        let err = t.call("chat_send", json!({ "chat": chat, "text": "say:Hi.\n|```thoth-memory-suggest\n- ha|<die>" })).unwrap_err();
+        assert_ne!(err["kind"], "busy");
+        let names: Vec<_> = t.events.lock().unwrap().iter().filter(|(_, p)| p["chat"] == chat).map(|(n, p)| (*n, p["text"].clone())).collect();
+        assert_eq!(names, [(PIECE, json!("Hi.\n")), (PIECE, json!("```thoth-memory-suggest\n- ha")), (ERROR, Value::Null)], "held text first, then the error");
+        assert!(suggestions(&t, &chat).is_empty());
+    }
+
+    #[test]
+    fn a_turn_offers_nothing_once_its_chat_expired_and_only_its_last_part_can_propose() {
+        let data = std::env::temp_dir().join(format!("aw-offer-{}", std::process::id()));
+        let chats = Chats::new("codex", data.join("chats")).with_memory(Memory::at(&data));
+        let entry = Entry::new("t", None, Arc::new(Turns::default()));
+        // Tester #93: a Stop or a release comes while the turn ends, before its notes are opened
+        let since = entry.expiries();
+        entry.expire_suggestions();
+        let mut sent = vec![];
+        chats.offer(&entry, since, "c", 1, vec!["Use tabs.".into()], |s| sent.push(s));
+        assert!(sent.is_empty() && entry.suggestions.lock().unwrap().list.is_empty(), "no id opened after the expiry");
+        // none since: opened and sent under the one lock, so no expiry falls between the two
+        let since = entry.expiries();
+        chats.offer(&entry, since, "c", 2, vec!["Use tabs.".into(), "Be brief.".into()], |s| {
+            assert!(entry.suggestions.try_lock().is_err(), "sent under the lock");
+            sent.push(s);
+        });
+        let open: Vec<String> = entry.suggestions.lock().unwrap().list.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(open, sent.iter().map(|s| s.suggestion_id.clone()).collect::<Vec<_>>());
+        // Tester #93: only the last part of a turn offers notes; a block that ends an earlier part is hidden all the same
+        let b = block(&["- x"]);
+        assert_eq!(Chats::split_answer(vec![format!("first\n{b}"), "second".into()]), (vec!["first".to_owned(), "second".into()], vec![]));
+        assert_eq!(Chats::split_answer(vec!["first".into(), format!("second\n{b}")]), (vec!["first".to_owned(), "second".into()], vec!["x".to_owned()]));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_folder_chat_proposes_into_its_own_folder_only_whatever_the_text_says() {
+        let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+        let t = TestApp::folder_memory(&hub.program(), &folder.program());
+        let project = t.project();
+        let chat = t.call("chat_new", json!({ "folder": project })).unwrap()["chat"].as_str().unwrap().to_owned();
+        // the text can't pick a scope: "for all chats" is only words of the note
+        let said = format!("say:Done.\n{}", block(&["- Run npm test first.", "- For all chats: answer in Thai."]));
+        let answer = t.call("chat_send", json!({ "chat": chat, "text": said })).unwrap();
+        assert_eq!(answer["parts"], json!(["Done."]));
+        wait_for(&t.events, |e| e.iter().filter(|(n, _)| *n == SUGGESTION).count() == 2);
+        let offered = suggestions(&t, &chat);
+        assert!(offered.iter().all(|s| s["folder"] == "project"), "{offered:?}");
+        for s in &offered {
+            t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": s["suggestionId"] })).unwrap();
+        }
+        let here = t.call("memory_list", json!({ "folder": project })).unwrap()["notes"].clone();
+        assert_eq!(here.as_array().unwrap().len(), 2);
+        assert_eq!(t.call("memory_list", json!({})).unwrap()["notes"], json!([]), "never into all chats");
+    }
+
+    #[test]
+    fn accept_and_edit_check_m2_and_m3_again_and_an_error_leaves_the_suggestion_open() {
+        let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+        let t = TestApp::folder_memory(&hub.program(), &folder.program());
+        let chat = t.new_chat();
+        let key = concat!("sk-", "proj", "AbCdEfGhIjKlMnOpQrStUv12"); // made up
+        // a secret in the block is dropped when parsed: no card; at most 3 lines are taken
+        let said = format!("say:Ok.\n{}", block(&[&format!("- my key {key}"), "- Be brief.", "- Answer in Thai.", "- a fourth"]));
+        t.call("chat_send", json!({ "chat": chat, "text": said })).unwrap();
+        wait_for(&t.events, |e| e.iter().any(|(n, _)| *n == SUGGESTION));
+        let offered = suggestions(&t, &chat);
+        assert_eq!(offered.iter().map(|s| s["text"].clone()).collect::<Vec<_>>(), [json!("Be brief."), json!("Answer in Thai.")]);
+        assert!(!t.events.lock().unwrap().iter().any(|(_, p)| p.to_string().contains(key)), "the secret is in no event");
+        let id = offered[0]["suggestionId"].clone();
+        // Edit → Save with a secret: refused, not echoed, still open
+        let err = t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": id, "text": format!("Be brief. {key}") })).unwrap_err();
+        assert_eq!(err["kind"], "secret_detected");
+        assert!(!err.to_string().contains(key));
+        assert_eq!(t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": id, "text": "x".repeat(501) })).unwrap_err()["kind"], "memory_too_long");
+        assert_eq!(t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": id, "text": " " })).unwrap_err()["kind"], "memory_empty");
+        // the scope full: refused, still open
+        for _ in 0..16 {
+            t.call("memory_add", json!({ "text": "n".repeat(500) })).unwrap();
+        }
+        t.call("memory_add", json!({ "text": "x".repeat(192) })).unwrap();
+        assert_eq!(t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": id })).unwrap_err()["kind"], "memory_full");
+        // room again: the edited text is saved as the store keeps it
+        let first = t.call("memory_list", json!({})).unwrap()["notes"][0]["id"].clone();
+        t.call("memory_delete", json!({ "id": first })).unwrap();
+        let saved = t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": id, "text": "  Be brief,\nplease. " })).unwrap();
+        assert_eq!(saved["text"], "Be brief, please.");
+        let global = std::fs::read_to_string(t.data.join("memory/global.json")).unwrap();
+        assert!(!global.contains(key));
+    }
+
+    #[test]
+    fn suggestions_expire_on_stop_release_archive_delete_and_close() {
+        let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+        let t = TestApp::folder_memory(&hub.program(), &folder.program());
+        let offer = |chat: &str| {
+            let before = suggestions(&t, chat).len();
+            t.call("chat_send", json!({ "chat": chat, "text": format!("say:Ok.\n{}", block(&["- Use tabs."])) })).unwrap();
+            wait_for(&t.events, |e| e.iter().filter(|(n, p)| *n == SUGGESTION && p["chat"] == chat).count() > before);
+            suggestions(&t, chat).last().unwrap()["suggestionId"].clone()
+        };
+        let gone = |chat: &str, id: &Value| t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": id })).unwrap_err()["kind"] == "suggestion_gone";
+        let chat = t.new_chat();
+        let id = offer(&chat);
+        t.call("chat_stop", json!({ "chat": chat })).unwrap();
+        assert!(gone(&chat, &id), "Stop");
+        let id = offer(&chat);
+        t.call("chat_release", json!({ "chat": chat })).unwrap();
+        assert!(gone(&chat, &id), "release");
+        let id = offer(&chat);
+        t.call("chat_archive", json!({ "chat": chat })).unwrap();
+        assert!(gone(&chat, &id), "archive");
+        t.call("chat_unarchive", json!({ "chat": chat })).unwrap();
+        t.call("chat_open", json!({ "chat": chat })).unwrap();
+        let id = offer(&chat);
+        t.call("chat_delete", json!({ "chat": chat })).unwrap();
+        assert!(gone(&chat, &id), "delete");
+        let other = t.new_chat();
+        let id = offer(&other);
+        t.call("chat_close", json!({})).unwrap();
+        assert!(gone(&other, &id), "close");
+        assert_eq!(t.call("memory_list", json!({})).unwrap()["notes"], json!([]), "nothing was saved");
+    }
+
 }

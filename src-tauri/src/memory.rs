@@ -609,7 +609,7 @@ pub fn codex_home() -> Option<PathBuf> {
 use crate::chat::{Chats, ErrorPayload};
 use std::sync::Arc;
 
-fn payload(e: &MemoryError) -> ErrorPayload {
+pub(crate) fn payload(e: &MemoryError) -> ErrorPayload {
     let path = match e {
         MemoryError::Unsafe(p) => Some(p.to_string_lossy().into_owned()),
         _ => None,
@@ -617,7 +617,7 @@ fn payload(e: &MemoryError) -> ErrorPayload {
     ErrorPayload { kind: e.kind(), message: e.message().into(), turn: None, chat: None, path, why: None }
 }
 
-fn unavailable() -> ErrorPayload {
+pub(crate) fn unavailable() -> ErrorPayload {
     ErrorPayload { kind: "memory_unavailable", message: "memory is not available".into(), turn: None, chat: None, path: None, why: None }
 }
 

@@ -1,7 +1,7 @@
 // S8 layout A in a real engine (docs/stories/S8-saved-chats.md, criterion "e2e (WebKit) layout checks"): the list at
 // 1200 px and the drawer at 420 px. Rows are at least 32 px high (compact sizes: 32 px targets on a Mac with a mouse, Engineering Lead, S9), the chat column stays at most 680 px, and a closed
 // drawer never covers the text box.
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { argsOf, fakeTauri, settle } from "./fake-tauri.ts";
 
 const now = Math.floor(Date.now() / 1000);
@@ -181,9 +181,8 @@ async function ringsFit(page: Page) {
   const icons = page.locator("section.pane:not([hidden]) header .icon");
   const n = await icons.count();
   expect(n).toBeGreaterThan(0);
-  await page.keyboard.press("Shift"); // a key first: focus from code then counts as keyboard focus
   for (let i = 0; i < n; i++) {
-    await icons.nth(i).focus();
+    await keyFocus(page, icons.nth(i));
     const m = await icons.nth(i).evaluate(insideBox);
     expect(m.visible).toBe(true);
     expect(m.style).toBe("solid");
@@ -192,6 +191,14 @@ async function ringsFit(page: Page) {
     expect(Math.min(...m.room)).toBeGreaterThanOrEqual(0);
   }
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+}
+/** Keyboard focus as buttons.e2e does it: macOS WebKit does not Tab to buttons and a modifier key does not count, so an
+ *  arrow key in the text box first, then focus from code counts as keyboard focus (:focus-visible) */
+async function keyFocus(page: Page, el: Locator) {
+  await page.locator("section.pane:not([hidden]) textarea").focus();
+  await page.keyboard.press("ArrowRight");
+  await el.evaluate((e) => (e as HTMLElement).focus());
+  expect(await el.evaluate((e) => e.matches(":focus-visible"))).toBe(true);
 }
 /** Where an element's focus line ends, measured from its edge (≤ 0 is inside), and its room in the window */
 function insideBox(e: Element) {
@@ -506,8 +513,7 @@ test("focus is the row highlight plus a 1 px line inside, never outside the box,
   await expect(row).toHaveAttribute("aria-current", "true");
   await page.mouse.move(600, 600); // not the hover fill
   // selected + focused: the --sel fill stays and the 1 px --ink line shows inside it
-  await page.keyboard.press("Shift");
-  await row.focus();
+  await keyFocus(page, row);
   let m = await row.evaluate(insideBox);
   expect([m.visible, m.style, m.out, m.outerShadow]).toEqual([true, "solid", 0, false]);
   const ink = await page.evaluate(() => { const d = document.createElement("i"); d.style.color = "var(--ink)"; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; });
@@ -515,14 +521,16 @@ test("focus is the row highlight plus a 1 px line inside, never outside the box,
   await expect.poll(() => row.evaluate((e) => getComputedStyle(e).backgroundColor)).toBe("rgb(46, 46, 48)");
   // a row that is not selected gets the same --sel fill when focused
   const other = page.locator('[data-managed-chat="c-1"] button.row');
-  await other.focus();
+  await keyFocus(page, other);
   await expect.poll(() => other.evaluate((e) => getComputedStyle(e).backgroundColor)).toBe("rgb(46, 46, 48)");
-  // every control Tab reaches keeps its line inside its own box
-  for (let i = 0; i < 16; i++) {
-    await page.keyboard.press("Tab");
-    m = await (await page.evaluateHandle(() => document.activeElement!)).evaluate(insideBox);
-    if (m.style === "none") continue; // text fields: their own lighter line (softFocus)
-    expect(m.out, `Tab ${i}`).toBeLessThanOrEqual(0);
-    expect(m.outerShadow, `Tab ${i}`).toBe(false);
+  // every button in the list and the header keeps its line inside its own box
+  const all = page.locator("nav.chats button, section.pane:not([hidden]) header button, section.pane:not([hidden]) footer button");
+  const n = await all.count();
+  expect(n).toBeGreaterThan(5);
+  for (let i = 0; i < n; i++) {
+    if (!(await all.nth(i).isVisible()) || (await all.nth(i).isDisabled())) continue;
+    await keyFocus(page, all.nth(i));
+    m = await all.nth(i).evaluate(insideBox);
+    expect([m.style, m.out <= 0, m.outerShadow], await all.nth(i).evaluate((e) => e.outerHTML.slice(0, 80))).toEqual(["solid", true, false]);
   }
 });

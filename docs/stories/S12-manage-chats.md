@@ -1,6 +1,6 @@
 # S12: Manage chats
 
-Status: in-progress · Owner: Engineering Lead · Plan step: saved chats
+Status: done · Owner: Engineering Lead · Plan step: saved chats
 
 ## Goal
 
@@ -10,7 +10,7 @@ Rename, archive, restore or permanently delete a saved text or folder chat from 
 
 - Probe Codex 0.169.0 `thread/name/set`, `thread/archive`, `thread/unarchive` and `thread/delete` on saved throwaway threads in an isolated Codex store. Check names and archived filtering in `thread/list`, restoration, deletion, and what happens when a thread is still open. Save the probe in `docs/probes/`.
 - Make Tauri commands call those RPCs for app-owned chats only. Validate the thread ID in Rust. Use the app's private chats directory to establish ownership of text chats and the private folder-chat record for folder chats. Keep Codex as the source for titles: prefer a nonblank `name`, then fall back to the first nonblank line of `preview`.
-- Serialize chat management with open and send. A chat with a turn in flight reports busy. On successful archive or deletion, release the open conversation and clear its approval cards and session grants. On RPC failure, keep the chat and its record. Mark archives in the private folder record so they can be restored. Delete removes the record entry. Keep the existing 0700 directory, 0600 file and atomic write. An archive preserves the transcript in Codex.
+- Serialize chat management with open and send. A chat with a turn in flight reports busy. On successful archive or deletion, release the open conversation and clear its approval cards and session grants. On RPC failure, retain the chat entry and its record, and drop any stale connection after Archive or Delete. Keep the archive flag in the private folder record for defaults. Use Codex's archive state for both lists. Delete removes the record entry. Keep the existing 0700 directory, 0600 file and atomic write. An archive preserves the transcript in Codex.
 
 ## Screen
 
@@ -25,15 +25,25 @@ Rename, archive, restore or permanently delete a saved text or folder chat from 
 
 ## Acceptance criteria
 
-- [ ] Real Codex probe verifies rename, archive, listing, unarchive and delete with isolated throwaway threads only.
-- [ ] Rename survives reopening and appears in text and folder lists. Older unnamed chats still show their preview.
-- [ ] Archive moves a saved chat to the archived list and keeps its transcript. Unarchive returns it to the active list. Delete removes it. Archive and Delete release an open chat cleanly, and the folder record uses the same permission and atomic-write checks.
-- [ ] Rust rejects non-app threads and busy chats. Failed RPCs leave the app state unchanged. Tests cover ownership, existing records and concurrent open/send.
-- [ ] The chosen screen works with mouse and keyboard. Cancel or Esc on the Delete prompt leaves the thread unchanged.
-- [ ] MCP status refreshes after restart. The reopen behavior of Blocked lines and the status of the cold-start measurement are recorded.
+- [x] Real Codex probe verifies rename, archive, listing, unarchive and delete with isolated throwaway threads only.
+- [x] Rename survives reopening and appears in text and folder lists. Older unnamed chats still show their preview.
+- [x] Archive moves a saved chat to the archived list and keeps its transcript. Unarchive returns it to the active list. Delete removes it. Archive and Delete release an open chat cleanly, and the folder record uses the same permission and atomic-write checks.
+- [x] Rust rejects non-app threads and busy chats. Failed RPCs preserve the local chat record. Archive and Delete release a stale connection so the next open can resume it. Tests cover ownership, existing records and concurrent open/send.
+- [x] The chosen screen works with mouse and keyboard. Cancel or Esc on the Delete prompt leaves the thread unchanged. Mouse dismissal keeps focus without drawing a ring until a key press, and keyboard dismissal shows the ring immediately.
+- [x] MCP status refreshes when Send starts a replacement folder-chat process. The reopen behavior of Blocked lines and the status of the cold-start measurement are recorded.
+
+## Open follow-ups
+
+- Blocked lines appear live only. The Codex history has no item to restore on reopen.
+- The reported first start after a reboot remains unmeasured.
+- Send again after a timeout hides the MCP chip while the new status loads.
+- Add the first-key ring assertion after a group-heading click to the permanent WebKit suite.
+
+See the [S12 retro](../retro/2026-12-05-s12-manage-chats.md) for the evidence and review history.
 
 ## PRs
 
-1. Story (CI only).
-2. Rust, probe and tests (CI, Tester, Security).
-3. Owner-approved screen and applicable S10 follow-ups (CI, Tester, Security and UX/UI for the screen). Split the S10 follow-ups if they can be reviewed independently.
+1. Story and owner decision (#82).
+2. Rust commands, isolated Codex probe and tests (#83).
+3. MCP restart refresh (#84).
+4. Saved-chat screen (#85) and mouse focus-ring fix (#88).

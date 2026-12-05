@@ -425,4 +425,13 @@ Setup:
   - **4 Blocked line:** a write rule 3 refuses with no card leaves "Blocked", the file, and why (`Guard::check_path` codes; `/Users/Shared` is `not_owned`). A patch with a refused path too.
   - **5 Start time:** see Numbers. Cheap fix taken: the sign-in is checked once per folder chat start.
   - **6 Follow-ups:** the queue send says "Decline and send" while a card waits; a hidden card that closes leaves focus where it is; Codex's start counts in the folder list's 10 s budget; a folder picked after the pane went away moves nothing; shorter partial/recheck lines; folderRefused names the folder first. Security to check: the Node folder first on a folder chat's PATH (#77).
+  - **Round 2 (Tester's 4 blocks, Security's 2 ต่อยอด):**
+    - An older step of several files still names them when its diffs were not kept.
+    - A step Codex never ended in an interrupted or failed turn ends as the turn did (not done).
+    - The MCP servers are asked again after each turn and after a late MCP card close; a chat that let go of its Codex keeps what the chip showed instead of "couldn't check".
+    - "Show older chats" asks for no page while the folder chats load.
+    - The history budget is strict newest-first.
+    - No "No saved chats yet" next to the partial note.
+    - MCP names pass `plain()`; status and reason lookups use `Object.hasOwn`.
+    - Known limit: a Blocked line is live only (Codex keeps no item for a request refused with no card).
 

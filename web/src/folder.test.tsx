@@ -762,6 +762,31 @@ describe("a saved folder chat's steps (S10 PR 4, Tester 7)", () => {
     expect($$(".codex").map((c) => c.textContent)).toEqual([expect.stringContaining("Fixed."), expect.stringContaining("Done.")]);
   });
 
+  test("an older step of several files still names them; a step Codex never ended in an interrupted turn is not done; a cut declined command says Not kept (Tester #80)", async () => {
+    await mount("Saved chat");
+    const turns = [
+      { status: "interrupted", items: [
+        { kind: "user", text: "go" },
+        saved({ item: "f1", kind: "fileChange", phase: "completed", status: "completed", detail: { changes: [{ path: `${DIR}/a.ts`, kind: "update", diff: "" }, { path: "/Users/x/other/b.ts", kind: "add", diff: "" }], diffsCut: true } }),
+        saved({ item: "c1", kind: "command", phase: "completed", status: "inProgress", detail: { command: "npm test", exitCode: null, output: "PASS a\n", outputCut: false } }),
+        saved({ item: "c2", kind: "command", phase: "completed", status: "declined", detail: { command: "rm x", exitCode: null, output: "", outputCut: true } }),
+      ] },
+      { status: "completed", items: [{ kind: "user", text: "again" }, saved({ item: "c3", kind: "command", phase: "completed", status: "inProgress", detail: { command: "ls", exitCode: null, output: "", outputCut: false } }), { kind: "answer", text: "ok" }] },
+    ];
+    await tauri.resolve("chat_start", { chat: "s", loaded: false, turns, lastTurn: 2, folder: DIR });
+    expect(lines()).toEqual([
+      ["edit", "done", T.step.edited, T.step.files(2)],
+      ["cmd", "failed", T.step.ran, "npm test"], // interrupted: as a Stop leaves it, never done
+      ["blocked", "declined", T.step.blocked, "rm x"],
+      ["cmd", "done", T.step.ran, "ls"], // its turn completed
+    ]);
+    const [edit, , declined] = $$("details.step") as HTMLDetailsElement[];
+    await click(edit.querySelector("summary"));
+    expect([...edit.querySelectorAll(".step-body p")].map((p) => p.textContent)).toEqual([T.step.notKept, "a.ts", "/Users/x/other/b.ts"]);
+    await click(declined.querySelector("summary"));
+    expect(declined.querySelector(".step-body p.res")!.textContent).toBe(T.step.notKept);
+  });
+
   test("a step with no output that was kept still says No output; a text-only chat's history has no lines", async () => {
     const rows = addActivity([], act_({ item: "c", kind: "command", phase: "completed", status: "completed", detail: { command: "true", exitCode: 0, output: "", outputCut: false } }));
     expect(step(rows, "c").cut).toBeUndefined();
@@ -897,6 +922,25 @@ describe("the MCP servers chip (S10 PR 4, Tester 8)", () => {
     expect(mcpChip()!.closest(".mcp")!.previousElementSibling).toBe($(".folder.fixed"));
   });
 
+  test("asked again after each turn; a late MCP card close asks too; a chat whose Codex was let go keeps what it showed, not couldn't check (Tester #80)", async () => {
+    await folderChat();
+    await tauri.resolve("chat_mcp_servers", [{ name: "drive", status: "constructor" }]); // not Object's own: failed (Security #80)
+    expect(mcpChip()!.querySelector(".mcp-sum")!.className).toBe("mcp-sum bad");
+    await send("go");
+    await card({ kind: "mcp", nonce: "m1", server: "drive", tool: "search", arguments: "{}" } as Partial<Card>);
+    await tauri.resolve("chat_send", "done"); // the turn ends first: the card closes as not needed
+    expect(tauri.count("chat_mcp_servers")).toBe(2);
+    await tauri.resolve("chat_mcp_servers", [{ name: "drive", status: "starting" }]);
+    await tauri.emit(APPROVAL_CLOSED, { chat: "c", turn: 1, nonce: "m1", reason: "timeout" }); // its close comes later
+    expect(tauri.count("chat_mcp_servers")).toBe(3);
+    await tauri.reject("chat_mcp_servers", "not_running"); // the chat let go of its Codex meanwhile
+    expect(mcpChip()!.querySelector(".mcp-sum")!.textContent).toBe(T.mcp.starting(1)); // kept, not "couldn't check"
+    await send("again"); // Codex runs again for the next turn
+    await tauri.resolve("chat_send", "ok");
+    await tauri.resolve("chat_mcp_servers", [{ name: "drive", status: "connected" }]);
+    expect(mcpChip()!.querySelector(".mcp-sum")).toBeNull();
+  });
+
   test("a chat that went away asks no more: a late reply starts no new check", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date", "setTimeout", "clearTimeout"] });
     await folderChat();
@@ -928,6 +972,10 @@ describe("a write rule 3 refused with no card (S10 PR 4)", () => {
     expect(shared.querySelector(".step-body")!.innerHTML).toBe(`<p class="res">${T.step.blockedWhy.not_owned}</p>`);
     await click(env.querySelector("summary"));
     expect(env.querySelector(".step-body p.res")!.textContent).toBe(T.step.blockedWhy.other); // a code this screen doesn't know
+    await tauri.emit(ACTIVITY, act_({ chat: "c", item: "blocked-3", kind: "blocked", phase: "completed", status: "declined", detail: { path: `${DIR}/x`, access: "write", why: "constructor" } }));
+    const odd = ($$("details.step") as HTMLDetailsElement[])[2];
+    await click(odd.querySelector("summary"));
+    expect(odd.querySelector(".step-body p.res")!.textContent).toBe(T.step.blockedWhy.other); // not Object's own (Security #80)
     expect($("[data-testid=ask-card]")).toBeNull();
     expect(status().textContent).toBe("Codex · Working");
   });

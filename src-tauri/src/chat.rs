@@ -2358,6 +2358,7 @@ mod tests {
                 { "name": "slow", "status": "starting" },
                 { "name": "gone", "status": "failed" },
                 { "name": "odd", "status": "failed" }, // a status this app doesn't know
+                { "name": "red", "status": "connected" }, // escapes stripped, as all Codex text (Security #80)
             ]),
             "both pages; a turned off server and a nameless one left out; no URL, tools or error (rule 5)"
         );

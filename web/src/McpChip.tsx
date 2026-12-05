@@ -17,7 +17,7 @@ export const MCP_RECHECK_MS = 2000;
 export const MCP_RECHECKS = 5;
 
 const DATA_STATUS: Record<McpStatus, string> = { connected: "connected", signIn: "needs sign-in", starting: "starting", failed: "failed" };
-const known = (s: unknown): s is McpStatus => typeof s === "string" && s in DATA_STATUS;
+const known = (s: unknown): s is McpStatus => typeof s === "string" && Object.hasOwn(DATA_STATUS, s); // not "constructor" (Security #80)
 
 /** The chat's servers, asked when `folder` is set (a folder chat that started: its folder) or changes, and each time
  *  `tick` changes (an MCP card closed); again while one is starting. A reply after the chat changed or went away is
@@ -41,7 +41,13 @@ export function useMcpServers(api: Api, folder: string | null, tick: number): Mc
           setList(servers);
           if (servers.some((s) => s.status === "starting") && tries++ < MCP_RECHECKS) timer = setTimeout(ask, MCP_RECHECK_MS);
         },
-        () => live && setList("failed"),
+        (e: { kind?: string } | null) => {
+          if (!live) return;
+          // the chat let go of its Codex meanwhile (it was left, or Codex stopped): nothing to say until it runs again,
+          // and the next turn asks again (Tester #80: it stuck at "couldn't check")
+          if (e?.kind === "not_running" || e?.kind === "not_open") setList((l) => (l === "failed" ? null : l));
+          else setList("failed");
+        },
       );
     ask();
     return () => {

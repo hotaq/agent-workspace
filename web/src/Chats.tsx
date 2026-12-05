@@ -647,7 +647,8 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
               <button type="button" className="act" onClick={() => loadList()}>{T.error.retry}</button>
             </div>
           )}
-          {listState === "ok" && rows.length === 0 && !found.on && <p className="list-note">{EMPTY_LIST}</p>}
+          {/* not "No saved chats yet" while some folder chats couldn't be listed (Tester #80) */}
+          {listState === "ok" && rows.length === 0 && !found.on && !foldersShort && <p className="list-note">{EMPTY_LIST}</p>}
           {foldersShort && (
             <div className="list-note folders-short">
               <p>{T.list.foldersPartial}</p>
@@ -684,7 +685,8 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
             </div>
           )}
           {next !== null && !found.on && (
-            <button type="button" className="act more" onClick={() => loadList(next)}>
+            // no page while the folder chats are asked for (T3, Tester #80): it waits for them, as the search does
+            <button type="button" className="act more" disabled={foldersPending} onClick={() => !foldersPending && loadList(next)}>
               {T.list.more}
             </button>
           )}

@@ -309,7 +309,8 @@ def mcp_status(name, runtime, auth="unsupported"):
 MCP_PAGES = {None: ([mcp_status("demo", "connected"), mcp_status("drive", "authenticationRequired", "oAuth"),
                      mcp_status("off", "disabled"), mcp_status("notes", "connected", "notLoggedIn")], "p2"),
              "p2": ([mcp_status("mail", "starting", "notLoggedIn"), mcp_status("slow", "notStarted"), mcp_status("gone", "failed"),
-                     mcp_status("odd", "somethingNew"), mcp_status("", "connected")], None)}
+                     mcp_status("odd", "somethingNew"), mcp_status("", "connected"),
+                     mcp_status("\u001b[31mred\u001b[0m", "connected"), mcp_status("\u001b[0m", "connected")], None)}
 
 
 COMMANDS = {"slow command": "slow", "orphan command": "orphan", "tracked command": "tracked", "command during stop": "during_stop"}

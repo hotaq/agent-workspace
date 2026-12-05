@@ -88,7 +88,8 @@ const keepTail = (s: string) => (s.length > MAX_OUT ? s.slice(s.length - MAX_OUT
 function stateOf(status: string | null, phase: string, exit?: number | null): StepState {
   if (status === "declined") return "declined";
   if (status === "failed" || (typeof exit === "number" && exit !== 0)) return "failed";
-  if (status === "completed" || phase === "completed") return "done";
+  // a saved turn that was interrupted keeps its item `inProgress` (Codex 0.169.0): not done (Tester #80)
+  if (status === "completed" || (phase === "completed" && status !== "inProgress")) return "done";
   return "running";
 }
 
@@ -261,7 +262,7 @@ export function hasBody(s: Step): boolean {
     case "cmd":
       return true; // its output, or "No output"
     case "blocked":
-      return s.out !== "" || s.why !== undefined;
+      return s.out !== "" || s.why !== undefined || !!s.cut;
     case "edit":
     case "file":
       return !!s.cut || (s.files ?? []).some((f) => f.diff !== "");

@@ -1599,7 +1599,10 @@ pub struct McpServer {
 impl McpServer {
     /// Codex's status in 4 words. Turned off servers aren't in the chat (None); a status this app doesn't know is failed.
     fn read(s: &Value) -> Option<Self> {
-        let name = s["name"].as_str().filter(|n| !n.is_empty())?.chars().take(200).collect();
+        let name = crate::workspace::plain(s["name"].as_str()?).chars().take(200).collect::<String>(); // as all Codex text (Security #80)
+        if name.is_empty() {
+            return None;
+        }
         let status = match (s["runtimeStatus"].as_str(), s["authStatus"].as_str()) {
             (Some("disabled"), _) => return None,
             (Some("connected"), _) => "connected", // working, even if it could also sign in
@@ -1823,14 +1826,20 @@ pub(crate) fn history_of(proc: &Proc, id: &str, deadline: Instant) -> Result<Vec
 /// Steps' output and diffs, newest first, until `budget` bytes; older ones lose them (their lines stay)
 fn trim_steps(turns: &mut [HistoryTurn], budget: usize) {
     let mut used = 0usize;
+    // once a step doesn't fit, every older one is cut too: the newest kept, never an older smaller one (Tester #80)
+    let mut full = false;
     for item in turns.iter_mut().flat_map(|t| t.items.iter_mut().rev()) {
         let Some(step) = item.step.as_mut() else { continue };
         let d = &mut step.detail;
         let size = d["output"].as_str().map_or(0, str::len)
             + d["changes"].as_array().into_iter().flatten().map(|c| c["diff"].as_str().map_or(0, str::len)).sum::<usize>();
-        if used + size <= budget {
+        if !full && used + size <= budget {
             used += size;
             continue;
+        }
+        full = true;
+        if size == 0 {
+            continue; // nothing to cut: an empty output stays "No output"
         }
         if d["output"].is_string() {
             d["output"] = json!("");
@@ -2983,15 +2992,16 @@ mod hub_tests {
         let mut turns = vec![
             HistoryTurn { status: "completed".into(), items: vec![step("new", &"n".repeat(60))] },
             HistoryTurn { status: "completed".into(), items: vec![diff("old-diff"), step("old", &"o".repeat(60))] },
-            HistoryTurn { status: "completed".into(), items: vec![diff("oldest-diff")] },
+            HistoryTurn { status: "completed".into(), items: vec![diff("oldest-diff"), step("empty", "")] },
         ];
         trim_steps(&mut turns, 100);
         let d = |t: usize, i: usize| turns[t].items[i].step.as_ref().unwrap().detail.clone();
         assert_eq!((d(0, 0)["output"].as_str().unwrap().len(), d(0, 0)["outputCut"].clone()), (60, json!(false)));
         assert_eq!((d(1, 1)["output"].clone(), d(1, 1)["outputCut"].clone()), (json!(""), json!(true)), "60 + 60 > 100: the older loses its output");
-        assert_eq!(d(1, 0)["changes"][0]["diff"], "y".repeat(40), "the diff still fits (60 + 40)");
-        assert_eq!(d(1, 0).get("diffsCut"), None);
-        assert_eq!((d(2, 0)["changes"][0]["diff"].clone(), d(2, 0)["diffsCut"].clone()), (json!(""), json!(true)), "100 + 40 > 100");
+        // it would fit (60 + 40), but a newer step was cut: older ones are cut too, the newest kept (Tester #80)
+        assert_eq!((d(1, 0)["changes"][0]["diff"].clone(), d(1, 0)["diffsCut"].clone()), (json!(""), json!(true)));
+        assert_eq!((d(2, 0)["changes"][0]["diff"].clone(), d(2, 0)["diffsCut"].clone()), (json!(""), json!(true)));
+        assert_eq!((d(2, 1)["output"].clone(), d(2, 1)["outputCut"].clone()), (json!(""), json!(false)), "nothing to cut: still No output");
         assert_eq!(d(2, 0)["changes"][0]["path"], "/p/a", "its file is still named");
         assert_eq!(turns[1].items.len(), 2, "every line stays");
     }

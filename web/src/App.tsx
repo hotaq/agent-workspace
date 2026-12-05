@@ -57,7 +57,9 @@ export function fromHistory(turns: HistoryTurn[]): Turn[] {
     );
     const answered = segs.some((g) => g.kind === "answer");
     // S10: a saved folder chat's steps, read as their live ends were (Tester 7)
-    const rows = h.items.reduce<Row[]>((r, it) => (it.kind === "step" ? addActivity(r, { ...it.step, turn: i + 1 }) : r), []);
+    const read = h.items.reduce<Row[]>((r, it) => (it.kind === "step" ? addActivity(r, { ...it.step, turn: i + 1 }) : r), []);
+    // a step Codex never ended (its turn was interrupted or failed) ends as the turn did, as it would have live (Tester #80)
+    const rows = endSteps(read, h.status === "completed" ? "done" : h.status === "failed" ? "failed" : "stopped");
     return { id: i + 1, you: h.items.find((it) => it.kind === "user")?.text ?? "", segs, state: answered ? "done" : "unsaved", sentAt: 0, ...(rows.length > 0 && { rows }) };
   });
 }
@@ -314,6 +316,9 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     const how: TurnEnd = stopAsked || ("error" in outcome && !failed) ? "stopped" : failed ? "failed" : "done";
     const rustTurn = turn ?? currentRust.current;
     updateTurn(id, (t) => ({ ...wrapUp(t, how, baseName(folderRef.current ?? ""), cardsDone.current), rustTurn }));
+    // the MCP servers are asked again after each turn: Codex may have been started again for it, and its cards closed
+    // (Tester #80: the chip stayed as it was)
+    setMcpTick((n) => n + 1);
     stopping.current = false;
     setStopAt(null);
     const update = (change: (t: Turn) => Turn | null) => updateTurn(id, change);
@@ -537,6 +542,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     if (typeof p?.nonce !== "string") return;
     if (cardsDone.current.has(p.nonce)) {
       closedWhy.current.set(p.nonce, p.reason); // you answered it, but Rust had closed it first
+      // an MCP card whose close came after its turn ended: ask for the servers again (Tester #80)
+      if (turnsRef.current.some((t) => t.rows?.some((r) => r.row === "log" && r.id === `card-${p.nonce}` && r.kind === "mcp"))) setMcpTick((n) => n + 1);
       // its line said "Codex went on" before Rust said why (its turn ended first, or Rust said it no longer waited):
       // the reason wins (Lead's ruling, #76)
       const id = `card-${p.nonce}`;

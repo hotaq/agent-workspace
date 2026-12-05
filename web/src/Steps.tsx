@@ -81,7 +81,7 @@ function Body({ step, folder }: { step: Step; folder: string | null }) {
   switch (step.kind) {
     case "cmd":
     case "blocked": {
-      if (step.why !== undefined) return <p className="res">{T.step.blockedWhy[step.why] ?? T.step.blockedWhy.other}</p>;
+      if (step.why !== undefined) return <p className="res">{Object.hasOwn(T.step.blockedWhy, step.why) ? T.step.blockedWhy[step.why] : T.step.blockedWhy.other}</p>;
       const out = outputLines(step.out);
       const running = step.state === "running";
       if (out.total === 0) return <p className="res">{step.cut ? T.step.notKept : T.step.noOutput}</p>;
@@ -100,9 +100,12 @@ function Body({ step, folder }: { step: Step; folder: string | null }) {
     case "edit":
     case "file": {
       const files = (step.files ?? []).filter((f) => f.diff !== "");
+      const all = step.files ?? [];
       return (
         <>
           {step.cut && <p className="res">{T.step.notKept}</p>}
+          {/* diffs not kept: the files are still named (Tester #80) */}
+          {step.cut && all.length > 1 && all.map((f, i) => <p className="f-path" key={`cut-${i}`} title={f.path}>{shownPath(f.path, folder)}</p>)}
           {files.map((f, i) => (
             <div className="file" key={i}>
               {files.length > 1 && <p className="f-path" title={f.path}>{shownPath(f.path, folder)}</p>}

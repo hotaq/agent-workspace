@@ -67,6 +67,12 @@ describe("the list", () => {
     const hub = fakeHub();
     const host = await mountShell(hub);
     await hub.resolve("chat_list", undefined, { chats: [row("a")], next: "c2" });
+    // S10 T3 (Tester #80): no page while the folder chats are asked for
+    expect(host.querySelector<HTMLButtonElement>("nav button.more")!.disabled).toBe(true);
+    await click(host.querySelector("nav button.more"));
+    expect(hub.count("chat_list")).toBe(1);
+    await hub.resolve("chat_folders", undefined, { chats: [], partial: false });
+    expect(host.querySelector<HTMLButtonElement>("nav button.more")!.disabled).toBe(false);
     await click(host.querySelector("nav button.more"));
     expect(hub.calls.at(-1)).toEqual(["chat_list", { cursor: "c2" }]);
     await hub.resolve("chat_list", undefined, { chats: [row("b", 3)], next: null });
@@ -1195,6 +1201,8 @@ describe("saved folder chats (S10)", () => {
     await click(host.querySelector(".folders-short button"));
     await hub.resolve("chat_folders", undefined, { chats: [], partial: false });
     expect(host.querySelector(".folders-short")).toBeNull();
+    ({ hub, host } = await shell([], { chats: [], partial: true }));
+    expect(notes(host)).toEqual([T.list.foldersPartial + T.error.retry]); // not "No saved chats yet" too (Tester #80)
     ({ hub, host } = await shell([row("a", 0)], null));
     await hub.reject("chat_folders", undefined, "unsafe");
     expect(host.querySelector(".folders-short")).toBeNull();

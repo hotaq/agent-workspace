@@ -53,6 +53,7 @@ pub const ERROR: &str = "chat://error";
 pub const ACTIVITY: &str = "chat://activity";
 pub const APPROVAL: &str = "chat://approval";
 pub const APPROVAL_CLOSED: &str = "chat://approval-closed";
+pub const FOLDER_RESTARTED: &str = "chat://folder-restarted";
 
 /// One step of a folder chat's turn (`chat://activity`)
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -500,7 +501,7 @@ impl Chats {
     /// Runs the reserved `turn` in `entry`, for a command that came in at `since` (blocking)
     #[cfg(test)]
     fn run(&self, entry: &Entry, since: u64, turn: &TurnGuard, text: &str, on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
-        self.run_folder(entry, since, turn, 0, text, on_piece, |_| {}, |_| {})
+        self.run_folder(entry, since, turn, 0, text, on_piece, |_| {}, |_| {}, || {})
     }
 
     /// [`Chats::run`] that also passes a folder chat's activity and cards on (`label`: the `chat_send` turn). Every
@@ -516,14 +517,19 @@ impl Chats {
         on_piece: impl FnMut(&Piece),
         on_activity: impl FnMut(Activity),
         mut on_card: impl FnMut(Card),
+        on_restart: impl FnOnce(),
     ) -> Result<Vec<String>, CodexError> {
         if self.epoch() != since {
             return Err(CodexError::Closed); // came in before a close (checked again when its conversation is found)
         }
+        let previous = entry.folder.as_ref().and_then(|_| entry.live());
         let conv = self.conversation(entry, since)?;
         let (Some(approvals), Some(ws)) = (entry.approvals(), self.workspace.as_ref()) else {
             return conv.run(turn, text, on_piece);
         };
+        if !previous.is_some_and(|old| Arc::ptr_eq(&old, &conv)) {
+            on_restart(); // the replacement can report its MCP state before this turn ends
+        }
         // the turn's file changes by item id: an apply_patch approval shows the real diff of its item (rule 4)
         let items: RefCell<HashMap<String, Value>> = RefCell::default();
         let on_activity = RefCell::new(on_activity);
@@ -980,6 +986,7 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
                 |p| drop(app.emit(PIECE, PiecePayload { chat: chat.clone(), turn, item: p.item.clone(), text: p.text.clone() })),
                 |activity| drop(app.emit(ACTIVITY, ActivityPayload { chat: chat.clone(), turn, activity })),
                 |card| drop(app.emit(APPROVAL, card)),
+                || drop(app.emit(FOLDER_RESTARTED, serde_json::json!({ "chat": chat }))),
             )
         });
         let result = result.map(|parts| Answer::new(turn, parts));
@@ -1126,7 +1133,7 @@ mod tests {
             let app = make(&data).build(mock_context(noop_assets())).unwrap();
             let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
             let events: Events = Default::default();
-            for name in [PIECE, DONE, ERROR, ACTIVITY, APPROVAL, APPROVAL_CLOSED] {
+            for name in [PIECE, DONE, ERROR, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED] {
                 let events = events.clone();
                 app.listen_any(name, move |e| events.lock().unwrap().push((name, serde_json::from_str(e.payload()).unwrap())));
             }
@@ -2341,6 +2348,22 @@ mod tests {
                 json!({ "chat": chat, "turn": 1, "item": "blocked-2", "kind": "blocked", "phase": "completed", "status": "declined", "detail": { "path": missing, "access": "write", "why": "no_folder" } }),
             ]
         );
+    }
+
+    #[test]
+    fn folder_restart_event_is_sent_for_the_replacement_and_only_that_chat() {
+        let hub = HubFake::new("ok", (0, 0), &[]);
+        let folder = crate::testkit::FolderFake::new("ok");
+        let t = TestApp::folder(&hub.program(), &folder.program(), SHORT);
+        let made = t.call("chat_new", json!({ "folder": t.project() })).unwrap();
+        let chat = made["chat"].as_str().unwrap();
+        t.call("chat_send", json!({ "chat": chat, "text": "first" })).unwrap();
+        assert!(events_named(&t, FOLDER_RESTARTED).is_empty());
+        t.call("chat_release", json!({ "chat": chat })).unwrap();
+        t.call("chat_send", json!({ "chat": chat, "text": "after release" })).unwrap();
+        assert_eq!(events_named(&t, FOLDER_RESTARTED), vec![json!({ "chat": chat })]);
+        t.call("chat_send", json!({ "chat": chat, "text": "same process" })).unwrap();
+        assert_eq!(events_named(&t, FOLDER_RESTARTED).len(), 1);
     }
 
     #[test]

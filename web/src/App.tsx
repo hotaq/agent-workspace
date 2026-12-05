@@ -8,7 +8,7 @@ import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxSt
 import { Mark } from "./Brand.tsx";
 import { ReplyActions } from "./Copy.tsx";
 import { Markdown, plainText } from "./markdown.tsx";
-import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Granted, type LogHow, type Row, type TurnEnd, ACTIVITY, APPROVAL, APPROVAL_CLOSED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, grantedHow, logLine, refusedText } from "./folder.ts";
+import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Granted, type LogHow, type Row, type TurnEnd, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, grantedHow, logLine, refusedText } from "./folder.ts";
 import { Steps } from "./Steps.tsx";
 import { AskCard } from "./AskCard.tsx";
 import { FolderChip, type FolderPick } from "./FolderChip.tsx";
@@ -140,7 +140,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const [knownFolder, setKnownFolder] = useState<string | null>(null);
   const [folderErr, setFolderErr] = useState<string | null>(null);
   const [refolding, setRefolding] = useState(false);
-  /** S10 PR 4: changes when an MCP card closed, so the MCP servers are asked again */
+  /** Changes when the folder process restarts, a turn ends, or an MCP card closes. */
   const [mcpTick, setMcpTick] = useState(0);
   const refoldingRef = useRef(false);
   const mcp = useMcpServers(api, folder !== null && (phase === "ready" || phase === "working") && !refolding ? folder : null, mcpTick);
@@ -680,6 +680,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     on<ActivityPayload>(ACTIVITY, (p) => latest.current.onActivity(p));
     on<Card>(APPROVAL, (p) => latest.current.onCard(p));
     on<ClosedPayload>(APPROVAL_CLOSED, (p) => latest.current.onCardClosed(p));
+    on<{ chat: string }>(FOLDER_RESTARTED, () => setMcpTick((n) => n + 1));
     const keep = boxState;
     const onHide = () => {
       closing.current = true;

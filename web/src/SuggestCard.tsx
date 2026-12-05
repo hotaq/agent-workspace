@@ -51,7 +51,8 @@ export function SuggestCard({ s, more, focus, onSave, onEnd }: {
   useEffect(() => {
     const btn = dismiss.current;
     if (!focus || !btn) return;
-    // into view first, above the box (the chat may not follow the end, or the card is under a long answer; Tester #94, 3)
+    // `focus` only while the chat follows its end (FLOW 6): into view first, above the box (Tester #94, 3). Reading
+    // further up, the card just comes: no scroll, no focus move, until you go to it
     btn.closest(".ask-card")?.scrollIntoView?.({ block: "nearest" });
     btn.scrollIntoView?.({ block: "nearest" });
     return focusWithDeferredRing(btn);

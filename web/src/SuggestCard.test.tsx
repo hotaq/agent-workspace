@@ -334,7 +334,13 @@ describe("S11 suggestion card", () => {
     await tauri.emit(SUGGESTION, sug("b", "late one", 1)); // offered just before Rust let it go
     await show(false);
     await tauri.emit(SUGGESTION, sug("a", "one", 1));
+    await tauri.emit(SUGGESTION, sug("z", "never seen, from before the release", 1)); // FLOW 6: stale by its turn
     expect(card()).toBeNull();
     expect(tauri.count("memory_suggestion_dismiss")).toBe(0);
+    // a turn after it came back offers cards again
+    await send("next question");
+    await tauri.emit(SUGGESTION, sug("n", "new one"));
+    await tauri.resolve("chat_send", "Done again.");
+    expect(card()!.querySelector("q")!.textContent).toBe("new one");
   });
 });

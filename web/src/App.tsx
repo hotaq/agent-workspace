@@ -212,6 +212,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const sugsDone = useRef(new Set<string>());
   const releasedRef = useRef(released);
   releasedRef.current = released;
+  /** S11: the last Rust turn when the chat was let go: a suggestion from it or before is stale (Rust dropped it) */
+  const staleUpTo = useRef(0);
   /** The running turn showed a step (Codex took the turn) */
   const tookTurn = useRef(false);
   const folderRef = useRef<string | null>(null);
@@ -516,7 +518,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const onSuggestion = (p: Suggestion) => {
     if (typeof p?.suggestionId !== "string" || typeof p.text !== "string" || typeof p.turn !== "number") return;
     if (sugsDone.current.has(p.suggestionId) || sugsRef.current.some((x) => x.suggestionId === p.suggestionId)) return;
-    if (releasedRef.current) return; // the chat was let go in Codex: Rust dropped it already (Tester #94, 5)
+    // the chat was let go in Codex, or it is from a turn before that: Rust dropped it already (Tester #94, 5; FLOW 6)
+    if (releasedRef.current || p.turn <= staleUpTo.current) return;
     setSugs((xs) => [...xs, p]);
   };
   /** S11: a card ended: it leaves its line; focus goes to the next card's Dismiss, or the box, if it was in the card */
@@ -542,7 +545,9 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   };
   // S11: let go in Codex (hidden and idle): its cards closed there, so they close here too and never come back
   useEffect(() => {
-    if (released) endAllSuggestions("gone");
+    if (!released) return;
+    staleUpTo.current = Math.max(staleUpTo.current, ...turnsRef.current.map((t) => t.rustTurn ?? 0));
+    endAllSuggestions("gone");
   }, [released]); // eslint-disable-line react-hooks/exhaustive-deps -- once each time it is let go
 
   const onPiece = (p: PiecePayload) => {
@@ -1024,6 +1029,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
             {turns.map((t, i) => (
               <TurnView key={t.id} turn={t} latest={i === turns.length - 1} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} folder={folderName} folderPath={folder} focusCard={focusCard} onAnswer={onAnswer}
                 sug={top !== undefined && t.rustTurn === top.turn ? top : undefined} sugMore={top !== undefined && t.rustTurn === top.turn ? sugs.length - 1 : 0}
+                sugFocus={top !== undefined && t.rustTurn === top.turn && focusCard && follow}
                 sugLines={t.rustTurn === undefined ? NONE : linesOf.get(t.rustTurn) ?? NONE} onSaveSuggestion={onSaveSuggestion} onEndSuggestion={onEndSuggestion} />
             ))}
             {phase === "starting" && <p className="after starting">{restartingText(now - startedAt)}</p>}
@@ -1110,7 +1116,7 @@ const NONE: never[] = [];
 
 /** One turn. Memoized: a piece re-renders only the running turn, not the whole list. */
 
-const TurnView = memo(function TurnView({ turn: t, latest, now, canAct, onAct, onOpen, folder = "", folderPath = null, focusCard = false, onAnswer, sug, sugMore = 0, sugLines = NONE, onSaveSuggestion, onEndSuggestion }: { turn: Turn; latest: boolean; now: number; canAct: boolean; onAct: (t: Turn) => void; onOpen: (url: string) => void; folder?: string; folderPath?: string | null; focusCard?: boolean; onAnswer?: (id: number, c: Card, how: CardAnswerHow) => void; sug?: Suggestion; sugMore?: number; sugLines?: SugLine[]; onSaveSuggestion?: (p: Suggestion, text?: string) => Promise<unknown>; onEndSuggestion?: (p: Suggestion, how: SuggestionEnd) => void }) {
+const TurnView = memo(function TurnView({ turn: t, latest, now, canAct, onAct, onOpen, folder = "", folderPath = null, focusCard = false, onAnswer, sug, sugMore = 0, sugFocus = false, sugLines = NONE, onSaveSuggestion, onEndSuggestion }: { turn: Turn; latest: boolean; now: number; canAct: boolean; onAct: (t: Turn) => void; onOpen: (url: string) => void; folder?: string; folderPath?: string | null; focusCard?: boolean; onAnswer?: (id: number, c: Card, how: CardAnswerHow) => void; sug?: Suggestion; sugMore?: number; sugFocus?: boolean; sugLines?: SugLine[]; onSaveSuggestion?: (p: Suggestion, text?: string) => Promise<unknown>; onEndSuggestion?: (p: Suggestion, how: SuggestionEnd) => void }) {
   const streaming = t.state === "stream";
   const text = answerText(t.segs); // the reply actions copy Codex's text only, not your steers
   const actions = (t.state === "done" || t.state === "stopped") && text !== "";
@@ -1157,7 +1163,7 @@ const TurnView = memo(function TurnView({ turn: t, latest, now, canAct, onAct, o
           {/* S11: after the reply, the lines of answered suggestions, then the one that waits (one at a time in the chat) */}
           {sugLines.map((l) => <p key={l.id} className="after" role="status">{T.memo[l.how]}</p>)}
           {sug && (
-            <SuggestCard key={sug.suggestionId} s={sug} more={sugMore} focus={focusCard} onSave={(text) => onSaveSuggestion!(sug, text)} onEnd={(how) => onEndSuggestion?.(sug, how)} />
+            <SuggestCard key={sug.suggestionId} s={sug} more={sugMore} focus={sugFocus} onSave={(text) => onSaveSuggestion!(sug, text)} onEnd={(how) => onEndSuggestion?.(sug, how)} />
           )}
         </div>
         {actions && <ReplyActions text={() => shownText(t.segs)} markdown={text} />}

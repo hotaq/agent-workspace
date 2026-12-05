@@ -124,7 +124,32 @@ for (const width of [1200, 420]) {
 
 // Tester #94 round 1: blocks 3, 6 and 2 in the real page
 for (const width of [1200, 420]) {
-  test(`at ${width}×480 a card after a long answer (the chat at its end): Dismiss is in view above the box before it gets focus`, async ({ page }) => {
+  test(`at ${width}×480 Follow off (reading above) when a card comes: the reading position and focus stay (FLOW 6)`, async ({ page }) => {
+    await fakeTauri(page);
+    await page.setViewportSize({ width, height: 480 });
+    await page.goto("/");
+    await settle(page, "chat_list", true, { chats: [], next: null });
+    await settle(page, "chat_new", true, { chat: "c1", folder: DIR });
+    const box = page.locator(`${pane} textarea`);
+    await box.fill("Explain the seed script");
+    await box.press("Enter");
+    const long = Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1}: the seed script reads fixtures/demo.json and writes 20 sample rows.`).join("\n\n");
+    await settle(page, "chat_send", true, { turn: 1, text: long, parts: [long] });
+    await expect(page.locator(`${pane} header .status`)).toHaveText("Codex · Ready");
+    const main = page.locator(`${pane} main`);
+    await main.evaluate((m) => { m.scrollTop = 145; m.dispatchEvent(new Event("scroll")); });
+    expect(await main.evaluate((m) => m.scrollHeight - m.scrollTop - m.clientHeight)).toBeGreaterThan(48); // Follow off (FOLLOW_PX)
+    const before = await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 60));
+    await emit(page, "chat://suggestion", { chat: "c1", turn: 1, suggestionId: "s0", text: LONGEST, folder: "demo-app" });
+    const card = page.locator(`${pane} [data-testid=suggest-card]`);
+    await expect(card).toHaveCount(1);
+    await page.waitForTimeout(300); // a scroll or focus move would have happened by now
+    expect(await main.evaluate((m) => m.scrollTop)).toBe(145);
+    await expect(card.getByRole("button", { name: "Dismiss" })).not.toBeFocused();
+    expect(await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 60))).toBe(before);
+  });
+
+  test(`at ${width}×480 a card after a long answer (Follow on: the chat at its end): Dismiss is in view above the box before it gets focus`, async ({ page }) => {
     await fakeTauri(page);
     await page.setViewportSize({ width, height: 480 });
     await page.goto("/");

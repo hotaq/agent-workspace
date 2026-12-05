@@ -18,6 +18,7 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 | Small fixes | Follow-ups after S5–S7 (no story) | done | UX/UI, Dev 2 | #42, #43, #44, #45, #47 | 2026-12-03 |
 | [S8](stories/S8-saved-chats.md) | Saved chats you can open again | done | Dev 2, then UX/UI | #48, #50 (probes), #49, #51, #52 (story), #53 (code) | 2026-12-04 |
 | [S9](stories/S9-search.md) | Search chats, bottom bar, English UI, design system B, title bar | done | Dev 2, UX/UI, Dev | #58, #59, #61, #63, #60, #69 | 2026-12-05 |
+| [S10](stories/S10-work-folder.md) | Codex works in a folder you pick | done | Engineering Lead, Dev 2, Dev, UX/UI | #65, #66, #68 (plan and probes), #67 (folder checks), #72, #75 (engine), #76 (screens), #80 (history and MCP) | 2026-12-05 |
 
 ## Waiting on the owner
 - Nothing.
@@ -61,3 +62,4 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 - 2026-12-03: S8 code PR #53 opened (S8 → review).
 - 2026-12-04: Security and Tester passed at 3ef3b02; owner approved the real-run screenshots. PR #53 merged (S8 → done). Styling of the list and drawer goes to UX/UI in the next PR. Retro: `retro/2026-12-04-s8-saved-chats.md`.
 - 2026-12-05: S9 done: search (#61), system B (#63), title bar (#60), sticky-top test (#69). S10 story + Security rules (#65, #66), folder checks (#67) merged; S10 probes in #68. Retro: `retro/2026-12-05-s9-search.md`.
+- 2026-12-05: S10 done after #80 merged. Open follow-ups are in the [story](stories/S10-work-folder.md#open-follow-ups). [Retro](retro/2026-12-05-s10-work-folder.md).

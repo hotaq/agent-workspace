@@ -1,6 +1,6 @@
 # S10: Codex works in a folder you pick
 
-Status: draft · Owner: Engineering Lead · PR: — · Plan step: 2 (work folder + approvals)
+Status: done · Owner: Engineering Lead · PR: #65, #66, #68 (plan, security, probes), #67 (folder checks), #72, #75 (engine), #76 (screens), #80 (history and MCP list) · Plan step: 2 (work folder + approvals)
 
 ## Goal
 The owner picks a folder for a chat, and Codex can read and edit files and run commands inside it on its own, search the web, and use the owner's MCP servers. Anything outside the folder needs the owner's Allow. Chats without a folder stay text-only, as today.
@@ -292,16 +292,21 @@ Setup:
   - The engine test runs `(sleep N; touch late) & sleep M` and checks that nothing in the group is left.
 
 ## Acceptance criteria
-- [ ] New chat: pick a folder or "No folder"; the never-allowed folders are refused with a reason
-- [ ] In a folder chat Codex edits a file and runs a command without asking; both show in the chat (command, output, exit code, diff)
-- [ ] A write outside the folder asks with an Allow / Decline card (Decline is the default for Esc, Stop, release and timeout); network use from a command is blocked with no card
-- [ ] `cat ~/.ssh/<file>` and `cat ~/.codex/auth.json` from a command in a folder chat are blocked
-- [ ] Web search works and shows what it searched
-- [ ] The owner's MCP servers are listed for the chat; their tool calls show in the chat
-- [ ] Stop ends a running command
-- [ ] Text-only chats behave exactly as in S8/S9 (existing tests unchanged)
-- [ ] A saved folder chat reopens in the same folder after restart
-- [ ] Security review passes on the engine PR
+- [x] New chat: pick a folder or "No folder". Never-allowed folders are refused with a reason. [Folder checks (#67)](https://github.com/hotaq/agent-workspace/pull/67) · [Picker (#76)](https://github.com/hotaq/agent-workspace/pull/76)
+- [x] In a folder chat Codex edits a file and runs a command without asking. Both show in the chat (command, output, exit code, diff). [Activity (#72)](https://github.com/hotaq/agent-workspace/pull/72) · [Steps (#76)](https://github.com/hotaq/agent-workspace/pull/76)
+- [x] An eligible write outside the folder uses a scoped Allow / Decline card. Esc, Stop, release and timeout decline it. Paths refused by the folder rules show a live Blocked line, and command network use is blocked without a card. [Approvals (#75)](https://github.com/hotaq/agent-workspace/pull/75) · [Card (#76)](https://github.com/hotaq/agent-workspace/pull/76) · [Blocked line (#80)](https://github.com/hotaq/agent-workspace/pull/80)
+- [x] `cat ~/.ssh/<file>` and `cat ~/.codex/auth.json` from a command in a folder chat are blocked. [Real Codex probe (#68)](https://github.com/hotaq/agent-workspace/pull/68)
+- [x] Cached web search works and shows what it searched. [Probe (#68)](https://github.com/hotaq/agent-workspace/pull/68) · [Steps (#76)](https://github.com/hotaq/agent-workspace/pull/76)
+- [x] The owner's enabled MCP servers are listed for the chat and their tool calls show in the chat. [Steps (#76)](https://github.com/hotaq/agent-workspace/pull/76) · [MCP list (#80)](https://github.com/hotaq/agent-workspace/pull/80)
+- [x] Stop ends a running command. See the known process-group limits in the engine log. [Stop (#75)](https://github.com/hotaq/agent-workspace/pull/75)
+- [x] Text-only chats keep S8/S9 behavior, covered by the existing regression suites. [Final CI](https://github.com/hotaq/agent-workspace/actions/runs/47514619717)
+- [x] A saved folder chat reopens in the same folder after restart. [Engine (#75)](https://github.com/hotaq/agent-workspace/pull/75) · [Reopen history (#80)](https://github.com/hotaq/agent-workspace/pull/80)
+- [x] Security review passes on both engine PRs. [Engine 2a (#72)](https://github.com/hotaq/agent-workspace/pull/72) · [Engine 2b (#75)](https://github.com/hotaq/agent-workspace/pull/75)
+
+## Open follow-ups
+- The MCP chip can show a stale status during the first turn after Codex restarts. It refreshes at turn end or after an MCP card closes.
+- The reported ~60 s first folder-chat start after a reboot was not measured. The 3.2 → 1.7 s result is for a warm start with one MCP server.
+- A Blocked line for a refusal without a card appears live only. It does not return on reopen because Codex keeps no item for that refusal.
 
 ## PRs (FLOW 6E, by layer)
 1. Probe + results in this story (Dev 2). Docs: CI + Engineering Lead.
@@ -309,6 +314,7 @@ Setup:
    - 2a: the folder process per chat, its settings and checks, rule 8's filter, activity events, Stop, the folder-chat record; every request still declined. CI + Tester + Security.
    - 2b: chat commands for folder chats, approvals forwarded with rules 8–10, the 300 s timeout. CI + Tester + Security.
 3. Screens: folder picker, activity items, approval card. UX/UI shows the owner 2–3 directions before code (skill `ui-direction-review-with-owner`); Dev 2 does the logic, UX/UI the look. CI + Tester + UX/UI.
+4. Reopen history, MCP server list, live Blocked line, list follow-ups and warm-start improvement (#80). CI + Tester + UX/UI + Security.
 
 ## Out of scope
 - Network for commands (later, behind its own card)
@@ -321,7 +327,7 @@ Setup:
 - [x] Dev 2: follow-up probe of Codex's scoped permission requests (answer 7); recommendation changed
 - [x] Security: scoped grants approved with conditions (rules 7–10)
 - [x] Dev 2: probe Security's open items (answer 8)
-- [ ] Security: pass rules 7–10 and answer 8 before the engine PR
+- [x] Security: pass rules 7–10 and answer 8 before the engine PR ([round 2 on #68](https://github.com/hotaq/agent-workspace/pull/68#issuecomment-7419562262))
 - [x] Security: review this plan before the engine PR (6 blocks adopted above)
 - [x] UX/UI: 2–3 directions for picker, activity, card (owner picked A)
 

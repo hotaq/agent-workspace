@@ -9,7 +9,7 @@ import { Chevron, Glyph } from "./icons.tsx";
 
 export type FolderPick = { path: string } | "choose" | null;
 
-export function FolderChip({ folder, known, fixed, busy, error, onPick, after }: {
+export function FolderChip({ folder, known, fixed, busy, error, onPick, onMemory, after }: {
   /** The chat's folder (real path); null: text only */
   folder: string | null;
   /** The folder the menu offers ("last used"): the chat's, or the one it had before No folder */
@@ -21,6 +21,7 @@ export function FolderChip({ folder, known, fixed, busy, error, onPick, after }:
   /** Why the last pick was refused */
   error: string | null;
   onPick: (pick: FolderPick) => void;
+  onMemory?: (folder: string) => void;
   /** S10 PR 4: what follows the chip on its row (the MCP servers chip) */
   after?: React.ReactNode;
 }) {
@@ -119,6 +120,13 @@ export function FolderChip({ folder, known, fixed, busy, error, onPick, after }:
             </span>
             {!on && <span className="ck"><Glyph name="ok" /></span>}
           </button>
+          {folder !== null && onMemory && <>
+            <hr />
+            <button className="mi" type="button" role="menuitem" tabIndex={-1} onClick={() => {
+              setOpen(false);
+              onMemory(folder);
+            }}>Memory for {baseName(folder)}…</button>
+          </>}
         </div>
       )}
       {error && <p className="folder-err" role="alert">{error}</p>}

@@ -32,8 +32,9 @@ pub const SCOPE_BYTES: usize = 8 * 1024;
 pub const CHAT_BYTES: usize = 2 * SCOPE_BYTES;
 /// The whole store on disk (M2)
 pub const STORE_BYTES: u64 = 4 * 1024 * 1024;
-/// A scope file on disk: far above what [`SCOPE_BYTES`] of notes can take (JSON escapes, ids, times)
-const FILE_BYTES: u64 = 128 * 1024;
+/// A scope file on disk. At most one note per byte of text, with room for escaped text, a fixed-width ID,
+/// a 20-digit timestamp and JSON keys per note. The extra 32 KiB covers the escaped scope path and envelope.
+const FILE_BYTES: u64 = (96 * SCOPE_BYTES + 32 * 1024) as u64;
 /// Codex's own instruction file as shown read-only (spec "What Codex sees")
 pub const CODEX_FILE_BYTES: usize = 32 * 1024;
 
@@ -892,34 +893,22 @@ mod tests {
     }
 
     #[test]
-    fn m2_many_short_notes_meet_the_file_cap_before_the_8_kib_meter_and_nothing_breaks() {
-        // ~2,000 one-letter notes reach the 128 KiB file cap long before 8 KiB of text (Tester #91)
+    fn m2_many_short_notes_reach_the_text_meter_before_the_file_cap() {
         let t = Tmp::new();
         let m = t.memory();
-        let mut notes: Vec<Note> = vec![];
-        let size = |n: &[Note]| json!({ "version": 1, "scope": "all", "notes": n }).to_string().len() as u64;
-        while size(&notes) < FILE_BYTES - 200 {
-            notes.push(Note { id: Memory::new_id(&notes), text: "a".into(), updated_at: now_ms() });
-        }
-        m.list(&Scope::All).unwrap();
-        m.write(&Scope::All, &notes).unwrap();
-        let before = std::fs::read(t.0.join("memory/global.json")).unwrap();
-        let mut added = 0;
-        let err = loop {
-            match m.add(&Scope::All, "b") {
-                Ok(_) => added += 1,
-                Err(e) => break e,
-            }
-        };
-        assert!(added < 10, "{added}");
-        assert_eq!(err, MemoryError::ScopeFull, "shown as a full list, not as a broken one");
-        let list = m.list(&Scope::All).unwrap();
-        assert!(list.bytes < SCOPE_BYTES / 2 && list.notes.len() == notes.len() + added, "{} B in {} notes", list.bytes, list.notes.len());
-        assert!(std::fs::metadata(t.0.join("memory/global.json")).unwrap().len() <= FILE_BYTES);
-        assert!(before.len() as u64 <= FILE_BYTES);
-        // at the cap a delete makes room again
-        m.delete(&Scope::All, &list.notes[0].id).unwrap();
-        assert!(m.add(&Scope::All, "b").is_ok());
+        let scope = folder("demo");
+        m.list(&scope).unwrap();
+        // The shortest possible note has the most JSON overhead per byte of text.
+        let notes: Vec<_> = (0..SCOPE_BYTES - 1).map(|i| Note {
+            id: format!("{i:016x}"), text: "\"".into(), updated_at: u64::MAX,
+        }).collect();
+        m.write(&scope, &notes).unwrap();
+        let last = m.add(&scope, "b").unwrap();
+        let list = m.list(&scope).unwrap();
+        assert_eq!((list.bytes, list.limit, list.notes.len()), (SCOPE_BYTES, SCOPE_BYTES, SCOPE_BYTES));
+        assert_eq!(m.add(&scope, "b"), Err(MemoryError::ScopeFull));
+        m.delete(&scope, &last.id).unwrap();
+        assert!(m.restore(&scope, "b", SCOPE_BYTES - 1).is_ok());
     }
 
     #[test]

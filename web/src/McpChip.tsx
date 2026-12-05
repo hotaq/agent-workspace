@@ -109,7 +109,10 @@ export function McpChip({ list }: { list: McpList }) {
         aria-haspopup="dialog"
         aria-expanded={open}
         data-testid="mcp-chip"
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => {
+          btn.current?.focus(); // WebKit doesn't focus a clicked button: Esc and Tab away need it focused (UX/UI, PR 4)
+          setOpen((o) => !o);
+        }}
         onKeyDown={onKey}
         onBlur={() => setOpen(false)}
       >

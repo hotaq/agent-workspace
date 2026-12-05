@@ -788,8 +788,8 @@ describe("the MCP servers chip (S10 PR 4, Tester 8)", () => {
     await send("work");
     await card();
     const b = mcpChip() as HTMLButtonElement;
-    b.focus();
-    await click(b);
+    expect(document.activeElement).not.toBe(b);
+    await click(b); // a click focuses it, as WebKit doesn't (UX/UI, PR 4)
     expect(document.activeElement).toBe(b);
     const esc = await key(b, "Escape");
     expect([list(), esc.defaultPrevented, tauri.count("chat_approve"), tauri.count("chat_stop")]).toEqual([null, true, 0, 0]);

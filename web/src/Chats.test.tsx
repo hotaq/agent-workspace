@@ -494,6 +494,26 @@ describe("the list button and unloading (Tester, #53)", () => {
   });
 });
 
+describe("S11 suggestion cards and letting a chat go (Tester #94, 5)", () => {
+  test("a hidden chat let go in Codex loses its suggestion card (Rust dropped it): back in it, the card does not come back", async () => {
+    const { hub, rowOf, boxOf, pane } = await shell([row("a"), row("b")]);
+    const cardIn = (c: string) => pane(c)!.querySelector('[data-testid="suggest-card"]');
+    await click(rowOf("a"));
+    await hub.resolve("chat_open", "a");
+    await send(boxOf("a"), "q a");
+    await hub.emit("chat://suggestion", { chat: "a", turn: hub.turnOf("a")!, suggestionId: "s1", text: "Use tabs." });
+    await hub.resolve("chat_send", "a", "answer a");
+    expect(cardIn("a")).not.toBeNull();
+    await click(rowOf("b"));
+    await hub.resolve("chat_open", "b");
+    expect(hub.calls.filter(([c, x]) => c === "chat_release" && x?.chat === "a")).toHaveLength(1);
+    await click(rowOf("a"));
+    expect(cardIn("a")).toBeNull();
+    expect([...pane("a")!.querySelectorAll(".codex p.after")].map((p) => p.textContent)).toEqual([T.memo.gone]);
+    expect(hub.count("memory_suggestion_dismiss")).toBe(0); // Rust already dropped it
+  });
+});
+
 describe("a new chat made after it was left (Tester, #53)", () => {
   test("chat_new answers after the owner opened another chat: Codex lets that new chat go at once", async () => {
     const hub = fakeHub();

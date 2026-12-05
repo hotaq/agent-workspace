@@ -98,6 +98,7 @@ code { font: var(--w-bold) var(--text-meta) var(--font-text); background: var(--
 .act:hover { background: var(--primary-hover); }
 .act:active { background: var(--primary-active); }
 .act:disabled { background: transparent; color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--edge); }
+.act[aria-disabled="true"] { background: transparent; color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--edge); cursor: progress; } /* waiting for its result, still focusable */
 
 /* The jump button floats over the end of the text: it takes no space, so the text never moves when it shows */
 footer { position: relative; padding: 0 var(--side) var(--s3); }
@@ -336,6 +337,14 @@ pre.diff .d-at { color: var(--ink-2); }
 .act.quiet { background: transparent; color: var(--ink); border-color: var(--edge); }
 .act.quiet:hover { background: var(--hover-strong); }
 .ask-card > p:is(.ask-note, .ask-more) { margin: var(--s3) 0 0; font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); } /* beats .codex p:last-child (the card sits in .codex) */
+/* S11: the suggestion card (data-kind="memo"): its edit field is the Memory page's .field, with a counter under it */
+.ask-card .field { display: block; width: 100%; margin: 0; padding: var(--s2) var(--s3); border: 0; border-radius: var(--r-action); background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--field-focus); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); resize: none; outline: none; overflow-y: auto; }
+.ask-card .field[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--err); }
+.ask-card p.field-err { margin: var(--s1) 0 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--err); }
+.ask-card p.why + p.field-err { margin: 0 0 var(--s2); }
+.ask-card p.ask-count { margin: var(--s1) 0 var(--s2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.ask-card[data-kind="memo"] .why q { overflow-wrap: anywhere; }
+.ask-card[data-kind="memo"] h2 > span { min-width: 0; overflow-wrap: anywhere; } /* a long folder name with no spaces wraps inside the card (Tester #94, 6) */
 
 /* S10 PR 4: the chat's MCP servers, a second chip after the folder chip (Shared/Transfers/s10-mcp-servers). Names and
    status only (Security rule 5). No servers or still loading: no chip. */
@@ -385,6 +394,8 @@ pre.diff .d-at { color: var(--ink-2); }
 .act.quiet { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--edge); }
 .act.danger { background: transparent; color: var(--err); box-shadow: inset 0 0 0 1px var(--err); }
 .act:is(.quiet, .danger):hover { background: var(--hover-strong); }
+/* a quiet button that can't be pressed now (off, or waiting for its result) looks it: after .act.quiet, which would win (UX/UI #94 round 2) */
+.act.quiet:is(:disabled, [aria-disabled="true"]) { color: var(--ink-2); border-color: var(--rule); box-shadow: inset 0 0 0 1px var(--rule); background: transparent; }
 
 /* the archived chats: one quiet row at the end of the list; their view has "‹ Archived" in the top row */
 .row.archived-row { gap: 0; margin-top: var(--s2); color: var(--ink-2); }

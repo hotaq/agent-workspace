@@ -12,6 +12,7 @@ const GLYPHS = {
   ok: <path d="M3 8.5l3.2 3.2L13 4.8" {...line} strokeWidth={1.5} />,
   no: <><circle cx="8" cy="8" r="6" {...line} /><path d="M3.8 12.2l8.4-8.4" {...line} /></>,
   folder: <path d="M1.75 4.25v8.5h12.5v-7H7.6L6.1 4.25z" {...line} />,
+  note: <><path d="M3.5 2h6l3 3v9h-9z" {...line} /><path d="M5.5 7.5h5M5.5 10h5" {...line} strokeWidth={1.2} /></>,
 } satisfies Record<string, ReactNode>;
 export type GlyphName = keyof typeof GLYPHS;
 

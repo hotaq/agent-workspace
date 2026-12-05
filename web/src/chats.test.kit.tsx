@@ -23,6 +23,8 @@ export function fakeHub() {
   const calls: [string, Record<string, unknown> | undefined][] = [];
   const pending: Call[] = [];
   const handlers = new Set<(e: { payload: unknown }) => void>();
+  /** listeners of other events (S11 `chat://suggestion`), by name */
+  const others = new Map<string, Set<(e: { payload: unknown }) => void>>();
   const turns = new Map<string, number>();
   /** chat_send calls per chat so far (what Rust's `lastTurn` would say) */
   const turnsOf = (chat: string) => turns.get(chat) ?? 0;
@@ -43,8 +45,12 @@ export function fakeHub() {
       return new Promise<T>((resolve, reject) => pending.push({ cmd, args: args ?? {}, resolve: resolve as (v: unknown) => void, reject, turn }));
     },
     listen: async (event, handler) => {
-      if (event !== PIECE) return () => {};
       const h = handler as (e: { payload: unknown }) => void;
+      if (event !== PIECE) {
+        const set = others.get(event) ?? others.set(event, new Set()).get(event)!;
+        set.add(h);
+        return () => set.delete(h);
+      }
       handlers.add(h);
       return () => handlers.delete(h);
     },
@@ -80,6 +86,7 @@ export function fakeHub() {
       await act(async () => p.reject(err(kind, p.turn === undefined ? extra : { ...extra, turn: p.turn, chat })));
     },
     piece: async (payload: Record<string, unknown>) => act(async () => handlers.forEach((h) => h({ payload }))),
+    emit: async (event: string, payload: Record<string, unknown>) => act(async () => others.get(event)?.forEach((h) => h({ payload }))),
   };
 }
 export type Hub = ReturnType<typeof fakeHub>;

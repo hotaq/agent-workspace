@@ -109,6 +109,14 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
         await measureMotion(page, [chev], () => summary.click(), reduced);
       });
       await test.step("The card comes, then turns into its line", async () => {
+        // The first card of a page is not measured: on CI's Linux WebKit its first paint took 183 ms (one frame for the
+        // whole fade, twice in a row) while the drawer and menu kept <40 ms gaps, and a Mac paints it in 16 ms frames.
+        // So one card comes and goes first; the measured one is a later card, as most cards in a chat are.
+        await emit(page, "chat://approval", { chat: "c1", turn: 1, nonce: "n0", expiresInMs: 300000, kind: "files", reason: null, paths: [{ path: "/Users/x/Projects/shared-config/a.json", access: "read" }] });
+        await expect(page.getByRole("alertdialog")).toBeVisible();
+        await page.keyboard.press("Escape");
+        await settle(page, "chat_approve", true, null);
+        await expect(page.getByRole("alertdialog")).toHaveCount(0);
         await measureMotion(page, [{ selector: ".ask-card", token: "--t-move" }],
           () => emit(page, "chat://approval", { chat: "c1", turn: 1, nonce: "n1", expiresInMs: 300000, kind: "mcp", server: "github", tool: "create_issue", arguments: "{}" }), reduced);
         await measureMotion(page, [{ selector: ".step.answered", token: "--t-fast" }], () => page.keyboard.press("Escape"), reduced);

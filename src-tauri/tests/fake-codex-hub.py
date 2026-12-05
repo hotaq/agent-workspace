@@ -20,7 +20,8 @@ saves the thread and its turn but never answers turn/start; a steer with "unseen
 (the process answers nothing more for that request), "crash" kills the process after
 two pieces; anything else answers in 5 pieces. Several turns run at once and their pieces are sent round robin.
 
-FAKE_MODE: ok | unsafe_resume (resume answers approval "on-request") | list_fail (page 2 of thread/list fails).
+FAKE_MODE: ok | unsafe_resume (resume answers approval "on-request") | list_fail (page 2 of thread/list fails) |
+list_slow (pages after the first answer after 8 s).
 FAKE_STORE: the JSON file holding the saved threads; FAKE_SEED="<ours>,<cli>" fills an empty store with that many
 threads in this folder and in another folder; FAKE_MISSING="<i>,…" marks seeded threads whose file is gone. FAKE_LOG: every method received is appended, one per line.
 FAKE_PID_FILE: this process id and its folder are appended, as in fake-codex.py.
@@ -216,6 +217,8 @@ def handle(req):
         cwds = [cwds] if isinstance(cwds, str) else cwds
         if mode == "list_fail" and p.get("cursor"):
             return error(req, -32603, "list failed")
+        if mode == "list_slow" and p.get("cursor"):
+            time.sleep(8)
         items = sorted((t for t in saved.values() if not t["missing"] and (cwds is None or t["cwd"] in cwds)),
                        key=lambda t: t["createdAt"], reverse=True)
         rest, nxt = page(items, p.get("cursor"), p.get("limit"))

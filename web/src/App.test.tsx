@@ -119,7 +119,7 @@ afterEach(async () => {
 describe("start", () => {
   test("starting: listens for pieces first, then chat_start; the box waits", async () => {
     await mount();
-    expect(tauri.listened).toEqual([PIECE]); // only pieces: done/error repeat the chat_send promise
+    expect(tauri.listened).toEqual([PIECE, "chat://activity", "chat://approval", "chat://approval-closed"]); // pieces first, then S10's steps and cards; done/error repeat the chat_send promise
     expect(tauri.calls).toEqual([["chat_start", undefined]]);
     expect(status()).toBe(`Codex · ${T.status.starting}`);
     expect($("main h2")!.textContent).toBe(T.startingTitle);
@@ -607,7 +607,7 @@ describe("helpers and style rules", () => {
 
   test("colors, fonts and sizes live only in tokens.css (a theme changes one file)", () => {
     const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
-    for (const f of ["./app.css", "./App.tsx", "./Brand.tsx"]) {
+    for (const f of ["./app.css", "./App.tsx", "./Brand.tsx", "./icons.tsx", "./Steps.tsx", "./AskCard.tsx", "./FolderChip.tsx"]) {
       const src = read(f);
       expect(src, f).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
       expect(src, f).not.toMatch(/Noto|Oswald|Plex|system-ui|sans-serif/);
@@ -620,6 +620,9 @@ describe("helpers and style rules", () => {
     const css = read("./app.css"); // the brand face is only the header's name
     expect(css.match(/var\(--font-name\)/g)).toHaveLength(1);
     expect(css).toMatch(/header h1 \{[^}]*var\(--font-name\)/);
+    // S10 card (owner, #76): 28 px buttons, 8 px under "Codex says" (p.why beats .codex p:last-child, which had made it 0)
+    expect(css).toMatch(/\n\.ask-card \.act \{ min-height: var\(--control-small\);/);
+    expect(css).toMatch(/\n\.ask-card p\.why \{ margin: 0 0 var\(--s2\);/);
   });
 
   test("the header shows the brand: the Pylon mark (decorative, 16 px) and the name Thoth in the brand face only", async () => {

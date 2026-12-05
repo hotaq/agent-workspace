@@ -604,6 +604,22 @@ pub fn plain(text: &str) -> String {
     out
 }
 
+/// [`plain`] of the end of `text`, and whether it was cut: a long command output keeps its last
+/// [`MAX_ACTIVITY_TEXT`] (from a line start when one is near). The flag says so, not a mark in the text, as an output
+/// may start with "…" itself (Tester #76: the end of an output is what you read)
+pub fn plain_tail(text: &str) -> (String, bool) {
+    if text.len() <= MAX_ACTIVITY_TEXT {
+        return (plain(text), false);
+    }
+    let mut at = text.len() - MAX_ACTIVITY_TEXT + 1;
+    while !text.is_char_boundary(at) {
+        at += 1;
+    }
+    let tail = &text[at..];
+    let tail = tail.find('\n').filter(|&n| n < 4096).map_or(tail, |n| &tail[n + 1..]);
+    (plain(tail), true)
+}
+
 fn text_of(v: &Value) -> Value {
     v.as_str().map_or(Value::Null, |s| json!(plain(s)))
 }
@@ -626,10 +642,14 @@ impl Activity {
         };
         let it = &p["item"];
         let (kind, detail) = match it["type"].as_str()? {
-            "commandExecution" => (
-                "command",
-                json!({ "command": text_of(&it["command"]), "cwd": text_of(&it["cwd"]), "exitCode": it["exitCode"], "durationMs": it["durationMs"], "output": text_of(&it["aggregatedOutput"]) }),
-            ),
+            "commandExecution" => {
+                // `outputCut`: `output` is only the end of it (the screen joins it to the pieces it streamed)
+                let (output, cut) = it["aggregatedOutput"].as_str().map_or((Value::Null, false), |s| {
+                    let (tail, cut) = plain_tail(s);
+                    (json!(tail), cut)
+                });
+                ("command", json!({ "command": text_of(&it["command"]), "cwd": text_of(&it["cwd"]), "exitCode": it["exitCode"], "durationMs": it["durationMs"], "output": output, "outputCut": cut }))
+            }
             "fileChange" => {
                 let changes: Vec<Value> = it["changes"].as_array().into_iter().flatten()
                     .map(|c| json!({ "path": text_of(&c["path"]), "kind": c["kind"]["type"].as_str().map(plain), "diff": text_of(&c["diff"]) }))
@@ -637,10 +657,14 @@ impl Activity {
                 ("fileChange", json!({ "changes": changes }))
             }
             "webSearch" => {
-                let results: Vec<Value> = it["results"].as_array().into_iter().flatten()
-                    .map(|r| json!({ "title": text_of(&r["title"]), "url": text_of(&r["url"]) }))
-                    .collect();
-                ("webSearch", json!({ "query": text_of(&it["query"]), "results": results }))
+                // `results` comes only from a standalone search (Codex 0.169.0 schema: optional, often null); the
+                // `action` says what was done: search, openPage or findInPage (with its URL)
+                let results = it["results"].as_array().map(|all| {
+                    all.iter().map(|r| json!({ "title": text_of(&r["title"]), "url": text_of(&r["url"]) })).collect::<Vec<Value>>()
+                });
+                let a = &it["action"];
+                let action = if a.is_object() { json!({ "type": text_of(&a["type"]), "url": text_of(&a["url"]), "pattern": text_of(&a["pattern"]) }) } else { Value::Null };
+                ("webSearch", json!({ "query": text_of(&it["query"]), "results": results, "action": action }))
             }
             "mcpToolCall" => {
                 let result: Vec<Value> = it["result"]["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "text").map(|c| text_of(&c["text"])).collect();
@@ -1537,6 +1561,12 @@ mod tests {
     fn escapes_and_control_characters_are_removed() {
         assert_eq!(plain("\u{1b}[31mred\u{1b}[0m ok\u{7}\r\n\u{1b}]8;;https://x\u{1b}\\link\u{1b}]8;;\u{7}\ttab\u{9b}2Jz"), "red ok\nlink\ttabz");
         assert_eq!(plain("a\u{202E}fdp.exe\u{202C}\u{2066}b\u{2069}\u{200F}c\u{61C}ไทย 👍🏽"), "afdp.exebcไทย 👍🏽", "bidirectional controls go");
+        // a long output keeps its end, from a line start (Tester #76)
+        let out = format!("first\n{}\nlast line\n", "x".repeat(MAX_ACTIVITY_TEXT));
+        let (tail, cut) = plain_tail(&out);
+        assert!(cut && tail.ends_with("last line\n") && !tail.contains("first") && tail.len() <= MAX_ACTIVITY_TEXT, "{}", tail.len());
+        assert_eq!(plain_tail("short\u{1b}[0m"), ("short".into(), false));
+        assert_eq!(plain_tail("…an output that starts so"), ("…an output that starts so".into(), false), "only the flag says cut");
         let long = "é".repeat(MAX_ACTIVITY_TEXT);
         let cut = plain(&long);
         assert!(cut.len() <= MAX_ACTIVITY_TEXT + 3 && cut.ends_with('…'));
@@ -1548,7 +1578,7 @@ mod tests {
             "type": "commandExecution", "id": "c1", "status": "failed", "command": "/bin/zsh -c 'ls'", "cwd": "/p",
             "exitCode": 3, "durationMs": 12, "aggregatedOutput": "\u{1b}[1mhi\u{1b}[0m", "processId": "x" } } })).unwrap();
         assert_eq!((cmd.kind, cmd.phase, cmd.status.as_deref()), ("command", "completed", Some("failed")));
-        assert_eq!(cmd.detail, json!({ "command": "/bin/zsh -c 'ls'", "cwd": "/p", "exitCode": 3, "durationMs": 12, "output": "hi" }));
+        assert_eq!(cmd.detail, json!({ "command": "/bin/zsh -c 'ls'", "cwd": "/p", "exitCode": 3, "durationMs": 12, "output": "hi", "outputCut": false }));
         let delta = Activity::read(&json!({ "method": "item/commandExecution/outputDelta", "params": { "itemId": "c1", "delta": "a\u{1b}[2Kb" } })).unwrap();
         assert_eq!((delta.phase, delta.detail["delta"].as_str()), ("output", Some("ab")));
         let patch = Activity::read(&json!({ "method": "item/started", "params": { "item": { "type": "fileChange", "id": "f1", "status": "inProgress",
@@ -1556,7 +1586,11 @@ mod tests {
         assert_eq!(patch.detail["changes"][0], json!({ "path": "/p/a", "kind": "add", "diff": "+x" }));
         let web = Activity::read(&json!({ "method": "item/completed", "params": { "item": { "type": "webSearch", "id": "w1", "query": "rust",
             "results": [{ "title": "T", "url": "https://r", "snippet": "s" }] } } })).unwrap();
-        assert_eq!(web.detail, json!({ "query": "rust", "results": [{ "title": "T", "url": "https://r" }] }));
+        assert_eq!(web.detail, json!({ "query": "rust", "results": [{ "title": "T", "url": "https://r" }], "action": null }));
+        // no `results` (most searches): null, not an empty list; an opened page keeps its URL
+        let page = Activity::read(&json!({ "method": "item/completed", "params": { "item": { "type": "webSearch", "id": "w2", "query": "",
+            "action": { "type": "openPage", "url": "https://www.iana.org/\u{1b}[31m" } } } })).unwrap();
+        assert_eq!(page.detail, json!({ "query": "", "results": null, "action": { "type": "openPage", "url": "https://www.iana.org/", "pattern": null } }));
         let mcp = Activity::read(&json!({ "method": "item/completed", "params": { "item": { "type": "mcpToolCall", "id": "m1", "status": "completed",
             "server": "s", "tool": "echo", "arguments": { "text": "hi" }, "result": { "content": [{ "type": "text", "text": "echo: hi" }] } } } })).unwrap();
         assert_eq!(mcp.detail["result"], json!(["echo: hi"]));

@@ -3,14 +3,21 @@
 import type { Page } from "@playwright/test";
 
 type Pending = { cmd: string; args: unknown; resolve: (v: unknown) => void; reject: (e: unknown) => void };
-type Fake = { pending: Pending[]; settle: (cmd: string, ok: boolean, value: unknown) => boolean };
+type Fake = { pending: Pending[]; settle: (cmd: string, ok: boolean, value: unknown) => boolean; emit: (event: string, payload: unknown) => number };
 
 function install() {
   const callbacks = new Map<number, unknown>();
   let next = 1;
   const pending: Pending[] = [];
+  /** `listen` calls: the event and the callback id `@tauri-apps/api` gave its handler */
+  const listeners: { event: string; handler: number }[] = [];
   const fake: Fake = {
     pending,
+    emit(event, payload) {
+      const to = listeners.filter((l) => l.event === event && callbacks.has(l.handler));
+      for (const l of to) (callbacks.get(l.handler) as (e: unknown) => void)({ event, id: 0, payload });
+      return to.length;
+    },
     settle(cmd, ok, value) {
       const at = pending.findIndex((p) => p.cmd === cmd);
       if (at < 0) return false;
@@ -32,6 +39,10 @@ function install() {
         callbacks.delete(id);
       },
       invoke(cmd: string, args: unknown) {
+        if (cmd === "plugin:event|listen") {
+          const a = args as { event: string; handler: number };
+          listeners.push({ event: a.event, handler: a.handler });
+        }
         if (cmd.startsWith("plugin:event|")) return Promise.resolve(next++);
         return new Promise((resolve, reject) => pending.push({ cmd, args, resolve, reject }));
       },
@@ -47,4 +58,16 @@ export async function settle(page: Page, cmd: string, ok: boolean, value: unknow
   await page.waitForFunction((c) => (window as unknown as { __fake: Fake }).__fake.pending.some((p) => p.cmd === c), cmd, { timeout: 5_000 });
   const done = await page.evaluate(([c, o, v]) => (window as unknown as { __fake: Fake }).__fake.settle(c as string, o as boolean, v), [cmd, ok, value] as const);
   if (!done) throw new Error(`no ${cmd} waiting`);
+}
+
+/** Sends a Tauri event to the page's listeners (S10: a folder chat's steps and cards); fails when none listens */
+export async function emit(page: Page, event: string, payload: unknown) {
+  const got = await page.evaluate(([e, p]) => (window as unknown as { __fake: Fake }).__fake.emit(e as string, p), [event, payload] as const);
+  if (got === 0) throw new Error(`no listener for ${event}`);
+}
+
+/** The args of the oldest waiting `cmd` (after it is called) */
+export async function argsOf(page: Page, cmd: string): Promise<unknown> {
+  await page.waitForFunction((c) => (window as unknown as { __fake: Fake }).__fake.pending.some((p) => p.cmd === c), cmd, { timeout: 5_000 });
+  return page.evaluate((c) => (window as unknown as { __fake: Fake }).__fake.pending.find((p) => p.cmd === c)!.args, cmd);
 }

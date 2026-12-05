@@ -3,7 +3,7 @@ import { type GroupKey, T } from "./copy.ts";
 
 /** `chat_*` commands reject with this (S3 `ErrorPayload`); `message` is English for logs and never shown.
  *  `turn` is set when it ended a `chat_send`. */
-export type ErrorPayload = { kind: string; message: string; turn?: number; chat?: string; path?: string };
+export type ErrorPayload = { kind: string; message: string; turn?: number; chat?: string; path?: string; why?: string };
 /** Each `chat_send` gets the next turn number from Rust (1, 2, …); its result and all its events carry it */
 export type PiecePayload = { turn: number; item: string; text: string };
 /** What `chat_send` resolves with: `parts` are the turn's agent messages in order (S7: more than one after a
@@ -95,8 +95,13 @@ const OPEN: Record<string, ErrorCopy> = {
  * The copy for an error kind (copy.ts); `closed` that the app did not cause reads as `process_died`; unknown kinds
  * get the general copy. `opening`: the error came from opening a saved chat.
  */
-export function errorCopy(kind: string, opening = false): ErrorCopy {
+export function errorCopy(kind: string, opening = false, why?: string): ErrorCopy {
   if (opening && Object.hasOwn(OPEN, kind)) return OPEN[kind];
+  // S10: a saved folder chat whose folder is refused now says why (Rust `FolderRefusal::code`); the folder can be fixed
+  if (opening && kind === "folder_refused") {
+    const reason = why !== undefined && Object.hasOwn(T.folder.why, why) ? T.folder.why[why as keyof typeof T.folder.why] : T.folder.why.other;
+    return { title: E.openTitle, body: E.folderRefused(reason), action: "start", label: E.retry };
+  }
   // other kinds (timeout, Codex stopped, …) while opening: the chat is still on this Mac; try again
   if (opening) return { title: E.openTitle, body: OPEN_AGAIN, action: "start", label: E.retry };
   if (kind === "closed") return COPY.process_died;
@@ -175,9 +180,11 @@ export function queueLines(a: QueuePart[], b: QueuePart[]): QueuePart[] {
 }
 
 /** Saved chats (S8) */
-export type ChatRow = { chat: string; title: string; createdAt: number; updatedAt: number };
+/** `folder`: a saved folder chat's folder (S10, from `chat_folders`) */
+export type ChatRow = { chat: string; title: string; createdAt: number; updatedAt: number; folder?: string };
 export type HistoryTurn = { status: string; items: { kind: "user" | "steer" | "answer"; text: string }[] };
-export type Opened = { chat: string; loaded: boolean; turns: HistoryTurn[]; lastTurn: number };
+/** `folder`: a folder chat's folder (S10) */
+export type Opened = { chat: string; loaded: boolean; turns: HistoryTurn[]; lastTurn: number; folder?: string };
 export const NOT_SAVED = T.notSaved;
 export const RESTARTED = T.restarted;
 

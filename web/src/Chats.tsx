@@ -6,6 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { flushSync } from "react-dom";
 import { ChatPane, type Phase } from "./App.tsx";
 import { DRAG } from "./titlebar.ts";
+import { type FolderList, type FolderRow, placeFolderChats } from "./folder.ts";
 import { type Api, type ChatRow, type ErrorPayload, chatGroup, titleOf } from "./chat.ts";
 import { type GroupKey, T } from "./copy.ts";
 import { FAILED_NOTE, LOADING_NOTE, type Paging, fieldKey, noMatchNote, searchKey, searchView, shownTitle, wantsPage } from "./search.ts";
@@ -65,18 +66,34 @@ type Ending = { kind: "done" | "error"; seq: number };
  * The Api one pane sees. `chat_start` makes the chat (`chat_new`) or opens it (`chat_open`); every other command
  * gets `chat`; pieces of other chats are dropped. `chat_close` is the window's, not a pane's (see App).
  */
-export function scopedApi(api: Api, pane: { chat: string | null }, made: (chat: string) => void): Api {
+export function scopedApi(api: Api, pane: { chat: string | null; folder?: string | null }, made: (chat: string, old?: string | null) => void): Api {
+  /** S10 `pane.folder`: unset: the last folder (Rust picks it, if it still passes); null: text only; else that folder */
+  const newArgs = () => (pane.folder === undefined ? { last: true } : pane.folder === null ? undefined : { folder: pane.folder });
   return {
     invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
       if (cmd === "chat_close") return Promise.resolve(undefined as T);
       if (cmd === "chat_start") {
         if (pane.chat !== null) return api.invoke<T>("chat_open", { chat: pane.chat });
-        return api.invoke<{ chat: string }>("chat_new").then((r) => {
+        return api.invoke<{ chat: string; folder?: string }>("chat_new", newArgs()).then((r) => {
           pane.chat = r.chat;
           made(r.chat);
-          return null as T;
+          return { chat: r.chat, loaded: false, turns: [], lastTurn: 0, folder: r.folder } as T;
         });
       }
+      if (cmd === "chat_refolder") {
+        // S10: a new chat with no message yet moves to another folder (or none): the new chat is made first (Rust
+        // checks the folder), then `made` lets the old one go, so a refused folder leaves the chat as it was. `made`
+        // lets it go, not this, as the pane may have been unloaded or dropped meanwhile (Tester, #76 round 1)
+        const want = typeof args?.folder === "string" ? args.folder : null;
+        return api.invoke<{ chat: string; folder?: string }>("chat_new", want === null ? undefined : { folder: want }).then((r) => {
+          const old = pane.chat;
+          pane.chat = r.chat;
+          pane.folder = want;
+          made(r.chat, old);
+          return { folder: r.folder ?? null } as T;
+        });
+      }
+      if (cmd === "chat_choose_folder") return api.invoke<T>(cmd);
       return api.invoke<T>(cmd, { ...args, chat: pane.chat });
     },
     listen<T>(event: string, handler: (e: { payload: T }) => void) {
@@ -91,8 +108,8 @@ export function scopedApi(api: Api, pane: { chat: string | null }, made: (chat: 
 /** One pane: its scoped Api lives as long as it does */
 /** `behind`: the drawer is open over this pane: it is inert (no focus, no clicks, hidden from screen readers) until the
  *  drawer closes (Engineering Lead, S9) */
-function PaneHost({ api, pane, active, behind, toolbar, made, hooks }: { api: Api; pane: Pane; active: boolean; behind: boolean; toolbar: React.ReactNode; made: (key: string, chat: string) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"] }) {
-  const [scoped] = useState(() => scopedApi(api, { chat: pane.chat }, (chat) => made(pane.key, chat)));
+function PaneHost({ api, pane, active, behind, toolbar, made, hooks }: { api: Api; pane: Pane; active: boolean; behind: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"] }) {
+  const [scoped] = useState(() => scopedApi(api, { chat: pane.chat }, (chat, old) => made(pane.key, chat, old ?? null)));
   return (
     <section className="pane" hidden={!active} inert={behind || undefined} data-chat={pane.chat ?? undefined}>
       <ChatPane api={scoped} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} />
@@ -167,6 +184,47 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   const searchGen = useRef(0);
   /** A page after the first settled: the search asks for its next page again (pageBusy is a ref, not state) */
   const [, setPageDone] = useState(0);
+  /** S10: saved folder chats not placed in the list yet (older than the last loaded page), and whether the text-only
+   *  list has every page; `foldersShort`: listing them ran out of time or failed */
+  const foldersLeft = useRef<FolderRow[]>([]);
+  const listComplete = useRef(false);
+  const foldersAsked = useRef<"no" | "asked" | "done">("no");
+  const [foldersShort, setFoldersShort] = useState(false);
+  /** The folder chats were asked for and have not come yet: a search does not say "No chats match" before (Tester, #76) */
+  const [foldersPending, setFoldersPending] = useState(false);
+  const placeFolders = () => {
+    if (foldersLeft.current.length === 0) return;
+    setRows((rs) => {
+      const placed = placeFolderChats(rs, foldersLeft.current, listComplete.current);
+      foldersLeft.current = placed.left;
+      return placed.rows;
+    });
+  };
+  /** S10: the app's saved folder chats join the list (once; again on Try again if it failed) */
+  const loadFolders = () => {
+    if (foldersAsked.current !== "no") return;
+    foldersAsked.current = "asked";
+    setFoldersPending(true);
+    api.invoke<FolderList>("chat_folders").then(
+      (list) => {
+        foldersAsked.current = list?.partial === true ? "no" : "done"; // partial: Try again asks for all of them again
+        foldersLeft.current = Array.isArray(list?.chats) ? list.chats : []; // rows already in the list are skipped
+        setFoldersShort(list?.partial === true);
+        setFoldersPending(false);
+        placeFolders();
+      },
+      (e: ErrorPayload) => {
+        foldersAsked.current = "no";
+        setFoldersPending(false);
+        if (e?.kind !== "unsafe") setFoldersShort(true); // `unsafe`: no folder chats on this system
+      },
+    );
+  };
+  /** The note's Try again: the folder chats are asked for again, the text-only list stays */
+  const retryFolders = () => {
+    setFoldersShort(false);
+    loadFolders();
+  };
 
   /** A pane's id for marks and rows: its chat once known */
   const idOf = (p: Pane) => p.chat ?? p.key;
@@ -179,7 +237,10 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     (cursor?: string, search = false) => {
       if (cursor && pageBusy.current) return;
       if (cursor) pageBusy.current = true;
-      else setListState("loading");
+      else {
+        setListState("loading");
+        loadFolders();
+      }
       const gen = cursor ? listGen.current : ++listGen.current;
       const asked = searchGen.current;
       const settled = () => {
@@ -196,6 +257,8 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
             return [...rs, ...page.chats.filter((r) => !have.has(r.chat))];
           });
           setNext(page.next ?? null);
+          listComplete.current = (page.next ?? null) === null;
+          placeFolders(); // after this page: the folder chats that belong in it
           setListState("ok");
         },
         (e: ErrorPayload) => {
@@ -407,7 +470,8 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   });
 
   // Searching: the rest of the list loads, a page at a time, while the field has text (story "What it searches")
-  const paging: Paging = searchFailed ? "failed" : listState === "ok" && next === null ? "all" : "more";
+  // S10: while the folder chats have not come, not every chat is known yet ("more"; wantsPage asks for no page then)
+  const paging: Paging = searchFailed ? "failed" : listState === "ok" && next === null && !foldersPending ? "all" : "more";
   useEffect(() => {
     if (listState === "ok" && wantsPage(query, next, paging, pageBusy.current)) loadList(next!, true);
   });
@@ -459,14 +523,19 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     panesRef.current = panesRef.current.map((p) => (p.key === key ? { ...p, ...change } : p));
     setPanes((ps) => ps.map((p) => (p.key === key ? { ...p, ...change } : p)));
   };
-  const made = (key: string, chat: string) => {
+  /** Codex made the pane's chat. `old`: the chat it replaces (S10, a new chat moved to another folder) */
+  const made = (key: string, chat: string, old: string | null = null) => {
+    const prev = chatOfKey.current.get(key);
     chatOfKey.current.set(key, chat);
     if (gone.current.has(key)) {
-      // the new chat was left before Codex made it: nothing on screen keeps it, so Codex lets it go (Tester, #53)
-      if (!released.current.has(key)) api.invoke("chat_release", { chat }).catch(() => {});
+      // the new chat was left before Codex made it: nothing on screen keeps it, so Codex lets it go (Tester, #53).
+      // A moved chat's old one went when the pane went; the new one is another chat and goes too (Tester, #76)
+      if (!released.current.has(key) || (prev !== undefined && prev !== chat)) api.invoke("chat_release", { chat }).catch(() => {});
       released.current.add(key);
       return;
     }
+    // the old chat goes (only a new chat with nothing sent moves, while open: leaving it drops it, so it is gone above)
+    if (old !== null && old !== chat) api.invoke("chat_release", { chat: old }).catch(() => {});
     setPane(key, { chat });
   };
 
@@ -574,6 +643,12 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
             </div>
           )}
           {listState === "ok" && rows.length === 0 && !found.on && <p className="list-note">{EMPTY_LIST}</p>}
+          {foldersShort && (
+            <div className="list-note folders-short">
+              <p>{T.list.foldersPartial}</p>
+              <button type="button" className="act" onClick={retryFolders}>{T.error.retry}</button>
+            </div>
+          )}
           {found.note === "loading" && listState === "ok" && <p className="list-note">{LOADING_NOTE}</p>}
           {found.note === "no_match" && <p className="list-note">{noMatchNote(query)}</p>}
           {groups.map(([g, rs]) => (

@@ -69,6 +69,24 @@ impl std::fmt::Display for FolderRefusal {
     }
 }
 
+impl FolderRefusal {
+    /// A stable name for the screen, which has the words (`ErrorPayload.why`)
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::CannotCheck => "cannot_check",
+            Self::NotDirectory => "not_directory",
+            Self::Symlink => "symlink",
+            Self::NotOwned => "not_owned",
+            Self::RootOrHome => "root_or_home",
+            Self::HiddenHome => "hidden_home",
+            Self::HomeSystem => "home_system",
+            Self::AppData => "app_data",
+            Self::Temporary => "temporary",
+            Self::System => "system",
+        }
+    }
+}
+
 impl std::error::Error for FolderRefusal {}
 
 /// Checks the path for the current user. Supply the app's trusted data and chats paths.

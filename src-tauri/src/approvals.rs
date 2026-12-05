@@ -72,6 +72,19 @@ pub enum Outcome {
     Card(Card),
 }
 
+/// What an Allow really granted after the filter ran again at the answer (Tester #76: the screen says this, not the
+/// button pressed). A decline is `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Granted {
+    /// Everything the card showed
+    All,
+    /// Only some of its paths: the others no longer pass
+    Part,
+    /// Nothing: no path passes any more, so it was declined
+    None,
+}
+
 /// Why a card closed without an answer from the owner (`chat://approval-closed`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Closed {
@@ -129,6 +142,8 @@ struct Pending {
     label: u64,
     asked: Asked,
     reply: Replier,
+    /// Dropped with the card (answered or closed): its timer thread wakes at once and ends (Tester #75)
+    _timer: std::sync::mpsc::Sender<()>,
 }
 
 impl Pending {
@@ -176,6 +191,9 @@ pub struct Approvals {
     state: Mutex<State>,
     /// Told when a card closes without the owner's answer: `(nonce, turn, why)`
     on_closed: OnClosed,
+    /// Card timer threads still running (tests)
+    #[cfg(test)]
+    timers: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// A new card nonce: 128 random bits from the system, as hex; `None` if the system gives none (then the request is
@@ -193,7 +211,14 @@ fn text(v: &Value) -> Option<String> {
 
 impl Approvals {
     pub fn new(chat: &str, timeout: Duration, on_closed: impl Fn(&str, u64, Closed) + Send + Sync + 'static) -> Arc<Self> {
-        Arc::new(Self { chat: chat.to_owned(), timeout, state: Mutex::default(), on_closed: Box::new(on_closed) })
+        Arc::new(Self {
+            chat: chat.to_owned(),
+            timeout,
+            state: Mutex::default(),
+            on_closed: Box::new(on_closed),
+            #[cfg(test)]
+            timers: Arc::default(),
+        })
     }
 
     /// A forwarded request of the running turn: answered now, or a card (its timer starts now). `on_card` gets the
@@ -254,17 +279,27 @@ impl Approvals {
             cx.reply.reply(&id, asked.decline());
             return Outcome::Answered;
         };
-        st.pending.insert(nonce.clone(), Pending { id, label: cx.label, asked, reply: cx.reply });
+        let (timer, ended) = std::sync::mpsc::channel::<()>();
+        st.pending.insert(nonce.clone(), Pending { id, label: cx.label, asked, reply: cx.reply, _timer: timer });
         let expires_in_ms = u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX);
         let card = Card { chat: self.chat.clone(), turn: cx.label, nonce: nonce.clone(), ask, expires_in_ms };
         on_card(&card);
         drop(st);
         let (weak, timer_nonce, timeout) = (Arc::downgrade(self), nonce.clone(), self.timeout);
+        #[cfg(test)]
+        let running = {
+            self.timers.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.timers.clone()
+        };
         std::thread::spawn(move || {
-            std::thread::sleep(timeout);
-            if let Some(approvals) = weak.upgrade() {
+            // the card's end drops the sender: this wakes at once; only a full wait closes the card
+            if ended.recv_timeout(timeout) == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                && let Some(approvals) = weak.upgrade()
+            {
                 approvals.close(&timer_nonce, Closed::Timeout);
             }
+            #[cfg(test)]
+            running.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         });
         Outcome::Card(card)
     }
@@ -272,44 +307,50 @@ impl Approvals {
     /// The owner's answer to the card `nonce` of turn `label`; `false` when no such card waits (answered, closed, or
     /// another turn's). Allowed files go through the filter again: one that no longer passes is not granted.
     pub fn answer(&self, nonce: &str, label: u64, decision: Decision, guard: &Guard) -> bool {
+        self.answer_granted(nonce, label, decision, guard).is_some()
+    }
+
+    /// [`Approvals::answer`], saying what was granted: `None` when no card waits (`Some(None)` for a decline)
+    pub fn answer_granted(&self, nonce: &str, label: u64, decision: Decision, guard: &Guard) -> Option<Option<Granted>> {
         let mut st = self.state.lock().unwrap();
         if st.pending.get(nonce).is_none_or(|p| p.label != label) {
-            return false;
+            return None;
         }
         let pending = st.pending.remove(nonce).expect("checked above");
         if decision == Decision::Decline {
             drop(st);
             pending.decline();
-            return true;
+            return Some(None);
         }
-        let result = match &pending.asked {
+        let (result, granted) = match &pending.asked {
             Asked::Files(grants) => {
                 let still: Vec<Grant> = grants.iter().filter(|g| guard.path(&g.path.to_string_lossy(), g.access).as_ref() == Some(*g)).cloned().collect();
                 if decision == Decision::Chat {
                     st.files.extend(still.iter().cloned());
                 }
-                grant_answer(&still)
+                let granted = if still.is_empty() { Granted::None } else if still.len() < grants.len() { Granted::Part } else { Granted::All };
+                (grant_answer(&still), granted)
             }
             Asked::Patch(paths) => {
                 if !guard.still_writable(paths) {
-                    pending.asked.decline()
+                    (pending.asked.decline(), Granted::None)
                 } else {
                     if decision == Decision::Chat {
                         st.files.extend(paths.iter().map(|path| Grant { path: path.clone(), access: Access::Write }));
                     }
-                    accept_patch()
+                    (accept_patch(), Granted::All)
                 }
             }
             Asked::Mcp(server, tool, arguments) => {
                 if decision == Decision::Chat {
                     st.tools.insert((server.clone(), tool.clone(), arguments.clone()));
                 }
-                accept_tool()
+                (accept_tool(), Granted::All)
             }
         };
         drop(st);
         pending.reply.reply(&pending.id, result);
-        true
+        Some(Some(granted))
     }
 
     /// Declines one waiting card (its timer)
@@ -502,8 +543,26 @@ mod tests {
         let out = root.file("out.txt");
         let (outcome, kept) = ask(&a, &root, files(1, &[(&out, "write")]), &HashMap::new());
         std::os::unix::fs::symlink("/etc/hosts", &out).unwrap(); // swapped while the card waited
-        assert!(a.answer(&card(outcome).nonce, 1, Decision::Once, root.guard()));
+        assert_eq!(a.answer_granted(&card(outcome).nonce, 1, Decision::Once, root.guard()), Some(Some(Granted::None)), "the screen is told");
         assert_eq!(only(&kept), grant_answer(&[]));
+    }
+
+    /// Tester #76: the screen learns what an Allow really granted: all, part (a path failed the filter again) or none
+    #[test]
+    fn an_answer_says_what_it_granted() {
+        let root = Root::new();
+        let (a, _) = approvals(CARD_TIMEOUT);
+        let (one, two) = (root.file("one.txt"), root.file("two.txt"));
+        let (outcome, kept) = ask(&a, &root, files(1, &[(&one, "write"), (&two, "write")]), &HashMap::new());
+        std::os::unix::fs::symlink("/etc/hosts", &two).unwrap();
+        assert_eq!(a.answer_granted(&card(outcome).nonce, 1, Decision::Once, root.guard()), Some(Some(Granted::Part)));
+        assert_eq!(only(&kept), grant_answer(&[Grant { path: one.clone(), access: Access::Write }]));
+        let (outcome, _) = ask(&a, &root, files(2, &[(&one, "read")]), &HashMap::new());
+        let c = card(outcome);
+        assert_eq!(a.answer_granted(&c.nonce, 1, Decision::Chat, root.guard()), Some(Some(Granted::All)));
+        assert_eq!(a.answer_granted(&c.nonce, 1, Decision::Chat, root.guard()), None, "taken once");
+        let (outcome, _) = ask(&a, &root, tool(3, json!({})), &HashMap::new());
+        assert_eq!(a.answer_granted(&card(outcome).nonce, 1, Decision::Decline, root.guard()), Some(None));
     }
 
     #[test]
@@ -589,6 +648,34 @@ mod tests {
         assert!(!a.answer(&newer.nonce, 2, Decision::Once, root.guard()));
         // turn 3 asks as usual
         assert!(matches!(ask_in(&a, &root, tool(4, json!({})), &HashMap::new(), 3).0, Outcome::Card(_)));
+    }
+
+    /// Tester #75: a card's timer ends with the card (answered, stopped or closed), not after its full wait
+    #[test]
+    fn a_cards_timer_ends_when_the_card_does() {
+        let root = Root::new();
+        let (a, _) = approvals(CARD_TIMEOUT);
+        let gone = |a: &Approvals| {
+            let until = std::time::Instant::now() + Duration::from_secs(2);
+            while a.timers.load(std::sync::atomic::Ordering::SeqCst) != 0 && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            a.timers.load(std::sync::atomic::Ordering::SeqCst) == 0
+        };
+        let one = card(ask(&a, &root, tool(1, json!({})), &HashMap::new()).0);
+        assert_eq!(a.timers.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(a.answer(&one.nonce, 1, Decision::Once, root.guard()));
+        assert!(gone(&a), "answered");
+        ask(&a, &root, tool(2, json!({})), &HashMap::new());
+        a.stop(1);
+        assert!(gone(&a), "stopped");
+        // turn 1 was stopped: the next cards are turns 2 and 3
+        ask_in(&a, &root, tool(3, json!({ "x": 1 })), &HashMap::new(), 2);
+        ask_in(&a, &root, tool(4, json!({ "x": 2 })), &HashMap::new(), 3);
+        assert_eq!(a.timers.load(std::sync::atomic::Ordering::SeqCst), 2);
+        a.end_turn(3);
+        a.close_all(Closed::Quit);
+        assert!(gone(&a), "ended and closed");
     }
 
     #[test]

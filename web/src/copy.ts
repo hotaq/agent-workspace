@@ -104,6 +104,8 @@ export const T = {
     missing: "This chat’s file is no longer on this Mac.",
     notOurs: "This chat wasn’t made by this app.",
     unsafe: "Codex refused this app’s safe settings for this chat.",
+    /** S10: a saved folder chat whose folder no longer passes (moved, now a link, …): why, then the folder */
+    folderRefused: (why: string) => `This chat’s work folder can’t be used now. ${why} Fix the folder, then click Try again.`,
   },
 
   // the chat list (S8)
@@ -119,6 +121,8 @@ export const T = {
     loading: "Loading chats…",
     failed: "Couldn’t load chats",
     empty: "No saved chats yet. A chat shows up here after its first message.",
+    /** S10: listing the saved folder chats ran out of time or failed */
+    foldersPartial: "Some folder chats couldn’t be listed.",
     more: "Show older chats",
     /** a saved chat with no title */
     untitled: "Untitled chat",
@@ -143,6 +147,91 @@ export const T = {
     failed: "Couldn’t search older chats. Showing loaded chats only.",
     noMatch: (q: string) => `No chats match “${q.trim()}”`,
     found: (n: number) => (n === 1 ? "1 chat found" : `${n} chats found`),
+  },
+
+  // S10: the work folder (UX/UI mock A, Shared/Transfers/s10-work-folder/, owner pick 2026-12-05)
+  folder: {
+    chip: (path: string | null) => `Work folder: ${path ?? "none"}`,
+    none: "No folder",
+    menu: "Work folder",
+    menuLabel: "Codex works in",
+    lastUsed: "last used",
+    choose: "Choose folder…",
+    noneNote: "Text only: no files, no commands",
+    emptyFolder: (name: string) => `Codex reads and edits files and runs commands in ${name} without asking. Commands have no network. It asks before it goes outside the folder.`,
+    refused: (name: string, path: string, why: string) => `${name} (${path}). ${why}`,
+    /** Why a folder was refused (Rust `FolderRefusal::code`) */
+    why: {
+      cannot_check: "This folder couldn’t be checked.",
+      not_directory: "Choose a folder.",
+      symlink: "Symbolic links can’t be used as a work folder.",
+      not_owned: "Choose a folder you own.",
+      root_or_home: "Your home folder and folders above it can’t be used.",
+      hidden_home: "Hidden folders in your home folder can’t be used.",
+      home_system: "Library and Applications in your home folder can’t be used.",
+      app_data: "The app’s data folders, their parents and their subfolders can’t be used.",
+      temporary: "System temporary folders can’t be used.",
+      system: "System folders can’t be used.",
+      other: "Codex couldn’t start in this folder.",
+    },
+  },
+  /** One quiet line per step of a folder chat's turn */
+  step: {
+    running: "Running",
+    ran: "Ran",
+    blocked: "Blocked",
+    edited: "Edited",
+    searching: "Searching",
+    searched: "Searched",
+    opening: "Opening",
+    opened: "Opened",
+    foundIn: "Searched a page for",
+    exit: (code: number) => `exit ${code}`,
+    files: (n: number) => (n === 1 ? "1 file" : `${n} files`),
+    pages: (n: number) => (n === 1 ? "1 page" : `${n} pages`),
+    tool: { running: "running", done: "done", failed: "failed", declined: "declined" },
+    showAll: (n: number) => `Show all ${n} lines`,
+    showLess: "Show last lines",
+    noOutput: "No output",
+    /** The line a card leaves behind */
+    log: {
+      once: "You allowed once",
+      chat: "You allowed for this chat",
+      declined: "You declined",
+      reply: "You declined with a reply",
+      timeout: "Declined: no answer in 5 minutes",
+      stopped: "Declined: you stopped",
+      ended: "Not needed: Codex went on",
+      released: "Declined: the chat closed",
+      quit: "Declined: the app closed",
+      /** You answered; Rust has not said yet what came of it */
+      pending: "Sending your answer…",
+      /** You allowed, but Rust checked the files again and some (partial) or all (recheck) no longer passed */
+      partial: "You allowed some: the other files changed",
+      recheck: "Not allowed: the files changed since Codex asked",
+    },
+  },
+  /** The Allow / Decline card */
+  ask: {
+    readFile: (folder: string) => `Read a file outside ${folder}`,
+    writeFile: (folder: string) => `Write a file outside ${folder}`,
+    useFiles: (n: number, folder: string) => `Use ${n} files outside ${folder}`,
+    tool: "Use a tool on an MCP server",
+    file: "File",
+    read: "Read",
+    write: "Write",
+    server: "Server",
+    toolName: "Tool",
+    says: "Codex says: ",
+    decline: "Decline",
+    once: "Allow once",
+    chat: "Allow for this chat",
+    note: (scope: string) => `Esc declines. “For this chat” allows only ${scope}, until you close the chat.`,
+    scope: { file: "this same file", files: "these same files", tool: "this same tool with these arguments" },
+    more: (n: number) => `${n} more waiting`,
+    status: "Needs you",
+    placeholder: "Reply to decline and tell Codex why",
+    sendDecline: "Decline and send",
   },
 } as const;
 

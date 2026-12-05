@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # S10 probe: Codex 0.169.0 working in a folder (docs/stories/S10-work-folder.md: "Probe first" 1-6 and the Security
-# rules). Run: python3 docs/probes/s10-folder-probe.py [all|features|config|secrets|project|items|sandbox|web|stop|resume|mcp]...
+# rules). Run: python3 docs/probes/s10-folder-probe.py [all|features|config|secrets|project|items|sandbox|web|stop|resume|mcp|mcp_turn]...
 #
 # The folder process is set up as the Security rules say: a server of its own (the text-only one stays as today), a
 # filesystem permission profile (default_permissions) that denies reads of ~/.ssh, ~/.codex, ~/.aws, ~/.gnupg, ~/.kube,
@@ -97,6 +97,7 @@ class Codex:
                                   text=True, bufsize=1, start_new_session=True)
         self.q, self.id = queue.Queue(), 0
         self.answer = lambda method, params: None
+        self.cur_turn, self.open_calls = None, {}  # the running turn; its mcpToolCall items started and not finished
         threading.Thread(target=self._read, daemon=True).start()
         r = self.request("initialize", {"clientInfo": {"name": "agent_workspace_s10_probe", "version": "0"},
                                         "capabilities": {"experimentalApi": True}}, timeout=30)
@@ -157,6 +158,7 @@ class Codex:
             log("  turn/start error:", err(r))
             return "error", []
         tid = r["result"]["turn"]["id"]
+        self.cur_turn = tid
         t_start, items, folded = time.monotonic(), [], None
         end = time.monotonic() + timeout
         while True:
@@ -181,6 +183,11 @@ class Codex:
                 folded = None
             if meth in ("item/started", "item/completed"):
                 it = p.get("item", {})
+                if it.get("type") == "mcpToolCall":
+                    if meth == "item/started":
+                        self.open_calls[it.get("id")] = (it.get("server"), it.get("tool"))
+                    else:
+                        self.open_calls.pop(it.get("id"), None)
                 log(f"  {ms:7.0f} ms {meth} {describe(it)}")
                 if meth == "item/completed":
                     items.append(it)
@@ -639,6 +646,57 @@ def s_mcp(e):
         c.close()
 
 
+def s_mcp_turn(e):
+    """PR 3 / Lead's ruling on #75: does Codex 0.169.0 always send `turnId` with an MCP tool-call prompt? The app's
+    own approval policy (granular, mcp_elicitations on), three tool calls in one turn and one in the next."""
+    log("== 4b. MCP prompt turnId (the app's granular approval policy; test server only)")
+    path = os.path.join(e.app, "s10probe_mcp.py")
+    with open(path, "w") as f:
+        f.write(MCP_SERVER)
+    granular = {"sandbox_approval": False, "rules": False, "skill_approval": False, "request_permissions": True, "mcp_elicitations": True}
+    extra = [f"mcp_servers.s10probe.command={toml_str(sys.executable)}", f"mcp_servers.s10probe.args=[\"-I\", {toml_str(path)}]",
+             'mcp_servers.s10probe.default_tools_approval_mode="prompt"',
+             "approval_policy={granular={sandbox_approval=false, rules=false, skill_approval=false, request_permissions=true, mcp_elicitations=true}}"]
+    c = e.folder(extra)
+    seen = []
+
+    def answer(m, p):
+        if m != "mcpServer/elicitation/request":
+            return None
+        meta = p.get("_meta") or {}
+        seen.append({
+            "turnId key": "turnId" in p,
+            "turnId null": p.get("turnId") is None,
+            "= running turn": p.get("turnId") == c.cur_turn,
+            "open mcpToolCall same server+tool": (p.get("serverName"), meta.get("tool_name")) in c.open_calls.values(),
+            "kind": meta.get("codex_approval_kind"),
+            "params keys": ",".join(sorted(p)),
+            "_meta keys": ",".join(sorted(meta)),
+        })
+        return {"action": "accept", "content": {}} if len(seen) != 2 else None  # the 2nd is declined
+    c.answer = answer
+    try:
+        r = c.request("thread/start", {"cwd": e.work, "approvalPolicy": {"granular": granular}, "approvalsReviewer": "user", "ephemeral": False})
+        if "error" in r:
+            log("  thread/start error:", err(r))
+            return
+        tid = r["result"]["thread"]["id"]
+        MADE.append(tid)
+        log("  thread/start approvalPolicy =", tidy(r["result"].get("approvalPolicy")))
+        st, _ = c.turn(tid, "Call the s10probe echo tool three times, one call after the other, with text 'one', 'two' and 'three'. "
+                            "Then reply with what each call returned or its error.")
+        log("  turn 1 status:", st)
+        st, _ = c.turn(tid, "Call the s10probe echo tool once with text 'four'. Reply with what it returned.")
+        log("  turn 2 status:", st)
+        for n, s_ in enumerate(seen, 1):
+            log(f"  prompt {n}:", json.dumps(s_))
+        log(f"  prompts: {len(seen)}; with turnId = running turn: {sum(x['= running turn'] for x in seen)}; "
+            f"turnId missing or null: {sum((not x['turnId key']) or x['turnId null'] for x in seen)}; "
+            f"with an open mcpToolCall item of the same server+tool: {sum(x['open mcpToolCall same server+tool'] for x in seen)}")
+    finally:
+        c.close()
+
+
 def s_project(e):
     log("== 1c. a .codex/config.toml inside the work folder: does it change the folder process? (no model turn)")
     os.makedirs(os.path.join(e.work, ".codex"), exist_ok=True)
@@ -693,6 +751,8 @@ def main():
             s_resume(e, tid)
         if on("mcp"):
             s_mcp(e)
+        if on("mcp_turn"):
+            s_mcp_turn(e)
     finally:
         if MADE:
             c = Codex(e.app, TEXT_ONLY, mcp_off=e.mcp_off)

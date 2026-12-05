@@ -69,6 +69,7 @@ for (const width of [1200, 420]) {
     await expect(field).toHaveValue(LONGEST);
     await expect(card.locator(".ask-count")).toHaveText("500 / 500");
     await fits(page, width);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/suggest-edit-${width}.png` });
     await field.press("End");
     await field.pressSequentially("!");
     await expect(card.locator(".ask-count")).toHaveText("501 / 500");

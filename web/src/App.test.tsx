@@ -620,6 +620,9 @@ describe("helpers and style rules", () => {
     const css = read("./app.css"); // the brand face is only the header's name
     expect(css.match(/var\(--font-name\)/g)).toHaveLength(1);
     expect(css).toMatch(/header h1 \{[^}]*var\(--font-name\)/);
+    // S10 card (owner, #76): 28 px buttons, 8 px under "Codex says" (p.why beats .codex p:last-child, which had made it 0)
+    expect(css).toMatch(/\n\.ask-card \.act \{ min-height: var\(--control-small\);/);
+    expect(css).toMatch(/\n\.ask-card p\.why \{ margin: 0 0 var\(--s2\);/);
   });
 
   test("the header shows the brand: the Pylon mark (decorative, 16 px) and the name Thoth in the brand face only", async () => {

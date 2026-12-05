@@ -1212,6 +1212,36 @@ describe("saved folder chats (S10)", () => {
     expect(dom(host).rowsShown().map((b) => b.textContent)).toEqual(["demo fix"]);
   });
 
+  test("with older text chats to load, a search waits for the folder chats before it asks for a page (Tester T3)", async () => {
+    const hub = fakeHub();
+    const host = await mountShell(hub);
+    await hub.resolve("chat_list", undefined, { chats: [row("a", 0, "notes")], next: "p2" });
+    await hub.resolve("chat_new");
+    await typeIn(await field(host), "demo");
+    expect([hub.count("chat_list"), notes(host)]).toEqual([1, [T.search.loading]]); // no page while chat_folders is out
+    await hub.resolve("chat_folders", undefined, { chats: [], partial: false });
+    expect(hub.count("chat_list")).toBe(2); // now the page
+    expect(hub.pending.find((p) => p.cmd === "chat_list")!.args).toEqual({ cursor: "p2" });
+  });
+
+  test("a partial folder list: a search with no match says no listed chat matches; a retry that finds less forgets no chat found before (Tester T3)", async () => {
+    const hub = fakeHub();
+    const host = await mountShell(hub);
+    await hub.resolve("chat_list", undefined, { chats: [row("a", 0, "notes")], next: "p2" });
+    await hub.resolve("chat_new");
+    // the first answer found an old one, waiting for its page
+    await hub.resolve("chat_folders", undefined, { chats: [frow("f-old", 30, "demo old")], partial: true });
+    expect(dom(host).rowsShown().map((b) => b.textContent)).toEqual(["notes"]);
+    await click(host.querySelector(".folders-short button"));
+    await hub.resolve("chat_folders", undefined, { chats: [], partial: true }); // the retry ran out of time with none
+    await click(host.querySelector("nav .more"));
+    await hub.resolve("chat_list", undefined, { chats: [row("b", 40, "text 40 days")], next: null });
+    expect(dom(host).rowsShown().map((b) => b.textContent)).toEqual(["notes", "demo old", "text 40 days"]);
+    await typeIn(await field(host), "zzz");
+    expect(notes(host)).toEqual([T.list.foldersPartial + T.error.retry, T.search.noMatchShort("zzz")]);
+    expect(statusOf(host)).toBe(T.search.noMatchShort("zzz"));
+  });
+
   test("a new chat moved to another folder while the window left it: the old chat is let go once and the new one too (Tester, #76)", async () => {
     const hub = fakeHub();
     const host = await mountShell(hub);

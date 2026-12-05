@@ -146,10 +146,11 @@ export const T = {
     loading: "Searching older chats…",
     failed: "Couldn’t search older chats. Showing loaded chats only.",
     noMatch: (q: string) => `No chats match “${q.trim()}”`,
+    /** S10: some folder chats couldn't be listed (the note above has Try again): not "No chats" outright (Tester T3) */
+    noMatchShort: (q: string) => `No listed chats match “${q.trim()}”`,
     found: (n: number) => (n === 1 ? "1 chat found" : `${n} chats found`),
   },
 
-  // S10: the work folder (UX/UI mock A, Shared/Transfers/s10-work-folder/, owner pick 2026-12-05)
   /** S10 PR 4: the chat's MCP servers (UX/UI, Shared/Transfers/s10-mcp-servers) */
   mcp: {
     chip: (n: number) => (n === 1 ? "1 MCP server" : `${n} MCP servers`),
@@ -164,6 +165,7 @@ export const T = {
     failedTitle: "Codex didn’t list its MCP servers",
   },
 
+  // S10: the work folder (UX/UI mock A, Shared/Transfers/s10-work-folder/, owner pick 2026-12-05)
   folder: {
     chip: (path: string | null) => `Work folder: ${path ?? "none"}`,
     none: "No folder",

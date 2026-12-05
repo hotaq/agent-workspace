@@ -208,7 +208,11 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     api.invoke<FolderList>("chat_folders").then(
       (list) => {
         foldersAsked.current = list?.partial === true ? "no" : "done"; // partial: Try again asks for all of them again
-        foldersLeft.current = Array.isArray(list?.chats) ? list.chats : []; // rows already in the list are skipped
+        // merged with what an earlier, partial answer found: a retry that finds less forgets none (Tester T3); rows
+        // already in the list are skipped
+        const got = Array.isArray(list?.chats) ? list.chats : [];
+        const fresh = new Set(got.map((f) => f.chat));
+        foldersLeft.current = [...foldersLeft.current.filter((f) => !fresh.has(f.chat)), ...got];
         setFoldersShort(list?.partial === true);
         setFoldersPending(false);
         placeFolders();
@@ -473,7 +477,8 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   // S10: while the folder chats have not come, not every chat is known yet ("more"; wantsPage asks for no page then)
   const paging: Paging = searchFailed ? "failed" : listState === "ok" && next === null && !foldersPending ? "all" : "more";
   useEffect(() => {
-    if (listState === "ok" && wantsPage(query, next, paging, pageBusy.current)) loadList(next!, true);
+    // no page while the folder chats are asked for: the search waits for them first (Tester T3)
+    if (listState === "ok" && !foldersPending && wantsPage(query, next, paging, pageBusy.current)) loadList(next!, true);
   });
 
   /** Hooks of one pane. They change state by the pane's key and never read `open`. */
@@ -650,7 +655,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
             </div>
           )}
           {found.note === "loading" && listState === "ok" && <p className="list-note">{LOADING_NOTE}</p>}
-          {found.note === "no_match" && <p className="list-note">{noMatchNote(query)}</p>}
+          {found.note === "no_match" && <p className="list-note">{foldersShort ? T.search.noMatchShort(query) : noMatchNote(query)}</p>}
           {groups.map(([g, rs]) => (
             <section key={g} aria-label={T.list.group[g]}>
               <h3 className="group label">{T.list.group[g]}</h3>
@@ -683,7 +688,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
               {T.list.more}
             </button>
           )}
-          <p className="sr" role="status">{found.status}</p>
+          <p className="sr" role="status">{foldersShort && found.note === "no_match" ? T.search.noMatchShort(query) : found.status}</p>
           {/* S9 bottom bar (owner, round 4 direction 1). Working markup: its look is UX/UI's (story "Where it sits") */}
           <div className="chats-bottom">
             {searchOpen ? (

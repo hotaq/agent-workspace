@@ -18,7 +18,7 @@ A turn's text picks its behaviour: "slow" runs until turn/interrupt (at most 10 
 and completes 2 s after it started (a steer keeps it going), "stay" is "slow" that a steer keeps going, "brief" is "late" in 0.6 s, "mute" never answers turn/start (nothing saved), "hush"
 saves the thread and its turn but never answers turn/start; a steer with "unseen" is taken but never shown in the turn
 (the process answers nothing more for that request), "crash" kills the process after
-two pieces; "say:<a>|<b>|…" answers exactly "<a><b>…", one piece each (no other word in it counts); anything else answers in 5 pieces. Several turns run at once and their pieces are sent round robin.
+two pieces; "say:<a>|<b>|…" answers exactly "<a><b>…", one piece each (no other word in it counts; a piece "<die>" kills the process there); anything else answers in 5 pieces. Several turns run at once and their pieces are sent round robin.
 
 FAKE_MODE: ok | unsafe_resume (resume answers approval "on-request") | list_fail (page 2 of thread/list fails) |
 list_slow (pages after the first answer after 8 s) | start_slow (initialize answers after 3 s).
@@ -159,6 +159,8 @@ def tick():
                 piece(tid, r, "tick ")
                 continue
         elif r.get("say"):
+            if r["say"][0] == "<die>":
+                os._exit(9)  # the process dies mid-answer: the turn ends with no answer
             piece(tid, r, r["say"].pop(0))
             continue
         elif r["say"] is None and r["left"] > 0:

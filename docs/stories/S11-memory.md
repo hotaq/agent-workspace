@@ -332,6 +332,7 @@ Shared by all three:
 | PR 3 Rust: release binary (main e68043b → PR 3) | 4,133,968 B (+33,120 B over 4,100,848, +0.8%) | `cargo build --release`, 37.0 s incremental |
 | PR 3 Rust: more `developerInstructions` per new chat | +365 B (Security's line and a newline) | `suggest::INSTRUCTION` |
 | PR 3 Rust: Rust tests | 250 pass (+8 new) + 2 ignored, 38 s; clippy clean | `cargo test --locked` |
+| PR 3 Rust round 2: Rust tests | 253 pass (+3 new, 2 widened) + 2 ignored, 38 s; clippy clean; release binary unchanged at 4,133,968 B | `cargo test --locked`, `cargo build --release` |
 | Probe run (all parts) | 44 s (40 s of it waiting for phase 2), peak 115 MB RSS, 0 temp folders left | `/usr/bin/time -l` |
 
 ## Out of scope
@@ -348,3 +349,4 @@ Shared by all three:
 - 2026-12-05: PR 1 round 2 (#91): Security's block (case-insensitive `Bearer`, keys after `= : ? &`, 7 new M3 cases) and both follow-ups (`codex_file` with `O_NOFOLLOW`, `fstat` and a capped read; a write that shrinks the store always goes through). Tester's blocks: a note file must be exactly 0600 and have no repeated id; a `flock` on `memory/lock` keeps two apps on one store from losing notes. New tests: a write that fails after its temp file is written, and many short notes that meet the 128 KiB file cap before the 8 KiB meter (shown as a full list).
 - 2026-12-05: PR 1 last commit (Engineering Lead's FLOW 6 ruling): a broken `folders/` drops only that folder's notes, the All chats section is still sent and previewed; the Codex file text sent back keeps the 32 KiB cap after bytes that aren't UTF-8 are shown. Rust 242 pass + 2 ignored.
 - 2026-12-05: PR 3, Rust half (`feat/s11-suggestions`): Security's line in every new chat, the parser and the live gate (the block never shows), `chat://suggestion` with one-use ids, `memory_suggestion_save` / `memory_suggestion_dismiss` locked to the chat's own scope, expiry on Stop, release, archive, delete and close. The card waits for Dev's PR 2 (App.tsx).
+- 2026-12-05: PR 3 Rust round 2 (#93, Tester's 3 blocks): the opening and closing lines must be exactly ```` ```thoth-memory-suggest ```` and ```` ``` ````; only a turn's last part can propose; the live gate tracks code fences like the parser, gives back held text as soon as it can't be the final block, and on Stop or an error sends what it still held before `chat://error`; a turn offers nothing if its chat's suggestions expired since it began, and ids are opened and sent under one lock.

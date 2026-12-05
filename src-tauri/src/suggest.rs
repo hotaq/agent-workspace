@@ -40,8 +40,13 @@ fn fence_close(line: &str, (ch, n): (u8, usize)) -> bool {
     line.len() - rest.len() <= 3 && run >= n && rest[run..].trim().is_empty()
 }
 
+/// The block's closing line, exactly
+const CLOSE: &str = "```";
+
 /// The answer as shown (the block cut, trailing whitespace trimmed) and the notes it proposes (at most
 /// [`MAX_PER_TURN`], each as [`clean`] keeps it). An answer with no such block comes back whole, with none.
+/// The opening and closing lines must be exactly [`OPEN`] and ```` ``` ```` (Tester #93: no trailing space, no
+/// longer fence).
 pub fn split(answer: &str) -> (String, Vec<String>) {
     let mut fence: Option<(u8, usize)> = None;
     // the block that opened (its start and the start of its body), and the last one closed: (start, body, end)
@@ -58,14 +63,16 @@ pub fn split(answer: &str) -> (String, Vec<String>) {
         match fence {
             Some(f) if fence_close(text, f) => {
                 fence = None;
-                if let Some((s, body)) = open.take() {
+                if let Some((s, body)) = open.take()
+                    && text == CLOSE
+                {
                     last = Some((s, body, start));
                 }
             }
             Some(_) => {}
             None => {
                 fence = fence_open(text);
-                if fence.is_some() && text.trim_end() == OPEN {
+                if text == OPEN {
                     open = Some((start, at));
                 }
             }
@@ -82,48 +89,104 @@ pub fn split(answer: &str) -> (String, Vec<String>) {
     (answer[..start].trim_end().to_owned(), notes)
 }
 
-/// Keeps the block out of the live answer: from an opening line at the start of a line on, an item's pieces are
-/// held back. A piece that may be the start of one is held until the next shows what it is. The turn's final
-/// parts ([`split`]) are what the screen keeps, so a block in the middle of the answer comes back then.
+/// Keeps the block out of the live answer with the same rules as [`split`], line by line (Tester #93):
+/// - outside a code fence, a line that may still become [`OPEN`] is held until it is complete;
+/// - from an exact opening line on, the text is held: a block that ends the answer never shows;
+/// - held text comes out as soon as it can't be that block (the fence closes other than ```` ``` ````, or text follows
+///   the close), and [`Gate::rest`] gives what is still held when a turn ends with no answer (Stop, error).
+///
+/// A markdown example that shows the format inside a fence is plain text here, as in [`split`].
 #[derive(Default)]
 pub struct Gate {
-    items: HashMap<String, Held>,
+    items: HashMap<String, Item>,
+    /// Items in the order they began, for [`Gate::rest`]
+    order: Vec<String>,
 }
 
-struct Held {
-    /// The opening line came: nothing more of this item is shown
-    hidden: bool,
-    /// Text at the start of a line that may be the start of the opening line
-    held: String,
-    /// The next piece starts a line (true at the start of the message)
-    line_start: bool,
+#[derive(Default)]
+struct Item {
+    /// The line so far and how much of it is shown
+    line: String,
+    shown: usize,
+    /// The code fence the text is in, outside a candidate block
+    fence: Option<(u8, usize)>,
+    /// From an opening line on: everything held, and whether its closing line came
+    block: Option<(String, bool)>,
+}
+
+impl Item {
+    fn pass(&mut self, piece: &str, out: &mut String) {
+        for seg in piece.split_inclusive('\n') {
+            self.line.push_str(seg);
+            let done = seg.ends_with('\n');
+            let text = self.line.trim_end_matches(['\n', '\r']).to_owned();
+            if let Some((held, closed)) = &mut self.block {
+                held.push_str(seg);
+                // text after the closing line, or a fence that closes other than exactly ```: not the block
+                let not_it = if *closed {
+                    !text.trim().is_empty()
+                } else {
+                    done && text != CLOSE && fence_close(&text, (b'`', 3))
+                };
+                if not_it {
+                    out.push_str(held);
+                    let after_close = *closed;
+                    self.block = None;
+                    self.shown = self.line.len();
+                    if !after_close {
+                        self.fence = None; // the longer fence closed the block's fence
+                    } else if done {
+                        self.fence = fence_open(&text);
+                    }
+                } else if done && text == CLOSE {
+                    *closed = true;
+                }
+            } else {
+                let may_open = self.fence.is_none() && OPEN.starts_with(text.as_str());
+                if done && self.fence.is_none() && text == OPEN {
+                    self.block = Some((self.line[self.shown..].to_owned(), false));
+                } else if !may_open || done {
+                    out.push_str(&self.line[self.shown..]);
+                    self.shown = self.line.len();
+                    if done {
+                        self.fence = match self.fence {
+                            Some(f) if fence_close(&text, f) => None,
+                            Some(f) => Some(f),
+                            None => fence_open(&text),
+                        };
+                    }
+                }
+            }
+            if done {
+                self.line.clear();
+                self.shown = 0;
+            }
+        }
+    }
+
+    fn rest(&mut self) -> String {
+        match self.block.take() {
+            Some((held, _)) => held,
+            None => self.line[self.shown..].to_owned(),
+        }
+    }
 }
 
 impl Gate {
     /// What of `text`, the next piece of `item`, may be shown now (may be empty)
     pub fn pass(&mut self, item: &str, text: &str) -> String {
-        let h = self.items.entry(item.to_owned()).or_insert(Held { hidden: false, held: String::new(), line_start: true });
-        if h.hidden {
-            return String::new();
+        if !self.items.contains_key(item) {
+            self.order.push(item.to_owned());
         }
-        let s = std::mem::take(&mut h.held) + text;
-        let line_start = h.line_start;
-        let starts = |i: usize| if i == 0 { line_start } else { s.as_bytes()[i - 1] == b'\n' };
-        if let Some(i) = s.match_indices(OPEN).map(|(i, _)| i).find(|&i| starts(i)) {
-            h.hidden = true;
-            return s[..i].to_owned();
-        }
-        // the last line so far, if it could still become the opening line
-        let line = s.rfind('\n').map_or(0, |i| i + 1);
-        if starts(line) && line < s.len() && OPEN.starts_with(&s[line..]) {
-            h.held = s[line..].to_owned();
-            h.line_start = true;
-            return s[..line].to_owned();
-        }
-        if !s.is_empty() {
-            h.line_start = s.ends_with('\n');
-        }
-        s
+        let mut out = String::new();
+        self.items.entry(item.to_owned()).or_default().pass(text, &mut out);
+        out
+    }
+
+    /// What is still held, per item in order, when the turn ends with no answer to replace the live text
+    pub fn rest(&mut self) -> Vec<(String, String)> {
+        let order = std::mem::take(&mut self.order);
+        order.into_iter().filter_map(|id| self.items.get_mut(&id).map(|i| (id, i.rest()))).filter(|(_, t)| !t.is_empty()).collect()
     }
 }
 
@@ -171,6 +234,10 @@ mod tests {
             "ok\n```Thoth-Memory-Suggest\n- x\n```",
             "ok\n```thoth-memory-suggest\n- x",
             "ok ```thoth-memory-suggest\n- x\n```",
+            // Tester #93: a trailing space on the opening line, a longer closing fence
+            "ok\n```thoth-memory-suggest \n- x\n```",
+            "ok\n```thoth-memory-suggest\n- x\n````",
+            "ok\n```thoth-memory-suggest\n- x\n``` ",
         ] {
             assert_eq!(split(odd), (odd.to_owned(), vec![]), "{odd}");
         }
@@ -200,12 +267,39 @@ mod tests {
         assert_eq!(shown(&["Sure.\n``", "`thoth-memory-suggest\n- x\n```"]), "Sure.\n");
         assert_eq!(shown(&["```thoth-memory-suggest\n- x\n```"]), "", "at the start of the message");
         // a code block that only starts the same way comes out whole, held back only until it is clear
-        assert_eq!(shown(&["See:\n``", "`sh\nls\n```"]), "See:\n```sh\nls\n", "the last ``` waits for more; the final parts have it");
+        assert_eq!(shown(&["See:\n``", "`sh\nls\n```"]), "See:\n```sh\nls\n```");
         assert_eq!(shown(&["inline ```thoth-memory-suggest is not a line start"]), "inline ```thoth-memory-suggest is not a line start");
         // pieces of other items are their own
         let mut g = Gate::default();
         assert_eq!(g.pass("a", "x\n```thoth-memory-suggest"), "x\n");
         assert_eq!(g.pass("b", "other"), "other");
         assert_eq!(g.pass("a", "\n- note"), "");
+    }
+
+    #[test]
+    fn the_gate_shows_everything_that_isnt_the_final_block_and_gives_back_what_it_held() {
+        let lines = |text: &str| {
+            let mut g = Gate::default();
+            text.split_inclusive('\n').map(|l| g.pass("a", l)).collect::<String>()
+        };
+        // Tester #93: the format shown as a markdown example, line by line, streams whole
+        let example = "Use this format:\n````md\n```thoth-memory-suggest\n- one note per line\n```\n````\nThat's all you need.\n";
+        assert_eq!(lines(example), example);
+        assert_eq!(split(example), (example.to_owned(), vec![]));
+        // a block with text after it, or closed by a longer fence, comes out as soon as that shows
+        let mid = "Format:\n```thoth-memory-suggest\n- x\n```\nMore text.\n";
+        assert_eq!(lines(mid), mid);
+        let long = "a\n```thoth-memory-suggest\n- x\n````\nb\n";
+        assert_eq!(lines(long), long);
+        let spaced = "a\n```thoth-memory-suggest \n- x\n```\n";
+        assert_eq!(lines(spaced), spaced, "not the exact opening line");
+        // a real block stays out, also with blank lines after it
+        assert_eq!(lines("Ok.\n```thoth-memory-suggest\n- x\n```\n\n"), "Ok.\n");
+        // Stop or an error: what is held comes back, in item order
+        let mut g = Gate::default();
+        assert_eq!(g.pass("a", "Hi.\n```thoth-memory-suggest\n- half"), "Hi.\n");
+        assert_eq!(g.pass("b", "Then ``"), "Then ``", "mid-line: never held");
+        assert_eq!(g.pass("c", "``"), "");
+        assert_eq!(g.rest(), [("a".to_owned(), "```thoth-memory-suggest\n- half".to_owned()), ("c".to_owned(), "``".to_owned())]);
     }
 }

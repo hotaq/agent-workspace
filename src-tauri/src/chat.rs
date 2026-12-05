@@ -165,6 +165,14 @@ struct Suggested {
     text: String,
 }
 
+/// A chat's open suggestions, and how many times they all expired: a turn offers its notes only if none expired
+/// since it began, decided under this one lock (Tester #93: a Stop or a release while the turn ends)
+#[derive(Default)]
+struct Open {
+    list: Vec<Suggested>,
+    expiries: u64,
+}
+
 /// The result of `chat_send`: `parts` are the turn's agent messages in order (more than one after
 /// a steer); `text` is the last one, as before S7.
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -345,7 +353,7 @@ struct Entry {
     /// S10: a folder chat's folder (real path) and its cards
     folder: Option<(PathBuf, Arc<Approvals>)>,
     /// S11: notes Codex proposed that wait for the owner, oldest first
-    suggestions: Mutex<Vec<Suggested>>,
+    suggestions: Mutex<Open>,
 }
 
 impl Entry {
@@ -355,7 +363,14 @@ impl Entry {
 
     /// Every open suggestion expires (Stop, release, archive, delete, close)
     fn expire_suggestions(&self) {
-        self.suggestions.lock().unwrap().clear();
+        let mut open = self.suggestions.lock().unwrap();
+        open.list.clear();
+        open.expiries += 1;
+    }
+
+    /// For [`Chats::offer`]: taken when a turn begins
+    fn expiries(&self) -> u64 {
+        self.suggestions.lock().unwrap().expiries
     }
 
     fn approvals(&self) -> Option<&Arc<Approvals>> {
@@ -691,35 +706,34 @@ impl Chats {
 }
 
 impl Chats {
-    /// The turn's answer as shown (each part without its suggestion block) and the notes it proposes, at most 3,
-    /// each now open in `entry` under a new one-use id. Without a store none is offered.
-    fn offer(&self, entry: &Entry, chat: &str, turn: u64, parts: Vec<String>) -> (Vec<String>, Vec<SuggestionPayload>) {
-        let mut notes: Vec<String> = vec![];
-        let parts = parts
-            .into_iter()
-            .map(|part| {
-                let (shown, proposed) = crate::suggest::split(&part);
-                notes.extend(proposed.into_iter().filter(|n| !notes.contains(n)).collect::<Vec<_>>());
-                shown
-            })
-            .collect();
-        notes.truncate(crate::suggest::MAX_PER_TURN);
-        if self.memory.is_none() {
-            return (parts, vec![]);
+    /// The turn's answer as shown and the notes it proposes. Only the last part can end with the block (Tester
+    /// #93: an earlier part has text after it, so it is shown whole).
+    fn split_answer(mut parts: Vec<String>) -> (Vec<String>, Vec<String>) {
+        let Some(last) = parts.pop() else { return (parts, vec![]) };
+        let (shown, notes) = crate::suggest::split(&last);
+        parts.push(shown);
+        (parts, notes)
+    }
+
+    /// Opens `notes` in `entry`, each under a new one-use id, and emits each through `emit`, all under the chat's
+    /// suggestions lock: none if an expiry came since the turn began (`since`, from [`Entry::expiries`]), and an
+    /// expiry never falls between a note being opened and its event. Without a store none is offered.
+    fn offer(&self, entry: &Entry, since: u64, chat: &str, turn: u64, notes: Vec<String>, mut emit: impl FnMut(SuggestionPayload)) {
+        if self.memory.is_none() || notes.is_empty() {
+            return;
         }
         let folder = entry.folder.as_ref().map(|(path, _)| crate::memory::folder_name(path));
         let mut open = entry.suggestions.lock().unwrap();
-        let offered: Vec<SuggestionPayload> = notes
-            .into_iter()
-            .filter_map(|text| {
-                let id = crate::approvals::nonce()?; // no random bits from the system: no card
-                open.push(Suggested { id: id.clone(), text: text.clone() });
-                Some(SuggestionPayload { chat: chat.to_owned(), turn, suggestion_id: id, text, folder: folder.clone() })
-            })
-            .collect();
-        let extra = open.len().saturating_sub(MAX_OPEN_SUGGESTIONS);
-        open.drain(..extra);
-        (parts, offered)
+        if open.expiries != since {
+            return; // stopped, released, archived, deleted or closed while it ran
+        }
+        for text in notes.into_iter().take(crate::suggest::MAX_PER_TURN) {
+            let Some(id) = crate::approvals::nonce() else { continue }; // no random bits from the system: no card
+            open.list.push(Suggested { id: id.clone(), text: text.clone() });
+            emit(SuggestionPayload { chat: chat.to_owned(), turn, suggestion_id: id, text, folder: folder.clone() });
+        }
+        let extra = open.list.len().saturating_sub(MAX_OPEN_SUGGESTIONS);
+        open.list.drain(..extra);
     }
 
     /// Accept (`text`: none) or Edit → Save note of open suggestion `id` in `chat`, into the chat's own scope
@@ -728,7 +742,7 @@ impl Chats {
         let entry = self.entry(chat).ok_or_else(suggestion_gone)?;
         // held while it saves: the same id saved twice at once saves once
         let mut open = entry.suggestions.lock().unwrap();
-        let at = open.iter().position(|s| s.id == id).ok_or_else(suggestion_gone)?;
+        let at = open.list.iter().position(|s| s.id == id).ok_or_else(suggestion_gone)?;
         // (b) the scope lock: from the chat's own record; a folder chat's folder must still pass rule 3
         let scope = match &entry.folder {
             None => Scope::All,
@@ -742,16 +756,16 @@ impl Chats {
             }
         };
         // (c) M2 + M3 again, on the text as it will be saved
-        let note = memory.add(&scope, text.unwrap_or(&open[at].text)).map_err(|e| crate::memory::payload(&e))?;
-        open.remove(at);
+        let note = memory.add(&scope, text.unwrap_or(&open.list[at].text)).map_err(|e| crate::memory::payload(&e))?;
+        open.list.remove(at);
         Ok(note)
     }
 
     fn dismiss_suggestion(&self, chat: &str, id: &str) -> Result<(), ErrorPayload> {
         let entry = self.entry(chat).ok_or_else(suggestion_gone)?;
         let mut open = entry.suggestions.lock().unwrap();
-        let at = open.iter().position(|s| s.id == id).ok_or_else(suggestion_gone)?;
-        open.remove(at);
+        let at = open.list.iter().position(|s| s.id == id).ok_or_else(suggestion_gone)?;
+        open.list.remove(at);
         Ok(())
     }
 }
@@ -1283,6 +1297,7 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
     let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
     // reserved here, before the worker: a Stop that comes after this finds the turn (one before it is kept by number)
     let reserved = Chats::reserve(&entry, turn, &text);
+    let expiries = entry.expiries(); // S11: a Stop or release from here on drops this turn's suggestions
     work(move || {
         let mut gate = crate::suggest::Gate::default(); // S11: the suggestion block never shows while it streams
         let result = reserved.and_then(|guard| {
@@ -1304,18 +1319,22 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
             )
         });
         let result = result.map(|parts| {
-            let (parts, offered) = chats.offer(&entry, &chat, turn, parts);
-            (Answer::new(turn, parts), offered)
+            let (parts, notes) = Chats::split_answer(parts);
+            (Answer::new(turn, parts), notes)
         });
-        match &result {
-            Ok((a, offered)) => {
+        match result {
+            Ok((ref a, ref notes)) => {
                 drop(app.emit(DONE, DonePayload { chat: chat.clone(), turn, text: a.text.clone(), parts: a.parts.clone() }));
-                for s in offered {
-                    drop(app.emit(SUGGESTION, s));
-                }
+                chats.offer(&entry, expiries, &chat, turn, notes.clone(), |s| drop(app.emit(SUGGESTION, s)));
             }
             Err(CodexError::Busy) => {}
-            Err(e) => drop(app.emit(ERROR, ErrorPayload::from(e).in_turn(turn).in_chat(&chat))),
+            Err(ref e) => {
+                // no answer replaces the live text: what the gate still held comes out first (Tester #93)
+                for (item, text) in gate.rest() {
+                    drop(app.emit(PIECE, PiecePayload { chat: chat.clone(), turn, item, text }));
+                }
+                drop(app.emit(ERROR, ErrorPayload::from(e).in_turn(turn).in_chat(&chat)));
+            }
         }
         result.map(|(a, _)| a).map_err(|e| ErrorPayload::from(&e).in_turn(turn).in_chat(&chat))
     })
@@ -3033,6 +3052,45 @@ mod tests {
         let answers: Vec<_> = opened["turns"].as_array().unwrap().iter().flat_map(|t| t["items"].as_array().unwrap().clone()).filter(|i| i["kind"] == "answer").collect();
         assert_eq!(answers.iter().map(|i| i["text"].clone()).collect::<Vec<_>>(), [json!("Sure, noted.")]);
         assert_eq!(events_named(&t, SUGGESTION).len(), 2);
+    }
+
+    #[test]
+    fn a_turn_with_no_answer_still_shows_what_the_gate_held_before_its_error() {
+        let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+        let t = TestApp::folder_memory(&hub.program(), &folder.program());
+        let chat = t.new_chat();
+        // Codex dies in the middle of a block: no final answer comes to replace the live text (Tester #93)
+        let err = t.call("chat_send", json!({ "chat": chat, "text": "say:Hi.\n|```thoth-memory-suggest\n- ha|<die>" })).unwrap_err();
+        assert_ne!(err["kind"], "busy");
+        let names: Vec<_> = t.events.lock().unwrap().iter().filter(|(_, p)| p["chat"] == chat).map(|(n, p)| (*n, p["text"].clone())).collect();
+        assert_eq!(names, [(PIECE, json!("Hi.\n")), (PIECE, json!("```thoth-memory-suggest\n- ha")), (ERROR, Value::Null)], "held text first, then the error");
+        assert!(suggestions(&t, &chat).is_empty());
+    }
+
+    #[test]
+    fn a_turn_offers_nothing_once_its_chat_expired_and_only_its_last_part_can_propose() {
+        let data = std::env::temp_dir().join(format!("aw-offer-{}", std::process::id()));
+        let chats = Chats::new("codex", data.join("chats")).with_memory(Memory::at(&data));
+        let entry = Entry::new("t", None, Arc::new(Turns::default()));
+        // Tester #93: a Stop or a release comes while the turn ends, before its notes are opened
+        let since = entry.expiries();
+        entry.expire_suggestions();
+        let mut sent = vec![];
+        chats.offer(&entry, since, "c", 1, vec!["Use tabs.".into()], |s| sent.push(s));
+        assert!(sent.is_empty() && entry.suggestions.lock().unwrap().list.is_empty(), "no id opened after the expiry");
+        // none since: opened and sent under the one lock, so no expiry falls between the two
+        let since = entry.expiries();
+        chats.offer(&entry, since, "c", 2, vec!["Use tabs.".into(), "Be brief.".into()], |s| {
+            assert!(entry.suggestions.try_lock().is_err(), "sent under the lock");
+            sent.push(s);
+        });
+        let open: Vec<String> = entry.suggestions.lock().unwrap().list.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(open, sent.iter().map(|s| s.suggestion_id.clone()).collect::<Vec<_>>());
+        // Tester #93: only the last part of a turn can end with the block
+        let b = block(&["- x"]);
+        assert_eq!(Chats::split_answer(vec![format!("first\n{b}"), "second".into()]), (vec![format!("first\n{b}"), "second".to_owned()], vec![]));
+        assert_eq!(Chats::split_answer(vec!["first".into(), format!("second\n{b}")]), (vec!["first".to_owned(), "second".into()], vec!["x".to_owned()]));
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]

@@ -36,6 +36,7 @@
 
 use crate::approvals::{Approvals, CARD_TIMEOUT, Card, Closed, Context, Decision, Outcome};
 use crate::codex::{self, ChatInfo, CodexError, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, Piece, STEER_TIMEOUT, StartHandle, TurnGuard, Turns};
+use crate::memory::{Memory, Scope};
 use crate::workspace::{Activity, Workspace};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -279,6 +280,8 @@ pub struct Chats {
     before_keep: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// How long a card waits for the owner ([`CARD_TIMEOUT`]; shorter in tests)
     card_timeout: Duration,
+    /// S11: the owner's saved notes, told to every new chat; `None` tells nothing (tests)
+    memory: Option<Arc<Memory>>,
 }
 
 /// The hub is set to `Starting` before Codex is started, so `chat_close` and app exit can always find the process and
@@ -349,6 +352,31 @@ impl Chats {
             #[cfg(test)]
             before_keep: Mutex::default(),
             card_timeout: CARD_TIMEOUT,
+            memory: None,
+        }
+    }
+
+    /// [`Chats`] that tell every new chat the owner's saved notes in `memory` (S11)
+    pub fn with_memory(mut self, memory: Memory) -> Self {
+        self.memory = Some(Arc::new(memory));
+        self
+    }
+
+    /// The saved notes a new chat is told: all chats, plus `folder`'s in a folder chat (empty without a store)
+    fn notes(&self, folder: Option<&Path>) -> String {
+        self.memory.as_ref().map(|m| m.section_for(folder)).unwrap_or_default()
+    }
+
+    /// The store, for the `memory_*` commands
+    pub(crate) fn memory(&self) -> Option<Arc<Memory>> {
+        self.memory.clone()
+    }
+
+    /// The scope a `memory_*` command names: all chats, or a work folder that passes rule 3 now (its real path)
+    pub(crate) fn memory_scope(&self, folder: Option<&str>) -> Result<Scope, CodexError> {
+        match folder {
+            None => Ok(Scope::All),
+            Some(path) => Ok(Scope::Folder(self.workspace()?.guard().folder(Path::new(path)).map_err(CodexError::FolderRefused)?)),
         }
     }
 
@@ -470,7 +498,7 @@ impl Chats {
             // a new chat Codex never saved (no turn of it got a turn id, also when one was sent and Codex died before
             // answering): a new thread stands in for it. A saved one is never replaced.
             Err(CodexError::Missing | CodexError::NotOurs) if !entry.turn.saved() => {
-                let conv = hub.new_chat_in(entry.turn.clone(), DEFAULT_TIMEOUT)?;
+                let conv = hub.new_chat_in(entry.turn.clone(), DEFAULT_TIMEOUT, &self.notes(None))?;
                 *entry.thread.lock().unwrap() = conv.thread_id().to_owned();
                 conv
             }
@@ -626,7 +654,7 @@ fn chats(state: &State<'_, Arc<Chats>>) -> Arc<Chats> {
 impl Chats {
     fn new_chat(&self, since: u64) -> Result<NewChat, ErrorPayload> {
         let hub = self.hub(since).map_err(|e| ErrorPayload::from(&e))?;
-        let conv = hub.new_chat(DEFAULT_TIMEOUT).map_err(|e| ErrorPayload::from(&e))?;
+        let conv = hub.new_chat_in(Arc::default(), DEFAULT_TIMEOUT, &self.notes(None)).map_err(|e| ErrorPayload::from(&e))?;
         let chat = conv.thread_id().to_owned();
         let turn = conv.turns().clone();
         self.chats.lock().unwrap().insert(chat.clone(), Entry::new(&chat, Some((Arc::new(conv), since)), turn));
@@ -667,7 +695,7 @@ impl Chats {
     /// A new folder chat in `folder` (rule 3 first)
     fn new_folder_chat(&self, folder: &Path, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<NewChat, ErrorPayload> {
         let (conv, real) = self
-            .start_folder(since, |ws, handle| ws.new_chat(folder, DEFAULT_TIMEOUT, handle).map(|c| {
+            .start_folder(since, |ws, handle| ws.new_chat(folder, DEFAULT_TIMEOUT, handle, |real| self.notes(Some(real))).map(|c| {
                 let real = c.folder.clone();
                 (c, real)
             }))
@@ -1272,6 +1300,15 @@ mod tests {
                 std::fs::create_dir_all(data.join("project")).unwrap();
                 let ws = Workspace::for_tests(folder, data);
                 crate::app_with(mock_builder(), Chats::with_workspace(hub, data.join("chats"), Some(ws)).with_card_timeout(card_timeout))
+            })
+        }
+
+        /// [`TestApp::folder`] with the owner's saved notes in `<data>/memory` (S11)
+        fn folder_memory(hub: &str, folder: &str) -> Self {
+            Self::build(|data| {
+                std::fs::create_dir_all(data.join("project")).unwrap();
+                let ws = Workspace::for_tests(folder, data);
+                crate::app_with(mock_builder(), Chats::with_workspace(hub, data.join("chats"), Some(ws)).with_memory(Memory::at(data)))
             })
         }
 
@@ -2707,5 +2744,92 @@ mod tests {
         let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
         let err = t.call("chat_mcp_servers", json!({ "chat": chat })).unwrap_err();
         assert!(err["kind"].is_string() && err["kind"] != "not_open", "{err}");
+    }
+
+    // ---- S11: the owner's saved notes ----
+
+    /// `developerInstructions` after the time line, which changes from minute to minute
+    fn after_time(text: &str) -> String {
+        let (time, rest) = text.split_once(" UTC.").unwrap();
+        assert!(time.starts_with("The current time is "), "{text}");
+        rest.to_owned()
+    }
+
+    #[test]
+    fn saved_notes_reach_new_chats_after_the_apps_rules_and_the_preview_is_what_codex_got() {
+        let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+        let t = TestApp::folder_memory(&hub.program(), &folder.program());
+        let project = t.data.join("project");
+        t.call("memory_add", json!({ "text": "Answer in Thai." })).unwrap();
+        t.call("memory_add", json!({ "folder": project, "text": "Run npm test first." })).unwrap();
+        let header = crate::memory::HEADER;
+
+        // a text-only chat: all chats only, after the time line
+        t.new_chat();
+        let told = hub.start_instructions().last().unwrap().as_str().unwrap().to_owned();
+        assert_eq!(after_time(&told), format!("\n\n{header}\n\n## All chats\n- Answer in Thai."));
+        let preview = t.call("memory_preview", json!({})).unwrap();
+        assert_eq!(preview["notes"], json!(format!("{header}\n\n## All chats\n- Answer in Thai.")));
+        assert_eq!(after_time(preview["text"].as_str().unwrap()), after_time(&told), "the preview is the string Codex got");
+
+        // a folder chat: the S10 rules, then all chats, then this folder
+        t.call("chat_new", json!({ "folder": project })).unwrap();
+        let told = folder.request("thread/start")["developerInstructions"].as_str().unwrap().to_owned();
+        let rules = after_time(&crate::workspace::folder_preamble());
+        assert_eq!(after_time(&told), format!("{rules}\n\n{header}\n\n## All chats\n- Answer in Thai.\n\n## This folder: project\n- Run npm test first."));
+        let preview = t.call("memory_preview", json!({ "folder": project })).unwrap();
+        assert_eq!(after_time(preview["text"].as_str().unwrap()), after_time(&told));
+        assert_eq!(after_time(preview["preamble"].as_str().unwrap()), rules);
+
+        // an edit reaches new chats only: the next one is told the new text
+        let id = t.call("memory_list", json!({})).unwrap()["notes"][0]["id"].clone();
+        t.call("memory_edit", json!({ "id": id, "text": "Answer in English." })).unwrap();
+        t.new_chat();
+        assert!(hub.start_instructions().last().unwrap().as_str().unwrap().ends_with("- Answer in English."));
+    }
+
+    #[test]
+    fn memory_commands_check_in_rust_and_never_echo_a_secret() {
+        let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+        let t = TestApp::folder_memory(&hub.program(), &folder.program());
+        let project = t.data.join("project");
+        let key = concat!("sk-", "proj", "AbCdEfGhIjKlMnOpQrStUv12"); // made up
+        let err = t.call("memory_add", json!({ "text": format!("my key {key}") })).unwrap_err();
+        assert_eq!(err["kind"], "secret_detected");
+        assert!(!err.to_string().contains(key));
+        assert_eq!(t.call("memory_add", json!({ "text": "x".repeat(501) })).unwrap_err()["kind"], "memory_too_long");
+        assert_eq!(t.call("memory_add", json!({ "text": "  " })).unwrap_err()["kind"], "memory_empty");
+        // a folder must pass rule 3 now
+        let refused = t.call("memory_list", json!({ "folder": t.data.join("data") })).unwrap_err();
+        assert_eq!(refused["kind"], "folder_refused");
+        assert_eq!(t.call("memory_add", json!({ "folder": "/", "text": "x" })).unwrap_err()["kind"], "folder_refused");
+        // ids never cross scopes
+        let all = t.call("memory_add", json!({ "text": "Answer in Thai." })).unwrap();
+        assert_eq!(t.call("memory_edit", json!({ "folder": project, "id": all["id"], "text": "moved" })).unwrap_err()["kind"], "memory_not_found");
+        assert_eq!(t.call("memory_delete", json!({ "folder": project, "id": all["id"] })).unwrap_err()["kind"], "memory_not_found");
+        assert_eq!(t.call("memory_list", json!({ "folder": project })).unwrap()["notes"], json!([]));
+        // delete, then Undo puts it back where it was
+        let two = t.call("memory_add", json!({ "text": "Be brief." })).unwrap();
+        t.call("memory_delete", json!({ "id": all["id"] })).unwrap();
+        t.call("memory_restore", json!({ "text": "Answer in Thai.", "at": 0 })).unwrap();
+        let list = t.call("memory_list", json!({})).unwrap();
+        let texts: Vec<_> = list["notes"].as_array().unwrap().iter().map(|n| n["text"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(texts, ["Answer in Thai.", "Be brief."]);
+        assert_eq!((list["bytes"].as_u64(), list["limit"].as_u64()), (Some(24), Some(8192)));
+        assert_eq!(t.call("memory_restore", json!({ "text": format!("again {key}"), "at": 0 })).unwrap_err()["kind"], "secret_detected");
+        let _ = two;
+        // nothing of the secret is on disk
+        let global = std::fs::read_to_string(t.data.join("memory/global.json")).unwrap();
+        assert!(!global.contains(key));
+    }
+
+    #[test]
+    fn without_a_store_chats_are_told_no_notes_and_the_memory_commands_say_so() {
+        let hub = HubFake::new("ok", (0, 0), &[]);
+        let t = TestApp::new(&hub.program());
+        t.new_chat();
+        let told = hub.start_instructions().last().unwrap().as_str().unwrap().to_owned();
+        assert_eq!(after_time(&told), "", "only the time line");
+        assert_eq!(t.call("memory_list", json!({})).unwrap_err()["kind"], "memory_unavailable");
     }
 }

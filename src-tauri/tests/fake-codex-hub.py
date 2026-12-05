@@ -210,6 +210,9 @@ def handle(req):
     elif method == "thread/start":
         if not safe(p) or p.get("ephemeral") is not False:
             return error(req, -32600, "unsafe settings")
+        if LOG:  # S11: the instructions each new thread was given
+            with open(LOG + ".starts", "a") as f:
+                f.write(json.dumps(p.get("developerInstructions")) + "\n")
         tid = str(uuid.uuid4())
         t = {"id": tid, "cwd": here, "createdAt": now(), "updatedAt": clock[0], "preview": "", "missing": False, "turns": []}
         loaded[tid] = t

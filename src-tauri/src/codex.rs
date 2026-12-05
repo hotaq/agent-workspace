@@ -478,14 +478,15 @@ impl Conversation {
         let deadline = Instant::now() + timeout;
         let dir = WorkDir::new()?;
         let proc = Arc::new(Proc::open(program, &dir.0, deadline, handle)?);
-        let mut chat = Self::new_thread(&proc, &dir.0, true, deadline, Arc::default())?;
+        let mut chat = Self::new_thread(&proc, &dir.0, true, deadline, Arc::default(), "")?;
         chat._dir = Some(dir);
         Ok(chat)
     }
 
     /// `thread/start` in `cwd` with the safe settings; the effective settings Codex reports are checked.
-    fn new_thread(proc: &Arc<Proc>, cwd: &Path, ephemeral: bool, deadline: Instant, turns: Arc<Turns>) -> Result<Self, CodexError> {
-        let started = proc.request("thread/start", thread_start_params(cwd, ephemeral), deadline)?;
+    /// `notes`: the owner's saved notes for this chat (S11, [`crate::memory::section`]; empty for none)
+    fn new_thread(proc: &Arc<Proc>, cwd: &Path, ephemeral: bool, deadline: Instant, turns: Arc<Turns>, notes: &str) -> Result<Self, CodexError> {
+        let started = proc.request("thread/start", thread_start_params(cwd, ephemeral, notes), deadline)?;
         check_effective(&started, cwd)?;
         let thread_id = started["thread"]["id"].as_str().ok_or(CodexError::Protocol("thread/start without thread.id"))?.to_owned();
         let lane = proc.lane(&thread_id)?;
@@ -950,16 +951,20 @@ fn config_read_params(cwd: &Path) -> Value {
     json!({ "cwd": cwd })
 }
 
-fn thread_start_params(cwd: &Path, ephemeral: bool) -> Value {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+fn thread_start_params(cwd: &Path, ephemeral: bool, notes: &str) -> Value {
     json!({
         "approvalPolicy": "never",
         "sandbox": "read-only",
         "ephemeral": ephemeral, // true: nothing saved in Codex's session history; false: a saved chat (S8)
         "cwd": cwd, // the same private folder the server runs in and the config was checked for
-        // Codex has no tools here, so it can only know the time if we tell it
-        "developerInstructions": format!("The current time is {} UTC.", utc(now)),
+        "developerInstructions": crate::memory::instructions(&text_preamble(), notes),
     })
+}
+
+/// What a text-only chat is always told first: Codex has no tools here, so it can only know the time if we tell it
+pub fn text_preamble() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    format!("The current time is {} UTC.", utc(now))
 }
 
 /// Unix seconds → "2026-12-02 10:05" (UTC), days-to-date from Howard Hinnant's `civil_from_days`
@@ -1746,12 +1751,13 @@ impl Hub {
 
     /// A new saved chat (`ephemeral: false`). Codex writes nothing until its first message.
     pub fn new_chat(&self, timeout: Duration) -> Result<Conversation, CodexError> {
-        self.new_chat_in(Arc::default(), timeout)
+        self.new_chat_in(Arc::default(), timeout, "")
     }
 
-    /// [`Hub::new_chat`] for a chat that has its [`Turns`] already (a new thread that stands in for it)
-    pub fn new_chat_in(&self, turns: Arc<Turns>, timeout: Duration) -> Result<Conversation, CodexError> {
-        let chat = Conversation::new_thread(&self.proc, &self.folder, false, Instant::now() + timeout, turns)?;
+    /// [`Hub::new_chat`] for a chat that has its [`Turns`] already (a new thread that stands in for it), told the
+    /// owner's saved `notes` (S11)
+    pub fn new_chat_in(&self, turns: Arc<Turns>, timeout: Duration, notes: &str) -> Result<Conversation, CodexError> {
+        let chat = Conversation::new_thread(&self.proc, &self.folder, false, Instant::now() + timeout, turns, notes)?;
         self.made.lock().unwrap().insert(chat.thread_id.clone());
         Ok(chat)
     }
@@ -2703,7 +2709,8 @@ mod tests {
     fn requests_match_schema() {
         assert_fits(&initialize_params(), &schema("v1/InitializeParams.json"));
         assert_fits(&initialize_params()["clientInfo"], &schema("v1/InitializeParams.json")["definitions"]["ClientInfo"]);
-        assert_fits(&thread_start_params(Path::new("/tmp/x"), false), &schema("v2/ThreadStartParams.json"));
+        assert_fits(&thread_start_params(Path::new("/tmp/x"), false, ""), &schema("v2/ThreadStartParams.json"));
+        assert_fits(&thread_start_params(Path::new("/tmp/x"), false, "# notes"), &schema("v2/ThreadStartParams.json"));
         assert_fits(&config_read_params(Path::new("/tmp/x")), &schema("v2/ConfigReadParams.json"));
         let turn = turn_start_params("t1", "hi");
         assert_fits(&turn, &schema("v2/TurnStartParams.json"));

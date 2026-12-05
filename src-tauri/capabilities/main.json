@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The chat screen listens for chat://piece and opens http, https and mailto links from answers in the browser (S6); the chat_* commands are the app's own. With the overlay title bar (S9), the window's own top row is drawn by the app: pressing it moves the window (start-dragging) and a double click zooms it (internal-toggle-maximize), as a macOS title bar does. Nothing else.",
+  "description": "The chat screen listens for chat://piece and opens http, https and mailto links from answers in the browser (S6); the chat_* and memory_* (S11) commands are the app's own. With the overlay title bar (S9), the window's own top row is drawn by the app: pressing it moves the window (start-dragging) and a double click zooms it (internal-toggle-maximize), as a macOS title bar does. Nothing else.",
   "windows": ["main"],
   "permissions": [
     "core:event:allow-listen",

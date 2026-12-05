@@ -295,15 +295,21 @@ fn folder_initialize_params() -> Value {
     p
 }
 
-/// `thread/start` of a folder chat: no `sandbox` (it would switch the profile off), the granular policy, a saved chat
-fn thread_start_params(folder: &Path) -> Value {
+/// `thread/start` of a folder chat: no `sandbox` (it would switch the profile off), the granular policy, a saved chat.
+/// `notes`: the owner's saved notes for this chat (S11), after the S10 rules
+fn thread_start_params(folder: &Path, notes: &str) -> Value {
     json!({
         "cwd": folder,
         "approvalPolicy": granular(),
         "approvalsReviewer": "user",
         "ephemeral": false,
-        "developerInstructions": format!("The current time is {} UTC. {INSTRUCTIONS}", utc_now()),
+        "developerInstructions": crate::memory::instructions(&folder_preamble(), notes),
     })
+}
+
+/// What a folder chat is always told first: the time and the S10 rules
+pub fn folder_preamble() -> String {
+    format!("The current time is {} UTC. {INSTRUCTIONS}", utc_now())
 }
 
 /// `thread/resume` of a folder chat: the same settings again, no instructions (they are kept from the start)
@@ -1205,11 +1211,12 @@ impl Workspace {
     }
 
     /// A new folder chat in `folder` (checked by rule 3 first). It is recorded at once; Codex saves it from its first turn.
-    pub fn new_chat(&self, folder: &Path, timeout: Duration, handle: &StartHandle) -> Result<FolderChat, CodexError> {
+    /// `notes` gives the owner's saved notes (S11) for the folder's real path.
+    pub fn new_chat(&self, folder: &Path, timeout: Duration, handle: &StartHandle, notes: impl FnOnce(&Path) -> String) -> Result<FolderChat, CodexError> {
         let deadline = Instant::now() + timeout;
         let folder = self.guard.folder(folder).map_err(CodexError::FolderRefused)?;
         let (proc, dir) = self.open(&folder, deadline, handle)?;
-        let started = proc.request("thread/start", thread_start_params(&folder), deadline)?;
+        let started = proc.request("thread/start", thread_start_params(&folder, &notes(&folder)), deadline)?;
         check_effective(&started, &folder)?;
         let id = started["thread"]["id"].as_str().filter(|id| valid_id(id)).ok_or(CodexError::Protocol("thread/start without a thread id"))?.to_owned();
         let lane = proc.lane(&id)?;
@@ -1503,7 +1510,7 @@ mod tests {
 
     #[test]
     fn folder_requests_match_the_schema() {
-        let start = thread_start_params(Path::new("/tmp/x"));
+        let start = thread_start_params(Path::new("/tmp/x"), "");
         assert_fits(&start, &schema("v2/ThreadStartParams.json"));
         assert!(start.get("sandbox").is_none());
         assert_fits(&thread_resume_params("01a23c62-33c1-7d61-99f5-20e3981d2012", Path::new("/tmp/x")), &schema("v2/ThreadResumeParams.json"));
@@ -1887,7 +1894,7 @@ mod tests {
     // ---- with the fake folder app-server (tests/fake-codex-folder.py) ----
 
     fn new_chat(ws: &Workspace, root: &Root) -> Result<FolderChat, CodexError> {
-        ws.new_chat(&root.project(), SHORT, &StartHandle::default())
+        ws.new_chat(&root.project(), SHORT, &StartHandle::default(), |_| String::new())
     }
 
     #[test]
@@ -1950,7 +1957,7 @@ mod tests {
     fn a_refused_folder_starts_nothing() {
         let (root, fake) = (Root::new(), FolderFake::new("ok"));
         std::fs::create_dir_all(root.0.join("refused")).unwrap();
-        let err = root.workspace(&fake).new_chat(&root.0.join("refused"), SHORT, &StartHandle::default()).err().unwrap();
+        let err = root.workspace(&fake).new_chat(&root.0.join("refused"), SHORT, &StartHandle::default(), |_| String::new()).err().unwrap();
         assert_eq!(err, CodexError::FolderRefused(FolderRefusal::System));
         assert_eq!(err.kind(), "folder_refused");
         assert!(fake.never_started());
@@ -1978,7 +1985,7 @@ mod tests {
         std::fs::create_dir_all(root.0.join("project2")).unwrap();
         let (fa, fb) = (FolderFake::new("ok"), FolderFake::new("ok"));
         let a = new_chat(&root.workspace(&fa), &root).unwrap();
-        let b = root.workspace(&fb).new_chat(&root.0.join("project2"), SHORT, &StartHandle::default()).unwrap();
+        let b = root.workspace(&fb).new_chat(&root.0.join("project2"), SHORT, &StartHandle::default(), |_| String::new()).unwrap();
         let run = |chat: &FolderChat| {
             let turn = chat.conversation.turns().begin(1, SHORT).unwrap();
             let r = chat.conversation.run_with(&turn, "slow command", |_| {}, |_| {});
@@ -2257,7 +2264,7 @@ mod tests {
     fn real_codex_takes_the_folder_settings() {
         let root = Root::new();
         let ws = Workspace::with("codex", root.guard(), FolderRecord::at(&root.0.join("data")));
-        let chat = ws.new_chat(&root.project(), Duration::from_secs(60), &StartHandle::default()).expect("the real Codex refused the folder settings");
+        let chat = ws.new_chat(&root.project(), Duration::from_secs(60), &StartHandle::default(), |_| String::new()).expect("the real Codex refused the folder settings");
         assert_eq!(chat.folder, root.project());
         let id = chat.conversation.thread_id().to_owned();
         drop(chat);
@@ -2273,7 +2280,7 @@ mod tests {
     fn real_codex_stop_kills_the_sandboxed_command() {
         let root = Root::new();
         let ws = Workspace::with("codex", root.guard(), FolderRecord::at(&root.0.join("data")));
-        let chat = ws.new_chat(&root.project(), Duration::from_secs(60), &StartHandle::default()).unwrap();
+        let chat = ws.new_chat(&root.project(), Duration::from_secs(60), &StartHandle::default(), |_| String::new()).unwrap();
         let codex = chat.conversation.process_id();
         let found = std::sync::atomic::AtomicI32::new(0);
         std::thread::scope(|s| {

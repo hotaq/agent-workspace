@@ -4,6 +4,7 @@ pub mod codex;
 #[cfg(any(target_os = "macos", test))]
 mod codex_launch;
 pub mod folder;
+pub mod memory;
 pub mod workspace;
 #[cfg(test)]
 mod testkit;
@@ -59,7 +60,13 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             chat::chat_folders,
             chat::chat_approve,
             chat::chat_mcp_servers,
-            chat::chat_choose_folder
+            chat::chat_choose_folder,
+            memory::memory_list,
+            memory::memory_add,
+            memory::memory_edit,
+            memory::memory_delete,
+            memory::memory_restore,
+            memory::memory_preview
         ])
 }
 
@@ -72,7 +79,8 @@ pub fn app<R: Runtime>(builder: tauri::Builder<R>, codex: &str) -> tauri::Builde
         let data = app.path().app_data_dir()?;
         let folder = data.join("codex-chats");
         let workspace = workspace::Workspace::new(&codex, &data, &folder).ok();
-        app.manage(std::sync::Arc::new(chat::Chats::with_workspace(&codex, folder, workspace)));
+        let chats = chat::Chats::with_workspace(&codex, folder, workspace).with_memory(memory::Memory::at(&data));
+        app.manage(std::sync::Arc::new(chats));
         Ok(())
     })
 }

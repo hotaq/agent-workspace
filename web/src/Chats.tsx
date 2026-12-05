@@ -128,6 +128,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   const [archiveView, setArchiveView] = useState(false);
   const [archiveState, setArchiveState] = useState<"loading" | "ready" | "partial">("loading");
   const archiveRequest = useRef(0);
+  const archiveStarted = useRef(false);
   const archiveEdits = useRef(new Map<string, ChatRow | null>());
   const hiddenActive = useRef(new Set<string>());
   const renamed = useRef(new Map<string, string>());
@@ -357,6 +358,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   latest.current = show;
 
   const loadArchives = useCallback(() => {
+    archiveStarted.current = true;
     const request = ++archiveRequest.current;
     setArchiveState("loading");
     archivedChats(api).then(({ rows: loaded, partial }) => {
@@ -374,9 +376,9 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   }, [api]);
 
   useEffect(() => {
-    loadArchives();
-    return () => { archiveRequest.current++; };
-  }, [loadArchives]);
+    if (listState === "ok" && !foldersPending && !archiveStarted.current) loadArchives();
+  }, [foldersPending, listState, loadArchives]);
+  useEffect(() => () => { archiveRequest.current++; archiveStarted.current = false; }, [api]);
 
   const editChat = async (row: ChatRow, action: EditChat, archived: boolean) => {
     const args = { chat: row.chat };
@@ -788,6 +790,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
             </section>
           ))}
           {!archiveView && <button className="row archived-row" type="button" ref={archivesButton} onClick={() => {
+            if (!archiveStarted.current) loadArchives();
             archiveNav.current = true;
             closeSearch();
             setArchiveView(true);

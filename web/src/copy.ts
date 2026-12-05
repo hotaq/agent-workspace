@@ -296,6 +296,37 @@ export const T = {
     placeholder: "Reply to decline and tell Codex why",
     sendDecline: "Decline and send",
   },
+  /** S11: the card for a note Codex suggests (docs/design/S11-memory/spec.md, Copy) */
+  memo: {
+    title: (folder: string) => `Remember this for ${folder}?`,
+    titleAll: "Remember this for all chats?",
+    suggests: "Codex suggests a note: ",
+    note: (folder: string) => `Nothing is saved unless you accept. It goes to new chats in ${folder} only.`,
+    noteAll: "Nothing is saved unless you accept. It goes to all new chats.",
+    more: (n: number) => `${n} more suggestion${n === 1 ? "" : "s"} after this one`,
+    full: (scope: string) => `Memory for ${scope} is full (8,192 bytes). Shorten or delete a note on the Memory page, then try again.`,
+    allChats: "all chats",
+    secret: "This looks like a key or token, so it wasn’t saved. Keep secrets out of memory: Codex would read it in every chat.",
+    failed: (reason: string) => `Couldn’t save the note: ${reason}`,
+    reason: {
+      memory_unsafe: "the app couldn’t write its memory file",
+      memory_store_full: "all memory is full",
+      memory_too_long: "a note is at most 500 characters",
+      memory_empty: "the note is empty",
+      folder_refused: "this folder can’t be used now",
+      other: "something went wrong",
+    } as Record<string, string>,
+    dismiss: "Dismiss",
+    edit: "Edit",
+    accept: "Accept",
+    tryAgain: "Try again",
+    save: "Save note",
+    field: "Note",
+    count: (n: number) => `${n} / 500`,
+    saved: "Saved to memory",
+    dismissed: "Dismissed",
+    gone: "Not saved: the suggestion closed",
+  },
 } as const;
 
 export type GroupKey = keyof typeof T.list.group;

@@ -336,6 +336,13 @@ pre.diff .d-at { color: var(--ink-2); }
 .act.quiet { background: transparent; color: var(--ink); border-color: var(--edge); }
 .act.quiet:hover { background: var(--hover-strong); }
 .ask-card > p:is(.ask-note, .ask-more) { margin: var(--s3) 0 0; font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); } /* beats .codex p:last-child (the card sits in .codex) */
+/* S11: the suggestion card (data-kind="memo"): its edit field is the Memory page's .field, with a counter under it */
+.ask-card .field { display: block; width: 100%; margin: 0; padding: var(--s2) var(--s3); border: 0; border-radius: var(--r-action); background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--field-focus); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); resize: none; outline: none; overflow-y: auto; }
+.ask-card .field[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--err); }
+.ask-card p.field-err { margin: var(--s1) 0 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--err); }
+.ask-card p.why + p.field-err { margin: 0 0 var(--s2); }
+.ask-card p.ask-count { margin: var(--s1) 0 var(--s2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.ask-card[data-kind="memo"] .why q { overflow-wrap: anywhere; }
 
 /* S10 PR 4: the chat's MCP servers, a second chip after the folder chip (Shared/Transfers/s10-mcp-servers). Names and
    status only (Security rule 5). No servers or still loading: no chip. */

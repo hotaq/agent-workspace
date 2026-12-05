@@ -11,6 +11,7 @@ import { Markdown, plainText } from "./markdown.tsx";
 import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Granted, type LogHow, type Row, type TurnEnd, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, grantedHow, logLine, refusedText } from "./folder.ts";
 import { Steps } from "./Steps.tsx";
 import { AskCard } from "./AskCard.tsx";
+import { SUGGESTION, SuggestCard, type Suggestion, type SuggestionEnd } from "./SuggestCard.tsx";
 import { FolderChip, type FolderPick } from "./FolderChip.tsx";
 import { McpChip, useMcpServers } from "./McpChip.tsx";
 
@@ -201,6 +202,13 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const closedWhy = useRef(new Map<string, ClosedPayload["reason"]>());
   /** Focus was in a card you answered, or that Rust closed: it goes to the next card, or the box */
   const refocus = useRef(false);
+  /** S11: notes Codex suggested that wait for you, in the order they came, and the lines answered ones left */
+  const [sugs, setSugs] = useState<Suggestion[]>([]);
+  const sugsRef = useRef(sugs);
+  sugsRef.current = sugs;
+  const [sugLines, setSugLines] = useState<{ id: string; turn: number; how: SuggestionEnd }[]>([]);
+  /** S11: suggestion ids answered or gone (one-shot: never shown again) */
+  const sugsDone = useRef(new Set<string>());
   /** The running turn showed a step (Codex took the turn) */
   const tookTurn = useRef(false);
   const folderRef = useRef<string | null>(null);
@@ -498,6 +506,31 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     setNow(at);
     // names the turn: Rust keeps a Stop that comes in before its send (the two commands run on different threads)
     api.invoke("chat_stop", { turn: currentRust.current }).catch(() => {});
+    endAllSuggestions(); // S11: Rust drops them on Stop
+  };
+
+  /** S11: a note Codex suggested (after its turn's answer): a card once its turn has ended here */
+  const onSuggestion = (p: Suggestion) => {
+    if (typeof p?.suggestionId !== "string" || typeof p.text !== "string" || typeof p.turn !== "number") return;
+    if (sugsDone.current.has(p.suggestionId) || sugsRef.current.some((x) => x.suggestionId === p.suggestionId)) return;
+    setSugs((xs) => [...xs, p]);
+  };
+  /** S11: a card ended: it leaves its line; focus goes to the next card's Dismiss, or the box, if it was in the card */
+  const endSuggestion = (p: Suggestion, how: SuggestionEnd) => {
+    if (sugsDone.current.has(p.suggestionId)) return;
+    sugsDone.current.add(p.suggestionId);
+    if (how === "dismissed") api.invoke("memory_suggestion_dismiss", { suggestionId: p.suggestionId }).catch(() => {});
+    const at = document.activeElement;
+    if (at instanceof HTMLElement && at.closest(".ask-card") !== null) refocus.current = true;
+    setSugs((xs) => xs.filter((x) => x.suggestionId !== p.suggestionId));
+    setSugLines((ls) => [...ls, { id: p.suggestionId, turn: p.turn, how }]);
+  };
+  const endAllSuggestions = () => {
+    const waiting = sugsRef.current.filter((x) => !sugsDone.current.has(x.suggestionId));
+    if (waiting.length === 0) return;
+    for (const x of waiting) sugsDone.current.add(x.suggestionId);
+    setSugs([]);
+    setSugLines((ls) => [...ls, ...waiting.map((x) => ({ id: x.suggestionId, turn: x.turn, how: "dismissed" as const }))]);
   };
 
   const onPiece = (p: PiecePayload) => {
@@ -662,8 +695,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     !refoldingRef.current && !choosing.current && openingRef.current === undefined && turnsRef.current.length === 0 && (phaseRef.current === "ready" || phaseRef.current === "start_error");
 
   // The handlers above change with each render; the listeners below call the latest one
-  const latest = useRef({ onPiece, onActivity, onCard, onCardClosed, start, stop, escape, answer: answerCard, pin: () => {} });
-  latest.current = { onPiece, onActivity, onCard, onCardClosed, start, stop, escape, answer: answerCard, pin: () => {} };
+  const latest = useRef({ onPiece, onActivity, onCard, onCardClosed, onSuggestion, endSuggestion, start, stop, escape, answer: answerCard, pin: () => {} });
+  latest.current = { onPiece, onActivity, onCard, onCardClosed, onSuggestion, endSuggestion, start, stop, escape, answer: answerCard, pin: () => {} };
   const turnsRef = useRef(turns);
   turnsRef.current = turns;
 
@@ -684,6 +717,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     on<Card>(APPROVAL, (p) => latest.current.onCard(p));
     on<ClosedPayload>(APPROVAL_CLOSED, (p) => latest.current.onCardClosed(p));
     on<{ chat: string }>(FOLDER_RESTARTED, () => setMcpTick((n) => n + 1));
+    on<Suggestion>(SUGGESTION, (p) => latest.current.onSuggestion(p)); // S11
     const keep = boxState;
     const onHide = () => {
       closing.current = true;
@@ -815,7 +849,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     refocus.current = false;
     const next = main.current?.querySelector<HTMLButtonElement>(".ask-card .ask-btns button");
     (next ?? box.current)?.focus();
-  }, [turns]);
+  }, [turns, sugs]);
   useEffect(() => {
     const onResize = () => latest.current.pin();
     window.addEventListener("resize", onResize);
@@ -859,6 +893,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onAnswer = useCallback((id: number, c: Card, how: CardAnswerHow) => latest.current.answer(id, c, how), []);
+  const onSaveSuggestion = useCallback((p: Suggestion, text?: string) => api.invoke("memory_suggestion_save", text === undefined ? { suggestionId: p.suggestionId } : { suggestionId: p.suggestionId, text }), [api]);
+  const onEndSuggestion = useCallback((p: Suggestion, how: SuggestionEnd) => latest.current.endSuggestion(p, how), []);
   const working = phase === "working";
   /** Stop was asked; until Codex confirms, nothing is sent, steered or queued in this chat (S8, Security #53) */
   const halting = working && stopAt !== null;
@@ -963,7 +999,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
         ) : (
           <div className="col">
             {turns.map((t, i) => (
-              <TurnView key={t.id} turn={t} latest={i === turns.length - 1} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} folder={folderName} folderPath={folder} focusCard={focusCard} onAnswer={onAnswer} />
+              <TurnView key={t.id} turn={t} latest={i === turns.length - 1} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} folder={folderName} folderPath={folder} focusCard={focusCard} onAnswer={onAnswer}
+                sugs={forTurn(sugs, t)} sugLines={forTurn(sugLines, t)} onSaveSuggestion={onSaveSuggestion} onEndSuggestion={onEndSuggestion} />
             ))}
             {phase === "starting" && <p className="after starting">{restartingText(now - startedAt)}</p>}
             {startError}
@@ -1043,7 +1080,16 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
 }
 
 /** One turn. Memoized: a piece re-renders only the running turn, not the whole list. */
-const TurnView = memo(function TurnView({ turn: t, latest, now, canAct, onAct, onOpen, folder = "", folderPath = null, focusCard = false, onAnswer }: { turn: Turn; latest: boolean; now: number; canAct: boolean; onAct: (t: Turn) => void; onOpen: (url: string) => void; folder?: string; folderPath?: string | null; focusCard?: boolean; onAnswer?: (id: number, c: Card, how: CardAnswerHow) => void }) {
+/** S11: a turn's suggestions or lines (by Rust's turn number, once it ended here); the same empty list for none, so a
+ *  memoized turn does not draw again */
+const NONE: never[] = [];
+function forTurn<X extends { turn: number }>(xs: X[], t: Turn): X[] {
+  if (t.rustTurn === undefined || xs.length === 0) return NONE;
+  const mine = xs.filter((x) => x.turn === t.rustTurn);
+  return mine.length === 0 ? NONE : mine;
+}
+
+const TurnView = memo(function TurnView({ turn: t, latest, now, canAct, onAct, onOpen, folder = "", folderPath = null, focusCard = false, onAnswer, sugs = NONE, sugLines = NONE, onSaveSuggestion, onEndSuggestion }: { turn: Turn; latest: boolean; now: number; canAct: boolean; onAct: (t: Turn) => void; onOpen: (url: string) => void; folder?: string; folderPath?: string | null; focusCard?: boolean; onAnswer?: (id: number, c: Card, how: CardAnswerHow) => void; sugs?: Suggestion[]; sugLines?: { id: string; how: SuggestionEnd }[]; onSaveSuggestion?: (p: Suggestion, text?: string) => Promise<unknown>; onEndSuggestion?: (p: Suggestion, how: SuggestionEnd) => void }) {
   const streaming = t.state === "stream";
   const text = answerText(t.segs); // the reply actions copy Codex's text only, not your steers
   const actions = (t.state === "done" || t.state === "stopped") && text !== "";
@@ -1087,6 +1133,11 @@ const TurnView = memo(function TurnView({ turn: t, latest, now, canAct, onAct, o
           {t.rows && <Steps rows={t.rows} folder={folderPath} />}
           {card && <AskCard key={card.nonce} view={cardView(card, folder)} more={t.cards!.length - 1} focus={focusCard} onAnswer={(how) => onAnswer?.(t.id, card, how)} />}
           {body}
+          {/* S11: after the reply, the lines of answered suggestions, then the one that waits (one at a time) */}
+          {sugLines.map((l) => <p key={l.id} className="after" role="status">{T.memo[l.how]}</p>)}
+          {sugs[0] && (
+            <SuggestCard key={sugs[0].suggestionId} s={sugs[0]} more={sugs.length - 1} focus={focusCard} onSave={(text) => onSaveSuggestion!(sugs[0], text)} onEnd={(how) => onEndSuggestion?.(sugs[0], how)} />
+          )}
         </div>
         {actions && <ReplyActions text={() => shownText(t.segs)} markdown={text} />}
       </div>

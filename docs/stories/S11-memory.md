@@ -1,6 +1,6 @@
 # S11: Memory and standing instructions
 
-Status: in-progress · Owner: Engineering Lead (research and build: Dev 2; screens: UX/UI) · PR: #86 (research and decisions), #87 (screen spec), PR 1 (Rust store and header) · Plan step: 3 (memory and standing instructions per project)
+Status: done · Owner: Engineering Lead (research and build: Dev 2; screens: UX/UI) · PR: #86 (research and decisions), #87 (screen spec), #91 (Rust store and header), #92 (Memory page), #93 (suggestions, Rust), #94 (suggestion card) · Plan step: 3 (memory and standing instructions per project)
 
 ## Goal
 The owner can tell the app things once, such as preferences, facts about a project, or rules. Codex then uses them in later chats. The owner can always see, change and delete exactly what Codex is told.
@@ -36,11 +36,11 @@ The owner can tell the app things once, such as preferences, facts about a proje
   - no automatic extraction from chat history
 
 ## Acceptance criteria
-- [ ] Global notes reach every new chat (text-only and folder). A folder's notes reach new chats in that folder only. Checked by tests on `thread/start`'s `developerInstructions`.
-- [ ] The header is Security's fixed text (#87 block 1), placed after the UTC time and the S10 rules. It is followed by `## All chats` and, in folder chats only, `## This folder: <name>`, with each note on one line starting `- ` through `plain()`. A resume sends no new text.
-- [ ] "What Codex sees" shows the string from the same Rust function that builds `developerInstructions`.
-- [ ] The store passes every M1–M7 rule, each with a Rust test: modes, atomic write, each cap, `secret_detected` with no echo, scope isolation.
-- [ ] Memory page, direction 1, matches UX/UI's final spec at 1200 and 420 px:
+- [x] Global notes reach every new chat (text-only and folder). A folder's notes reach new chats in that folder only. Checked by tests on `thread/start`'s `developerInstructions`.
+- [x] The header is Security's fixed text (#87 block 1), placed after the UTC time and the S10 rules. It is followed by `## All chats` and, in folder chats only, `## This folder: <name>`, with each note on one line starting `- ` through `plain()`. A resume sends no new text.
+- [x] "What Codex sees" shows the string from the same Rust function that builds `developerInstructions`.
+- [x] The store passes every M1–M7 rule, each with a Rust test: modes, atomic write, each cap, `secret_detected` with no echo, scope isolation.
+- [x] Memory page, direction 1, matches UX/UI's final spec at 1200 and 420 px:
   - tabs
   - list
   - add, edit and delete
@@ -48,7 +48,7 @@ The owner can tell the app things once, such as preferences, facts about a proje
   - the "new chats only" line
   - secret refused
   - What Codex sees
-- [ ] The suggestion card follows #87 block 2:
+- [x] The suggestion card follows #87 block 2:
   - Propose only: no write tool or MCP, and `--disable memories` stays.
   - 1–3 suggestions per turn, each with a one-use `suggestionId`.
   - Dismiss is the default. There is no "Allow for this chat".
@@ -56,6 +56,14 @@ The owner can tell the app things once, such as preferences, facts about a proje
   - Rust checks M2 and M3 on Accept and on Edit → Save.
   - The error states are `role="alert"`, and Dismiss still works.
 - [ ] Numbers in each PR: bundle (JS/CSS gzip), start time of a new chat, memory, build time and disk.
+  - Bundle sizes were reported in each PR. Start time and memory in the real app were not measured (see Open follow-ups).
+
+## Open follow-ups
+- The real-app start time of a new chat and its memory use with notes are not measured yet. CI and the probes measured only the web page.
+- A real-app shot of a card that fades in needs the window in front. On a hidden Space WebKit keeps CSS animations paused.
+- A folder's own `AGENTS.md` as an opt-in stays a later idea (see Out of scope).
+
+See the [S11 retro](../retro/2026-12-05-s11-memory.md) for the review history and numbers.
 
 ## Build plan (each PR on a new branch from main; Dev 2 never merges)
 **PR 1: Rust store and header** (`src-tauri/src/memory.rs`; no screen)
@@ -351,3 +359,5 @@ Shared by all three:
 - 2026-12-05: PR 3, Rust half (`feat/s11-suggestions`): Security's line in every new chat, the parser and the live gate (the block never shows), `chat://suggestion` with one-use ids, `memory_suggestion_save` / `memory_suggestion_dismiss` locked to the chat's own scope, expiry on Stop, release, archive, delete and close. The card waits for Dev's PR 2 (App.tsx).
 - 2026-12-05: PR 3 Rust round 2 (#93, Tester's 3 blocks): the opening and closing lines must be exactly ```` ```thoth-memory-suggest ```` and ```` ``` ````; only a turn's last part can propose; the live gate tracks code fences like the parser, gives back held text as soon as it can't be the final block, and on Stop or an error sends what it still held before `chat://error`; a turn offers nothing if its chat's suggestions expired since it began, and ids are opened and sent under one lock.
 - 2026-12-05: PR 3 Rust last commit (Engineering Lead's FLOW 6 ruling on #93): a complete block that ends any part is never shown: live (a final block held from its first line, also when several come in one piece), in `chat://done`, on Stop or an error (`Gate::rest` drops it), and in history, so live == history. Only the last part opens cards. Rust 257 pass + 2 ignored; release binary unchanged.
+- 2026-12-05: PR 3, the card (#94): it reuses the S10 card, with Dismiss first and focused, Esc = Dismiss, Edit with a `{n} / 500` counter, `role="alert"` errors, and one card at a time per chat. Round 2 (Tester's 6 blocks) covered one card across turns, Esc before Stop, scroll into view, a save racing Dismiss, expiry on release and long folder titles. UX/UI round 2: disabled quiet buttons look it. Last commit (FLOW 6 ruling): no scroll or focus move while reading above, the 4 MiB store-full copy, and stale events after a release are dropped.
+- 2026-12-05: S11 done (#94 merged as 3f2e7e5). [Retro](../retro/2026-12-05-s11-memory.md).

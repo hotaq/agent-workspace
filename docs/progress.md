@@ -68,3 +68,4 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 - 2026-12-05: S11 draft: memory probe (`probes/s11-memory-probe.py`), options, recommendation and owner questions.
 - 2026-12-05: S11 decided by the owner (B, both scopes, suggestion card, direction 1); story ready with a 3-PR build plan.
 - 2026-12-05: S12 done. Rename, Archive, Unarchive and Delete shipped with the MCP restart refresh and the mouse focus-ring fix. [Retro](retro/2026-12-05-s12-manage-chats.md).
+- 2026-12-05: S11 done. Saved notes for all chats and per folder (#91), the Memory page (#92), suggestions in Rust (#93) and the suggestion card (#94). [Retro](retro/2026-12-05-s11-memory.md).

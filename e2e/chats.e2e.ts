@@ -175,17 +175,30 @@ for (const { name, title, height } of [
   });
 }
 
-/** The header's icon buttons keep room for the whole focus ring (width + offset = 2 × --ring) inside the window (Tester, #56) */
+/** Focus stays inside the element's box (owner, 2026-12-05): each header icon, focused from the keyboard, draws its line
+ *  inside (width + offset ≤ 0, no outer shadow) and sits inside the window (Tester, #56) */
 async function ringsFit(page: Page) {
-  const fits = await page.locator("section.pane:not([hidden]) header .icon").evaluateAll((els) => {
-    const ring = 2 * parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ring"));
-    return els.map((e) => {
-      const r = e.getBoundingClientRect();
-      return r.left >= ring && r.top >= ring && r.right <= innerWidth - ring;
-    });
-  });
-  expect(fits.length).toBeGreaterThan(0);
-  expect(fits.every(Boolean)).toBe(true);
+  const icons = page.locator("section.pane:not([hidden]) header .icon");
+  const n = await icons.count();
+  expect(n).toBeGreaterThan(0);
+  await page.keyboard.press("Shift"); // a key first: focus from code then counts as keyboard focus
+  for (let i = 0; i < n; i++) {
+    await icons.nth(i).focus();
+    const m = await icons.nth(i).evaluate(insideBox);
+    expect(m.visible).toBe(true);
+    expect(m.style).toBe("solid");
+    expect(m.out).toBeLessThanOrEqual(0);
+    expect(m.outerShadow).toBe(false);
+    expect(Math.min(...m.room)).toBeGreaterThanOrEqual(0);
+  }
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+}
+/** Where an element's focus line ends, measured from its edge (≤ 0 is inside), and its room in the window */
+function insideBox(e: Element) {
+  const s = getComputedStyle(e), r = e.getBoundingClientRect();
+  return { visible: e.matches(":focus-visible"), style: s.outlineStyle, out: parseFloat(s.outlineWidth) + parseFloat(s.outlineOffset),
+    outerShadow: s.boxShadow !== "none" && s.boxShadow.split(/,(?![^(]*\))/).some((x) => !x.includes("inset")),
+    room: [r.left, r.top, innerWidth - r.right], bg: s.backgroundColor, line: s.outlineColor };
 }
 
 /** The search field sits inside the bottom bar: ≥ 4 px clear on every side, its text at x = 16 like New chat; text fields
@@ -483,4 +496,33 @@ test("420 px: picking the chat that is still opening (⌘F + Enter) or the scrim
   await page.mouse.click(410, 400); // the scrim, right of the drawer
   await expect(page.locator("nav.chats")).toHaveCount(0);
   await expect(page.locator("section.pane:not([hidden]) header .list-toggle")).toBeFocused();
+});
+
+test("focus is the row highlight plus a 1 px line inside, never outside the box, also on the selected row (owner, 2026-12-05)", async ({ page }) => {
+  await open(page, 1200);
+  const row = page.locator('[data-managed-chat="c-2"] button.row');
+  await row.click();
+  await settle(page, "chat_open", true, { chat: "c-2", loaded: false, turns: [], lastTurn: 0 });
+  await expect(row).toHaveAttribute("aria-current", "true");
+  await page.mouse.move(600, 600); // not the hover fill
+  // selected + focused: the --sel fill stays and the 1 px --ink line shows inside it
+  await page.keyboard.press("Shift");
+  await row.focus();
+  let m = await row.evaluate(insideBox);
+  expect([m.visible, m.style, m.out, m.outerShadow]).toEqual([true, "solid", 0, false]);
+  const ink = await page.evaluate(() => { const d = document.createElement("i"); d.style.color = "var(--ink)"; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; });
+  expect(m.line).toBe(ink);
+  await expect.poll(() => row.evaluate((e) => getComputedStyle(e).backgroundColor)).toBe("rgb(46, 46, 48)");
+  // a row that is not selected gets the same --sel fill when focused
+  const other = page.locator('[data-managed-chat="c-1"] button.row');
+  await other.focus();
+  await expect.poll(() => other.evaluate((e) => getComputedStyle(e).backgroundColor)).toBe("rgb(46, 46, 48)");
+  // every control Tab reaches keeps its line inside its own box
+  for (let i = 0; i < 16; i++) {
+    await page.keyboard.press("Tab");
+    m = await (await page.evaluateHandle(() => document.activeElement!)).evaluate(insideBox);
+    if (m.style === "none") continue; // text fields: their own lighter line (softFocus)
+    expect(m.out, `Tab ${i}`).toBeLessThanOrEqual(0);
+    expect(m.outerShadow, `Tab ${i}`).toBe(false);
+  }
 });

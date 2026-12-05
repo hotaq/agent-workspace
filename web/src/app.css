@@ -350,4 +350,6 @@ pre.diff .d-at { color: var(--ink-2); }
 .mcp-state { margin-left: auto; flex: none; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
 .mcp-state[data-status="needs sign-in"] { color: var(--ink); }
 .mcp-state[data-status="failed"] { color: var(--err); }
+.mcp-state[data-status="starting"] { color: var(--ink-2); } /* right after the chat starts; the list refreshes until it settles */
+.mcp-sum.wait { color: var(--ink-2); } /* "K starting": not a problem yet, so not ink and never red */
 .mcp-list p.mcp-note { margin: var(--s1) 0 0; padding: var(--s1) var(--s2) 0; border-top: 1px solid var(--rule); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }

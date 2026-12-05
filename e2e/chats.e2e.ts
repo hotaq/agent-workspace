@@ -1,7 +1,7 @@
 // S8 layout A in a real engine (docs/stories/S8-saved-chats.md, criterion "e2e (WebKit) layout checks"): the list at
 // 1200 px and the drawer at 420 px. Rows are at least 32 px high (compact sizes: 32 px targets on a Mac with a mouse, Engineering Lead, S9), the chat column stays at most 680 px, and a closed
 // drawer never covers the text box.
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { argsOf, fakeTauri, settle } from "./fake-tauri.ts";
 
 const now = Math.floor(Date.now() / 1000);
@@ -175,17 +175,39 @@ for (const { name, title, height } of [
   });
 }
 
-/** The header's icon buttons keep room for the whole focus ring (width + offset = 2 × --ring) inside the window (Tester, #56) */
+/** Focus stays inside the element's box (owner, 2026-12-05): each header icon, focused from the keyboard, draws its line
+ *  inside (width + offset ≤ 0, no outer shadow) and sits inside the window (Tester, #56) */
 async function ringsFit(page: Page) {
-  const fits = await page.locator("section.pane:not([hidden]) header .icon").evaluateAll((els) => {
-    const ring = 2 * parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ring"));
-    return els.map((e) => {
-      const r = e.getBoundingClientRect();
-      return r.left >= ring && r.top >= ring && r.right <= innerWidth - ring;
-    });
-  });
-  expect(fits.length).toBeGreaterThan(0);
-  expect(fits.every(Boolean)).toBe(true);
+  const icons = page.locator("section.pane:not([hidden]) header .icon");
+  const n = await icons.count();
+  expect(n).toBeGreaterThan(0);
+  for (let i = 0; i < n; i++) {
+    await keyFocus(page, icons.nth(i));
+    const m = await icons.nth(i).evaluate(insideBox);
+    expect(m.visible).toBe(true);
+    expect(m.style).toBe("solid");
+    expect(m.out).toBeLessThanOrEqual(0);
+    expect(m.outerShadow).toBe(false);
+    expect(Math.min(...m.room)).toBeGreaterThanOrEqual(0);
+  }
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+}
+/** Keyboard focus as buttons.e2e does it: macOS WebKit does not Tab to buttons and a modifier key does not count, so an
+ *  arrow key in the text box first, then focus from code counts as keyboard focus (:focus-visible) */
+async function keyFocus(page: Page, el: Locator) {
+  await page.locator("section.pane:not([hidden]) textarea").focus();
+  await page.keyboard.press("ArrowRight");
+  await el.evaluate((e) => (e as HTMLElement).focus());
+  expect(await el.evaluate((e) => e.matches(":focus-visible"))).toBe(true);
+}
+/** A colour token as the engine computes it, so the test follows token changes */
+const tokenColor = (page: Page, token: string) => page.evaluate((t) => { const d = document.createElement("i"); d.style.color = `var(${t})`; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; }, token);
+/** Where an element's focus line ends, measured from its edge (≤ 0 is inside), and its room in the window */
+function insideBox(e: Element) {
+  const s = getComputedStyle(e), r = e.getBoundingClientRect();
+  return { visible: e.matches(":focus-visible"), style: s.outlineStyle, out: parseFloat(s.outlineWidth) + parseFloat(s.outlineOffset),
+    outerShadow: s.boxShadow !== "none" && s.boxShadow.split(/,(?![^(]*\))/).some((x) => !x.includes("inset")),
+    room: [r.left, r.top, innerWidth - r.right], bg: s.backgroundColor, line: s.outlineColor, color: s.color };
 }
 
 /** The search field sits inside the bottom bar: ≥ 4 px clear on every side, its text at x = 16 like New chat; text fields
@@ -483,4 +505,69 @@ test("420 px: picking the chat that is still opening (⌘F + Enter) or the scrim
   await page.mouse.click(410, 400); // the scrim, right of the drawer
   await expect(page.locator("nav.chats")).toHaveCount(0);
   await expect(page.locator("section.pane:not([hidden]) header .list-toggle")).toBeFocused();
+});
+
+test("focus is the row highlight plus a 1 px line inside, never outside the box, also on the selected row (owner, 2026-12-05)", async ({ page }) => {
+  await open(page, 1200);
+  const row = page.locator('[data-managed-chat="c-2"] button.row');
+  await row.click();
+  await settle(page, "chat_open", true, { chat: "c-2", loaded: false, turns: [], lastTurn: 0 });
+  await expect(row).toHaveAttribute("aria-current", "true");
+  await page.mouse.move(600, 600); // not the hover fill
+  // selected + focused: the --sel fill stays and the 1 px light-grey --focus line shows inside it
+  await keyFocus(page, row);
+  let m = await row.evaluate(insideBox);
+  expect([m.visible, m.style, m.out, m.outerShadow]).toEqual([true, "solid", 0, false]);
+  const [focus, ink2, sel, err] = await Promise.all(["--focus", "--ink-2", "--sel", "--err"].map((t) => tokenColor(page, t)));
+  expect(m.line).toBe(focus);
+  expect(focus).toBe(ink2); // light grey, not the white --ink (owner, #90)
+  const bg = (l: Locator) => l.evaluate((e) => getComputedStyle(e).backgroundColor);
+  await expect.poll(() => bg(row)).toBe(sel);
+  // a row that is not selected gets the same --sel fill when focused
+  const other = page.locator('[data-managed-chat="c-1"] button.row');
+  await keyFocus(page, other);
+  await expect.poll(() => bg(other)).toBe(sel);
+  // the ⋯ menu from the keyboard: an item gets the fill and the line inside; the red Delete item keeps its red text and line
+  const more = page.locator('[data-managed-chat="c-1"]').getByRole("button", { name: /^More/ });
+  await keyFocus(page, more);
+  await page.keyboard.press("Shift+F10");
+  const first = page.getByRole("menuitem").first();
+  await expect(first).toBeFocused();
+  m = await first.evaluate(insideBox);
+  expect([m.visible, m.out <= 0, m.outerShadow]).toEqual([true, true, false]);
+  await expect.poll(() => bg(first)).toBe(sel);
+  const delItem = page.getByRole("menuitem", { name: /Delete/ });
+  for (let i = 0; i < 8 && !(await delItem.evaluate((e) => e === document.activeElement)); i++) await page.keyboard.press("ArrowDown");
+  await expect(delItem).toBeFocused();
+  m = await delItem.evaluate(insideBox);
+  expect([m.visible, m.color, m.line, m.out <= 0]).toEqual([true, err, err, true]);
+  await page.keyboard.press("Escape");
+  // the Delete confirm: Cancel shows the fill once a key flips data-ring on; Delete (Tab) keeps its red text and line
+  await keyFocus(page, other);
+  await page.keyboard.press("Meta+Backspace");
+  const confirm = page.getByRole("alertdialog", { name: /Delete/ });
+  const cancel = confirm.getByRole("button", { name: "Cancel" });
+  await expect(cancel).toHaveAttribute("data-ring", "off");
+  await page.keyboard.press("Shift");
+  await expect(cancel).toHaveAttribute("data-ring", "on");
+  m = await cancel.evaluate(insideBox);
+  expect([m.style, m.out <= 0, m.outerShadow]).toEqual(["solid", true, false]);
+  await expect.poll(() => bg(cancel)).toBe(sel);
+  await page.keyboard.press("Tab");
+  const remove = confirm.getByRole("button", { name: "Delete", exact: true });
+  await expect(remove).toBeFocused();
+  m = await remove.evaluate(insideBox);
+  expect([m.visible, m.color, m.line, m.out <= 0]).toEqual([true, err, err, true]);
+  await expect.poll(() => bg(remove)).toBe(sel);
+  await page.keyboard.press("Escape");
+  // every button in the list and the header keeps its line inside its own box
+  const all = page.locator("nav.chats button, section.pane:not([hidden]) header button, section.pane:not([hidden]) footer button");
+  const n = await all.count();
+  expect(n).toBeGreaterThan(5);
+  for (let i = 0; i < n; i++) {
+    if (!(await all.nth(i).isVisible()) || (await all.nth(i).isDisabled())) continue;
+    await keyFocus(page, all.nth(i));
+    m = await all.nth(i).evaluate(insideBox);
+    expect([m.style, m.out <= 0, m.outerShadow], await all.nth(i).evaluate((e) => e.outerHTML.slice(0, 80))).toEqual(["solid", true, false]);
+  }
 });

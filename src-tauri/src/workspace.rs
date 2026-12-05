@@ -1523,7 +1523,8 @@ mod tests {
             ("the deny list in other case", s(root.0.join("home/.SSH/id")), "protected"),
             ("the deny list", s(root.0.join("home/.ssh/id")), "protected"),
             ("a refused folder", s(root.0.join("refused/a.txt")), "system"),
-            ("outside the root", "/etc/hosts".to_owned(), "link"),
+            // macOS: /etc is a link to /private/etc; elsewhere the folder is outside the root
+            ("outside the root", "/etc/hosts".to_owned(), if cfg!(target_os = "macos") { "link" } else { "system" }),
             ("the root itself", s(root.0.join("a.txt")), "system"),
         ] {
             assert_eq!(g.check_path(&raw, Access::Write), Err(why), "{what}: {raw}");

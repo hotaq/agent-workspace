@@ -536,9 +536,10 @@ mod tests {
         let root = Root::new();
         let (a, _) = approvals(CARD_TIMEOUT);
         let (outcome, kept) = ask(&a, &root, files(1, &[(&root.file(".env.local"), "write"), (Path::new("/etc/hosts"), "read")]), &HashMap::new());
-        // S10 PR 4: each refused path with why, for its Blocked line (/etc is a link to /private/etc on macOS)
+        // S10 PR 4: each refused path with why, for its Blocked line (/etc/hosts: a link on macOS, outside elsewhere)
         let env = root.file(".env.local").to_string_lossy().into_owned();
-        assert_eq!(outcome, Outcome::Blocked(vec![Refused { path: env, access: Access::Write, why: "protected" }, Refused { path: "/etc/hosts".into(), access: Access::Read, why: "link" }]));
+        let hosts = root.guard().check_path("/etc/hosts", Access::Read).unwrap_err();
+        assert_eq!(outcome, Outcome::Blocked(vec![Refused { path: env, access: Access::Write, why: "protected" }, Refused { path: "/etc/hosts".into(), access: Access::Read, why: hosts }]));
         assert_eq!(only(&kept), json!({ "permissions": {}, "scope": "turn" }));
     }
 

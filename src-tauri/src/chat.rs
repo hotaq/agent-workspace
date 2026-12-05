@@ -2329,7 +2329,8 @@ mod tests {
         let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
         let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
         let env = t.project().join(".env");
-        let answer = t.call("chat_send", json!({ "chat": chat, "text": format!("write refused {},/etc/hosts", env.display()) })).unwrap();
+        let missing = t.project().join("missing/a.txt");
+        let answer = t.call("chat_send", json!({ "chat": chat, "text": format!("write refused {},{}", env.display(), missing.display()) })).unwrap();
         assert_eq!(answer["text"], json!({ "permissions": {}, "scope": "turn" }).to_string(), "nothing granted");
         assert!(events_named(&t, APPROVAL).is_empty(), "no card");
         let blocked: Vec<Value> = events_named(&t, ACTIVITY).into_iter().filter(|a| a["kind"] == "blocked").collect();
@@ -2337,7 +2338,7 @@ mod tests {
             blocked,
             vec![
                 json!({ "chat": chat, "turn": 1, "item": "blocked-1", "kind": "blocked", "phase": "completed", "status": "declined", "detail": { "path": env, "access": "write", "why": "protected" } }),
-                json!({ "chat": chat, "turn": 1, "item": "blocked-2", "kind": "blocked", "phase": "completed", "status": "declined", "detail": { "path": "/etc/hosts", "access": "write", "why": "link" } }),
+                json!({ "chat": chat, "turn": 1, "item": "blocked-2", "kind": "blocked", "phase": "completed", "status": "declined", "detail": { "path": missing, "access": "write", "why": "no_folder" } }),
             ]
         );
     }

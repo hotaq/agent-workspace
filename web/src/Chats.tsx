@@ -648,7 +648,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
             </div>
           )}
           {/* not "No saved chats yet" while some folder chats couldn't be listed (Tester #80) */}
-          {listState === "ok" && rows.length === 0 && !found.on && !foldersShort && <p className="list-note">{EMPTY_LIST}</p>}
+          {listState === "ok" && rows.length === 0 && !found.on && !foldersShort && !foldersPending && <p className="list-note">{EMPTY_LIST}</p>}
           {foldersShort && (
             <div className="list-note folders-short">
               <p>{T.list.foldersPartial}</p>

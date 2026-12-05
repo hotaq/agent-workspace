@@ -24,6 +24,8 @@ describe("the list", () => {
     expect(rowsShown()).toEqual([]);
     expect(newRow()!.getAttribute("aria-current")).toBe("true"); // the new chat is the ✎ New chat row (S9)
     expect(newRow()!.textContent).toBe(T.list.newChat + T.list.newChatKeys);
+    expect($("nav")!.textContent).not.toContain(EMPTY_LIST); // not while the folder chats are still asked for (Tester T3, #80)
+    await hub.resolve("chat_folders", undefined, { chats: [], partial: false });
     expect($("nav")!.textContent).toContain(EMPTY_LIST); // no saved chat yet
     expect(hub.count("chat_open")).toBe(0);
     expect($("main")!.textContent).toContain(T.emptySaved);
@@ -60,6 +62,7 @@ describe("the list", () => {
     const { pane } = dom(host);
     expect(pane()!.querySelector("[role=alert] h2")!.textContent).toBe(T.error.unsafe_folder.title);
     expect(pane()!.querySelector("[role=alert] code.path")!.textContent).toBe("/Users/x/Library/codex-chats");
+    await hub.resolve("chat_folders", undefined, { chats: [], partial: false });
     expect(host.querySelector("nav")!.textContent).toContain(EMPTY_LIST); // the list still works
   });
 

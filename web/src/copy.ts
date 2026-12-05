@@ -195,6 +195,9 @@ export const T = {
   step: {
     running: "Running",
     ran: "Ran",
+    /** a command that never finished (no exit code): its turn stopped or failed */
+    stopped: "Stopped",
+    unfinished: "didn’t finish",
     blocked: "Blocked",
     edited: "Edited",
     searching: "Searching",

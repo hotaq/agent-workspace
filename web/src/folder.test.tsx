@@ -422,9 +422,10 @@ describe("a folder chat's turn", () => {
     await tauri.reject("chat_send", "stopped");
     expect($("[data-testid=ask-card]")).toBeNull();
     expect(lines()).toEqual([
-      ["cmd", "failed", T.step.ran, "sleep 9"],
+      ["cmd", "failed", T.step.stopped, "sleep 9"],
       ["file", "declined", T.step.log.stopped, "/Users/x/Projects/shared/ts.json"],
     ]);
+    expect($("[data-testid=step] .meta .bad")!.textContent).toBe(T.step.unfinished);
     await tauri.emit(APPROVAL_CLOSED, { chat: "c", turn: 1, nonce: "n1", reason: "stopped" }); // already closed: once
     expect(lines()).toHaveLength(2);
   });
@@ -547,7 +548,7 @@ describe("a folder chat's turn", () => {
     await send("again");
     await tauri.emit(ACTIVITY, { ...cmd("started", { command: "npm run build" }, "inProgress", "c2"), turn: 2 });
     await tauri.reject("chat_send", "turn_failed");
-    expect(lines()[1]).toEqual(["cmd", "failed", T.step.ran, "npm run build"]);
+    expect(lines()[1]).toEqual(["cmd", "failed", T.step.stopped, "npm run build"]);
     // a late end of the first turn still goes to the first turn
     await tauri.emit(ACTIVITY, { ...cmd("completed", { command: "npm test", exitCode: 0, output: "ok\n" }, "completed"), turn: 1 });
     expect(lines().map((l) => l[1])).toEqual(["done", "failed"]);
@@ -776,10 +777,12 @@ describe("a saved folder chat's steps (S10 PR 4, Tester 7)", () => {
     await tauri.resolve("chat_start", { chat: "s", loaded: false, turns, lastTurn: 2, folder: DIR });
     expect(lines()).toEqual([
       ["edit", "done", T.step.edited, T.step.files(2)],
-      ["cmd", "failed", T.step.ran, "npm test"], // interrupted: as a Stop leaves it, never done
+      ["cmd", "failed", T.step.stopped, "npm test"], // interrupted: as a Stop leaves it, never done or "Ran" (T7)
       ["blocked", "declined", T.step.blocked, "rm x"],
       ["cmd", "done", T.step.ran, "ls"], // its turn completed
     ]);
+    const metas = $$("[data-testid=step]").map((s) => [s.querySelector(".meta")!.textContent, !!s.querySelector(".meta .bad")]);
+    expect([metas[1], metas[3]]).toEqual([[T.step.unfinished, true], ["", false]]); // the same text and red mark as a live Stop; a finished one with no code has none
     const [edit, , declined] = $$("details.step") as HTMLDetailsElement[];
     await click(edit.querySelector("summary"));
     expect([...edit.querySelectorAll(".step-body p")].map((p) => p.textContent)).toEqual([T.step.notKept, "a.ts", "/Users/x/other/b.ts"]);

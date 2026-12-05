@@ -433,5 +433,9 @@ Setup:
     - The history budget is strict newest-first.
     - No "No saved chats yet" next to the partial note.
     - MCP names pass `plain()`; status and reason lookups use `Object.hasOwn`.
+  - **Round 3 commit (EL ruling, no review):**
+    - A command that never finished (no exit code, in a stopped or failed turn, live or reopened) says "Stopped … didn’t finish", never "Ran".
+    - "No saved chats yet" waits for the folder chats.
+    - Follow-up: the MCP chip isn't asked again while a restarted Codex runs its first turn.
     - Known limit: a Blocked line is live only (Codex keeps no item for a request refused with no card).
 

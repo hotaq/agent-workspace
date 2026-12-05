@@ -233,7 +233,10 @@ export function stepView(s: Step, folder: string | null = null): StepView {
       if (s.kind === "blocked") return { verb: L.blocked, target: s.path !== undefined ? shownPath(s.path, folder) : shownCommand(s.command ?? ""), meta: "", bad: true };
       const target = shownCommand(s.command ?? "");
       if (running) return { verb: L.running, target, meta: "", bad: false };
-      return { verb: L.ran, target, meta: typeof s.exit === "number" ? L.exit(s.exit) : "", bad: s.state === "failed" };
+      if (typeof s.exit === "number") return { verb: L.ran, target, meta: L.exit(s.exit), bad: s.state === "failed" };
+      // failed with no exit code: it never finished (a Stop, or a turn that failed or was cut off), live or reopened (Tester T7, #80)
+      if (s.state === "failed") return { verb: L.stopped, target, meta: L.unfinished, bad: true };
+      return { verb: L.ran, target, meta: "", bad: false };
     }
     case "edit":
     case "file": {

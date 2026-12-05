@@ -498,11 +498,7 @@ impl Conversation {
         let mut servers = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MCP_PAGES {
-            let mut params = json!({ "threadId": self.thread_id, "detail": "toolsAndAuthOnly" });
-            if let Some(c) = &cursor {
-                params["cursor"] = json!(c);
-            }
-            let page = self.proc.request("mcpServerStatus/list", params, deadline)?;
+            let page = self.proc.request("mcpServerStatus/list", mcp_list_params(&self.thread_id, cursor.as_deref()), deadline)?;
             servers.extend(page["data"].as_array().into_iter().flatten().filter_map(McpServer::read));
             cursor = page["nextCursor"].as_str().filter(|c| !c.is_empty()).map(str::to_owned);
             if cursor.is_none() {
@@ -1892,6 +1888,15 @@ fn thread_resume_params(id: &str, folder: &Path) -> Value {
     json!({ "threadId": id, "cwd": folder, "sandbox": "read-only", "approvalPolicy": "never", "excludeTurns": true })
 }
 
+/// `toolsAndAuthOnly`: 31 ms on the real Codex, where `full` (resources too) took 2.5 s
+fn mcp_list_params(thread: &str, cursor: Option<&str>) -> Value {
+    let mut p = json!({ "threadId": thread, "detail": "toolsAndAuthOnly" });
+    if let Some(cursor) = cursor {
+        p["cursor"] = json!(cursor);
+    }
+    p
+}
+
 fn turns_list_params(id: &str, cursor: Option<&str>) -> Value {
     let mut p = json!({ "threadId": id, "itemsView": "full", "sortDirection": "desc", "limit": 50 });
     if let Some(cursor) = cursor {
@@ -2646,6 +2651,16 @@ mod tests {
         assert_fits(&turns, &schema("v2/ThreadTurnsListParams.json"));
         assert!(enums(&schema("v2/ThreadTurnsListParams.json")["definitions"]["TurnItemsView"]).contains(&"full".into()));
         assert_fits(&json!({ "threadId": "t1" }), &schema("v2/ThreadUnsubscribeParams.json"));
+        // S10 PR 4: the MCP list, and each status McpServer::read names is one Codex has
+        let mcp = schema("v2/ListMcpServerStatusParams.json");
+        assert_fits(&mcp_list_params("t1", Some("c1")), &mcp);
+        assert!(enums(&mcp["definitions"]["McpServerStatusDetail"]).contains(&"toolsAndAuthOnly".into()));
+        let listed = schema("v2/ListMcpServerStatusResponse.json");
+        let runtime = enums(&listed["definitions"]["McpServerConnectionStatus"]);
+        for s in ["disabled", "connected", "authenticationRequired", "starting", "notStarted"] {
+            assert!(runtime.contains(&s.into()), "{s}");
+        }
+        assert!(enums(&listed["definitions"]["McpAuthStatus"]).contains(&"notLoggedIn".into()));
         let resumed = schema("v2/ThreadResumeResponse.json");
         for key in ["approvalPolicy", "sandbox", "cwd", "thread"] {
             assert!(resumed["required"].as_array().unwrap().contains(&json!(key)), "{key}");

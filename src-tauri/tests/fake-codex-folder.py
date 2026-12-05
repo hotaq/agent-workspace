@@ -3,7 +3,7 @@
 stdin/stdout, no network, no model. Needs Python 3.11 or later (tomllib; macOS's /usr/bin/python3 3.9 is too old). It reports settings the way Codex 0.169.0 did in docs/probes/s10-*-probe.py, built from the flags it got.
 
 FAKE_MODE: ok | mcp | mcp_from_project | sandbox_set | project_layer | feature_on | wrong_profile | no_profile |
-resume_missing | profile_merged | login_shell. FAKE_DIR gets: pids (pid and working folder per start), args and env (names only) of the latest
+resume_missing | profile_merged | login_shell | list_fails (mcpServerStatus/list fails). FAKE_DIR gets: pids (pid and working folder per start), args and env (names only) of the latest
 start, requests.jsonl (every request), group (the process group of a running command; group2: one started while
 a Stop comes in).
 
@@ -292,6 +292,17 @@ def slow_command(tid, turn, kind):
             return
 
 
+# mcpServerStatus/list in 2 pages, each status Codex 0.169.0 has, with the fields the screen must never get
+def mcp_status(name, runtime, auth="unsupported"):
+    return {"name": name, "runtimeStatus": runtime, "authStatus": auth, "httpOrigin": "https://mcp.example.com",
+            "tools": {"echo": {"name": "echo", "inputSchema": {}}}, "toolsError": "secret detail", "pluginId": None,
+            "resources": [], "resourceTemplates": [], "serverInfo": None, "serverCapabilities": None, "toolListMeta": None}
+MCP_PAGES = {None: ([mcp_status("demo", "connected"), mcp_status("drive", "authenticationRequired", "oAuth"),
+                     mcp_status("off", "disabled"), mcp_status("notes", "connected", "notLoggedIn")], "p2"),
+             "p2": ([mcp_status("mail", "starting", "notLoggedIn"), mcp_status("slow", "notStarted"), mcp_status("gone", "failed"),
+                     mcp_status("odd", "somethingNew"), mcp_status("", "connected")], None)}
+
+
 COMMANDS = {"slow command": "slow", "orphan command": "orphan", "tracked command": "tracked", "command during stop": "during_stop"}
 n = 0
 while True:
@@ -331,6 +342,13 @@ while True:
             slow_command(tid, turn, COMMANDS[text])
         else:
             work_turn(tid, turn)
+    elif method == "mcpServerStatus/list":
+        if mode == "list_fails":
+            send({"id": req["id"], "error": {"code": -32603, "message": "mcp manager not ready"}})
+            continue
+        assert p.get("threadId") in threads and p.get("detail") == "toolsAndAuthOnly", p
+        data, cursor = MCP_PAGES[p.get("cursor")]
+        reply(req, {"data": data, "nextCursor": cursor})
     elif method == "thread/turns/list":
         reply(req, {"data": [], "nextCursor": None})
     elif method in ("turn/interrupt", "thread/unsubscribe"):

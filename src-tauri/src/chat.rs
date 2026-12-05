@@ -987,6 +987,18 @@ pub async fn chat_steer(state: State<'_, Arc<Chats>>, chat: String, text: String
     work(move || conv.steer(turn, &text, STEER_TIMEOUT).map(|s| Steered { turn: s.turn, after: s.after }).map_err(|e| ErrorPayload::from(&e))).await
 }
 
+/// How long listing a chat's MCP servers may take (31 ms on the real Codex; it never waits for a server to start)
+const MCP_LIST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The MCP servers folder chat `chat`'s Codex can use, names and status only (S10 PR 4, rule 5). A text-only chat
+/// has none the screen shows: `not_open`.
+#[tauri::command]
+pub async fn chat_mcp_servers(state: State<'_, Arc<Chats>>, chat: String) -> Result<Vec<codex::McpServer>, ErrorPayload> {
+    let entry = chats(&state).entry(&chat).filter(|e| e.folder.is_some()).ok_or_else(not_open)?;
+    let Some(conv) = entry.live() else { return Err(ErrorPayload::from(&CodexError::NotRunning)) };
+    work(move || conv.mcp_servers(MCP_LIST_TIMEOUT).map_err(|e| ErrorPayload::from(&e))).await
+}
+
 #[tauri::command]
 pub fn chat_stop(state: State<'_, Arc<Chats>>, chat: String, turn: Option<u64>) -> Result<(), ErrorPayload> {
     let chats = chats(&state);
@@ -2274,5 +2286,42 @@ mod tests {
         assert_eq!(approve(&t, &chat, &nth_card(&t, 3), "chat").unwrap(), json!({ "granted": "all" }));
         assert_eq!(approve(&t, &chat, &nth_card(&t, 4), "decline").unwrap(), json!({ "granted": null })); // the patch
         send.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_folder_chat_lists_its_mcp_servers_by_name_and_status_only() {
+        let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+        let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+        let servers = t.call("chat_mcp_servers", json!({ "chat": chat })).unwrap();
+        assert_eq!(
+            servers,
+            json!([
+                { "name": "demo", "status": "connected" },
+                { "name": "drive", "status": "signIn" },
+                { "name": "notes", "status": "connected" }, // works, though it could also sign in
+                { "name": "mail", "status": "signIn" },
+                { "name": "slow", "status": "starting" },
+                { "name": "gone", "status": "failed" },
+                { "name": "odd", "status": "failed" }, // a status this app doesn't know
+            ]),
+            "both pages; a turned off server and a nameless one left out; no URL, tools or error (rule 5)"
+        );
+        let asked = folder.requests("mcpServerStatus/list");
+        assert_eq!(asked.len(), 2);
+        assert_eq!(asked[1]["cursor"], "p2");
+        // a text-only chat has none to show, and an unknown chat isn't open
+        let plain = t.new_chat();
+        assert_eq!(t.call("chat_mcp_servers", json!({ "chat": plain })).unwrap_err()["kind"], "not_open");
+        assert_eq!(t.call("chat_mcp_servers", json!({ "chat": "nope" })).unwrap_err()["kind"], "not_open");
+    }
+
+    #[test]
+    fn a_failed_mcp_list_is_an_error_the_screen_can_show() {
+        let hub = HubFake::new("ok", (0, 0), &[]);
+        let folder = crate::testkit::FolderFake::new("list_fails");
+        let t = TestApp::folder(&hub.program(), &folder.program(), CARD_TIMEOUT);
+        let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+        let err = t.call("chat_mcp_servers", json!({ "chat": chat })).unwrap_err();
+        assert!(err["kind"].is_string() && err["kind"] != "not_open", "{err}");
     }
 }

@@ -321,6 +321,24 @@ describe("a folder chat's turn", () => {
     expect(tauri.count("chat_stop")).toBe(1);
   });
 
+  test("the auto-focused Decline shows no ring until a key is pressed, then shows it; leaving it drops the mark (owner, #76)", async () => {
+    await folderChat();
+    await send("go");
+    await card({ nonce: "a" });
+    const decline = $<HTMLButtonElement>(".ask-btns button")!;
+    expect(document.activeElement).toBe(decline);
+    expect(decline.dataset.ring).toBe("off");
+    await act(async () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true })));
+    expect(decline.dataset.ring).toBe("on");
+    await act(async () => $$(".ask-btns button")[1].focus());
+    expect(decline.dataset.ring).toBeUndefined();
+    // typing in the box when a card comes: focus stays there, nothing is marked
+    await click($$(".ask-btns button")[0]);
+    await type("still typing");
+    await tauri.emit(APPROVAL, { ...mcp("b"), turn: 1 });
+    expect($(".ask-btns button")!.dataset.ring).toBeUndefined();
+  });
+
   test("Allow once and Allow for this chat send their decision; the card turns into its line", async () => {
     await folderChat();
     await send("go");

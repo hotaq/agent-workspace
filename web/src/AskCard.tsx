@@ -12,7 +12,27 @@ export function AskCard({ view, more, focus, onAnswer }: { view: CardView; more:
   const id = useId();
   const decline = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (focus) decline.current?.focus({ preventScroll: true });
+    const btn = decline.current;
+    if (!focus || !btn) return;
+    // Owner (#76): Decline gets focus when the card comes, but its ring shows only once you use the keyboard. WebKit
+    // draws :focus-visible for a focus set by code after a key (Enter sent the message), so the ring is marked
+    // `data-ring="off"` (app.css hides it) until the first key press anywhere, then "on" (app.css draws it on :focus,
+    // whatever the engine decides); leaving the button drops the mark (the usual :focus-visible again).
+    btn.dataset.ring = "off";
+    btn.focus({ preventScroll: true });
+    const key = () => {
+      if (btn.dataset.ring === "off") btn.dataset.ring = "on";
+    };
+    const left = () => {
+      delete btn.dataset.ring;
+      document.removeEventListener("keydown", key, true);
+    };
+    document.addEventListener("keydown", key, true);
+    btn.addEventListener("blur", left, { once: true });
+    return () => {
+      document.removeEventListener("keydown", key, true);
+      btn.removeEventListener("blur", left);
+    };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- once, when the card comes (one card per key)
   return (
     <div className="ask-card" role="alertdialog" aria-labelledby={`${id}h`} aria-describedby={`${id}d`} data-kind={view.kind} data-testid="ask-card">

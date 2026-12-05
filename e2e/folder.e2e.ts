@@ -59,6 +59,10 @@ for (const width of [1200, 420]) {
     const card = page.getByRole("alertdialog");
     await expect(card).toBeVisible();
     await expect(card.getByRole("button", { name: "Decline" })).toBeFocused();
+    // owner (#76): no ring on the auto-focus; the first key press shows it
+    await expect(card.getByRole("button", { name: "Decline" })).toHaveAttribute("data-ring", "off");
+    await page.keyboard.press("Shift");
+    await expect(card.getByRole("button", { name: "Decline" })).toHaveAttribute("data-ring", "on");
     await expect(page.locator(`${pane} header .status`)).toHaveText("Codex · Needs you");
     const cardBox = (await card.boundingBox())!;
     expect(cardBox.x).toBeGreaterThanOrEqual(0);

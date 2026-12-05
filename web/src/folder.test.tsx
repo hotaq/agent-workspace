@@ -9,7 +9,7 @@ import { scopedApi } from "./Chats.tsx";
 import { type Api } from "./chat.ts";
 import { T } from "./copy.ts";
 import {
-  type ActivityPayload, type Card, type Row, type Step, ACTIVITY, APPROVAL, APPROVAL_CLOSED, MAX_OUT, addActivity, addCard, cardView, decisionOf, diffStats,
+  type ActivityPayload, type Card, type Row, type Step, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, MAX_OUT, addActivity, addCard, cardView, decisionOf, diffStats,
   endSteps, hasBody, joinTail, logLine, outputLines, placeFolderChats, refusedText, shownCommand, shownPath, stepView,
 } from "./folder.ts";
 
@@ -942,6 +942,19 @@ describe("the MCP servers chip (S10 PR 4, Tester 8)", () => {
     await tauri.resolve("chat_send", "ok");
     await tauri.resolve("chat_mcp_servers", [{ name: "drive", status: "connected" }]);
     expect(mcpChip()!.querySelector(".mcp-sum")).toBeNull();
+  });
+
+  test("rechecks MCP status when its Codex restarts, before the new turn ends", async () => {
+    await folderChat();
+    await tauri.resolve("chat_mcp_servers", [servers[1]]);
+    await send("again");
+    expect(tauri.count("chat_mcp_servers")).toBe(1);
+    await tauri.emit(FOLDER_RESTARTED, { chat: "c" });
+    expect(tauri.count("chat_mcp_servers")).toBe(2);
+    expect(mcpChip()!.querySelector(".mcp-sum")!.textContent).toBe(T.mcp.notConnected(1));
+    await tauri.resolve("chat_mcp_servers", [servers[0]]);
+    expect(mcpChip()!.querySelector(".mcp-sum")).toBeNull();
+    await tauri.resolve("chat_send", "ok");
   });
 
   test("a chat that went away asks no more: a late reply starts no new check", async () => {

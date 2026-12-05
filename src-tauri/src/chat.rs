@@ -706,12 +706,22 @@ impl Chats {
 }
 
 impl Chats {
-    /// The turn's answer as shown and the notes it proposes. Only the last part can end with the block (Tester
-    /// #93: an earlier part has text after it, so it is shown whole).
-    fn split_answer(mut parts: Vec<String>) -> (Vec<String>, Vec<String>) {
-        let Some(last) = parts.pop() else { return (parts, vec![]) };
-        let (shown, notes) = crate::suggest::split(&last);
-        parts.push(shown);
+    /// The turn's answer as shown and the notes it proposes. A complete block that ends any part is hidden, as live
+    /// and in history (Engineering Lead's ruling, #93); only the last part's notes are offered (Tester #93).
+    fn split_answer(parts: Vec<String>) -> (Vec<String>, Vec<String>) {
+        let last = parts.len().saturating_sub(1);
+        let mut notes = vec![];
+        let parts = parts
+            .into_iter()
+            .enumerate()
+            .map(|(i, part)| {
+                let (shown, proposed) = crate::suggest::split(&part);
+                if i == last {
+                    notes = proposed;
+                }
+                shown
+            })
+            .collect();
         (parts, notes)
     }
 
@@ -3055,6 +3065,41 @@ mod tests {
     }
 
     #[test]
+    fn a_steered_turn_shows_the_same_parts_live_when_done_and_in_history() {
+        // Tester #93 round 2: part 1 ends with a block, a steer, then part 2 (Engineering Lead's ruling: live == history)
+        let b = block(&["- x"]);
+        let parts = vec![format!("first\n{b}\n"), "second".to_owned()];
+        let mut gate = crate::suggest::Gate::default();
+        let live: Vec<String> = parts.iter().enumerate().map(|(i, p)| gate.pass(&format!("m{i}"), p).trim_end().to_owned()).collect();
+        let (done, notes) = Chats::split_answer(parts.clone());
+        let turn = json!({ "status": "completed", "items": [
+            { "type": "userMessage", "content": [{ "type": "text", "text": "go" }] },
+            { "type": "agentMessage", "text": parts[0] },
+            { "type": "userMessage", "content": [{ "type": "text", "text": "and then" }] },
+            { "type": "agentMessage", "text": parts[1] },
+        ] });
+        let history: Vec<String> = crate::codex::history_turn(&turn).items.into_iter().filter(|i| i.kind == "answer").map(|i| i.text).collect();
+        assert_eq!(live, ["first", "second"]);
+        assert_eq!(done, live);
+        assert_eq!(history, live);
+        assert!(notes.is_empty(), "part 1 opens no card");
+    }
+
+    #[test]
+    fn a_turn_that_fails_after_a_complete_block_never_shows_it() {
+        let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+        let t = TestApp::folder_memory(&hub.program(), &folder.program());
+        // Tester #93 round 2: the block is complete (with and without a last newline), then Codex dies
+        for (n, end) in ["```", "```\n"].into_iter().enumerate() {
+            let chat = t.new_chat();
+            t.call("chat_send", json!({ "chat": chat, "text": format!("say:Hi.\n|```thoth-memory-suggest\n- x\n{end}|<die>") })).unwrap_err();
+            let seen: Vec<_> = t.events.lock().unwrap().iter().filter(|(_, p)| p["chat"] == chat).map(|(n, p)| (*n, p["text"].clone())).collect();
+            assert_eq!(seen, [(PIECE, json!("Hi.\n")), (ERROR, Value::Null)], "case {n}: no piece of the block");
+            assert!(suggestions(&t, &chat).is_empty());
+        }
+    }
+
+    #[test]
     fn a_turn_with_no_answer_still_shows_what_the_gate_held_before_its_error() {
         let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
         let t = TestApp::folder_memory(&hub.program(), &folder.program());
@@ -3086,9 +3131,9 @@ mod tests {
         });
         let open: Vec<String> = entry.suggestions.lock().unwrap().list.iter().map(|s| s.id.clone()).collect();
         assert_eq!(open, sent.iter().map(|s| s.suggestion_id.clone()).collect::<Vec<_>>());
-        // Tester #93: only the last part of a turn can end with the block
+        // Tester #93: only the last part of a turn offers notes; a block that ends an earlier part is hidden all the same
         let b = block(&["- x"]);
-        assert_eq!(Chats::split_answer(vec![format!("first\n{b}"), "second".into()]), (vec![format!("first\n{b}"), "second".to_owned()], vec![]));
+        assert_eq!(Chats::split_answer(vec![format!("first\n{b}"), "second".into()]), (vec!["first".to_owned(), "second".into()], vec![]));
         assert_eq!(Chats::split_answer(vec!["first".into(), format!("second\n{b}")]), (vec!["first".to_owned(), "second".into()], vec!["x".to_owned()]));
         let _ = std::fs::remove_dir_all(&data);
     }

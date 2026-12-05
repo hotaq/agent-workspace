@@ -93,7 +93,8 @@ pub fn split(answer: &str) -> (String, Vec<String>) {
 /// - outside a code fence, a line that may still become [`OPEN`] is held until it is complete;
 /// - from an exact opening line on, the text is held: a block that ends the answer never shows;
 /// - held text comes out as soon as it can't be that block (the fence closes other than ```` ``` ````, or text follows
-///   the close), and [`Gate::rest`] gives what is still held when a turn ends with no answer (Stop, error).
+///   the close), and [`Gate::rest`] gives what is still held when a turn ends with no answer (Stop, error), except
+///   a complete block that ends the item: the user never sees one as text (Engineering Lead's ruling, #93).
 ///
 /// A markdown example that shows the format inside a fence is plain text here, as in [`split`].
 #[derive(Default)]
@@ -122,40 +123,25 @@ impl Item {
             let text = self.line.trim_end_matches(['\n', '\r']).to_owned();
             if let Some((held, closed)) = &mut self.block {
                 held.push_str(seg);
-                // text after the closing line, or a fence that closes other than exactly ```: not the block
-                let not_it = if *closed {
-                    !text.trim().is_empty()
-                } else {
-                    done && text != CLOSE && fence_close(&text, (b'`', 3))
-                };
-                if not_it {
-                    out.push_str(held);
-                    let after_close = *closed;
+                if *closed && !text.trim().is_empty() {
+                    // text after the closing line: that block was not the final one. It comes out; this line starts
+                    // over as any line does, so a next block in the same chunk is held from its start (Tester #93 r2)
+                    let before = held.len() - self.line.len();
+                    out.push_str(&held[..before]);
                     self.block = None;
+                    self.shown = 0;
+                    self.normal(done, &text, out);
+                } else if !*closed && done && text != CLOSE && fence_close(&text, (b'`', 3)) {
+                    // a longer fence closed it: not the block
+                    out.push_str(held);
+                    self.block = None;
+                    self.fence = None;
                     self.shown = self.line.len();
-                    if !after_close {
-                        self.fence = None; // the longer fence closed the block's fence
-                    } else if done {
-                        self.fence = fence_open(&text);
-                    }
                 } else if done && text == CLOSE {
                     *closed = true;
                 }
             } else {
-                let may_open = self.fence.is_none() && OPEN.starts_with(text.as_str());
-                if done && self.fence.is_none() && text == OPEN {
-                    self.block = Some((self.line[self.shown..].to_owned(), false));
-                } else if !may_open || done {
-                    out.push_str(&self.line[self.shown..]);
-                    self.shown = self.line.len();
-                    if done {
-                        self.fence = match self.fence {
-                            Some(f) if fence_close(&text, f) => None,
-                            Some(f) => Some(f),
-                            None => fence_open(&text),
-                        };
-                    }
-                }
+                self.normal(done, &text, out);
             }
             if done {
                 self.line.clear();
@@ -164,9 +150,31 @@ impl Item {
         }
     }
 
+    /// The line so far (`text`, complete when `done`) outside a held block
+    fn normal(&mut self, done: bool, text: &str, out: &mut String) {
+        let may_open = self.fence.is_none() && OPEN.starts_with(text);
+        if done && self.fence.is_none() && text == OPEN {
+            self.block = Some((self.line[self.shown..].to_owned(), false));
+        } else if !may_open || done {
+            out.push_str(&self.line[self.shown..]);
+            self.shown = self.line.len();
+            if done {
+                self.fence = match self.fence {
+                    Some(f) if fence_close(text, f) => None,
+                    Some(f) => Some(f),
+                    None => fence_open(text),
+                };
+            }
+        }
+    }
+
+    /// What is still held when the turn ends with no answer: a complete block that ends the item never comes out
+    /// (its closing line may come with no newline), an unfinished one does (Engineering Lead's ruling, #93)
     fn rest(&mut self) -> String {
         match self.block.take() {
-            Some((held, _)) => held,
+            Some((_, true)) => String::new(),
+            Some(_) if self.line.trim_end_matches(['\n', '\r']) == CLOSE => String::new(),
+            Some((held, false)) => held,
             None => self.line[self.shown..].to_owned(),
         }
     }
@@ -274,6 +282,36 @@ mod tests {
         assert_eq!(g.pass("a", "x\n```thoth-memory-suggest"), "x\n");
         assert_eq!(g.pass("b", "other"), "other");
         assert_eq!(g.pass("a", "\n- note"), "");
+    }
+
+    #[test]
+    fn two_complete_blocks_in_one_piece_show_the_first_and_never_the_final_one() {
+        // Tester #93 round 2: both blocks in one chunk; the final one is held from its first line
+        let two = format!("Ok.\n{}\n{}\n", block(&["- first"]), block(&["- second"]));
+        let mut g = Gate::default();
+        let live = g.pass("a", &two);
+        assert_eq!(live, format!("Ok.\n{}\n", block(&["- first"])));
+        assert!(!live.contains("second"));
+        assert!(g.rest().is_empty(), "and a Stop then gives none of it back");
+        // live is what the final answer shows (split), also piece by piece
+        assert_eq!(live.trim_end(), split(&two).0);
+        let mut g = Gate::default();
+        let bytes: String = two.chars().map(|c| g.pass("a", &c.to_string())).collect();
+        assert_eq!(bytes, live);
+    }
+
+    #[test]
+    fn a_complete_final_block_is_dropped_on_stop_or_error_an_unfinished_one_comes_back() {
+        // Tester #93 round 2: the turn ends with no answer after a complete block, with and without a last newline
+        for end in ["```", "```\n", "```\r\n", "```\n\n  "] {
+            let mut g = Gate::default();
+            assert_eq!(g.pass("a", &format!("Hi.\n{OPEN}\n- x\n{end}")), "Hi.\n");
+            assert!(g.rest().is_empty(), "{end:?}");
+        }
+        // not closed yet, or closed by something else: it was never a block, so it comes back
+        let mut g = Gate::default();
+        assert_eq!(g.pass("a", &format!("Hi.\n{OPEN}\n- x\n``")), "Hi.\n");
+        assert_eq!(g.rest(), [("a".to_owned(), format!("{OPEN}\n- x\n``"))]);
     }
 
     #[test]

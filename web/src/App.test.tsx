@@ -607,7 +607,7 @@ describe("helpers and style rules", () => {
 
   test("colors, fonts and sizes live only in tokens.css (a theme changes one file)", () => {
     const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
-    for (const f of ["./app.css", "./App.tsx"]) {
+    for (const f of ["./app.css", "./App.tsx", "./Brand.tsx"]) {
       const src = read(f);
       expect(src, f).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
       expect(src, f).not.toMatch(/Noto|Oswald|Plex|system-ui|sans-serif/);
@@ -616,6 +616,19 @@ describe("helpers and style rules", () => {
     expect(read("./tokens.css")).toMatch(/--font-text: "Noto Sans Thai", system-ui, sans-serif;/);
     expect(read("./tokens.css")).toMatch(/--font-display: "Oswald", "Noto Sans Thai Title", "Noto Sans Thai", sans-serif;/);
     expect(read("./tokens.css")).toMatch(/--font-label: "Oswald", "Noto Sans Thai Label", "Noto Sans Thai", sans-serif;/);
+    expect(read("./tokens.css")).toMatch(/--font-name: Futura, "Avenir Next", sans-serif;/);
+    const css = read("./app.css"); // the brand face is only the header's name
+    expect(css.match(/var\(--font-name\)/g)).toHaveLength(1);
+    expect(css).toMatch(/header h1 \{[^}]*var\(--font-name\)/);
+  });
+
+  test("the header shows the brand: the Pylon mark (decorative, 16 px) and the name Thoth in the brand face only", async () => {
+    await mount();
+    const h1 = $("header h1")!;
+    expect(h1.textContent).toBe("Thoth");
+    const mark = h1.querySelector("svg.mark-brand")!;
+    expect(mark.getAttribute("aria-hidden")).toBe("true");
+    expect([mark.getAttribute("width"), mark.getAttribute("height")]).toEqual(["16", "16"]);
   });
 
   test("buttons that cannot be pressed look it; Stop is a soft square in a white circle (theme-gray)", () => {

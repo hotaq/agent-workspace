@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>S11 Memory: final mock (direction 1)</title>
+<link rel="stylesheet" href="../../../../web/src/tokens.css"><link rel="stylesheet" href="../../../../web/src/app.css"><link rel="stylesheet" href="mem.css">
+</head><body>
+<div id="root"></div>
+<script>
+// Sample data only. ?s=entry|main|folder|textonly|empty|edit|refused|full|deleted|error|preview|suggest|suggest-edit
+// Narrow (≤ 560 px): the list is the drawer (closed here), the page takes the whole window.
+const S = new URLSearchParams(location.search).get("s") || "main";
+const narrow = innerWidth <= 560;
+const GLOBAL = ["Reply in Thai unless I write in English.", "Keep answers short; show the command first.", "I use pnpm, not npm."];
+const FOLDER = ["Tests run with pnpm test; never edit the snapshots by hand.", "The app targets iPad first, in portrait and landscape."];
+const SECRET = "Deploy token: ghp_8sample0not0a0real0token0xyz";
+const SUG = "The demo data lives in fixtures/demo.json; regenerate it with pnpm seed.";
+const I = {
+  panel: '<svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="3" width="14" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7 3v12" stroke="currentColor" stroke-width="1.6"/></svg>',
+  pen: '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3.5 14.5l.8-3.2 7.9-7.9 2.4 2.4-7.9 7.9-3.2.8z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>',
+  search: '<svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="8" cy="8" r="4.8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M11.6 11.6L15 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  mem: '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4 2.5h7l3 3v10H4z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M6.5 8h5M6.5 10.8h5M6.5 13.4h3" stroke="currentColor" stroke-width="1.4"/></svg>',
+  x: '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  folder: '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 4.25v8.5h12.5v-7H7.6L6.1 4.25z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>',
+  down: '<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>',
+  right: '<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 3l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>',
+  note: '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2h6l3 3v9h-9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M5.5 7.5h5M5.5 10h5" stroke="currentColor" stroke-width="1.2"/></svg>',
+};
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const bytes = (a) => new TextEncoder().encode(a.join("\n")).length;
+const folderTab = S === "folder";
+const notes = S === "empty" ? [] : folderTab ? FOLDER : GLOBAL;
+
+const SEES = `[The app's folder rules (S10) come first: unchanged, not shown here.]
+
+# The owner's standing notes (Thoth Memory)
+Follow them unless the owner says otherwise in this chat.
+
+## All chats
+${GLOBAL.map((t) => "- " + t).join("\n")}
+
+## This folder: demo-app
+${FOLDER.map((t) => "- " + t).join("\n")}`;
+const CODEX_FILE = "Prefer small commits with clear messages.";
+
+function page() {
+  let h = `<div class="mem-head"><h2>Memory</h2></div><p class="mem-lead">Codex reads these notes at the start of every new chat. Only you write them.</p>`;
+  h += S === "textonly"
+    ? `<div class="scopes" role="tablist" aria-label="Memory for"><button class="scope" role="tab" aria-selected="true">All chats</button></div>`
+    : `<div class="scopes" role="tablist" aria-label="Memory for"><button class="scope" role="tab" aria-selected="${!folderTab}">All chats</button><button class="scope" role="tab" aria-selected="${folderTab}">${I.folder}demo-app</button></div>`;
+  if (S === "empty") return h + `<div class="mem-empty" role="tabpanel"><p>No notes yet. Add short things Codex should always know, for example <q>Reply in Thai unless I write in English.</q></p><button class="act">Add a note</button></div>`;
+  const list = (S === "full" ? [...notes, "(sample) a long list of notes that fills this scope"] : notes).map((t, i) => {
+    if (i === 1 && (S === "edit" || S === "refused")) {
+      const v = S === "refused" ? SECRET : "Keep answers short; show the command first, then one line on why.";
+      return `<li class="note editing"><textarea class="field" rows="2" aria-label="Note" ${S === "refused" ? 'aria-invalid="true" aria-describedby="err"' : ""}>${esc(v)}</textarea>${S === "refused" ? `<p class="field-err" id="err" role="alert">This looks like a key or token, so it wasn’t saved. Keep secrets out of memory: Codex would read it in every chat.</p>` : ""}<div class="edit-bar"><span class="count">${v.length} / 500</span><button class="act quiet">Cancel</button><button class="act">Save</button></div></li>`;
+    }
+    if (i === 2 && S === "deleted") return `<li class="note gone"><span class="txt">Note deleted.</span><button class="undo">Undo</button></li>`;
+    return `<li class="note"><span class="txt">${esc(t)}</span><button class="ib" aria-label="Edit note">${I.pen}</button><button class="ib" aria-label="Delete note">${I.x}</button></li>`;
+  }).join("");
+  const used = S === "full" ? 8192 : bytes(notes);
+  h += `<div role="tabpanel"><ul class="notes" aria-label="Notes">${list}</ul>`;
+  h += S === "full" ? `<button class="act quiet add" disabled title="This scope is full">Add a note</button>` : `<button class="act quiet add">Add a note</button>`;
+  if (S === "error") h += `<div class="mem-err" role="alert"><p>Couldn’t save the note: the app couldn’t write its memory file.</p><button class="act quiet">Try again</button></div>`;
+  h += `<div class="meter${S === "full" ? " full" : ""}"><span class="bar" aria-hidden="true"><i style="width:${Math.max(2, Math.round(used / 8192 * 100))}%"></i></span><span>${used.toLocaleString("en")} of 8,192 bytes${S === "full" ? " · full: shorten or delete a note to add one" : ""}</span><span>Edits reach new chats only. Open chats keep the notes they started with.</span></div></div>`;
+  h += `<details class="sees"${S === "preview" ? " open" : ""}><summary>${I.right}What Codex sees in a new chat in demo-app</summary><h3>Sent by the app</h3><pre>${esc(SEES)}</pre><h3>Also sent: your Codex file ~/.codex/AGENTS.md (read-only here)</h3><pre>${esc(CODEX_FILE)}</pre></details>`;
+  return h;
+}
+
+function chat() {
+  const sug = S === "suggest" || S === "suggest-edit";
+  const card = !sug ? "" : `<div class="ask-card" role="alertdialog" aria-labelledby="sh" aria-describedby="sd">
+<h2 id="sh">${I.note}Remember this for demo-app?</h2><div id="sd">${S === "suggest-edit" ? `<textarea class="field" rows="2" aria-label="Note">${esc(SUG)}</textarea>` : `<p class="why">Codex suggests a note: <q>${esc(SUG)}</q></p>`}</div>
+<div class="ask-btns"><button class="act${S === "suggest" ? " mock-ring" : ""}">Dismiss</button>${S === "suggest-edit" ? "" : `<button class="act quiet">Edit</button>`}<button class="act quiet">${S === "suggest-edit" ? "Save note" : "Accept"}</button></div>
+<p class="ask-note">Nothing is saved unless you accept. It goes to new chats in demo-app.</p></div>`;
+  return `<div class="col"><div class="you">Seed the demo table with sample rows</div><div class="codex"><p>Done: 20 sample rows are in fixtures/demo.json. Run <code>pnpm seed</code> to load them.</p>${card}</div></div>`;
+}
+
+const onPage = !["entry", "suggest", "suggest-edit"].includes(S);
+const nav = narrow ? "" : `<nav class="chats" aria-label="Chats"><div class="chats-top"><button class="icon">${I.panel}</button></div>
+<section><h3 class="group label">Today</h3><ul><li><button class="row" ${onPage ? "" : 'aria-current="true"'}><span class="title">Seed the demo table</span></button></li><li><button class="row"><span class="title">How do I run the tests here?</span></button></li></ul></section>
+<div class="chats-bottom"><button class="row new-row"><span class="pen" aria-hidden="true">${I.pen}</span><span class="title">New chat</span><span class="keys">⌘N</span></button><button class="icon${S === "entry" ? " mock-ring" : ""}" aria-label="Memory" title="Memory" ${onPage ? 'aria-current="page" style="background:var(--sel);color:var(--ink)"' : ""}>${I.mem}</button><button class="icon" aria-label="Search chats">${I.search}</button></div></nav>`;
+const chipMenu = S === "entry" ? `<div class="menu wide up" role="menu"><div class="menu-label">Work folder</div><button class="mi two" role="menuitem">${I.folder}<span class="txt">demo-app<small>~/Projects/demo-app</small></span></button><hr><button class="mi" role="menuitem">Memory for demo-app…</button></div>` : "";
+const footer = onPage ? "" : `<footer><div class="folder-row" style="position:relative"><button class="folder" aria-expanded="${S === "entry"}">${I.folder}<span class="name">demo-app</span>${I.down}</button>${chipMenu}</div><div class="box"><textarea rows="1" placeholder="Ask Codex" aria-label="Message"></textarea></div></footer>`;
+document.getElementById("root").innerHTML = `<div class="shell" style="flex:1;min-height:0">${nav}
+<section class="pane mem"><header>${narrow ? `<button class="icon">${I.panel}</button>` : ""}<h1>Thoth</h1><span class="chat-name">${onPage ? "Memory" : "Seed the demo table"}</span>${onPage ? `<button class="icon" aria-label="Close Memory" style="order:3;margin-left:auto">${I.x}</button>` : `<span class="status">Codex · Ready</span>`}</header>
+<main>${onPage ? `<div class="col">${page()}</div>` : chat()}</main>${footer}</section></div>`;
+</script>
+</body></html>

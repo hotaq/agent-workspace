@@ -491,6 +491,27 @@ impl Conversation {
         self.proc.request(method, params, Instant::now() + Duration::from_secs(10))
     }
 
+    /// The MCP servers this chat's Codex can use: names and status only (S10 rule 5: no URLs, tools or errors reach
+    /// the screen). A server the owner turned off isn't in the chat, so it isn't listed.
+    pub fn mcp_servers(&self, timeout: Duration) -> Result<Vec<McpServer>, CodexError> {
+        let deadline = Instant::now() + timeout;
+        let mut servers = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MCP_PAGES {
+            let mut params = json!({ "threadId": self.thread_id, "detail": "toolsAndAuthOnly" });
+            if let Some(c) = &cursor {
+                params["cursor"] = json!(c);
+            }
+            let page = self.proc.request("mcpServerStatus/list", params, deadline)?;
+            servers.extend(page["data"].as_array().into_iter().flatten().filter_map(McpServer::read));
+            cursor = page["nextCursor"].as_str().filter(|c| !c.is_empty()).map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(servers)
+    }
+
     /// The chat's turn
     pub fn turns(&self) -> &Arc<Turns> {
         &self.turns
@@ -1564,12 +1585,46 @@ pub struct HistoryTurn {
     pub items: Vec<HistoryItem>,
 }
 
+/// Pages of MCP servers read at most (100 a page by default: far more than anyone sets up)
+const MCP_PAGES: usize = 10;
+
+/// One MCP server of a chat, as the screen shows it (S10 PR 4)
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct McpServer {
+    pub name: String,
+    /// connected | signIn | starting | failed
+    pub status: &'static str,
+}
+
+impl McpServer {
+    /// Codex's status in 4 words. Turned off servers aren't in the chat (None); a status this app doesn't know is failed.
+    fn read(s: &Value) -> Option<Self> {
+        let name = s["name"].as_str().filter(|n| !n.is_empty())?.chars().take(200).collect();
+        let status = match (s["runtimeStatus"].as_str(), s["authStatus"].as_str()) {
+            (Some("disabled"), _) => return None,
+            (Some("connected"), _) => "connected", // working, even if it could also sign in
+            (Some("authenticationRequired"), _) | (_, Some("notLoggedIn")) => "signIn",
+            (Some("starting" | "notStarted") | None, _) => "starting",
+            _ => "failed",
+        };
+        Some(Self { name, status })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct HistoryItem {
-    /// `user` (the turn's question), `steer` (a later message in the same turn) or `answer`
+    /// `user` (the turn's question), `steer` (a later message in the same turn), `answer`, or `step` (S10: a
+    /// folder chat's command, file change, web search or MCP call, in `step`)
     pub kind: &'static str,
     pub text: String,
+    /// S10: the step as the screen gets it live (`chat://activity`, phase `completed`; Tester #76 item 7)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<crate::workspace::Activity>,
 }
+
+/// S10: the most bytes of step detail a chat's history sends; older steps beyond it keep their line, not their
+/// output or diffs (`outputCut`, empty diffs). Each text is cut to its last 64 KiB already.
+pub const HISTORY_STEP_BYTES: usize = 2 * 1024 * 1024;
 
 /// The most turns `open` loads for one chat (the latest ones)
 pub const HISTORY_TURNS: usize = 200;
@@ -1760,8 +1815,31 @@ pub(crate) fn history_of(proc: &Proc, id: &str, deadline: Instant) -> Result<Vec
         }
     }
     turns.truncate(HISTORY_TURNS);
+    trim_steps(&mut turns, HISTORY_STEP_BYTES); // newest first: the latest steps keep their output
     turns.reverse(); // pages come newest first
     Ok(turns)
+}
+
+/// Steps' output and diffs, newest first, until `budget` bytes; older ones lose them (their lines stay)
+fn trim_steps(turns: &mut [HistoryTurn], budget: usize) {
+    let mut used = 0usize;
+    for item in turns.iter_mut().flat_map(|t| t.items.iter_mut().rev()) {
+        let Some(step) = item.step.as_mut() else { continue };
+        let d = &mut step.detail;
+        let size = d["output"].as_str().map_or(0, str::len)
+            + d["changes"].as_array().into_iter().flatten().map(|c| c["diff"].as_str().map_or(0, str::len)).sum::<usize>();
+        if used + size <= budget {
+            used += size;
+            continue;
+        }
+        if d["output"].is_string() {
+            d["output"] = json!("");
+            d["outputCut"] = json!(true);
+        }
+        for c in d["changes"].as_array_mut().into_iter().flatten() {
+            c["diff"] = json!("");
+        }
+    }
 }
 
 fn history_turn(turn: &Value) -> HistoryTurn {
@@ -1773,10 +1851,17 @@ fn history_turn(turn: &Value) -> HistoryTurn {
                 (if items.iter().any(|i: &HistoryItem| i.kind == "user") { "steer" } else { "user" }, text.join("\n"))
             }
             Some("agentMessage") => ("answer", item["text"].as_str().unwrap_or("").to_owned()),
+            // S10: the same reader as the live events, as if the item had just completed (plain text, cut)
+            Some("commandExecution" | "fileChange" | "webSearch" | "mcpToolCall") => {
+                if let Some(step) = crate::workspace::Activity::read(&json!({ "method": "item/completed", "params": { "item": item } })) {
+                    items.push(HistoryItem { kind: "step", text: String::new(), step: Some(step) });
+                }
+                continue;
+            }
             _ => continue,
         };
         if !text.is_empty() {
-            items.push(HistoryItem { kind, text });
+            items.push(HistoryItem { kind, text, step: None });
         }
     }
     HistoryTurn { status: turn["status"].as_str().unwrap_or("unknown").to_owned(), items }
@@ -2842,6 +2927,49 @@ mod hub_tests {
         assert!(matches!(hub.open_chat(&hub_seed_id(0), SHORT).err(), Some(CodexError::Unsafe(_))));
         assert!(!fake.methods().contains(&"turn/start".to_owned()));
         fake.wait_for_method("thread/unsubscribe"); // sent without waiting for its reply
+    }
+
+    /// S10 (Tester #76 item 7): a folder chat's saved commands, edits, searches and MCP calls come back as steps, in
+    /// the live shape, between its messages; anything else (reasoning) does not
+    #[test]
+    fn a_saved_turn_gives_back_its_steps_as_the_live_events_did() {
+        let turn = json!({ "status": "completed", "items": [
+            { "type": "userMessage", "content": [{ "type": "text", "text": "run the tests" }] },
+            { "type": "reasoning", "id": "r1", "summary": [] },
+            { "type": "commandExecution", "id": "c1", "command": "/bin/zsh -c 'npm test'", "cwd": "/p", "status": "failed", "exitCode": 3,
+              "durationMs": 9, "aggregatedOutput": "FAIL \u{1b}[31ma\u{1b}[0m\n", "processId": "1" },
+            { "type": "fileChange", "id": "f1", "status": "completed", "changes": [{ "path": "/p/a.ts", "kind": { "type": "update" }, "diff": "@@ -1 +1 @@\n-a\n+b\n" }] },
+            { "type": "agentMessage", "id": "a1", "text": "Fixed." } ] });
+        let h = history_turn(&turn);
+        assert_eq!(h.items.iter().map(|i| i.kind).collect::<Vec<_>>(), ["user", "step", "step", "answer"]);
+        let cmd = h.items[1].step.as_ref().unwrap();
+        assert_eq!((cmd.item.as_str(), cmd.kind, cmd.phase, cmd.status.as_deref()), ("c1", "command", "completed", Some("failed")));
+        assert_eq!(cmd.detail["output"], "FAIL a\n"); // plain text, as live
+        assert_eq!(cmd.detail["exitCode"], 3);
+        assert_eq!(h.items[2].step.as_ref().unwrap().detail["changes"][0]["kind"], "update");
+        let wire = serde_json::to_value(&h).unwrap();
+        assert_eq!(wire["items"][0], json!({ "kind": "user", "text": "run the tests" }), "no step key on a message");
+        assert_eq!(wire["items"][1]["step"]["kind"], "command");
+    }
+
+    /// S10: a long history sends the newest steps' output and diffs; older steps keep their line only
+    #[test]
+    fn a_long_history_keeps_the_newest_steps_output_within_its_budget() {
+        let step = |id: &str, out: &str| HistoryItem { kind: "step", text: String::new(), step: crate::workspace::Activity::read(&json!({
+            "method": "item/completed", "params": { "item": { "type": "commandExecution", "id": id, "command": "x", "status": "completed", "exitCode": 0, "aggregatedOutput": out } } })) };
+        let diff = |id: &str| HistoryItem { kind: "step", text: String::new(), step: crate::workspace::Activity::read(&json!({
+            "method": "item/completed", "params": { "item": { "type": "fileChange", "id": id, "status": "completed", "changes": [{ "path": "/p/a", "kind": { "type": "add" }, "diff": "y".repeat(40) }] } } })) };
+        // newest first, as the pages come
+        let mut turns = vec![
+            HistoryTurn { status: "completed".into(), items: vec![step("new", &"n".repeat(60))] },
+            HistoryTurn { status: "completed".into(), items: vec![diff("old-diff"), step("old", &"o".repeat(60))] },
+        ];
+        trim_steps(&mut turns, 100);
+        let d = |t: usize, i: usize| turns[t].items[i].step.as_ref().unwrap().detail.clone();
+        assert_eq!((d(0, 0)["output"].as_str().unwrap().len(), d(0, 0)["outputCut"].clone()), (60, json!(false)));
+        assert_eq!((d(1, 1)["output"].clone(), d(1, 1)["outputCut"].clone()), (json!(""), json!(true)), "60 + 60 > 100: the older loses its output");
+        assert_eq!(d(1, 0)["changes"][0]["diff"], "y".repeat(40), "the diff still fits (60 + 40)");
+        assert_eq!(turns[1].items.len(), 2, "every line stays");
     }
 
     #[test]

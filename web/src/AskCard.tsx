@@ -3,6 +3,7 @@
 // Split with UX/UI: props, ARIA, labels, button order, focus and data-* are the logic's; the look and `.ico` are UX/UI's.
 import { useEffect, useId, useRef } from "react";
 import { T } from "./copy.ts";
+import { Glyph } from "./icons.tsx";
 import { type CardView, diffLines } from "./folder.ts";
 
 export type CardAnswer = "once" | "chat" | "declined";
@@ -16,7 +17,7 @@ export function AskCard({ view, more, focus, onAnswer }: { view: CardView; more:
   return (
     <div className="ask-card" role="alertdialog" aria-labelledby={`${id}h`} aria-describedby={`${id}d`} data-kind={view.kind} data-testid="ask-card">
       <h2 id={`${id}h`}>
-        <span className="ico" aria-hidden="true" />
+        <Glyph name="shield" />
         {view.title}
       </h2>
       <div id={`${id}d`}>

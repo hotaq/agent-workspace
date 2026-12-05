@@ -95,16 +95,18 @@ test("a message typed while a card waits declines it and goes to Codex as the re
 for (const reducedMotion of ["no-preference", "reduce"] as const) {
   test.describe(reducedMotion, () => {
     test.use({ reducedMotion });
-    // UX/UI turns this on with the S10 CSS (they match the targets and tokens to it, PR 3 split)
-    test.fixme("S10 card and step open/close motion", { tag: "@motion" }, async ({ page }) => {
+    // the S10 CSS (UX/UI): a step body fades in and its chevron turns (--t-fast), the card fades in (--t-move), its line too
+    test("S10 card and step open/close motion", { tag: "@motion" }, async ({ page }) => {
       const reduced = reducedMotion === "reduce";
       await folderChat(page, 800);
       await sendAndRun(page);
       await test.step("A finished step opens and closes", async () => {
         await emit(page, "chat://activity", activity("c1", "command", "completed", "completed", { command: "npm test", exitCode: 0, output: "ok\n" }));
         const summary = page.locator(`${pane} details.step summary`);
-        await measureMotion(page, [{ selector: "details.step .step-body", token: "--t-fast" }], () => summary.click(), reduced);
-        await measureMotion(page, [{ selector: "details.step .step-body", token: "--t-fast" }], () => summary.click(), reduced);
+        // opening: the body is drawn and fades in, the chevron turns; closing is instant (details), only the chevron turns back
+        const chev = { selector: "details.step summary .chev", token: "--t-fast", property: "transform" } as const;
+        await measureMotion(page, [{ selector: "details.step .step-body > *", token: "--t-fast" }, chev], () => summary.click(), reduced);
+        await measureMotion(page, [chev], () => summary.click(), reduced);
       });
       await test.step("The card comes, then turns into its line", async () => {
         await measureMotion(page, [{ selector: ".ask-card", token: "--t-move" }],

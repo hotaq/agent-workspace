@@ -3,9 +3,10 @@
 // look (app.css) and the icons (each `.ico` span) are UX/UI's. Every text is React text, never HTML.
 import { memo, useState } from "react";
 import { T } from "./copy.ts";
-import { type LogLine, type Row, type Step, diffLines, hasBody, logState, logText, outputLines, stepView } from "./folder.ts";
+import { Chevron, Glyph, type GlyphName } from "./icons.tsx";
+import { type LogLine, type Row, type Step, type StepKind, diffLines, hasBody, logState, logText, outputLines, stepView } from "./folder.ts";
 
-const Ico = () => <span className="ico" aria-hidden="true" />;
+const KIND_GLYPH: Record<StepKind, GlyphName> = { cmd: "term", file: "file", edit: "file", web: "web", mcp: "plug", blocked: "no" };
 
 export const Steps = memo(function Steps({ rows }: { rows: Row[] }) {
   if (rows.length === 0) return null;
@@ -20,7 +21,7 @@ function Log({ line }: { line: LogLine }) {
   return (
     <div className="step flat answered" data-kind={line.kind} data-state={logState(line)} data-testid="step-log">
       <div className="sum">
-        <Ico />
+        <Glyph name={logState(line) === "done" ? "ok" : "no"} />
         <span className="verb">{logText(line)}</span>
         <span className="tgt">{line.target}</span>
         <span className="meta" />
@@ -42,7 +43,7 @@ function StepLine({ step }: { step: Step }) {
     );
   const sum = (
     <>
-      {running && step.kind === "cmd" ? <span className="spin-s" aria-hidden="true" /> : <Ico />}
+      {running && step.kind === "cmd" ? <span className="spin-s" aria-hidden="true" /> : <Glyph name={KIND_GLYPH[step.kind]} />}
       <span className="verb">{v.verb}</span>
       <span className="tgt" title={step.kind === "cmd" || step.kind === "blocked" ? step.command : undefined}>{v.target}</span>
       {meta}
@@ -60,7 +61,7 @@ function StepLine({ step }: { step: Step }) {
     <details className="step" open={open} onToggle={(e) => setOpen(e.currentTarget.open)} {...data}>
       <summary>
         {sum}
-        <span className="ico chev" aria-hidden="true" />
+        <Chevron to="right" />
       </summary>
       <div className="step-body">{open && <Body step={step} />}</div>
     </details>

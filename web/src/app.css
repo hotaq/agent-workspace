@@ -247,3 +247,76 @@ code.path { display: block; width: fit-content; max-width: 100%; margin-top: 6px
    centre is the row's (trafficLightPosition in tauri.conf.json). The list's ◫ is at its right, so only the header moves. */
 :root[data-titlebar="overlay"] .chats-top { padding-left: var(--lights); }
 :root[data-titlebar="overlay"] .shell[data-lights="header"] .pane > header { padding-left: calc(var(--lights) + var(--s2)); } /* + the −8 px margin of its first icon */
+
+/* ── S10 work folder, mock A "quiet lines" (owner pick 2026-12-05; Shared/Transfers/s10-work-folder) ── */
+.ico { width: var(--icon); height: var(--icon); flex: none; }
+.chev { width: 12px; height: 12px; flex: none; color: var(--ink-2); transition: transform var(--t-fast) var(--ease-out); }
+.status[data-phase="needs"]::before { background: var(--ink); }
+
+/* the folder chip above the text box; plain text after the first message; a refused folder's reason on its own line */
+.folder-row { position: relative; max-width: var(--column); margin: 0 auto var(--s3); display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); padding-left: calc(var(--s3) - var(--s2)); }
+.folder { position: relative; height: var(--control-small); min-width: 0; max-width: 100%; display: inline-flex; align-items: center; gap: var(--s1); padding: 0 var(--s2); border-radius: var(--r-s); background: transparent; color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); }
+.folder .name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button.folder { transition: background-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
+button.folder:hover, button.folder[aria-expanded="true"] { background: var(--hover-strong); color: var(--ink); }
+.folder-err { flex-basis: 100%; padding-left: var(--s2); margin: 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--err); }
+/* the folder menu: the app's ⋯ menu, wider for paths */
+.menu.wide { min-width: 280px; }
+.menu-label { padding: var(--s1) var(--s2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.menu hr { border: 0; border-top: 1px solid var(--rule); margin: var(--s1) 0; }
+.mi { gap: var(--s2); }
+.mi.two { height: auto; min-height: var(--control); padding: var(--s1) var(--s2); }
+.mi .txt { display: flex; flex-direction: column; min-width: 0; }
+.mi small { color: var(--ink-2); font-size: var(--text-small); line-height: var(--lh-small); overflow-wrap: anywhere; }
+.mi .ck { margin-left: auto; display: flex; color: var(--ink); }
+
+/* steps: one quiet 28 px line each, before the answer; native <details> opens one. Its body is drawn on opening, so it
+   fades in (--t-fast); the chevron turns both ways (--t-fast); closing is instant (details can't animate its close) */
+.steps { display: flex; flex-direction: column; margin: 0 0 var(--s3); }
+.step > summary, .step .sum { list-style: none; display: flex; align-items: center; gap: var(--s2); min-height: var(--control-small); margin: 0 calc(-1 * var(--s2)); padding: 0 var(--s2); border-radius: var(--r-s); color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); }
+.step > summary { cursor: pointer; transition: background-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
+.step > summary::-webkit-details-marker { display: none; }
+.step > summary:hover { background: var(--hover); color: var(--ink); }
+.step > summary:focus-visible { outline-offset: 0; }
+.step .verb { flex: none; }
+.step .tgt { min-width: 0; font: var(--w-regular) var(--text-code) / var(--lh-1) var(--font-mono); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.step:is([data-kind="blocked"], [data-state="declined"], .answered) .tgt { color: var(--ink-2); }
+.step .meta { margin-left: auto; flex: none; font-size: var(--text-small); line-height: var(--lh-small); white-space: nowrap; }
+.meta .bad { color: var(--err); }
+.meta .add { color: var(--diff-add); }
+.meta .del { color: var(--diff-del); }
+details[open] > summary .chev { transform: rotate(90deg); }
+.step .sum::after { content: ""; width: 12px; flex: none; } /* a line without details keeps the meta column */
+.step.answered { animation: fade var(--t-fast) var(--ease-out); } /* the line a card leaves */
+.spin-s { width: 12px; height: 12px; margin: 2px; flex: none; border-radius: var(--r-round); border: 1.5px solid var(--ink-2); border-right-color: transparent; animation: spin 1s linear infinite; }
+.step-body { margin: var(--s1) 0 var(--s2) calc(var(--icon) / 2 - .5px); padding: 0 0 0 calc(var(--icon) / 2 + var(--s2) + .5px); border-left: 1px solid var(--rule); }
+.step-body > * { animation: fade var(--t-fast) var(--ease-out); }
+.step-body pre, .ask-raw pre { margin: 0; overflow-x: auto; font: var(--w-regular) var(--text-code) / 1.6 var(--font-mono); color: var(--ink-2); white-space: pre; }
+.step-body .live { color: var(--ink); }
+pre.diff .d-add { color: var(--diff-add); }
+pre.diff .d-del { color: var(--diff-del); }
+pre.diff .d-at { color: var(--ink-2); }
+.file + .file { margin-top: var(--s2); }
+.file .f-path { margin: 0 0 var(--s1); font: var(--w-regular) var(--text-code) / var(--lh-1) var(--font-mono); color: var(--ink); overflow-wrap: anywhere; }
+.step-body .urls { margin: 0; padding: 0; list-style: none; font: var(--w-regular) var(--text-code) / 1.6 var(--font-mono); color: var(--ink-2); overflow-wrap: anywhere; }
+.step-body .res { margin: var(--s1) 0 0; font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.step-body .res:first-child { margin-top: 0; }
+.step-body .res.bad { color: var(--err); }
+.lines { margin: var(--s1) 0 0 calc(-1 * var(--s2)); height: var(--control-small); padding: 0 var(--s2); border-radius: var(--r-s); background: transparent; color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); }
+.lines:hover { background: var(--hover-strong); color: var(--ink); }
+
+/* Allow / Decline: a card in the chat (fades in, --t-move); the raw request first, Codex's reason only as a quote */
+.ask-card { margin: 0 0 var(--gap-answer); padding: var(--s3) var(--s4); border-radius: var(--r-m); background: var(--bg); box-shadow: inset 0 0 0 1px var(--edge); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); animation: fade var(--t-move) var(--ease-out); }
+.ask-card h2 { display: flex; align-items: center; gap: var(--s2); margin: 0 0 var(--s2); font: var(--w-bold) var(--text) / var(--lh-1) var(--font-ui); }
+.ask-card dl { display: grid; grid-template-columns: auto 1fr; gap: var(--s1) var(--s3); margin: 0 0 var(--s2); }
+.ask-row { display: contents; }
+.ask-card dt { color: var(--ink-2); }
+.ask-card dd { margin: 0; min-width: 0; font-family: var(--font-mono); font-size: var(--text-code); overflow-wrap: anywhere; }
+.ask-raw { margin: 0 0 var(--s2); padding: var(--s2) var(--s3); border-radius: var(--r-s); box-shadow: inset 0 0 0 1px var(--rule); }
+.ask-raw pre { color: var(--ink); }
+.ask-card .why { margin: 0 0 var(--s3); color: var(--ink-2); }
+.ask-card .why q { quotes: "“" "”"; }
+.ask-btns { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.act.quiet { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--edge); }
+.act.quiet:hover { background: var(--hover-strong); }
+.ask-card > p:is(.ask-note, .ask-more) { margin: var(--s3) 0 0; font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); } /* beats .codex p:last-child (the card sits in .codex) */

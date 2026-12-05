@@ -52,6 +52,8 @@
   --ink-2: #a1a1a6;
   --edge: #7c7c80;
   --err: #ff8f80;
+  --diff-add: #7ee787; /* S10: added lines and "+N" (10.9:1 on --bg) */
+  --diff-del: var(--err); /* S10: removed lines and "−N" */
   --rule: var(--soft); /* B: the one line (1 px #3a3a3c): list edge, the 40 px top row, bottom bar, boxes, code, table */
   --accent: #7a7aff; /* ● done mark: Hermes blue made lighter, ≥ 3.4:1 on the page and the selected row */
   --row-ink: #d1d1d6; /* a list row's text; the selected row's is --ink */
@@ -171,7 +173,7 @@
 
   /* motion: two speeds, two curves; prefers-reduced-motion turns them off (app.css) */
   --t-fast: 120ms; /* hover, press, selected row, the reply icons */
-  --t-move: 200ms; /* the drawer and its scrim */
+  --t-move: 200ms; /* the drawer and its scrim; the S10 Allow / Decline card coming in */
   --t-menu: 160ms; /* the ⋯ menu */
   --ease-out: cubic-bezier(.2, .8, .2, 1);
   --ease-io: cubic-bezier(.4, 0, .2, 1);

@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { T } from "./copy.ts";
 import { baseName } from "./folder.ts";
+import { Chevron, Glyph } from "./icons.tsx";
 
 export type FolderPick = { path: string } | "choose" | null;
 
@@ -44,7 +45,7 @@ export function FolderChip({ folder, known, fixed, busy, error, onPick }: {
     return (
       <div className="folder-row" data-testid="folder-row">
         <span className="folder fixed" title={folder}>
-          <span className="ico" aria-hidden="true" />
+          <Glyph name="folder" />
           <span className="name">{baseName(folder)}</span>
         </span>
       </div>
@@ -88,21 +89,21 @@ export function FolderChip({ folder, known, fixed, busy, error, onPick }: {
         data-busy={busy || undefined}
         onClick={() => setOpen((o) => !o)}
       >
-        {on && <span className="ico" aria-hidden="true" />}
+        {on && <Glyph name="folder" />}
         <span className="name">{on ? baseName(folder) : F.none}</span>
-        <span className="ico chev" aria-hidden="true" />
+        <Chevron to="down" />
       </button>
       {open && (
         <div ref={menu} className="menu wide up" role="menu" aria-label={F.menu} onKeyDown={onMenuKey}>
           <div className="menu-label" aria-hidden="true">{F.menuLabel}</div>
           {offered !== null && (
             <button className="mi two" type="button" role="menuitemradio" aria-checked={on && folder === offered} tabIndex={-1} onClick={() => pick({ path: offered })}>
-              <span className="ico" aria-hidden="true" />
+              <Glyph name="folder" />
               <span className="txt">
                 {baseName(offered)}
                 <small>{offered} · {F.lastUsed}</small>
               </span>
-              {on && folder === offered && <span className="ck"><span className="ico" aria-hidden="true" /></span>}
+              {on && folder === offered && <span className="ck"><Glyph name="ok" /></span>}
             </button>
           )}
           <button className="mi" type="button" role="menuitem" tabIndex={-1} onClick={() => pick("choose")}>{F.choose}</button>
@@ -112,7 +113,7 @@ export function FolderChip({ folder, known, fixed, busy, error, onPick }: {
               {F.none}
               <small>{F.noneNote}</small>
             </span>
-            {!on && <span className="ck"><span className="ico" aria-hidden="true" /></span>}
+            {!on && <span className="ck"><Glyph name="ok" /></span>}
           </button>
         </div>
       )}

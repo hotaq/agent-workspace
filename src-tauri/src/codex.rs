@@ -95,6 +95,8 @@ pub enum CodexError {
     NotOurs,
     /// A saved chat whose file is gone
     Missing,
+    /// S10: the work folder may not be used (security rule 3)
+    FolderRefused(crate::folder::FolderRefusal),
 }
 
 impl std::fmt::Display for CodexError {
@@ -123,6 +125,7 @@ impl std::fmt::Display for CodexError {
             Self::BadId => write!(f, "that is not a chat id"),
             Self::NotOurs => write!(f, "that chat is not one of this app's chats"),
             Self::Missing => write!(f, "the saved chat could not be found"),
+            Self::FolderRefused(why) => write!(f, "{why}"),
         }
     }
 }
@@ -153,6 +156,7 @@ impl CodexError {
             Self::BadId => "bad_id",
             Self::NotOurs => "not_ours",
             Self::Missing => "missing",
+            Self::FolderRefused(_) => "folder_refused",
         }
     }
 }
@@ -192,6 +196,9 @@ pub struct Turns {
     state: std::sync::Mutex<TurnState>,
     /// Signalled whenever the state changes in a way a waiting steer or send cares about
     changed: Condvar,
+    /// S10: clean-ups still ending a stopped turn's commands; no turn begins until they are done, so a clean-up
+    /// never meets the next turn's commands (each one only ends the groups it listed when it began)
+    cleaning: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// The phases of [`Turns`], for tests and docs
@@ -254,8 +261,10 @@ impl Turns {
     /// idle → starting: the turn `label` begins now (its deadline is `timeout` from now), or `Busy`
     pub fn begin(self: &Arc<Self>, label: u64, timeout: Duration) -> Result<TurnGuard, CodexError> {
         let mut t = self.state.lock().unwrap();
-        if t.running != 0 {
-            return Err(CodexError::Busy); // also while stopping: Codex would steer a turn/start into the old turn
+        if t.running != 0 || self.cleaning.load(SeqCst) != 0 {
+            // also while stopping (Codex would steer a turn/start into the old turn) and while the stopped turn's
+            // commands are still being ended
+            return Err(CodexError::Busy);
         }
         t.count += 1;
         t.running = t.count;
@@ -280,6 +289,15 @@ impl Turns {
         self.state.lock().unwrap().saved
     }
 
+    /// S10: a card waits for the owner until `until`: the running turn's deadline moves there if it is sooner (a
+    /// turn's own timeout never ends it while a card is open). Nothing once it is stopping or ending.
+    pub fn hold(&self, until: Instant) {
+        let mut t = self.state.lock().unwrap();
+        if t.running != 0 && !t.stop_asked && !t.ending {
+            t.deadline = t.deadline.map(|d| d.max(until));
+        }
+    }
+
     /// For a chat known to be saved (it was in the list)
     pub fn mark_saved(&self) {
         self.state.lock().unwrap().saved = true;
@@ -290,17 +308,20 @@ impl Turns {
     /// as soon as the id comes). A label that has not begun yet is kept: that turn begins stopped (a Stop that came
     /// in before its send). The deadline moves to `wait` from now: later only (a hub's chat waits for Codex), or to
     /// exactly that (a private conversation closes sooner). Nothing for a turn that ended, already stopping, or ending.
-    fn stop(&self, label: Option<u64>, wait: Duration, later_only: bool) {
+    /// Returns the label of the turn this Stop stopped now, if any (not one that has not begun yet: nothing of it
+    /// waits for the owner).
+    fn stop(&self, label: Option<u64>, wait: Duration, later_only: bool) -> Option<u64> {
         let mut t = self.state.lock().unwrap();
         if let Some(l) = label
             && l > t.last_label
         {
             t.stop_upto = t.stop_upto.max(l); // not begun yet
-            return;
+            return None;
         }
         if t.running == 0 || label.is_some_and(|l| l != t.label) || t.stop_asked || t.ending {
-            return;
+            return None;
         }
+        let stopped = t.label;
         t.stop_asked = true;
         let at = Instant::now() + wait;
         t.deadline = Some(match t.deadline {
@@ -310,8 +331,28 @@ impl Turns {
         if let (Some(id), Some((proc, thread))) = (&t.id, &t.route) {
             interrupt_on(proc, thread, id); // the id of this very turn: read under the same lock
         }
+        if let Some((proc, _)) = &t.route {
+            // S10: Codex goes on running a command after turn/interrupt: this turn's commands, listed now
+            self.end_commands(proc);
+        }
         drop(t);
         self.changed.notify_all();
+        Some(stopped)
+    }
+
+    /// S10: ends the commands a folder process runs now, on a thread of their own. Called under the state lock
+    /// while this turn runs (or as it ends), so the groups listed are this turn's; [`Turns::begin`] waits for it.
+    fn end_commands(&self, proc: &Proc) {
+        let groups = proc.pause_and_term(); // Codex is paused only while they are listed and sent SIGTERM
+        if groups.is_empty() {
+            return;
+        }
+        let cleaning = self.cleaning.clone();
+        cleaning.fetch_add(1, SeqCst);
+        std::thread::spawn(move || {
+            crate::workspace::finish_groups(&groups);
+            cleaning.fetch_sub(1, SeqCst);
+        });
     }
 
     /// The running turn's deadline, or `None` once it has passed (then the turn is ending: a Stop after this
@@ -342,6 +383,12 @@ impl Drop for TurnGuard {
         if let Ok(mut t) = self.turns.state.lock()
             && t.running == self.number
         {
+            if t.stop_asked
+                && let Some((proc, _)) = t.route.take()
+            {
+                // a command Codex started after the Stop was sent, before it took the interrupt
+                self.turns.end_commands(&proc);
+            }
             t.running = 0;
             t.sent = false;
             t.id = None;
@@ -408,16 +455,40 @@ impl Conversation {
     }
 
     /// The conversation of `thread_id` on `proc`; it becomes the one of `turns` that may run turns
-    fn on(proc: &Arc<Proc>, thread_id: String, lane: Lane, shared: bool, turns: Arc<Turns>) -> Self {
+    pub(crate) fn on(proc: &Arc<Proc>, thread_id: String, lane: Lane, shared: bool, turns: Arc<Turns>) -> Self {
         static SERIAL: AtomicU64 = AtomicU64::new(0);
         let serial = SERIAL.fetch_add(1, SeqCst) + 1;
         turns.state.lock().unwrap().open = serial;
         Self { lane_gen: lane.generation, shared, lane: std::sync::Mutex::new(lane), proc: proc.clone(), thread_id, turns, serial, _dir: None }
     }
 
+    /// Keeps `dir` (the process's private folder) until this conversation is dropped (S10 folder chats)
+    pub(crate) fn with_dir(mut self, dir: WorkDir) -> Self {
+        self._dir = Some(dir);
+        self
+    }
+
     /// Codex's id of this thread
     pub fn thread_id(&self) -> &str {
         &self.thread_id
+    }
+
+    /// The process id of this conversation's app-server (S10 tests look for its commands)
+    #[cfg(test)]
+    pub(crate) fn process_id(&self) -> u32 {
+        self.proc.pid()
+    }
+
+    /// The command groups Stop would end now (S10 tests)
+    #[cfg(test)]
+    pub(crate) fn command_groups(&self) -> Vec<libc::pid_t> {
+        self.proc.command_groups()
+    }
+
+    /// One request on this conversation's app-server (S10 tests delete the threads they made)
+    #[cfg(test)]
+    pub(crate) fn request(&self, method: &'static str, params: Value) -> Result<Value, CodexError> {
+        self.proc.request(method, params, Instant::now() + Duration::from_secs(10))
     }
 
     /// The chat's turn
@@ -455,7 +526,27 @@ impl Conversation {
     }
 
     /// Runs the turn that has begun (`turn`, from this chat's [`Turns::begin`]): starting → running → idle.
-    pub fn run(&self, turn: &TurnGuard, text: &str, mut on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
+    pub fn run(&self, turn: &TurnGuard, text: &str, on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
+        self.run_with(turn, text, on_piece, |_| {})
+    }
+
+    /// [`Conversation::run`] that also passes the turn's activity on (S10 folder chats): `item/started` and
+    /// `item/completed` of commands, file changes, web searches and MCP tool calls, command output deltas and
+    /// `turn/diff/updated`, each as Codex sent it (`crate::workspace::Activity` reads them). Every request is declined.
+    pub fn run_with(&self, turn: &TurnGuard, text: &str, on_piece: impl FnMut(&Piece), on_activity: impl FnMut(&Value)) -> Result<Vec<String>, CodexError> {
+        self.run_full(turn, text, on_piece, on_activity, |req, _| self.decline_request(req))
+    }
+
+    /// [`Conversation::run_with`] where `on_request` gets each forwarded server request (S10 approvals, see
+    /// `forwarded`) and whether it is this turn's; it must answer every one, now or later ([`Conversation::replier`]).
+    pub fn run_full(
+        &self,
+        turn: &TurnGuard,
+        text: &str,
+        mut on_piece: impl FnMut(&Piece),
+        mut on_activity: impl FnMut(&Value),
+        mut on_request: impl FnMut(&Value, bool),
+    ) -> Result<Vec<String>, CodexError> {
         debug_assert!(Arc::ptr_eq(&turn.turns, &self.turns));
         if text.len() > MAX_TEXT_BYTES {
             return Err(CodexError::TextTooLong);
@@ -477,6 +568,12 @@ impl Conversation {
             t.sent = true;
             t.route = Some((self.proc.clone(), self.thread_id.clone()));
         }
+        // whatever an earlier turn left in the lane is not this turn's: its requests are declined (Security #75)
+        while let Ok(old) = lane.lines.try_recv() {
+            if old.get("id").is_some() && old.get("method").is_some() {
+                self.decline_request(&old);
+            }
+        }
         let until = || self.turns.until();
         let result = (|| {
             let started = self.proc.request_until("turn/start", turn_start_params(&self.thread_id, text), &until)?;
@@ -493,7 +590,7 @@ impl Conversation {
                 self.turns.state.lock().unwrap().shown.insert(client_id.to_owned(), after);
                 self.turns.changed.notify_all();
             };
-            lane.answer(&turn_id, &until, &mut on_piece, &mut shown)
+            lane.answer(&turn_id, &until, &mut on_piece, &mut shown, &mut on_activity, &mut on_request)
         })();
         let (turn_id, stop_asked, owner_closed) = {
             let t = self.turns.state.lock().unwrap();
@@ -506,7 +603,7 @@ impl Conversation {
             // the turn's own timeout (no Stop): interrupt it and give Codex a moment to confirm
             (Err(CodexError::Timeout), Some(turn_id)) if !stop_asked => {
                 self.interrupt(turn_id);
-                lane.ended(turn_id, Instant::now() + STOP_GRACE)
+                lane.ended(turn_id, Instant::now() + STOP_GRACE, &mut |req, _| self.decline_request(req))
             }
             _ => false, // no turn id yet, a Stop that was not confirmed in time, or the process failed
         };
@@ -527,7 +624,7 @@ impl Conversation {
         // It is taken as hung and stopped: every chat, this one too, sees "Codex dies", and the hub starts again on
         // the next use.
         self.turns.state.lock().unwrap().open = 0;
-        kill_and_reap(&self.proc.child);
+        self.proc.kill();
         self.turns.changed.notify_all();
         Err(if owner_closed { CodexError::Closed } else { CodexError::ProcessDied })
     }
@@ -542,13 +639,14 @@ impl Conversation {
     /// Does nothing when no turn has begun.
     pub fn stop(&self) {
         let (wait, later_only) = if self.shared { (STOP_WAIT, true) } else { (STOP_GRACE, false) };
-        self.turns.stop(None, wait, later_only);
+        let _ = self.turns.stop(None, wait, later_only);
     }
 
     /// Stop for a hub's chat, for its turn `label` (`None`: whichever runs): also while it has no conversation yet
     /// (it is being opened for this turn), and before the turn has begun (see [`Turns`])
-    pub fn stop_chat(turns: &Turns, label: Option<u64>) {
-        turns.stop(label, STOP_WAIT, true);
+    /// Returns the label of the turn it stopped now, if any (see `Turns::stop`).
+    pub fn stop_chat(turns: &Turns, label: Option<u64>) -> Option<u64> {
+        turns.stop(label, STOP_WAIT, true)
     }
 
     /// Ends this conversation now, even in the middle of a turn (that `send` returns [`CodexError::Closed`]):
@@ -663,6 +761,53 @@ impl Conversation {
     fn interrupt(&self, turn_id: &str) {
         interrupt_on(&self.proc, &self.thread_id, turn_id);
     }
+
+    /// Answers a server request with no (see [`decline`])
+    pub fn decline_request(&self, req: &Value) {
+        let reply = match decline(req["method"].as_str().unwrap_or("")) {
+            Ok(result) => json!({ "id": req["id"], "result": result }),
+            Err(why) => json!({ "id": req["id"], "error": { "code": -32000, "message": why } }),
+        };
+        let _ = self.proc.send(&reply);
+    }
+
+    /// Answers server requests of this conversation's process later, from any thread (S10 approvals)
+    pub fn replier(&self) -> Replier {
+        Replier(Answerer::Proc(self.proc.clone()))
+    }
+}
+
+/// Answers server requests of one app-server ([`Conversation::replier`]); nothing once it has gone
+#[derive(Clone)]
+pub struct Replier(Answerer);
+
+/// Tests: the `(id, result)` pairs a [`Replier::kept`] was given
+#[cfg(test)]
+pub type Kept = Arc<Mutex<Vec<(Value, Value)>>>;
+
+#[derive(Clone)]
+enum Answerer {
+    Proc(Arc<Proc>),
+    /// Tests: every `(id, result)` is kept
+    #[cfg(test)]
+    Kept(Kept),
+}
+
+impl Replier {
+    pub fn reply(&self, id: &Value, result: Value) {
+        match &self.0 {
+            Answerer::Proc(proc) => proc.reply(id, result),
+            #[cfg(test)]
+            Answerer::Kept(kept) => kept.lock().unwrap().push((id.clone(), result)),
+        }
+    }
+
+    /// Tests: a replier that keeps what it is given
+    #[cfg(test)]
+    pub fn kept() -> (Self, Kept) {
+        let kept: Kept = Arc::default();
+        (Self(Answerer::Kept(kept.clone())), kept)
+    }
 }
 
 fn interrupt_on(proc: &Proc, thread: &str, turn_id: &str) {
@@ -684,7 +829,7 @@ pub(crate) fn steer_client_id() -> String {
 /// after `thread/unsubscribe`.
 fn cut_off(proc: &Proc, shared: bool, thread: &str, generation: u64) {
     if !shared {
-        return kill_and_reap(&proc.child);
+        return proc.kill();
     }
     let mut lanes = proc.lanes.lock().unwrap();
     if lanes.get(thread).is_none_or(|l| l.0 != generation) {
@@ -721,13 +866,13 @@ impl StartHandle {
         }
     }
 
-    fn cancelled(&self) -> bool {
+    pub(crate) fn cancelled(&self) -> bool {
         self.state.lock().unwrap().0
     }
 
     /// Starts a process unless the start was cancelled, and registers it. The lock is held from the check to
     /// the registration, so once `cancel` has returned no process of this start runs, now or later.
-    fn spawn(&self, start: impl FnOnce() -> Result<Proc, CodexError>) -> Result<Proc, CodexError> {
+    pub(crate) fn spawn(&self, start: impl FnOnce() -> Result<Proc, CodexError>) -> Result<Proc, CodexError> {
         let mut state = self.state.lock().unwrap();
         if state.0 {
             return Err(CodexError::Closed);
@@ -743,7 +888,7 @@ type Replies = Arc<Mutex<HashMap<u64, Sender<Value>>>>;
 
 // ---- requests (shapes from codex-schema/0.169.0) ----
 
-fn initialize_params() -> Value {
+pub(crate) fn initialize_params() -> Value {
     json!({ "clientInfo": { "name": "agent-workspace", "version": env!("CARGO_PKG_VERSION") } })
 }
 
@@ -845,6 +990,17 @@ fn check_config(read: &Value) -> Result<Vec<String>, CodexError> {
     Ok(on)
 }
 
+/// S10: the server requests of a folder process the owner may answer (Security rules 4, 5, 7): a scoped permission
+/// request, an apply_patch approval, and an MCP tool-call prompt (form mode only). Every other request, the command
+/// approval included, is declined in the reader, also when a turn runs.
+fn forwarded(method: &str, params: &Value) -> bool {
+    match method {
+        "item/permissions/requestApproval" | "item/fileChange/requestApproval" => true,
+        "mcpServer/elicitation/request" => params["mode"] == "form" && params["_meta"]["codex_approval_kind"] == "mcp_tool_call",
+        _ => false,
+    }
+}
+
 /// The reply to an approval request: always no. Requests we do not know get a JSON-RPC error.
 fn decline(method: &str) -> Result<Value, &'static str> {
     match method {
@@ -853,6 +1009,8 @@ fn decline(method: &str) -> Result<Value, &'static str> {
             Ok(json!({ "decision": { "denied": { "rejection": "agent-workspace does not allow commands or file changes" } } }))
         }
         "mcpServer/elicitation/request" => Ok(json!({ "action": "decline" })),
+        // S10: a scoped permission request (folder chats) is answered with nothing granted, for this turn only
+        "item/permissions/requestApproval" => Ok(json!({ "permissions": {}, "scope": "turn" })),
         _ => Err("agent-workspace does not allow this request"),
     }
 }
@@ -878,10 +1036,10 @@ fn version_in(user_agent: &str) -> String {
 
 /// `$TMPDIR/agent-workspace-codex-<pid>-<n>`, mode 0700, removed when dropped. Codex runs and reads its
 /// project config here, so no project's `.codex` folder or hooks apply.
-struct WorkDir(PathBuf);
+pub(crate) struct WorkDir(pub(crate) PathBuf);
 
 impl WorkDir {
-    fn new() -> Result<Self, CodexError> {
+    pub(crate) fn new() -> Result<Self, CodexError> {
         use std::os::unix::fs::DirBuilderExt;
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -913,8 +1071,19 @@ type Lanes = Arc<Mutex<HashMap<String, (u64, Sender<Value>)>>>;
 /// - anything else is dropped (account notices, threads nobody here has open)
 ///
 /// When the process ends, every waiting caller and every lane sees its channel close.
-struct Proc {
+pub(crate) struct Proc {
     child: Arc<std::sync::Mutex<Child>>,
+    /// An S10 folder process: the chat's folder. Its commands' process groups are killed on Stop, release and quit,
+    /// and its approval requests go to the turn that is running (see the reader in [`Proc::spawn_with`])
+    folder: Option<PathBuf>,
+    /// An S10 folder process: every process it started (`crate::workspace::track_children`); a command's group id
+    /// is one of them, so these say which groups are this chat's (see [`Proc::command_groups`])
+    groups: Arc<Mutex<std::collections::HashSet<libc::pid_t>>>,
+    /// An S10 folder process: held while Codex is paused; true once it is closing (paused for good)
+    pause: Mutex<bool>,
+    /// Signals sent to Codex itself (tests)
+    #[cfg(test)]
+    signals: AtomicU64,
     /// Lines for the writer thread; taking it out closes Codex's stdin (no other copy exists)
     writer: Arc<Mutex<Option<Sender<String>>>>,
     ids: AtomicU64,
@@ -926,8 +1095,18 @@ struct Proc {
 
 impl Proc {
     fn spawn(program: &str, cwd: &Path, user_mcp: &[String]) -> Result<Self, CodexError> {
-        let mut child = Command::new(program)
-            .args(safe_args(user_mcp))
+        Self::spawn_with(program, cwd, safe_args(user_mcp), None)
+    }
+
+    /// Starts `program` with `args` in `cwd`. `folder`: `None` for a text-only process (this process's environment);
+    /// `Some((chat folder, variables))` for an S10 folder process, started with exactly those variables.
+    pub(crate) fn spawn_with(program: &str, cwd: &Path, args: Vec<String>, folder: Option<(&Path, &[(String, String)])>) -> Result<Self, CodexError> {
+        let mut command = Command::new(program);
+        if let Some((_, vars)) = folder {
+            command.env_clear().envs(vars.iter().map(|(k, v)| (k, v)));
+        }
+        let mut child = command
+            .args(args)
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -953,11 +1132,17 @@ impl Proc {
         let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stdout = child.stdout.take().expect("stdout is piped");
         let (routes, to_lanes, out, gone) = (replies.clone(), lanes.clone(), writer.clone(), dead.clone());
+        let forwards = folder.is_some();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
                 let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
                 match (value.get("id"), value.get("method").and_then(Value::as_str)) {
+                    // S10: a request the owner may answer goes to its thread's running turn (which answers it)
+                    (Some(_), Some(method)) if forwards && forwarded(method, &value["params"]) && {
+                        let lane = value["params"]["threadId"].as_str().and_then(|t| to_lanes.lock().unwrap().get(t).map(|l| l.1.clone()));
+                        lane.is_some_and(|lane| lane.send(value.clone()).is_ok())
+                    } => {}
                     (Some(id), Some(method)) => {
                         let reply = match decline(method) {
                             Ok(result) => json!({ "id": id, "result": result }),
@@ -985,8 +1170,87 @@ impl Proc {
             routes.lock().unwrap().clear(); // the process is gone: waiting callers see the channel close
             to_lanes.lock().unwrap().clear();
         });
+        let groups: Arc<Mutex<std::collections::HashSet<libc::pid_t>>> = Arc::default();
+        if folder.is_some() {
+            // every process it starts, from the moment it starts: a group whose leader exits first is still known
+            let (seen, gone, pid) = (groups.clone(), dead.clone(), child.id());
+            std::thread::spawn(move || crate::workspace::track_children(pid, &seen, &gone));
+        }
         let child = Arc::new(std::sync::Mutex::new(child));
-        Ok(Self { child, writer, ids: AtomicU64::new(0), replies, lanes, dead })
+        Ok(Self { child, folder: folder.map(|(f, _)| f.to_owned()), groups, pause: Mutex::new(false), #[cfg(test)] signals: AtomicU64::new(0), writer, ids: AtomicU64::new(0), replies, lanes, dead })
+    }
+
+    /// The process id (for an S10 folder process: the parent of its commands)
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.lock().map(|c| c.id()).unwrap_or(0)
+    }
+
+    /// A folder process: the process groups of its commands that are still there, and only its own (none for any
+    /// other process):
+    /// - its children now that lead their own group in the sandbox (`crate::workspace::command_groups`)
+    /// - the group of every process it started (the tracker saw each one) that still has members, all of them
+    ///   sandboxed: the leader may have exited first, leaving a background job in the group. Another chat's
+    ///   commands, also in the same folder, are never in it.
+    pub(crate) fn command_groups(&self) -> Vec<libc::pid_t> {
+        if self.folder.is_none() {
+            return vec![];
+        }
+        let mut groups: std::collections::HashSet<libc::pid_t> = std::collections::HashSet::new();
+        if self.alive() {
+            groups.extend(crate::workspace::command_groups(self.pid()));
+        }
+        let mut seen = self.groups.lock().unwrap();
+        seen.extend(groups.iter().copied());
+        groups.extend(seen.iter().copied().filter(|&g| crate::workspace::sandboxed_group(g)));
+        groups.into_iter().collect()
+    }
+
+    /// Stops the process now and reaps it. A folder process is paused first (it cannot start another command), then
+    /// its commands are ended, then it is killed.
+    pub(crate) fn kill(&self) {
+        if self.folder.is_some() {
+            let mut closing = self.pause.lock().unwrap(); // waits for a Stop's short pause; none resumes it after this
+            *closing = true;
+            self.signal(libc::SIGSTOP);
+            crate::workspace::end_groups(&self.command_groups());
+        }
+        kill_and_reap(&self.child);
+    }
+
+    /// A per-turn Stop of a folder process: Codex is paused while its command groups are listed and sent SIGTERM (so
+    /// it cannot start a command in between), then resumed unless it is closing. Returns the groups signalled; the
+    /// caller gives them 1 s and then SIGKILL ([`crate::workspace::finish_groups`]).
+    fn pause_and_term(&self) -> Vec<libc::pid_t> {
+        if self.folder.is_none() {
+            return vec![]; // a text-only process (a hub other chats share) runs no commands: never paused
+        }
+        let closing = self.pause.lock().unwrap();
+        if *closing {
+            return vec![]; // `kill` ends everything
+        }
+        self.signal(libc::SIGSTOP);
+        let groups = self.command_groups();
+        crate::workspace::term_groups(&groups);
+        self.signal(libc::SIGCONT);
+        groups
+    }
+
+    /// A signal to Codex itself while it runs
+    fn signal(&self, signal: libc::c_int) {
+        #[cfg(test)]
+        self.signals.fetch_add(1, SeqCst);
+        let Ok(mut child) = self.child.lock() else { return }; // held: the child is not reaped (its pid not reused) meanwhile
+        let pid = libc::pid_t::try_from(child.id()).unwrap_or(0);
+        // never pid 0 or below: that would signal the app's own process group (Security #75)
+        if pid > 0 && !self.dead.load(SeqCst) && matches!(child.try_wait(), Ok(None)) {
+            // SAFETY: a signal to our own child, not yet reaped; no memory is touched.
+            unsafe { libc::kill(pid, signal) };
+        }
+    }
+
+    /// Answers the server request `id` (S10 approvals)
+    pub(crate) fn reply(&self, id: &Value, result: Value) {
+        let _ = self.send(&json!({ "id": id, "result": result }));
     }
 
     /// Starts an app-server in `cwd` and checks it: version, sign-in, and the effective config. If the user's Codex
@@ -1012,7 +1276,7 @@ impl Proc {
         Ok(proc)
     }
 
-    fn alive(&self) -> bool {
+    pub(crate) fn alive(&self) -> bool {
         !self.dead.load(SeqCst) && matches!(self.child.lock().map(|mut c| c.try_wait()), Ok(Ok(None)))
     }
 
@@ -1042,7 +1306,7 @@ impl Proc {
         self.replies.lock().unwrap().remove(&id);
     }
 
-    fn request(&self, method: &'static str, params: Value, deadline: Instant) -> Result<Value, CodexError> {
+    pub(crate) fn request(&self, method: &'static str, params: Value, deadline: Instant) -> Result<Value, CodexError> {
         let id = self.next_id();
         let reply = self.register(id).ok_or(CodexError::ProcessDied)?;
         if let Err(e) = self.send(&json!({ "id": id, "method": method, "params": params })) {
@@ -1091,8 +1355,14 @@ impl Proc {
     }
 
     /// initialize + version check + initialized + sign-in check
-    fn handshake(&self, deadline: Instant) -> Result<(), CodexError> {
-        let init = self.request("initialize", initialize_params(), deadline)?;
+    pub(crate) fn handshake(&self, deadline: Instant) -> Result<(), CodexError> {
+        self.handshake_with(initialize_params(), deadline)
+    }
+
+    /// [`Proc::handshake`] with other `initialize` params (an S10 folder process opts into the experimental API: its
+    /// thread replies report the active permission profile only then)
+    pub(crate) fn handshake_with(&self, params: Value, deadline: Instant) -> Result<(), CodexError> {
+        let init = self.request("initialize", params, deadline)?;
         let agent = init["userAgent"].as_str().ok_or(CodexError::Protocol("initialize without userAgent"))?;
         let found = version_in(agent);
         if found != CODEX_VERSION {
@@ -1113,7 +1383,7 @@ impl Proc {
     }
 
     /// Routes `thread_id`'s notifications to a new lane (replacing an older lane of the same thread)
-    fn lane(&self, thread_id: &str) -> Result<Lane, CodexError> {
+    pub(crate) fn lane(&self, thread_id: &str) -> Result<Lane, CodexError> {
         static GEN: AtomicU64 = AtomicU64::new(0);
         let generation = GEN.fetch_add(1, SeqCst);
         let (tx, lines) = mpsc::channel();
@@ -1127,8 +1397,12 @@ impl Proc {
 }
 
 impl Drop for Proc {
-    /// Always stop the process: close stdin (the app-server exits on EOF), give it a moment, then kill it.
+    /// Always stop the process: close stdin (the app-server exits on EOF), give it a moment, then kill it. A folder
+    /// process is killed at once, after its commands (they would be left running: S10 probe 6).
     fn drop(&mut self) {
+        if self.folder.is_some() {
+            return self.kill();
+        }
         drop(self.writer.lock().unwrap().take());
         let until = Instant::now() + Duration::from_millis(500);
         while Instant::now() < until {
@@ -1142,7 +1416,7 @@ impl Drop for Proc {
 }
 
 /// One thread's notifications, in the order Codex sent them
-struct Lane {
+pub(crate) struct Lane {
     lines: Receiver<Value>,
     thread: String,
     generation: u64,
@@ -1165,6 +1439,8 @@ impl Lane {
         until: &dyn Fn() -> Option<Instant>,
         on_piece: &mut impl FnMut(&Piece),
         on_shown: &mut impl FnMut(&str, usize),
+        on_activity: &mut impl FnMut(&Value),
+        on_request: &mut impl FnMut(&Value, bool),
     ) -> Result<Vec<String>, CodexError> {
         // Every agent message of the turn, in the order it began: its completed text, or the streamed text when
         // Codex never completes it (0.169.0 does not complete the message a steer cut off, docs/probes/s7-steer-probe.log run A)
@@ -1185,6 +1461,13 @@ impl Lane {
             };
             let params = &msg["params"];
             let this_turn = params["turnId"] == turn_id || params["turn"]["id"] == turn_id;
+            if msg.get("id").is_some() {
+                // S10: a forwarded server request. Only an MCP prompt may come without a turn id (`turnId` is optional
+                // in its schema): it is this turn's, as the lane was emptied before the turn began.
+                let mcp_prompt = msg["method"] == "mcpServer/elicitation/request" && params["turnId"].is_null();
+                on_request(&msg, this_turn || mcp_prompt);
+                continue;
+            }
             match msg["method"].as_str() {
                 _ if !this_turn => {}
                 Some("item/agentMessage/delta") => {
@@ -1198,6 +1481,12 @@ impl Lane {
                         *part(&mut parts, params["item"]["id"].as_str().unwrap_or("")) = text.to_owned(); // the full text wins
                     }
                 }
+                Some("item/started" | "item/completed")
+                    if ["commandExecution", "fileChange", "webSearch", "mcpToolCall"].contains(&params["item"]["type"].as_str().unwrap_or("")) =>
+                {
+                    on_activity(&msg);
+                }
+                Some("item/commandExecution/outputDelta" | "turn/diff/updated") => on_activity(&msg),
                 Some("item/started") if params["item"]["type"] == "userMessage" => {
                     if let Some(client_id) = params["item"]["clientId"].as_str() {
                         on_shown(client_id, parts.iter().filter(|p| !p.1.is_empty()).count());
@@ -1220,10 +1509,11 @@ impl Lane {
         }
     }
 
-    /// After an interrupt: true when Codex confirms turn `turn_id` ended before `deadline`.
-    fn ended(&mut self, turn_id: &str, deadline: Instant) -> bool {
+    /// After an interrupt: true when Codex confirms turn `turn_id` ended before `deadline`. `decline` answers any
+    /// request that still comes.
+    fn ended(&mut self, turn_id: &str, deadline: Instant, decline: &mut impl FnMut(&Value, bool)) -> bool {
         matches!(
-            self.answer(turn_id, &|| (Instant::now() < deadline).then_some(deadline), &mut |_| {}, &mut |_, _| {}),
+            self.answer(turn_id, &|| (Instant::now() < deadline).then_some(deadline), &mut |_| {}, &mut |_, _| {}, &mut |_| {}, decline),
             Ok(_) | Err(CodexError::Stopped | CodexError::TurnFailed { .. } | CodexError::Protocol(_))
         )
     }
@@ -1352,7 +1642,7 @@ impl Hub {
 
     /// Stops the process now: every chat of this hub ends
     pub fn close(&self) {
-        kill_and_reap(&self.proc.child);
+        self.proc.kill();
     }
 
     /// A new saved chat (`ephemeral: false`). Codex writes nothing until its first message.
@@ -1369,11 +1659,17 @@ impl Hub {
 
     /// One page of the app's chats, newest first: only threads whose `cwd` is the app folder
     pub fn list(&self, cursor: Option<&str>, timeout: Duration) -> Result<(Vec<ChatInfo>, Option<String>), CodexError> {
-        let page = self.proc.request("thread/list", thread_list_params(&self.folder, cursor, LIST_PAGE), Instant::now() + timeout)?;
+        self.list_in(&self.folder, cursor, timeout)
+    }
+
+    /// One page of the saved threads whose `cwd` is `folder`, newest first (S10: confirms the app's folder chats;
+    /// read only, nothing is resumed)
+    pub fn list_in(&self, folder: &Path, cursor: Option<&str>, timeout: Duration) -> Result<(Vec<ChatInfo>, Option<String>), CodexError> {
+        let page = self.proc.request("thread/list", thread_list_params(folder, cursor, LIST_PAGE), Instant::now() + timeout)?;
         let data = page["data"].as_array().ok_or(CodexError::Protocol("thread/list without data"))?;
         let chats = data
             .iter()
-            .filter(|t| t["cwd"].as_str().map(Path::new) == Some(self.folder.as_path())) // never trust the filter alone
+            .filter(|t| t["cwd"].as_str().map(Path::new) == Some(folder)) // never trust the filter alone
             .filter_map(|t| {
                 let id = t["id"].as_str().filter(|id| valid_id(id))?;
                 let title = t["preview"].as_str().unwrap_or("").lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_owned();
@@ -1442,22 +1738,26 @@ impl Hub {
 
     /// The chat's latest turns (at most [`HISTORY_TURNS`]), oldest first
     fn history(&self, id: &str, deadline: Instant) -> Result<Vec<HistoryTurn>, CodexError> {
-        let mut turns = vec![];
-        let mut cursor: Option<String> = None;
-        while turns.len() < HISTORY_TURNS {
-            let page = self.proc.request("thread/turns/list", turns_list_params(id, cursor.as_deref()), deadline)?;
-            let data = page["data"].as_array().ok_or(CodexError::Protocol("thread/turns/list without data"))?;
-            turns.extend(data.iter().map(history_turn));
-            match page["nextCursor"].as_str() {
-                Some(next) if Some(next) != cursor.as_deref() && !data.is_empty() => cursor = Some(next.to_owned()),
-                _ => break,
-            }
-        }
-        turns.truncate(HISTORY_TURNS);
-        turns.reverse(); // pages come newest first
-        Ok(turns)
+        history_of(&self.proc, id, deadline)
     }
+}
 
+/// The latest turns (at most [`HISTORY_TURNS`]) of thread `id` on `proc`, oldest first
+pub(crate) fn history_of(proc: &Proc, id: &str, deadline: Instant) -> Result<Vec<HistoryTurn>, CodexError> {
+    let mut turns = vec![];
+    let mut cursor: Option<String> = None;
+    while turns.len() < HISTORY_TURNS {
+        let page = proc.request("thread/turns/list", turns_list_params(id, cursor.as_deref()), deadline)?;
+        let data = page["data"].as_array().ok_or(CodexError::Protocol("thread/turns/list without data"))?;
+        turns.extend(data.iter().map(history_turn));
+        match page["nextCursor"].as_str() {
+            Some(next) if Some(next) != cursor.as_deref() && !data.is_empty() => cursor = Some(next.to_owned()),
+            _ => break,
+        }
+    }
+    turns.truncate(HISTORY_TURNS);
+    turns.reverse(); // pages come newest first
+    Ok(turns)
 }
 
 fn history_turn(turn: &Value) -> HistoryTurn {
@@ -1524,6 +1824,25 @@ mod tests {
         // the command approval was declined and the unknown request got an error, not an answer
         assert_eq!(fake.ask(SHORT).unwrap(), "It is 12:00. command=decline other=error");
         fake.assert_none_running();
+    }
+
+    /// Lead #75: a per-turn Stop pauses (and resumes) only a folder process, never a text-only hub other chats share
+    #[test]
+    fn only_a_folder_process_is_paused_on_stop() {
+        let dir = std::env::temp_dir();
+        let hub = Proc::spawn_with("/bin/cat", &dir, vec![], None).unwrap();
+        assert!(hub.pause_and_term().is_empty());
+        assert_eq!(hub.signals.load(SeqCst), 0, "a text-only process is never paused");
+        let folder = Proc::spawn_with("/bin/cat", &dir, vec![], Some((&dir, &[]))).unwrap();
+        folder.pause_and_term();
+        assert_eq!(folder.signals.load(SeqCst), 2, "paused and resumed");
+        assert!(folder.alive() && hub.alive());
+    }
+
+    /// Security 2b: experimental API fields are asked for only by the folder process (`workspace`), never here
+    #[test]
+    fn text_only_chats_do_not_ask_for_the_experimental_api() {
+        assert_eq!(initialize_params().get("capabilities"), None);
     }
 
     #[test]
@@ -1934,6 +2253,15 @@ mod tests {
     }
 
     #[test]
+    fn no_turn_begins_while_a_stopped_turns_commands_are_being_ended() {
+        let turns = Arc::new(Turns::default());
+        turns.cleaning.fetch_add(1, SeqCst);
+        assert_eq!(turns.begin(1, Duration::from_secs(1)).err(), Some(CodexError::Busy));
+        turns.cleaning.fetch_sub(1, SeqCst);
+        assert!(turns.begin(1, Duration::from_secs(1)).is_ok());
+    }
+
+    #[test]
     fn stop_ends_the_turn_fast_and_the_chat_goes_on() {
         let fake = Fake::new("ok");
         let chat = start(&fake);
@@ -2273,8 +2601,13 @@ mod tests {
             assert!(value.starts_with("de"), "{method} must be a refusal, got {value}");
             assert!(methods("ServerRequest.json").contains(&method.into()), "{method}");
         }
-        // every other server request (permissions, tool calls, user input, auth refresh...) gets a JSON-RPC error
-        assert!(decline("item/permissions/requestApproval").is_err() && decline("item/tool/call").is_err());
+        // a scoped permission request (S10) gets nothing, for this turn only
+        let nothing = decline("item/permissions/requestApproval").unwrap();
+        assert_eq!(nothing, json!({ "permissions": {}, "scope": "turn" }));
+        assert_fits(&nothing, &schema("PermissionsRequestApprovalResponse.json"));
+        assert!(methods("ServerRequest.json").contains(&"item/permissions/requestApproval".into()));
+        // every other server request (tool calls, user input, auth refresh...) gets a JSON-RPC error
+        assert!(decline("item/tool/call").is_err() && decline("item/tool/requestUserInput").is_err());
     }
 
     #[test]

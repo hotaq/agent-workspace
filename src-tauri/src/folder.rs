@@ -99,7 +99,7 @@ pub fn check_folder(
     )
 }
 
-fn account_home(uid: u32) -> Option<PathBuf> {
+pub(crate) fn account_home(uid: u32) -> Option<PathBuf> {
     let mut buf = vec![0_u8; 4096];
     loop {
         let mut account = MaybeUninit::<libc::passwd>::uninit();

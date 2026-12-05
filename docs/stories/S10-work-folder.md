@@ -305,7 +305,9 @@ Setup:
 
 ## PRs (FLOW 6E, by layer)
 1. Probe + results in this story (Dev 2). Docs: CI + Engineering Lead.
-2. Engine (Rust): folder per chat, settings, approval requests forwarded instead of declined, activity events. CI + Tester + Security.
+2. Engine (Rust), in two PRs (Engineering Lead, 2026-12-05):
+   - 2a: the folder process per chat, its settings and checks, rule 8's filter, activity events, Stop, the folder-chat record; every request still declined. CI + Tester + Security.
+   - 2b: chat commands for folder chats, approvals forwarded with rules 8–10, the 300 s timeout. CI + Tester + Security.
 3. Screens: folder picker, activity items, approval card. UX/UI shows the owner 2–3 directions before code (skill `ui-direction-review-with-owner`); Dev 2 does the logic, UX/UI the look. CI + Tester + UX/UI.
 
 ## Out of scope
@@ -348,3 +350,27 @@ Setup:
 - 2026-12-05: probe on real Codex 0.169.0 (Dev 2). The profile blocks secrets. Needs a decision: command Allow means no sandbox, and network requests can't be told apart. Stop doesn't kill the command. `code_mode_host` on and `unified_exec` off are required.
 - 2026-12-05: follow-up probe of Codex's scoped permission requests (Dev 2). An exact-path grant for one turn keeps the sandbox, and it's gone next turn. A network grant opens every host. Recommendation: cards for scoped grants + apply_patch + MCP; unsandboxed command requests declined with no card; developer instructions so Codex asks scoped first.
 - 2026-12-05: Security approved scoped grants with conditions (rules 7–10). Probe 8 (Dev 2): granular rejects escalations inside Codex and keeps scoped asks; with the instructions Codex asks scoped 3 of 3 times, and apply_patch outside becomes a grant. `.env` globs block read and write. Session grants end at restart. developerInstructions survive resume and can't be replaced there. `exec_permission_approvals` stays off.
+- 2026-12-05: engine PR 2a (Dev 2): the folder process, its checks, rule 8's filter, activity, Stop and the folder-chat record in `src-tauri/src/workspace.rs`; approvals still all declined until PR 2b. Real Codex 0.169.0: the settings pass every check, Stop kills a sandboxed command, and `.env` files 1–9 folders deep stay blocked without `glob_scan_max_depth`.
+- 2026-12-05: PR 2a round 2 (Dev 2), the 6 blocks from Tester and Security:
+  - **Stop:** also ends a command that is still `sandbox-exec`, in its first ~4 ms before it enters the sandbox. The stopped turn's command groups are listed at the Stop, and no new turn begins until they end.
+  - **Config check:** the `aw_folder` profile must read back exactly (no merged keys). Every MCP tool's own `approval_mode` is forced to `prompt` and checked. `allow_login_shell`, `notify`, hooks, history and update checks are checked too.
+  - **Rule 8:** names and the deny list are compared without case (`.ENV`, `.Git`), and `.aws` is added.
+  - **Record:** it lives in a private 0700 folder. A file with any bad entry or another version is refused and never overwritten. A failed resume keeps the chat.
+- 2026-12-05: engine PR 2b (Dev 2). Lead's ruling on #72: track every command group from its start.
+  - **Commands:** `chat_new { folder }`, `chat_folders`, `chat_approve`, events `chat://activity`, `chat://approval`, `chat://approval-closed` (`src-tauri/src/chat.rs`).
+  - **Approvals** (`src-tauri/src/approvals.rs`):
+    - Cards for scoped grants, apply_patch and MCP calls. Each has a nonce plus its turn and is taken once.
+    - Rule 8's filter runs again at the answer. "Allow for this chat" matches exact `(path, access)` or `(server, tool, raw arguments)`.
+    - Cards decline after 300 s, on release, quit and turn end, and on Stop of their own turn only. After a Stop, that turn's requests are declined with no card (decided under the cards' lock).
+    - An apply_patch that moves a file shows its target, and the target passes the filter too. Only `add`, `delete` and `update` changes are accepted.
+    - Requests left from an earlier turn are declined before the next turn starts. Only an MCP prompt may come without a turn id.
+  - **Stop:**
+    - A kqueue fork notice records every process the folder process starts (about 0.005% of one core per idle chat). A group whose leader exited first is still ended.
+    - A chat ends only groups its own Codex started, so another chat in the same folder is never touched.
+    - A per-turn Stop pauses Codex while it lists and signals the groups. Close pauses it for good.
+  - **Limits:**
+    - A command's child that starts a new session (`setsid`) is not tracked. It stays in the sandbox.
+    - The fork notice wakes the tracker, which then lists Codex's children. A command whose first process exits before that listing is not tracked, and it stays in the sandbox. A probe caught 40 of 40 shells that exit at once; `sandbox-exec` alone takes about 4 ms.
+    - Every group is checked again (group > 1, every member sandboxed) right before each SIGTERM and SIGKILL.
+    - Deferred to PR 3, before any card shows: a late MCP prompt with no `turnId` (probe what Codex 0.169.0 sends), the card timer threads, and the 20-page folder list cap.
+    - The TOCTOU note from 2a stands.

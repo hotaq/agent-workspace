@@ -1,0 +1,658 @@
+//! S10: the owner's Allow / Decline for a folder chat (PR 2b; docs/stories/S10-work-folder.md, rules 4, 5, 8, 10).
+//!
+//! The folder process forwards three kinds of server request to the running turn (`codex::forwarded`); each one
+//! comes here. A request becomes a card for the screen, or is answered at once:
+//! - a scoped permission request (`item/permissions/requestApproval`): every path through rule 8's filter
+//!   ([`Guard::grants`]), network dropped. Nothing left: the empty grant, no card.
+//! - an apply_patch approval (`item/fileChange/requestApproval`): the paths and the real diff of the `fileChange`
+//!   item with the same id, every path through the filter. No item, no diff or a refused path: declined, no card.
+//! - an MCP tool-call prompt (form mode, `codex_approval_kind == "mcp_tool_call"`): server, tool and raw arguments.
+//!
+//! Each card has a nonce and its chat's turn; [`Approvals::answer`] takes it once. Answers are one-shot: a grant for
+//! this turn only (`scope: "turn"`), `accept` or `decline`; never `session`, `acceptForSession` or an amendment.
+//! "Allow for this chat" is kept here, never by Codex: a later request is answered without a card only when it matches
+//! exactly, `(real path, access)` after the filter ran again, or `(server, tool, raw arguments)`. It lasts until the
+//! chat is released or the app quits. A card nobody answers is declined after [`CARD_TIMEOUT`], and on Stop, release,
+//! quit and the end of its turn.
+
+use crate::codex::Replier;
+use crate::workspace::{grant_answer, plain, Access, Grant, Guard};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// How long a card waits for the owner (rule 10); then it is declined
+pub const CARD_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The owner's answer to a card
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Decision {
+    Decline,
+    /// Allow once
+    Once,
+    /// Allow for this chat
+    Chat,
+}
+
+/// What a card asks. Every text is plain ([`plain`]); paths are real paths built by the app.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Ask {
+    /// Exact files, each read or write, for this turn
+    Files { reason: Option<String>, paths: Vec<Grant> },
+    /// apply_patch on files outside the folder, with the diff Codex will write
+    Patch { reason: Option<String>, paths: Vec<PathBuf>, diff: String },
+    /// One MCP tool call
+    Mcp { server: String, tool: String, arguments: String },
+}
+
+/// A card for the screen (`chat://approval`)
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Card {
+    pub chat: String,
+    /// The `chat_send` turn it belongs to
+    pub turn: u64,
+    pub nonce: String,
+    #[serde(flatten)]
+    pub ask: Ask,
+    #[serde(rename = "expiresInMs")]
+    pub expires_in_ms: u64,
+}
+
+/// What became of a request
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    /// Answered now, with no card: declined, nothing left after the filter, or allowed for this chat
+    Answered,
+    /// Waits for the owner
+    Card(Card),
+}
+
+/// Why a card closed without an answer from the owner (`chat://approval-closed`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closed {
+    Timeout,
+    Stopped,
+    /// Its turn ended (Codex no longer waits for it)
+    Ended,
+    Released,
+    /// The app closed
+    Quit,
+}
+
+impl Closed {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::Stopped => "stopped",
+            Self::Ended => "ended",
+            Self::Released => "released",
+            Self::Quit => "quit",
+        }
+    }
+}
+
+/// What a waiting card needs to answer, and to remember for "Allow for this chat"
+enum Asked {
+    Files(Vec<Grant>),
+    Patch(Vec<PathBuf>),
+    /// `(server, tool, raw arguments)`
+    Mcp(String, String, String),
+}
+
+impl Asked {
+    fn decline(&self) -> Value {
+        match self {
+            Self::Files(_) => grant_answer(&[]),
+            Self::Patch(_) => json!({ "decision": "decline" }),
+            Self::Mcp(..) => json!({ "action": "decline" }),
+        }
+    }
+}
+
+fn accept_patch() -> Value {
+    json!({ "decision": "accept" })
+}
+
+fn accept_tool() -> Value {
+    json!({ "action": "accept", "content": {} })
+}
+
+struct Pending {
+    /// The JSON-RPC id of Codex's request
+    id: Value,
+    /// The `chat_send` turn
+    label: u64,
+    asked: Asked,
+    reply: Replier,
+}
+
+impl Pending {
+    fn decline(self) {
+        self.reply.reply(&self.id, self.asked.decline());
+    }
+}
+
+#[derive(Default)]
+struct State {
+    pending: HashMap<String, Pending>,
+    /// "Allow for this chat": exact `(real path, access)`; an apply_patch path counts as a write
+    files: HashSet<Grant>,
+    /// "Allow for this chat": exact `(server, tool, raw arguments)`
+    tools: HashSet<(String, String, String)>,
+    /// Turns up to this label were stopped: their requests are declined, with no card (Security #75: decided under
+    /// the same lock a card is made under, so no card comes after a Stop)
+    stopped_upto: u64,
+}
+
+/// The "no" for a forwarded request that gets no card (a stopped turn's)
+fn refusal(method: Option<&str>) -> Value {
+    match method {
+        Some("item/permissions/requestApproval") => grant_answer(&[]),
+        Some("mcpServer/elicitation/request") => json!({ "action": "decline" }),
+        _ => json!({ "decision": "decline" }),
+    }
+}
+
+/// Where a request came from: the chat's filter, its running turn, and the `fileChange` items that turn has shown
+pub struct Context<'a> {
+    pub guard: &'a Guard,
+    /// The `chat_send` turn
+    pub label: u64,
+    pub items: &'a HashMap<String, Value>,
+    pub reply: Replier,
+}
+
+type OnClosed = Box<dyn Fn(&str, u64, Closed) + Send + Sync>;
+
+/// One folder chat's cards and "Allow for this chat"
+pub struct Approvals {
+    chat: String,
+    timeout: Duration,
+    state: Mutex<State>,
+    /// Told when a card closes without the owner's answer: `(nonce, turn, why)`
+    on_closed: OnClosed,
+}
+
+/// A new card nonce: 128 random bits from the system, as hex; `None` if the system gives none (then the request is
+/// declined)
+fn nonce() -> Option<String> {
+    use std::io::Read;
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).ok()?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn text(v: &Value) -> Option<String> {
+    v.as_str().map(plain).filter(|s| !s.is_empty())
+}
+
+impl Approvals {
+    pub fn new(chat: &str, timeout: Duration, on_closed: impl Fn(&str, u64, Closed) + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self { chat: chat.to_owned(), timeout, state: Mutex::default(), on_closed: Box::new(on_closed) })
+    }
+
+    /// A forwarded request of the running turn: answered now, or a card (its timer starts now). `on_card` gets the
+    /// card while the lock is held, so a Stop or close that comes next closes it after the screen was told of it.
+    pub fn request(self: &Arc<Self>, msg: &Value, cx: Context<'_>, on_card: impl FnOnce(&Card)) -> Outcome {
+        let p = &msg["params"];
+        let id = msg["id"].clone();
+        let mut st = self.state.lock().unwrap();
+        if cx.label <= st.stopped_upto {
+            cx.reply.reply(&id, refusal(msg["method"].as_str())); // its turn was stopped: no card, no "Allow for this chat"
+            return Outcome::Answered;
+        }
+        let (asked, ask) = match msg["method"].as_str() {
+            Some("item/permissions/requestApproval") => {
+                let grants = cx.guard.grants(&p["permissions"]);
+                if grants.is_empty() || grants.iter().all(|g| st.files.contains(g)) {
+                    cx.reply.reply(&id, grant_answer(&grants)); // nothing left, or every path allowed for this chat
+                    return Outcome::Answered;
+                }
+                (Asked::Files(grants.clone()), Ask::Files { reason: text(&p["reason"]), paths: grants })
+            }
+            Some("item/fileChange/requestApproval") => {
+                let item = p["itemId"].as_str().and_then(|i| cx.items.get(i));
+                let paths = item.and_then(|i| cx.guard.patch(&i["changes"]));
+                let diff: String = item.map_or(String::new(), |i| {
+                    i["changes"].as_array().into_iter().flatten().filter_map(|c| c["diff"].as_str()).map(plain).collect::<Vec<_>>().join("\n")
+                });
+                let Some(paths) = paths.filter(|_| !diff.trim().is_empty()) else {
+                    cx.reply.reply(&id, json!({ "decision": "decline" })); // no item, no diff or a refused path: no blind Allow
+                    return Outcome::Answered;
+                };
+                if paths.iter().all(|path| st.files.contains(&Grant { path: path.clone(), access: Access::Write })) {
+                    cx.reply.reply(&id, accept_patch());
+                    return Outcome::Answered;
+                }
+                (Asked::Patch(paths.clone()), Ask::Patch { reason: text(&p["reason"]), paths, diff })
+            }
+            Some("mcpServer/elicitation/request") => {
+                let (server, tool) = (p["serverName"].as_str(), p["_meta"]["tool_name"].as_str());
+                let (Some(server), Some(tool)) = (server, tool) else {
+                    cx.reply.reply(&id, json!({ "action": "decline" }));
+                    return Outcome::Answered;
+                };
+                let arguments = p["_meta"]["tool_params"].to_string(); // the raw arguments, as Codex sent them
+                let key = (server.to_owned(), tool.to_owned(), arguments.clone());
+                if st.tools.contains(&key) {
+                    cx.reply.reply(&id, accept_tool());
+                    return Outcome::Answered;
+                }
+                (Asked::Mcp(key.0, key.1, key.2), Ask::Mcp { server: plain(server), tool: plain(tool), arguments: plain(&arguments) })
+            }
+            _ => {
+                cx.reply.reply(&id, json!({ "decision": "decline" }));
+                return Outcome::Answered;
+            }
+        };
+        let Some(nonce) = nonce() else {
+            cx.reply.reply(&id, asked.decline());
+            return Outcome::Answered;
+        };
+        st.pending.insert(nonce.clone(), Pending { id, label: cx.label, asked, reply: cx.reply });
+        let expires_in_ms = u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX);
+        let card = Card { chat: self.chat.clone(), turn: cx.label, nonce: nonce.clone(), ask, expires_in_ms };
+        on_card(&card);
+        drop(st);
+        let (weak, timer_nonce, timeout) = (Arc::downgrade(self), nonce.clone(), self.timeout);
+        std::thread::spawn(move || {
+            std::thread::sleep(timeout);
+            if let Some(approvals) = weak.upgrade() {
+                approvals.close(&timer_nonce, Closed::Timeout);
+            }
+        });
+        Outcome::Card(card)
+    }
+
+    /// The owner's answer to the card `nonce` of turn `label`; `false` when no such card waits (answered, closed, or
+    /// another turn's). Allowed files go through the filter again: one that no longer passes is not granted.
+    pub fn answer(&self, nonce: &str, label: u64, decision: Decision, guard: &Guard) -> bool {
+        let mut st = self.state.lock().unwrap();
+        if st.pending.get(nonce).is_none_or(|p| p.label != label) {
+            return false;
+        }
+        let pending = st.pending.remove(nonce).expect("checked above");
+        if decision == Decision::Decline {
+            drop(st);
+            pending.decline();
+            return true;
+        }
+        let result = match &pending.asked {
+            Asked::Files(grants) => {
+                let still: Vec<Grant> = grants.iter().filter(|g| guard.path(&g.path.to_string_lossy(), g.access).as_ref() == Some(*g)).cloned().collect();
+                if decision == Decision::Chat {
+                    st.files.extend(still.iter().cloned());
+                }
+                grant_answer(&still)
+            }
+            Asked::Patch(paths) => {
+                if !guard.still_writable(paths) {
+                    pending.asked.decline()
+                } else {
+                    if decision == Decision::Chat {
+                        st.files.extend(paths.iter().map(|path| Grant { path: path.clone(), access: Access::Write }));
+                    }
+                    accept_patch()
+                }
+            }
+            Asked::Mcp(server, tool, arguments) => {
+                if decision == Decision::Chat {
+                    st.tools.insert((server.clone(), tool.clone(), arguments.clone()));
+                }
+                accept_tool()
+            }
+        };
+        drop(st);
+        pending.reply.reply(&pending.id, result);
+        true
+    }
+
+    /// Declines one waiting card (its timer)
+    fn close(&self, nonce: &str, why: Closed) {
+        let pending = self.state.lock().unwrap().pending.remove(nonce);
+        if let Some(p) = pending {
+            let label = p.label;
+            p.decline();
+            (self.on_closed)(nonce, label, why);
+        }
+    }
+
+    /// Stop of turn `label`: its waiting cards (and any older turn's) are declined, and every later request of it
+    /// is declined with no card. A newer turn's cards stay (a late Stop of an older turn).
+    pub fn stop(&self, label: u64) {
+        let stopped: Vec<(String, Pending)> = {
+            let mut st = self.state.lock().unwrap();
+            st.stopped_upto = st.stopped_upto.max(label);
+            let nonces: Vec<String> = st.pending.iter().filter(|(_, p)| p.label <= label).map(|(n, _)| n.clone()).collect();
+            nonces.into_iter().filter_map(|n| st.pending.remove(&n).map(|p| (n, p))).collect()
+        };
+        for (nonce, p) in stopped {
+            let label = p.label;
+            p.decline();
+            (self.on_closed)(&nonce, label, Closed::Stopped);
+        }
+    }
+
+    /// Declines every waiting card (release, quit)
+    pub fn close_all(&self, why: Closed) {
+        let pending: Vec<(String, Pending)> = self.state.lock().unwrap().pending.drain().collect();
+        for (nonce, p) in pending {
+            let label = p.label;
+            p.decline();
+            (self.on_closed)(&nonce, label, why);
+        }
+    }
+
+    /// Declines the cards of turn `label`, which has ended
+    pub fn end_turn(&self, label: u64) {
+        let ended: Vec<String> = self.state.lock().unwrap().pending.iter().filter(|(_, p)| p.label == label).map(|(n, _)| n.clone()).collect();
+        for nonce in ended {
+            self.close(&nonce, Closed::Ended);
+        }
+    }
+
+    /// Forgets "Allow for this chat" (release, quit)
+    pub fn forget(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.files.clear();
+        st.tools.clear();
+    }
+
+    /// How many cards wait
+    pub fn waiting(&self) -> usize {
+        self.state.lock().unwrap().pending.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::Workspace;
+    use std::path::Path;
+
+    /// A temp root with a work folder `project` (removed on drop), and its workspace's filter
+    struct Root(PathBuf, Workspace);
+    impl Root {
+        fn new() -> Self {
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!("aw-approvals-{}-{n}", std::process::id()));
+            std::fs::create_dir_all(p.join("project")).unwrap();
+            let p = std::fs::canonicalize(p).unwrap();
+            let ws = Workspace::for_tests("unused", &p);
+            Self(p, ws)
+        }
+        fn file(&self, name: &str) -> PathBuf {
+            self.0.join("project").join(name)
+        }
+        fn guard(&self) -> &Guard {
+            self.1.guard()
+        }
+    }
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    type Kept = Arc<Mutex<Vec<(Value, Value)>>>;
+    type Seen = Arc<Mutex<Vec<(String, u64, Closed)>>>;
+
+    fn approvals(timeout: Duration) -> (Arc<Approvals>, Seen) {
+        let seen: Seen = Arc::default();
+        let s = seen.clone();
+        (Approvals::new("chat-1", timeout, move |n, t, why| s.lock().unwrap().push((n.to_owned(), t, why))), seen)
+    }
+
+    fn ask(a: &Arc<Approvals>, root: &Root, msg: Value, items: &HashMap<String, Value>) -> (Outcome, Kept) {
+        ask_in(a, root, msg, items, 1)
+    }
+
+    /// [`ask`] for the turn `label`
+    fn ask_in(a: &Arc<Approvals>, root: &Root, msg: Value, items: &HashMap<String, Value>, label: u64) -> (Outcome, Kept) {
+        let (reply, kept) = Replier::kept();
+        (a.request(&msg, Context { guard: root.guard(), label, items, reply }, |_| {}), kept)
+    }
+
+    fn files(id: u64, paths: &[(&Path, &str)]) -> Value {
+        let entries: Vec<Value> = paths.iter().map(|(p, a)| json!({ "path": { "type": "path", "path": p }, "access": a })).collect();
+        json!({ "id": id, "method": "item/permissions/requestApproval", "params": { "threadId": "t", "turnId": "u1", "itemId": "e", "cwd": "/",
+            "reason": "need \u{1b}[31mit", "permissions": { "network": { "enabled": true }, "fileSystem": { "entries": entries } } } })
+    }
+
+    fn tool(id: u64, args: Value) -> Value {
+        json!({ "id": id, "method": "mcpServer/elicitation/request", "params": { "threadId": "t", "turnId": "u1", "serverName": "demo", "mode": "form",
+            "message": "Allow?", "requestedSchema": {}, "_meta": { "codex_approval_kind": "mcp_tool_call", "tool_name": "echo", "tool_params": args } } })
+    }
+
+    fn card(outcome: Outcome) -> Card {
+        match outcome {
+            Outcome::Card(card) => card,
+            Outcome::Answered => panic!("expected a card"),
+        }
+    }
+
+    fn only(kept: &Kept) -> Value {
+        let kept = kept.lock().unwrap();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        kept[0].1.clone()
+    }
+
+    #[test]
+    fn a_file_card_shows_only_what_passed_the_filter_and_allow_once_grants_it_for_the_turn() {
+        let root = Root::new();
+        let (a, _) = approvals(CARD_TIMEOUT);
+        let (out, env) = (root.file("out.txt"), root.file(".env"));
+        let (outcome, kept) = ask(&a, &root, files(7, &[(&out, "write"), (&env, "read"), (Path::new("/etc/hosts"), "read")]), &HashMap::new());
+        let c = card(outcome);
+        assert_eq!(c.ask, Ask::Files { reason: Some("need it".into()), paths: vec![Grant { path: out.clone(), access: Access::Write }] });
+        assert_eq!((c.chat.as_str(), c.turn, c.nonce.len(), c.expires_in_ms), ("chat-1", 1, 32, 300_000));
+        assert!(kept.lock().unwrap().is_empty(), "nothing answered before the owner");
+        assert!(a.answer(&c.nonce, 1, Decision::Once, root.guard()));
+        let answer = only(&kept);
+        assert_eq!(answer, grant_answer(&[Grant { path: out.clone(), access: Access::Write }]));
+        assert_eq!(answer["scope"], "turn");
+        assert!(answer["permissions"].get("network").is_none(), "network is never granted");
+        assert!(!a.answer(&c.nonce, 1, Decision::Once, root.guard()), "taken once");
+        // allow once is not remembered: the same ask shows a card again
+        assert!(matches!(ask(&a, &root, files(8, &[(&out, "write")]), &HashMap::new()).0, Outcome::Card(_)));
+    }
+
+    #[test]
+    fn allow_for_this_chat_answers_only_an_exact_match_after_the_filter() {
+        let root = Root::new();
+        let (a, _) = approvals(CARD_TIMEOUT);
+        let out = root.file("out.txt");
+        let (outcome, kept) = ask(&a, &root, files(1, &[(&out, "write")]), &HashMap::new());
+        assert!(a.answer(&card(outcome).nonce, 1, Decision::Chat, root.guard()));
+        assert_eq!(only(&kept)["permissions"]["fileSystem"]["write"], json!([out]));
+        let (again, kept) = ask(&a, &root, files(2, &[(&out, "write")]), &HashMap::new());
+        assert_eq!(again, Outcome::Answered, "the same (path, access): no card");
+        assert_eq!(only(&kept), grant_answer(&[Grant { path: out.clone(), access: Access::Write }]));
+        // another access, another file, or the file swapped for a link: a card again, or nothing at all
+        assert!(matches!(ask(&a, &root, files(3, &[(&out, "read")]), &HashMap::new()).0, Outcome::Card(_)));
+        assert!(matches!(ask(&a, &root, files(4, &[(&root.file("b.txt"), "write")]), &HashMap::new()).0, Outcome::Card(_)));
+        std::os::unix::fs::symlink("/etc/hosts", &out).unwrap();
+        let (swapped, kept) = ask(&a, &root, files(5, &[(&out, "write")]), &HashMap::new());
+        assert_eq!(swapped, Outcome::Answered);
+        assert_eq!(only(&kept), grant_answer(&[]), "the filter runs again: a link is never granted");
+        a.forget();
+        std::fs::remove_file(&out).unwrap();
+        assert!(matches!(ask(&a, &root, files(6, &[(&out, "write")]), &HashMap::new()).0, Outcome::Card(_)), "forgotten on release");
+    }
+
+    #[test]
+    fn nothing_left_after_the_filter_is_the_empty_grant_with_no_card() {
+        let root = Root::new();
+        let (a, _) = approvals(CARD_TIMEOUT);
+        let (outcome, kept) = ask(&a, &root, files(1, &[(&root.file(".env.local"), "write"), (Path::new("/etc/hosts"), "read")]), &HashMap::new());
+        assert_eq!(outcome, Outcome::Answered);
+        assert_eq!(only(&kept), json!({ "permissions": {}, "scope": "turn" }));
+    }
+
+    #[test]
+    fn a_file_that_fails_the_filter_by_the_time_of_the_answer_is_not_granted() {
+        let root = Root::new();
+        let (a, _) = approvals(CARD_TIMEOUT);
+        let out = root.file("out.txt");
+        let (outcome, kept) = ask(&a, &root, files(1, &[(&out, "write")]), &HashMap::new());
+        std::os::unix::fs::symlink("/etc/hosts", &out).unwrap(); // swapped while the card waited
+        assert!(a.answer(&card(outcome).nonce, 1, Decision::Once, root.guard()));
+        assert_eq!(only(&kept), grant_answer(&[]));
+    }
+
+    #[test]
+    fn an_mcp_card_shows_server_tool_and_raw_arguments_and_matches_them_exactly() {
+        let root = Root::new();
+        let (a, _) = approvals(CARD_TIMEOUT);
+        let (outcome, kept) = ask(&a, &root, tool(1, json!({ "text": "hi\u{202E}" })), &HashMap::new());
+        let c = card(outcome);
+        assert_eq!(c.ask, Ask::Mcp { server: "demo".into(), tool: "echo".into(), arguments: "{\"text\":\"hi\"}".into() }, "plain text on the card");
+        assert!(a.answer(&c.nonce, 1, Decision::Chat, root.guard()));
+        assert_eq!(only(&kept), json!({ "action": "accept", "content": {} }));
+        let (again, kept) = ask(&a, &root, tool(2, json!({ "text": "hi\u{202E}" })), &HashMap::new());
+        assert_eq!(again, Outcome::Answered);
+        assert_eq!(only(&kept)["action"], "accept");
+        assert!(matches!(ask(&a, &root, tool(3, json!({ "text": "other" })), &HashMap::new()).0, Outcome::Card(_)), "other arguments");
+        let (declined, kept) = ask(&a, &root, json!({ "id": 4, "method": "mcpServer/elicitation/request", "params": { "serverName": "demo", "_meta": {} } }), &HashMap::new());
+        assert_eq!((declined, only(&kept)), (Outcome::Answered, json!({ "action": "decline" })), "no tool name: declined");
+    }
+
+    #[test]
+    fn a_patch_card_needs_its_item_a_diff_and_paths_that_pass() {
+        let root = Root::new();
+        let (a, _) = approvals(CARD_TIMEOUT);
+        let patch = |id: u64| json!({ "id": id, "method": "item/fileChange/requestApproval", "params": { "threadId": "t", "turnId": "u1", "itemId": "f1", "reason": null, "grantRoot": "/" } });
+        let item = |path: &Path, diff: &str| HashMap::from([("f1".to_owned(), json!({ "type": "fileChange", "id": "f1", "changes": [{ "path": path, "kind": { "type": "add" }, "diff": diff }] }))]);
+        for (what, items) in [("no item", HashMap::new()), ("no diff", item(&root.file("a.rs"), "")), ("a refused path", item(&root.file(".env"), "+x"))] {
+            let (outcome, kept) = ask(&a, &root, patch(1), &items);
+            assert_eq!((outcome, only(&kept)), (Outcome::Answered, json!({ "decision": "decline" })), "{what}");
+        }
+        let (outcome, kept) = ask(&a, &root, patch(2), &item(&root.file("a.rs"), "+fn main() {}\u{1b}[0m"));
+        let c = card(outcome);
+        assert_eq!(c.ask, Ask::Patch { reason: None, paths: vec![root.file("a.rs")], diff: "+fn main() {}".into() });
+        assert!(a.answer(&c.nonce, 1, Decision::Chat, root.guard()));
+        assert_eq!(only(&kept), json!({ "decision": "accept" }));
+        let (again, kept) = ask(&a, &root, patch(3), &item(&root.file("a.rs"), "+more"));
+        assert_eq!((again, only(&kept)), (Outcome::Answered, json!({ "decision": "accept" })), "the same file, allowed for this chat");
+    }
+
+    /// Security #75: an apply_patch that moves a file shows and checks its target; "Allow for this chat" on the
+    /// source alone never accepts the move; a refused target is declined with no card
+    #[test]
+    fn a_patch_that_moves_a_file_needs_its_target_to_pass_too() {
+        let root = Root::new();
+        let (a, _) = approvals(CARD_TIMEOUT);
+        let patch = |id: u64| json!({ "id": id, "method": "item/fileChange/requestApproval", "params": { "threadId": "t", "turnId": "u1", "itemId": "f1", "reason": null, "grantRoot": null } });
+        let moving = |target: Value| HashMap::from([("f1".to_owned(), json!({ "type": "fileChange", "id": "f1", "changes": [{ "path": root.file("a.rs"), "kind": { "type": "update", "move_path": target }, "diff": "-x\n+y\n" }] }))]);
+        // the source alone is allowed for this chat
+        let (outcome, _) = ask(&a, &root, patch(1), &moving(Value::Null));
+        assert!(a.answer(&card(outcome).nonce, 1, Decision::Chat, root.guard()));
+        for refused in [json!(root.file(".env")), json!(root.file(".git/hooks/pre-commit")), json!(root.0.join("home/.ssh/authorized_keys")), json!("/etc/hosts")] {
+            let (outcome, kept) = ask(&a, &root, patch(2), &moving(refused.clone()));
+            assert_eq!((outcome, only(&kept)), (Outcome::Answered, json!({ "decision": "decline" })), "{refused}");
+        }
+        let (outcome, kept) = ask(&a, &root, patch(3), &moving(json!(root.file("b.rs"))));
+        let c = card(outcome);
+        assert!(kept.lock().unwrap().is_empty(), "a card, not the source's Allow for this chat");
+        assert_eq!(c.ask, Ask::Patch { reason: None, paths: vec![root.file("a.rs"), root.file("b.rs")], diff: "-x\n+y\n".into() });
+        std::os::unix::fs::symlink("/etc/hosts", root.file("b.rs")).unwrap(); // the target swapped while the card waited
+        assert!(a.answer(&c.nonce, 1, Decision::Chat, root.guard()));
+        assert_eq!(only(&kept), json!({ "decision": "decline" }));
+    }
+
+    /// Security/Tester #75: a Stop closes its own turn's cards only, and its turn gets no card after it (decided under
+    /// the cards' lock); a late Stop of an older turn leaves the newer turn's card
+    #[test]
+    fn a_stop_closes_its_turns_cards_and_no_card_comes_after_it() {
+        let root = Root::new();
+        let (a, seen) = approvals(CARD_TIMEOUT);
+        let (newer, kept) = ask_in(&a, &root, tool(1, json!({})), &HashMap::new(), 2);
+        let newer = card(newer);
+        a.stop(1); // late, for turn 1
+        assert!(kept.lock().unwrap().is_empty() && seen.lock().unwrap().is_empty() && a.waiting() == 1, "turn 2's card stays");
+        let (late, late_kept) = ask_in(&a, &root, files(2, &[(&root.file("out.txt"), "write")]), &HashMap::new(), 1);
+        assert_eq!((late, only(&late_kept)), (Outcome::Answered, grant_answer(&[])), "turn 1 was stopped: no card");
+        a.stop(2);
+        assert_eq!(only(&kept), json!({ "action": "decline" }));
+        assert_eq!(*seen.lock().unwrap(), [(newer.nonce.clone(), 2, Closed::Stopped)]);
+        // every later request of turn 2 is declined, also one "Allow for this chat" would have answered
+        let mut shown = 0;
+        let (reply, kept) = Replier::kept();
+        let after = a.request(&tool(3, json!({})), Context { guard: root.guard(), label: 2, items: &HashMap::new(), reply }, |_| shown += 1);
+        assert_eq!((after, only(&kept), shown), (Outcome::Answered, json!({ "action": "decline" }), 0));
+        assert!(!a.answer(&newer.nonce, 2, Decision::Once, root.guard()));
+        // turn 3 asks as usual
+        assert!(matches!(ask_in(&a, &root, tool(4, json!({})), &HashMap::new(), 3).0, Outcome::Card(_)));
+    }
+
+    #[test]
+    fn a_card_is_taken_once_by_its_nonce_and_turn() {
+        let root = Root::new();
+        let (a, _) = approvals(CARD_TIMEOUT);
+        let (outcome, kept) = ask(&a, &root, tool(1, json!({})), &HashMap::new());
+        let c = card(outcome);
+        assert!(!a.answer("0".repeat(32).as_str(), 1, Decision::Once, root.guard()), "another nonce");
+        assert!(!a.answer(&c.nonce, 2, Decision::Once, root.guard()), "another turn");
+        assert!(a.answer(&c.nonce, 1, Decision::Decline, root.guard()));
+        assert_eq!(only(&kept), json!({ "action": "decline" }));
+        assert!(!a.answer(&c.nonce, 1, Decision::Once, root.guard()), "already answered");
+        assert_eq!(a.waiting(), 0);
+    }
+
+    #[test]
+    fn a_card_nobody_answers_is_declined_after_its_timeout() {
+        let root = Root::new();
+        let (a, seen) = approvals(Duration::from_millis(100));
+        let (outcome, kept) = ask(&a, &root, files(1, &[(&root.file("out.txt"), "write")]), &HashMap::new());
+        let c = card(outcome);
+        assert_eq!(c.expires_in_ms, 100);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(only(&kept), grant_answer(&[]));
+        assert_eq!(*seen.lock().unwrap(), [(c.nonce.clone(), 1, Closed::Timeout)]);
+        assert!(!a.answer(&c.nonce, 1, Decision::Once, root.guard()), "too late");
+    }
+
+    #[test]
+    fn stop_release_quit_and_the_end_of_the_turn_decline_waiting_cards() {
+        let root = Root::new();
+        for why in [Closed::Stopped, Closed::Released, Closed::Quit, Closed::Ended] {
+            let (a, seen) = approvals(CARD_TIMEOUT);
+            let (one, k1) = ask(&a, &root, files(1, &[(&root.file("out.txt"), "write")]), &HashMap::new());
+            let (two, k2) = ask(&a, &root, tool(2, json!({})), &HashMap::new());
+            match why {
+                Closed::Ended => a.end_turn(1),
+                Closed::Stopped => a.stop(1),
+                _ => a.close_all(why),
+            }
+            assert_eq!((only(&k1), only(&k2)), (grant_answer(&[]), json!({ "action": "decline" })), "{why:?}");
+            let mut closed: Vec<String> = seen.lock().unwrap().iter().map(|(n, t, w)| { assert_eq!((*t, *w), (1, why)); n.clone() }).collect();
+            let mut nonces = vec![card(one).nonce, card(two).nonce];
+            closed.sort();
+            nonces.sort();
+            assert_eq!(closed, nonces, "{why:?}");
+            assert_eq!(a.waiting(), 0);
+        }
+    }
+
+    #[test]
+    fn other_requests_are_declined_and_a_card_fits_the_schema() {
+        let root = Root::new();
+        let (a, _) = approvals(CARD_TIMEOUT);
+        let (outcome, kept) = ask(&a, &root, json!({ "id": 1, "method": "item/commandExecution/requestApproval", "params": {} }), &HashMap::new());
+        assert_eq!((outcome, only(&kept)), (Outcome::Answered, json!({ "decision": "decline" })));
+        let c = card(ask(&a, &root, files(2, &[(&root.file("out.txt"), "write")]), &HashMap::new()).0);
+        let shown = serde_json::to_value(&c).unwrap();
+        assert_eq!(shown["kind"], "files");
+        assert_eq!(shown["paths"], json!([{ "path": root.file("out.txt"), "access": "write" }]));
+        assert!(shown.get("expiresInMs").is_some() && shown.get("nonce").is_some() && shown["turn"] == 1);
+        let decision: Decision = serde_json::from_value(json!("chat")).unwrap();
+        assert_eq!(decision, Decision::Chat);
+        assert!(serde_json::from_value::<Decision>(json!("acceptForSession")).is_err(), "only the three answers");
+    }
+}

@@ -16,7 +16,7 @@
 //! quit and the end of its turn.
 
 use crate::codex::Replier;
-use crate::workspace::{grant_answer, plain, Access, Grant, Guard};
+use crate::workspace::{grant_answer, plain, Access, Grant, Guard, Refused};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -68,6 +68,9 @@ pub struct Card {
 pub enum Outcome {
     /// Answered now, with no card: declined, nothing left after the filter, or allowed for this chat
     Answered,
+    /// Declined now, with no card, as rule 3 refused every path it asked for: these, with why (S10 PR 4: the screen
+    /// shows a Blocked line for each)
+    Blocked(Vec<Refused>),
     /// Waits for the owner
     Card(Card),
 }
@@ -233,10 +236,10 @@ impl Approvals {
         }
         let (asked, ask) = match msg["method"].as_str() {
             Some("item/permissions/requestApproval") => {
-                let grants = cx.guard.grants(&p["permissions"]);
+                let (grants, refused) = cx.guard.sort(&p["permissions"]);
                 if grants.is_empty() || grants.iter().all(|g| st.files.contains(g)) {
                     cx.reply.reply(&id, grant_answer(&grants)); // nothing left, or every path allowed for this chat
-                    return Outcome::Answered;
+                    return if grants.is_empty() && !refused.is_empty() { Outcome::Blocked(refused) } else { Outcome::Answered };
                 }
                 (Asked::Files(grants.clone()), Ask::Files { reason: text(&p["reason"]), paths: grants })
             }
@@ -248,7 +251,8 @@ impl Approvals {
                 });
                 let Some(paths) = paths.filter(|_| !diff.trim().is_empty()) else {
                     cx.reply.reply(&id, json!({ "decision": "decline" })); // no item, no diff or a refused path: no blind Allow
-                    return Outcome::Answered;
+                    let refused = item.map_or(vec![], |i| cx.guard.refused_patch(&i["changes"]));
+                    return if refused.is_empty() { Outcome::Answered } else { Outcome::Blocked(refused) };
                 };
                 if paths.iter().all(|path| st.files.contains(&Grant { path: path.clone(), access: Access::Write })) {
                     cx.reply.reply(&id, accept_patch());
@@ -474,7 +478,7 @@ mod tests {
     fn card(outcome: Outcome) -> Card {
         match outcome {
             Outcome::Card(card) => card,
-            Outcome::Answered => panic!("expected a card"),
+            other => panic!("expected a card, got {other:?}"),
         }
     }
 
@@ -520,7 +524,7 @@ mod tests {
         assert!(matches!(ask(&a, &root, files(4, &[(&root.file("b.txt"), "write")]), &HashMap::new()).0, Outcome::Card(_)));
         std::os::unix::fs::symlink("/etc/hosts", &out).unwrap();
         let (swapped, kept) = ask(&a, &root, files(5, &[(&out, "write")]), &HashMap::new());
-        assert_eq!(swapped, Outcome::Answered);
+        assert_eq!(swapped, Outcome::Blocked(vec![Refused { path: out.to_string_lossy().into(), access: Access::Write, why: "link" }]));
         assert_eq!(only(&kept), grant_answer(&[]), "the filter runs again: a link is never granted");
         a.forget();
         std::fs::remove_file(&out).unwrap();
@@ -532,7 +536,9 @@ mod tests {
         let root = Root::new();
         let (a, _) = approvals(CARD_TIMEOUT);
         let (outcome, kept) = ask(&a, &root, files(1, &[(&root.file(".env.local"), "write"), (Path::new("/etc/hosts"), "read")]), &HashMap::new());
-        assert_eq!(outcome, Outcome::Answered);
+        // S10 PR 4: each refused path with why, for its Blocked line (/etc is a link to /private/etc on macOS)
+        let env = root.file(".env.local").to_string_lossy().into_owned();
+        assert_eq!(outcome, Outcome::Blocked(vec![Refused { path: env, access: Access::Write, why: "protected" }, Refused { path: "/etc/hosts".into(), access: Access::Read, why: "link" }]));
         assert_eq!(only(&kept), json!({ "permissions": {}, "scope": "turn" }));
     }
 
@@ -588,10 +594,13 @@ mod tests {
         let (a, _) = approvals(CARD_TIMEOUT);
         let patch = |id: u64| json!({ "id": id, "method": "item/fileChange/requestApproval", "params": { "threadId": "t", "turnId": "u1", "itemId": "f1", "reason": null, "grantRoot": "/" } });
         let item = |path: &Path, diff: &str| HashMap::from([("f1".to_owned(), json!({ "type": "fileChange", "id": "f1", "changes": [{ "path": path, "kind": { "type": "add" }, "diff": diff }] }))]);
-        for (what, items) in [("no item", HashMap::new()), ("no diff", item(&root.file("a.rs"), "")), ("a refused path", item(&root.file(".env"), "+x"))] {
+        for (what, items) in [("no item", HashMap::new()), ("no diff", item(&root.file("a.rs"), ""))] {
             let (outcome, kept) = ask(&a, &root, patch(1), &items);
             assert_eq!((outcome, only(&kept)), (Outcome::Answered, json!({ "decision": "decline" })), "{what}");
         }
+        let (outcome, kept) = ask(&a, &root, patch(1), &item(&root.file(".env"), "+x"));
+        let env = root.file(".env").to_string_lossy().into_owned();
+        assert_eq!((outcome, only(&kept)), (Outcome::Blocked(vec![Refused { path: env, access: Access::Write, why: "protected" }]), json!({ "decision": "decline" })), "a refused path: its Blocked line");
         let (outcome, kept) = ask(&a, &root, patch(2), &item(&root.file("a.rs"), "+fn main() {}\u{1b}[0m"));
         let c = card(outcome);
         assert_eq!(c.ask, Ask::Patch { reason: None, paths: vec![root.file("a.rs")], diff: "+fn main() {}".into() });
@@ -614,7 +623,8 @@ mod tests {
         assert!(a.answer(&card(outcome).nonce, 1, Decision::Chat, root.guard()));
         for refused in [json!(root.file(".env")), json!(root.file(".git/hooks/pre-commit")), json!(root.0.join("home/.ssh/authorized_keys")), json!("/etc/hosts")] {
             let (outcome, kept) = ask(&a, &root, patch(2), &moving(refused.clone()));
-            assert_eq!((outcome, only(&kept)), (Outcome::Answered, json!({ "decision": "decline" })), "{refused}");
+            let Outcome::Blocked(why) = outcome else { panic!("{refused}: {outcome:?}") };
+            assert_eq!((why.len(), why[0].path.as_str(), only(&kept)), (1, refused.as_str().unwrap(), json!({ "decision": "decline" })), "only the target is refused");
         }
         let (outcome, kept) = ask(&a, &root, patch(3), &moving(json!(root.file("b.rs"))));
         let c = card(outcome);

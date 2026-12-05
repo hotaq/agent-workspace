@@ -372,6 +372,28 @@ pub enum Access {
     Write,
 }
 
+/// A path Codex asked for that [`Guard::path`] refused, as the screen shows it (plain text, cut) with why
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub path: String,
+    pub access: Access,
+    pub why: &'static str,
+}
+
+impl Refused {
+    fn add(list: &mut Vec<Self>, raw: &str, access: Access, why: &'static str) {
+        let path = plain(raw);
+        if !list.iter().any(|r| r.path == path && r.access == access) {
+            list.push(Self { path, access, why });
+        }
+    }
+
+    /// The Blocked line of a write refused with no card (S10 PR 4): `item` is unique in the turn
+    pub fn activity(&self, item: String) -> Activity {
+        Activity { item, kind: "blocked", phase: "completed", status: Some("declined".into()), detail: json!({ "path": self.path, "access": self.access, "why": self.why }) }
+    }
+}
+
 /// One path that passed [`Guard::path`]: its real path, built by us
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
 pub struct Grant {
@@ -423,35 +445,46 @@ impl Guard {
     /// file, compared without case (as macOS compares names). The answer is built from the real folder path and the
     /// file name.
     pub fn path(&self, raw: &str, access: Access) -> Option<Grant> {
+        self.check_path(raw, access).ok()
+    }
+
+    /// [`Guard::path`], saying why a path is refused: a stable name for the screen, which has the words (S10 PR 4:
+    /// a write refused with no card shows a Blocked line). `not_plain`, `link`, `no_folder`, `not_file`, `protected`,
+    /// or the folder's [`crate::folder::FolderRefusal::code`] (`not_owned` for /Users/Shared, owned by root).
+    pub fn check_path(&self, raw: &str, access: Access) -> Result<Grant, &'static str> {
         let path = Path::new(raw);
         // checked on the text: Path drops "." and doubled or trailing slashes before anyone sees them
         let plain = raw.strip_prefix('/').is_some_and(|rest| rest.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != ".."));
         if !plain || path.components().any(|c| !matches!(c, Component::RootDir | Component::Normal(_))) {
-            return None;
+            return Err("not_plain");
         }
-        let name = path.file_name()?;
-        let parent = path.parent()?;
+        let (Some(name), Some(parent)) = (path.file_name(), path.parent()) else { return Err("not_plain") };
         let mut at = PathBuf::new();
         for part in parent.components() {
             at.push(part);
-            if std::fs::symlink_metadata(&at).ok()?.file_type().is_symlink() {
-                return None;
+            match std::fs::symlink_metadata(&at) {
+                Ok(meta) if meta.file_type().is_symlink() => return Err("link"),
+                Ok(_) => {}
+                Err(_) => return Err("no_folder"),
             }
         }
         match std::fs::symlink_metadata(path) {
             Ok(meta) if meta.file_type().is_file() => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            _ => return None, // a folder, a link or anything else
+            Ok(meta) if meta.file_type().is_symlink() => return Err("link"),
+            _ => return Err("not_file"), // a folder or anything else
         }
-        let folder = (self.check)(parent).ok()?;
+        let folder = (self.check)(parent).map_err(FolderRefusal::code)?;
         let real = folder.join(name);
-        real.to_str()?; // the answer is JSON text
+        if real.to_str().is_none() {
+            return Err("not_plain"); // the answer is JSON text
+        }
         // folded: on macOS `.ENV` and `.Git` are the same files as `.env` and `.git`
         let overlaps = |d: &PathBuf| under_folded(&real, d) || under_folded(d, &real);
         if real.components().any(|c| banned_name(&c.as_os_str().to_string_lossy())) || self.deny.iter().any(overlaps) {
-            return None;
+            return Err("protected");
         }
-        Some(Grant { path: real, access })
+        Ok(Grant { path: real, access })
     }
 
     /// The grants of a permission request (`permissions` of `item/permissions/requestApproval`, or a command's
@@ -459,7 +492,12 @@ impl Guard {
     /// [`Guard::path`]. Globs, special entries, `globScanMaxDepth`, the legacy `read`/`write` lists and network are
     /// never granted.
     pub fn grants(&self, permissions: &Value) -> Vec<Grant> {
-        let mut out: Vec<Grant> = vec![];
+        self.sort(permissions).0
+    }
+
+    /// [`Guard::grants`], and the paths it refused with why (each once)
+    pub fn sort(&self, permissions: &Value) -> (Vec<Grant>, Vec<Refused>) {
+        let (mut out, mut refused): (Vec<Grant>, Vec<Refused>) = (vec![], vec![]);
         for entry in permissions["fileSystem"]["entries"].as_array().into_iter().flatten() {
             let access = match entry["access"].as_str() {
                 Some("read") => Access::Read,
@@ -469,13 +507,27 @@ impl Guard {
             if entry["path"]["type"] != "path" {
                 continue;
             }
-            if let Some(grant) = entry["path"]["path"].as_str().and_then(|p| self.path(p, access))
-                && !out.contains(&grant)
-            {
-                out.push(grant);
+            let Some(raw) = entry["path"]["path"].as_str() else { continue };
+            match self.check_path(raw, access) {
+                Ok(grant) if !out.contains(&grant) => out.push(grant),
+                Ok(_) => {}
+                Err(why) => Refused::add(&mut refused, raw, access, why),
             }
         }
-        out
+        (out, refused)
+    }
+
+    /// The paths of an apply_patch request that [`Guard::path`] refuses for write, with why
+    pub fn refused_patch(&self, changes: &Value) -> Vec<Refused> {
+        let mut refused = vec![];
+        for change in changes.as_array().into_iter().flatten() {
+            for raw in [&change["path"], &change["kind"]["move_path"]].into_iter().filter_map(Value::as_str) {
+                if let Err(why) = self.check_path(raw, Access::Write) {
+                    Refused::add(&mut refused, raw, Access::Write, why);
+                }
+            }
+        }
+        refused
     }
 
     /// The paths of an apply_patch request, all through [`Guard::path`] for write: each `changes[].path` of the
@@ -1442,37 +1494,52 @@ mod tests {
         std::fs::write(p.join("real.txt"), "x").unwrap();
         symlink(p.join("real.txt"), p.join("link.txt")).unwrap();
         let s = |x: PathBuf| x.to_string_lossy().into_owned();
-        for (what, raw) in [
-            ("relative", "project/a.txt".to_owned()),
-            ("dot dot", format!("{}/sub/../a.txt", s(p.clone()))),
-            ("dot", format!("{}/./a.txt", s(p.clone()))),
-            ("double slash", format!("{}//a.txt", s(p.clone()))),
-            ("trailing slash", format!("{}/real.txt/", s(p.clone()))),
-            ("a folder", s(p.join("sub"))),
-            ("a new file in a missing folder", s(p.join("missing/a.txt"))),
-            ("a link on the way", s(p.join("link-dir/a.txt"))),
-            ("a link as the file", s(p.join("link.txt"))),
-            (".env", s(p.join(".env"))),
-            ("x.env", s(p.join("prod.env"))),
-            (".env.local", s(p.join("sub/.env.local"))),
-            ("inside .git", s(p.join(".git/config"))),
-            (".codex", s(p.join(".codex"))),
-            (".aws", s(p.join(".aws/credentials"))),
+        // and why, for the Blocked line (S10 PR 4)
+        for (what, raw, why) in [
+            ("relative", "project/a.txt".to_owned(), "not_plain"),
+            ("dot dot", format!("{}/sub/../a.txt", s(p.clone())), "not_plain"),
+            ("dot", format!("{}/./a.txt", s(p.clone())), "not_plain"),
+            ("double slash", format!("{}//a.txt", s(p.clone())), "not_plain"),
+            ("trailing slash", format!("{}/real.txt/", s(p.clone())), "not_plain"),
+            ("a folder", s(p.join("sub")), "not_file"),
+            ("a new file in a missing folder", s(p.join("missing/a.txt")), "no_folder"),
+            ("a link on the way", s(p.join("link-dir/a.txt")), "link"),
+            ("a link as the file", s(p.join("link.txt")), "link"),
+            (".env", s(p.join(".env")), "protected"),
+            ("x.env", s(p.join("prod.env")), "protected"),
+            (".env.local", s(p.join("sub/.env.local")), "protected"),
+            ("inside .git", s(p.join(".git/config")), "protected"),
+            (".codex", s(p.join(".codex")), "protected"),
+            (".aws", s(p.join(".aws/credentials")), "no_folder"), // no .aws folder yet: refused before its name is looked at
             // macOS compares names without case: these are the same files
-            (".ENV", s(p.join(".ENV"))),
-            (".Env.local", s(p.join(".Env.local"))),
-            ("prod.ENV", s(p.join("prod.ENV"))),
-            (".GIT", s(p.join(".GIT/config"))),
-            (".Codex", s(p.join(".Codex"))),
-            (".awſ (long s)", s(p.join(".awſ"))),
-            ("the deny list in other case", s(root.0.join("home/.SSH/id"))),
-            ("the deny list", s(root.0.join("home/.ssh/id"))),
-            ("a refused folder", s(root.0.join("refused/a.txt"))),
-            ("outside the root", "/etc/hosts".to_owned()),
-            ("the root itself", s(root.0.join("a.txt"))),
+            (".ENV", s(p.join(".ENV")), "protected"),
+            (".Env.local", s(p.join(".Env.local")), "protected"),
+            ("prod.ENV", s(p.join("prod.ENV")), "protected"),
+            (".GIT", s(p.join(".GIT/config")), "protected"),
+            (".Codex", s(p.join(".Codex")), "protected"),
+            (".awſ (long s)", s(p.join(".awſ")), "protected"),
+            ("the deny list in other case", s(root.0.join("home/.SSH/id")), "protected"),
+            ("the deny list", s(root.0.join("home/.ssh/id")), "protected"),
+            ("a refused folder", s(root.0.join("refused/a.txt")), "system"),
+            ("outside the root", "/etc/hosts".to_owned(), "link"),
+            ("the root itself", s(root.0.join("a.txt")), "system"),
         ] {
+            assert_eq!(g.check_path(&raw, Access::Write), Err(why), "{what}: {raw}");
             assert_eq!(g.path(&raw, Access::Write), None, "{what}: {raw}");
         }
+    }
+
+    /// S10 PR 4: the app's own guard names why /Users/Shared is refused (owned by root on macOS: rule 3)
+    #[test]
+    fn a_file_in_a_folder_owned_by_root_is_refused_as_not_owned() {
+        use std::os::unix::fs::MetadataExt;
+        let shared = Path::new("/Users/Shared");
+        if std::fs::metadata(shared).map_or(true, |m| m.uid() != 0) {
+            return; // not macOS, or set up otherwise
+        }
+        let root = Root::new();
+        let g = Guard::new(&root.0.join("data"), &root.0.join("data/chats")).unwrap();
+        assert_eq!(g.check_path("/Users/Shared/notes.txt", Access::Write), Err("not_owned"));
     }
 
     #[test]

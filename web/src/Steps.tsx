@@ -71,7 +71,7 @@ function StepLine({ step, folder }: { step: Step; folder: string | null }) {
 
 /** The tooltip: the whole target, as a cut-off line can't show it (a command, a full path, a URL or the text looked for) */
 function fullTarget(step: Step, shown: string): string | undefined {
-  if (step.kind === "cmd" || step.kind === "blocked") return step.command;
+  if (step.kind === "cmd" || step.kind === "blocked") return step.path ?? step.command;
   if ((step.kind === "edit" || step.kind === "file") && step.files?.length === 1) return step.files[0].path;
   return shown || undefined;
 }
@@ -81,6 +81,7 @@ function Body({ step, folder }: { step: Step; folder: string | null }) {
   switch (step.kind) {
     case "cmd":
     case "blocked": {
+      if (step.why !== undefined) return <p className="res">{T.step.blockedWhy[step.why] ?? T.step.blockedWhy.other}</p>;
       const out = outputLines(step.out);
       const running = step.state === "running";
       if (out.total === 0) return <p className="res">{step.cut ? T.step.notKept : T.step.noOutput}</p>;

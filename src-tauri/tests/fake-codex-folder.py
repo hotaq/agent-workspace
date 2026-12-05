@@ -9,7 +9,7 @@ a Stop comes in).
 
 Turn texts: "do work" (activity, then one request of each kind), "ask files <path>" (cards: a scoped write of
 <path> twice, an MCP call twice, an apply_patch of <path>), "late request" (requests after the turn ended), "report late",
-"slow command", "orphan command" (its shell exits at once,
+"write refused <path>,<path>" (one scoped write request of each), "slow command", "orphan command" (its shell exits at once,
 leaving a background job in the group), "tracked command" (the background job leaves the folder, then its shell exits),
 "command during stop" (another command starts as the Stop comes in).
 """
@@ -232,6 +232,15 @@ def ask_files(tid, turn, path):
     note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "completed", "items": []}})
 
 
+def write_refused(tid, turn, paths):
+    """One scoped write of each path (comma-separated), in one request; the answer is what came back"""
+    entries = [{"path": {"type": "path", "path": p}, "access": "write"} for p in paths.split(",")]
+    perms = {"fileSystem": {"read": None, "write": paths.split(","), "entries": entries}}
+    got = ask(240, "item/permissions/requestApproval", {"threadId": tid, "turnId": turn, "itemId": "exec-9", "environmentId": "local", "startedAtMs": 0, "cwd": threads[tid], "reason": "write it", "permissions": perms})
+    note(tid, turn, "item/completed", {"item": {"type": "agentMessage", "id": "a3", "text": json.dumps(got, separators=(",", ":"))}})
+    note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "completed", "items": []}})
+
+
 late = []
 
 
@@ -334,6 +343,8 @@ while True:
         reply(req, {"turn": {"id": turn, "status": "inProgress", "items": []}})
         if text.startswith("ask files "):
             ask_files(tid, turn, text[len("ask files "):])
+        elif text.startswith("write refused "):
+            write_refused(tid, turn, text[len("write refused "):])
         elif text == "late request":
             late_requests(tid, turn)
         elif text == "report late":

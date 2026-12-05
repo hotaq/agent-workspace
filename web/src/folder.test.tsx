@@ -885,3 +885,24 @@ describe("the MCP servers chip (S10 PR 4, Tester 8)", () => {
     expect(tauri.count("chat_mcp_servers")).toBe(1);
   });
 });
+
+describe("a write rule 3 refused with no card (S10 PR 4)", () => {
+  test("a Blocked line names the file (from the folder when inside it) and says why in its body; no card, the turn goes on", async () => {
+    await folderChat();
+    await send("write the files");
+    await tauri.emit(ACTIVITY, act_({ chat: "c", item: "blocked-1", kind: "blocked", phase: "completed", status: "declined", detail: { path: "/Users/Shared/notes.txt", access: "write", why: "not_owned" } }));
+    await tauri.emit(ACTIVITY, act_({ chat: "c", item: "blocked-2", kind: "blocked", phase: "completed", status: "declined", detail: { path: `${DIR}/.env`, access: "write", why: "something_new" } }));
+    expect(lines()).toEqual([
+      ["blocked", "declined", T.step.blocked, "/Users/Shared/notes.txt"],
+      ["blocked", "declined", T.step.blocked, ".env"],
+    ]);
+    const [shared, env] = $$("details.step") as HTMLDetailsElement[];
+    expect([shared.querySelector(".tgt")!.getAttribute("title"), shared.querySelector(".meta")!.textContent]).toEqual(["/Users/Shared/notes.txt", ""]);
+    await click(shared.querySelector("summary"));
+    expect(shared.querySelector(".step-body")!.innerHTML).toBe(`<p class="res">${T.step.blockedWhy.not_owned}</p>`);
+    await click(env.querySelector("summary"));
+    expect(env.querySelector(".step-body p.res")!.textContent).toBe(T.step.blockedWhy.other); // a code this screen doesn't know
+    expect($("[data-testid=ask-card]")).toBeNull();
+    expect(status().textContent).toBe("Codex · Working");
+  });
+});

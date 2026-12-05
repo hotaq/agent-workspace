@@ -34,7 +34,7 @@
 //! turn that is running keeps sending its own events. The chats folder is checked before Codex starts: if it is not
 //! a private empty folder, every command fails with kind `unsafe_folder` and its `path`.
 
-use crate::approvals::{Approvals, CARD_TIMEOUT, Card, Closed, Context, Decision};
+use crate::approvals::{Approvals, CARD_TIMEOUT, Card, Closed, Context, Decision, Outcome};
 use crate::codex::{self, ChatInfo, CodexError, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, Piece, STEER_TIMEOUT, StartHandle, TurnGuard, Turns};
 use crate::workspace::{Activity, Workspace};
 use serde::Serialize;
@@ -514,7 +514,7 @@ impl Chats {
         label: u64,
         text: &str,
         on_piece: impl FnMut(&Piece),
-        mut on_activity: impl FnMut(Activity),
+        on_activity: impl FnMut(Activity),
         mut on_card: impl FnMut(Card),
     ) -> Result<Vec<String>, CodexError> {
         if self.epoch() != since {
@@ -526,6 +526,8 @@ impl Chats {
         };
         // the turn's file changes by item id: an apply_patch approval shows the real diff of its item (rule 4)
         let items: RefCell<HashMap<String, Value>> = RefCell::default();
+        let on_activity = RefCell::new(on_activity);
+        let blocked = std::cell::Cell::new(0u32); // numbers the Blocked lines of this turn
         let result = conv.run_full(
             turn,
             text,
@@ -538,7 +540,7 @@ impl Chats {
                     items.borrow_mut().insert(id.to_owned(), item.clone());
                 }
                 if let Some(activity) = Activity::read(msg) {
-                    on_activity(activity);
+                    (on_activity.borrow_mut())(activity);
                 }
             },
             |req, this_turn| {
@@ -548,10 +550,17 @@ impl Chats {
                 let items = items.borrow();
                 let cx = Context { guard: ws.guard(), label, items: &items, reply: conv.replier() };
                 // a Stop of this turn is decided under the cards' lock: after it, no card is made or shown
-                approvals.request(req, cx, |card| {
+                let outcome = approvals.request(req, cx, |card| {
                     conv.turns().hold(Instant::now() + self.card_timeout + CARD_GRACE);
                     on_card(card.clone());
                 });
+                // rule 3 refused every path with no card: a Blocked line says which and why (S10 PR 4)
+                if let Outcome::Blocked(refused) = outcome {
+                    for r in refused {
+                        blocked.set(blocked.get() + 1);
+                        (on_activity.borrow_mut())(r.activity(format!("blocked-{}", blocked.get())));
+                    }
+                }
             },
         );
         approvals.end_turn(label);
@@ -2286,6 +2295,24 @@ mod tests {
         assert_eq!(approve(&t, &chat, &nth_card(&t, 3), "chat").unwrap(), json!({ "granted": "all" }));
         assert_eq!(approve(&t, &chat, &nth_card(&t, 4), "decline").unwrap(), json!({ "granted": null })); // the patch
         send.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_write_rule_3_refuses_with_no_card_leaves_a_blocked_line_with_why() {
+        let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+        let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+        let env = t.project().join(".env");
+        let answer = t.call("chat_send", json!({ "chat": chat, "text": format!("write refused {},/etc/hosts", env.display()) })).unwrap();
+        assert_eq!(answer["text"], json!({ "permissions": {}, "scope": "turn" }).to_string(), "nothing granted");
+        assert!(events_named(&t, APPROVAL).is_empty(), "no card");
+        let blocked: Vec<Value> = events_named(&t, ACTIVITY).into_iter().filter(|a| a["kind"] == "blocked").collect();
+        assert_eq!(
+            blocked,
+            vec![
+                json!({ "chat": chat, "turn": 1, "item": "blocked-1", "kind": "blocked", "phase": "completed", "status": "declined", "detail": { "path": env, "access": "write", "why": "protected" } }),
+                json!({ "chat": chat, "turn": 1, "item": "blocked-2", "kind": "blocked", "phase": "completed", "status": "declined", "detail": { "path": "/etc/hosts", "access": "write", "why": "link" } }),
+            ]
+        );
     }
 
     #[test]

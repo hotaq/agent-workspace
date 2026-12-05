@@ -15,7 +15,7 @@ export type ActivityPayload = {
   turn: number;
   /** Codex's item id (the turn id for a diff) */
   item: string;
-  kind: "command" | "fileChange" | "webSearch" | "mcpToolCall" | "diff";
+  kind: "command" | "fileChange" | "webSearch" | "mcpToolCall" | "diff" | "blocked";
   phase: "started" | "output" | "completed" | "updated";
   status: string | null;
   detail: Record<string, unknown>;
@@ -64,6 +64,9 @@ export type Step = {
   error?: string | null;
   /** A saved chat's older step: its output or diffs were not kept (Rust keeps the newest 2 MB of a chat's history) */
   cut?: boolean;
+  /** S10 PR 4, a file rule 3 refused with no card: its path and why (Rust's code) */
+  path?: string;
+  why?: string;
 };
 /** What Rust granted when you allowed (`chat_approve` `granted`): it checks the files again first (rule 3) */
 export type Granted = "all" | "part" | "none";
@@ -134,6 +137,11 @@ export function addActivity(rows: Row[], a: ActivityPayload): Row[] {
         const act = d.action && typeof d.action === "object" ? (d.action as Record<string, unknown>) : null;
         const action = act ? { type: str(act.type), url: str(act.url), pattern: str(act.pattern) } : (base.action ?? null);
         next = { ...base, kind: "web", state: stateOf(a.status, a.phase), query: str(d.query) || base.query || "", urls, listed: listed || !!base.listed, action };
+        break;
+      }
+      case "blocked": {
+        // rule 3 refused a file Codex asked for, with no card: its path, and why in the step's body (S10 PR 4)
+        next = { ...base, kind: "blocked", state: "declined", path: str(d.path) ?? "", why: str(d.why) ?? "other" };
         break;
       }
       case "mcpToolCall": {
@@ -221,8 +229,8 @@ export function stepView(s: Step, folder: string | null = null): StepView {
   switch (s.kind) {
     case "cmd":
     case "blocked": {
+      if (s.kind === "blocked") return { verb: L.blocked, target: s.path !== undefined ? shownPath(s.path, folder) : shownCommand(s.command ?? ""), meta: "", bad: true };
       const target = shownCommand(s.command ?? "");
-      if (s.kind === "blocked") return { verb: L.blocked, target, meta: "", bad: true };
       if (running) return { verb: L.running, target, meta: "", bad: false };
       return { verb: L.ran, target, meta: typeof s.exit === "number" ? L.exit(s.exit) : "", bad: s.state === "failed" };
     }
@@ -253,7 +261,7 @@ export function hasBody(s: Step): boolean {
     case "cmd":
       return true; // its output, or "No output"
     case "blocked":
-      return s.out !== "";
+      return s.out !== "" || s.why !== undefined;
     case "edit":
     case "file":
       return !!s.cut || (s.files ?? []).some((f) => f.diff !== "");

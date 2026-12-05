@@ -209,6 +209,23 @@ export const T = {
     showAll: (n: number) => `Show all ${n} lines`,
     showLess: "Show last lines",
     noOutput: "No output",
+    /** S10 PR 4: why rule 3 refused a file Codex asked to use, with no card (Rust `Guard::check_path` codes) */
+    blockedWhy: {
+      not_plain: "Codex asked for a path that isn’t a plain full path.",
+      link: "A symbolic link is on its path.",
+      symlink: "A symbolic link is on its path.",
+      no_folder: "Its folder doesn’t exist.",
+      not_file: "Only files can be allowed, not folders.",
+      protected: "It’s a protected file: .git, .env, keys and the app’s data are never allowed.",
+      not_owned: "Its folder isn’t yours, so Codex can’t be allowed there.",
+      root_or_home: "Files right in your home folder or above it can’t be allowed.",
+      hidden_home: "It’s in a hidden folder in your home folder.",
+      home_system: "It’s in Library or Applications in your home folder.",
+      app_data: "It’s in the app’s data folders.",
+      temporary: "It’s in a system temporary folder.",
+      system: "It’s in a system folder.",
+      other: "This file can’t be allowed.",
+    } as Record<string, string>,
     /** A saved chat's older step whose output or diffs were not kept */
     notKept: "Not kept for older steps",
     /** The line a card leaves behind */

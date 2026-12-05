@@ -31,6 +31,11 @@ test("420 px: Delete confirm owns Escape and Tab, and Enter on Cancel keeps the 
   const cancel = confirm.getByRole("button", { name: "Cancel" });
   const remove = confirm.getByRole("button", { name: "Delete", exact: true });
   await expect(cancel).toBeFocused();
+  await expect(cancel).toHaveAttribute("data-ring", "off");
+  await expect(cancel).toHaveCSS("outline-style", "none");
+  await page.keyboard.press("Shift");
+  await expect(cancel).toHaveAttribute("data-ring", "on");
+  await expect(cancel).toHaveCSS("outline-style", "solid");
   await page.keyboard.press("Enter");
   await expect(confirm).toHaveCount(0);
   await expect(row).toBeFocused();

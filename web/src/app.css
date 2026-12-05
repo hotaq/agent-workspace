@@ -331,10 +331,9 @@ pre.diff .d-at { color: var(--ink-2); }
 .ask-card .why q { quotes: "“" "”"; }
 .ask-btns { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .ask-card .act { min-height: var(--control-small); padding: 0 calc(var(--s2) + 1px); border: 1px solid var(--primary-ring); box-shadow: none; } /* owner: 28 px like a chip, 10 px sides with the border */
-/* owner: the Decline that the card focuses by itself shows no ring until a key is pressed (AskCard sets data-ring:
-   off when it focuses it, on at the first key; WebKit counts a focus set by code after Enter as focus-visible) */
-.ask-card .act[data-ring="off"]:focus-visible { outline: none; }
-.ask-card .act[data-ring="on"]:focus { outline: var(--ring) solid var(--focus); outline-offset: var(--ring); }
+/* Keep the default button focused. WebKit may count code-set focus as focus-visible before the user uses a key. */
+.act[data-ring="off"]:focus-visible { outline: none; }
+.act[data-ring="on"]:focus { outline: var(--ring) solid var(--focus); outline-offset: var(--ring); }
 .act.quiet { background: transparent; color: var(--ink); border-color: var(--edge); }
 .act.quiet:hover { background: var(--hover-strong); }
 .ask-card > p:is(.ask-note, .ask-more) { margin: var(--s3) 0 0; font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); } /* beats .codex p:last-child (the card sits in .codex) */

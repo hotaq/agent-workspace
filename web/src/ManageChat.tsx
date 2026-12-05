@@ -3,6 +3,7 @@ import { MORE_ICON } from "./Copy.tsx";
 import { type Api, type ChatRow, type ErrorPayload } from "./chat.ts";
 import { T } from "./copy.ts";
 import { type FolderList } from "./folder.ts";
+import { focusWithDeferredRing } from "./focus.ts";
 import { shownTitle } from "./search.ts";
 
 const words = T.manage;
@@ -64,7 +65,7 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
     else if (mode === "rename") {
       input.current?.focus();
       input.current?.select();
-    } else if (mode === "confirm") cancel.current?.focus();
+    } else if (mode === "confirm" && cancel.current) return focusWithDeferredRing(cancel.current);
     else if (restore.current) {
       (restore.current === "row" ? main : more).current?.focus();
       restore.current = null;

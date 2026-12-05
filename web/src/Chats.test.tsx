@@ -39,6 +39,9 @@ describe("S12 saved chat management", () => {
     const [cancel, remove] = dialog.querySelectorAll("button");
     expect(dialog.textContent).toContain("One chat");
     expect(document.activeElement).toBe(cancel);
+    expect(cancel.dataset.ring).toBe("off");
+    await key(cancel, { key: "Shift" });
+    expect(cancel.dataset.ring).toBe("on");
     await key(cancel, { key: "Enter" });
     expect(screen.hub.count("chat_delete")).toBe(0);
     expect(document.activeElement).toBe(a);

@@ -95,6 +95,8 @@ pub enum CodexError {
     NotOurs,
     /// A saved chat whose file is gone
     Missing,
+    BadTitle,
+    RecordUpdate,
     /// S10: the work folder may not be used (security rule 3)
     FolderRefused(crate::folder::FolderRefusal),
 }
@@ -125,6 +127,8 @@ impl std::fmt::Display for CodexError {
             Self::BadId => write!(f, "that is not a chat id"),
             Self::NotOurs => write!(f, "that chat is not one of this app's chats"),
             Self::Missing => write!(f, "the saved chat could not be found"),
+            Self::BadTitle => write!(f, "enter a single-line title of at most 512 bytes"),
+            Self::RecordUpdate => write!(f, "Codex changed the chat, but the app could not update the folder record"),
             Self::FolderRefused(why) => write!(f, "{why}"),
         }
     }
@@ -156,6 +160,8 @@ impl CodexError {
             Self::BadId => "bad_id",
             Self::NotOurs => "not_ours",
             Self::Missing => "missing",
+            Self::BadTitle => "bad_title",
+            Self::RecordUpdate => "record_update",
             Self::FolderRefused(_) => "folder_refused",
         }
     }
@@ -234,6 +240,9 @@ struct TurnState {
     open: u64,
     /// Codex has saved the chat: one of its turns got a turn id (a hub's new chat is saved from its first turn)
     saved: bool,
+    /// A chat-management RPC owns the idle chat until its result is known.
+    changing: bool,
+    retired: bool,
     /// Steers Codex has shown, by client id (ids are unique in the app's life, see [`steer_client_id`], so this is
     /// never cleared): how many agent messages of the turn had text before it
     shown: HashMap<String, usize>,
@@ -261,7 +270,10 @@ impl Turns {
     /// idle → starting: the turn `label` begins now (its deadline is `timeout` from now), or `Busy`
     pub fn begin(self: &Arc<Self>, label: u64, timeout: Duration) -> Result<TurnGuard, CodexError> {
         let mut t = self.state.lock().unwrap();
-        if t.running != 0 || self.cleaning.load(SeqCst) != 0 {
+        if t.retired {
+            return Err(CodexError::Missing);
+        }
+        if t.running != 0 || t.changing || self.cleaning.load(SeqCst) != 0 {
             // also while stopping (Codex would steer a turn/start into the old turn) and while the stopped turn's
             // commands are still being ended
             return Err(CodexError::Busy);
@@ -278,6 +290,18 @@ impl Turns {
         t.ending = false;
         t.deadline = Some(Instant::now() + timeout);
         Ok(TurnGuard { turns: self.clone(), number: t.count })
+    }
+
+    pub(crate) fn change(&self) -> Result<ChatChange<'_>, CodexError> {
+        let mut t = self.state.lock().unwrap();
+        if t.running != 0 || t.changing || self.cleaning.load(SeqCst) != 0 {
+            return Err(CodexError::Busy);
+        }
+        if t.retired || !t.saved {
+            return Err(CodexError::Missing);
+        }
+        t.changing = true;
+        Ok(ChatChange(self))
     }
 
     pub fn phase(&self) -> Phase {
@@ -369,6 +393,20 @@ impl Turns {
                 None
             }
         }
+    }
+}
+
+pub(crate) struct ChatChange<'a>(&'a Turns);
+
+impl ChatChange<'_> {
+    pub(crate) fn retire(&self) {
+        self.0.state.lock().unwrap().retired = true;
+    }
+}
+
+impl Drop for ChatChange<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().changing = false;
     }
 }
 
@@ -485,8 +523,7 @@ impl Conversation {
         self.proc.command_groups()
     }
 
-    /// One request on this conversation's app-server (S10 tests delete the threads they made)
-    #[cfg(test)]
+    /// One metadata request on this conversation's app-server.
     pub(crate) fn request(&self, method: &'static str, params: Value) -> Result<Value, CodexError> {
         self.proc.request(method, params, Instant::now() + Duration::from_secs(10))
     }
@@ -684,7 +721,7 @@ impl Conversation {
     /// begin and its resume come after the `thread/unsubscribe`. Returns whether it was released.
     pub fn release(&self) -> bool {
         let mut t = self.turns.state.lock().unwrap();
-        if t.running != 0 {
+        if t.running != 0 || t.changing {
             return false;
         }
         if t.open == self.serial {
@@ -1569,7 +1606,7 @@ fn recv(lines: &Receiver<Value>, deadline: Instant) -> Result<Value, CodexError>
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ChatInfo {
     pub chat: String,
-    /// The first question (Codex's `preview`), on one line
+    /// The saved name, or the first nonblank line of Codex's `preview`.
     pub title: String,
     #[serde(rename = "createdAt")]
     pub created_at: i64,
@@ -1724,21 +1761,42 @@ impl Hub {
         self.list_in(&self.folder, cursor, timeout)
     }
 
+    pub(crate) fn archived(&self, cursor: Option<&str>, timeout: Duration) -> Result<(Vec<ChatInfo>, Option<String>), CodexError> {
+        self.list_filtered(&self.folder, cursor, true, timeout)
+    }
+
     /// One page of the saved threads whose `cwd` is `folder`, newest first (S10: confirms the app's folder chats;
     /// read only, nothing is resumed)
     pub fn list_in(&self, folder: &Path, cursor: Option<&str>, timeout: Duration) -> Result<(Vec<ChatInfo>, Option<String>), CodexError> {
-        let page = self.proc.request("thread/list", thread_list_params(folder, cursor, LIST_PAGE), Instant::now() + timeout)?;
+        self.list_filtered(folder, cursor, false, timeout)
+    }
+
+    pub(crate) fn list_filtered(&self, folder: &Path, cursor: Option<&str>, archived: bool, timeout: Duration) -> Result<(Vec<ChatInfo>, Option<String>), CodexError> {
+        let mut params = thread_list_params(folder, cursor, LIST_PAGE);
+        if archived {
+            params["archived"] = json!(true);
+        }
+        let page = self.proc.request("thread/list", params, Instant::now() + timeout)?;
         let data = page["data"].as_array().ok_or(CodexError::Protocol("thread/list without data"))?;
         let chats = data
             .iter()
             .filter(|t| t["cwd"].as_str().map(Path::new) == Some(folder)) // never trust the filter alone
             .filter_map(|t| {
                 let id = t["id"].as_str().filter(|id| valid_id(id))?;
-                let title = t["preview"].as_str().unwrap_or("").lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_owned();
+                let title = ["name", "preview"].into_iter().filter_map(|field| t[field].as_str())
+                    .flat_map(str::lines).map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_owned();
                 Some(ChatInfo { chat: id.into(), title, created_at: t["createdAt"].as_i64().unwrap_or(0), updated_at: t["updatedAt"].as_i64().unwrap_or(0) })
             })
             .collect();
         Ok((chats, page["nextCursor"].as_str().map(str::to_owned)))
+    }
+
+    pub(crate) fn request(&self, method: &'static str, params: Value) -> Result<Value, CodexError> {
+        self.proc.request(method, params, Instant::now() + Duration::from_secs(10))
+    }
+
+    pub(crate) fn forget(&self, id: &str) {
+        self.made.lock().unwrap().remove(id);
     }
 
     /// True when `id` is one of the app's chats: one this hub made, or one in `thread/list` with the app folder as
@@ -1747,10 +1805,14 @@ impl Hub {
         if self.made.lock().unwrap().contains(id) {
             return Ok(true);
         }
+        self.lists(&self.folder, id, false, deadline)
+    }
+
+    pub(crate) fn lists(&self, folder: &Path, id: &str, archived: bool, deadline: Instant) -> Result<bool, CodexError> {
         let mut cursor: Option<String> = None;
         loop {
             let left = deadline.checked_duration_since(Instant::now()).ok_or(CodexError::Timeout)?;
-            let (chats, next) = self.list(cursor.as_deref(), left)?;
+            let (chats, next) = self.list_filtered(folder, cursor.as_deref(), archived, left)?;
             if chats.iter().any(|c| c.chat == id) {
                 return Ok(true);
             }

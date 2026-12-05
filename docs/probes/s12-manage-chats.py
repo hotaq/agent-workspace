@@ -117,6 +117,8 @@ def main():
                 assert listed(request, app, text) is None
                 assert listed(request, app, text, archived=True)["name"] == "Renamed text"
                 assert request("thread/read", text)["thread"]["preview"] == "S12 throwaway"
+                request("thread/resume", {**text, "cwd": str(app), "sandbox": "read-only", "approvalPolicy": "never"},
+                        error=-32600)
                 request("thread/unarchive", text)
                 assert listed(request, app, text)["name"] == "Renamed text"
                 assert listed(request, app, text, archived=True) is None
@@ -139,7 +141,7 @@ def main():
             server.shutdown()
             serving.join()
     print(f"{version}: listed titles, archived and restored open text, deleted open and closed folder chats")
-    print("A different server cannot delete a chat with an active writer.")
+    print("An archived chat cannot resume. A different server cannot delete a chat with an active writer.")
     print("Temporary store and both app-server processes cleaned up.")
 
 

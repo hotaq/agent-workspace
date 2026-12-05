@@ -367,7 +367,11 @@ while True:
         tid = p["threadId"]
         reply(req, {"thread": {"id": tid, "cwd": threads[tid]}})
     elif method == "thread/archive":
-        send({"id": req["id"], "error": {"code": -32603, "message": "archive failed"}})
+        del threads[p["threadId"]]  # Codex unloads the thread even if the storage operation fails
+        if mode == "archive_error":
+            send({"id": req["id"], "error": {"code": -32603, "message": "archive failed"}})
+        else:
+            reply(req, {})
     elif method == "thread/delete":
         del threads[p["threadId"]]
         reply(req, {})

@@ -702,13 +702,13 @@ impl Chats {
     }
 
     fn folder_list_filtered(self: &Arc<Self>, since: u64, budget: Duration, archived: bool) -> Result<FolderList, ErrorPayload> {
+        let until = Instant::now() + budget;
         let err = |e: CodexError| ErrorPayload::from(&e);
         let ws = self.workspace().map_err(err)?;
-        let recorded = ws.record().list(archived).map_err(err)?;
+        let recorded = ws.record().owned().map_err(err)?;
         if recorded.is_empty() {
             return Ok(FolderList { chats: vec![], partial: false });
         }
-        let until = Instant::now() + budget;
         let mut partial = false;
         // the hub's start counts in the budget too (S10 PR 4): one still starting past it makes the list partial, and
         // goes on starting for the others (Try again finds it ready)
@@ -873,39 +873,45 @@ impl Chats {
         }
         let live = entry.as_ref().map(|e| e.live_since(since)).transpose()?.flatten();
         let record = self.workspace.as_ref().map(|ws| ws.record());
-        let location = record.map(|r| r.location(&thread)).transpose()?.flatten();
-        if location.is_none() && entry.as_ref().is_some_and(|e| e.folder.is_some()) {
-            return Err(CodexError::NotOurs);
-        }
-        let hub = (location.is_none() || live.is_none()).then(|| self.hub(since)).transpose()?;
+        let known_folder = entry.as_ref().is_some_and(|e| e.folder.is_some());
+        let location = if entry.is_some() && !known_folder {
+            Ok(None) // a broken folder record cannot block an app-owned text chat
+        } else {
+            record.map(|r| r.location(&thread)).transpose().map(Option::flatten)
+        };
+        let hub = (!matches!(&location, Ok(Some(_))) || live.is_none()).then(|| self.hub(since)).transpose()?;
+        let location = match location {
+            Ok(Some(location)) => Some(location),
+            other => {
+                let folder_error = || other.err().unwrap_or(CodexError::NotOurs);
+                let Some(hub) = hub.as_ref().filter(|_| !known_folder) else { return Err(folder_error()) };
+                let deadline = Instant::now() + DEFAULT_TIMEOUT;
+                let ours = if action.archived() {
+                    hub.lists(&codex::app_folder(&self.folder)?, &thread, true, deadline)?
+                } else {
+                    hub.owns(&thread, deadline)?
+                };
+                if !ours { return Err(folder_error()); }
+                None
+            }
+        };
         let request = |method, params| match (&live, &hub) {
             (Some(conv), _) => conv.request(method, params),
             (None, Some(hub)) => hub.request(method, params),
             (None, None) => Err(CodexError::Closed),
         };
-        if let Some((folder, archived)) = &location {
-            if *archived != action.archived() {
-                return Err(CodexError::NotOurs);
-            }
+        if let Some((folder, _)) = &location {
             let read = request("thread/read", json!({ "threadId": thread }))?;
             if read["thread"]["id"].as_str() != Some(thread.as_str())
                 || read["thread"]["cwd"].as_str().map(Path::new) != Some(folder.as_path())
             {
                 return Err(CodexError::NotOurs);
             }
-        } else if let Some(hub) = &hub {
-            let deadline = Instant::now() + DEFAULT_TIMEOUT;
-            let ours = if action.archived() {
-                hub.lists(&codex::app_folder(&self.folder)?, &thread, true, deadline)?
-            } else {
-                hub.owns(&thread, deadline)?
-            };
-            if !ours {
-                return Err(CodexError::NotOurs);
-            }
         }
+        let attempted = std::cell::Cell::new(false);
         let mutate = || {
             let (method, params) = action.rpc(&thread);
+            attempted.set(true);
             request(method, params).map(drop)
         };
         let result = match (record, location, &action) {
@@ -914,17 +920,16 @@ impl Chats {
             (Some(record), Some(_), ChatCommand::Delete { .. }) => record.change_after(&thread, None, mutate),
             _ => mutate(),
         };
-        if matches!(action, ChatCommand::Archive | ChatCommand::Delete { .. })
-            && (result.is_ok() || result == Err(CodexError::RecordUpdate))
-        {
-            if let Some(change) = change {
-                change.retire();
+        if attempted.get() && matches!(action, ChatCommand::Archive | ChatCommand::Delete { .. }) {
+            let removed = result.is_ok() || result == Err(CodexError::RecordUpdate);
+            if removed {
+                if let Some(change) = &change { change.retire(); }
+                if let Some(hub) = &hub { hub.forget(&thread); }
+                self.chats.lock().unwrap().remove(&key);
             }
-            if let Some(hub) = hub {
-                hub.forget(&thread);
-            }
-            let removed = self.chats.lock().unwrap().remove(&key);
-            if let Some(entry) = removed {
+            // Codex can unload the thread before reporting an archive/delete error. Keep an unsuccessful chat's
+            // entry, but drop its stale conversation so the next open/send resumes it.
+            if let Some(entry) = &entry {
                 if let Some(approvals) = entry.approvals() {
                     approvals.close_all(Closed::Released);
                     approvals.forget();
@@ -1078,7 +1083,9 @@ async fn manage(state: State<'_, Arc<Chats>>, chat: String, action: ChatCommand)
 #[tauri::command]
 pub async fn chat_rename(state: State<'_, Arc<Chats>>, chat: String, name: String) -> Result<String, ErrorPayload> {
     let name = name.trim();
-    if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) {
+    if name.is_empty() || name.len() > 512 || name.chars().any(|c| {
+        c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }) {
         return Err(ErrorPayload::from(&CodexError::BadTitle).in_chat(&chat));
     }
     manage(state, chat, ChatCommand::Rename(name.to_owned())).await?;
@@ -1335,6 +1342,7 @@ mod tests {
         assert_eq!(t.call("chat_delete", json!({ "chat": "../chat" })).unwrap_err()["kind"], "bad_id");
         assert_eq!(t.call("chat_delete", json!({ "chat": hub_seed_id(0) })).unwrap_err()["kind"], "not_ours");
         assert_eq!(t.call("chat_rename", json!({ "chat": draft, "name": " \n " })).unwrap_err()["kind"], "bad_title");
+        assert_eq!(t.call("chat_rename", json!({ "chat": draft, "name": "misleading\u{202e}name" })).unwrap_err()["kind"], "bad_title");
         assert_eq!(t.call("chat_archive", json!({ "chat": draft })).unwrap_err()["kind"], "missing");
         let running = t.send_in_background(&draft, "stay");
         wait_for(&t.events, |events| events.iter().any(|(name, _)| *name == PIECE));
@@ -1349,7 +1357,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let hub = HubFake::new("ok", (0, 0), &[]);
-        let folder = crate::testkit::FolderFake::new("ok");
+        let folder = crate::testkit::FolderFake::new("archive_error");
         let t = TestApp::folder(&hub.program(), &folder.program(), SHORT);
         let new = t.call("chat_new", json!({ "folder": t.project() })).unwrap();
         let chat = new["chat"].as_str().unwrap();
@@ -1359,7 +1367,8 @@ mod tests {
         let original = std::fs::read(&record).unwrap();
         assert_eq!(t.call("chat_archive", json!({ "chat": chat })).unwrap_err()["kind"], "rpc");
         assert_eq!(std::fs::read(&record).unwrap(), original);
-        assert_eq!(t.call("chat_open", json!({ "chat": chat })).unwrap()["loaded"], true);
+        assert_eq!(t.call("chat_open", json!({ "chat": chat })).unwrap()["loaded"], false);
+        assert_eq!(folder.requests("thread/resume")[0]["threadId"], chat);
         t.call("chat_delete", json!({ "chat": chat })).unwrap();
         assert_eq!(folder.requests("thread/delete")[0]["threadId"], chat);
         assert_eq!(folder.requests("thread/archive")[0]["threadId"], chat);
@@ -1397,6 +1406,57 @@ mod tests {
         assert_eq!(t.call("chat_unarchive", json!({ "chat": foreign })).unwrap_err()["kind"], "not_ours");
         t.call("chat_unarchive", json!({ "chat": chat })).unwrap();
         assert_eq!(t.call("chat_folders", json!({})).unwrap()["chats"][0]["chat"], chat);
+
+        let ws = record.workspace().unwrap();
+        // The archive applied in Codex, but its local record still says active.
+        t.call("chat_close", json!({})).unwrap();
+        let mut store = hub.store();
+        store[&chat]["archived"] = json!(true);
+        hub.set_store(&store);
+        assert_eq!(ws.record().location(&chat).unwrap().map(|(_, archived)| archived), Some(false));
+        assert_eq!(t.call("chat_folders", json!({})).unwrap()["chats"], json!([]));
+        assert_eq!(t.call("chat_folders", json!({ "archived": true })).unwrap()["chats"][0]["chat"], chat);
+        t.call("chat_unarchive", json!({ "chat": chat })).unwrap();
+
+        // A lost Unarchive reply leaves the reverse mismatch. The active chat still opens.
+        ws.record().change_after(&chat, Some(true), || Ok(())).unwrap();
+        assert_eq!(t.call("chat_folders", json!({ "archived": true })).unwrap()["chats"], json!([]));
+        assert_eq!(t.call("chat_folders", json!({})).unwrap()["chats"][0]["chat"], chat);
+        assert_eq!(t.call("chat_open", json!({ "chat": chat })).unwrap()["folder"], json!(t.project()));
+    }
+
+    #[test]
+    fn manage_text_chats_even_with_a_corrupt_folder_record() {
+        use std::os::unix::fs::PermissionsExt;
+        let hub = HubFake::new("ok", (2, 0), &[]);
+        let folder = crate::testkit::FolderFake::new("ok");
+        let t = TestApp::folder(&hub.program(), &folder.program(), SHORT);
+        let state = t.app.state::<Arc<Chats>>();
+        state.workspace().unwrap().record().chats().unwrap();
+        let record = t.data.join("data/folder-chats/record.json");
+        std::fs::write(&record, "broken").unwrap();
+        std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o600)).unwrap();
+        t.call("chat_rename", json!({ "chat": hub_seed_id(0), "name": "Still ours" })).unwrap();
+        t.call("chat_open", json!({ "chat": hub_seed_id(0) })).unwrap();
+        t.call("chat_archive", json!({ "chat": hub_seed_id(0) })).unwrap();
+        t.call("chat_delete", json!({ "chat": hub_seed_id(1) })).unwrap();
+        assert_eq!(std::fs::read_to_string(record).unwrap(), "broken");
+    }
+
+    #[test]
+    fn manage_archive_releases_the_live_folder_process() {
+        let hub = HubFake::new("ok", (0, 0), &[]);
+        let folder = crate::testkit::FolderFake::new("ok");
+        let t = TestApp::folder(&hub.program(), &folder.program(), SHORT);
+        let new = t.call("chat_new", json!({ "folder": t.project() })).unwrap();
+        let chat = new["chat"].as_str().unwrap();
+        t.call("chat_send", json!({ "chat": chat, "text": "hello" })).unwrap();
+        t.call("chat_archive", json!({ "chat": chat })).unwrap();
+        assert_eq!(folder.request("thread/archive")["threadId"], chat);
+        assert_eq!(t.call("chat_send", json!({ "chat": chat, "text": "gone" })).unwrap_err()["kind"], "not_open");
+        let state = t.app.state::<Arc<Chats>>();
+        assert_eq!(state.workspace().unwrap().record().location(chat).unwrap(), Some((t.project(), true)));
+        folder.assert_none_running();
     }
 
     #[test]

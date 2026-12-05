@@ -113,7 +113,12 @@
   --text-code: 12px; /* code blocks (S6) */
   --md-heading: 15px; /* # and ## in answers: answer text, never page titles (S6) */
   --name-size: 15px; /* app name (the status is what you look for) */
-  --name-weight: 300;
+  --name-weight: 500;
+  /* the brand (Thoth "Pylon", owner 2026-12-05): only the header's name and mark; the UI keeps its font and #7a7aff */
+  --font-name: Futura, "Avenir Next", sans-serif; /* ships with macOS; the pylon's plain geometry */
+  --name-tracking: .04em;
+  --brand-stone: #d6b685; /* sandstone: the gate */
+  --brand-ibis: #f3ead6; /* papyrus: the ibis in the door */
   --title-size: 26px; /* empty and starting title, every width (S5: it sits just above the text box) */
   --title-weight: 300;
   --title-leading: 1.15;

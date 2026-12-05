@@ -5,6 +5,7 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState 
 import { T } from "./copy.ts";
 import { DRAG, NO_DRAG } from "./titlebar.ts";
 import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "./chat.ts";
+import { Mark } from "./Brand.tsx";
 import { ReplyActions } from "./Copy.tsx";
 import { Markdown, plainText } from "./markdown.tsx";
 import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Row, ACTIVITY, APPROVAL, APPROVAL_CLOSED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, logLine, refusedText } from "./folder.ts";
@@ -861,7 +862,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
       {/* the window's top row (S9 overlay title bar): pressing it moves the window, a double click zooms it */}
       <header {...DRAG}>
         {toolbar}
-        <h1>{T.app}</h1>
+        <h1><Mark />{T.app}</h1>
         <p className="status label" role="status" data-phase={asking ? "needs" : phase}>Codex · {halting ? T.status.stopping : asking ? T.ask.status : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
         {asked && <div className="ask" aria-hidden="true" {...NO_DRAG}><p>{asked.you}</p></div>}
       </header>

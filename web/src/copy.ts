@@ -10,7 +10,7 @@ const elapsed = (ms: number) => {
 };
 
 export const T = {
-  app: "agent-workspace",
+  app: "Thoth", /* the name shown (owner, 2026-12-05); the repo, folders and identifier stay agent-workspace */
   /** Header status after "Codex · " */
   status: { starting: "Starting", start_error: "Couldn’t start", ready: "Ready", working: "Working", stopping: "Stopping" },
   /** Said by the screen reader after the status, when a message was queued */

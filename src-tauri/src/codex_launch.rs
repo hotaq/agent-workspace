@@ -1,7 +1,7 @@
 //! Executable lookup for macOS GUI launches, which do not have a login shell's PATH.
 
 use std::collections::VecDeque;
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,7 @@ const CORE_ENV: &[&str] = &[
 pub(crate) struct Launch {
     codex: PathBuf,
     node: Option<(PathBuf, Vec<String>)>,
+    shim_node_dir: Option<PathBuf>,
     npm_root: Option<PathBuf>,
 }
 
@@ -46,6 +47,22 @@ impl Launch {
                 if let Some(value) = std::env::var_os(key) {
                     command.env(key, value);
                 }
+            }
+        }
+        let node_dir = self.shim_node_dir.as_deref().or_else(|| {
+            self.node
+                .as_ref()
+                .and_then(|(node, _)| node_path_directory(node))
+        });
+        if let Some(dir) = node_dir {
+            let base = folder_env
+                .and_then(|vars| vars.iter().find(|(key, _)| key == "PATH"))
+                .map_or(SYSTEM_PATH, |(_, value)| value.as_str());
+            let path = std::env::join_paths(
+                std::iter::once(dir.to_owned()).chain(std::env::split_paths(OsStr::new(base))),
+            );
+            if let Ok(path) = path {
+                command.env("PATH", path);
             }
         }
         if let Some(root) = &self.npm_root {
@@ -112,20 +129,36 @@ fn resolve(dirs: &[PathBuf], node_paths: &[PathBuf], uid: u32) -> Option<Launch>
             if let Some(launch) = npm_launch(&codex, uid).ok()? {
                 return Some(launch);
             }
-            let node = node_paths
-                .iter()
-                .filter_map(|path| trusted_executable(path, uid))
-                .find(|path| node_starts(path))?;
+            let node = find_node(node_paths, uid, false)?;
             Some((node, options.iter().map(|opt| (*opt).to_owned()).collect()))
+        } else {
+            None
+        };
+        let shim_node_dir = if words.as_slice() == ["/bin/sh"] {
+            find_node(node_paths, uid, true)
+                .and_then(|node| node_path_directory(&node).map(Path::to_owned))
         } else {
             None
         };
         Some(Launch {
             codex,
             node,
+            shim_node_dir,
             npm_root: None,
         })
     })
+}
+
+fn find_node(paths: &[PathBuf], uid: u32, for_path: bool) -> Option<PathBuf> {
+    paths
+        .iter()
+        .filter_map(|path| trusted_executable(path, uid))
+        .find(|path| (!for_path || node_path_directory(path).is_some()) && node_starts(path))
+}
+
+fn node_path_directory(node: &Path) -> Option<&Path> {
+    let dir = node.parent()?;
+    (node.file_name()? == "node" && std::env::join_paths([dir]).is_ok()).then_some(dir)
 }
 
 /// A missing or different layout uses the original launcher. An unsafe file
@@ -152,12 +185,61 @@ fn npm_launch(launcher: &Path, uid: u32) -> Result<Option<Launch>, ()> {
         return Ok(None);
     }
 
-    let manifest = root.join("package.json");
-    let metadata = match manifest.symlink_metadata() {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+    if !has_package_manifest(root, crate::codex::CODEX_VERSION, uid)? {
+        return Ok(None);
+    }
+
+    let (architecture, platform) = match std::env::consts::ARCH {
+        "aarch64" => ("aarch64", "arm64"),
+        "x86_64" => ("x86_64", "x64"),
+        _ => return Ok(None),
+    };
+    let platform_package = format!("codex-darwin-{platform}");
+    let version = format!("{}-darwin-{platform}", crate::codex::CODEX_VERSION);
+    let binary = format!("vendor/{architecture}-apple-darwin/bin/codex");
+    let mut unsafe_optional = false;
+    for package in [
+        root.join("node_modules/@openai").join(&platform_package),
+        scope.join(&platform_package),
+        root.to_owned(),
+    ] {
+        if package != root {
+            match has_package_manifest(&package, &version, uid) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(()) => {
+                    unsafe_optional = true;
+                    continue;
+                }
+            }
+        }
+        let candidate = package.join(&binary);
+        match checked_symlinks(&candidate, uid) {
+            Ok(resolved) => {
+                let codex = checked_executable(resolved, uid).ok_or(())?;
+                return Ok(Some(Launch {
+                    codex,
+                    node: None,
+                    shim_node_dir: None,
+                    npm_root: Some(root.to_owned()),
+                }));
+            }
+            Err(ErrorKind::NotFound) => {}
+            Err(_) => return Err(()),
+        }
+    }
+    // A checked bundled binary can replace an unsafe optional package, but don't
+    // send that unsafe package back to Node's package resolver.
+    if unsafe_optional { Err(()) } else { Ok(None) }
+}
+
+fn has_package_manifest(package: &Path, version: &str, uid: u32) -> Result<bool, ()> {
+    let manifest = match checked_symlinks(&package.join("package.json"), uid) {
+        Ok(path) => path,
+        Err(ErrorKind::NotFound) => return Ok(false),
         Err(_) => return Err(()),
     };
+    let metadata = manifest.symlink_metadata().map_err(|_| ())?;
     if !metadata.is_file() || !trusted(&manifest, &metadata, uid) {
         return Err(());
     }
@@ -168,38 +250,9 @@ fn npm_launch(launcher: &Path, uid: u32) -> Result<Option<Launch>, ()> {
         .read_to_end(&mut bytes)
         .map_err(|_| ())?;
     let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return Ok(None);
+        return Ok(false);
     };
-    if manifest["name"] != "@openai/codex" || manifest["version"] != crate::codex::CODEX_VERSION {
-        return Ok(None);
-    }
-
-    let (architecture, platform_package) = match std::env::consts::ARCH {
-        "aarch64" => ("aarch64", "codex-darwin-arm64"),
-        "x86_64" => ("x86_64", "codex-darwin-x64"),
-        _ => return Ok(None),
-    };
-    let binary = format!("vendor/{architecture}-apple-darwin/bin/codex");
-    for package in [
-        root.join("node_modules/@openai").join(platform_package),
-        scope.join(platform_package),
-        root.to_owned(),
-    ] {
-        let candidate = package.join(&binary);
-        match checked_symlinks(&candidate, uid) {
-            Ok(resolved) => {
-                let codex = checked_executable(resolved, uid).ok_or(())?;
-                return Ok(Some(Launch {
-                    codex,
-                    node: None,
-                    npm_root: Some(root.to_owned()),
-                }));
-            }
-            Err(ErrorKind::NotFound) => {}
-            Err(_) => return Err(()),
-        }
-    }
-    Ok(None)
+    Ok(manifest["name"] == "@openai/codex" && manifest["version"] == version)
 }
 
 fn node_starts(path: &Path) -> bool {
@@ -499,6 +552,62 @@ mod tests {
     }
 
     #[test]
+    fn shell_shim_can_find_checked_node_with_a_minimal_path() {
+        let install = Install::new();
+        install.executable(
+            "codex",
+            b"#!/bin/sh\nbasedir=$(dirname \"$0\")\nif [ -x \"$basedir/node\" ]; then\n  exec \"$basedir/node\" \"$basedir/codex.js\" \"$@\"\nfi\nexec node \"$basedir/codex.js\" \"$@\"\n",
+        );
+        fs::create_dir(install.0.join("node-bin")).unwrap();
+        let node = install.executable("node-bin/node", b"#!/bin/sh\nprintf 'checked node\\n'\n");
+        let launch = resolve(
+            std::slice::from_ref(&install.0),
+            std::slice::from_ref(&node),
+            install.uid(),
+        )
+        .unwrap();
+        let mut command = launch.command(None);
+        let (_, path) = command.get_envs().find(|(key, _)| *key == "PATH").unwrap();
+        assert_eq!(
+            std::env::split_paths(path.unwrap()).next().as_deref(),
+            node.parent()
+        );
+        let output = command.arg("--version").output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"checked node\n");
+    }
+
+    #[test]
+    fn incomplete_optional_package_cannot_shadow_the_bundled_binary() {
+        let install = Install::new();
+        let (_root, _launcher, vendor) = package_fixture(&install, "@openai/codex");
+        let arch = std::env::consts::ARCH;
+        let suffix = if arch == "aarch64" { "arm64" } else { "x64" };
+        let optional = install
+            .0
+            .join(format!("node_modules/@openai/codex-darwin-{suffix}"));
+        let optional_bin = optional.join(format!("vendor/{arch}-apple-darwin/bin"));
+        for bin in [&optional_bin, &vendor] {
+            fs::create_dir_all(bin).unwrap();
+            let executable = bin.join("codex");
+            fs::write(&executable, b"binary").unwrap();
+            fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let choose = || {
+            resolve(std::slice::from_ref(&install.0), &[], install.uid())
+                .unwrap()
+                .codex
+        };
+        assert_eq!(choose(), vendor.join("codex"));
+        fs::write(
+            optional.join("package.json"),
+            format!(r#"{{"name":"@openai/codex","version":"0.169.0-darwin-{suffix}"}}"#),
+        )
+        .unwrap();
+        assert_eq!(choose(), optional_bin.join("codex"));
+    }
+
+    #[test]
     fn other_package_names_and_missing_vendor_layouts_keep_the_checked_node_launcher() {
         for name in ["@other/codex", "@openai/codex"] {
             let install = Install::new();
@@ -561,6 +670,7 @@ mod tests {
             Some(Launch {
                 codex,
                 node: None,
+                shim_node_dir: None,
                 npm_root: None
             }),
         );
@@ -639,6 +749,7 @@ mod tests {
             Some(Launch {
                 codex,
                 node: None,
+                shim_node_dir: None,
                 npm_root: None
             }),
         );

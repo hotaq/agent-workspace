@@ -6,7 +6,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { flushSync } from "react-dom";
 import { ChatPane, type Phase } from "./App.tsx";
 import { ManagedChatRow, archivedChats, type EditChat } from "./ManageChat.tsx";
-import { Chevron } from "./icons.tsx";
+import { Chevron, Glyph } from "./icons.tsx";
+import { MemoryPage } from "./MemoryPage.tsx";
 import { DRAG } from "./titlebar.ts";
 import { focusWithDeferredRing } from "./focus.ts";
 import { type FolderList, type FolderRow, placeFolderChats } from "./folder.ts";
@@ -52,6 +53,8 @@ type Pane = {
   chat: string | null;
   /** A saved chat: its row's title while it opens */
   opening?: string;
+  /** The actual folder reported by Codex after the pane starts. */
+  folder?: string | null;
   /** Its box text when it last went away (the cap dropped it) */
   draft: string;
   /** A new chat with a sent message: it stays when you leave it */
@@ -113,11 +116,11 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
 /** One pane: its scoped Api lives as long as it does */
 /** `behind`: the drawer is open over this pane: it is inert (no focus, no clicks, hidden from screen readers) until the
  *  drawer closes (Engineering Lead, S9) */
-function PaneHost({ api, pane, active, behind, toolbar, made, hooks }: { api: Api; pane: Pane; active: boolean; behind: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"] }) {
+function PaneHost({ api, pane, active, behind, toolbar, made, hooks, onMemory }: { api: Api; pane: Pane; active: boolean; behind: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string) => void }) {
   const [scoped] = useState(() => scopedApi(api, { chat: pane.chat }, (chat, old) => made(pane.key, chat, old ?? null)));
   return (
     <section className="pane" hidden={!active} inert={behind || undefined} data-chat={pane.chat ?? undefined}>
-      <ChatPane api={scoped} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} keepListFocus={pane.keepListFocus} />
+      <ChatPane api={scoped} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} onMemory={onMemory} keepListFocus={pane.keepListFocus} />
     </section>
   );
 }
@@ -169,6 +172,19 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   const sentText = useRef(new Map<string, string>());
   const listRef = useRef<HTMLElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
+  const [memory, setMemory] = useState<{ folder: string | null } | null>(null);
+  const memoryButton = useRef<HTMLButtonElement>(null);
+  const memoryReturn = useRef<boolean | null>(null);
+  const openMemory = (folder: string | null) => {
+    setMemory({ folder });
+    closeSearch();
+    if (narrow) setListShown(false);
+  };
+  const closeMemory = (showRing: boolean) => {
+    memoryReturn.current = showRing;
+    setMemory(null);
+    setListShown(true);
+  };
   /** The list button in the open chat's header */
   const toggleRef = useRef<HTMLButtonElement>(null);
   /** The list was hidden while focus was in it: focus goes to the list button once it is drawn */
@@ -314,6 +330,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   };
   /** Opens `chat` (a row) or a new chat (`null`) */
   const show = (chat: string | null, title?: string, keepDrawer = false) => {
+    if (!keepDrawer) setMemory(null);
     let list = panesRef.current;
     // one new chat Codex has not saved at a time (S9, Engineering Lead): ✎ or ⌘N goes back to it, as its row does
     const unsaved = list.find((p) => !p.saved && p.opening === undefined);
@@ -572,12 +589,22 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     toggleRef.current?.focus();
   }, [listShown]);
 
-  // The drawer opened: focus the open row (else the first button in it)
+  // On return from Memory the icon takes focus; on ordinary drawer opens use the active row.
   useEffect(() => {
+    if (!memory && listShown && memoryReturn.current !== null && memoryButton.current) {
+      const showRing = memoryReturn.current;
+      memoryReturn.current = null;
+      return focusWithDeferredRing(memoryButton.current, { showRing });
+    }
     if (!narrow || !listShown) return;
     const nav = listRef.current;
-    (nav?.querySelector<HTMLElement>("[aria-current='true']") ?? nav?.querySelector<HTMLElement>("button"))?.focus();
-  }, [narrow, listShown]);
+    const target = nav?.querySelector<HTMLElement>(memory ? "[aria-current='page']" : "[aria-current='true']")
+      ?? nav?.querySelector<HTMLElement>("button");
+    if (target) {
+      if (memory) return focusWithDeferredRing(target);
+      target.focus();
+    }
+  }, [memory, narrow, listShown]);
 
   // ⌘F: the field, once the list is drawn (after the drawer's own focus above)
   useEffect(() => {
@@ -602,6 +629,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   /** Hooks of one pane. They change state by the pane's key and never read `open`. */
   const hooksFor = (key: string) => ({
     onPhase: (p: Phase) => setPhases((ps) => ({ ...ps, [key]: p })),
+    onFolder: (folder: string | null) => setPane(key, { folder }),
     onQuiet: (q: boolean) => setQuiet((qs) => ({ ...qs, [key]: q })),
     onIdle: (q: boolean) => setIdle((qs) => ({ ...qs, [key]: q })),
     onStopping: (q: boolean) => setHalting((qs) => ({ ...qs, [key]: q })),
@@ -738,7 +766,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
           {anyMark && <span className="dot" aria-hidden="true" />}
         </button>
       )}
-      {!listShown && !narrow && <span className="chat-name">{rows.find((r) => r.chat === openPane?.chat)?.title ?? openPane?.opening ?? T.list.newChat}</span>}
+      {!memory && !listShown && !narrow && <span className="chat-name">{rows.find((r) => r.chat === openPane?.chat)?.title ?? openPane?.opening ?? T.list.newChat}</span>}
     </>
   );
 
@@ -795,7 +823,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
                   const working = pane ? phases[pane.key] === "working" : false;
                   const mark = markOf(r.chat);
                   return (
-                    <ManagedChatRow key={`${archiveView}-${r.chat}`} row={r} archived={archiveView} selected={!archiveView && r.chat === openId}
+                    <ManagedChatRow key={`${archiveView}-${r.chat}`} row={r} archived={archiveView} selected={!memory && !archiveView && r.chat === openId}
                       busy={working} open={() => show(r.chat, r.title)} edit={(action) => editChat(r, action, archiveView)}
                       end={archiveView ? null : <RowEnd state={working ? (pane && halting[pane.key] ? "stopping" : "working") : mark} />} />
                   );
@@ -837,11 +865,15 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
             ) : (
               <>
                 {/* new chat, and the new chat Codex has not saved yet (one at a time): its marks show here */}
-                <button type="button" className="row new-row" aria-current={fresh && fresh.key === open ? "true" : undefined} title={T.list.newChatTitle} onClick={() => { setArchiveView(false); show(null); }}>
+                <button type="button" className="row new-row" aria-current={!memory && fresh && fresh.key === open ? "true" : undefined} title={T.list.newChatTitle} onClick={() => { setArchiveView(false); show(null); }}>
                   <span className="pen" aria-hidden="true">{PEN_ICON}</span>
                   <span className="title">{NEW_ROW}</span>
                   <span className="keys" aria-hidden="true">{T.list.newChatKeys}</span>
                   {fresh && <RowEnd state={phases[fresh.key] === "working" ? (halting[fresh.key] ? "stopping" : "working") : freshMark} />}
+                </button>
+                <button type="button" ref={memoryButton} className="icon memory-entry" aria-label="Memory" title="Memory"
+                  aria-current={memory ? "page" : undefined} onClick={() => openMemory(openPane?.folder ?? null)}>
+                  <Glyph name="file" />
                 </button>
                 <button type="button" ref={findRef} className="icon find" aria-label={T.search.open} title={T.search.openTitle} onMouseDown={keepFocus} onClick={() => { setArchiveView(false); openSearch(); }}>
                   {SEARCH_ICON}
@@ -852,8 +884,10 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
         </nav>
       )}
       {panes.map((p) => (
-        <PaneHost key={p.key} api={api} pane={p} active={p.key === open} behind={narrow && listShown} toolbar={p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} />
+        <PaneHost key={p.key} api={api} pane={p} active={!memory && p.key === open} behind={narrow && listShown} toolbar={p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
       ))}
+      {memory && <MemoryPage key={memory.folder ?? ""} api={api} folder={memory.folder}
+        toolbar={toolbar} behind={narrow && listShown} onClose={closeMemory} />}
     </div>
   );
 }

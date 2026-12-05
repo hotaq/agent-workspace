@@ -66,6 +66,8 @@ export function fromHistory(turns: HistoryTurn[]): Turn[] {
 
 /** What the chat list (S8) learns from one chat. Handlers call these; none of them reads which chat is open. */
 export type PaneHooks = {
+  /** Its folder changed after opening or refoldering. */
+  onFolder?: (folder: string | null) => void;
   /** Its phase changed (the list shows ■ Working while `working`) */
   onPhase?: (p: Phase) => void;
   /** Stop was asked and Codex has not confirmed the turn ended yet (the list shows ■ Stopping) */
@@ -110,7 +112,7 @@ const STATUS: Record<Phase, string> = T.status;
  * come back), and every command and piece is this chat's only. `active`: it is the chat on screen; only focus and keys
  * read it. `opening`: the name of a saved chat while it opens; `draft`: the box text it had when it last went away.
  */
-export function ChatPane({ api, active = true, opening, draft = "", toolbar, hooks, keepListFocus = false }: { api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks; keepListFocus?: boolean }) {
+export function ChatPane({ api, active = true, opening, draft = "", toolbar, hooks, onMemory, keepListFocus = false }: { api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks; onMemory?: (folder: string) => void; keepListFocus?: boolean }) {
   const [phase, setPhaseState] = useState<Phase>("starting");
   const [startKind, setStartKind] = useState("internal");
   const [startPath, setStartPath] = useState<string | undefined>();
@@ -205,6 +207,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const showFolder = (f: string | null) => {
     folderRef.current = f;
     setFolder(f);
+    hooksRef.current?.onFolder?.(f);
     setFolderKnown(true);
     if (f !== null) setKnownFolder(f);
   };
@@ -985,7 +988,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
           </div>
         )}
         {(folderKnown || (phase === "start_error" && opening === undefined)) && (
-          <FolderChip folder={folder} known={knownFolder} fixed={opening !== undefined || turns.length > 0} busy={refolding} error={folderErr} onPick={pickFolder} after={<McpChip list={mcp} />} />
+          <FolderChip folder={folder} known={knownFolder} fixed={opening !== undefined || turns.length > 0} busy={refolding} error={folderErr} onPick={pickFolder} onMemory={onMemory} after={<McpChip list={mcp} />} />
         )}
         <div className={canType ? "box" : "box off"}>
           <label className="sr" htmlFor={`box${uid}`}>{T.boxLabel}</label>

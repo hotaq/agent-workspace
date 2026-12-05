@@ -405,3 +405,73 @@ pre.diff .d-at { color: var(--ink-2); }
 :is(button, summary, a):not(.act:not(.quiet, .danger, .list-note .act, .row-err .act), .send, .stop, .steer-btn, [data-ring="off"]):is(:focus-visible, [data-ring="on"]:focus) { background-color: var(--sel); }
 :is(.act:not(.quiet, .danger, .list-note .act, .row-err .act), .send, .stop, .steer-btn):is(:focus-visible, [data-ring="on"]:focus) { outline-color: currentColor; outline-offset: -3px; }
 :is(.act.danger, .mi.bad):is(:focus-visible, [data-ring="on"]:focus) { outline-color: currentColor; }
+
+/* S11 Memory, direction 1. */
+/* the Memory page takes the chat pane's place, like a chat, in the app's 680 px column */
+.mem .mem-head h2 { margin: 0; font: var(--title-weight) var(--title-size) / var(--title-leading) var(--font-display); font-stretch: var(--title-stretch); }
+.mem .mem-lead { margin: var(--s2) 0 var(--s4); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); color: var(--ink-2); }
+
+/* the two scopes: the list's quiet two-word switch (S12 views), 28 px */
+.mem .scopes { display: flex; flex-wrap: wrap; gap: var(--s2); margin: 0 0 var(--s4); }
+.mem .scope { height: var(--control-small); display: inline-flex; align-items: center; gap: var(--s1); padding: 0 var(--s2); border-radius: var(--r-s); background: transparent; color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); }
+.mem .scope:hover { background: var(--hover); color: var(--ink); }
+.mem .scope[aria-selected="true"] { background: var(--sel); color: var(--ink); }
+.mem .scope span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mem .scope { max-width: 100%; }
+.mem .scope .ico { flex: none; width: var(--icon); height: var(--icon); }
+
+/* notes: one per line, a 1 px line between them; ✎ and × (28 px) show on hover or keyboard focus */
+.mem .notes { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule); }
+.mem .note { display: flex; align-items: flex-start; gap: var(--s2); padding: var(--s1) var(--s1) var(--s1) var(--s2); border-bottom: 1px solid var(--rule); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); color: var(--ink); }
+.mem .note .txt { flex: 1; min-width: 0; padding: 2px 0; overflow-wrap: anywhere; }
+.mem .note .ib { opacity: 0; }
+.mem .note:hover .ib, .note:focus-within .ib { opacity: 1; }
+.mem .note.gone { color: var(--ink-2); }
+.mem .note.gone .ib { display: none; }
+.mem .note .undo { flex: none; height: var(--control-small); padding: 0 var(--s2); border-radius: var(--r-s); background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--edge); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); }
+.mem .note .undo:hover { background: var(--hover-strong); }
+
+/* one note in edit: the app's text field (a lighter 1 px line, no ring), its count, Cancel and Save (28 px, 8 px apart) */
+.mem .note.editing { display: block; padding: var(--s2) 0; }
+.mem .field { display: block; width: 100%; padding: var(--s2) var(--s3); border: 0; border-radius: var(--r-action); background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--field-focus); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); resize: none; outline: none; }
+.mem .field[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--err); }
+.mem .field-err { margin: var(--s1) 0 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--err); }
+.mem .edit-bar { display: flex; align-items: center; gap: var(--s2); margin-top: var(--s2); }
+.mem .edit-bar .count { margin-right: auto; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.mem .act { min-height: var(--control-small); padding: 0 var(--s3); }
+.mem .act.quiet:hover:not(:disabled) { background: var(--hover-strong); }
+.mem .act.quiet:disabled { color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--rule); }
+.mem .add { margin-top: var(--s3); }
+
+/* the line under the notes: bytes used of this scope's cap, and when an edit applies */
+.mem .meter { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s3); margin: var(--s3) 0 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.mem .meter .bar { flex: none; width: 96px; height: 4px; border-radius: var(--r-s); background: var(--soft); overflow: hidden; }
+.mem .meter .bar i { display: block; height: 100%; background: var(--ink-2); }
+.mem .meter.full { color: var(--ink); }
+.mem .meter.full .bar i { background: var(--ink); }
+
+/* what Codex sees: closed by default; the exact text, read-only, in mono; the owner's own Codex files are named */
+.mem details.sees { margin-top: var(--s5); }
+.mem details.sees > summary { display: inline-flex; align-items: center; gap: var(--s1); min-height: var(--control-small); margin-left: calc(-1 * var(--s2)); padding: 0 var(--s2); border-radius: var(--r-s); color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); cursor: pointer; list-style: none; }
+.mem details.sees > summary::-webkit-details-marker { display: none; }
+.mem details.sees > summary:hover { background: var(--hover); color: var(--ink); }
+.mem details.sees[open] .chev { transform: rotate(90deg); }
+.mem .sees h3 { margin: var(--s3) 0 var(--s1); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.mem .sees pre { margin: 0; padding: var(--s3); border: 1px solid var(--rule); border-radius: var(--r-control); font: var(--w-regular) var(--text-code) / 1.6 var(--font-mono); color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* empty */
+.mem .mem-empty { padding: var(--s5) 0 0; border-top: 1px solid var(--rule); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); color: var(--ink-2); }
+.mem .mem-empty p { margin: 0 0 var(--s3); }
+.mem .mem-empty q { color: var(--ink); }
+
+/* a failed save: a red note under the notes, with Try again (S12's .row-err) */
+.mem .mem-err { margin: var(--s3) 0 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--err); }
+.mem .mem-err p { margin: 0 0 var(--s1); }
+
+
+.memory-entry, .mem .memory-close { width: var(--control-small); height: var(--control-small); }
+.memory-entry[aria-current="page"] { background: var(--sel); color: var(--ink); }
+.chats-bottom:has(.memory-entry) { gap: var(--s2); }
+.mem header .memory-close { order: 3; margin-left: auto; }
+.mem .count[data-over] { color: var(--ink); }
+.mem-new-only, .mem-file-warning { margin: var(--s1) 0 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }

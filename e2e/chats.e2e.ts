@@ -53,34 +53,40 @@ test("420 px: Delete confirm owns Escape and Tab, and Enter on Cancel keeps the 
   await expect(page.locator('[data-managed-chat="c-2"] button.row')).toBeFocused();
 });
 
-test("420 and 1200 px: Delete confirm scrolls into view above the bottom bar on the last row", async ({ page }) => {
-  const many = Array.from({ length: 32 }, (_, i) => ({
-    chat: `last-${i}`, title: `Saved chat ${i + 1}`, createdAt: now - i, updatedAt: now - i,
-  }));
-  for (const width of [420, 1200]) {
-    await fakeTauri(page);
-    await page.setViewportSize({ width, height: 640 });
-    await page.goto("/");
-    await settle(page, "chat_list", true, { chats: many, next: null });
-    await settle(page, "chat_new", true, { chat: "new-1" });
-    if (width === 420) await page.getByRole("button", { name: /show sidebar/i }).click();
-    const nav = page.locator("nav.chats");
-    const row = nav.getByRole("button", { name: "Saved chat 32", exact: true });
-    await nav.evaluate((el) => { el.scrollTop = el.scrollHeight; });
-    await row.focus();
-    await page.keyboard.press("Meta+Backspace");
-    const dialog = page.getByRole("alertdialog", { name: /Delete/ });
-    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
-    await expect.poll(() => nav.evaluate((el) => {
-      const pop = el.querySelector('[role="alertdialog"]')!.getBoundingClientRect();
-      const top = el.querySelector(".chats-top")!.getBoundingClientRect();
-      const bottom = el.querySelector(".chats-bottom")!.getBoundingClientRect();
-      return pop.top >= top.bottom - 1 && pop.bottom <= Math.min(bottom.top, innerHeight) + 1;
-    })).toBe(true);
-    await page.keyboard.press("Escape");
-    await expect(row).toBeFocused();
-  }
-});
+for (const { name, title, height } of [
+  { name: "short", title: "Saved chat 32", height: 640 },
+  { name: "512-byte", title: "W".repeat(512), height: 480 },
+]) {
+  test(`420 and 1200 px: Last-row Delete confirm fits above the bottom bar with a ${name} title`, async ({ page }) => {
+    const many = Array.from({ length: 32 }, (_, i) => ({
+      chat: `last-${i}`, title: i === 31 ? title : `Saved chat ${i + 1}`, createdAt: now - i, updatedAt: now - i,
+    }));
+    for (const width of [420, 1200]) {
+      await fakeTauri(page);
+      await page.setViewportSize({ width, height });
+      await page.goto("/");
+      await settle(page, "chat_list", true, { chats: many, next: null });
+      await settle(page, "chat_new", true, { chat: "new-1" });
+      if (width === 420) await page.getByRole("button", { name: /show sidebar/i }).click();
+      const nav = page.locator("nav.chats");
+      const row = nav.getByRole("button", { name: title, exact: true });
+      await nav.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      await row.focus();
+      await page.keyboard.press("Meta+Backspace");
+      const dialog = page.getByRole("alertdialog", { name: /Delete/ });
+      await expect(dialog).toHaveAccessibleName(`Delete “${title}”?`);
+      await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+      await expect.poll(() => nav.evaluate((el) => {
+        const dialog = el.querySelector('[role="alertdialog"]')!.getBoundingClientRect();
+        const top = el.querySelector(".chats-top")!.getBoundingClientRect();
+        const bottom = el.querySelector(".chats-bottom")!.getBoundingClientRect();
+        return dialog.top >= top.bottom - 1 && dialog.bottom <= Math.min(bottom.top, innerHeight) + 1;
+      })).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect(row).toBeFocused();
+    }
+  });
+}
 
 /** The header's icon buttons keep room for the whole focus ring (width + offset = 2 × --ring) inside the window (Tester, #56) */
 async function ringsFit(page: Page) {

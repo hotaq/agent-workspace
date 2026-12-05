@@ -181,10 +181,14 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     closeSearch();
     if (narrow) setListShown(false);
   };
-  const closeMemory = (showRing: boolean) => {
+  const returnToMemoryIcon = (showRing: boolean) => {
     memoryReturn.current = showRing;
-    setMemory(null);
+    closeSearch();
     setListShown(true);
+  };
+  const closeMemory = (showRing: boolean) => {
+    returnToMemoryIcon(showRing);
+    setMemory(null);
   };
   /** The list button in the open chat's header */
   const toggleRef = useRef<HTMLButtonElement>(null);
@@ -591,14 +595,9 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     toggleRef.current?.focus();
   }, [listShown]);
 
-  // On return from Memory the icon takes focus; on ordinary drawer opens use the active row.
+  // On ordinary drawer opens use the active row.
   useEffect(() => {
-    if (!memory && listShown && memoryReturn.current !== null && memoryButton.current) {
-      const showRing = memoryReturn.current;
-      memoryReturn.current = null;
-      return focusWithDeferredRing(memoryButton.current, { showRing });
-    }
-    if (!narrow || !listShown) return;
+    if (!narrow || !listShown || memoryReturn.current !== null) return;
     const nav = listRef.current;
     const target = nav?.querySelector<HTMLElement>(memory ? "[aria-current='page']" : "[aria-current='true']")
       ?? nav?.querySelector<HTMLElement>("button");
@@ -607,6 +606,14 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
       target.focus();
     }
   }, [memory, narrow, listShown]);
+
+  // The Memory icon is drawn again once Search is closed.
+  useEffect(() => {
+    if (searchOpen || !listShown || memoryReturn.current === null || !memoryButton.current) return;
+    const showRing = memoryReturn.current;
+    memoryReturn.current = null;
+    return focusWithDeferredRing(memoryButton.current, { showRing });
+  }, [memory, listShown, searchOpen]);
 
   // ⌘F: the field, once the list is drawn (after the drawer's own focus above)
   useEffect(() => {
@@ -751,9 +758,12 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     if (what === "select") e.currentTarget.select();
     else if (what === "clear") clearSearch();
     else if (what === "leave") {
-      closeSearch();
-      closeDrawerNow(); // the drawer would cover the box
-      focusPane();
+      if (memory) returnToMemoryIcon(true);
+      else {
+        closeSearch();
+        closeDrawerNow(); // the drawer would cover the box
+        focusPane();
+      }
     } else if (what === "open_first") {
       const r = found.rows[0]; // the first row shown: the first match, or with an empty field the first chat
       if (r) show(r.chat, r.title);

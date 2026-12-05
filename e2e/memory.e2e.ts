@@ -77,6 +77,41 @@ for (const width of [420, 1200]) {
       await expect(page.getByRole("button", { name: /show sidebar/i })).toBeFocused();
     }
   });
+
+  for (const action of ["click Close", "Escape on Close", "Escape in Search"]) {
+    test(`Memory at ${width}×480: ${action} closes Search and restores focus`, async ({ page }) => {
+      await chat(page, width);
+      if (width === 420) await page.getByRole("button", { name: /show sidebar/i }).click();
+      const memory = page.getByRole("button", { name: "Memory", exact: true });
+      await memory.click();
+      await settle(page, "memory_list", true, listing([]));
+      await page.keyboard.press("Meta+f");
+      const search = page.getByRole("searchbox", { name: "Search chats by name" });
+      await expect(search).toBeFocused();
+
+      const close = page.getByRole("button", { name: "Close Memory" });
+      if (action === "Escape in Search") {
+        await search.press("Escape");
+      } else {
+        // At 420 px the drawer makes Memory inert. Hide the drawer while Search is still open.
+        if (width === 420) await page.keyboard.press("Meta+Backslash");
+        if (action === "click Close") await close.click();
+        else await close.press("Escape");
+      }
+
+      await expect(search).toHaveCount(0);
+      await expect(memory).toBeFocused();
+      await expect(page.getByRole("heading", { name: "Memory", exact: true, includeHidden: true }))
+        .toHaveCount(action === "Escape in Search" ? 1 : 0);
+      await expect(memory).toHaveAttribute("data-ring", action === "click Close" ? "off" : "on");
+      if (action === "click Close") {
+        await expect(memory).toHaveCSS("outline-style", "none");
+        await page.keyboard.press("ArrowRight");
+      }
+      await expect(memory).toHaveCSS("outline-width", "1px");
+      await expect(memory).toHaveCSS("outline-offset", "-1px");
+    });
+  }
 }
 
 test("folder Memory opens on its own scope, uses the Rust preview and forgets Undo on tab change", async ({ page }) => {

@@ -637,10 +637,14 @@ impl Activity {
                 ("fileChange", json!({ "changes": changes }))
             }
             "webSearch" => {
-                let results: Vec<Value> = it["results"].as_array().into_iter().flatten()
-                    .map(|r| json!({ "title": text_of(&r["title"]), "url": text_of(&r["url"]) }))
-                    .collect();
-                ("webSearch", json!({ "query": text_of(&it["query"]), "results": results }))
+                // `results` comes only from a standalone search (Codex 0.169.0 schema: optional, often null); the
+                // `action` says what was done: search, openPage or findInPage (with its URL)
+                let results = it["results"].as_array().map(|all| {
+                    all.iter().map(|r| json!({ "title": text_of(&r["title"]), "url": text_of(&r["url"]) })).collect::<Vec<Value>>()
+                });
+                let a = &it["action"];
+                let action = if a.is_object() { json!({ "type": text_of(&a["type"]), "url": text_of(&a["url"]), "pattern": text_of(&a["pattern"]) }) } else { Value::Null };
+                ("webSearch", json!({ "query": text_of(&it["query"]), "results": results, "action": action }))
             }
             "mcpToolCall" => {
                 let result: Vec<Value> = it["result"]["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "text").map(|c| text_of(&c["text"])).collect();
@@ -1556,7 +1560,11 @@ mod tests {
         assert_eq!(patch.detail["changes"][0], json!({ "path": "/p/a", "kind": "add", "diff": "+x" }));
         let web = Activity::read(&json!({ "method": "item/completed", "params": { "item": { "type": "webSearch", "id": "w1", "query": "rust",
             "results": [{ "title": "T", "url": "https://r", "snippet": "s" }] } } })).unwrap();
-        assert_eq!(web.detail, json!({ "query": "rust", "results": [{ "title": "T", "url": "https://r" }] }));
+        assert_eq!(web.detail, json!({ "query": "rust", "results": [{ "title": "T", "url": "https://r" }], "action": null }));
+        // no `results` (most searches): null, not an empty list; an opened page keeps its URL
+        let page = Activity::read(&json!({ "method": "item/completed", "params": { "item": { "type": "webSearch", "id": "w2", "query": "",
+            "action": { "type": "openPage", "url": "https://www.iana.org/\u{1b}[31m" } } } })).unwrap();
+        assert_eq!(page.detail, json!({ "query": "", "results": null, "action": { "type": "openPage", "url": "https://www.iana.org/", "pattern": null } }));
         let mcp = Activity::read(&json!({ "method": "item/completed", "params": { "item": { "type": "mcpToolCall", "id": "m1", "status": "completed",
             "server": "s", "tool": "echo", "arguments": { "text": "hi" }, "result": { "content": [{ "type": "text", "text": "echo: hi" }] } } } })).unwrap();
         assert_eq!(mcp.detail["result"], json!(["echo: hi"]));

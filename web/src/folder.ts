@@ -53,6 +53,10 @@ export type Step = {
   files?: FileChange[];
   query?: string;
   urls?: { title: string | null; url: string }[];
+  /** Codex listed its results (a standalone search): else `urls` is not a count of pages */
+  listed?: boolean;
+  /** What the search did: `search`, `openPage` or `findInPage` (with its URL and the text looked for) */
+  action?: { type: string | null; url: string | null; pattern: string | null } | null;
   server?: string;
   tool?: string;
   args?: string | null;
@@ -111,10 +115,14 @@ export function addActivity(rows: Row[], a: ActivityPayload): Row[] {
         break;
       }
       case "webSearch": {
-        const urls = Array.isArray(d.results)
+        // Codex 0.169.0: `results` only from a standalone search (often null); `action` says what was done
+        const listed = Array.isArray(d.results);
+        const urls = listed
           ? (d.results as Record<string, unknown>[]).flatMap((r) => (str(r?.url) ? [{ title: str(r.title), url: str(r.url)! }] : []))
-          : [];
-        next = { ...base, kind: "web", state: stateOf(a.status, a.phase), query: str(d.query) || base.query || "", urls };
+          : (base.urls ?? []);
+        const act = d.action && typeof d.action === "object" ? (d.action as Record<string, unknown>) : null;
+        const action = act ? { type: str(act.type), url: str(act.url), pattern: str(act.pattern) } : (base.action ?? null);
+        next = { ...base, kind: "web", state: stateOf(a.status, a.phase), query: str(d.query) || base.query || "", urls, listed: listed || !!base.listed, action };
         break;
       }
       case "mcpToolCall": {
@@ -166,12 +174,22 @@ export function diffStats(f: FileChange): { add: number; del: number } {
   return { add: lines.filter((l) => l.cls === "d-add").length, del: lines.filter((l) => l.cls === "d-del").length };
 }
 
+/** A path as a line shows it: relative to the chat's folder when it is inside it (mock A), else as it is */
+export function shownPath(path: string, folder: string | null): string {
+  if (!folder) return path;
+  const base = folder.endsWith("/") ? folder : `${folder}/`;
+  return path.startsWith(base) && path.length > base.length ? path.slice(base.length) : path;
+}
+
+const opened = (t: string | null | undefined) => t === "openPage" || t === "open_page";
+const foundIn = (t: string | null | undefined) => t === "findInPage" || t === "find_in_page";
+
 /** The last part of a path, as the line names a file and the chip a folder */
 export const baseName = (path: string) => path.replace(/\/+$/, "").split("/").pop() || path;
 
 /** What one line says: its verb, what it acted on, and the end note (`bad`: the note shows as an error) */
 export type StepView = { verb: string; target: string; meta: string; bad: boolean; add?: number; del?: number };
-export function stepView(s: Step): StepView {
+export function stepView(s: Step, folder: string | null = null): StepView {
   const L = T.step;
   const running = s.state === "running";
   switch (s.kind) {
@@ -185,12 +203,18 @@ export function stepView(s: Step): StepView {
     case "edit":
     case "file": {
       const files = s.files ?? [];
-      const target = files.length === 1 ? files[0].path : L.files(files.length);
+      const target = files.length === 1 ? shownPath(files[0].path, folder) : L.files(files.length);
       const sum = files.map(diffStats).reduce((a, b) => ({ add: a.add + b.add, del: a.del + b.del }), { add: 0, del: 0 });
       return { verb: L.edited, target, meta: "", bad: s.state === "failed" || s.state === "declined", ...sum };
     }
-    case "web":
-      return { verb: running ? L.searching : L.searched, target: s.query ?? "", meta: running ? "" : L.pages((s.urls ?? []).length), bad: false };
+    case "web": {
+      const a = s.action;
+      if (opened(a?.type)) return { verb: running ? L.opening : L.opened, target: a?.url ?? "", meta: "", bad: false };
+      if (foundIn(a?.type)) return { verb: L.foundIn, target: a?.pattern ?? "", meta: "", bad: false };
+      // a count only when Codex listed the results; else nothing (never "0 pages")
+      const n = (s.urls ?? []).length;
+      return { verb: running ? L.searching : L.searched, target: s.query ?? "", meta: running || !s.listed || n === 0 ? "" : L.pages(n), bad: false };
+    }
     case "mcp":
       return { verb: s.server ?? "", target: s.tool ?? "", meta: L.tool[s.state], bad: s.state === "failed" || s.state === "declined" };
   }
@@ -207,7 +231,7 @@ export function hasBody(s: Step): boolean {
     case "file":
       return (s.files ?? []).some((f) => f.diff !== "");
     case "web":
-      return (s.urls ?? []).length > 0;
+      return (s.urls ?? []).length > 0 || (foundIn(s.action?.type) && !!s.action?.url);
     case "mcp":
       return !!s.args || (s.result ?? []).length > 0 || !!s.error;
   }

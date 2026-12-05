@@ -887,7 +887,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
         ) : (
           <div className="col">
             {turns.map((t, i) => (
-              <TurnView key={t.id} turn={t} latest={i === turns.length - 1} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} folder={folderName} focusCard={focusCard} onAnswer={onAnswer} />
+              <TurnView key={t.id} turn={t} latest={i === turns.length - 1} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} folder={folderName} folderPath={folder} focusCard={focusCard} onAnswer={onAnswer} />
             ))}
             {phase === "starting" && <p className="after starting">{restartingText(now - startedAt)}</p>}
             {startError}
@@ -967,13 +967,14 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
 }
 
 /** One turn. Memoized: a piece re-renders only the running turn, not the whole list. */
-const TurnView = memo(function TurnView({ turn: t, latest, now, canAct, onAct, onOpen, folder = "", focusCard = false, onAnswer }: { turn: Turn; latest: boolean; now: number; canAct: boolean; onAct: (t: Turn) => void; onOpen: (url: string) => void; folder?: string; focusCard?: boolean; onAnswer?: (id: number, c: Card, how: CardAnswerHow) => void }) {
+const TurnView = memo(function TurnView({ turn: t, latest, now, canAct, onAct, onOpen, folder = "", folderPath = null, focusCard = false, onAnswer }: { turn: Turn; latest: boolean; now: number; canAct: boolean; onAct: (t: Turn) => void; onOpen: (url: string) => void; folder?: string; folderPath?: string | null; focusCard?: boolean; onAnswer?: (id: number, c: Card, how: CardAnswerHow) => void }) {
   const streaming = t.state === "stream";
   const text = answerText(t.segs); // the reply actions copy Codex's text only, not your steers
   const actions = (t.state === "done" || t.state === "stopped") && text !== "";
   const card = t.cards?.[0];
   let body: React.ReactNode;
-  if (t.state === "waiting" && t.segs.length === 0) body = <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>;
+  // S10: while a card waits, the card is what waits (the status says Needs you): no waiting line under it
+  if (t.state === "waiting" && t.segs.length === 0) body = card ? null : <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>;
   else if (t.state === "unsaved" && t.segs.length === 0) body = <p className="after">{NOT_SAVED}</p>;
   else {
     const blocks = groups(t.segs);
@@ -991,7 +992,7 @@ const TurnView = memo(function TurnView({ turn: t, latest, now, canAct, onAct, o
           ),
         )}
         {streaming && last?.kind !== "answer" && <Markdown text="" streaming onOpen={onOpen} />}
-        {t.state === "waiting" && <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>}
+        {t.state === "waiting" && !card && <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>}
         {t.state === "stopped" && <p className="after">{text.trim() !== "" ? T.stoppedKept : T.stopped}</p>}
         {t.state === "unsaved" && <p className="after">{NOT_SAVED}</p>}
         {t.state === "error" && <ErrorBox kind={t.kind ?? "internal"} used={t.used} canAct={canAct} onAct={() => onAct(t)} />}
@@ -1007,7 +1008,7 @@ const TurnView = memo(function TurnView({ turn: t, latest, now, canAct, onAct, o
         <div className="codex">
           <span className="sr">Codex: </span>
           {/* S10: the steps and the card come before the text (mock A) */}
-          {t.rows && <Steps rows={t.rows} />}
+          {t.rows && <Steps rows={t.rows} folder={folderPath} />}
           {card && <AskCard key={card.nonce} view={cardView(card, folder)} more={t.cards!.length - 1} focus={focusCard} onAnswer={(how) => onAnswer?.(t.id, card, how)} />}
           {body}
         </div>

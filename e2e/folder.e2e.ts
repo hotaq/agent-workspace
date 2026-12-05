@@ -51,6 +51,7 @@ for (const width of [1200, 420]) {
     const steps = page.locator(`${pane} [data-testid=step]`);
     await expect(steps).toHaveCount(2);
     await expect(steps.nth(0)).toHaveAttribute("data-kind", "edit");
+    await expect(steps.nth(0).locator(".tgt")).toHaveText("src/week.ts"); // inside the folder: named from there
     await expect(steps.nth(1)).toHaveAttribute("data-state", "running");
     await expect(steps.nth(1).locator("pre.live")).toHaveText("PASS src/date.test.ts\nRUNS src/report.test.ts");
 

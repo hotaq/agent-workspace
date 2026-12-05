@@ -9,7 +9,7 @@ import { type Api } from "./chat.ts";
 import { T } from "./copy.ts";
 import {
   type ActivityPayload, type Card, type Row, type Step, ACTIVITY, APPROVAL, APPROVAL_CLOSED, MAX_OUT, addActivity, addCard, cardView, decisionOf, diffStats,
-  endSteps, logLine, outputLines, placeFolderChats, refusedText, shownCommand, stepView,
+  endSteps, hasBody, logLine, outputLines, placeFolderChats, refusedText, shownCommand, shownPath, stepView,
 } from "./folder.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -70,6 +70,8 @@ describe("steps (folder.ts)", () => {
     let rows = addActivity([], act_({ item: "f1", kind: "fileChange", phase: "started", status: "inProgress", detail: { changes: [{ path: `${DIR}/x`, kind: "update", diff }] } }));
     rows = addActivity(rows, act_({ item: "f1", kind: "fileChange", phase: "completed", status: "completed", detail: { changes: [{ path: `${DIR}/x`, kind: "update", diff }] } }));
     expect(stepView(step(rows, "f1"))).toMatchObject({ verb: T.step.edited, target: `${DIR}/x`, add: 2, del: 1 });
+    expect(stepView(step(rows, "f1"), DIR).target).toBe("x"); // inside the chat's folder: named from there (mock A)
+    expect([shownPath(`${DIR}/src/week.ts`, DIR), shownPath(`${DIR}-other/a`, DIR), shownPath(DIR, DIR), shownPath("/etc/x", DIR), shownPath("/a", null)]).toEqual(["src/week.ts", `${DIR}-other/a`, DIR, "/etc/x", "/a"]);
     expect(diffStats({ path: "n", kind: "add", diff: "a\nb\n" })).toEqual({ add: 2, del: 0 }); // a new file's diff is its content
     rows = addActivity(rows, act_({ item: "w1", kind: "webSearch", phase: "started", status: null, detail: { query: "", results: [] } }));
     expect(stepView(step(rows, "w1"))).toMatchObject({ verb: T.step.searching, meta: "" });
@@ -81,6 +83,19 @@ describe("steps (folder.ts)", () => {
     rows = addActivity(rows, act_({ item: "m2", kind: "mcpToolCall", phase: "completed", status: "completed", detail: { server: "demo", tool: "echo", arguments: null, result: [], error: "boom" } }));
     expect(step(rows, "m2").state).toBe("failed");
     expect(rows.map((r) => r.row === "step" && r.kind)).toEqual(["edit", "web", "mcp", "mcp"]);
+  });
+
+  test("web search (Codex 0.169.0): no `results` is no count, never \"0 pages\"; an opened page or a search in a page shows its URL", () => {
+    const web = (item: string, detail: Record<string, unknown>) => step(addActivity([], act_({ item, kind: "webSearch", phase: "completed", status: null, detail })), item);
+    const plain = web("w1", { query: "iso week number january", results: null, action: { type: "search", url: null, pattern: null } });
+    expect(stepView(plain)).toMatchObject({ verb: T.step.searched, target: "iso week number january", meta: "" });
+    expect(hasBody(plain)).toBe(false);
+    expect(stepView(web("w2", { query: "x", results: [], action: null })).meta).toBe(""); // listed, but none
+    const page = web("w3", { query: "", results: null, action: { type: "openPage", url: "https://www.iana.org/", pattern: null } });
+    expect(stepView(page)).toMatchObject({ verb: T.step.opened, target: "https://www.iana.org/", meta: "" });
+    const find = web("w4", { query: "", results: null, action: { type: "findInPage", url: "https://www.iana.org/", pattern: "week" } });
+    expect(stepView(find)).toMatchObject({ verb: T.step.foundIn, target: "week" });
+    expect(hasBody(find)).toBe(true);
   });
 
   test("when the turn ends, a step still running ends as it stands (done, or failed after Stop)", () => {
@@ -268,6 +283,7 @@ describe("a folder chat's turn", () => {
     expect(status().textContent).toBe(`Codex · ${T.ask.status}`);
     expect(status().dataset.phase).toBe("needs");
     expect(box().placeholder).toBe(T.ask.placeholder);
+    expect($(".wait")).toBeNull(); // the card is what waits: no "Waiting for reply" under it (Lead, #76)
     await key(window, "Escape");
     expect(tauri.last("chat_approve")).toEqual({ turn: 1, nonce: "n1", decision: "decline" });
     expect(tauri.count("chat_stop")).toBe(0);
@@ -275,6 +291,7 @@ describe("a folder chat's turn", () => {
     expect(lines()).toEqual([["file", "declined", T.step.log.declined, "/Users/x/Projects/shared/ts.json"]]);
     expect(document.activeElement).toBe(box()); // focus was in the card: it goes to the box
     expect(status().dataset.phase).toBe("working");
+    expect($(".wait")!.textContent).toBe(T.waiting(0)); // waiting for the reply again
     await key(window, "Escape"); // no card waits now: Esc is Stop again
     expect(tauri.count("chat_stop")).toBe(1);
   });

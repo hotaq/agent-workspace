@@ -4,15 +4,16 @@
 import { memo, useState } from "react";
 import { T } from "./copy.ts";
 import { Chevron, Glyph, type GlyphName } from "./icons.tsx";
-import { type LogLine, type Row, type Step, type StepKind, diffLines, hasBody, logState, logText, outputLines, stepView } from "./folder.ts";
+import { type LogLine, type Row, type Step, type StepKind, diffLines, hasBody, logState, logText, outputLines, shownPath, stepView } from "./folder.ts";
 
 const KIND_GLYPH: Record<StepKind, GlyphName> = { cmd: "term", file: "file", edit: "file", web: "web", mcp: "plug", blocked: "no" };
 
-export const Steps = memo(function Steps({ rows }: { rows: Row[] }) {
+/** `folder`: the chat's folder (real path): a file inside it is named from there (mock A) */
+export const Steps = memo(function Steps({ rows, folder = null }: { rows: Row[]; folder?: string | null }) {
   if (rows.length === 0) return null;
   return (
     <div className="steps" data-testid="steps">
-      {rows.map((r) => (r.row === "log" ? <Log key={r.id} line={r} /> : <StepLine key={r.id} step={r} />))}
+      {rows.map((r) => (r.row === "log" ? <Log key={r.id} line={r} /> : <StepLine key={r.id} step={r} folder={folder} />))}
     </div>
   );
 });
@@ -31,9 +32,9 @@ function Log({ line }: { line: LogLine }) {
 }
 
 /** A running step is open; a finished one starts closed and opens on click; one that finishes keeps how it was */
-function StepLine({ step }: { step: Step }) {
+function StepLine({ step, folder }: { step: Step; folder: string | null }) {
   const [open, setOpen] = useState(step.state === "running");
-  const v = stepView(step);
+  const v = stepView(step, folder);
   const running = step.state === "running";
   const meta =
     v.add !== undefined ? (
@@ -45,7 +46,7 @@ function StepLine({ step }: { step: Step }) {
     <>
       {running && step.kind === "cmd" ? <span className="spin-s" aria-hidden="true" /> : <Glyph name={KIND_GLYPH[step.kind]} />}
       <span className="verb">{v.verb}</span>
-      <span className="tgt" title={step.kind === "cmd" || step.kind === "blocked" ? step.command : undefined}>{v.target}</span>
+      <span className="tgt" title={step.kind === "cmd" || step.kind === "blocked" ? step.command : step.kind === "edit" && step.files?.length === 1 ? step.files[0].path : undefined}>{v.target}</span>
       {meta}
     </>
   );
@@ -63,12 +64,12 @@ function StepLine({ step }: { step: Step }) {
         {sum}
         <Chevron to="right" />
       </summary>
-      <div className="step-body">{open && <Body step={step} />}</div>
+      <div className="step-body">{open && <Body step={step} folder={folder} />}</div>
     </details>
   );
 }
 
-function Body({ step }: { step: Step }) {
+function Body({ step, folder }: { step: Step; folder: string | null }) {
   const [all, setAll] = useState(false);
   switch (step.kind) {
     case "cmd":
@@ -95,7 +96,7 @@ function Body({ step }: { step: Step }) {
         <>
           {files.map((f, i) => (
             <div className="file" key={i}>
-              {files.length > 1 && <p className="f-path">{f.path}</p>}
+              {files.length > 1 && <p className="f-path" title={f.path}>{shownPath(f.path, folder)}</p>}
               <pre className="diff">
                 {diffLines(f.diff).map((l, j) => (
                   <span key={j} className={l.cls || undefined}>{l.text}{"\n"}</span>
@@ -112,6 +113,7 @@ function Body({ step }: { step: Step }) {
           {(step.urls ?? []).map((u, i) => (
             <li key={i} title={u.title ?? undefined}>{u.url}</li>
           ))}
+          {(step.urls ?? []).length === 0 && step.action?.url && <li>{step.action.url}</li>}
         </ul>
       );
     case "mcp":

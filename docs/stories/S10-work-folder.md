@@ -388,6 +388,9 @@ Setup:
     - Before the first message, the chip's menu moves the chat. The new chat is made first, then the old one is let go, so a refused folder changes nothing.
     - A refused folder shows Rust's reason code (`why`), in words from `copy.ts`.
     - After the first message, or for a saved chat, the folder is plain text. `chat_open` returns `folder`.
+  - **Web search** (Codex 0.169.0 schema): `results` comes only from a standalone search and is often null, so the line shows a page count only when Codex listed results (never "0 pages"). `action` says what was done: Opened <url>, or Searched a page for <text> with the URL in the line's body.
+  - **Paths:** a file inside the chat's folder is named from the folder (`src/week.ts`, mock A), with the full path as the tooltip. Files outside it, on the cards and their lines, keep the full path.
+  - **Waiting line:** while a card waits, no "Waiting for reply" shows under it; once the card is answered, the waiting line comes back with the real time.
   - **Steps:** one line per item (`data-kind`, `data-state`), using native `<details>`. A running step is open, and a finished one starts closed. A command shows its last 4 lines and "Show all N lines". Its output is capped at 256 KiB, and a body is drawn only while open.
   - **Card:**
     - Decline comes first and gets focus (not while you are typing). Esc declines it; with no card, Esc is Stop.

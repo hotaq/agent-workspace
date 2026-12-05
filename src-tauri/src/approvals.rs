@@ -201,7 +201,7 @@ pub struct Approvals {
 
 /// A new card nonce: 128 random bits from the system, as hex; `None` if the system gives none (then the request is
 /// declined)
-fn nonce() -> Option<String> {
+pub(crate) fn nonce() -> Option<String> {
     use std::io::Read;
     let mut bytes = [0u8; 16];
     std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).ok()?;

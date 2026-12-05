@@ -309,7 +309,7 @@ fn thread_start_params(folder: &Path, notes: &str) -> Value {
 
 /// What a folder chat is always told first: the time and the S10 rules
 pub fn folder_preamble() -> String {
-    format!("The current time is {} UTC. {INSTRUCTIONS}", utc_now())
+    format!("The current time is {} UTC. {INSTRUCTIONS}\n{}", utc_now(), crate::suggest::INSTRUCTION)
 }
 
 /// `thread/resume` of a folder chat: the same settings again, no instructions (they are kept from the start)

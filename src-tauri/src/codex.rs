@@ -964,7 +964,7 @@ fn thread_start_params(cwd: &Path, ephemeral: bool, notes: &str) -> Value {
 /// What a text-only chat is always told first: Codex has no tools here, so it can only know the time if we tell it
 pub fn text_preamble() -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    format!("The current time is {} UTC.", utc(now))
+    format!("The current time is {} UTC.\n{}", utc(now), crate::suggest::INSTRUCTION)
 }
 
 /// Unix seconds → "2026-12-02 10:05" (UTC), days-to-date from Howard Hinnant's `civil_from_days`
@@ -1928,7 +1928,8 @@ fn history_turn(turn: &Value) -> HistoryTurn {
                 let text: Vec<&str> = item["content"].as_array().into_iter().flatten().filter_map(|c| (c["type"] == "text").then(|| c["text"].as_str()).flatten()).collect();
                 (if items.iter().any(|i: &HistoryItem| i.kind == "user") { "steer" } else { "user" }, text.join("\n"))
             }
-            Some("agentMessage") => ("answer", item["text"].as_str().unwrap_or("").to_owned()),
+            // S11: a saved answer is shown without its suggestion block, and its suggestions are not offered again
+            Some("agentMessage") => ("answer", crate::suggest::split(item["text"].as_str().unwrap_or("")).0),
             // S10: the same reader as the live events, as if the item had just completed (plain text, cut)
             Some("commandExecution" | "fileChange" | "webSearch" | "mcpToolCall") => {
                 if let Some(step) = crate::workspace::Activity::read(&json!({ "method": "item/completed", "params": { "item": item } })) {

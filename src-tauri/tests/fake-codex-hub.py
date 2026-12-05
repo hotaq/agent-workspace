@@ -18,7 +18,7 @@ A turn's text picks its behaviour: "slow" runs until turn/interrupt (at most 10 
 and completes 2 s after it started (a steer keeps it going), "stay" is "slow" that a steer keeps going, "brief" is "late" in 0.6 s, "mute" never answers turn/start (nothing saved), "hush"
 saves the thread and its turn but never answers turn/start; a steer with "unseen" is taken but never shown in the turn
 (the process answers nothing more for that request), "crash" kills the process after
-two pieces; anything else answers in 5 pieces. Several turns run at once and their pieces are sent round robin.
+two pieces; "say:<a>|<b>|…" answers exactly "<a><b>…", one piece each (no other word in it counts); anything else answers in 5 pieces. Several turns run at once and their pieces are sent round robin.
 
 FAKE_MODE: ok | unsafe_resume (resume answers approval "on-request") | list_fail (page 2 of thread/list fails) |
 list_slow (pages after the first answer after 8 s) | start_slow (initialize answers after 3 s).
@@ -158,13 +158,16 @@ def tick():
             if time.monotonic() < r["slow_until"]:
                 piece(tid, r, "tick ")
                 continue
-        elif r["left"] > 0:
+        elif r.get("say"):
+            piece(tid, r, r["say"].pop(0))
+            continue
+        elif r["say"] is None and r["left"] > 0:
             r["left"] -= 1
             piece(tid, r, f"w{5 - r['left']} ")
             if r["crash"] and r["left"] <= 3:
                 os._exit(9)
             continue
-        text = r["text"].strip()
+        text = r["text"] if r["say"] is not None else r["text"].strip()
         tr["items"].append({"type": "agentMessage", "text": text})
         event(tid, {"method": "item/completed", "params": {"threadId": tid, "turnId": tr["id"], "completedAtMs": 0,
                                                      "item": {"type": "agentMessage", "id": r["item"], "text": text}}})
@@ -290,7 +293,13 @@ def handle(req):
             event(tid, {"method": "item/started", "params": {"threadId": tid, "turnId": r["turn"]["id"], "startedAtMs": 0, "item": {
                 "type": "userMessage", "id": f"{r['turn']['id']}-i{k}", "content": [{"type": "text", "text": text}], "clientId": None}}})
             return
-        if "mute" in text:
+        say = text.split("|") if text.startswith("say:") else None
+        if say:
+            say[0] = say[0][4:]
+            text_flags = ""
+        else:
+            text_flags = text
+        if "mute" in text_flags:
             return  # no reply, no events, nothing saved
         if not t["turns"]:
             t["preview"] = text
@@ -299,13 +308,14 @@ def handle(req):
         tr = {"id": f"{tid[:8]}-u{n}", "status": "inProgress", "items": [{"type": "userMessage", "text": text}]}
         t["turns"].append(tr)
         save()
-        if "hush" in text:
+        if "hush" in text_flags:
             return  # saved (with its turn, as Codex does before it answers), then no reply and no events
         reply(req, {"turn": {"id": tr["id"], "status": "inProgress", "items": []}})
         send({"method": "turn/started", "params": {"threadId": tid, "turn": {"id": tr["id"], "status": "inProgress", "items": []}}})
         send({"method": "item/started", "params": {"threadId": tid, "turnId": tr["id"], "startedAtMs": 0, "item": {
             "type": "userMessage", "id": f"{tr['id']}-i0", "content": [{"type": "text", "text": text}], "clientId": None}}})
-        running[tid] = {"turn": tr, "left": 5, "text": "", "item": f"{tr['id']}-m",
+        text = text_flags
+        running[tid] = {"turn": tr, "left": 5, "text": "", "item": f"{tr['id']}-m", "say": say,
                         "slow_until": time.monotonic() + (20 if "numb" in text else 2 if "late" in text else 0.6 if "brief" in text else 10) if any(w in text for w in ("slow", "deaf", "numb", "late", "stay", "brief")) else None,
                         "crash": "crash" in text, "deaf": "deaf" in text, "numb": any(w in text for w in ("numb", "late", "brief")), "keep": any(w in text for w in ("late", "stay", "brief"))}
     elif method == "turn/interrupt":

@@ -5,6 +5,7 @@ pub mod codex;
 mod codex_launch;
 pub mod folder;
 pub mod memory;
+pub mod suggest;
 pub mod workspace;
 #[cfg(test)]
 mod testkit;
@@ -66,7 +67,9 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             memory::memory_edit,
             memory::memory_delete,
             memory::memory_restore,
-            memory::memory_preview
+            memory::memory_preview,
+            chat::memory_suggestion_save,
+            chat::memory_suggestion_dismiss
         ])
 }
 

@@ -304,9 +304,9 @@ Setup:
 - [x] Security review passes on both engine PRs. [Engine 2a (#72)](https://github.com/hotaq/agent-workspace/pull/72) · [Engine 2b (#75)](https://github.com/hotaq/agent-workspace/pull/75)
 
 ## Open follow-ups
-- The MCP chip can show a stale status during the first turn after Codex restarts. It refreshes at turn end or after an MCP card closes.
+- Fixed in S12: the MCP chip asks again when a replacement folder process is ready, while its first turn is still running. The existing turn-end and card-close refreshes still apply.
 - The reported ~60 s first folder-chat start after a reboot was not measured. The 3.2 → 1.7 s result is for a warm start with one MCP server.
-- A Blocked line for a refusal without a card appears live only. It does not return on reopen because Codex keeps no item for that refusal.
+- A Blocked line for a refusal without a card appears live only. Codex keeps no matching item. Restoring it needs a bounded private history keyed by the persistent Codex turn ID, so it remains live-only in S12.
 
 ## PRs (FLOW 6E, by layer)
 1. Probe + results in this story (Dev 2). Docs: CI + Engineering Lead.

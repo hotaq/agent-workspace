@@ -331,10 +331,9 @@ pre.diff .d-at { color: var(--ink-2); }
 .ask-card .why q { quotes: "“" "”"; }
 .ask-btns { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .ask-card .act { min-height: var(--control-small); padding: 0 calc(var(--s2) + 1px); border: 1px solid var(--primary-ring); box-shadow: none; } /* owner: 28 px like a chip, 10 px sides with the border */
-/* owner: the Decline that the card focuses by itself shows no ring until a key is pressed (AskCard sets data-ring:
-   off when it focuses it, on at the first key; WebKit counts a focus set by code after Enter as focus-visible) */
-.ask-card .act[data-ring="off"]:focus-visible { outline: none; }
-.ask-card .act[data-ring="on"]:focus { outline: var(--ring) solid var(--focus); outline-offset: var(--ring); }
+/* Keep the default button focused. WebKit may count code-set focus as focus-visible before the user uses a key. */
+.act[data-ring="off"]:focus-visible { outline: none; }
+.act[data-ring="on"]:focus { outline: var(--ring) solid var(--focus); outline-offset: var(--ring); }
 .act.quiet { background: transparent; color: var(--ink); border-color: var(--edge); }
 .act.quiet:hover { background: var(--hover-strong); }
 .ask-card > p:is(.ask-note, .ask-more) { margin: var(--s3) 0 0; font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); } /* beats .codex p:last-child (the card sits in .codex) */
@@ -356,3 +355,47 @@ pre.diff .d-at { color: var(--ink-2); }
 .mcp-state[data-status="starting"] { color: var(--ink-2); } /* right after the chat starts; the list refreshes until it settles */
 .mcp-sum.wait { color: var(--ink-2); } /* "K starting": not a problem yet, so not ink and never red */
 .mcp-list p.mcp-note { margin: var(--s1) 0 0; padding: var(--s1) var(--s2) 0; border-top: 1px solid var(--rule); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+
+/* ── S12 Manage chats, direction A (owner pick 2026-12-05; Shared/Transfers/s12-manage-chats) ── */
+
+/* a row with its own actions: the row button and, beside it (not inside: no nested buttons), the ⋯ button */
+.chats li { position: relative; }
+.row-more { position: absolute; top: calc((var(--control) - var(--control-small)) / 2); right: var(--s1); opacity: 0; transition: opacity var(--t-fast) var(--ease-out); }
+.chats li:is(:hover, :focus-within) .row-more, .chats li:has(.row[aria-current="true"]) .row-more, .row-more[aria-expanded="true"] { opacity: 1; }
+.chats li:has(.row-more) .row { padding-right: calc(var(--control-small) + var(--s2)); } /* the name fades before the ⋯ */
+/* where the ⋯ shows, it takes the mark's place */
+.chats li:is(:hover, :focus-within) .row .end, .chats li:has(.row[aria-current="true"]) .row .end, .chats li:has(.row-more[aria-expanded="true"]) .row .end { visibility: hidden; }
+
+/* its menu: the app's ⋯ menu, under the row at its right; Delete… is the only red item */
+.row-menu { top: calc(var(--control) + var(--s1)); left: auto; right: var(--s1); }
+.mi.bad { color: var(--err); }
+.mi:disabled { color: var(--ink-2); cursor: not-allowed; }
+.mi:disabled:hover { background: transparent; }
+.mi .key { margin-left: auto; color: var(--ink-2); font-size: var(--text-small); }
+
+/* rename in place: the row becomes the app's text field (a lighter 1 px line, no ring) */
+.rename { width: 100%; height: var(--control); padding: calc(2 * var(--nudge)) var(--s3) 0; border: 0; border-radius: var(--r-action); background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--field-focus); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); outline: none; }
+.rename-hint { margin: var(--s1) var(--s3) 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+
+/* Delete confirmation takes up space below its row so the list can scroll to both buttons. */
+.row-menu.confirm { position: relative; inset: auto; margin: var(--s1); padding: var(--s3); }
+.confirm h4 { margin: 0 0 var(--s1); font: var(--w-bold) var(--text-ui) / var(--lh-1) var(--font-ui); color: var(--ink); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.confirm p { margin: 0 0 var(--s3); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.confirm .btns { display: flex; justify-content: flex-end; gap: var(--s2); }
+.confirm .act { min-height: var(--control-small); padding: 0 var(--s3); }
+.act.quiet { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--edge); }
+.act.danger { background: transparent; color: var(--err); box-shadow: inset 0 0 0 1px var(--err); }
+.act:is(.quiet, .danger):hover { background: var(--hover-strong); }
+
+/* the archived chats: one quiet row at the end of the list; their view has "‹ Archived" in the top row */
+.row.archived-row { gap: 0; margin-top: var(--s2); color: var(--ink-2); }
+.row.archived-row .title { flex: none; } /* "Archived · N" reads as one label */
+.row.archived-row .n { white-space: pre; }
+.chats-top .back { margin-right: auto; height: var(--control-small); display: inline-flex; align-items: center; gap: var(--s1); padding: 0 var(--s2); border-radius: var(--r-s); background: transparent; color: var(--ink); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); }
+.chats-top .back:hover { background: var(--hover); }
+.chats-top .back .chev { transform: rotate(180deg); }
+
+/* a failed action: a red note under its row, with a quiet Try again */
+.row-err { margin: var(--s1) var(--s3) var(--s2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--err); }
+.row-err p { margin: 0 0 var(--s1); }
+.row-err .act { min-height: var(--control-small); padding: 0 var(--s2); background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--edge); }

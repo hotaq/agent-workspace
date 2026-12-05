@@ -136,6 +136,31 @@ export const T = {
     group: { today: "Today", yesterday: "Yesterday", earlier: "Earlier" },
   },
 
+  manage: {
+    more: (title: string) => `More for ${title}`,
+    rename: "Rename",
+    archive: "Archive",
+    unarchive: "Unarchive",
+    delete: "Delete",
+    deleteMenu: "Delete…",
+    cancel: "Cancel",
+    name: "Chat name",
+    renameHint: "Enter saves · Esc cancels",
+    busy: "Stop the reply first",
+    confirm: (title: string) => `Delete “${title}”?`,
+    permanent: "Its messages are deleted for good.",
+    archiveInstead: "To keep them, archive it instead.",
+    archived: "Archived",
+    empty: "No archived chats. Archive one from its ⋯ menu to keep it out of the list.",
+    failed: "Couldn’t load all archived chats.",
+    loading: "Loading archived chats…",
+    badTitle: "Enter a name of up to 512 bytes on one line.",
+    unavailable: "This chat is no longer available.",
+    wait: "Codex didn’t answer.",
+    recordUpdate: "Codex changed the chat, but the app couldn’t save the folder record.",
+    couldNot: (action: string, why: string) => `Couldn’t ${action} it: ${why}`,
+  },
+
   // search (S9)
   search: {
     open: "Search chats",

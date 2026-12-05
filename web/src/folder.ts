@@ -8,6 +8,7 @@ import { T } from "./copy.ts";
 export const ACTIVITY = "chat://activity";
 export const APPROVAL = "chat://approval";
 export const APPROVAL_CLOSED = "chat://approval-closed";
+export const FOLDER_RESTARTED = "chat://folder-restarted";
 
 /** Rust `ActivityPayload` (workspace.rs `Activity`, flattened with the chat and the `chat_send` turn) */
 export type ActivityPayload = {

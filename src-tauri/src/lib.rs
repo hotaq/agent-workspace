@@ -46,6 +46,10 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         .invoke_handler(tauri::generate_handler![
             chat::chat_new,
             chat::chat_list,
+            chat::chat_rename,
+            chat::chat_archive,
+            chat::chat_unarchive,
+            chat::chat_delete,
             chat::chat_open,
             chat::chat_send,
             chat::chat_steer,

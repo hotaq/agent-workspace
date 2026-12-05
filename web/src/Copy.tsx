@@ -26,7 +26,7 @@ const COPY_ICON = (
 );
 const DONE_ICON = <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>;
 const FAILED_ICON = <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
-const MORE_ICON = (
+export const MORE_ICON = (
   <svg viewBox="0 0 16 16" aria-hidden="true">
     <circle cx="3.5" cy="8" r="1.3" fill="currentColor" />
     <circle cx="8" cy="8" r="1.3" fill="currentColor" />

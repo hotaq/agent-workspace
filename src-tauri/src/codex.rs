@@ -1377,12 +1377,13 @@ impl Proc {
 
     /// initialize + version check + initialized + sign-in check
     pub(crate) fn handshake(&self, deadline: Instant) -> Result<(), CodexError> {
-        self.handshake_with(initialize_params(), deadline)
+        self.handshake_with(initialize_params(), deadline, true)
     }
 
     /// [`Proc::handshake`] with other `initialize` params (an S10 folder process opts into the experimental API: its
     /// thread replies report the active permission profile only then)
-    pub(crate) fn handshake_with(&self, params: Value, deadline: Instant) -> Result<(), CodexError> {
+    /// `account`: also check that Codex is signed in (`account/read`: about 1.4 s on the real Codex 0.169.0)
+    pub(crate) fn handshake_with(&self, params: Value, deadline: Instant, account: bool) -> Result<(), CodexError> {
         let init = self.request("initialize", params, deadline)?;
         let agent = init["userAgent"].as_str().ok_or(CodexError::Protocol("initialize without userAgent"))?;
         let found = version_in(agent);
@@ -1390,6 +1391,9 @@ impl Proc {
             return Err(CodexError::WrongVersion { found });
         }
         self.send(&json!({ "method": "initialized" }))?;
+        if !account {
+            return Ok(());
+        }
         let account = self.request("account/read", json!({}), deadline)?;
         if account["account"].is_null() && account["requiresOpenaiAuth"] != json!(false) {
             return Err(CodexError::NotSignedIn);

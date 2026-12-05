@@ -1205,20 +1205,22 @@ impl Workspace {
         let closed = |e| if handle.cancelled() { CodexError::Closed } else { e };
         let dir = WorkDir::new()?;
         let get = |n: &str| std::env::var(n).ok();
-        let start = |mcp: &Mcp| -> Result<Proc, CodexError> {
+        // `again`: the start with the MCP servers: the first start, a moment before, already found Codex signed in
+        // (S10 PR 4: account/read took 1.4 s of each 1.5 s start)
+        let start = |mcp: &Mcp, again: bool| -> Result<Proc, CodexError> {
             let env = folder_env(get, &mcp.env_vars);
             let proc = handle.spawn(|| Proc::spawn_with(&self.program, &dir.0, folder_args(self.guard.deny(), mcp), Some((folder, &env))))?;
-            proc.handshake_with(folder_initialize_params(), deadline)?;
+            proc.handshake_with(folder_initialize_params(), deadline, !again)?;
             Ok(proc)
         };
         let read = |proc: &Proc, cwd: &Path| proc.request("config/read", json!({ "cwd": cwd, "includeLayers": true }), deadline);
-        let mut proc = start(&Mcp::default()).map_err(closed)?;
+        let mut proc = start(&Mcp::default(), false).map_err(closed)?;
         let deny = self.guard.deny();
         let mcp = check_folder_config(&read(&proc, &dir.0).map_err(closed)?, deny, None)?;
         let mut again: Vec<&Path> = vec![folder];
         if !mcp.names.is_empty() || !mcp.tools.is_empty() {
             drop(proc); // stopped before the next one starts
-            proc = start(&mcp).map_err(closed)?;
+            proc = start(&mcp, true).map_err(closed)?;
             again.insert(0, &dir.0);
         }
         for cwd in again {
@@ -1871,6 +1873,8 @@ mod tests {
         let (root, fake) = (Root::new(), FolderFake::new("mcp"));
         let _chat = new_chat(&root.workspace(&fake), &root).unwrap();
         assert_eq!(fake.start_count(), 2);
+        // S10 PR 4: the sign-in is checked once (account/read took 1.4 s of each start on the real Codex)
+        assert_eq!((fake.requests("initialize").len(), fake.requests("account/read").len()), (2, 1));
         assert!(fake.args().contains("mcp_servers.demo.default_tools_approval_mode=\"prompt\""));
         assert!(fake.args().contains("mcp_servers.demo.tools.echo.approval_mode=\"prompt\""), "the tool the user approved asks too");
         assert!(fake.env().contains(&"CARGO_MANIFEST_DIR".to_owned()), "the variable the server declares");

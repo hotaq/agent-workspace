@@ -70,7 +70,7 @@
 
   /* color by role */
   --frame: var(--edge);
-  --focus: var(--ink);
+  --focus: var(--ink-2); /* the 1 px focus line inside the box: light grey, the --sel fill is the main cue (owner, #90) */
   --field-focus: var(--ink-2); /* a focused text field: its 1 px line turns lighter (no ring) */
   --mark-color: var(--ink);
   --err-border: var(--err);

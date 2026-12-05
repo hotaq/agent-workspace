@@ -512,12 +512,13 @@ test("focus is the row highlight plus a 1 px line inside, never outside the box,
   await settle(page, "chat_open", true, { chat: "c-2", loaded: false, turns: [], lastTurn: 0 });
   await expect(row).toHaveAttribute("aria-current", "true");
   await page.mouse.move(600, 600); // not the hover fill
-  // selected + focused: the --sel fill stays and the 1 px --ink line shows inside it
+  // selected + focused: the --sel fill stays and the 1 px light-grey --focus line shows inside it
   await keyFocus(page, row);
   let m = await row.evaluate(insideBox);
   expect([m.visible, m.style, m.out, m.outerShadow]).toEqual([true, "solid", 0, false]);
-  const ink = await page.evaluate(() => { const d = document.createElement("i"); d.style.color = "var(--ink)"; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; });
-  expect(m.line).toBe(ink);
+  const focus = await page.evaluate(() => { const d = document.createElement("i"); d.style.color = "var(--focus)"; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; });
+  expect(m.line).toBe(focus);
+  expect(focus).toBe("rgb(161, 161, 166)"); // --ink-2, not the white --ink
   await expect.poll(() => row.evaluate((e) => getComputedStyle(e).backgroundColor)).toBe("rgb(46, 46, 48)");
   // a row that is not selected gets the same --sel fill when focused
   const other = page.locator('[data-managed-chat="c-1"] button.row');

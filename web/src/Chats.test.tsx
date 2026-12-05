@@ -13,6 +13,60 @@ import { NO_MATCH, at, click, dom, fakeHub, field, fieldOf, key, many, mountShel
 
 useHarness();
 
+describe("S12 saved chat management", () => {
+  test("⌘⌫ opens the named confirm, Enter cancels by default and the confirmed delete focuses the neighbor", async () => {
+    const screen = await shell([row("a", 0, "One chat"), row("b", 1, "Next chat")]);
+    const a = screen.rowOf("One chat")!;
+    a.focus();
+    await key(a, { key: "Backspace", metaKey: true });
+    const dialog = screen.$('[role="alertdialog"]')!;
+    const [cancel, remove] = dialog.querySelectorAll("button");
+    expect(dialog.textContent).toContain("One chat");
+    expect(document.activeElement).toBe(cancel);
+    await key(cancel, { key: "Enter" });
+    expect(screen.hub.count("chat_delete")).toBe(0);
+    expect(document.activeElement).toBe(a);
+
+    await key(a, { key: "Backspace", metaKey: true });
+    const [cancelAgain, removeAgain] = screen.$('[role="alertdialog"]')!.querySelectorAll("button");
+    await key(cancelAgain, { key: "Tab" });
+    expect(document.activeElement).toBe(removeAgain);
+    await click(removeAgain);
+    expect(screen.hub.calls.at(-1)).toEqual(["chat_delete", { chat: "a", archived: false }]);
+    await screen.hub.resolve("chat_delete", "a");
+    expect(screen.rowOf("One chat")).toBeNull();
+    expect(document.activeElement).toBe(screen.rowOf("Next chat"));
+    expect(remove.textContent).toBe("Delete");
+  });
+
+  test("F2 renames the open chat, then Archive and Unarchive move the row between lists", async () => {
+    const screen = await shell([row("a", 0, "Old name")]);
+    const a = screen.rowOf("Old name")!;
+    await click(a);
+    await screen.hub.resolve("chat_open", "a");
+    await key(a, { key: "F2" });
+    const rename = screen.$<HTMLInputElement>("input.rename")!;
+    expect(document.activeElement).toBe(rename);
+    await typeIn(rename, "New name");
+    await key(rename, { key: "Enter" });
+    await screen.hub.resolve("chat_rename", "a", "New name");
+    expect(screen.rowOf("New name")?.getAttribute("aria-current")).toBe("true");
+    await click(screen.$(".row-more"));
+    await click([...screen.host.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent === "Archive") ?? null);
+    await screen.hub.resolve("chat_archive", "a");
+    expect(screen.rowOf("New name")).toBeNull();
+    expect(screen.pane("a")).toBeNull();
+    await click(screen.$(".archived-row"));
+    expect(screen.rowOf("New name")).not.toBeNull();
+    await click(screen.$(".row-more"));
+    await click([...screen.host.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent === "Unarchive") ?? null);
+    await screen.hub.resolve("chat_unarchive", "a");
+    expect(screen.rowOf("New name")).toBeNull();
+    await click(screen.$(".back"));
+    expect(screen.rowOf("New name")).not.toBeNull();
+  });
+});
+
 describe("the list", () => {
   test("launch: the list and a new empty chat; nothing is resumed; the new chat is the ✎ row, current", async () => {
     const hub = fakeHub();

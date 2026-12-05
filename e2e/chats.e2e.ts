@@ -2,7 +2,7 @@
 // 1200 px and the drawer at 420 px. Rows are at least 32 px high (compact sizes: 32 px targets on a Mac with a mouse, Engineering Lead, S9), the chat column stays at most 680 px, and a closed
 // drawer never covers the text box.
 import { expect, type Page, test } from "@playwright/test";
-import { fakeTauri, settle } from "./fake-tauri.ts";
+import { argsOf, fakeTauri, settle } from "./fake-tauri.ts";
 
 const now = Math.floor(Date.now() / 1000);
 const ROWS = [
@@ -20,6 +20,33 @@ async function open(page: Page, width: number) {
   await expect(page.locator("section.pane:not([hidden]) textarea")).toBeEnabled();
 }
 const box = (page: Page) => page.locator("section.pane:not([hidden]) .box");
+
+test("420 px: Delete confirm owns Escape and Tab, and Enter on Cancel keeps the chat", async ({ page }) => {
+  await open(page, 420);
+  await page.getByRole("button", { name: /show sidebar/i }).click();
+  const row = page.locator('[data-managed-chat="c-1"] button.row');
+  await row.focus();
+  await page.keyboard.press("Meta+Backspace");
+  const confirm = page.getByRole("alertdialog", { name: /Delete/ });
+  const cancel = confirm.getByRole("button", { name: "Cancel" });
+  const remove = confirm.getByRole("button", { name: "Delete", exact: true });
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(confirm).toHaveCount(0);
+  await expect(row).toBeFocused();
+  await page.keyboard.press("Meta+Backspace");
+  await page.keyboard.press("Escape");
+  await expect(confirm).toHaveCount(0);
+  await expect(row).toBeFocused(); // Esc canceled the confirm and left the drawer open.
+  await page.keyboard.press("Meta+Backspace");
+  await page.keyboard.press("Tab");
+  await expect(remove).toBeFocused();
+  await page.keyboard.press("Enter");
+  expect(await argsOf(page, "chat_delete")).toEqual({ chat: "c-1", archived: false });
+  await settle(page, "chat_delete", true);
+  await expect(row).toHaveCount(0);
+  await expect(page.locator('[data-managed-chat="c-2"] button.row')).toBeFocused();
+});
 
 /** The header's icon buttons keep room for the whole focus ring (width + offset = 2 × --ring) inside the window (Tester, #56) */
 async function ringsFit(page: Page) {

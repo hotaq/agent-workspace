@@ -29,6 +29,9 @@ export function fakeHub() {
   let made = 0;
   const api: Api = {
     invoke: <T,>(cmd: string, args?: Record<string, unknown>) => {
+      if (args?.archived === true && (cmd === "chat_list" || cmd === "chat_folders")) {
+        return Promise.resolve({ chats: [], next: null, partial: false } as T);
+      }
       calls.push([cmd, args]);
       if (cmd === "chat_release" || cmd === "chat_close") return Promise.resolve(undefined as T);
       let turn: number | undefined;
@@ -111,7 +114,7 @@ export function dom(host: HTMLElement) {
   /** Saved chats' rows (not the bottom bar's ✎ New chat row) */
   const rowsShown = () => [...host.querySelectorAll<HTMLButtonElement>("nav section button.row")];
   /** Every row button, ✎ New chat included (NEW_ROW) */
-  const allRows = () => [...host.querySelectorAll<HTMLButtonElement>("nav button.row")];
+  const allRows = () => [...host.querySelectorAll<HTMLButtonElement>("nav button.row:not(.archived-row)")];
   const rowOf = (title: string) => allRows().find((b) => b.querySelector(".title")?.textContent === title) ?? null;
   const pane = (chat?: string) => (chat === undefined ? $("section.pane:not([hidden])") : $(`section.pane[data-chat="${chat}"]`));
   const boxOf = (chat?: string) => pane(chat)!.querySelector("textarea")!;

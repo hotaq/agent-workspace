@@ -1155,6 +1155,70 @@ mod tests {
     }
 
     #[test]
+    fn manage_saved_text_chats_renames_archives_and_deletes() {
+        let fake = HubFake::new("ok", (1, 0), &[]);
+        let t = TestApp::new(&fake.program());
+        let archived = t.new_chat();
+        t.call("chat_send", json!({ "chat": archived, "text": "Original title" })).unwrap();
+        assert_eq!(t.call("chat_rename", json!({ "chat": archived, "name": "  Renamed  " })).unwrap(), "Renamed");
+        assert_eq!(t.call("chat_list", json!({})).unwrap()["chats"][0]["title"], "Renamed");
+        t.call("chat_archive", json!({ "chat": archived })).unwrap();
+        fake.wait_for_method("thread/unsubscribe");
+        assert_eq!(t.call("chat_send", json!({ "chat": archived, "text": "gone" })).unwrap_err()["kind"], "not_open");
+        assert_eq!(t.call("chat_open", json!({ "chat": archived })).unwrap_err()["kind"], "not_ours");
+        assert_eq!(fake.store()[&archived]["name"], "Renamed");
+        assert_eq!(fake.store()[&archived]["archived"], true);
+        let closed = hub_seed_id(0);
+        t.call("chat_delete", json!({ "chat": closed })).unwrap();
+        assert!(fake.store()[&closed].is_null());
+        assert_eq!(t.call("chat_list", json!({})).unwrap()["chats"], json!([]));
+    }
+
+    #[test]
+    fn manage_rejects_unowned_bad_unsaved_and_busy_chats_before_the_rpc() {
+        let fake = HubFake::new("ok", (0, 1), &[]);
+        let t = TestApp::new(&fake.program());
+        let draft = t.new_chat();
+        assert_eq!(t.call("chat_delete", json!({ "chat": "../chat" })).unwrap_err()["kind"], "bad_id");
+        assert_eq!(t.call("chat_delete", json!({ "chat": hub_seed_id(0) })).unwrap_err()["kind"], "not_ours");
+        assert_eq!(t.call("chat_rename", json!({ "chat": draft, "name": " \n " })).unwrap_err()["kind"], "bad_title");
+        assert_eq!(t.call("chat_archive", json!({ "chat": draft })).unwrap_err()["kind"], "missing");
+        let running = t.send_in_background(&draft, "stay");
+        wait_for(&t.events, |events| events.iter().any(|(name, _)| *name == PIECE));
+        assert_eq!(t.call("chat_archive", json!({ "chat": draft })).unwrap_err()["kind"], "busy");
+        t.call("chat_stop", json!({ "chat": draft })).unwrap();
+        assert_eq!(running.join().unwrap().unwrap_err()["kind"], "stopped");
+        assert!(!fake.methods().iter().any(|m| matches!(m.as_str(), "thread/archive" | "thread/delete" | "thread/name/set")));
+    }
+
+    #[test]
+    fn manage_folder_uses_its_open_process_and_keeps_record_on_rpc_failure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let hub = HubFake::new("ok", (0, 0), &[]);
+        let folder = crate::testkit::FolderFake::new("ok");
+        let t = TestApp::folder(&hub.program(), &folder.program(), SHORT);
+        let new = t.call("chat_new", json!({ "folder": t.project() })).unwrap();
+        let chat = new["chat"].as_str().unwrap();
+        t.call("chat_send", json!({ "chat": chat, "text": "hello" })).unwrap();
+        let data = t.data.join("folder-chats");
+        let record = data.join("record.json");
+        let original = std::fs::read(&record).unwrap();
+        assert_eq!(t.call("chat_archive", json!({ "chat": chat })).unwrap_err()["kind"], "rpc");
+        assert_eq!(std::fs::read(&record).unwrap(), original);
+        assert_eq!(t.call("chat_open", json!({ "chat": chat })).unwrap()["loaded"], true);
+        t.call("chat_delete", json!({ "chat": chat })).unwrap();
+        assert_eq!(folder.requests("thread/delete")[0]["threadId"], chat);
+        assert_eq!(folder.requests("thread/archive")[0]["threadId"], chat);
+        let saved: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+        assert_eq!(saved["chats"], json!([]));
+        assert_eq!(std::fs::metadata(data).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::metadata(record).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(t.call("chat_send", json!({ "chat": chat, "text": "gone" })).unwrap_err()["kind"], "not_open");
+        folder.assert_none_running();
+    }
+
+    #[test]
     fn two_chats_answer_at_once_and_every_event_names_its_chat() {
         let fake = HubFake::new("ok", (0, 0), &[]);
         let t = TestApp::new(&fake.program());

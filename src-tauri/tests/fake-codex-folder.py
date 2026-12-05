@@ -363,6 +363,14 @@ while True:
         reply(req, {"data": data, "nextCursor": cursor})
     elif method == "thread/turns/list":
         reply(req, {"data": [], "nextCursor": None})
+    elif method == "thread/read":
+        tid = p["threadId"]
+        reply(req, {"thread": {"id": tid, "cwd": threads[tid]}})
+    elif method == "thread/archive":
+        send({"id": req["id"], "error": {"code": -32603, "message": "archive failed"}})
+    elif method == "thread/delete":
+        del threads[p["threadId"]]
+        reply(req, {})
     elif method in ("turn/interrupt", "thread/unsubscribe"):
         reply(req, {})
     elif "id" in req and method:

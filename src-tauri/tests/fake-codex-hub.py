@@ -113,7 +113,7 @@ def now():
 
 def meta(t):
     return {"id": t["id"], "cwd": t["cwd"], "createdAt": t["createdAt"], "updatedAt": t["updatedAt"],
-            "preview": t["preview"], "name": None, "ephemeral": False, "source": "vscode",
+            "preview": t["preview"], "name": t.get("name"), "ephemeral": False, "source": "vscode",
             "status": {"type": "idle" if t["id"] in loaded else "notLoaded"}, "turns": []}
 
 
@@ -221,10 +221,26 @@ def handle(req):
             return error(req, -32603, "list failed")
         if mode == "list_slow" and p.get("cursor"):
             time.sleep(8)
-        items = sorted((t for t in saved.values() if not t["missing"] and (cwds is None or t["cwd"] in cwds)),
+        items = sorted((t for t in saved.values() if not t["missing"] and (cwds is None or t["cwd"] in cwds)
+                        and t.get("archived", False) == p.get("archived", False)),
                        key=lambda t: t["createdAt"], reverse=True)
         rest, nxt = page(items, p.get("cursor"), p.get("limit"))
         reply(req, {"data": [meta(t) for t in rest], "nextCursor": nxt})
+    elif method in ("thread/read", "thread/name/set", "thread/archive", "thread/delete"):
+        tid = p.get("threadId")
+        t = saved.get(tid)
+        if t is None or t["missing"]:
+            return error(req, -32600, "thread not found")
+        if method == "thread/read":
+            return reply(req, {"thread": meta(t)})
+        if method == "thread/name/set":
+            t["name"] = p["name"]
+        elif method == "thread/archive":
+            t["archived"] = True
+        else:
+            del saved[tid]
+        save()
+        reply(req, {})
     elif method == "thread/resume":
         t = saved.get(p.get("threadId"))
         if t is None or t["missing"]:

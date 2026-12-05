@@ -306,17 +306,20 @@ pre.diff .d-at { color: var(--ink-2); }
 .lines:hover { background: var(--hover-strong); color: var(--ink); }
 
 /* Allow / Decline: a card in the chat (fades in, --t-move); the raw request first, Codex's reason only as a quote */
-.ask-card { margin: 0 0 var(--gap-answer); padding: var(--s3) var(--s4); border-radius: var(--r-m); background: var(--bg); box-shadow: inset 0 0 0 1px var(--edge); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); animation: fade var(--t-move) var(--ease-out); }
+/* The card's outlines are borders, not inset box-shadows: on Linux WebKit (CI) an inset shadow on a fading card cost
+   164-302 ms for its first frame, a border 41-61 ms (Optimize, #76). Paddings are 1px less so every size stays the same. */
+.ask-card { margin: 0 0 var(--gap-answer); padding: calc(var(--s3) - 1px) calc(var(--s4) - 1px); border-radius: var(--r-m); background: var(--bg); border: 1px solid var(--edge); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); animation: fade var(--t-move) var(--ease-out); }
 .ask-card h2 { display: flex; align-items: center; gap: var(--s2); margin: 0 0 var(--s2); font: var(--w-bold) var(--text) / var(--lh-1) var(--font-ui); }
 .ask-card dl { display: grid; grid-template-columns: auto 1fr; gap: var(--s1) var(--s3); margin: 0 0 var(--s2); }
 .ask-row { display: contents; }
 .ask-card dt { color: var(--ink-2); }
 .ask-card dd { margin: 0; min-width: 0; font-family: var(--font-mono); font-size: var(--text-code); overflow-wrap: anywhere; }
-.ask-raw { margin: 0 0 var(--s2); padding: var(--s2) var(--s3); border-radius: var(--r-s); box-shadow: inset 0 0 0 1px var(--rule); }
+.ask-raw { margin: 0 0 var(--s2); padding: calc(var(--s2) - 1px) calc(var(--s3) - 1px); border-radius: var(--r-s); border: 1px solid var(--rule); }
 .ask-raw pre { color: var(--ink); }
 .ask-card .why { margin: 0 0 var(--s3); color: var(--ink-2); }
 .ask-card .why q { quotes: "“" "”"; }
 .ask-btns { display: flex; flex-wrap: wrap; gap: var(--s2); }
-.act.quiet { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--edge); }
+.ask-card .act { padding: 0 calc(var(--s3) - 1px); border: 1px solid var(--primary-ring); box-shadow: none; }
+.act.quiet { background: transparent; color: var(--ink); border-color: var(--edge); }
 .act.quiet:hover { background: var(--hover-strong); }
 .ask-card > p:is(.ask-note, .ask-more) { margin: var(--s3) 0 0; font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); } /* beats .codex p:last-child (the card sits in .codex) */

@@ -62,6 +62,8 @@ export type Step = {
   args?: string | null;
   result?: string[];
   error?: string | null;
+  /** A saved chat's older step: its output or diffs were not kept (Rust keeps the newest 2 MB of a chat's history) */
+  cut?: boolean;
 };
 /** What Rust granted when you allowed (`chat_approve` `granted`): it checks the files again first (rule 3) */
 export type Granted = "all" | "part" | "none";
@@ -112,14 +114,15 @@ export function addActivity(rows: Row[], a: ActivityPayload): Row[] {
         // Rust sends the whole output, or only its last 64 KiB from a line start (`outputCut`): then it is joined to the
         // pieces streamed before, so neither their start nor its last lines are lost (Lead's ruling, #76)
         const out = !ended || whole === null ? base.out : d.outputCut === true ? joinTail(base.out, whole) : whole;
-        next = { ...base, kind: state === "declined" ? "blocked" : "cmd", state, command: str(d.command) ?? base.command ?? "", exit, out: keepTail(out) };
+        const cut = ended && d.outputCut === true && whole === "" && out === "";
+        next = { ...base, kind: state === "declined" ? "blocked" : "cmd", state, command: str(d.command) ?? base.command ?? "", exit, out: keepTail(out), ...(cut && { cut }) };
         break;
       }
       case "fileChange": {
         const files = Array.isArray(d.changes)
           ? (d.changes as Record<string, unknown>[]).map((c) => ({ path: str(c?.path) ?? "", kind: str(c?.kind), diff: str(c?.diff) ?? "" }))
           : [];
-        next = { ...base, kind: "edit", state: stateOf(a.status, a.phase), files: files.length > 0 || !base.files ? files : base.files };
+        next = { ...base, kind: "edit", state: stateOf(a.status, a.phase), files: files.length > 0 || !base.files ? files : base.files, ...(d.diffsCut === true && { cut: true }) };
         break;
       }
       case "webSearch": {
@@ -228,7 +231,8 @@ export function stepView(s: Step, folder: string | null = null): StepView {
       const files = s.files ?? [];
       const target = files.length === 1 ? shownPath(files[0].path, folder) : L.files(files.length);
       const sum = files.map(diffStats).reduce((a, b) => ({ add: a.add + b.add, del: a.del + b.del }), { add: 0, del: 0 });
-      return { verb: L.edited, target, meta: "", bad: s.state === "failed" || s.state === "declined", ...sum };
+      // diffs not kept: no "+0 −0"
+      return { verb: L.edited, target, meta: "", bad: s.state === "failed" || s.state === "declined", ...(!s.cut && sum) };
     }
     case "web": {
       const a = s.action;
@@ -252,7 +256,7 @@ export function hasBody(s: Step): boolean {
       return s.out !== "";
     case "edit":
     case "file":
-      return (s.files ?? []).some((f) => f.diff !== "");
+      return !!s.cut || (s.files ?? []).some((f) => f.diff !== "");
     case "web":
       return (s.urls ?? []).length > 0 || (foundIn(s.action?.type) && !!s.action?.url);
     case "mcp":

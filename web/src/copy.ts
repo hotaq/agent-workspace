@@ -150,6 +150,20 @@ export const T = {
   },
 
   // S10: the work folder (UX/UI mock A, Shared/Transfers/s10-work-folder/, owner pick 2026-12-05)
+  /** S10 PR 4: the chat's MCP servers (UX/UI, Shared/Transfers/s10-mcp-servers) */
+  mcp: {
+    chip: (n: number) => (n === 1 ? "1 MCP server" : `${n} MCP servers`),
+    notConnected: (n: number) => `${n} not connected`,
+    starting: (n: number) => `${n} starting`,
+    list: "MCP servers",
+    listLabel: "MCP servers in this chat",
+    note: "Codex asks you before it uses a tool.",
+    state: { connected: "Connected", signIn: "Needs sign-in", starting: "Starting…", failed: "Failed" },
+    failedName: "MCP servers",
+    failedSum: "couldn’t check",
+    failedTitle: "Codex didn’t list its MCP servers",
+  },
+
   folder: {
     chip: (path: string | null) => `Work folder: ${path ?? "none"}`,
     none: "No folder",
@@ -193,6 +207,8 @@ export const T = {
     showAll: (n: number) => `Show all ${n} lines`,
     showLess: "Show last lines",
     noOutput: "No output",
+    /** A saved chat's older step whose output or diffs were not kept */
+    notKept: "Not kept for older steps",
     /** The line a card leaves behind */
     log: {
       once: "You allowed once",

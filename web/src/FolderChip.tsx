@@ -9,7 +9,7 @@ import { Chevron, Glyph } from "./icons.tsx";
 
 export type FolderPick = { path: string } | "choose" | null;
 
-export function FolderChip({ folder, known, fixed, busy, error, onPick }: {
+export function FolderChip({ folder, known, fixed, busy, error, onPick, after }: {
   /** The chat's folder (real path); null: text only */
   folder: string | null;
   /** The folder the menu offers ("last used"): the chat's, or the one it had before No folder */
@@ -21,6 +21,8 @@ export function FolderChip({ folder, known, fixed, busy, error, onPick }: {
   /** Why the last pick was refused */
   error: string | null;
   onPick: (pick: FolderPick) => void;
+  /** S10 PR 4: what follows the chip on its row (the MCP servers chip) */
+  after?: React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const chip = useRef<HTMLButtonElement>(null);
@@ -48,6 +50,7 @@ export function FolderChip({ folder, known, fixed, busy, error, onPick }: {
           <Glyph name="folder" />
           <span className="name">{baseName(folder)}</span>
         </span>
+        {after}
       </div>
     );
   }
@@ -93,6 +96,7 @@ export function FolderChip({ folder, known, fixed, busy, error, onPick }: {
         <span className="name">{on ? baseName(folder) : F.none}</span>
         <Chevron to="down" />
       </button>
+      {after}
       {open && (
         <div ref={menu} className="menu wide up" role="menu" aria-label={F.menu} onKeyDown={onMenuKey}>
           <div className="menu-label" aria-hidden="true">{F.menuLabel}</div>

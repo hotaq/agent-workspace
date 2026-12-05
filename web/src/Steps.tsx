@@ -83,7 +83,7 @@ function Body({ step, folder }: { step: Step; folder: string | null }) {
     case "blocked": {
       const out = outputLines(step.out);
       const running = step.state === "running";
-      if (out.total === 0) return <p className="res">{T.step.noOutput}</p>;
+      if (out.total === 0) return <p className="res">{step.cut ? T.step.notKept : T.step.noOutput}</p>;
       const more = !running && out.total > out.tail.length;
       return (
         <>
@@ -101,6 +101,7 @@ function Body({ step, folder }: { step: Step; folder: string | null }) {
       const files = (step.files ?? []).filter((f) => f.diff !== "");
       return (
         <>
+          {step.cut && <p className="res">{T.step.notKept}</p>}
           {files.map((f, i) => (
             <div className="file" key={i}>
               {files.length > 1 && <p className="f-path" title={f.path}>{shownPath(f.path, folder)}</p>}

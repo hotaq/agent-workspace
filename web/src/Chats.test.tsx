@@ -1221,7 +1221,7 @@ describe("saved folder chats (S10)", () => {
     const { pane, rowOf } = dom(host);
     await click(pane()!.querySelector("button.folder"));
     await click([...host.querySelectorAll("[role=menuitemradio]")].find((i) => i.textContent!.startsWith(T.folder.none)) ?? null);
-    expect(hub.pending.map((p) => p.cmd)).toEqual(["chat_new"]); // the move waits for Codex
+    expect(hub.pending.map((p) => p.cmd)).toEqual(["chat_mcp_servers", "chat_new"]); // the move waits for Codex (the folder chat asked for its MCP servers when it started)
     await click(rowOf("saved")); // the new chat (nothing sent) leaves the screen meanwhile
     await hub.resolve("chat_new", undefined, { chat: "n2" });
     expect(hub.calls.filter(([c]) => c === "chat_release")).toEqual([["chat_release", { chat: "n1" }], ["chat_release", { chat: "n2" }]]);

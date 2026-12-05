@@ -12,6 +12,7 @@ import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type Clo
 import { Steps } from "./Steps.tsx";
 import { AskCard } from "./AskCard.tsx";
 import { FolderChip, type FolderPick } from "./FolderChip.tsx";
+import { McpChip, useMcpServers } from "./McpChip.tsx";
 
 export type Phase = "starting" | "start_error" | "ready" | "working";
 /** `unsaved`: a saved turn opened again that has no answer (stopped, failed, or Codex stopped) */
@@ -55,7 +56,9 @@ export function fromHistory(turns: HistoryTurn[]): Turn[] {
       it.kind === "steer" ? [{ kind: "steer", key: -++key, text: it.text, pending: false }] : it.kind === "answer" ? [{ kind: "answer", item: `h${i}-${key}`, text: it.text }] : [],
     );
     const answered = segs.some((g) => g.kind === "answer");
-    return { id: i + 1, you: h.items.find((it) => it.kind === "user")?.text ?? "", segs, state: answered ? "done" : "unsaved", sentAt: 0 };
+    // S10: a saved folder chat's steps, read as their live ends were (Tester 7)
+    const rows = h.items.reduce<Row[]>((r, it) => (it.kind === "step" ? addActivity(r, { ...it.step, turn: i + 1 }) : r), []);
+    return { id: i + 1, you: h.items.find((it) => it.kind === "user")?.text ?? "", segs, state: answered ? "done" : "unsaved", sentAt: 0, ...(rows.length > 0 && { rows }) };
   });
 }
 
@@ -135,7 +138,10 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const [knownFolder, setKnownFolder] = useState<string | null>(null);
   const [folderErr, setFolderErr] = useState<string | null>(null);
   const [refolding, setRefolding] = useState(false);
+  /** S10 PR 4: changes when an MCP card closed, so the MCP servers are asked again */
+  const [mcpTick, setMcpTick] = useState(0);
   const refoldingRef = useRef(false);
+  const mcp = useMcpServers(api, folder !== null && (phase === "ready" || phase === "working") && !refolding ? folder : null, mcpTick);
   /** S10: the folder dialog is open (Rust's; one at a time) */
   const choosing = useRef(false);
   const openingRef = useRef(opening);
@@ -537,6 +543,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
       return;
     }
     cardsDone.current.add(p.nonce);
+    if (turnsRef.current.some((t) => t.cards?.some((x) => x.nonce === p.nonce && x.kind === "mcp"))) setMcpTick((n) => n + 1);
     // focus was in the card that waits (the one shown): it goes to the next card, or the box (Tester, #76)
     const at = document.activeElement;
     if (at instanceof HTMLElement && main.current?.contains(at) && at.closest(".ask-card") !== null) refocus.current = true;
@@ -563,7 +570,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
       // Rust checks the files again before it grants them: the line says what it granted (Tester, #76)
       (r) => setLine(turnId, line.id, grantedHow(how, r?.granted)),
       () => setLine(turnId, line.id, closedWhy.current.get(c.nonce) ?? "ended"), // why may come after: onCardClosed
-    );
+    ).finally(() => c.kind === "mcp" && setMcpTick((n) => n + 1));
   };
   /** The line a card left in turn `turnId` says `how` now (no longer pending) */
   const setLine = (turnId: number, id: string, how: LogHow) =>
@@ -959,7 +966,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
           </div>
         )}
         {(folderKnown || (phase === "start_error" && opening === undefined)) && (
-          <FolderChip folder={folder} known={knownFolder} fixed={opening !== undefined || turns.length > 0} busy={refolding} error={folderErr} onPick={pickFolder} />
+          <FolderChip folder={folder} known={knownFolder} fixed={opening !== undefined || turns.length > 0} busy={refolding} error={folderErr} onPick={pickFolder} after={<McpChip list={mcp} />} />
         )}
         <div className={canType ? "box" : "box off"}>
           <label className="sr" htmlFor={`box${uid}`}>{T.boxLabel}</label>

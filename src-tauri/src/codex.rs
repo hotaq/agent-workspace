@@ -1832,8 +1832,9 @@ fn trim_steps(turns: &mut [HistoryTurn], budget: usize) {
             d["output"] = json!("");
             d["outputCut"] = json!(true);
         }
-        for c in d["changes"].as_array_mut().into_iter().flatten() {
-            c["diff"] = json!("");
+        if let Some(changes) = d["changes"].as_array_mut().filter(|c| !c.is_empty()) {
+            changes.iter_mut().for_each(|c| c["diff"] = json!(""));
+            d["diffsCut"] = json!(true);
         }
     }
 }
@@ -2978,12 +2979,16 @@ mod hub_tests {
         let mut turns = vec![
             HistoryTurn { status: "completed".into(), items: vec![step("new", &"n".repeat(60))] },
             HistoryTurn { status: "completed".into(), items: vec![diff("old-diff"), step("old", &"o".repeat(60))] },
+            HistoryTurn { status: "completed".into(), items: vec![diff("oldest-diff")] },
         ];
         trim_steps(&mut turns, 100);
         let d = |t: usize, i: usize| turns[t].items[i].step.as_ref().unwrap().detail.clone();
         assert_eq!((d(0, 0)["output"].as_str().unwrap().len(), d(0, 0)["outputCut"].clone()), (60, json!(false)));
         assert_eq!((d(1, 1)["output"].clone(), d(1, 1)["outputCut"].clone()), (json!(""), json!(true)), "60 + 60 > 100: the older loses its output");
         assert_eq!(d(1, 0)["changes"][0]["diff"], "y".repeat(40), "the diff still fits (60 + 40)");
+        assert_eq!(d(1, 0).get("diffsCut"), None);
+        assert_eq!((d(2, 0)["changes"][0]["diff"].clone(), d(2, 0)["diffsCut"].clone()), (json!(""), json!(true)), "100 + 40 > 100");
+        assert_eq!(d(2, 0)["changes"][0]["path"], "/p/a", "its file is still named");
         assert_eq!(turns[1].items.len(), 2, "every line stays");
     }
 

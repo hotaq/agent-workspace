@@ -1,5 +1,6 @@
 // What the screen needs from Tauri (S3 commands and events) and the copy for each error kind (spec.md 5; words in copy.ts).
 import { type GroupKey, T } from "./copy.ts";
+import type { ActivityPayload } from "./folder.ts";
 
 /** `chat_*` commands reject with this (S3 `ErrorPayload`); `message` is English for logs and never shown.
  *  `turn` is set when it ended a `chat_send`. */
@@ -182,7 +183,8 @@ export function queueLines(a: QueuePart[], b: QueuePart[]): QueuePart[] {
 /** Saved chats (S8) */
 /** `folder`: a saved folder chat's folder (S10, from `chat_folders`) */
 export type ChatRow = { chat: string; title: string; createdAt: number; updatedAt: number; folder?: string };
-export type HistoryTurn = { status: string; items: { kind: "user" | "steer" | "answer"; text: string }[] };
+/** S10: a saved folder chat's steps come back as `step` items, each the activity its live end sent */
+export type HistoryTurn = { status: string; items: ({ kind: "user" | "steer" | "answer"; text: string } | { kind: "step"; text: string; step: Omit<ActivityPayload, "chat" | "turn"> })[] };
 /** `folder`: a folder chat's folder (S10) */
 export type Opened = { chat: string; loaded: boolean; turns: HistoryTurn[]; lastTurn: number; folder?: string };
 export const NOT_SAVED = T.notSaved;

@@ -1080,12 +1080,15 @@ impl FolderRecord {
 
     /// Every recorded folder chat, newest first
     pub fn chats(&self) -> Result<Vec<(String, PathBuf)>, CodexError> {
-        self.list(false)
+        let _l = self.lock.lock().unwrap();
+        Ok(self.read()?.into_iter().rev().filter(|c| !c.archived).map(|c| (c.thread, c.folder)).collect())
     }
 
-    pub(crate) fn list(&self, archived: bool) -> Result<Vec<(String, PathBuf)>, CodexError> {
+    /// The ownership record can lag Codex after a lost reply or failed write.
+    /// The active and archived lists take status from Codex.
+    pub(crate) fn owned(&self) -> Result<Vec<(String, PathBuf)>, CodexError> {
         let _l = self.lock.lock().unwrap();
-        Ok(self.read()?.into_iter().rev().filter(|c| c.archived == archived).map(|c| (c.thread, c.folder)).collect())
+        Ok(self.read()?.into_iter().rev().map(|c| (c.thread, c.folder)).collect())
     }
 
     /// The recorded folder of `thread`
@@ -1223,7 +1226,7 @@ impl Workspace {
         if !valid_id(id) {
             return Err(CodexError::BadId);
         }
-        let recorded = self.record.folder_of(id)?.ok_or(CodexError::NotOurs)?;
+        let (recorded, _) = self.record.location(id)?.ok_or(CodexError::NotOurs)?;
         let folder = self.guard.folder(&recorded).map_err(CodexError::FolderRefused)?;
         if folder != recorded {
             return Err(CodexError::Unsafe("the chat's folder is not the same folder any more"));

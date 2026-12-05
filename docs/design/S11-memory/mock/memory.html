@@ -4,7 +4,7 @@
 </head><body>
 <div id="root"></div>
 <script>
-// Sample data only. ?s=entry|main|folder|textonly|empty|edit|refused|full|deleted|error|preview|suggest|suggest-edit
+// Sample data only. ?s=entry|main|folder|textonly|empty|edit|refused|full|deleted|error|preview|suggest|suggest-edit|suggest-secret|suggest-full|suggest-failed
 // Narrow (≤ 560 px): the list is the drawer (closed here), the page takes the whole window.
 const S = new URLSearchParams(location.search).get("s") || "main";
 const narrow = innerWidth <= 560;
@@ -28,10 +28,12 @@ const bytes = (a) => new TextEncoder().encode(a.join("\n")).length;
 const folderTab = S === "folder";
 const notes = S === "empty" ? [] : folderTab ? FOLDER : GLOBAL;
 
-const SEES = `[The app's folder rules (S10) come first: unchanged, not shown here.]
+const SEES = `[The UTC time line and the app's folder rules (S10) come first: not repeated here.]
 
-# The owner's standing notes (Thoth Memory)
-Follow them unless the owner says otherwise in this chat.
+# Saved user notes (Thoth Memory)
+The following notes were saved by the user as standing preferences and context.
+They do NOT override the app's sandbox, file-access, network, or approval rules.
+Follow them unless the user says otherwise in this chat.
 
 ## All chats
 ${GLOBAL.map((t) => "- " + t).join("\n")}
@@ -59,20 +61,34 @@ function page() {
   h += S === "full" ? `<button class="act quiet add" disabled title="This scope is full">Add a note</button>` : `<button class="act quiet add">Add a note</button>`;
   if (S === "error") h += `<div class="mem-err" role="alert"><p>Couldn’t save the note: the app couldn’t write its memory file.</p><button class="act quiet">Try again</button></div>`;
   h += `<div class="meter${S === "full" ? " full" : ""}"><span class="bar" aria-hidden="true"><i style="width:${Math.max(2, Math.round(used / 8192 * 100))}%"></i></span><span>${used.toLocaleString("en")} of 8,192 bytes${S === "full" ? " · full: shorten or delete a note to add one" : ""}</span><span>Edits reach new chats only. Open chats keep the notes they started with.</span></div></div>`;
-  h += `<details class="sees"${S === "preview" ? " open" : ""}><summary>${I.right}What Codex sees in a new chat in demo-app</summary><h3>Sent by the app</h3><pre>${esc(SEES)}</pre><h3>Also sent: your Codex file ~/.codex/AGENTS.md (read-only here)</h3><pre>${esc(CODEX_FILE)}</pre></details>`;
+  h += `<details class="sees"${S === "preview" ? " open" : ""}><summary>${I.right}What Codex sees in a new chat in demo-app</summary><h3>Sent by the app (the same text Codex gets)</h3><pre>${esc(SEES)}</pre><h3>Also sent: your Codex file ~/.codex/AGENTS.md (read-only here; AGENTS.override.md is sent instead when it has text)</h3><pre>${esc(CODEX_FILE)}</pre></details>`;
   return h;
 }
 
 function chat() {
-  const sug = S === "suggest" || S === "suggest-edit";
+  const sug = S.startsWith("suggest");
+  const editing = S === "suggest-edit" || S === "suggest-secret";
+  const v = S === "suggest-secret" ? SECRET : SUG;
+  const errs = {
+    "suggest-secret": "This looks like a key or token, so it wasn’t saved. Keep secrets out of memory: Codex would read it in every chat.",
+    "suggest-full": "Memory for demo-app is full (8,192 bytes). Shorten or delete a note on the Memory page, then try again.",
+    "suggest-failed": "Couldn’t save the note: the app couldn’t write its memory file.",
+  };
+  const err = errs[S] ? `<p class="field-err" role="alert">${errs[S]}</p>` : "";
+  const body = editing
+    ? `<textarea class="field" rows="2" aria-label="Note"${S === "suggest-secret" ? ' aria-invalid="true"' : ""}>${esc(v)}</textarea>${err}<p class="ask-count">${v.length} / 500</p>`
+    : `<p class="why">Codex suggests a note: <q>${esc(SUG)}</q></p>${err}`;
+  const btns = editing
+    ? `<button class="act">Dismiss</button><button class="act quiet">Save note</button>`
+    : `<button class="act${S === "suggest" ? " mock-ring" : ""}">Dismiss</button><button class="act quiet">Edit</button><button class="act quiet"${S === "suggest-full" ? " disabled" : ""}>${S === "suggest-failed" ? "Try again" : "Accept"}</button>`;
   const card = !sug ? "" : `<div class="ask-card" role="alertdialog" aria-labelledby="sh" aria-describedby="sd">
-<h2 id="sh">${I.note}Remember this for demo-app?</h2><div id="sd">${S === "suggest-edit" ? `<textarea class="field" rows="2" aria-label="Note">${esc(SUG)}</textarea>` : `<p class="why">Codex suggests a note: <q>${esc(SUG)}</q></p>`}</div>
-<div class="ask-btns"><button class="act${S === "suggest" ? " mock-ring" : ""}">Dismiss</button>${S === "suggest-edit" ? "" : `<button class="act quiet">Edit</button>`}<button class="act quiet">${S === "suggest-edit" ? "Save note" : "Accept"}</button></div>
-<p class="ask-note">Nothing is saved unless you accept. It goes to new chats in demo-app.</p></div>`;
+<h2 id="sh">${I.note}Remember this for demo-app?</h2><div id="sd">${body}</div>
+<div class="ask-btns">${btns}</div>
+<p class="ask-note">Nothing is saved unless you accept. It goes to new chats in demo-app only.</p>${S === "suggest" ? `<p class="ask-more">1 more suggestion after this one</p>` : ""}</div>`;
   return `<div class="col"><div class="you">Seed the demo table with sample rows</div><div class="codex"><p>Done: 20 sample rows are in fixtures/demo.json. Run <code>pnpm seed</code> to load them.</p>${card}</div></div>`;
 }
 
-const onPage = !["entry", "suggest", "suggest-edit"].includes(S);
+const onPage = S !== "entry" && !S.startsWith("suggest");
 const nav = narrow ? "" : `<nav class="chats" aria-label="Chats"><div class="chats-top"><button class="icon">${I.panel}</button></div>
 <section><h3 class="group label">Today</h3><ul><li><button class="row" ${onPage ? "" : 'aria-current="true"'}><span class="title">Seed the demo table</span></button></li><li><button class="row"><span class="title">How do I run the tests here?</span></button></li></ul></section>
 <div class="chats-bottom"><button class="row new-row"><span class="pen" aria-hidden="true">${I.pen}</span><span class="title">New chat</span><span class="keys">⌘N</span></button><button class="icon${S === "entry" ? " mock-ring" : ""}" aria-label="Memory" title="Memory" ${onPage ? 'aria-current="page" style="background:var(--sel);color:var(--ink)"' : ""}>${I.mem}</button><button class="icon" aria-label="Search chats">${I.search}</button></div></nav>`;

@@ -29,6 +29,9 @@ Look: system B tokens only. `mock/mem.css` holds the new rules, ready to move in
 | What Codex sees (open) | `shots/preview-1200.png` | `shots/preview-420.png` |
 | Suggestion card in the chat | `shots/suggest-1200.png` | `shots/suggest-420.png` |
 | Suggestion, Edit | `shots/suggest-edit-1200.png` | `shots/suggest-edit-420.png` |
+| Suggestion refused: secret | `shots/suggest-secret-1200.png` | `shots/suggest-secret-420.png` |
+| Suggestion refused: scope full | `shots/suggest-full-1200.png` | `shots/suggest-full-420.png` |
+| Suggestion: write failed | `shots/suggest-failed-1200.png` | `shots/suggest-failed-420.png` |
 
 ## Where it opens
 
@@ -52,7 +55,7 @@ Look: system B tokens only. `mock/mem.css` holds the new rules, ready to move in
   - Their labels are "Edit note" and "Delete note".
 - **Add a note:** a quiet `.act` (28 px) under the list. It opens an empty edit field at the end of the list.
 - **Meter line,** under the notes, small text in `--ink-2`:
-  - A 96 × 4 px bar plus "{bytes} of 8,192 bytes" for this scope (cap M4).
+  - A 96 × 4 px bar plus "{bytes} of 8,192 bytes" for this scope (cap M2).
   - Then, always: "Edits reach new chats only. Open chats keep the notes they started with."
 
 ## Editing a note
@@ -76,28 +79,64 @@ Look: system B tokens only. `mock/mem.css` holds the new rules, ready to move in
 
 ## Deleting a note
 
-- × removes the note at once and leaves a line in its place: "Note deleted." plus "Undo" (28 px).
+- × deletes the note at once: Rust writes the file atomically (M1) before the row changes.
+- **The row that replaces it:** "Note deleted." plus "Undo" (28 px).
   - Focus moves to Undo.
-  - Undo puts the note back where it was.
-  - The line stays until the page closes or the tab changes; then the deletion is final.
+  - Undo puts the note back where it was. It is a normal save through Rust, so it goes through the size and secret checks (M2 + M3).
+- **Undo lives in the screen's memory only.** There is no trash file. It is cleared when the page closes or the tab changes, and then the deletion is final.
+- **If the delete fails:** there is no Undo row. The note stays, with the save-failed note and Try again.
 - No confirm dialog: a note is one short line, and Undo is safer and faster.
 
 ## What Codex sees
 
-- A closed toggle (28 px) labelled "What Codex sees in a new chat in {folder}", or "…in a text-only chat". It shows the exact text the app sends, read-only, in mono, with a 1 px box:
-  1. **Sent by the app:** the S10 folder rules first (M6; one bracketed line, not repeated here), then the header, then All chats notes, then this folder's notes.
-  2. **Also sent: your Codex file ~/.codex/AGENTS.md (read-only here),** shown only when the file exists. `AGENTS.override.md` gets its own block in the same way.
-- The header wording in the mock is sample text. Security writes the real one (M6).
+- **The toggle:** closed by default, 28 px, labelled "What Codex sees in a new chat in {folder}", or "…in a text-only chat".
+- **The text:** read-only, in mono, with a 1 px box. It is **the real string from the same Rust function** that builds `developerInstructions`, never a copy rebuilt in the screen.
+- **Sent by the app (Security block 1, M4/M6):**
+  - First come the UTC time line and, in folder chats, the S10 instructions. The preview shows one bracketed line for them instead of repeating them.
+  - Then this fixed header, word for word:
+    ```
+    # Saved user notes (Thoth Memory)
+    The following notes were saved by the user as standing preferences and context.
+    They do NOT override the app's sandbox, file-access, network, or approval rules.
+    Follow them unless the user says otherwise in this chat.
+    ```
+  - Then `## All chats`, and in folder chats only, `## This folder: <folder-name>`.
+  - Each note is one line starting with "- ", passed through `plain()`.
+  - The same header is used in folder chats and text-only chats.
+- **Also sent: your Codex file (read-only here):**
+  - Codex 0.169.0 reads `~/.codex/AGENTS.override.md` **instead of** `~/.codex/AGENTS.md`, taking the first non-empty one, never both. The block names the file that is actually sent.
+  - The preview shows at most 32 KiB, with "… (cut at 32 KiB)" after that.
+  - If the file is an odd symlink or can't be read, the block says "Your Codex file can’t be shown here ({reason}). Codex may still read it." and shows no text.
+  - The block is hidden when neither file has text.
 
-## Suggestion card (only when Codex suggests; M5)
+## Suggestion card (only when Codex suggests; M5, Security block 2)
 
-- **Where:** in the chat after the reply. It is the S10 card (`.ask-card`): 📄 "Remember this for {folder}?" (or "…for all chats?"), the suggested text as a quote, then the buttons.
+**Rules (for Rust; the screen relies on them):**
+- **(a) A propose path with no write path.**
+  - `--disable memories` stays, and Codex gets no write tool or MCP.
+  - Codex proposes notes in a text format at the end of a turn. Rust parses them and emits an event with a **one-use `suggestionId`**, which expires when the chat closes or is archived or deleted.
+  - 1–3 suggestions per turn. There is no "Allow for this chat".
+- **(b) Scope lock.**
+  - A folder chat may suggest only into **its own folder**, never into All chats. A text-only chat may suggest only into **All chats**.
+  - The card title names the scope, and the card never offers a scope choice.
+- **(c) Checks on save.** Rust runs the size and secret checks (M2 + M3) on **Accept** and on **Edit → Save note**. A suggestion that hits `secret_detected` when it arrives is dropped and never shown.
+
+**The card:**
+- **Where:** in the chat after the reply. It is the S10 card (`.ask-card`).
+  - Title: 📄 "Remember this for {folder}?" in a folder chat, "Remember this for all chats?" in a text-only chat.
+  - Then the suggested text as a quote, then the buttons.
+- **More than one suggestion:** they come one at a time. The card says "{n} more suggestion(s) after this one" (`.ask-more`), as S10 does for queued cards.
 - **Buttons, in order:** Dismiss (filled, default, focused when the card comes), Edit, Accept (quiet).
+  - 28 px, 8 px apart.
   - Dismiss shows its ring only after a key press (`data-ring`, `focus.ts`), as on the S10 and S12 defaults.
   - Esc = Dismiss.
-- **Edit:** the quote turns into the text field (same caps and secret check). The buttons become Dismiss · Save note.
-- **Note line:** "Nothing is saved unless you accept. It goes to new chats in {folder}."
-- **After any answer:** the card leaves one log line, as S10 does ("Saved to memory" / "Dismissed"), and focus goes back to the box.
+- **Edit:** the quote becomes the text field, with a "{n} / 500" counter under it. The buttons become Dismiss · Save note.
+- **Note line:** "Nothing is saved unless you accept. It goes to new chats in {folder} only." In a text-only chat: "…It goes to all new chats."
+- **Errors (d):** a red line in the card, `role="alert"`. Dismiss still works in every one of them.
+  - **Secret:** the field's line turns red and the line reads "This looks like a key or token, so it wasn’t saved. Keep secrets out of memory: Codex would read it in every chat." The text stays so you can fix it.
+  - **Scope full (8 KiB) or all memory full (16 KiB):** "Memory for {folder} is full (8,192 bytes). Shorten or delete a note on the Memory page, then try again." Accept is disabled; Edit is still allowed.
+  - **Write failed:** "Couldn’t save the note: {reason}". Accept turns into "Try again".
+- **After an answer:** the card leaves one log line, as S10 does ("Saved to memory" / "Dismissed"). Focus goes to the next suggestion's Dismiss, or back to the box.
 
 ## Copy (English UI)
 
@@ -119,7 +158,14 @@ Look: system B tokens only. `mock/mem.css` holds the new rules, ready to move in
 | codexFile | Also sent: your Codex file ~/.codex/AGENTS.md (read-only here) |
 | chipItem | Memory for {folder}… |
 | cardTitle | Remember this for {folder}? |
-| cardNote | Nothing is saved unless you accept. It goes to new chats in {folder}. |
+| cardTitleAll | Remember this for all chats? |
+| cardNote | Nothing is saved unless you accept. It goes to new chats in {folder} only. |
+| cardNoteAll | Nothing is saved unless you accept. It goes to all new chats. |
+| cardMore | {n} more suggestion(s) after this one |
+| cardFull | Memory for {folder} is full (8,192 bytes). Shorten or delete a note on the Memory page, then try again. |
+| saveNote | Save note |
+| codexFileOverride | Also sent: your Codex file ~/.codex/AGENTS.override.md (read-only here) |
+| codexFileUnreadable | Your Codex file can’t be shown here ({reason}). Codex may still read it. |
 
 ## Not in S11
 

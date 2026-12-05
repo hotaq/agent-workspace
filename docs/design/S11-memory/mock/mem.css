@@ -63,5 +63,8 @@ details.sees[open] .chev { transform: rotate(90deg); }
 .mem-err p { margin: 0 0 var(--s1); }
 
 /* the suggestion card in the chat is the S10 card (.ask-card); its edit field reuses .field */
-.ask-card .field { margin: 0 0 var(--s2); }
+.ask-card .field { margin: 0; }
+.ask-card .field-err { margin: var(--s1) 0 0; }
+.ask-card .ask-count { margin: var(--s1) 0 var(--s2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.ask-card p.why + .field-err { margin: 0 0 var(--s2); }
 .mock-ring { outline: var(--ring) solid var(--focus); outline-offset: var(--ring); }

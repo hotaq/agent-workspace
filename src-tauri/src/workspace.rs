@@ -1496,6 +1496,8 @@ mod tests {
         std::fs::write(p.join("real.txt"), "x").unwrap();
         symlink(p.join("real.txt"), p.join("link.txt")).unwrap();
         let s = |x: PathBuf| x.to_string_lossy().into_owned();
+        // a folder named in other case is the same folder on macOS (refused by name); elsewhere it doesn't exist
+        const CASE_FOLDED: &str = if cfg!(target_os = "macos") { "protected" } else { "no_folder" };
         // and why, for the Blocked line (S10 PR 4)
         for (what, raw, why) in [
             ("relative", "project/a.txt".to_owned(), "not_plain"),
@@ -1517,10 +1519,10 @@ mod tests {
             (".ENV", s(p.join(".ENV")), "protected"),
             (".Env.local", s(p.join(".Env.local")), "protected"),
             ("prod.ENV", s(p.join("prod.ENV")), "protected"),
-            (".GIT", s(p.join(".GIT/config")), "protected"),
+            (".GIT", s(p.join(".GIT/config")), CASE_FOLDED),
             (".Codex", s(p.join(".Codex")), "protected"),
             (".awſ (long s)", s(p.join(".awſ")), "protected"),
-            ("the deny list in other case", s(root.0.join("home/.SSH/id")), "protected"),
+            ("the deny list in other case", s(root.0.join("home/.SSH/id")), CASE_FOLDED),
             ("the deny list", s(root.0.join("home/.ssh/id")), "protected"),
             ("a refused folder", s(root.0.join("refused/a.txt")), "system"),
             // macOS: /etc is a link to /private/etc; elsewhere the folder is outside the root

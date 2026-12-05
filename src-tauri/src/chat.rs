@@ -1354,7 +1354,7 @@ mod tests {
         let new = t.call("chat_new", json!({ "folder": t.project() })).unwrap();
         let chat = new["chat"].as_str().unwrap();
         t.call("chat_send", json!({ "chat": chat, "text": "hello" })).unwrap();
-        let data = t.data.join("folder-chats");
+        let data = t.data.join("data/folder-chats");
         let record = data.join("record.json");
         let original = std::fs::read(&record).unwrap();
         assert_eq!(t.call("chat_archive", json!({ "chat": chat })).unwrap_err()["kind"], "rpc");

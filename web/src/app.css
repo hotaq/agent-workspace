@@ -433,7 +433,7 @@ pre.diff .d-at { color: var(--ink-2); }
 
 /* one note in edit: the app's text field (a lighter 1 px line, no ring), its count, Cancel and Save (28 px, 8 px apart) */
 .mem .note.editing { display: block; padding: var(--s2) 0; }
-.mem .field { display: block; width: 100%; padding: var(--s2) var(--s3); border: 0; border-radius: var(--r-action); background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--field-focus); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); resize: none; outline: none; }
+.mem .field { display: block; width: 100%; padding: var(--s2) var(--s3); border: 0; border-radius: var(--r-action); background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--field-focus); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); resize: none; outline: none; overflow-y: auto; }
 .mem .field[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--err); }
 .mem .field-err { margin: var(--s1) 0 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--err); }
 .mem .edit-bar { display: flex; align-items: center; gap: var(--s2); margin-top: var(--s2); }

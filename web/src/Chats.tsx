@@ -2,12 +2,12 @@
 // Each pane is today's S4/S7 chat, unchanged, given an Api scoped to its chat: so every rule of S4/S7 runs in
 // one chat only, and a piece for another chat never reaches it. The list learns from the panes through hooks;
 // no hook reads which chat is open (only drawing and focus do), see "Screen state" in docs/stories/S8-saved-chats.md.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ChatPane, type Phase } from "./App.tsx";
 import { ManagedChatRow, archivedChats, type EditChat } from "./ManageChat.tsx";
 import { Chevron, Glyph } from "./icons.tsx";
-import { MemoryPage } from "./MemoryPage.tsx";
+import { MemoryPage, orderedMemoryApi } from "./MemoryPage.tsx";
 import { DRAG } from "./titlebar.ts";
 import { focusWithDeferredRing } from "./focus.ts";
 import { type FolderList, type FolderRow, placeFolderChats } from "./folder.ts";
@@ -173,6 +173,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   const listRef = useRef<HTMLElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const [memory, setMemory] = useState<{ folder: string | null } | null>(null);
+  const memoryApi = useMemo(() => orderedMemoryApi(api), [api]);
   const memoryButton = useRef<HTMLButtonElement>(null);
   const memoryReturn = useRef<boolean | null>(null);
   const openMemory = (folder: string | null) => {
@@ -573,6 +574,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
 
   // Drawing the open chat after a new ending: it was seen (the only place, with `show`, that reads `open`)
   const openId = (() => {
+    if (memory) return null;
     const p = panes.find((x) => x.key === open);
     return p ? idOf(p) : null;
   })();
@@ -884,9 +886,9 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
         </nav>
       )}
       {panes.map((p) => (
-        <PaneHost key={p.key} api={api} pane={p} active={!memory && p.key === open} behind={narrow && listShown} toolbar={p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
+        <PaneHost key={p.key} api={api} pane={p} active={!memory && p.key === open} behind={narrow && listShown} toolbar={!memory && p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
       ))}
-      {memory && <MemoryPage key={memory.folder ?? ""} api={api} folder={memory.folder}
+      {memory && <MemoryPage key={memory.folder ?? ""} api={memoryApi} folder={memory.folder}
         toolbar={toolbar} behind={narrow && listShown} onClose={closeMemory} />}
     </div>
   );

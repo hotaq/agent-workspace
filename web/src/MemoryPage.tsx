@@ -7,6 +7,21 @@ import { focusWithDeferredRing } from "./focus.ts";
 import { Chevron, Glyph } from "./icons.tsx";
 import { DRAG } from "./titlebar.ts";
 
+/** A reopened page or scope reads after mutations already sent from the previous view. */
+export function orderedMemoryApi(api: Api): Api {
+  let writes = Promise.resolve();
+  return {
+    ...api,
+    invoke<T>(command: string, args?: Record<string, unknown>) {
+      const result = writes.then(() => api.invoke<T>(command, args));
+      if (command !== "memory_list" && command !== "memory_preview") {
+        writes = result.then(() => {}, () => {});
+      }
+      return result;
+    },
+  };
+}
+
 type Note = { id: string; text: string; updatedAt: number };
 type NoteRow = Note & { deleted?: true };
 type Notes = { notes: NoteRow[]; bytes: number; limit: number };
@@ -177,7 +192,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite }: {
   };
 
   const editor = () => (
-    <li key={edit?.note?.id ?? "new"} className="note editing">
+    <li key={edit?.note?.id ?? "new"} className="note editing" data-chat-action>
       <textarea id={fieldId} className="field" rows={2} maxLength={2 * (noteChars + 1)} aria-label="Note" aria-invalid={invalid || undefined}
         aria-describedby={invalid ? reasonId : undefined} value={edit?.text ?? ""} readOnly={saving}
         onChange={(event) => {
@@ -282,7 +297,7 @@ export function MemoryPage({ api, folder, toolbar, behind, onClose }: {
     main.current?.scrollTo({ top: 0 });
   };
 
-  return <section className="pane mem" inert={behind || undefined} data-chat-action aria-label="Memory" onKeyDown={(event) => {
+  return <section className="pane mem" inert={behind || undefined} aria-label="Memory" onKeyDown={(event) => {
     if (event.key === "Escape" && !event.nativeEvent.isComposing && !document.getElementById(`${panelId}-field`)) {
       event.stopPropagation();
       onClose(true);

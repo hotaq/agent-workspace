@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vitest";
 import type { Api } from "./chat.ts";
-import { click, useHarness } from "./chats.test.kit.tsx";
+import { click, dom, fakeHub, key, mountShell, row, send, setNarrow, shell, useHarness } from "./chats.test.kit.tsx";
 import { MemoryPage } from "./MemoryPage.tsx";
 
 useHarness();
@@ -27,4 +27,60 @@ test("a folder list that arrives after switching to All chats never populates th
     await act(async () => root.unmount());
     host.remove();
   }
+});
+
+for (const route of ["switch tabs", "close and reopen"]) {
+  test(`Memory waits for a delete before listing again after ${route}`, async () => {
+    const hub = fakeHub();
+    const host = await mountShell(hub);
+    const { $ } = dom(host);
+    await hub.resolve("chat_list");
+    await hub.resolve("chat_new", undefined, { chat: "made", folder: "/sample/demo-app" });
+    await click($(".memory-entry"));
+    await hub.resolve("memory_list", undefined, {
+      notes: [{ id: "local", text: "Deleted note sample", updatedAt: 0 }], bytes: 19, limit: 8192,
+    });
+    await click($('button[aria-label="Delete note"]'));
+    if (route === "switch tabs") {
+      await click($('[role="tab"]:first-child'));
+      await click($('[role="tab"]:last-child'));
+    } else {
+      await click($(".memory-close"));
+      await click($(".memory-entry"));
+    }
+    expect(hub.count("memory_list")).toBe(1);
+
+    await hub.resolve("memory_delete");
+    if (route === "switch tabs") await hub.resolve("memory_list", undefined, { notes: [], bytes: 0, limit: 8192 });
+    await hub.resolve("memory_list", undefined, { notes: [], bytes: 0, limit: 8192 });
+    expect($('[role="tabpanel"]')?.textContent).toContain("0 of 8,192 bytes");
+    expect($('[role="tabpanel"]')?.textContent).not.toContain("Deleted note sample");
+    expect($(".undo")).toBeNull();
+  });
+}
+
+test("the narrow chat header receives focus after closing Memory and then the drawer", async () => {
+  setNarrow(true);
+  const { $, hub } = await shell();
+  await click($(".list-toggle"));
+  await click($(".memory-entry"));
+  await hub.resolve("memory_list", undefined, { notes: [], bytes: 0, limit: 8192 });
+  await click($(".memory-close"));
+  const memory = $(".memory-entry")!;
+  expect(document.activeElement).toBe(memory);
+  await key(memory, { key: "Escape" });
+  expect($("nav.chats")).toBeNull();
+  expect(document.activeElement).toBe($(".list-toggle"));
+});
+
+test("a reply that ends behind Memory is unread until the chat is displayed again", async () => {
+  const { $, hub, rowOf, boxOf, marks } = await shell([row("a")]);
+  await click(rowOf("a"));
+  await hub.resolve("chat_open", "a");
+  await send(boxOf("a"), "Sample question");
+  await click($(".memory-entry"));
+  await hub.resolve("chat_send", "a", "Sample answer");
+  expect(marks()).toEqual(["a:●"]);
+  await click($(".memory-close"));
+  expect(marks()).toEqual([]);
 });

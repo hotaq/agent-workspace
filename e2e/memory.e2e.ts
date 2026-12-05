@@ -30,6 +30,12 @@ for (const width of [420, 1200]) {
     await settle(page, "memory_list", true, listing([sample]));
     await expect(page.getByRole("tab")).toHaveCount(1);
     await expect(page.getByRole("textbox", { name: "Message" })).toHaveCount(0);
+    if (width === 1200) {
+      await page.keyboard.press("Meta+Backslash");
+      await expect(page.locator("nav.chats")).toHaveCount(0);
+      await page.keyboard.press("Meta+Backslash");
+      await expect(memory).toBeVisible();
+    }
     const row = page.getByRole("listitem").filter({ hasText: long });
     const bounds = (await row.boundingBox())!;
     expect(bounds.x).toBeGreaterThanOrEqual(0);
@@ -40,6 +46,11 @@ for (const width of [420, 1200]) {
     const field = page.getByRole("textbox", { name: "Note" });
     await expect(field).toBeFocused();
     await expect(field).toHaveValue(long);
+    await expect(field).toHaveCSS("overflow-y", "auto");
+    expect(await field.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+      return element.scrollTop;
+    })).toBeGreaterThan(0);
     await expect(page.getByText("500 / 500")).toBeVisible();
     const save = page.getByRole("button", { name: "Save", exact: true });
     const rect = (await save.boundingBox())!;
@@ -61,6 +72,10 @@ for (const width of [420, 1200]) {
     await page.keyboard.press("Escape");
     await expect(memory).toBeFocused();
     await expect(page.getByRole("heading", { name: "Memory", exact: true })).toHaveCount(0);
+    if (width === 420) {
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("button", { name: /show sidebar/i })).toBeFocused();
+    }
   });
 }
 

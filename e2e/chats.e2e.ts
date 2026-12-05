@@ -86,6 +86,22 @@ for (const width of [420, 1200]) {
     await page.keyboard.press("Escape");
     await expect(more).toBeFocused();
     await expect(more).toHaveCSS("outline-style", "solid");
+
+    const heading = page.locator("nav.chats .group").first();
+    await more.click();
+    await heading.click();
+    await expect(more).toBeFocused();
+    await expect(more).toHaveCSS("outline-style", "none");
+
+    await page.keyboard.press("Meta+Backspace");
+    await expect(cancel).toBeFocused();
+    await heading.click();
+    await expect(row).toBeFocused();
+    await expect(row).toHaveCSS("outline-style", "none");
+
+    await more.click();
+    await page.getByRole("button", { name: /search chats/i }).click();
+    await expect(page.getByRole("searchbox")).toBeFocused();
   });
 }
 

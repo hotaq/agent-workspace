@@ -85,7 +85,13 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
   useEffect(() => {
     if (mode !== "menu" && mode !== "confirm") return;
     const outside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !root.current?.contains(event.target)) setMode(null);
+      if (!(event.target instanceof Node) || root.current?.contains(event.target)) return;
+      const button = (mode === "menu" ? more : main).current;
+      setMode(null);
+      // Let the pointer give focus to its target first. Blank space leaves focus on the body.
+      requestAnimationFrame(() => {
+        if (button?.isConnected && document.activeElement === document.body) focusWithDeferredRing(button);
+      });
     };
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);

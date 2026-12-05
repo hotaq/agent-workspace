@@ -405,14 +405,14 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
       if (pane) {
         gone.current.add(pane.key);
         released.current.add(pane.key); // Rust already released it
-        chatOfKey.current.delete(pane.key);
+        if (action.kind === "delete") chatOfKey.current.delete(pane.key);
         sentText.current.delete(pane.key);
         const list = panesRef.current.filter((p) => p !== pane);
         panesRef.current = list;
         setPanes(list);
         if (openRef.current === pane.key) latest.current(null, undefined, true);
       }
-      drafts.current.delete(row.chat);
+      if (action.kind === "delete") drafts.current.delete(row.chat);
     }
     archiveEdits.current.set(row.chat, action.kind === "archive" ? row : null);
     setArchives((list) => {

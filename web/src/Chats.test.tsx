@@ -67,6 +67,7 @@ describe("S12 saved chat management", () => {
     await key(rename, { key: "Enter" });
     await screen.hub.resolve("chat_rename", "a", "New name");
     expect(screen.rowOf("New name")?.getAttribute("aria-current")).toBe("true");
+    await type(screen.boxOf("a"), "Unsent draft");
     await click(screen.$(".row-more"));
     await click([...screen.host.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent === "Archive") ?? null);
     await screen.hub.resolve("chat_archive", "a");
@@ -80,6 +81,9 @@ describe("S12 saved chat management", () => {
     expect(screen.rowOf("New name")).toBeNull();
     await click(screen.$(".back"));
     expect(screen.rowOf("New name")).not.toBeNull();
+    await click(screen.rowOf("New name"));
+    await screen.hub.resolve("chat_open", "a");
+    expect(screen.boxOf("a").value).toBe("Unsent draft");
   });
 });
 

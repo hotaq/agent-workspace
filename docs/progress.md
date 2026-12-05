@@ -19,7 +19,7 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 | [S8](stories/S8-saved-chats.md) | Saved chats you can open again | done | Dev 2, then UX/UI | #48, #50 (probes), #49, #51, #52 (story), #53 (code) | 2026-12-04 |
 | [S9](stories/S9-search.md) | Search chats, bottom bar, English UI, design system B, title bar | done | Dev 2, UX/UI, Dev | #58, #59, #61, #63, #60, #69 | 2026-12-05 |
 | [S10](stories/S10-work-folder.md) | Codex works in a folder you pick | done | Engineering Lead, Dev 2, Dev, UX/UI | #65, #66, #68 (plan and probes), #67 (folder checks), #72, #75 (engine), #76 (screens), #80 (history and MCP) | 2026-12-05 |
-| [S11](stories/S11-memory.md) | Memory and standing instructions | draft | Engineering Lead (research: Dev 2) | — | 2026-12-05 |
+| [S11](stories/S11-memory.md) | Memory and standing instructions | ready | Engineering Lead, Dev 2, UX/UI | #86 (research and decisions) | 2026-12-05 |
 
 ## Waiting on the owner
 - Nothing.
@@ -65,3 +65,4 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 - 2026-12-05: S9 done: search (#61), system B (#63), title bar (#60), sticky-top test (#69). S10 story + Security rules (#65, #66), folder checks (#67) merged; S10 probes in #68. Retro: `retro/2026-12-05-s9-search.md`.
 - 2026-12-05: S10 done after #80 merged. Open follow-ups are in the [story](stories/S10-work-folder.md#open-follow-ups). [Retro](retro/2026-12-05-s10-work-folder.md).
 - 2026-12-05: S11 draft: memory probe (`probes/s11-memory-probe.py`), options, recommendation and owner questions.
+- 2026-12-05: S11 decided by the owner (B, both scopes, suggestion card, direction 1); story ready with a 3-PR build plan.

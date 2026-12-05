@@ -1,9 +1,98 @@
 # S11: Memory and standing instructions
 
-Status: draft · Owner: Engineering Lead (research: Dev 2) · PR: — (this docs PR) · Plan step: 3 (memory and standing instructions per project)
+Status: ready · Owner: Engineering Lead (research and build: Dev 2; screens: UX/UI) · PR: #86 (research and decisions) · Plan step: 3 (memory and standing instructions per project)
 
 ## Goal
 The owner can tell the app things once, such as preferences, facts about a project, or rules. Codex then uses them in later chats. The owner can always see, change and delete exactly what Codex is told.
+
+## Decided (2026-12-05)
+**Owner picks:**
+1. **Direction B.**
+   - An app memory in `<app_data_dir>/memory/` that the owner writes, sent to Codex as `developerInstructions`.
+   - A is rejected: `--disable memories` stays in both servers.
+   - C, a folder's own `AGENTS.md`, is a later opt-in only, pinned by SHA-256 (Security). It is not in S11.
+2. **Scope: both.**
+   - A global note set for all chats, and a per-folder set.
+   - The Memory page has tabs "All chats | <folder name>".
+3. **Suggestions.**
+   - Codex may suggest a note through a card. Dismiss is the default button.
+   - Nothing is saved until the owner presses Accept. There are no other model writes (M5).
+4. **Screen: UX/UI direction 1**, a list of notes.
+   - The Memory page opens from a bottom-bar icon or the folder chip menu.
+   - One short note per line, with edit and delete per note.
+5. **Text-only chats get the global notes too.**
+
+**Engineering Lead rulings:**
+- **Edits reach new chats only.** A resume ignores new instructions (probed). The Memory page says so in one line.
+- **`~/.codex/AGENTS.md` and `CODEX_HOME/AGENTS.override.md`** are kept and shown read-only in "What Codex sees" (Security). Codex reads `AGENTS.override.md` first, with no cap and no flag to turn it off.
+- **A folder's own `AGENTS.md` as an opt-in** is a later idea, not in S11.
+- **Security rules M1–M7 stand as written.** Engineering Lead's summary:
+  - the folder is 0700 and its files 0600
+  - atomic writes
+  - caps: 500 characters per note, 8 KiB per scope, 16 KiB of notes per chat, 4 MiB for the whole store
+  - a refused save answers `secret_detected` and never echoes what it caught
+  - the S10 rules come first in the header, before the notes
+  - scopes are isolated
+  - no automatic extraction from chat history
+
+## Acceptance criteria
+- [ ] Global notes reach every new chat (text-only and folder). A folder's notes reach new chats in that folder only. Checked by tests on `thread/start`'s `developerInstructions`.
+- [ ] The header puts the S10 rules first, then the global notes, then the folder notes. A resume sends no new text.
+- [ ] The store passes every M1–M7 rule, each with a Rust test: modes, atomic write, each cap, `secret_detected` with no echo, scope isolation.
+- [ ] Memory page, direction 1, matches UX/UI's final spec at 1200 and 420 px:
+  - tabs
+  - list
+  - add, edit and delete
+  - bytes line
+  - the "new chats only" line
+  - secret refused
+  - What Codex sees
+- [ ] The suggestion card: Dismiss is the default; nothing is saved without Accept; the card is one-shot by nonce.
+- [ ] Numbers in each PR: bundle (JS/CSS gzip), start time of a new chat, memory, build time and disk.
+
+## Build plan (each PR on a new branch from main; Dev 2 never merges)
+**PR 1: Rust store and header** (`src-tauri/src/memory.rs`; no screen)
+- **Store:**
+  - `<app_data_dir>/memory/`, 0700. One JSON file per scope, 0600:
+    - `global.json`
+    - `folders/<sha256 of the canonical folder path>.json`, which holds the path for display
+  - Written to a temp file, fsynced, then renamed.
+- **Commands** (Rust checks every cap and the secret patterns; the screen is never trusted):
+  - `memory_list {scope}`
+  - `memory_add {scope, text}`
+  - `memory_edit {scope, id, text}`
+  - `memory_delete {scope, id}`
+  - `memory_preview {folder?}`, the exact text Codex gets, plus read-only `~/.codex/AGENTS.md` / `AGENTS.override.md`, with a warning on a symlink or odd modes
+- **Header:**
+  - Built once per `thread/start`: the text-only server gets the global notes; the folder server gets global plus that folder's.
+  - Placed after the S10 instructions, with a fixed header line.
+  - Nothing is added on `thread/resume`.
+- **Tests:**
+  - each M rule
+  - the caps at the limit and one over
+  - a refused save doesn't echo the text
+  - two folders never see each other's notes
+  - the fake Codex sees the header on start and none on resume
+- **Numbers:**
+  - Rust test time
+  - release binary size change
+  - new-chat start time with 0 notes and with 16 KiB of notes (sample notes only)
+  - disk per note
+
+**PR 2: Memory page** (after UX/UI's final spec)
+- Bottom-bar icon and folder chip menu entry.
+- Tabs "All chats | <folder>": list, add / edit / delete inline, bytes line, "new chats only" line, the `secret_detected` state (the text stays in the field), the What Codex sees toggle.
+- **Tests:** Vitest, plus WebKit e2e at 1200 and 420.
+- **Numbers:** JS/CSS gzip change.
+
+**PR 3: Suggestion card** (needs a probe and a Security ruling first)
+- **How Codex suggests.** Two candidates:
+  - a dynamic tool `suggest_memory` (`thread/start` `dynamicTools`; S10 rule 4 declines `item/tool/call` today)
+  - or a marked block in the reply
+- **The card:** Dismiss focused and default, Accept / Edit, nonce one-shot, the text shown plain, saved only through PR 1's checks.
+- **Tests:** declined on Esc, Stop, chat release and timeout.
+
+All test data is throwaway sample folders and notes, never the owner's chats or paths. Heavy builds book `mac-lock`, one at a time; dev servers and test apps are closed after.
 
 ## What Codex 0.169.0 offers (probe, 2026-12-05)
 Probe: `docs/probes/s11-memory-probe.py`. It runs Codex against a throwaway `HOME`, `CODEX_HOME` and work folder. The model is a fake Responses API server on 127.0.0.1, so there is no sign-in, no network and no usage. The owner's `~/.codex` is never touched. Source references are to `openai/codex` at tag `rust-v0.169.0`.
@@ -202,9 +291,11 @@ Shared by all three:
 | Probe run (all parts) | 44 s (40 s of it waiting for phase 2), peak 115 MB RSS, 0 temp folders left | `/usr/bin/time -l` |
 
 ## Out of scope
-- App code (this PR is research and the draft only).
+- A folder's own `AGENTS.md` as an opt-in (later idea; Security: SHA-256 pinning, Rust reads it, `project_doc_max_bytes=0` stays).
+- Codex memories (rejected).
 - Scheduler, agents and channels (plan step 4).
 
 ## Log
 - 2026-12-05: created (draft) with the probe; options, risks, recommendation and owner questions for Engineering Lead.
 - 2026-12-05: Security's read (B passes under M1–M7, A refused, C opt-in only, AGENTS.override.md added) and UX/UI's 3 mock directions added.
+- 2026-12-05: Owner picked B, both scopes, suggestions via a card, direction 1, and global notes in text-only chats. Engineering Lead's rulings and the build plan were added (draft → ready).

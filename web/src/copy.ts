@@ -104,8 +104,8 @@ export const T = {
     missing: "This chat’s file is no longer on this Mac.",
     notOurs: "This chat wasn’t made by this app.",
     unsafe: "Codex refused this app’s safe settings for this chat.",
-    /** S10: a saved folder chat whose folder no longer passes (moved, now a link, …): why, then the folder */
-    folderRefused: (why: string) => `This chat’s work folder can’t be used now. ${why} Fix the folder, then click Try again.`,
+    /** S10: a saved folder chat whose folder no longer passes (moved, now a link, …): the folder first, then why (UX/UI) */
+    folderRefused: (why: string, path: string) => `This chat’s work folder ${path} can’t be used now. ${why} Fix the folder, then click Try again.`,
   },
 
   // the chat list (S8)
@@ -242,8 +242,8 @@ export const T = {
       /** You answered; Rust has not said yet what came of it */
       pending: "Sending your answer…",
       /** You allowed, but Rust checked the files again and some (partial) or all (recheck) no longer passed */
-      partial: "You allowed some: the other files changed",
-      recheck: "Not allowed: the files changed since Codex asked",
+      partial: "Allowed some: others changed",
+      recheck: "Not allowed: files changed",
     },
   },
   /** The Allow / Decline card */

@@ -67,7 +67,7 @@ export const MAX_TEXT_BYTES = 64 * 1024;
 export const byteLength = (text: string) => new TextEncoder().encode(text).length;
 
 export type ErrorAction = "start" | "resend" | "none";
-export type ErrorCopy = { title: string; body: string; code?: string; action: ErrorAction; label?: string };
+export type ErrorCopy = { title: string; body: string; code?: string; action: ErrorAction; label?: string; inPath?: boolean };
 
 const E = T.error;
 const COPY: Record<string, ErrorCopy> = {
@@ -96,12 +96,13 @@ const OPEN: Record<string, ErrorCopy> = {
  * The copy for an error kind (copy.ts); `closed` that the app did not cause reads as `process_died`; unknown kinds
  * get the general copy. `opening`: the error came from opening a saved chat.
  */
-export function errorCopy(kind: string, opening = false, why?: string): ErrorCopy {
+export function errorCopy(kind: string, opening = false, why?: string, path?: string): ErrorCopy {
   if (opening && Object.hasOwn(OPEN, kind)) return OPEN[kind];
   // S10: a saved folder chat whose folder is refused now says why (Rust `FolderRefusal::code`); the folder can be fixed
   if (opening && kind === "folder_refused") {
     const reason = why !== undefined && Object.hasOwn(T.folder.why, why) ? T.folder.why[why as keyof typeof T.folder.why] : T.folder.why.other;
-    return { title: E.openTitle, body: E.folderRefused(reason), action: "start", label: E.retry };
+    // the path is in the sentence (UX/UI): `inPath` tells ErrorBox not to add it again
+    return { title: E.openTitle, body: E.folderRefused(reason, path ?? "").replace("  ", " "), action: "start", label: E.retry, inPath: true };
   }
   // other kinds (timeout, Codex stopped, …) while opening: the chat is still on this Mac; try again
   if (opening) return { title: E.openTitle, body: OPEN_AGAIN, action: "start", label: E.retry };

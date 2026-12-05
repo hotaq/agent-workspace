@@ -21,7 +21,7 @@ saves the thread and its turn but never answers turn/start; a steer with "unseen
 two pieces; anything else answers in 5 pieces. Several turns run at once and their pieces are sent round robin.
 
 FAKE_MODE: ok | unsafe_resume (resume answers approval "on-request") | list_fail (page 2 of thread/list fails) |
-list_slow (pages after the first answer after 8 s).
+list_slow (pages after the first answer after 8 s) | start_slow (initialize answers after 3 s).
 FAKE_STORE: the JSON file holding the saved threads; FAKE_SEED="<ours>,<cli>" fills an empty store with that many
 threads in this folder and in another folder; FAKE_MISSING="<i>,…" marks seeded threads whose file is gone. FAKE_LOG: every method received is appended, one per line.
 FAKE_PID_FILE: this process id and its folder are appended, as in fake-codex.py.
@@ -199,6 +199,8 @@ def handle(req):
         with open(LOG, "a") as f:
             f.write(method + "\n")
     if method == "initialize":
+        if mode == "start_slow":
+            time.sleep(3)
         reply(req, {"userAgent": "agent-workspace/0.169.0 (fake hub)", "codexHome": "/nonexistent", "platformFamily": "unix", "platformOs": "fake"})
     elif method == "account/read":
         reply(req, {"account": {"type": "chatgpt", "email": None, "planType": "plus"}, "requiresOpenaiAuth": True})

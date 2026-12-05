@@ -669,12 +669,12 @@ impl Chats {
 
     /// The app's saved folder chats, newest first: in the record, listed by Codex in their folder (so saved, with
     /// that folder as `cwd`), and the folder passes rule 3 again
-    fn folder_list(&self, since: u64) -> Result<FolderList, ErrorPayload> {
+    fn folder_list(self: &Arc<Self>, since: u64) -> Result<FolderList, ErrorPayload> {
         self.folder_list_within(since, FOLDER_LIST_BUDGET)
     }
 
     /// [`Chats::folder_list`] with paging allowed for `budget` in all
-    fn folder_list_within(&self, since: u64, budget: Duration) -> Result<FolderList, ErrorPayload> {
+    fn folder_list_within(self: &Arc<Self>, since: u64, budget: Duration) -> Result<FolderList, ErrorPayload> {
         let err = |e: CodexError| ErrorPayload::from(&e);
         let ws = self.workspace().map_err(err)?;
         let recorded = ws.record().chats().map_err(err)?;
@@ -683,7 +683,15 @@ impl Chats {
         }
         let until = Instant::now() + budget;
         let mut partial = false;
-        let hub = self.hub(since).map_err(err)?;
+        // the hub's start counts in the budget too (S10 PR 4): one still starting past it makes the list partial, and
+        // goes on starting for the others (Try again finds it ready)
+        let (tx, started) = std::sync::mpsc::channel();
+        let me = self.clone();
+        std::thread::spawn(move || drop(tx.send(me.hub(since))));
+        let Ok(hub) = started.recv_timeout(until.saturating_duration_since(Instant::now())) else {
+            return Ok(FolderList { chats: vec![], partial: true });
+        };
+        let hub = hub.map_err(err)?;
         let mut by_folder: Vec<(PathBuf, Vec<String>)> = vec![];
         for (thread, folder) in recorded {
             match by_folder.iter_mut().find(|(f, _)| *f == folder) {
@@ -2266,6 +2274,25 @@ mod tests {
         let list = chats.folder_list_within(chats.epoch(), Duration::from_secs(3)).unwrap(); // page 1 in time, also on a busy CI
         assert!(list.partial);
         assert_eq!(list.chats.iter().map(|c| c.info.chat.clone()).collect::<Vec<_>>(), [id(150)]);
+    }
+
+    /// S10 PR 4: Codex's start counts in the list's budget: still starting past it, the list is partial at once; the
+    /// start goes on, and the next ask finds it ready
+    #[test]
+    fn a_hub_still_starting_past_the_budget_makes_the_folder_list_partial() {
+        let (hub, folder) = (HubFake::new("start_slow", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+        let t = TestApp::folder(&hub.program(), &folder.program(), CARD_TIMEOUT);
+        let id = "01a23c62-33c1-7d61-99f5-000000000001";
+        hub.set_store(&json!({ id: { "id": id, "cwd": t.project(), "createdAt": 1_700_000_000, "updatedAt": 1_700_000_000, "preview": "t", "missing": false, "turns": [] } }));
+        let chats = t.app.state::<Arc<Chats>>().inner().clone();
+        chats.workspace.as_ref().unwrap().record().add(id, &t.project()).unwrap();
+        let at = Instant::now();
+        let list = chats.folder_list_within(chats.epoch(), Duration::from_millis(500)).unwrap();
+        assert!(at.elapsed() < Duration::from_secs(2), "{:?}: the 3 s start is not waited for", at.elapsed());
+        assert_eq!((list.partial, list.chats.len()), (true, 0));
+        let again = chats.folder_list_within(chats.epoch(), Duration::from_secs(10)).unwrap();
+        assert_eq!((again.partial, again.chats.len()), (false, 1));
+        assert_eq!(hub.methods().iter().filter(|m| *m == "initialize").count(), 1, "one start, not two");
     }
 
     /// Tester #76: a text-only hub that starts (again) drops only its own chats; a folder chat runs in its own process

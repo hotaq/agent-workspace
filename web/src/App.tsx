@@ -154,6 +154,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const stopping = useRef(false);
   const starting = useRef(false);
   const closing = useRef(false);
+  /** The pane went away (unmounted): a folder dialog that comes back after it changes nothing (S10 PR 4) */
+  const unmounted = useRef(false);
   const lastEnded = useRef(0); // Rust turn number of the last chat_send that ended: its late pieces (and older) are dropped
   const gotPiece = useRef(false); // the running turn has shown text
   const resendAfterStart = useRef<string | null>(null);
@@ -546,7 +548,9 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     if (turnsRef.current.some((t) => t.cards?.some((x) => x.nonce === p.nonce && x.kind === "mcp"))) setMcpTick((n) => n + 1);
     // focus was in the card that waits (the one shown): it goes to the next card, or the box (Tester, #76)
     const at = document.activeElement;
-    if (at instanceof HTMLElement && main.current?.contains(at) && at.closest(".ask-card") !== null) refocus.current = true;
+    // only when it is the card shown: one waiting behind it closing leaves focus where it is (Tester #76 follow-up)
+    const shown = waitingCard()?.card.nonce === p.nonce;
+    if (shown && at instanceof HTMLElement && main.current?.contains(at) && at.closest(".ask-card") !== null) refocus.current = true;
     const name = baseName(folderRef.current ?? "");
     setTurns((ts) =>
       ts.map((t) => {
@@ -633,11 +637,12 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     api.invoke<string | null>("chat_choose_folder").then(
       (path) => {
         choosing.current = false;
-        if (typeof path === "string") go(path);
+        // the pane went away while the dialog was open: no new chat for it (it would be made and never let go)
+        if (typeof path === "string" && !unmounted.current && !closing.current) go(path);
       },
       (e: ErrorPayload) => {
         choosing.current = false;
-        if (!closing.current) setFolderErr(e?.path ? refusedText(e.path, e) : errorCopy(e?.kind ?? "internal").title);
+        if (!closing.current && !unmounted.current) setFolderErr(e?.path ? refusedText(e.path, e) : errorCopy(e?.kind ?? "internal").title);
       },
     );
   };
@@ -655,6 +660,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let gone = false;
+    unmounted.current = false;
     const begin = () => !gone && latest.current.start();
     api.listen<PiecePayload>(PIECE, (e) => latest.current.onPiece(e.payload)).then(
       (off) => (gone ? off() : ((unlisten = off), begin())),
@@ -682,6 +688,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     window.addEventListener("keydown", onKey);
     return () => {
       gone = true;
+      unmounted.current = true;
       unlisten?.();
       offs.forEach((off) => off());
       hooksRef.current?.onKeep?.(keep.current.text);
@@ -901,6 +908,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const blank = turns.length === 0;
   /** S10: a card waits in the running turn */
   const asking = working && !halting && (turns.find((t) => t.id === currentRef.current)?.cards?.length ?? 0) > 0;
+  /** The queue strip's send: it declines a waiting card and goes as the reason (Tester #76 follow-up: not "Steer") */
+  const queueAct = halting ? T.stopping : asking ? T.ask.sendDecline : STEER_LABEL;
   const replyFromBox = () => {
     if (!tooLong && replyDecline(text)) clearBox();
   };
@@ -959,7 +968,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
             <button className="q-edit" type="button" title={T.queue.editTitle} aria-label={T.queue.edit(queue)} onClick={editQueue}>
               <span className="q-label">{T.queue.label}</span>{queue}
             </button>
-            <button className="q-act" type="button" aria-label={halting ? T.stopping : STEER_LABEL} title={halting ? T.stopping : STEER_LABEL} disabled={!working || halting} onClick={steerQueue}>{STEER_ICON}</button>
+            <button className="q-act" type="button" aria-label={queueAct} title={queueAct} disabled={!working || halting} onClick={steerQueue}>{STEER_ICON}</button>
             <button className="q-x" type="button" aria-label={T.queue.drop} onClick={dropQueue}>
               <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.8" /></svg>
             </button>
@@ -1091,7 +1100,7 @@ function groups(segs: Seg[]) {
 }
 
 function ErrorBox({ kind, path, why, used, canAct, start, opening, onAct, actionRef }: { kind: string; path?: string; why?: string; used?: boolean; canAct: boolean; start?: boolean; opening?: boolean; onAct: () => void; actionRef?: React.Ref<HTMLButtonElement> }) {
-  const copy = errorCopy(kind, opening, why);
+  const copy = errorCopy(kind, opening, why, path);
   // starting Codex that failed can be tried again (process_died has no button inside a chat: the next send restarts)
   // a saved chat that cannot be opened for good (missing, not ours, unsafe) keeps no button
   const c = start && !opening && copy.action === "none" ? { ...copy, action: "start" as const, label: T.error.retry } : copy;
@@ -1108,7 +1117,7 @@ function ErrorBox({ kind, path, why, used, canAct, start, opening, onAct, action
       <p>
         {c.body}
         {c.code && <> <code>{c.code}</code></>}
-        {path && <> <code className="path">{path}</code></>}
+        {path && !c.inPath && <> <code className="path">{path}</code></>}
       </p>
       {c.action !== "none" && !used && (
         <button ref={actionRef} className="act label" type="button" disabled={!canAct} onClick={onAct}>{c.label}</button>

@@ -504,13 +504,28 @@ describe("a folder chat's turn", () => {
     expect(document.activeElement).toBe(box());
   });
 
+  test("a card waiting behind the shown one closes: focus stays where you put it (on Allow), not back on Decline (Tester #76 follow-up)", async () => {
+    await folderChat();
+    await send("go");
+    await card({ nonce: "a" });
+    await tauri.emit(APPROVAL, { ...mcp("b"), turn: 1 });
+    const allow = $$(".ask-btns button")[1];
+    allow.focus();
+    await tauri.emit(APPROVAL_CLOSED, { chat: "c", turn: 1, nonce: "b", reason: "timeout" });
+    expect(document.activeElement).toBe(allow);
+    expect($("[data-testid=ask-card] h2")!.textContent).toBe(T.ask.writeFile("demo-app"));
+  });
+
   test("the queued message sent while a card waits declines it and goes as the reason, as the box does (Tester, #76)", async () => {
     await folderChat();
     await send("go");
     await type("Use the local config.");
     await key(box(), "Tab");
     expect($(".queued")).not.toBeNull();
+    expect($(".queued .q-act")!.getAttribute("aria-label")).toBe(T.steer);
     await card();
+    // named for what it does now (Tester #76 follow-up)
+    expect([$(".queued .q-act")!.getAttribute("aria-label"), $(".queued .q-act")!.getAttribute("title")]).toEqual([T.ask.sendDecline, T.ask.sendDecline]);
     await click($(".queued .q-act"));
     expect(tauri.last("chat_approve")).toEqual({ turn: 1, nonce: "n1", decision: "decline" });
     expect(tauri.last("chat_steer")).toEqual({ text: "Use the local config.", turn: 1 });
@@ -620,12 +635,23 @@ describe("the folder chip", () => {
     expect($(".folder.fixed")!.textContent).toBe("demo-app");
   });
 
+  test("a folder picked after the chat went away moves nothing: no new chat is made for it (S10 PR 4)", async () => {
+    await folderChat();
+    await click(chip());
+    await click($$("[role=menu] [role^=menuitem]")[1]); // Choose folder…
+    await act(async () => root.unmount());
+    await tauri.resolve("chat_choose_folder", "/Users/x/Projects/other");
+    expect(tauri.count("chat_refolder")).toBe(0);
+  });
+
   test("a saved folder chat whose folder is refused now: the error says why and where; Try again (Tester, #76)", async () => {
     await mount("Old folder chat");
     await tauri.reject("chat_start", "folder_refused", { why: "symlink", path: DIR });
     const err = $(".err")!;
     expect(err.querySelector("h2")!.textContent).toBe(T.error.openTitle);
-    expect(err.querySelector("p")!.textContent).toBe(`${T.error.folderRefused(T.folder.why.symlink)} ${DIR}`);
+    // the folder first, in the sentence, not again after it (UX/UI, PR 4)
+    expect(err.querySelector("p")!.textContent).toBe(`This chat’s work folder ${DIR} can’t be used now. ${T.folder.why.symlink} Fix the folder, then click Try again.`);
+    expect(err.querySelector("code.path")).toBeNull();
     expect(err.querySelector("button")!.textContent).toBe(T.error.retry);
     await click(err.querySelector("button"));
     expect(tauri.count("chat_start")).toBe(2);

@@ -247,6 +247,11 @@ impl HubFake {
             .collect()
     }
 
+    /// The `developerInstructions` of every `thread/start`, in order
+    pub fn start_instructions(&self) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(self.dir.join("methods.starts")).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
     /// The saved threads (what `~/.codex` would hold), by id
     pub fn store(&self) -> serde_json::Value {
         serde_json::from_str(

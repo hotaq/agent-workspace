@@ -1,6 +1,6 @@
 # S11: Memory and standing instructions
 
-Status: ready · Owner: Engineering Lead (research and build: Dev 2; screens: UX/UI) · PR: #86 (research and decisions) · Plan step: 3 (memory and standing instructions per project)
+Status: in-progress · Owner: Engineering Lead (research and build: Dev 2; screens: UX/UI) · PR: #86 (research and decisions), #87 (screen spec), PR 1 (Rust store and header) · Plan step: 3 (memory and standing instructions per project)
 
 ## Goal
 The owner can tell the app things once, such as preferences, facts about a project, or rules. Codex then uses them in later chats. The owner can always see, change and delete exactly what Codex is told.
@@ -317,6 +317,14 @@ Shared by all three:
 | New `developerInstructions` on resume | ignored (old kept) | probe `devinstr` |
 | Tools with `dedicated_tools` | 12 → 16 | probe `inject` |
 | Phase 1 request for a one-line chat | 7,601 B, secret redacted | probe `pipeline` |
+| PR 1: release binary (main → PR 1) | 4,034,368 → 4,100,784 B (+66,416 B, +1.6%) | `cargo build --release`, same placeholder `dist/` |
+| PR 1: incremental release build | 46.7 s (main 31.6 s) | local, mac-lock |
+| PR 1: notes for a chat with 2 full scopes (16 KiB) | 2.0 ms (debug, 100 runs) | test `m2_a_full_store_costs_little…` |
+| PR 1: disk | 114 B for 1 note; 9,106 B for a full scope | same test |
+| PR 1: Rust tests | 239 pass (+19 new) + 2 ignored, 42 s; clippy clean | `cargo test --locked` |
+| PR 1 round 2: release binary | 4,100,848 B (+64 B over round 1) | `cargo build --release`, 33.1 s incremental |
+| PR 1 round 2: notes for a chat with 2 full scopes | 3.0 ms (debug, 3 runs of 100; +1 ms for the `flock` and the lock file per call) | same test |
+| PR 1 round 2: Rust tests | 241 pass (+2 new, 4 widened) + 2 ignored, 39 s; clippy clean | `cargo test --locked` |
 | Probe run (all parts) | 44 s (40 s of it waiting for phase 2), peak 115 MB RSS, 0 temp folders left | `/usr/bin/time -l` |
 
 ## Out of scope
@@ -329,3 +337,6 @@ Shared by all three:
 - 2026-12-05: Security's read (B passes under M1–M7, A refused, C opt-in only, AGENTS.override.md added) and UX/UI's 3 mock directions added.
 - 2026-12-05: Owner picked B, both scopes, suggestions via a card, direction 1, and global notes in text-only chats. Engineering Lead's rulings and the build plan were added (draft → ready).
 - 2026-12-05: Build plan follows Security's #87 review: the fixed header (block 1) for PR 1, and the propose path, scope lock, checks and error states (block 2) for PR 3. AGENTS.override.md is read instead of AGENTS.md.
+- 2026-12-05: PR 1: the Rust store (M1–M3), Security's header in every new chat, the memory_* commands and the preview from the same functions.
+- 2026-12-05: PR 1 round 2 (#91): Security's block (case-insensitive `Bearer`, keys after `= : ? &`, 7 new M3 cases) and both follow-ups (`codex_file` with `O_NOFOLLOW`, `fstat` and a capped read; a write that shrinks the store always goes through). Tester's blocks: a note file must be exactly 0600 and have no repeated id; a `flock` on `memory/lock` keeps two apps on one store from losing notes. New tests: a write that fails after its temp file is written, and many short notes that meet the 128 KiB file cap before the 8 KiB meter (shown as a full list).
+- 2026-12-05: PR 1 last commit (Engineering Lead's FLOW 6 ruling): a broken `folders/` drops only that folder's notes, the All chats section is still sent and previewed; the Codex file text sent back keeps the 32 KiB cap after bytes that aren't UTF-8 are shown. Rust 242 pass + 2 ignored.

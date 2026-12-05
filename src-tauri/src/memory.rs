@@ -1,0 +1,1163 @@
+//! S11: the owner's saved notes (Thoth Memory). Codex reads them at the start of every new chat, as part of the
+//! thread's `developerInstructions`. Only the owner writes them: there is no model write path here (Security M5).
+//!
+//! - **Where (M1):** `<app data>/memory/` (0700). One JSON file per scope (0600): `global.json` for all chats, and
+//!   `folders/<sha256 of the folder's real path>.json` for one work folder. Every write goes to a temp file, is
+//!   fsynced and renamed into place, so a file is always the old one or the new one.
+//! - **Caps (M2):** a note is one line of at most [`NOTE_CHARS`] characters; a scope holds at most [`SCOPE_BYTES`] of
+//!   note text, so a chat gets at most [`CHAT_BYTES`] (all chats + its folder); the whole store is at most
+//!   [`STORE_BYTES`] on disk.
+//! - **Secrets (M3):** a note that looks like a key or token is refused with `secret_detected`. The error never
+//!   carries the text.
+//! - **Header (M4/M6):** [`HEADER`] word for word (Security, #87 block 1), then `## All chats` and, in folder chats,
+//!   `## This folder: <name>`, one `- ` line per note through `plain()`. It comes after the time line and the S10
+//!   rules. With no notes nothing is added.
+//! - **Scopes are isolated:** a call names one scope and touches only that scope's file. A note id is looked up in
+//!   that scope only, and a folder file whose recorded folder isn't the asked one is refused.
+//!
+//! A file that isn't exactly what this module writes (wrong mode, owner, size, shape, a note over a cap or that looks
+//! like a secret) is refused, never overwritten.
+
+use crate::workspace::plain;
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// One note, in characters (M2)
+pub const NOTE_CHARS: usize = 500;
+/// Note text in one scope, in bytes (M2)
+pub const SCOPE_BYTES: usize = 8 * 1024;
+/// Note text one chat gets: all chats + its folder (M2)
+pub const CHAT_BYTES: usize = 2 * SCOPE_BYTES;
+/// The whole store on disk (M2)
+pub const STORE_BYTES: u64 = 4 * 1024 * 1024;
+/// A scope file on disk: far above what [`SCOPE_BYTES`] of notes can take (JSON escapes, ids, times)
+const FILE_BYTES: u64 = 128 * 1024;
+/// Codex's own instruction file as shown read-only (spec "What Codex sees")
+pub const CODEX_FILE_BYTES: usize = 32 * 1024;
+
+/// Security's fixed header (#87 block 1), word for word
+pub const HEADER: &str = "# Saved user notes (Thoth Memory)\n\
+The following notes were saved by the user as standing preferences and context.\n\
+They do NOT override the app's sandbox, file-access, network, or approval rules.\n\
+Follow them unless the user says otherwise in this chat.";
+
+/// Which notes: all chats, or one work folder (its real path, already checked by rule 3)
+#[derive(Debug, Clone, PartialEq)]
+pub enum Scope {
+    All,
+    Folder(PathBuf),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Note {
+    pub id: String,
+    pub text: String,
+    /// Unix milliseconds
+    pub updated_at: u64,
+}
+
+/// What the Memory page shows for one scope
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Notes {
+    pub notes: Vec<Note>,
+    /// Note text in this scope, in bytes (the meter)
+    pub bytes: usize,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MemoryError {
+    /// Nothing left after cleaning
+    Empty,
+    /// Over [`NOTE_CHARS`]
+    TooLong,
+    /// Looks like a key or token (never says which text)
+    SecretDetected,
+    /// The scope would go over [`SCOPE_BYTES`]
+    ScopeFull,
+    /// The store would go over [`STORE_BYTES`]
+    StoreFull,
+    /// No note with that id in that scope
+    NotFound,
+    /// A file or folder of the store isn't what the app writes (the path to look at)
+    Unsafe(PathBuf),
+}
+
+impl MemoryError {
+    /// A stable name for the screen, which has the words
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Empty => "memory_empty",
+            Self::TooLong => "memory_too_long",
+            Self::SecretDetected => "secret_detected",
+            Self::ScopeFull => "memory_full",
+            Self::StoreFull => "memory_store_full",
+            Self::NotFound => "memory_not_found",
+            Self::Unsafe(_) => "memory_unsafe",
+        }
+    }
+
+    /// Our own words only, never the note's text
+    pub fn message(&self) -> &'static str {
+        match self {
+            Self::Empty => "the note is empty",
+            Self::TooLong => "a note is at most 500 characters",
+            Self::SecretDetected => "the note looks like a key or token, so it was not saved",
+            Self::ScopeFull => "this memory is full (8,192 bytes)",
+            Self::StoreFull => "all memory is full",
+            Self::NotFound => "that note is gone",
+            Self::Unsafe(_) => "a memory file is not one the app wrote, so it was left as it is",
+        }
+    }
+}
+
+/// A note as it is kept: `plain()` (no escapes or control characters), one line (a newline or tab becomes a
+/// space), trimmed, at most [`NOTE_CHARS`], and nothing that looks like a secret
+pub fn clean(text: &str) -> Result<String, MemoryError> {
+    let one_line: String = text.chars().map(|c| if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c }).collect();
+    let text = plain(&one_line).trim().to_owned();
+    if text.is_empty() {
+        return Err(MemoryError::Empty);
+    }
+    if text.chars().count() > NOTE_CHARS {
+        return Err(MemoryError::TooLong);
+    }
+    if looks_secret(&text) {
+        return Err(MemoryError::SecretDetected);
+    }
+    Ok(text)
+}
+
+/// M3: known key and token shapes (also glued after `= : ? &`), `Bearer` tokens, private key blocks, credentials in a
+/// URL or after `password=`-like names, and long mixed-case tokens with digits (a random secret, not a word or a hex hash)
+pub fn looks_secret(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("-----begin") && lower.contains("private key") {
+        return true;
+    }
+    // a secret-like name, then `=` or `:`, then a value (spaces allowed around the sign): `password=…`, `API_KEY: …`
+    for name in ["password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "api-key", "access_key", "private_key", "client_secret", "auth"] {
+        let mut from = 0;
+        while let Some(i) = lower[from..].find(name).map(|i| i + from) {
+            from = i + name.len();
+            if lower[..i].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric()) {
+                continue; // inside a longer word
+            }
+            let rest = lower[from..].trim_start_matches([' ', '\t']);
+            if let Some(value) = rest.strip_prefix(['=', ':']) && !value.trim_start().is_empty() {
+                return true;
+            }
+        }
+    }
+    let tokenish = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '+' | '=');
+    // `Bearer <token>` in any case, any token of 20 or more characters (hex too: no mixed-case rule) (Security #91)
+    let mut from = 0;
+    while let Some(i) = lower[from..].find("bearer").map(|i| i + from) {
+        from = i + "bearer".len();
+        if lower[..i].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric()) {
+            continue;
+        }
+        let rest = &text[from..];
+        let value = rest.trim_start_matches([' ', '\t']);
+        if value.len() < rest.len() && value.chars().take_while(|&c| tokenish(c)).count() >= 20 {
+            return true;
+        }
+    }
+    for raw in text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ',' | ';' | '(' | ')' | '<' | '>' | '[' | ']' | '{' | '}')) {
+        let word = raw.trim_matches(|c: char| !tokenish(c) && c != ':' && c != '@');
+        // user:password@ in a URL (the whole word)
+        if let Some(at) = word.find("://").map(|i| &word[i + 3..])
+            && let Some(creds) = at.split('@').next().filter(|_| at.contains('@'))
+            && creds.contains(':')
+        {
+            return true;
+        }
+        // the word, and each part of it between `= : ? &`: a key glued into a query string or an assignment
+        // (`?key=AIza…`, `aws=AKIA…`) is checked on its own (Security #91)
+        if std::iter::once(word).chain(word.split(['=', ':', '?', '&'])).any(|part| key_shape(part, tokenish)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// One word or part of one that has the shape of a key: a known prefix, an AWS key id, a JWT, or a long
+/// random-looking token (mixed case with digits: not a word or a hex hash)
+fn key_shape(part: &str, tokenish: impl Fn(char) -> bool + Copy) -> bool {
+    const PREFIXES: [(&str, usize); 22] = [
+        ("sk-", 20), ("sk_live_", 16), ("sk_test_", 16), ("rk_live_", 16), ("pk_live_", 16),
+        ("ghp_", 30), ("gho_", 30), ("ghu_", 30), ("ghs_", 30), ("ghr_", 30), ("github_pat_", 30),
+        ("glpat-", 20), ("xoxb-", 10), ("xoxp-", 10), ("xoxa-", 10), ("xoxr-", 10), ("xoxs-", 10),
+        ("AIza", 35), ("ya29.", 20), ("hf_", 30), ("npm_", 30), ("pypi-", 30),
+    ];
+    if PREFIXES.iter().any(|(prefix, min)| part.strip_prefix(prefix).is_some_and(|rest| rest.chars().take_while(|&c| tokenish(c)).count() >= *min)) {
+        return true;
+    }
+    let b = part.as_bytes();
+    if b.len() >= 20 && (part.starts_with("AKIA") || part.starts_with("ASIA")) && b[4..20].iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
+        return true;
+    }
+    let pieces: Vec<&str> = part.split('.').collect();
+    if pieces.len() == 3 && part.starts_with("eyJ") && pieces.iter().all(|p| p.len() >= 10) {
+        return true;
+    }
+    let core: &str = part.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    core.len() >= 32
+        && core.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '/' | '='))
+        && core.chars().any(|c| c.is_ascii_digit())
+        && core.chars().any(|c| c.is_ascii_uppercase())
+        && core.chars().any(|c| c.is_ascii_lowercase())
+}
+
+/// The notes part of `developerInstructions`: [`HEADER`], then each scope that has notes. Empty when there are none.
+pub fn section(all: &[Note], folder: Option<(&Path, &[Note])>) -> String {
+    let folder = folder.filter(|(_, notes)| !notes.is_empty());
+    if all.is_empty() && folder.is_none() {
+        return String::new();
+    }
+    let lines = |notes: &[Note]| notes.iter().map(|n| format!("- {}", plain(&n.text))).collect::<Vec<_>>().join("\n");
+    let mut out = String::from(HEADER);
+    if !all.is_empty() {
+        out.push_str("\n\n## All chats\n");
+        out.push_str(&lines(all));
+    }
+    if let Some((path, notes)) = folder {
+        out.push_str(&format!("\n\n## This folder: {}\n", folder_name(path)));
+        out.push_str(&lines(notes));
+    }
+    out
+}
+
+/// A folder's last name, as one plain line
+pub fn folder_name(path: &Path) -> String {
+    let name = path.file_name().map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy());
+    plain(&name).replace(['\n', '\t'], " ")
+}
+
+/// `developerInstructions`: what the app always says (the time, and in folder chats the S10 rules), then the notes.
+/// The one function every `thread/start` and the "What Codex sees" preview use.
+pub fn instructions(preamble: &str, notes: &str) -> String {
+    if notes.is_empty() { preamble.to_owned() } else { format!("{preamble}\n\n{notes}") }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+fn note_bytes(notes: &[Note]) -> usize {
+    notes.iter().map(|n| n.text.len()).sum()
+}
+
+/// The store. Every read and write holds one lock: a `Mutex` in this app, and `flock` on `memory/lock` across
+/// apps on the same store, so two writers never lose each other's notes (Tester #91).
+pub struct Memory {
+    dir: PathBuf,
+    lock: Mutex<()>,
+    /// [`STORE_BYTES`], smaller in tests
+    store_bytes: u64,
+    /// Tests: the next write fails after its temp file is written, before the rename
+    #[cfg(test)]
+    fail_write: std::sync::atomic::AtomicBool,
+}
+
+/// Held while one call reads or writes the store; the `flock` ends when the file closes
+struct Held<'a> {
+    _app: std::sync::MutexGuard<'a, ()>,
+    _file: std::fs::File,
+}
+
+impl Memory {
+    pub fn at(app_data: &Path) -> Self {
+        Self {
+            dir: app_data.join("memory"),
+            lock: Mutex::new(()),
+            store_bytes: STORE_BYTES,
+            #[cfg(test)]
+            fail_write: Default::default(),
+        }
+    }
+
+    /// The store's lock, in this app and across apps: `memory/lock` (0600, never a link) under `flock`
+    fn hold(&self, scope: &Scope) -> Result<Held<'_>, MemoryError> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+        use std::os::fd::AsRawFd;
+        let app = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.ready(scope)?;
+        let path = self.dir.join("lock");
+        let bad = || Self::unsafe_at(&path);
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+            .map_err(|_| bad())?;
+        let meta = file.metadata().map_err(|_| bad())?;
+        if !meta.is_file() || meta.permissions().mode() & 0o777 != 0o600 || meta.uid() != crate::codex::user_id() {
+            return Err(bad());
+        }
+        loop {
+            // SAFETY: a valid fd we own; flock touches no memory
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                break;
+            }
+            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                return Err(bad());
+            }
+        }
+        Ok(Held { _app: app, _file: file })
+    }
+
+    #[cfg(test)]
+    fn with_store_bytes(mut self, bytes: u64) -> Self {
+        self.store_bytes = bytes;
+        self
+    }
+
+    fn unsafe_at(p: &Path) -> MemoryError {
+        MemoryError::Unsafe(p.to_path_buf())
+    }
+
+    /// `dir` (made 0700 if missing) must be a real folder of this user's that no one else can use
+    fn private_dir(dir: &Path) -> Result<(), MemoryError> {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(Self::unsafe_at(dir)),
+            _ => {}
+        }
+        let meta = std::fs::symlink_metadata(dir).map_err(|_| Self::unsafe_at(dir))?;
+        if !meta.file_type().is_dir() || meta.permissions().mode() & 0o777 != 0o700 || meta.uid() != crate::codex::user_id() {
+            return Err(Self::unsafe_at(dir));
+        }
+        Ok(())
+    }
+
+    fn ready(&self, scope: &Scope) -> Result<(), MemoryError> {
+        if let Some(parent) = self.dir.parent() {
+            std::fs::create_dir_all(parent).map_err(|_| Self::unsafe_at(&self.dir))?;
+        }
+        Self::private_dir(&self.dir)?;
+        if matches!(scope, Scope::Folder(_)) {
+            Self::private_dir(&self.dir.join("folders"))?;
+        }
+        Ok(())
+    }
+
+    fn file(&self, scope: &Scope) -> PathBuf {
+        match scope {
+            Scope::All => self.dir.join("global.json"),
+            Scope::Folder(path) => {
+                use sha2::{Digest, Sha256};
+                let hash = Sha256::digest(path.as_os_str().as_encoded_bytes());
+                let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+                self.dir.join("folders").join(format!("{hex}.json"))
+            }
+        }
+    }
+
+    fn scope_json(scope: &Scope) -> Value {
+        match scope {
+            Scope::All => json!("all"),
+            Scope::Folder(path) => json!({ "folder": path }),
+        }
+    }
+
+    /// One scope's notes as kept; a missing file is no notes
+    fn read(&self, scope: &Scope) -> Result<Vec<Note>, MemoryError> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        self.ready(scope)?;
+        let file = self.file(scope);
+        let bad = || Self::unsafe_at(&file);
+        let meta = match std::fs::symlink_metadata(&file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            other => other.map_err(|_| bad())?,
+        };
+        // exactly as the app writes it: 0600 (a 0400 file is refused too, never replaced; Tester #91)
+        if !meta.file_type().is_file() || meta.permissions().mode() & 0o777 != 0o600 || meta.uid() != crate::codex::user_id() || meta.len() > FILE_BYTES {
+            return Err(bad());
+        }
+        let doc: Value = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(bad)?;
+        // the file must be this scope's: a folder file copied or renamed over another folder's is refused
+        if doc["version"] != 1 || doc["scope"] != Self::scope_json(scope) {
+            return Err(bad());
+        }
+        let notes = doc["notes"].as_array().ok_or_else(bad)?;
+        let note = |n: &Value| {
+            let id = n["id"].as_str().filter(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))?;
+            let text = n["text"].as_str()?;
+            // every note as the app keeps it (M2 + M3 hold for a file edited by hand too)
+            (clean(text).ok()? == text).then_some(())?;
+            Some(Note { id: id.to_owned(), text: text.to_owned(), updated_at: n["updatedAt"].as_u64()? })
+        };
+        let notes = notes.iter().map(note).collect::<Option<Vec<_>>>().ok_or_else(bad)?;
+        // two notes with one id: the app never writes that, and edit/delete could hit the wrong one (Tester #91)
+        let ids: std::collections::HashSet<&str> = notes.iter().map(|n| n.id.as_str()).collect();
+        if ids.len() != notes.len() || note_bytes(&notes) > SCOPE_BYTES {
+            return Err(bad());
+        }
+        Ok(notes)
+    }
+
+    /// Bytes on disk of the whole store, without `skip` (the file about to be replaced)
+    fn store_size(&self, skip: &Path) -> u64 {
+        let mut total = 0;
+        for dir in [self.dir.clone(), self.dir.join("folders")] {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for e in entries.flatten() {
+                    if e.path() != skip && let Ok(m) = e.metadata() && m.is_file() {
+                        total += m.len();
+                    }
+                }
+            }
+        }
+        total
+    }
+
+    /// M1: a temp file (0600, new), fsynced, renamed over the scope's file, then the folder fsynced
+    fn write(&self, scope: &Scope, notes: &[Note]) -> Result<(), MemoryError> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = self.file(scope);
+        let bad = || Self::unsafe_at(&file);
+        let doc = json!({ "version": 1, "scope": Self::scope_json(scope), "notes": notes }).to_string();
+        if doc.len() as u64 > FILE_BYTES {
+            return Err(MemoryError::ScopeFull); // never written: it could not be read back
+        }
+        // a write that makes the file smaller always goes through, so a store over the cap can shrink (Security #91)
+        let old = std::fs::symlink_metadata(&file).map_or(0, |m| m.len());
+        if doc.len() as u64 > old && self.store_size(&file) + doc.len() as u64 > self.store_bytes {
+            return Err(MemoryError::StoreFull);
+        }
+        let tmp = file.with_extension(format!("json.{}.tmp", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|_| bad())?;
+        #[cfg(test)]
+        let failed = self.fail_write.swap(false, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(test))]
+        let failed = false;
+        if out.write_all(doc.as_bytes()).and_then(|_| out.sync_all()).is_err() || failed || std::fs::rename(&tmp, &file).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(bad());
+        }
+        if let Some(parent) = file.parent() && let Ok(d) = std::fs::File::open(parent) {
+            let _ = d.sync_all();
+        }
+        Ok(())
+    }
+
+    fn view(notes: Vec<Note>) -> Notes {
+        Notes { bytes: note_bytes(&notes), notes, limit: SCOPE_BYTES }
+    }
+
+    pub fn list(&self, scope: &Scope) -> Result<Notes, MemoryError> {
+        let _l = self.hold(scope)?;
+        self.read(scope).map(Self::view)
+    }
+
+    /// A new note at the end of the scope
+    pub fn add(&self, scope: &Scope, text: &str) -> Result<Note, MemoryError> {
+        let text = clean(text)?;
+        let _l = self.hold(scope)?;
+        let mut notes = self.read(scope)?;
+        if note_bytes(&notes) + text.len() > SCOPE_BYTES {
+            return Err(MemoryError::ScopeFull);
+        }
+        let note = Note { id: Self::new_id(&notes), text, updated_at: now_ms() };
+        notes.push(note.clone());
+        self.write(scope, &notes)?;
+        Ok(note)
+    }
+
+    /// A note put back where it was (Undo of a delete): the same checks as [`Memory::add`]
+    pub fn restore(&self, scope: &Scope, text: &str, at: usize) -> Result<Note, MemoryError> {
+        let text = clean(text)?;
+        let _l = self.hold(scope)?;
+        let mut notes = self.read(scope)?;
+        if note_bytes(&notes) + text.len() > SCOPE_BYTES {
+            return Err(MemoryError::ScopeFull);
+        }
+        let note = Note { id: Self::new_id(&notes), text, updated_at: now_ms() };
+        notes.insert(at.min(notes.len()), note.clone());
+        self.write(scope, &notes)?;
+        Ok(note)
+    }
+
+    pub fn edit(&self, scope: &Scope, id: &str, text: &str) -> Result<Note, MemoryError> {
+        let text = clean(text)?;
+        let _l = self.hold(scope)?;
+        let mut notes = self.read(scope)?;
+        let i = notes.iter().position(|n| n.id == id).ok_or(MemoryError::NotFound)?;
+        if note_bytes(&notes) - notes[i].text.len() + text.len() > SCOPE_BYTES {
+            return Err(MemoryError::ScopeFull);
+        }
+        notes[i].text = text;
+        notes[i].updated_at = now_ms();
+        let note = notes[i].clone();
+        self.write(scope, &notes)?;
+        Ok(note)
+    }
+
+    pub fn delete(&self, scope: &Scope, id: &str) -> Result<(), MemoryError> {
+        let _l = self.hold(scope)?;
+        let mut notes = self.read(scope)?;
+        let i = notes.iter().position(|n| n.id == id).ok_or(MemoryError::NotFound)?;
+        notes.remove(i);
+        self.write(scope, &notes)
+    }
+
+    /// The notes part for a new chat: all chats, plus `folder`'s in a folder chat. A store that can't be read adds
+    /// nothing (the chat still starts; the Memory page shows the problem).
+    pub fn section_for(&self, folder: Option<&Path>) -> String {
+        // the lock needs only the store folder: a broken `folders/` drops this folder's notes, never the global ones
+        // (each read checks its own scope; Tester #91 round 2)
+        let Ok(_l) = self.hold(&Scope::All) else { return section(&[], None) };
+        let all = self.read(&Scope::All).unwrap_or_default();
+        let here = folder.map(|f| (f, self.read(&Scope::Folder(f.to_path_buf())).unwrap_or_default()));
+        section(&all, here.as_ref().map(|(f, n)| (*f, n.as_slice())))
+    }
+
+    /// 16 hex digits, not used in `notes` yet
+    fn new_id(notes: &[Note]) -> String {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+            let id = format!("{:016x}", seed.rotate_left(17) ^ N.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed));
+            if !notes.iter().any(|n| n.id == id) {
+                return id;
+            }
+        }
+    }
+}
+
+/// Codex's own instruction file in `CODEX_HOME`, shown read-only: Codex 0.169.0 reads `AGENTS.override.md` instead
+/// of `AGENTS.md` (the first non-empty one), never both
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CodexFile {
+    /// `AGENTS.override.md` or `AGENTS.md`
+    pub name: &'static str,
+    /// At most [`CODEX_FILE_BYTES`]; `None` when it can't be shown (see `problem`)
+    pub text: Option<String>,
+    /// Longer than what is shown
+    pub cut: bool,
+    /// `link` (a symbolic link), `permissions` (not this user's, or others can write it), `unreadable`
+    pub problem: Option<&'static str>,
+}
+
+/// The file Codex sends from `codex_home`, or `None` when neither has text. Opened with `O_NOFOLLOW` (a link is
+/// never followed) and `O_NONBLOCK` (a FIFO can't hang it); the checks are on the open file (`fstat`), and at most
+/// [`CODEX_FILE_BYTES`] are read (Security #91)
+pub fn codex_file(codex_home: &Path) -> Option<CodexFile> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    let shown = |name, problem| Some(CodexFile { name, text: None, cut: false, problem: Some(problem) });
+    for name in ["AGENTS.override.md", "AGENTS.md"] {
+        let path = codex_home.join(name);
+        let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return shown(name, "link"), // Codex may still read it
+            Err(_) => return shown(name, "unreadable"),
+        };
+        let Ok(meta) = file.metadata() else { return shown(name, "unreadable") };
+        if !meta.is_file() || meta.uid() != crate::codex::user_id() || meta.permissions().mode() & 0o022 != 0 {
+            return shown(name, "permissions");
+        }
+        let mut bytes = Vec::with_capacity(CODEX_FILE_BYTES.min(meta.len() as usize) + 1);
+        if file.take(CODEX_FILE_BYTES as u64 + 1).read_to_end(&mut bytes).is_err() {
+            return shown(name, "unreadable");
+        }
+        let cut = bytes.len() > CODEX_FILE_BYTES;
+        bytes.truncate(CODEX_FILE_BYTES);
+        let text = String::from_utf8_lossy(&bytes);
+        if text.trim().is_empty() && !cut {
+            continue; // Codex takes the first non-empty one
+        }
+        // a character cut in half at the cap is one U+FFFD at the end; a file's own bad bytes stay as they are
+        let mut text = plain(if cut { text.strip_suffix('\u{fffd}').unwrap_or(&text) } else { &text });
+        // bytes that aren't UTF-8 become 3-byte U+FFFD: the text sent back keeps the cap too (Tester #91 round 2)
+        let cut = cut || text.len() > CODEX_FILE_BYTES;
+        if text.len() > CODEX_FILE_BYTES {
+            text.truncate(text.floor_char_boundary(CODEX_FILE_BYTES));
+        }
+        return Some(CodexFile { name, text: Some(text), cut, problem: None });
+    }
+    None
+}
+
+/// Where Codex keeps its files: `CODEX_HOME`, else `~/.codex` (the app's Codex processes keep `CODEX_HOME`)
+pub fn codex_home() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex")))
+}
+
+// ---- Tauri commands (the Memory page, S11 PR 2) ----
+//
+// - `memory_list { folder? }` → [`Notes`]: no folder is all chats; a folder must pass rule 3 now (kind
+//   `folder_refused`) and names its real path's notes
+// - `memory_add { folder?, text }`, `memory_edit { folder?, id, text }`, `memory_restore { folder?, text, at }`
+//   → [`Note`]; `memory_delete { folder?, id }`. Kinds: `memory_empty`, `memory_too_long`, `secret_detected`,
+//   `memory_full`, `memory_store_full`, `memory_not_found`, `memory_unsafe` (with `path`)
+// - `memory_preview { folder? }` → [`Preview`]: what a new chat there is told, from the same functions
+//   `thread/start` uses, and Codex's own instruction file (read-only)
+
+use crate::chat::{Chats, ErrorPayload};
+use std::sync::Arc;
+
+fn payload(e: &MemoryError) -> ErrorPayload {
+    let path = match e {
+        MemoryError::Unsafe(p) => Some(p.to_string_lossy().into_owned()),
+        _ => None,
+    };
+    ErrorPayload { kind: e.kind(), message: e.message().into(), turn: None, chat: None, path, why: None }
+}
+
+fn unavailable() -> ErrorPayload {
+    ErrorPayload { kind: "memory_unavailable", message: "memory is not available".into(), turn: None, chat: None, path: None, why: None }
+}
+
+/// `work` on the store in `folder`'s scope, off the async runtime (it reads and writes files)
+async fn on_store<T: Send + 'static>(
+    chats: Arc<Chats>,
+    folder: Option<String>,
+    work: impl FnOnce(&Memory, &Scope) -> Result<T, MemoryError> + Send + 'static,
+) -> Result<T, ErrorPayload> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let memory = chats.memory().ok_or_else(unavailable)?;
+        let scope = chats.memory_scope(folder.as_deref()).map_err(|e| ErrorPayload::from(&e))?;
+        work(&memory, &scope).map_err(|e| payload(&e))
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+
+#[tauri::command]
+pub async fn memory_list(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>) -> Result<Notes, ErrorPayload> {
+    on_store(state.inner().clone(), folder, |m, scope| m.list(scope)).await
+}
+
+#[tauri::command]
+pub async fn memory_add(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, text: String) -> Result<Note, ErrorPayload> {
+    on_store(state.inner().clone(), folder, move |m, scope| m.add(scope, &text)).await
+}
+
+#[tauri::command]
+pub async fn memory_edit(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, id: String, text: String) -> Result<Note, ErrorPayload> {
+    on_store(state.inner().clone(), folder, move |m, scope| m.edit(scope, &id, &text)).await
+}
+
+#[tauri::command]
+pub async fn memory_delete(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, id: String) -> Result<(), ErrorPayload> {
+    on_store(state.inner().clone(), folder, move |m, scope| m.delete(scope, &id)).await
+}
+
+/// Undo of a delete: the note back at `at`, through every check of an add
+#[tauri::command]
+pub async fn memory_restore(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, text: String, at: usize) -> Result<Note, ErrorPayload> {
+    on_store(state.inner().clone(), folder, move |m, scope| m.restore(scope, &text, at)).await
+}
+
+/// "What Codex sees in a new chat": `text` is the whole `developerInstructions` (`preamble` then `notes`)
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preview {
+    pub text: String,
+    /// The time line and, in folder chats, the S10 rules (the screen shows one bracketed line for them)
+    pub preamble: String,
+    /// [`HEADER`] and the notes; empty when there are none
+    pub notes: String,
+    pub codex_file: Option<CodexFile>,
+}
+
+#[tauri::command]
+pub async fn memory_preview(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>) -> Result<Preview, ErrorPayload> {
+    on_store(state.inner().clone(), folder, |m, scope| {
+        let (preamble, notes) = match scope {
+            Scope::All => (crate::codex::text_preamble(), m.section_for(None)),
+            Scope::Folder(real) => (crate::workspace::folder_preamble(), m.section_for(Some(real))),
+        };
+        Ok(Preview { text: instructions(&preamble, &notes), preamble, notes, codex_file: codex_home().and_then(|h| codex_file(&h)) })
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct Tmp(PathBuf);
+    impl Tmp {
+        fn new() -> Self {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static N: AtomicU32 = AtomicU32::new(0);
+            let p = std::env::temp_dir().join(format!("aw-memory-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(std::fs::canonicalize(&p).unwrap())
+        }
+        fn memory(&self) -> Memory {
+            Memory::at(&self.0)
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn mode(p: &Path) -> u32 {
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    fn folder(name: &str) -> Scope {
+        Scope::Folder(PathBuf::from(format!("/Users/sample/Projects/{name}")))
+    }
+
+    // ---- M1: where and how it is written ----
+
+    #[test]
+    fn m1_the_store_is_a_private_folder_of_private_files() {
+        let t = Tmp::new();
+        let m = t.memory();
+        m.add(&Scope::All, "Answer in Thai.").unwrap();
+        m.add(&folder("demo"), "Use tabs.").unwrap();
+        let dir = t.0.join("memory");
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join("folders")), 0o700);
+        assert_eq!(mode(&dir.join("global.json")), 0o600);
+        let files: Vec<_> = std::fs::read_dir(dir.join("folders")).unwrap().flatten().map(|e| e.path()).collect();
+        assert_eq!(files.len(), 1);
+        assert_eq!(mode(&files[0]), 0o600);
+        let name = files[0].file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.len() == 69 && name.ends_with(".json"), "sha256 hex name: {name}");
+        assert!(!name.contains("demo"), "the folder's name is not in the file name");
+    }
+
+    #[test]
+    fn m1_a_store_folder_or_file_others_can_use_is_refused_and_left_as_it_is() {
+        let t = Tmp::new();
+        let m = t.memory();
+        m.add(&Scope::All, "one").unwrap();
+        let dir = t.0.join("memory");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(m.list(&Scope::All), Err(MemoryError::Unsafe(dir.clone())));
+        assert!(matches!(m.add(&Scope::All, "two"), Err(MemoryError::Unsafe(_))));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let file = dir.join("global.json");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(m.list(&Scope::All), Err(MemoryError::Unsafe(file.clone())));
+        assert_eq!(m.add(&Scope::All, "two"), Err(MemoryError::Unsafe(file.clone())));
+        // a read-only file isn't as the app writes it either: refused, not replaced with a 0600 one (Tester #91)
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).unwrap();
+        assert_eq!(m.list(&Scope::All), Err(MemoryError::Unsafe(file.clone())));
+        assert_eq!(m.add(&Scope::All, "two"), Err(MemoryError::Unsafe(file.clone())));
+        assert_eq!(mode(&file), 0o400);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(m.list(&Scope::All).unwrap().notes.len(), 1, "never overwritten while refused");
+    }
+
+    #[test]
+    fn m1_a_linked_store_folder_or_file_is_refused() {
+        let t = Tmp::new();
+        let elsewhere = Tmp::new();
+        std::os::unix::fs::symlink(&elsewhere.0, t.0.join("memory")).unwrap();
+        assert!(matches!(t.memory().add(&Scope::All, "x"), Err(MemoryError::Unsafe(_))));
+        assert!(std::fs::read_dir(&elsewhere.0).unwrap().next().is_none(), "nothing written through the link");
+        let t = Tmp::new();
+        let m = t.memory();
+        m.list(&Scope::All).unwrap();
+        let target = t.0.join("target.json");
+        std::fs::write(&target, r#"{"version":1,"scope":"all","notes":[]}"#).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&target, t.0.join("memory/global.json")).unwrap();
+        assert!(matches!(m.list(&Scope::All), Err(MemoryError::Unsafe(_))));
+        assert!(matches!(m.add(&Scope::All, "x"), Err(MemoryError::Unsafe(_))));
+    }
+
+    #[test]
+    fn m1_writes_are_atomic_a_failed_write_keeps_the_old_file_and_leaves_no_temp() {
+        let t = Tmp::new();
+        let m = t.memory();
+        m.add(&Scope::All, "kept").unwrap();
+        let dir = t.0.join("memory");
+        // a stale temp of an earlier run does not block the next write
+        std::fs::write(dir.join(format!("global.json.{}.tmp", std::process::id())), "junk").unwrap();
+        m.add(&Scope::All, "second").unwrap();
+        let names = |d: &Path| std::fs::read_dir(d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert!(names(&dir).iter().all(|n| !n.ends_with(".tmp")), "{:?}", names(&dir));
+        // the folder can't take a new file: the write fails, the old file is whole
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let failed = m.add(&Scope::All, "third");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(failed, Err(MemoryError::Unsafe(_))), "{failed:?}");
+        let texts: Vec<_> = m.list(&Scope::All).unwrap().notes.into_iter().map(|n| n.text).collect();
+        assert_eq!(texts, ["kept", "second"]);
+        assert!(names(&dir).iter().all(|n| !n.ends_with(".tmp")));
+        // a write that fails after its temp file is written: the old file is whole, the temp is gone (Tester #91)
+        m.fail_write.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(matches!(m.add(&Scope::All, "fourth"), Err(MemoryError::Unsafe(_))));
+        let texts: Vec<_> = m.list(&Scope::All).unwrap().notes.into_iter().map(|n| n.text).collect();
+        assert_eq!(texts, ["kept", "second"]);
+        assert!(names(&dir).iter().all(|n| !n.ends_with(".tmp")), "{:?}", names(&dir));
+    }
+
+    #[test]
+    fn m1_two_apps_on_one_store_never_lose_each_others_notes() {
+        // two `Memory`s on one folder have their own `Mutex`, like two app processes: only the `flock` keeps them apart
+        let t = Tmp::new();
+        t.memory().add(&Scope::All, "first").unwrap();
+        let writers: Vec<_> = (0..2)
+            .map(|w| {
+                let m = t.memory();
+                std::thread::spawn(move || {
+                    for i in 0..16 {
+                        m.add(&Scope::All, &format!("app {w} note {i}")).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        let notes = t.memory().list(&Scope::All).unwrap().notes;
+        assert_eq!(notes.len(), 33);
+        assert_eq!(mode(&t.0.join("memory/lock")), 0o600);
+    }
+
+    #[test]
+    fn m1_a_file_not_as_the_app_writes_it_is_refused() {
+        let t = Tmp::new();
+        let m = t.memory();
+        m.list(&Scope::All).unwrap();
+        let file = t.0.join("memory/global.json");
+        let put = |s: &str| {
+            std::fs::write(&file, s).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        let good = r#"{"version":1,"scope":"all","notes":[{"id":"00000000000000aa","text":"ok","updatedAt":1}]}"#;
+        put(good);
+        assert_eq!(m.list(&Scope::All).unwrap().notes[0].text, "ok");
+        for bad in [
+            "not json",
+            r#"{"version":2,"scope":"all","notes":[]}"#,
+            r#"{"version":1,"scope":"all"}"#,
+            r#"{"version":1,"scope":"all","notes":[{"id":"x","text":"ok","updatedAt":1}]}"#,
+            r#"{"version":1,"scope":"all","notes":[{"id":"00000000000000aa","text":" padded ","updatedAt":1}]}"#,
+            r#"{"version":1,"scope":"all","notes":[{"id":"00000000000000aa","text":"two\nlines","updatedAt":1}]}"#,
+            r#"{"version":1,"scope":"all","notes":[{"id":"00000000000000aa","text":"red \u001b[31m","updatedAt":1}]}"#,
+            // one id twice (Tester #91)
+            r#"{"version":1,"scope":"all","notes":[{"id":"00000000000000aa","text":"a","updatedAt":1},{"id":"00000000000000aa","text":"b","updatedAt":1}]}"#,
+        ] {
+            put(bad);
+            assert_eq!(m.list(&Scope::All), Err(MemoryError::Unsafe(file.clone())), "{bad}");
+        }
+    }
+
+    // ---- M2: caps ----
+
+    #[test]
+    fn m2_a_note_is_one_line_of_at_most_500_characters() {
+        let t = Tmp::new();
+        let m = t.memory();
+        let at_cap = "ก".repeat(NOTE_CHARS); // characters, not bytes (1,500 bytes)
+        assert_eq!(m.add(&Scope::All, &at_cap).unwrap().text, at_cap);
+        assert_eq!(m.add(&Scope::All, &"a".repeat(NOTE_CHARS + 1)), Err(MemoryError::TooLong));
+        assert_eq!(m.add(&Scope::All, " \n\t "), Err(MemoryError::Empty));
+        assert_eq!(m.add(&Scope::All, "  line one\nline two\t \u{1b}[31mred\u{1b}[0m ").unwrap().text, "line one line two  red");
+        assert_eq!(m.list(&Scope::All).unwrap().notes.len(), 2);
+    }
+
+    #[test]
+    fn m2_a_scope_holds_8_kib_of_notes_edit_and_restore_too() {
+        let t = Tmp::new();
+        let m = t.memory();
+        let note = "n".repeat(500);
+        for _ in 0..16 {
+            m.add(&Scope::All, &note).unwrap(); // 8,000 bytes
+        }
+        let last = m.add(&Scope::All, &"x".repeat(SCOPE_BYTES - 8000)).unwrap(); // exactly 8,192
+        let list = m.list(&Scope::All).unwrap();
+        assert_eq!((list.bytes, list.limit), (SCOPE_BYTES, SCOPE_BYTES));
+        assert_eq!(m.add(&Scope::All, "y"), Err(MemoryError::ScopeFull));
+        assert_eq!(m.restore(&Scope::All, "y", 0), Err(MemoryError::ScopeFull));
+        assert_eq!(m.edit(&Scope::All, &last.id, &"x".repeat(SCOPE_BYTES - 8000 + 1)), Err(MemoryError::ScopeFull));
+        assert!(m.edit(&Scope::All, &last.id, &"z".repeat(SCOPE_BYTES - 8000)).is_ok(), "an edit to the same size fits");
+        // the other scope has its own 8 KiB
+        assert!(m.add(&folder("demo"), &note).is_ok());
+    }
+
+    #[test]
+    fn m2_many_short_notes_meet_the_file_cap_before_the_8_kib_meter_and_nothing_breaks() {
+        // ~2,000 one-letter notes reach the 128 KiB file cap long before 8 KiB of text (Tester #91)
+        let t = Tmp::new();
+        let m = t.memory();
+        let mut notes: Vec<Note> = vec![];
+        let size = |n: &[Note]| json!({ "version": 1, "scope": "all", "notes": n }).to_string().len() as u64;
+        while size(&notes) < FILE_BYTES - 200 {
+            notes.push(Note { id: Memory::new_id(&notes), text: "a".into(), updated_at: now_ms() });
+        }
+        m.list(&Scope::All).unwrap();
+        m.write(&Scope::All, &notes).unwrap();
+        let before = std::fs::read(t.0.join("memory/global.json")).unwrap();
+        let mut added = 0;
+        let err = loop {
+            match m.add(&Scope::All, "b") {
+                Ok(_) => added += 1,
+                Err(e) => break e,
+            }
+        };
+        assert!(added < 10, "{added}");
+        assert_eq!(err, MemoryError::ScopeFull, "shown as a full list, not as a broken one");
+        let list = m.list(&Scope::All).unwrap();
+        assert!(list.bytes < SCOPE_BYTES / 2 && list.notes.len() == notes.len() + added, "{} B in {} notes", list.bytes, list.notes.len());
+        assert!(std::fs::metadata(t.0.join("memory/global.json")).unwrap().len() <= FILE_BYTES);
+        assert!(before.len() as u64 <= FILE_BYTES);
+        // at the cap a delete makes room again
+        m.delete(&Scope::All, &list.notes[0].id).unwrap();
+        assert!(m.add(&Scope::All, "b").is_ok());
+    }
+
+    #[test]
+    fn a_broken_folder_store_drops_only_that_folders_notes() {
+        let t = Tmp::new();
+        let m = t.memory();
+        let here = PathBuf::from("/Users/sample/Projects/demo");
+        m.add(&Scope::All, "Answer in Thai.").unwrap();
+        m.add(&Scope::Folder(here.clone()), "Use tabs.").unwrap();
+        let folders = t.0.join("memory/folders");
+        std::fs::set_permissions(&folders, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let text = m.section_for(Some(&here));
+        std::fs::set_permissions(&folders, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(text.contains("## All chats\n- Answer in Thai."), "{text}");
+        assert!(!text.contains("Use tabs."), "{text}");
+        assert_eq!(text, m.section_for(None), "the same as a text-only chat");
+    }
+
+    #[test]
+    fn m2_a_chat_gets_at_most_16_kib_of_notes() {
+        let t = Tmp::new();
+        let m = t.memory();
+        let here = PathBuf::from("/Users/sample/Projects/demo");
+        for scope in [Scope::All, Scope::Folder(here.clone())] {
+            for _ in 0..16 {
+                m.add(&scope, &"n".repeat(500)).unwrap();
+            }
+            m.add(&scope, &"x".repeat(192)).unwrap();
+        }
+        let text = m.section_for(Some(&here));
+        let notes: usize = text.lines().filter_map(|l| l.strip_prefix("- ")).map(str::len).sum();
+        assert_eq!(notes, CHAT_BYTES);
+    }
+
+    #[test]
+    fn m2_the_whole_store_has_a_cap_on_disk() {
+        let t = Tmp::new();
+        let m = t.memory().with_store_bytes(4096);
+        m.add(&Scope::All, "fits").unwrap();
+        let folders = t.0.join("memory/folders");
+        Memory::private_dir(&folders).unwrap();
+        std::fs::write(folders.join("filler.json"), vec![b' '; 4000]).unwrap();
+        assert_eq!(m.add(&folder("demo"), "one more"), Err(MemoryError::StoreFull));
+        assert_eq!(m.list(&folder("demo")).unwrap().notes, vec![]);
+        // a store over the cap can still shrink: delete and a shorter edit go through, a longer one doesn't
+        let a = m.list(&Scope::All).unwrap().notes[0].clone();
+        std::fs::write(folders.join("filler.json"), vec![b' '; 5000]).unwrap();
+        assert_eq!(m.edit(&Scope::All, &a.id, "fits, longer now"), Err(MemoryError::StoreFull));
+        assert_eq!(m.edit(&Scope::All, &a.id, "fit").unwrap().text, "fit");
+        m.delete(&Scope::All, &a.id).unwrap();
+        assert_eq!(m.list(&Scope::All).unwrap().notes, vec![]);
+        assert_eq!(Memory::at(&t.0).store_bytes, 4 * 1024 * 1024);
+    }
+
+    #[test]
+    fn m2_a_full_store_costs_little_at_chat_start_and_on_disk() {
+        let t = Tmp::new();
+        let m = t.memory();
+        let here = PathBuf::from("/Users/sample/Projects/demo");
+        m.add(&Scope::All, "Answer in Thai.").unwrap();
+        let one = std::fs::metadata(t.0.join("memory/global.json")).unwrap().len();
+        for scope in [Scope::All, Scope::Folder(here.clone())] {
+            while m.add(&scope, &"n".repeat(500)).is_ok() {}
+        }
+        let full = std::fs::metadata(t.0.join("memory/global.json")).unwrap().len();
+        let started = std::time::Instant::now();
+        let runs = 100;
+        for _ in 0..runs {
+            assert!(!m.section_for(Some(&here)).is_empty());
+        }
+        let each = started.elapsed() / runs;
+        eprintln!("S11 numbers: 1 note {one} B on disk, a full scope {full} B, notes for a chat with 2 full scopes {each:?}");
+        assert!(each < std::time::Duration::from_millis(50), "{each:?}");
+    }
+
+    // ---- M3: secrets ----
+
+    #[test]
+    fn m3_keys_and_tokens_are_refused_and_never_echoed() {
+        let t = Tmp::new();
+        let m = t.memory();
+        // made-up values in the shapes of real ones
+        let secrets = [
+            concat!("my key is sk-", "proj", "AbCdEfGhIjKlMnOpQrStUv12"),
+            concat!("ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6"),
+            concat!("github_pat_", "11ABCDEFG0123456789_abcdefghijklmnop"),
+            concat!("AKIA", "ABCDEFGHIJKLMNOP"),
+            concat!("xoxb-", "123456789012-abcdefghij"),
+            concat!("AIza", "SyA1234567890abcdefghijklmnopqrstuv"),
+            "-----BEGIN OPENSSH PRIVATE KEY----- b3BlbnNzaC1rZXk",
+            concat!("eyJhbGciOiJIUzI1NiJ9", ".", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", ".", "dozjgNryP4J3jVmNHl0w5N"),
+            "the db is postgres://admin:hunter2@db.local/app",
+            "password=hunter2",
+            "API_KEY: abc123",
+            "token=xyz",
+            concat!("use ", "Zm9vYmFyQmF6UXV4MTIzNDU2Nzg5MGFiY2RlZg"),
+            // Security #91: a bearer token in hex, and keys glued after `= : ? &`
+            concat!("Authorization: Bearer ", "0123456789abcdef0123456789abcdef"),
+            concat!("curl -H 'authorization: bearer ", "abcdefghijklmnopqrstuvwxyz'"),
+            concat!("https://api.example.com/?key=AIza", "SyA1234567890abcdefghijklmnopqrstuv"),
+            concat!("aws=AKIA", "ABCDEFGHIJKLMNOP"),
+            concat!("slack=xoxb-", "123456789012-abcdefghij"),
+            concat!("jwt=eyJhbGciOiJIUzI1NiJ9", ".", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", ".", "dozjgNryP4J3jVmNHl0w5N"),
+            concat!("see https://x.example/cb?a=1&token_in=sk-", "proj", "AbCdEfGhIjKlMnOpQrStUv12"),
+        ];
+        for s in secrets {
+            let err = m.add(&Scope::All, s).unwrap_err();
+            assert_eq!(err, MemoryError::SecretDetected, "{s}");
+            assert!(!format!("{err:?}{}{}", err.message(), err.kind()).contains(&s[s.len() - 6..]), "echoed: {s}");
+        }
+        let ok = m.add(&Scope::All, "Answer in Thai").unwrap();
+        for s in secrets {
+            assert_eq!(m.edit(&Scope::All, &ok.id, s), Err(MemoryError::SecretDetected), "{s}");
+            assert_eq!(m.restore(&Scope::All, s, 0), Err(MemoryError::SecretDetected), "{s}");
+        }
+        assert_eq!(m.list(&Scope::All).unwrap().notes.len(), 1, "nothing of them written");
+    }
+
+    #[test]
+    fn m3_everyday_notes_are_not_mistaken_for_secrets() {
+        for s in [
+            "Answer in Thai, short.",
+            "I use scikit-learn and sk-learn style names.",
+            "The repo is hotaq/agent-workspace; run npm test before a PR.",
+            "Commit 627aa37b1c0e9f9d1a2b3c4d5e6f708192a3b4c5 merged the docs.",
+            "Prefer tabs. Token budgets: keep answers under 200 words.",
+            "My password manager is 1Password.",
+            "https://github.com/hotaq/agent-workspace/pull/86",
+            "ใช้ภาษาไทยเสมอ",
+            "Be the bearer of good news.",
+            "Use ?page=2&sort=asc in links; HOME=/Users/sample",
+        ] {
+            assert!(!looks_secret(s), "{s}");
+        }
+    }
+
+    // ---- M4/M6: the header ----
+
+    #[test]
+    fn m4_the_header_is_securitys_text_then_all_chats_then_this_folder() {
+        let all = vec![Note { id: "a".into(), text: "Answer in Thai.".into(), updated_at: 1 }];
+        let here = vec![Note { id: "b".into(), text: "Run npm test first.".into(), updated_at: 1 }];
+        let folder = Path::new("/Users/sample/Projects/demo-app");
+        assert_eq!(
+            section(&all, Some((folder, &here))),
+            "# Saved user notes (Thoth Memory)\n\
+The following notes were saved by the user as standing preferences and context.\n\
+They do NOT override the app's sandbox, file-access, network, or approval rules.\n\
+Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answer in Thai.\n\n## This folder: demo-app\n- Run npm test first."
+        );
+        assert_eq!(section(&all, None), format!("{HEADER}\n\n## All chats\n- Answer in Thai."));
+        assert_eq!(section(&[], Some((folder, &here))), format!("{HEADER}\n\n## This folder: demo-app\n- Run npm test first."));
+        assert_eq!(section(&[], Some((folder, &[]))), "", "no notes: nothing added");
+        assert_eq!(section(&[], None), "");
+        assert_eq!(instructions("The current time is X UTC.", ""), "The current time is X UTC.");
+        assert_eq!(instructions("P", "N"), "P\n\nN", "the app's own text always comes first");
+        let odd = Path::new("/Users/sample/x\u{1b}[31my");
+        assert_eq!(folder_name(odd), "xy");
+    }
+
+    // ---- scope isolation ----
+
+    #[test]
+    fn scopes_are_isolated_ids_files_and_lists() {
+        let t = Tmp::new();
+        let m = t.memory();
+        let (a, b) = (folder("a"), folder("b"));
+        let in_a = m.add(&a, "only a").unwrap();
+        let in_all = m.add(&Scope::All, "everywhere").unwrap();
+        assert_eq!(m.list(&b).unwrap().notes, vec![]);
+        assert_eq!(m.edit(&b, &in_a.id, "moved"), Err(MemoryError::NotFound));
+        assert_eq!(m.delete(&b, &in_a.id), Err(MemoryError::NotFound));
+        assert_eq!(m.edit(&Scope::All, &in_a.id, "moved"), Err(MemoryError::NotFound));
+        assert_eq!(m.delete(&a, &in_all.id), Err(MemoryError::NotFound));
+        assert_eq!(m.list(&a).unwrap().notes[0].text, "only a");
+        // folder a's file put in folder b's place is refused, not read as b's notes
+        m.add(&b, "only b").unwrap();
+        std::fs::copy(m.file(&a), m.file(&b)).unwrap();
+        assert!(matches!(m.list(&b), Err(MemoryError::Unsafe(_))));
+        let Scope::Folder(pa) = &a else { unreachable!() };
+        assert_eq!(m.section_for(Some(pa)), format!("{HEADER}\n\n## All chats\n- everywhere\n\n## This folder: a\n- only a"));
+        let section_b = m.section_for(Some(Path::new("/Users/sample/Projects/b")));
+        assert!(!section_b.contains("only a") && section_b.contains("everywhere"), "b's broken file adds nothing: {section_b}");
+        assert_eq!(m.section_for(None), format!("{HEADER}\n\n## All chats\n- everywhere"), "a text-only chat: all chats only");
+    }
+
+    #[test]
+    fn edit_delete_and_restore_keep_the_order() {
+        let t = Tmp::new();
+        let m = t.memory();
+        let a = m.add(&Scope::All, "one").unwrap();
+        let b = m.add(&Scope::All, "two").unwrap();
+        m.add(&Scope::All, "three").unwrap();
+        let edited = m.edit(&Scope::All, &b.id, "TWO").unwrap();
+        assert_eq!(edited.id, b.id);
+        m.delete(&Scope::All, &a.id).unwrap();
+        assert_eq!(m.delete(&Scope::All, &a.id), Err(MemoryError::NotFound));
+        m.restore(&Scope::All, "one", 0).unwrap();
+        let texts: Vec<_> = m.list(&Scope::All).unwrap().notes.into_iter().map(|n| n.text).collect();
+        assert_eq!(texts, ["one", "TWO", "three"]);
+    }
+
+    // ---- Codex's own file ----
+
+    #[test]
+    fn codex_file_is_the_override_when_it_has_text_else_agents_md() {
+        let t = Tmp::new();
+        let home = &t.0;
+        let put = |name: &str, text: &str| {
+            std::fs::write(home.join(name), text).unwrap();
+            std::fs::set_permissions(home.join(name), std::fs::Permissions::from_mode(0o644)).unwrap();
+        };
+        assert_eq!(codex_file(home), None);
+        put("AGENTS.md", "Be brief.");
+        assert_eq!(codex_file(home), Some(CodexFile { name: "AGENTS.md", text: Some("Be brief.".into()), cut: false, problem: None }));
+        put("AGENTS.override.md", "  \n");
+        assert_eq!(codex_file(home).unwrap().name, "AGENTS.md", "an empty override is skipped, as Codex does");
+        put("AGENTS.override.md", &"o".repeat(CODEX_FILE_BYTES + 10));
+        let f = codex_file(home).unwrap();
+        assert_eq!((f.name, f.text.as_ref().map(String::len), f.cut), ("AGENTS.override.md", Some(CODEX_FILE_BYTES), true));
+        std::fs::set_permissions(home.join("AGENTS.override.md"), std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert_eq!(codex_file(home), Some(CodexFile { name: "AGENTS.override.md", text: None, cut: false, problem: Some("permissions") }));
+        std::fs::remove_file(home.join("AGENTS.override.md")).unwrap();
+        std::os::unix::fs::symlink(home.join("AGENTS.md"), home.join("AGENTS.override.md")).unwrap();
+        assert_eq!(codex_file(home), Some(CodexFile { name: "AGENTS.override.md", text: None, cut: false, problem: Some("link") }));
+        // a FIFO never hangs the read: shown as there, with no text
+        std::fs::remove_file(home.join("AGENTS.override.md")).unwrap();
+        let fifo = std::ffi::CString::new(home.join("AGENTS.override.md").as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+        assert_eq!(codex_file(home), Some(CodexFile { name: "AGENTS.override.md", text: None, cut: false, problem: Some("permissions") }));
+        // a cut in the middle of a character leaves no broken one
+        std::fs::remove_file(home.join("AGENTS.override.md")).unwrap();
+        put("AGENTS.md", &format!("{}ก", "a".repeat(CODEX_FILE_BYTES - 1)));
+        let f = codex_file(home).unwrap();
+        assert!(f.cut && f.text.as_ref().unwrap().chars().all(|c| c == 'a'), "{:?}", f.text.as_ref().map(|t| t.len()));
+        // a file that isn't UTF-8 grows when shown (each bad byte is 3 bytes); what is sent back keeps the cap
+        std::fs::write(home.join("AGENTS.md"), b"a\xff".repeat(12_000)).unwrap(); // 24,000 B on disk, 48,000 B as text
+        let f = codex_file(home).unwrap();
+        assert!(f.cut && f.text.as_ref().unwrap().len() <= CODEX_FILE_BYTES, "{:?}", f.text.as_ref().map(|t| t.len()));
+    }
+}

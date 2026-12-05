@@ -1920,7 +1920,7 @@ fn trim_steps(turns: &mut [HistoryTurn], budget: usize) {
     }
 }
 
-fn history_turn(turn: &Value) -> HistoryTurn {
+pub(crate) fn history_turn(turn: &Value) -> HistoryTurn {
     let mut items = vec![];
     for item in turn["items"].as_array().into_iter().flatten() {
         let (kind, text) = match item["type"].as_str() {

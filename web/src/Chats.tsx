@@ -116,11 +116,11 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
 /** One pane: its scoped Api lives as long as it does */
 /** `behind`: the drawer is open over this pane: it is inert (no focus, no clicks, hidden from screen readers) until the
  *  drawer closes (Engineering Lead, S9) */
-function PaneHost({ api, pane, active, behind, toolbar, made, hooks, onMemory }: { api: Api; pane: Pane; active: boolean; behind: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string) => void }) {
+function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, onMemory }: { api: Api; pane: Pane; active: boolean; behind: boolean; released: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string) => void }) {
   const [scoped] = useState(() => scopedApi(api, { chat: pane.chat }, (chat, old) => made(pane.key, chat, old ?? null)));
   return (
     <section className="pane" hidden={!active} inert={behind || undefined} data-chat={pane.chat ?? undefined}>
-      <ChatPane api={scoped} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} onMemory={onMemory} keepListFocus={pane.keepListFocus} />
+      <ChatPane api={scoped} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} onMemory={onMemory} keepListFocus={pane.keepListFocus} released={released} />
     </section>
   );
 }
@@ -502,10 +502,12 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     if (trimmed.length < panes.length) setPanes(trimmed);
   });
   // Unloading (story: "a chat is closed in Codex when it is idle and not open"): a hidden chat that is idle is
-  // released once; the screen keeps its turns and box text, and its next send opens it in Codex again
+  // released once; the screen keeps its turns and box text, and its next send opens it in Codex again. Its pane is told
+  // (`released`): its suggestion cards close, as Rust drops them (S11)
+  const letGo = (p: Pane) => p.key !== open && idle[p.key] === true && p.chat !== null;
   useEffect(() => {
     for (const p of panes) {
-      const off = p.key !== open && idle[p.key] === true && p.chat !== null;
+      const off = letGo(p);
       if (off && !released.current.has(p.key)) {
         released.current.add(p.key);
         api.invoke("chat_release", { chat: p.chat }).catch(() => {});
@@ -896,7 +898,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
         </nav>
       )}
       {panes.map((p) => (
-        <PaneHost key={p.key} api={api} pane={p} active={!memory && p.key === open} behind={narrow && listShown} toolbar={!memory && p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
+        <PaneHost key={p.key} api={api} pane={p} active={!memory && p.key === open} behind={narrow && listShown} released={letGo(p)} toolbar={!memory && p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
       ))}
       {memory && <MemoryPage key={memory.folder ?? ""} api={memoryApi} folder={memory.folder}
         toolbar={toolbar} behind={narrow && listShown} onClose={closeMemory} />}

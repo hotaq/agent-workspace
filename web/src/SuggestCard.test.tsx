@@ -152,7 +152,8 @@ describe("S11 suggestion card", () => {
     await answered((n) => [sug("a", "Use tabs.", n, "demo-app")]);
     await click(button(T.memo.accept));
     expect(tauri.calls.at(-1)).toEqual(["memory_suggestion_save", { suggestionId: "a" }]);
-    expect(button(T.memo.accept)!.disabled).toBe(true); // while it saves
+    // while it saves nothing else ends the card; the buttons stay focusable (aria-disabled)
+    expect(buttons().map((b) => b.getAttribute("aria-disabled"))).toEqual(["true", "true", "true"]);
     await click(button(T.memo.accept));
     expect(tauri.count("memory_suggestion_save")).toBe(1);
     await tauri.resolve("memory_suggestion_save", { id: "x", text: "Use tabs.", updatedAt: 1 });
@@ -233,12 +234,107 @@ describe("S11 suggestion card", () => {
 
   test("the error words and the style rules", () => {
     expect(problemOf({ kind: "secret_detected", message: "" }, "x").kind).toBe("secret");
-    expect(problemOf({ kind: "memory_store_full", message: "" }, "x").text).toBe(T.memo.failed(T.memo.reason.memory_store_full));
+    // all memory full is "full" too: Accept off, Edit on, no dead Try again (UX/UI #94)
+    expect(problemOf({ kind: "memory_store_full", message: "" }, "x")).toEqual({ kind: "full", text: T.memo.storeFull });
     expect(problemOf(undefined, "x").text).toBe(T.memo.failed(T.memo.reason.other));
     expect(chars("กขค👍")).toBe(4);
     const css = readFileSync("web/src/app.css", "utf8");
     // the longest note (500 characters with no space) wraps inside the card at 420 px
     expect(css).toMatch(/\.ask-card\[data-kind="memo"\] \.why q \{ overflow-wrap: anywhere; \}/);
     expect(css).toMatch(/\.ask-card \.field\[aria-invalid="true"\] \{ box-shadow: inset 0 0 0 1px var\(--err\); \}/);
+    // a long folder name with no spaces wraps in the title (Tester #94, 6; the e2e measures it)
+    expect(css).toMatch(/\.ask-card\[data-kind="memo"\] h2 > span \{ min-width: 0; overflow-wrap: anywhere; \}/);
+    expect(css).toMatch(/\.act\[aria-disabled="true"\] \{ background: transparent;/);
+  });
+
+  // Tester #94 round 1, block 1
+  test("one card at a time in the whole chat: an old turn's card first, with the count, then the new turn's", async () => {
+    await answered((n) => [sug("a", "one", n)]);
+    await send("next question");
+    await tauri.emit(SUGGESTION, sug("b", "two"));
+    await tauri.resolve("chat_send", "Done again.");
+    expect(host.querySelectorAll('[data-testid="suggest-card"]')).toHaveLength(1);
+    expect(card()!.querySelector("q")!.textContent).toBe("one");
+    expect(card()!.querySelector(".ask-more")!.textContent).toBe("1 more suggestion after this one");
+    expect(card()!.closest(".reply")!.classList.contains("latest")).toBe(false); // under its own (first) answer
+    await click(button(T.memo.dismiss));
+    expect(host.querySelectorAll('[data-testid="suggest-card"]')).toHaveLength(1);
+    expect(card()!.querySelector("q")!.textContent).toBe("two");
+    expect(card()!.querySelector(".ask-more")).toBeNull();
+    expect(card()!.closest(".reply")!.classList.contains("latest")).toBe(true);
+  });
+
+  // Tester #94 round 1, block 2
+  test("Esc in the box while a card is open: Dismiss, the draft stays; in the next turn it never stops the turn", async () => {
+    await answered((n) => [sug("a", "one", n), sug("b", "two", n), sug("c", "three", n)]);
+    await setField(box(), "my draft");
+    box().focus();
+    let e = await key(box(), { key: "Escape" });
+    expect(e.defaultPrevented).toBe(true);
+    expect(tauri.calls.at(-1)).toEqual(["memory_suggestion_dismiss", { suggestionId: "a" }]);
+    expect(box().value).toBe("my draft");
+    expect(document.activeElement).toBe(box());
+    // the next turn runs with card b still open: Esc dismisses b, and only then does Esc stop the turn
+    await send("next question");
+    expect(card()!.querySelector("q")!.textContent).toBe("two");
+    await key(box(), { key: "Escape" });
+    expect(tauri.calls.at(-1)).toEqual(["memory_suggestion_dismiss", { suggestionId: "b" }]);
+    expect(tauri.count("chat_stop")).toBe(0);
+    expect(card()!.querySelector("q")!.textContent).toBe("three");
+    await key(box(), { key: "Escape" });
+    expect(tauri.calls.at(-1)).toEqual(["memory_suggestion_dismiss", { suggestionId: "c" }]);
+    expect(tauri.count("chat_stop")).toBe(0);
+    e = await key(box(), { key: "Escape" });
+    expect(tauri.count("chat_stop")).toBe(1);
+    expect(lines()).toEqual([T.memo.dismissed, T.memo.dismissed, T.memo.dismissed]);
+  });
+
+  // Tester #94 round 1, block 4
+  test("Accept, then Dismiss or Esc while it saves: nothing happens; the line says Saved to memory", async () => {
+    await answered((n) => [sug("a", "one", n)]);
+    await click(button(T.memo.accept));
+    await click(button(T.memo.dismiss));
+    await key(card()!, { key: "Escape" });
+    await key(box(), { key: "Escape" });
+    await click(button(T.memo.edit));
+    expect(tauri.count("memory_suggestion_dismiss")).toBe(0);
+    expect(card()!.querySelector("textarea")).toBeNull();
+    await tauri.resolve("memory_suggestion_save", { id: "x", text: "one", updatedAt: 1 });
+    expect(card()).toBeNull();
+    expect(lines()).toEqual([T.memo.saved]);
+    expect(document.activeElement).toBe(box()); // focus was in the card: it goes on to the box
+  });
+
+  test("a save in flight when Stop closes the cards: if it won, the line says Saved to memory", async () => {
+    await answered((n) => [sug("a", "one", n)]);
+    await click(button(T.memo.accept));
+    await send("next question");
+    await click($("button.stop"));
+    expect(lines()).toEqual([T.memo.dismissed]);
+    await tauri.resolve("memory_suggestion_save", { id: "x", text: "one", updatedAt: 1 });
+    expect(lines()).toEqual([T.memo.saved]);
+  });
+
+  test("a chat let go in Codex (released): its cards close as gone and never come back", async () => {
+    tauri = fakeTauri();
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    mounted = true;
+    const show = (released: boolean) => act(async () => root.render(<App api={tauri.api} released={released} />));
+    await show(false);
+    await tauri.resolve("chat_start", { chat: "c", loaded: false, turns: [], lastTurn: 0 });
+    await send("Seed the demo table");
+    await tauri.emit(SUGGESTION, sug("a", "one"));
+    await tauri.resolve("chat_send", "Done.");
+    expect(card()).not.toBeNull();
+    await show(true);
+    expect(card()).toBeNull();
+    expect(lines()).toEqual([T.memo.gone]);
+    await tauri.emit(SUGGESTION, sug("b", "late one", 1)); // offered just before Rust let it go
+    await show(false);
+    await tauri.emit(SUGGESTION, sug("a", "one", 1));
+    expect(card()).toBeNull();
+    expect(tauri.count("memory_suggestion_dismiss")).toBe(0);
   });
 });

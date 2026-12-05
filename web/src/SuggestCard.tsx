@@ -28,6 +28,7 @@ export function problemOf(e: ErrorPayload | undefined, scope: string): Problem {
   const kind = e?.kind ?? "internal";
   if (kind === "secret_detected") return { kind: "secret", text: T.memo.secret };
   if (kind === "memory_full") return { kind: "full", text: T.memo.full(scope) };
+  if (kind === "memory_store_full") return { kind: "full", text: T.memo.storeFull }; // no dead Try again (UX/UI #94)
   return { kind: "failed", text: T.memo.failed(T.memo.reason[kind] ?? T.memo.reason.other) };
 }
 
@@ -50,6 +51,9 @@ export function SuggestCard({ s, more, focus, onSave, onEnd }: {
   useEffect(() => {
     const btn = dismiss.current;
     if (!focus || !btn) return;
+    // into view first, above the box (the chat may not follow the end, or the card is under a long answer; Tester #94, 3)
+    btn.closest(".ask-card")?.scrollIntoView?.({ block: "nearest" });
+    btn.scrollIntoView?.({ block: "nearest" });
     return focusWithDeferredRing(btn);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- once, when the card comes (one card per key)
   useEffect(() => {
@@ -69,19 +73,23 @@ export function SuggestCard({ s, more, focus, onSave, onEnd }: {
     );
   };
   const n = chars(draft);
-  const canSave = !busy && draft.trim() !== "" && n <= NOTE_CHARS;
+  const canSave = draft.trim() !== "" && n <= NOTE_CHARS;
+  // While a save is in flight nothing else may end the card: its line must say what Rust did (Tester #94, 4). The
+  // buttons stay focusable (aria-disabled), so focus is still in the card when the save ends and moves on from there.
+  const off = busy || undefined;
+  const dismissNow = () => !busy && onEnd("dismissed");
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
     e.preventDefault(); // Esc = Dismiss (and not Stop: the chat's own Esc skips a handled key)
     e.stopPropagation();
-    onEnd("dismissed");
+    dismissNow();
   };
   const err = problem && <p className="field-err" role="alert">{problem.text}</p>;
   return (
     <div className="ask-card" role="alertdialog" aria-labelledby={`${id}h`} aria-describedby={`${id}d`} data-kind="memo" data-testid="suggest-card" onKeyDown={onKeyDown}>
       <h2 id={`${id}h`}>
         <Glyph name="note" />
-        {s.folder ? T.memo.title(s.folder) : T.memo.titleAll}
+        <span>{s.folder ? T.memo.title(s.folder) : T.memo.titleAll}</span>
       </h2>
       <div id={`${id}d`}>
         {editing ? (
@@ -113,13 +121,13 @@ export function SuggestCard({ s, more, focus, onSave, onEnd }: {
         )}
       </div>
       <div className="ask-btns">
-        <button ref={dismiss} className="act" type="button" onClick={() => onEnd("dismissed")}>{T.memo.dismiss}</button>
+        <button ref={dismiss} className="act" type="button" aria-disabled={off} onClick={dismissNow}>{T.memo.dismiss}</button>
         {editing ? (
-          <button className="act quiet" type="button" disabled={!canSave} onClick={() => save(draft)}>{T.memo.save}</button>
+          <button className="act quiet" type="button" aria-disabled={off} disabled={!canSave} onClick={() => save(draft)}>{T.memo.save}</button>
         ) : (
           <>
-            <button className="act quiet" type="button" disabled={busy} onClick={() => { setEditing(true); setProblem(null); }}>{T.memo.edit}</button>
-            <button className="act quiet" type="button" disabled={busy || problem?.kind === "full"} onClick={() => save()}>
+            <button className="act quiet" type="button" aria-disabled={off} onClick={() => { if (busy) return; setEditing(true); setProblem(null); }}>{T.memo.edit}</button>
+            <button className="act quiet" type="button" aria-disabled={off} disabled={problem?.kind === "full"} onClick={() => save()}>
               {problem?.kind === "failed" ? T.memo.tryAgain : T.memo.accept}
             </button>
           </>

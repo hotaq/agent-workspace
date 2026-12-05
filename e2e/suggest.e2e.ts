@@ -24,6 +24,15 @@ async function answered(page: Page, width: number, notes: string[]) {
   for (const [i, text] of notes.entries()) await emit(page, "chat://suggestion", { chat: "c1", turn: 1, suggestionId: `s${i}`, text, folder: "demo-app" });
   await settle(page, "chat_send", true, { turn: 1, text: ANSWER, parts: [ANSWER] });
   await expect(page.locator(`${pane} header .status`)).toHaveText("Codex · Ready");
+  await ended(page);
+}
+
+/** The turn has ended under the card: no waiting line, no stream mark; the "⋯" there is the reply's More menu (S9) */
+async function ended(page: Page) {
+  await expect(page.locator(`${pane} .codex .wait, ${pane} .codex .mark`)).toHaveCount(0);
+  const more = page.locator(`${pane} .reply.latest .acts .reply-more`);
+  await expect(more).toBeVisible();
+  await expect(more).toHaveAttribute("aria-label", "More");
 }
 
 /** Nothing of the card reaches past the window's edge or makes the page scroll sideways */
@@ -93,5 +102,59 @@ for (const width of [1200, 420]) {
     await expect(card).toHaveCount(0);
     await expect(page.locator(`${pane} .codex p.after`)).toHaveText(["Saved to memory"]);
     await expect(page.locator(`${pane} header .status`)).toHaveText("Codex · Ready");
+    await ended(page);
+  });
+}
+
+// Tester #94 round 1: blocks 3, 6 and 2 in the real page
+for (const width of [1200, 420]) {
+  test(`at ${width}×480 a card after a long answer (the chat at its end): Dismiss is in view above the box before it gets focus`, async ({ page }) => {
+    await fakeTauri(page);
+    await page.setViewportSize({ width, height: 480 });
+    await page.goto("/");
+    await settle(page, "chat_list", true, { chats: [], next: null });
+    await settle(page, "chat_new", true, { chat: "c1", folder: DIR });
+    const box = page.locator(`${pane} textarea`);
+    await box.fill("Explain the seed script");
+    await box.press("Enter");
+    const long = Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1}: the seed script reads fixtures/demo.json and writes 20 sample rows.`).join("\n\n");
+    await settle(page, "chat_send", true, { turn: 1, text: long, parts: [long] });
+    await expect(page.locator(`${pane} header .status`)).toHaveText("Codex · Ready");
+    await emit(page, "chat://suggestion", { chat: "c1", turn: 1, suggestionId: "s0", text: LONGEST, folder: "demo-app" });
+    const dismiss = page.locator(`${pane} [data-testid=suggest-card]`).getByRole("button", { name: "Dismiss" });
+    await expect(dismiss).toBeFocused();
+    const [b, m, f] = await Promise.all([dismiss, page.locator(`${pane} main`), page.locator(`${pane} footer`)].map((l) => l.boundingBox()));
+    expect(b!.y).toBeGreaterThanOrEqual(m!.y);
+    expect(b!.y + b!.height).toBeLessThanOrEqual(m!.y + m!.height);
+    expect(b!.y + b!.height).toBeLessThanOrEqual(f!.y);
+  });
+
+  test(`at ${width}×480 a 200-character folder name with no spaces wraps inside the card title`, async ({ page }) => {
+    const folder = "f".repeat(200);
+    await fakeTauri(page);
+    await page.setViewportSize({ width, height: 480 });
+    await page.goto("/");
+    await settle(page, "chat_list", true, { chats: [], next: null });
+    await settle(page, "chat_new", true, { chat: "c1", folder: DIR });
+    const box = page.locator(`${pane} textarea`);
+    await box.fill("Seed the demo table with sample rows");
+    await box.press("Enter");
+    await emit(page, "chat://suggestion", { chat: "c1", turn: 1, suggestionId: "s0", text: "Run pnpm seed to load it.", folder });
+    await settle(page, "chat_send", true, { turn: 1, text: ANSWER, parts: [ANSWER] });
+    const card = page.locator(`${pane} [data-testid=suggest-card]`);
+    await expect(card.locator("h2")).toHaveText(`Remember this for ${folder}?`);
+    await fits(page, width);
+  });
+
+  test(`at ${width} Esc in the box with a draft while a card is open: Dismiss, the draft stays, no Stop`, async ({ page }) => {
+    await answered(page, width, ["Run pnpm seed to load it."]);
+    const box = page.locator(`${pane} textarea`);
+    await box.fill("my draft");
+    await box.press("Escape");
+    expect(await argsOf(page, "memory_suggestion_dismiss")).toEqual({ chat: "c1", suggestionId: "s0" });
+    await expect(page.locator(`${pane} [data-testid=suggest-card]`)).toHaveCount(0);
+    await expect(box).toHaveValue("my draft");
+    await expect(box).toBeFocused();
+    await expect(page.locator(`${pane} .codex p.after`)).toHaveText(["Dismissed"]);
   });
 }

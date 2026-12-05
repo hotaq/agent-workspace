@@ -305,6 +305,7 @@ export const T = {
     noteAll: "Nothing is saved unless you accept. It goes to all new chats.",
     more: (n: number) => `${n} more suggestion${n === 1 ? "" : "s"} after this one`,
     full: (scope: string) => `Memory for ${scope} is full (8,192 bytes). Shorten or delete a note on the Memory page, then try again.`,
+    storeFull: "All memory is full (16,384 bytes). Shorten or delete a note on the Memory page, then try again.",
     allChats: "all chats",
     secret: "This looks like a key or token, so it wasn’t saved. Keep secrets out of memory: Codex would read it in every chat.",
     failed: (reason: string) => `Couldn’t save the note: ${reason}`,

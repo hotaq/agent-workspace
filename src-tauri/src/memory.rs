@@ -131,15 +131,9 @@ pub fn clean(text: &str) -> Result<String, MemoryError> {
     Ok(text)
 }
 
-/// M3: known key and token shapes, private key blocks, credentials in a URL or after `password=`-like names, and
-/// long mixed-case tokens with digits (a random secret, not a word or a hex hash)
+/// M3: known key and token shapes (also glued after `= : ? &`), `Bearer` tokens, private key blocks, credentials in a
+/// URL or after `password=`-like names, and long mixed-case tokens with digits (a random secret, not a word or a hex hash)
 pub fn looks_secret(text: &str) -> bool {
-    const PREFIXES: [(&str, usize); 22] = [
-        ("sk-", 20), ("sk_live_", 16), ("sk_test_", 16), ("rk_live_", 16), ("pk_live_", 16),
-        ("ghp_", 30), ("gho_", 30), ("ghu_", 30), ("ghs_", 30), ("ghr_", 30), ("github_pat_", 30),
-        ("glpat-", 20), ("xoxb-", 10), ("xoxp-", 10), ("xoxa-", 10), ("xoxr-", 10), ("xoxs-", 10),
-        ("AIza", 35), ("ya29.", 20), ("hf_", 30), ("npm_", 30), ("pypi-", 30),
-    ];
     let lower = text.to_ascii_lowercase();
     if lower.contains("-----begin") && lower.contains("private key") {
         return true;
@@ -159,44 +153,63 @@ pub fn looks_secret(text: &str) -> bool {
         }
     }
     let tokenish = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '+' | '=');
+    // `Bearer <token>` in any case, any token of 20 or more characters (hex too: no mixed-case rule) (Security #91)
+    let mut from = 0;
+    while let Some(i) = lower[from..].find("bearer").map(|i| i + from) {
+        from = i + "bearer".len();
+        if lower[..i].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric()) {
+            continue;
+        }
+        let rest = &text[from..];
+        let value = rest.trim_start_matches([' ', '\t']);
+        if value.len() < rest.len() && value.chars().take_while(|&c| tokenish(c)).count() >= 20 {
+            return true;
+        }
+    }
     for raw in text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ',' | ';' | '(' | ')' | '<' | '>' | '[' | ']' | '{' | '}')) {
         let word = raw.trim_matches(|c: char| !tokenish(c) && c != ':' && c != '@');
-        for (prefix, min) in PREFIXES {
-            if let Some(rest) = word.strip_prefix(prefix)
-                && rest.chars().take_while(|&c| tokenish(c)).count() >= min
-            {
-                return true;
-            }
-        }
-        // AWS access key ids
-        let b = word.as_bytes();
-        if b.len() >= 20 && (word.starts_with("AKIA") || word.starts_with("ASIA")) && b[4..20].iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
-            return true;
-        }
-        // a JWT: three base64url parts, the first a JSON header
-        let parts: Vec<&str> = word.split('.').collect();
-        if parts.len() == 3 && word.starts_with("eyJ") && parts.iter().all(|p| p.len() >= 10) {
-            return true;
-        }
-        // user:password@ in a URL
+        // user:password@ in a URL (the whole word)
         if let Some(at) = word.find("://").map(|i| &word[i + 3..])
             && let Some(creds) = at.split('@').next().filter(|_| at.contains('@'))
             && creds.contains(':')
         {
             return true;
         }
-        // a long random-looking token
-        let core: &str = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-        if core.len() >= 32
-            && core.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '/' | '='))
-            && core.chars().any(|c| c.is_ascii_digit())
-            && core.chars().any(|c| c.is_ascii_uppercase())
-            && core.chars().any(|c| c.is_ascii_lowercase())
-        {
+        // the word, and each part of it between `= : ? &`: a key glued into a query string or an assignment
+        // (`?key=AIza…`, `aws=AKIA…`) is checked on its own (Security #91)
+        if std::iter::once(word).chain(word.split(['=', ':', '?', '&'])).any(|part| key_shape(part, tokenish)) {
             return true;
         }
     }
     false
+}
+
+/// One word or part of one that has the shape of a key: a known prefix, an AWS key id, a JWT, or a long
+/// random-looking token (mixed case with digits: not a word or a hex hash)
+fn key_shape(part: &str, tokenish: impl Fn(char) -> bool + Copy) -> bool {
+    const PREFIXES: [(&str, usize); 22] = [
+        ("sk-", 20), ("sk_live_", 16), ("sk_test_", 16), ("rk_live_", 16), ("pk_live_", 16),
+        ("ghp_", 30), ("gho_", 30), ("ghu_", 30), ("ghs_", 30), ("ghr_", 30), ("github_pat_", 30),
+        ("glpat-", 20), ("xoxb-", 10), ("xoxp-", 10), ("xoxa-", 10), ("xoxr-", 10), ("xoxs-", 10),
+        ("AIza", 35), ("ya29.", 20), ("hf_", 30), ("npm_", 30), ("pypi-", 30),
+    ];
+    if PREFIXES.iter().any(|(prefix, min)| part.strip_prefix(prefix).is_some_and(|rest| rest.chars().take_while(|&c| tokenish(c)).count() >= *min)) {
+        return true;
+    }
+    let b = part.as_bytes();
+    if b.len() >= 20 && (part.starts_with("AKIA") || part.starts_with("ASIA")) && b[4..20].iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
+        return true;
+    }
+    let pieces: Vec<&str> = part.split('.').collect();
+    if pieces.len() == 3 && part.starts_with("eyJ") && pieces.iter().all(|p| p.len() >= 10) {
+        return true;
+    }
+    let core: &str = part.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    core.len() >= 32
+        && core.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '/' | '='))
+        && core.chars().any(|c| c.is_ascii_digit())
+        && core.chars().any(|c| c.is_ascii_uppercase())
+        && core.chars().any(|c| c.is_ascii_lowercase())
 }
 
 /// The notes part of `developerInstructions`: [`HEADER`], then each scope that has notes. Empty when there are none.
@@ -238,17 +251,66 @@ fn note_bytes(notes: &[Note]) -> usize {
     notes.iter().map(|n| n.text.len()).sum()
 }
 
-/// The store. All reads and writes of all scopes go through one lock.
+/// The store. Every read and write holds one lock: a `Mutex` in this app, and `flock` on `memory/lock` across
+/// apps on the same store, so two writers never lose each other's notes (Tester #91).
 pub struct Memory {
     dir: PathBuf,
     lock: Mutex<()>,
     /// [`STORE_BYTES`], smaller in tests
     store_bytes: u64,
+    /// Tests: the next write fails after its temp file is written, before the rename
+    #[cfg(test)]
+    fail_write: std::sync::atomic::AtomicBool,
+}
+
+/// Held while one call reads or writes the store; the `flock` ends when the file closes
+struct Held<'a> {
+    _app: std::sync::MutexGuard<'a, ()>,
+    _file: std::fs::File,
 }
 
 impl Memory {
     pub fn at(app_data: &Path) -> Self {
-        Self { dir: app_data.join("memory"), lock: Mutex::new(()), store_bytes: STORE_BYTES }
+        Self {
+            dir: app_data.join("memory"),
+            lock: Mutex::new(()),
+            store_bytes: STORE_BYTES,
+            #[cfg(test)]
+            fail_write: Default::default(),
+        }
+    }
+
+    /// The store's lock, in this app and across apps: `memory/lock` (0600, never a link) under `flock`
+    fn hold(&self, scope: &Scope) -> Result<Held<'_>, MemoryError> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+        use std::os::fd::AsRawFd;
+        let app = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.ready(scope)?;
+        let path = self.dir.join("lock");
+        let bad = || Self::unsafe_at(&path);
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+            .map_err(|_| bad())?;
+        let meta = file.metadata().map_err(|_| bad())?;
+        if !meta.is_file() || meta.permissions().mode() & 0o777 != 0o600 || meta.uid() != crate::codex::user_id() {
+            return Err(bad());
+        }
+        loop {
+            // SAFETY: a valid fd we own; flock touches no memory
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                break;
+            }
+            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                return Err(bad());
+            }
+        }
+        Ok(Held { _app: app, _file: file })
     }
 
     #[cfg(test)]
@@ -315,7 +377,8 @@ impl Memory {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
             other => other.map_err(|_| bad())?,
         };
-        if !meta.file_type().is_file() || meta.permissions().mode() & 0o077 != 0 || meta.uid() != crate::codex::user_id() || meta.len() > FILE_BYTES {
+        // exactly as the app writes it: 0600 (a 0400 file is refused too, never replaced; Tester #91)
+        if !meta.file_type().is_file() || meta.permissions().mode() & 0o777 != 0o600 || meta.uid() != crate::codex::user_id() || meta.len() > FILE_BYTES {
             return Err(bad());
         }
         let doc: Value = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(bad)?;
@@ -332,7 +395,9 @@ impl Memory {
             Some(Note { id: id.to_owned(), text: text.to_owned(), updated_at: n["updatedAt"].as_u64()? })
         };
         let notes = notes.iter().map(note).collect::<Option<Vec<_>>>().ok_or_else(bad)?;
-        if note_bytes(&notes) > SCOPE_BYTES {
+        // two notes with one id: the app never writes that, and edit/delete could hit the wrong one (Tester #91)
+        let ids: std::collections::HashSet<&str> = notes.iter().map(|n| n.id.as_str()).collect();
+        if ids.len() != notes.len() || note_bytes(&notes) > SCOPE_BYTES {
             return Err(bad());
         }
         Ok(notes)
@@ -363,13 +428,19 @@ impl Memory {
         if doc.len() as u64 > FILE_BYTES {
             return Err(MemoryError::ScopeFull); // never written: it could not be read back
         }
-        if self.store_size(&file) + doc.len() as u64 > self.store_bytes {
+        // a write that makes the file smaller always goes through, so a store over the cap can shrink (Security #91)
+        let old = std::fs::symlink_metadata(&file).map_or(0, |m| m.len());
+        if doc.len() as u64 > old && self.store_size(&file) + doc.len() as u64 > self.store_bytes {
             return Err(MemoryError::StoreFull);
         }
         let tmp = file.with_extension(format!("json.{}.tmp", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
         let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|_| bad())?;
-        if out.write_all(doc.as_bytes()).and_then(|_| out.sync_all()).is_err() || std::fs::rename(&tmp, &file).is_err() {
+        #[cfg(test)]
+        let failed = self.fail_write.swap(false, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(test))]
+        let failed = false;
+        if out.write_all(doc.as_bytes()).and_then(|_| out.sync_all()).is_err() || failed || std::fs::rename(&tmp, &file).is_err() {
             let _ = std::fs::remove_file(&tmp);
             return Err(bad());
         }
@@ -384,14 +455,14 @@ impl Memory {
     }
 
     pub fn list(&self, scope: &Scope) -> Result<Notes, MemoryError> {
-        let _l = self.lock.lock().unwrap();
+        let _l = self.hold(scope)?;
         self.read(scope).map(Self::view)
     }
 
     /// A new note at the end of the scope
     pub fn add(&self, scope: &Scope, text: &str) -> Result<Note, MemoryError> {
         let text = clean(text)?;
-        let _l = self.lock.lock().unwrap();
+        let _l = self.hold(scope)?;
         let mut notes = self.read(scope)?;
         if note_bytes(&notes) + text.len() > SCOPE_BYTES {
             return Err(MemoryError::ScopeFull);
@@ -405,7 +476,7 @@ impl Memory {
     /// A note put back where it was (Undo of a delete): the same checks as [`Memory::add`]
     pub fn restore(&self, scope: &Scope, text: &str, at: usize) -> Result<Note, MemoryError> {
         let text = clean(text)?;
-        let _l = self.lock.lock().unwrap();
+        let _l = self.hold(scope)?;
         let mut notes = self.read(scope)?;
         if note_bytes(&notes) + text.len() > SCOPE_BYTES {
             return Err(MemoryError::ScopeFull);
@@ -418,7 +489,7 @@ impl Memory {
 
     pub fn edit(&self, scope: &Scope, id: &str, text: &str) -> Result<Note, MemoryError> {
         let text = clean(text)?;
-        let _l = self.lock.lock().unwrap();
+        let _l = self.hold(scope)?;
         let mut notes = self.read(scope)?;
         let i = notes.iter().position(|n| n.id == id).ok_or(MemoryError::NotFound)?;
         if note_bytes(&notes) - notes[i].text.len() + text.len() > SCOPE_BYTES {
@@ -432,7 +503,7 @@ impl Memory {
     }
 
     pub fn delete(&self, scope: &Scope, id: &str) -> Result<(), MemoryError> {
-        let _l = self.lock.lock().unwrap();
+        let _l = self.hold(scope)?;
         let mut notes = self.read(scope)?;
         let i = notes.iter().position(|n| n.id == id).ok_or(MemoryError::NotFound)?;
         notes.remove(i);
@@ -442,7 +513,8 @@ impl Memory {
     /// The notes part for a new chat: all chats, plus `folder`'s in a folder chat. A store that can't be read adds
     /// nothing (the chat still starts; the Memory page shows the problem).
     pub fn section_for(&self, folder: Option<&Path>) -> String {
-        let _l = self.lock.lock().unwrap();
+        let scope = folder.map_or(Scope::All, |f| Scope::Folder(f.to_path_buf()));
+        let Ok(_l) = self.hold(&scope) else { return section(&[], None) };
         let all = self.read(&Scope::All).unwrap_or_default();
         let here = folder.map(|f| (f, self.read(&Scope::Folder(f.to_path_buf())).unwrap_or_default()));
         section(&all, here.as_ref().map(|(f, n)| (*f, n.as_slice())))
@@ -476,35 +548,37 @@ pub struct CodexFile {
     pub problem: Option<&'static str>,
 }
 
-/// The file Codex sends from `codex_home`, or `None` when neither has text
+/// The file Codex sends from `codex_home`, or `None` when neither has text. Opened with `O_NOFOLLOW` (a link is
+/// never followed) and `O_NONBLOCK` (a FIFO can't hang it); the checks are on the open file (`fstat`), and at most
+/// [`CODEX_FILE_BYTES`] are read (Security #91)
 pub fn codex_file(codex_home: &Path) -> Option<CodexFile> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    let shown = |name, problem| Some(CodexFile { name, text: None, cut: false, problem: Some(problem) });
     for name in ["AGENTS.override.md", "AGENTS.md"] {
         let path = codex_home.join(name);
-        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-        let problem = if meta.file_type().is_symlink() {
-            Some("link")
-        } else if !meta.is_file() || meta.uid() != crate::codex::user_id() || meta.permissions().mode() & 0o022 != 0 {
-            Some("permissions")
-        } else {
-            None
+        let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return shown(name, "link"), // Codex may still read it
+            Err(_) => return shown(name, "unreadable"),
         };
-        if let Some(problem) = problem {
-            // Codex may still read it: shown as there, with no text
-            return Some(CodexFile { name, text: None, cut: false, problem: Some(problem) });
+        let Ok(meta) = file.metadata() else { return shown(name, "unreadable") };
+        if !meta.is_file() || meta.uid() != crate::codex::user_id() || meta.permissions().mode() & 0o022 != 0 {
+            return shown(name, "permissions");
         }
-        let Ok(bytes) = std::fs::read(&path) else {
-            return Some(CodexFile { name, text: None, cut: false, problem: Some("unreadable") });
-        };
+        let mut bytes = Vec::with_capacity(CODEX_FILE_BYTES.min(meta.len() as usize) + 1);
+        if file.take(CODEX_FILE_BYTES as u64 + 1).read_to_end(&mut bytes).is_err() {
+            return shown(name, "unreadable");
+        }
+        let cut = bytes.len() > CODEX_FILE_BYTES;
+        bytes.truncate(CODEX_FILE_BYTES);
         let text = String::from_utf8_lossy(&bytes);
-        if text.trim().is_empty() {
+        if text.trim().is_empty() && !cut {
             continue; // Codex takes the first non-empty one
         }
-        let mut end = text.len().min(CODEX_FILE_BYTES);
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        return Some(CodexFile { name, text: Some(plain(&text[..end])), cut: end < text.len(), problem: None });
+        let text = text.trim_end_matches('\u{fffd}'); // a character cut in half at the cap
+        return Some(CodexFile { name, text: Some(plain(text)), cut, problem: None });
     }
     None
 }
@@ -671,6 +745,11 @@ mod tests {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(m.list(&Scope::All), Err(MemoryError::Unsafe(file.clone())));
         assert_eq!(m.add(&Scope::All, "two"), Err(MemoryError::Unsafe(file.clone())));
+        // a read-only file isn't as the app writes it either: refused, not replaced with a 0600 one (Tester #91)
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).unwrap();
+        assert_eq!(m.list(&Scope::All), Err(MemoryError::Unsafe(file.clone())));
+        assert_eq!(m.add(&Scope::All, "two"), Err(MemoryError::Unsafe(file.clone())));
+        assert_eq!(mode(&file), 0o400);
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(m.list(&Scope::All).unwrap().notes.len(), 1, "never overwritten while refused");
     }
@@ -712,6 +791,35 @@ mod tests {
         let texts: Vec<_> = m.list(&Scope::All).unwrap().notes.into_iter().map(|n| n.text).collect();
         assert_eq!(texts, ["kept", "second"]);
         assert!(names(&dir).iter().all(|n| !n.ends_with(".tmp")));
+        // a write that fails after its temp file is written: the old file is whole, the temp is gone (Tester #91)
+        m.fail_write.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(matches!(m.add(&Scope::All, "fourth"), Err(MemoryError::Unsafe(_))));
+        let texts: Vec<_> = m.list(&Scope::All).unwrap().notes.into_iter().map(|n| n.text).collect();
+        assert_eq!(texts, ["kept", "second"]);
+        assert!(names(&dir).iter().all(|n| !n.ends_with(".tmp")), "{:?}", names(&dir));
+    }
+
+    #[test]
+    fn m1_two_apps_on_one_store_never_lose_each_others_notes() {
+        // two `Memory`s on one folder have their own `Mutex`, like two app processes: only the `flock` keeps them apart
+        let t = Tmp::new();
+        t.memory().add(&Scope::All, "first").unwrap();
+        let writers: Vec<_> = (0..2)
+            .map(|w| {
+                let m = t.memory();
+                std::thread::spawn(move || {
+                    for i in 0..16 {
+                        m.add(&Scope::All, &format!("app {w} note {i}")).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        let notes = t.memory().list(&Scope::All).unwrap().notes;
+        assert_eq!(notes.len(), 33);
+        assert_eq!(mode(&t.0.join("memory/lock")), 0o600);
     }
 
     #[test]
@@ -735,6 +843,8 @@ mod tests {
             r#"{"version":1,"scope":"all","notes":[{"id":"00000000000000aa","text":" padded ","updatedAt":1}]}"#,
             r#"{"version":1,"scope":"all","notes":[{"id":"00000000000000aa","text":"two\nlines","updatedAt":1}]}"#,
             r#"{"version":1,"scope":"all","notes":[{"id":"00000000000000aa","text":"red \u001b[31m","updatedAt":1}]}"#,
+            // one id twice (Tester #91)
+            r#"{"version":1,"scope":"all","notes":[{"id":"00000000000000aa","text":"a","updatedAt":1},{"id":"00000000000000aa","text":"b","updatedAt":1}]}"#,
         ] {
             put(bad);
             assert_eq!(m.list(&Scope::All), Err(MemoryError::Unsafe(file.clone())), "{bad}");
@@ -775,6 +885,37 @@ mod tests {
     }
 
     #[test]
+    fn m2_many_short_notes_meet_the_file_cap_before_the_8_kib_meter_and_nothing_breaks() {
+        // ~2,000 one-letter notes reach the 128 KiB file cap long before 8 KiB of text (Tester #91)
+        let t = Tmp::new();
+        let m = t.memory();
+        let mut notes: Vec<Note> = vec![];
+        let size = |n: &[Note]| json!({ "version": 1, "scope": "all", "notes": n }).to_string().len() as u64;
+        while size(&notes) < FILE_BYTES - 200 {
+            notes.push(Note { id: Memory::new_id(&notes), text: "a".into(), updated_at: now_ms() });
+        }
+        m.list(&Scope::All).unwrap();
+        m.write(&Scope::All, &notes).unwrap();
+        let before = std::fs::read(t.0.join("memory/global.json")).unwrap();
+        let mut added = 0;
+        let err = loop {
+            match m.add(&Scope::All, "b") {
+                Ok(_) => added += 1,
+                Err(e) => break e,
+            }
+        };
+        assert!(added < 10, "{added}");
+        assert_eq!(err, MemoryError::ScopeFull, "shown as a full list, not as a broken one");
+        let list = m.list(&Scope::All).unwrap();
+        assert!(list.bytes < SCOPE_BYTES / 2 && list.notes.len() == notes.len() + added, "{} B in {} notes", list.bytes, list.notes.len());
+        assert!(std::fs::metadata(t.0.join("memory/global.json")).unwrap().len() <= FILE_BYTES);
+        assert!(before.len() as u64 <= FILE_BYTES);
+        // at the cap a delete makes room again
+        m.delete(&Scope::All, &list.notes[0].id).unwrap();
+        assert!(m.add(&Scope::All, "b").is_ok());
+    }
+
+    #[test]
     fn m2_a_chat_gets_at_most_16_kib_of_notes() {
         let t = Tmp::new();
         let m = t.memory();
@@ -800,6 +941,13 @@ mod tests {
         std::fs::write(folders.join("filler.json"), vec![b' '; 4000]).unwrap();
         assert_eq!(m.add(&folder("demo"), "one more"), Err(MemoryError::StoreFull));
         assert_eq!(m.list(&folder("demo")).unwrap().notes, vec![]);
+        // a store over the cap can still shrink: delete and a shorter edit go through, a longer one doesn't
+        let a = m.list(&Scope::All).unwrap().notes[0].clone();
+        std::fs::write(folders.join("filler.json"), vec![b' '; 5000]).unwrap();
+        assert_eq!(m.edit(&Scope::All, &a.id, "fits, longer now"), Err(MemoryError::StoreFull));
+        assert_eq!(m.edit(&Scope::All, &a.id, "fit").unwrap().text, "fit");
+        m.delete(&Scope::All, &a.id).unwrap();
+        assert_eq!(m.list(&Scope::All).unwrap().notes, vec![]);
         assert_eq!(Memory::at(&t.0).store_bytes, 4 * 1024 * 1024);
     }
 
@@ -845,6 +993,14 @@ mod tests {
             "API_KEY: abc123",
             "token=xyz",
             concat!("use ", "Zm9vYmFyQmF6UXV4MTIzNDU2Nzg5MGFiY2RlZg"),
+            // Security #91: a bearer token in hex, and keys glued after `= : ? &`
+            concat!("Authorization: Bearer ", "0123456789abcdef0123456789abcdef"),
+            concat!("curl -H 'authorization: bearer ", "abcdefghijklmnopqrstuvwxyz'"),
+            concat!("https://api.example.com/?key=AIza", "SyA1234567890abcdefghijklmnopqrstuv"),
+            concat!("aws=AKIA", "ABCDEFGHIJKLMNOP"),
+            concat!("slack=xoxb-", "123456789012-abcdefghij"),
+            concat!("jwt=eyJhbGciOiJIUzI1NiJ9", ".", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", ".", "dozjgNryP4J3jVmNHl0w5N"),
+            concat!("see https://x.example/cb?a=1&token_in=sk-", "proj", "AbCdEfGhIjKlMnOpQrStUv12"),
         ];
         for s in secrets {
             let err = m.add(&Scope::All, s).unwrap_err();
@@ -870,6 +1026,8 @@ mod tests {
             "My password manager is 1Password.",
             "https://github.com/hotaq/agent-workspace/pull/86",
             "ใช้ภาษาไทยเสมอ",
+            "Be the bearer of good news.",
+            "Use ?page=2&sort=asc in links; HOME=/Users/sample",
         ] {
             assert!(!looks_secret(s), "{s}");
         }
@@ -964,5 +1122,15 @@ Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answ
         std::fs::remove_file(home.join("AGENTS.override.md")).unwrap();
         std::os::unix::fs::symlink(home.join("AGENTS.md"), home.join("AGENTS.override.md")).unwrap();
         assert_eq!(codex_file(home), Some(CodexFile { name: "AGENTS.override.md", text: None, cut: false, problem: Some("link") }));
+        // a FIFO never hangs the read: shown as there, with no text
+        std::fs::remove_file(home.join("AGENTS.override.md")).unwrap();
+        let fifo = std::ffi::CString::new(home.join("AGENTS.override.md").as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+        assert_eq!(codex_file(home), Some(CodexFile { name: "AGENTS.override.md", text: None, cut: false, problem: Some("permissions") }));
+        // a cut in the middle of a character leaves no broken one
+        std::fs::remove_file(home.join("AGENTS.override.md")).unwrap();
+        put("AGENTS.md", &format!("{}ก", "a".repeat(CODEX_FILE_BYTES - 1)));
+        let f = codex_file(home).unwrap();
+        assert!(f.cut && f.text.as_ref().unwrap().chars().all(|c| c == 'a'), "{:?}", f.text.as_ref().map(|t| t.len()));
     }
 }

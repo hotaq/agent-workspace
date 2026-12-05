@@ -63,7 +63,7 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
   const dialog = useRef<HTMLDivElement>(null);
   const inputActive = useRef(false);
   const applying = useRef(false);
-  const restore = useRef<"row" | "more" | null>(null);
+  const restore = useRef<{ target: "row" | "more"; showRing: boolean } | null>(null);
 
   useLayoutEffect(() => {
     if (mode === "menu") menu.current?.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
@@ -75,8 +75,10 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
       return focusWithDeferredRing(cancel.current);
     }
     else if (restore.current) {
-      (restore.current === "row" ? main : more).current?.focus();
+      const { target, showRing } = restore.current;
       restore.current = null;
+      const button = (target === "row" ? main : more).current;
+      if (button) return focusWithDeferredRing(button, { preventScroll: false, showRing });
     }
   }, [mode]);
 
@@ -89,9 +91,9 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
     return () => document.removeEventListener("pointerdown", outside);
   }, [mode]);
 
-  const close = (target: "row" | "more" | null = "row") => {
+  const close = (target: "row" | "more" | null, showRing = false) => {
     inputActive.current = false;
-    restore.current = target;
+    restore.current = target ? { target, showRing } : null;
     setMode(null);
   };
   const rename = (initial = row.title) => {
@@ -119,7 +121,7 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
   };
   const finishName = (focus: boolean) => {
     if (!inputActive.current) return;
-    close(focus ? "row" : null);
+    close(focus ? "row" : null, focus);
     const value = name.trim();
     if (value && value !== row.title) void submit({ kind: "rename", name: value });
   };
@@ -139,7 +141,7 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      close("more");
+      close("more", true);
     } else if (["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) {
       e.preventDefault();
       const items = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
@@ -154,14 +156,14 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
     if (e.key === "Escape" || (e.key === "Enter" && e.target === cancel.current)) {
       e.preventDefault();
       e.stopPropagation();
-      close();
+      close("row", true);
     } else if (e.key === "Tab") {
       e.preventDefault();
       (e.target === cancel.current && !busy ? confirm : cancel).current?.focus();
     }
   };
-  const finish = (kind: "archive" | "unarchive" | "delete") => {
-    close();
+  const finish = (kind: "archive" | "unarchive" | "delete", showRing: boolean) => {
+    close("row", showRing);
     void submit({ kind });
   };
 
@@ -177,7 +179,7 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
             if (e.nativeEvent.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
             e.preventDefault();
             e.stopPropagation();
-            if (e.key === "Escape") close();
+            if (e.key === "Escape") close("row", true);
             else finishName(true);
           }} />
         <p className="rename-hint">{words.renameHint}</p>
@@ -192,7 +194,7 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
           <span className="title">{title}</span>{end}
         </button>
         <button type="button" ref={more} className="ib row-more" aria-label={words.more(title)} aria-haspopup="menu"
-          aria-expanded={mode === "menu"} disabled={pending} onKeyDown={shortcut} onClick={() => mode === "menu" ? close("more") : setMode("menu")}>
+          aria-expanded={mode === "menu"} disabled={pending} onKeyDown={shortcut} onClick={(e) => mode === "menu" ? close("more", e.detail === 0) : setMode("menu")}>
           {MORE_ICON}
         </button>
       </>}
@@ -201,7 +203,7 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
           onBlur={(e) => { if (e.relatedTarget && !root.current?.contains(e.relatedTarget)) close(null); }}>
           {!archived && <button type="button" className="mi" role="menuitem" onClick={() => rename()}>{words.rename}<span className="key">F2</span></button>}
           <button type="button" className="mi" role="menuitem" disabled={busy} title={busy ? words.busy : undefined}
-            onClick={() => finish(archived ? "unarchive" : "archive")}>{archived ? words.unarchive : words.archive}</button>
+            onClick={(e) => finish(archived ? "unarchive" : "archive", e.detail === 0)}>{archived ? words.unarchive : words.archive}</button>
           <hr role="separator" />
           <button type="button" className="mi bad" role="menuitem" disabled={busy} title={busy ? words.busy : undefined}
             onClick={() => setMode("confirm")}>{words.deleteMenu}<span className="key">⌘⌫</span></button>
@@ -213,8 +215,8 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
           <h4 id={id}>{words.confirm(title)}</h4>
           <p id={`${id}-delete-note`}>{busy ? words.busy : <>{words.permanent}{!archived && ` ${words.archiveInstead}`}</>}</p>
           <div className="btns">
-            <button type="button" className="act quiet" ref={cancel} onClick={() => close()}>{words.cancel}</button>
-            <button type="button" className="act danger" ref={confirm} disabled={busy} onClick={() => finish("delete")}>{words.delete}</button>
+            <button type="button" className="act quiet" ref={cancel} onClick={(e) => close("row", e.detail === 0)}>{words.cancel}</button>
+            <button type="button" className="act danger" ref={confirm} disabled={busy} onClick={(e) => finish("delete", e.detail === 0)}>{words.delete}</button>
           </div>
         </div>
       )}

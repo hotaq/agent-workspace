@@ -8,6 +8,7 @@ import { ChatPane, type Phase } from "./App.tsx";
 import { ManagedChatRow, archivedChats, type EditChat } from "./ManageChat.tsx";
 import { Chevron } from "./icons.tsx";
 import { DRAG } from "./titlebar.ts";
+import { focusWithDeferredRing } from "./focus.ts";
 import { type FolderList, type FolderRow, placeFolderChats } from "./folder.ts";
 import { type Api, type ChatRow, type ErrorPayload, chatGroup, titleOf } from "./chat.ts";
 import { type GroupKey, T } from "./copy.ts";
@@ -134,7 +135,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   const archiveEdits = useRef(new Map<string, ChatRow | null>());
   const hiddenActive = useRef(new Set<string>());
   const renamed = useRef(new Map<string, string>());
-  const neighbor = useRef<{ chat?: string; archived: boolean } | null>(null);
+  const neighbor = useRef<{ chat?: string; archived: boolean; showRing: boolean } | null>(null);
   const archivesButton = useRef<HTMLButtonElement>(null);
   const archiveBack = useRef<HTMLButtonElement>(null);
   const archiveViewRef = useRef(false);
@@ -397,8 +398,13 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     if (archiveViewRef.current === archived) {
       const buttons = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-managed-chat]") ?? [])];
       const index = buttons.findIndex((b) => b.dataset.managedChat === row.chat);
-      if (buttons[index]?.contains(document.activeElement)) {
-        neighbor.current = { chat: (buttons[index + 1] ?? buttons[index - 1])?.dataset.managedChat, archived };
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && buttons[index]?.contains(focused)) {
+        neighbor.current = {
+          chat: (buttons[index + 1] ?? buttons[index - 1])?.dataset.managedChat,
+          archived,
+          showRing: focused.dataset.ring !== "off",
+        };
       }
     }
     if (action.kind === "unarchive") {
@@ -434,7 +440,8 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     neighbor.current = null;
     const row = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-managed-chat]") ?? [])]
       .find((item) => item.dataset.managedChat === target.chat);
-    (row?.querySelector<HTMLElement>(".row") ?? (target.archived ? archiveBack.current : archivesButton.current))?.focus();
+    const button = row?.querySelector<HTMLElement>(".row") ?? (target.archived ? archiveBack.current : archivesButton.current);
+    if (button) focusWithDeferredRing(button, { preventScroll: false, showRing: target.showRing });
   }, [rows, archives]);
 
   const archiveNav = useRef(false);

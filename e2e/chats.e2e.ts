@@ -53,6 +53,77 @@ test("420 px: Delete confirm owns Escape and Tab, and Enter on Cancel keeps the 
   await expect(page.locator('[data-managed-chat="c-2"] button.row')).toBeFocused();
 });
 
+for (const width of [420, 1200]) {
+  test(`${width} px: restoring a chat row shows its focus ring only after keyboard input`, async ({ page }) => {
+    await open(page, width);
+    if (width === 420) await page.getByRole("button", { name: /show sidebar/i }).click();
+    const item = page.locator('[data-managed-chat="c-1"]');
+    const row = item.locator("button.row");
+    const more = item.getByRole("button", { name: /^More/ });
+    const cancel = page.getByRole("alertdialog").getByRole("button", { name: "Cancel" });
+
+    await row.focus();
+    await page.keyboard.press("Shift");
+    await more.click();
+    await page.getByRole("menuitem", { name: /Delete/ }).click();
+    await expect(cancel).toBeFocused();
+    await cancel.click();
+    await expect(row).toBeFocused();
+    await expect(row).toHaveCSS("outline-style", "none");
+    await page.keyboard.press("Shift");
+    await expect(row).toHaveCSS("outline-style", "solid");
+
+    await page.keyboard.press("Meta+Backspace");
+    await page.keyboard.press("Escape");
+    await expect(row).toBeFocused();
+    await expect(row).toHaveCSS("outline-style", "solid");
+
+    await more.click();
+    await more.click();
+    await expect(more).toBeFocused();
+    await expect(more).toHaveCSS("outline-style", "none");
+    await page.keyboard.press("Shift+F10");
+    await page.keyboard.press("Escape");
+    await expect(more).toBeFocused();
+    await expect(more).toHaveCSS("outline-style", "solid");
+  });
+}
+
+test("mouse Rename, Archive and Unarchive return focus without a ring", async ({ page }) => {
+  await open(page, 1200);
+  const item = page.locator('[data-managed-chat="c-1"]');
+  const row = item.locator("button.row");
+  const more = item.getByRole("button", { name: /^More/ });
+  await row.hover();
+  await more.click();
+  await page.getByRole("menuitem", { name: /Rename/ }).click();
+  const name = item.getByRole("textbox");
+  await name.fill("Renamed sample");
+  await page.locator("nav.chats .group").first().click();
+  await settle(page, "chat_rename", true, "Renamed sample");
+  await expect(row).toHaveText("Renamed sample");
+  await expect(row).not.toBeFocused();
+
+  await row.hover();
+  await more.click();
+  await page.getByRole("menuitem", { name: "Archive", exact: true }).click();
+  await settle(page, "chat_archive", true);
+  const next = page.locator('[data-managed-chat="c-2"] button.row');
+  await expect(next).toBeFocused();
+  await expect(next).toHaveCSS("outline-style", "none");
+
+  await page.locator(".archived-row").click();
+  await row.hover();
+  await more.click();
+  await page.getByRole("menuitem", { name: "Unarchive" }).click();
+  await settle(page, "chat_unarchive", true);
+  const back = page.locator("nav.chats .back");
+  await expect(back).toBeFocused();
+  await expect(back).toHaveCSS("outline-style", "none");
+  await page.keyboard.press("Shift");
+  await expect(back).toHaveCSS("outline-style", "solid");
+});
+
 for (const { name, title, height } of [
   { name: "short", title: "Saved chat 32", height: 640 },
   { name: "512-byte", title: "W".repeat(512), height: 480 },

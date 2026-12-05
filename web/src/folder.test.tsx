@@ -329,7 +329,7 @@ describe("a folder chat's turn", () => {
     const decline = $<HTMLButtonElement>(".ask-btns button")!;
     expect(document.activeElement).toBe(decline);
     expect(decline.dataset.ring).toBe("off");
-    await act(async () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true })));
+    await act(async () => decline.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true })));
     expect(decline.dataset.ring).toBe("on");
     await act(async () => $$(".ask-btns button")[1].focus());
     expect(decline.dataset.ring).toBeUndefined();

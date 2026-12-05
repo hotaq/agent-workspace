@@ -410,3 +410,7 @@ Setup:
   - **Follow-ups:** focus goes to the next card or the box when Rust closes the focused card. A saved folder chat whose folder is refused now says why and where, with Try again.
   - **Security:** the webview's `plugin:fs|read_file`, `read_dir` and `write_file` are refused (test). One folder dialog at a time; after it returns, the move is checked again (no message sent, no move under way, not opening, ready).
   - **Split to PR 4** (Lead; not started until Lead says so): history steps on reopen (Tester 7) and the MCP server list (Tester 8; UX/UI's design parked at `Shared/Transfers/s10-mcp-servers/`).
+- 2026-12-05: PR 3 last commit (Lead's final ruling on #76, no round 3):
+  - **T6:** Rust says a command's output was cut with `outputCut: true` (its last 64 KiB, from a line start), not with a leading "…", so an output that starts with "…" is whole. The screen joins the cut end to the streamed pieces by overlap: the end's lines already at the streamed end are not added again, and lines that never streamed (exit 3's last lines) are kept.
+  - **T4:** after you answer, the card's line says "Sending your answer…" until Rust answers, then what came of it (what it granted, or why it closed). A close reason that comes after the line said "Codex went on" (the turn ended first) wins.
+  - **To PR 4** (Lead): T3 (search pages while the folder chats load; a partial retry that keeps known chats) and Tester's round-2 follow-ups.

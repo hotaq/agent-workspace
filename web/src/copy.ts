@@ -204,6 +204,8 @@ export const T = {
       ended: "Not needed: Codex went on",
       released: "Declined: the chat closed",
       quit: "Declined: the app closed",
+      /** You answered; Rust has not said yet what came of it */
+      pending: "Sending your answer…",
       /** You allowed, but Rust checked the files again and some (partial) or all (recheck) no longer passed */
       partial: "You allowed some: the other files changed",
       recheck: "Not allowed: the files changed since Codex asked",

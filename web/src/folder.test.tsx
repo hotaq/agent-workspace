@@ -9,7 +9,7 @@ import { type Api } from "./chat.ts";
 import { T } from "./copy.ts";
 import {
   type ActivityPayload, type Card, type Row, type Step, ACTIVITY, APPROVAL, APPROVAL_CLOSED, MAX_OUT, addActivity, addCard, cardView, decisionOf, diffStats,
-  endSteps, hasBody, logLine, outputLines, placeFolderChats, refusedText, shownCommand, shownPath, stepView,
+  endSteps, hasBody, joinTail, logLine, outputLines, placeFolderChats, refusedText, shownCommand, shownPath, stepView,
 } from "./folder.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -37,17 +37,27 @@ describe("steps (folder.ts)", () => {
     expect(rows).toHaveLength(1);
   });
 
-  test("a long output: Rust's whole output is its cut tail after …; the deltas win when they hold more (Tester, #76)", () => {
-    const deltas = Array.from({ length: 9000 }, (_, i) => `line ${i}`).join("\n") + "\n"; // ~85 KB
-    let rows = addActivity([], cmd("started", { command: "seq" }, "inProgress"));
+  test("a cut output (outputCut): its end is joined to the streamed pieces by overlap; exit 3 with lines that never streamed keeps them; a real output that starts with … is whole (Lead, #76)", () => {
+    const deltas = Array.from({ length: 9000 }, (_, i) => `line ${i}`).join("\n") + "\n"; // ~85 KB streamed
+    const whole = deltas + "FAIL src/report.test.ts\nTests: 1 failed\n"; // two last lines came only with the end
+    const tail = whole.slice(whole.length - 64 * 1024).replace(/^[^\n]*\n/, ""); // Rust: the last 64 KiB from a line start
+    let rows = addActivity([], cmd("started", { command: "npm test" }, "inProgress"));
     rows = addActivity(rows, cmd("output", { delta: deltas }));
-    const cut = "…" + deltas.slice(deltas.length - 64 * 1024).replace(/^[^\n]*\n/, "");
-    const done = addActivity(rows, cmd("completed", { command: "seq", exitCode: 0, output: cut }, "completed"));
-    expect(step(done).out).toBe(deltas);
-    expect(outputLines(step(done).out).tail.at(-1)).toBe("line 8999");
-    // no deltas came (or fewer): the cut whole output is what there is
-    const none = addActivity(addActivity([], cmd("started", { command: "seq" }, "inProgress")), cmd("completed", { command: "seq", exitCode: 0, output: cut }, "completed"));
-    expect(step(none).out).toBe(cut);
+    const t0 = performance.now();
+    const done = addActivity(rows, cmd("completed", { command: "npm test", exitCode: 3, output: tail, outputCut: true }, "failed"));
+    const ms = performance.now() - t0;
+    expect(step(done)).toMatchObject({ state: "failed", exit: 3, out: whole });
+    expect(outputLines(step(done).out).tail.slice(-2)).toEqual(["FAIL src/report.test.ts", "Tests: 1 failed"]);
+    expect(ms).toBeLessThan(50);
+    // nothing streamed: the end is what there is; streamed pieces with no overlap: the end follows on its own line
+    expect(joinTail("", "b\n")).toBe("b\n");
+    expect(joinTail("a", "c\nd\n")).toBe("a\nc\nd\n");
+    expect(joinTail("x\nb\nc\n", "b\nc\nd\n")).toBe("x\nb\nc\nd\n");
+    expect(joinTail("b\nc\n", "b\nc\n")).toBe("b\nc\n");
+    expect(joinTail("ab\nc\n", "b\nc\n")).toBe("ab\nc\nb\nc\n"); // only at a line start
+    // not cut: the whole output replaces the pieces, also when it starts with "…"
+    const real = addActivity(rows, cmd("completed", { command: "npm test", exitCode: 0, output: "…loading\ndone\n", outputCut: false }, "completed"));
+    expect(step(real).out).toBe("…loading\ndone\n");
   });
 
   test("a declined command is Blocked; exit 0 is done; unknown kinds and the turn's diff add no line", () => {
@@ -301,6 +311,8 @@ describe("a folder chat's turn", () => {
     expect(tauri.last("chat_approve")).toEqual({ turn: 1, nonce: "n1", decision: "decline" });
     expect(tauri.count("chat_stop")).toBe(0);
     expect($("[data-testid=ask-card]")).toBeNull();
+    expect(lines()).toEqual([["file", "running", T.step.log.pending, "/Users/x/Projects/shared/ts.json"]]); // until Rust answers
+    await tauri.resolve("chat_approve", { granted: null });
     expect(lines()).toEqual([["file", "declined", T.step.log.declined, "/Users/x/Projects/shared/ts.json"]]);
     expect(document.activeElement).toBe(box()); // focus was in the card: it goes to the box
     expect(status().dataset.phase).toBe("working");
@@ -319,6 +331,8 @@ describe("a folder chat's turn", () => {
     await tauri.emit(APPROVAL, { ...mcp("b"), turn: 1 });
     await click($$(".ask-btns button")[2]);
     expect(tauri.last("chat_approve")).toEqual({ turn: 1, nonce: "b", decision: "chat" });
+    expect(lines().map((l) => l[2])).toEqual([T.step.log.once, T.step.log.pending]);
+    await tauri.resolve("chat_approve", { granted: "all" });
     expect(lines().map((l) => l[2])).toEqual([T.step.log.once, T.step.log.chat]);
     await card({ nonce: "a" }); // the same nonce again: never shown again
     expect($("[data-testid=ask-card]")).toBeNull();
@@ -348,6 +362,7 @@ describe("a folder chat's turn", () => {
     expect(tauri.last("chat_approve")).toEqual({ turn: 1, nonce: "n1", decision: "decline" });
     expect(tauri.last("chat_steer")).toEqual({ text: "Leave shared-config alone.", turn: 1 });
     expect(box().value).toBe("");
+    await tauri.resolve("chat_approve", { granted: null });
     expect(lines()[0][2]).toBe(T.step.log.reply);
   });
 
@@ -373,7 +388,7 @@ describe("a folder chat's turn", () => {
     await card({ nonce: "b" });
     await click($(".ask-btns button + button"));
     await tauri.emit(APPROVAL_CLOSED, { chat: "c", turn: 1, nonce: "b", reason: "stopped" });
-    expect(lines()[1][2]).toBe(T.step.log.once);
+    expect(lines()[1][2]).toBe(T.step.log.pending); // never "allowed" before Rust says so (Lead, #76)
     await tauri.reject("chat_approve", "not_waiting");
     expect(lines()[1][2]).toBe(T.step.log.stopped);
   });
@@ -416,6 +431,26 @@ describe("a folder chat's turn", () => {
       ["done", T.step.log.once],
       ["declined", T.step.log.declined],
     ]);
+  });
+
+  test("a timeout whose turn ended first: the line said Codex went on, then the timeout wins (Lead, #76)", async () => {
+    await folderChat();
+    await send("go");
+    await card({ nonce: "a" });
+    await tauri.resolve("chat_send", "ok"); // Rust declined at 300 s, Codex went on and ended before the close event came
+    expect(lines()[0][2]).toBe(T.step.log.ended);
+    await tauri.emit(APPROVAL_CLOSED, { chat: "c", turn: 1, nonce: "a", reason: "timeout" });
+    expect(lines()).toEqual([["file", "declined", T.step.log.timeout, "/Users/x/Projects/shared/ts.json"]]);
+  });
+
+  test("Allow shows Sending your answer until Rust answers, then what it granted (Lead, #76)", async () => {
+    await folderChat();
+    await send("go");
+    await card({ nonce: "a" });
+    await click($$(".ask-btns button")[1]);
+    expect(lines()).toEqual([["file", "running", T.step.log.pending, "/Users/x/Projects/shared/ts.json"]]);
+    await tauri.resolve("chat_approve", { granted: "none" });
+    expect(lines()).toEqual([["file", "declined", T.step.log.recheck, "/Users/x/Projects/shared/ts.json"]]);
   });
 
   test("Rust says the card no longer waits before it says why: the line says why once it comes (Tester, #76)", async () => {
@@ -462,6 +497,7 @@ describe("a folder chat's turn", () => {
     expect(tauri.last("chat_steer")).toEqual({ text: "Use the local config.", turn: 1 });
     expect($(".queued")).toBeNull();
     expect($("[data-testid=ask-card]")).toBeNull();
+    await tauri.resolve("chat_approve", { granted: null });
     expect(lines()[0][2]).toBe(T.step.log.reply);
   });
 

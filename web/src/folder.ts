@@ -67,8 +67,9 @@ export type Step = {
 export type Granted = "all" | "part" | "none";
 /** `partial` / `recheck`: you allowed, and Rust granted only some files, or none */
 export type LogHow = Answer | CloseReason | "partial" | "recheck";
-/** The line a card leaves behind */
-export type LogLine = { row: "log"; id: string; kind: StepKind; how: LogHow; target: string };
+/** The line a card leaves behind. `pending`: you answered and Rust has not said yet what came of it (`how` is your
+ *  answer until then) */
+export type LogLine = { row: "log"; id: string; kind: StepKind; how: LogHow; target: string; pending?: boolean };
 export type Row = Step | LogLine;
 
 /** Kept output per command: the tail (Rust caps each text it sends; this caps what deltas add up to) */
@@ -108,10 +109,10 @@ export function addActivity(rows: Row[], a: ActivityPayload): Row[] {
         const exit = typeof d.exitCode === "number" ? d.exitCode : null;
         const state = stateOf(a.status, a.phase, exit);
         const whole = str(d.output);
-        // Rust sends at most the last 64 KiB of the whole output, from a line start, after "…": the deltas, kept up
-        // to MAX_OUT, win when they hold more (Tester, #76)
-        const cut = whole !== null && whole.startsWith("…") && base.out.length > whole.length - 1;
-        next = { ...base, kind: state === "declined" ? "blocked" : "cmd", state, command: str(d.command) ?? base.command ?? "", exit, out: ended && whole !== null && !cut ? keepTail(whole) : base.out };
+        // Rust sends the whole output, or only its last 64 KiB from a line start (`outputCut`): then it is joined to the
+        // pieces streamed before, so neither their start nor its last lines are lost (Lead's ruling, #76)
+        const out = !ended || whole === null ? base.out : d.outputCut === true ? joinTail(base.out, whole) : whole;
+        next = { ...base, kind: state === "declined" ? "blocked" : "cmd", state, command: str(d.command) ?? base.command ?? "", exit, out: keepTail(out) };
         break;
       }
       case "fileChange": {
@@ -144,6 +145,19 @@ export function addActivity(rows: Row[], a: ActivityPayload): Row[] {
     }
   } else return rows;
   return at >= 0 ? rows.map((r, i) => (i === at ? next! : r)) : [...rows, next!];
+}
+
+/** The streamed output with the end of the whole output after it: the end's lines already at the streamed end are
+ *  not added again (the longest overlap wins); with no overlap the end follows on its own line. `tail` starts at a
+ *  line start. */
+export function joinTail(streamed: string, tail: string): string {
+  if (streamed === "") return tail;
+  // the overlap is at most `tail` long and starts at a line start of `streamed`
+  for (let at = Math.max(0, streamed.length - tail.length); at < streamed.length; at++) {
+    if (at > 0 && streamed[at - 1] !== "\n") continue;
+    if (tail.startsWith(streamed.slice(at))) return streamed.slice(0, at) + tail;
+  }
+  return streamed + (streamed.endsWith("\n") ? "" : "\n") + tail;
 }
 
 /** How a turn ended, for its steps still running: `failed` when it ended in an error (Tester, #76) */
@@ -290,14 +304,14 @@ export function cardView(c: Card, folder: string): CardView {
 }
 
 /** The line a card leaves behind once answered or closed */
-export function logLine(c: Card, how: LogHow, folder: string): LogLine {
+export function logLine(c: Card, how: LogHow, folder: string, pending = false): LogLine {
   const v = cardView(c, folder);
-  return { row: "log", id: `card-${c.nonce}`, kind: v.kind, how, target: v.target };
+  return { row: "log", id: `card-${c.nonce}`, kind: v.kind, how, target: v.target, ...(pending ? { pending } : {}) };
 }
 
-export const logText = (l: LogLine) => T.step.log[l.how];
+export const logText = (l: LogLine) => (l.pending ? T.step.log.pending : T.step.log[l.how]);
 /** `data-state` of a log line */
-export const logState = (l: LogLine): StepState => (l.how === "once" || l.how === "chat" || l.how === "partial" ? "done" : "declined");
+export const logState = (l: LogLine): StepState => (l.pending ? "running" : l.how === "once" || l.how === "chat" || l.how === "partial" ? "done" : "declined");
 
 /** The line after Rust answered your Allow: `part` or `none` when it granted less than you allowed, else as you answered */
 export function grantedHow(how: Answer, granted: Granted | null | undefined): LogHow {

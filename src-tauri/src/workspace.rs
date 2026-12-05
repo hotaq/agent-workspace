@@ -604,11 +604,12 @@ pub fn plain(text: &str) -> String {
     out
 }
 
-/// [`plain`] of the end of `text`: a long command output keeps its last [`MAX_ACTIVITY_TEXT`] (from a line start when
-/// one is near), after "…" (Tester #76: the end of an output is what you read)
-pub fn plain_tail(text: &str) -> String {
+/// [`plain`] of the end of `text`, and whether it was cut: a long command output keeps its last
+/// [`MAX_ACTIVITY_TEXT`] (from a line start when one is near). The flag says so, not a mark in the text, as an output
+/// may start with "…" itself (Tester #76: the end of an output is what you read)
+pub fn plain_tail(text: &str) -> (String, bool) {
     if text.len() <= MAX_ACTIVITY_TEXT {
-        return plain(text);
+        return (plain(text), false);
     }
     let mut at = text.len() - MAX_ACTIVITY_TEXT + 1;
     while !text.is_char_boundary(at) {
@@ -616,9 +617,7 @@ pub fn plain_tail(text: &str) -> String {
     }
     let tail = &text[at..];
     let tail = tail.find('\n').filter(|&n| n < 4096).map_or(tail, |n| &tail[n + 1..]);
-    let mut out = String::from("…");
-    out.push_str(&plain(tail));
-    out
+    (plain(tail), true)
 }
 
 fn text_of(v: &Value) -> Value {
@@ -643,10 +642,14 @@ impl Activity {
         };
         let it = &p["item"];
         let (kind, detail) = match it["type"].as_str()? {
-            "commandExecution" => (
-                "command",
-                json!({ "command": text_of(&it["command"]), "cwd": text_of(&it["cwd"]), "exitCode": it["exitCode"], "durationMs": it["durationMs"], "output": it["aggregatedOutput"].as_str().map_or(Value::Null, |s| json!(plain_tail(s))) }),
-            ),
+            "commandExecution" => {
+                // `outputCut`: `output` is only the end of it (the screen joins it to the pieces it streamed)
+                let (output, cut) = it["aggregatedOutput"].as_str().map_or((Value::Null, false), |s| {
+                    let (tail, cut) = plain_tail(s);
+                    (json!(tail), cut)
+                });
+                ("command", json!({ "command": text_of(&it["command"]), "cwd": text_of(&it["cwd"]), "exitCode": it["exitCode"], "durationMs": it["durationMs"], "output": output, "outputCut": cut }))
+            }
             "fileChange" => {
                 let changes: Vec<Value> = it["changes"].as_array().into_iter().flatten()
                     .map(|c| json!({ "path": text_of(&c["path"]), "kind": c["kind"]["type"].as_str().map(plain), "diff": text_of(&c["diff"]) }))
@@ -1560,9 +1563,10 @@ mod tests {
         assert_eq!(plain("a\u{202E}fdp.exe\u{202C}\u{2066}b\u{2069}\u{200F}c\u{61C}ไทย 👍🏽"), "afdp.exebcไทย 👍🏽", "bidirectional controls go");
         // a long output keeps its end, from a line start (Tester #76)
         let out = format!("first\n{}\nlast line\n", "x".repeat(MAX_ACTIVITY_TEXT));
-        let tail = plain_tail(&out);
-        assert!(tail.starts_with('…') && tail.ends_with("last line\n") && !tail.contains("first") && tail.len() <= MAX_ACTIVITY_TEXT + 3, "{}", tail.len());
-        assert_eq!(plain_tail("short\u{1b}[0m"), "short");
+        let (tail, cut) = plain_tail(&out);
+        assert!(cut && tail.ends_with("last line\n") && !tail.contains("first") && tail.len() <= MAX_ACTIVITY_TEXT, "{}", tail.len());
+        assert_eq!(plain_tail("short\u{1b}[0m"), ("short".into(), false));
+        assert_eq!(plain_tail("…an output that starts so"), ("…an output that starts so".into(), false), "only the flag says cut");
         let long = "é".repeat(MAX_ACTIVITY_TEXT);
         let cut = plain(&long);
         assert!(cut.len() <= MAX_ACTIVITY_TEXT + 3 && cut.ends_with('…'));
@@ -1574,7 +1578,7 @@ mod tests {
             "type": "commandExecution", "id": "c1", "status": "failed", "command": "/bin/zsh -c 'ls'", "cwd": "/p",
             "exitCode": 3, "durationMs": 12, "aggregatedOutput": "\u{1b}[1mhi\u{1b}[0m", "processId": "x" } } })).unwrap();
         assert_eq!((cmd.kind, cmd.phase, cmd.status.as_deref()), ("command", "completed", Some("failed")));
-        assert_eq!(cmd.detail, json!({ "command": "/bin/zsh -c 'ls'", "cwd": "/p", "exitCode": 3, "durationMs": 12, "output": "hi" }));
+        assert_eq!(cmd.detail, json!({ "command": "/bin/zsh -c 'ls'", "cwd": "/p", "exitCode": 3, "durationMs": 12, "output": "hi", "outputCut": false }));
         let delta = Activity::read(&json!({ "method": "item/commandExecution/outputDelta", "params": { "itemId": "c1", "delta": "a\u{1b}[2Kb" } })).unwrap();
         assert_eq!((delta.phase, delta.detail["delta"].as_str()), ("output", Some("ab")));
         let patch = Activity::read(&json!({ "method": "item/started", "params": { "item": { "type": "fileChange", "id": "f1", "status": "inProgress",

@@ -187,8 +187,6 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const cardsDone = useRef(new Set<string>());
   /** Cards you answered that Rust had closed first: why it closed them */
   const closedWhy = useRef(new Map<string, ClosedPayload["reason"]>());
-  /** Cards you answered that Rust said no longer waited, before it said why it closed them: their lines */
-  const notWaiting = useRef(new Map<string, { turnId: number; id: string }>());
   /** Focus was in a card you answered, or that Rust closed: it goes to the next card, or the box */
   const refocus = useRef(false);
   /** The running turn showed a step (Codex took the turn) */
@@ -531,12 +529,11 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     if (typeof p?.nonce !== "string") return;
     if (cardsDone.current.has(p.nonce)) {
       closedWhy.current.set(p.nonce, p.reason); // you answered it, but Rust had closed it first
-      const late = notWaiting.current.get(p.nonce);
-      // Rust said it no longer waited before it said why: the line says why now (Tester, #76)
-      if (late) {
-        notWaiting.current.delete(p.nonce);
-        setLine(late.turnId, late.id, p.reason);
-      }
+      // its line said "Codex went on" before Rust said why (its turn ended first, or Rust said it no longer waited):
+      // the reason wins (Lead's ruling, #76)
+      const id = `card-${p.nonce}`;
+      const late = (r: Row) => r.row === "log" && r.id === id && r.how === "ended" && !r.pending;
+      setTurns((ts) => ts.map((t) => (t.rows?.some(late) ? { ...t, rows: t.rows.map((r) => (late(r) ? { ...r, how: p.reason } : r)) } : t)));
       return;
     }
     cardsDone.current.add(p.nonce);
@@ -552,32 +549,25 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     );
   };
 
-  /** S10: your answer to a card, taken once; the card turns into its line at once. If Rust had closed it already
-   *  (not_waiting), the line says why it closed instead. */
+  /** S10: your answer to a card, taken once; the card turns into its line at once, which says what came of it once
+   *  Rust answers (Lead's ruling, #76). If Rust had closed it already (not_waiting), the line says why instead. */
   const answerCard = (turnId: number, c: Card, how: CardAnswerHow) => {
     if (cardsDone.current.has(c.nonce)) return;
     cardsDone.current.add(c.nonce);
     const at = document.activeElement;
     refocus.current = at instanceof HTMLElement && at.closest(".ask-card") !== null;
     const name = baseName(folderRef.current ?? "");
-    const line = logLine(c, how, name);
+    const line = logLine(c, how, name, true);
     updateTurn(turnId, (t) => ({ ...t, cards: (t.cards ?? []).filter((x) => x.nonce !== c.nonce), rows: [...(t.rows ?? []), line] }));
     api.invoke<{ granted?: Granted | null } | null>("chat_approve", { turn: c.turn, nonce: c.nonce, decision: decisionOf(how) }).then(
       // Rust checks the files again before it grants them: the line says what it granted (Tester, #76)
-      (r) => {
-        const shown = grantedHow(how, r?.granted);
-        if (shown !== how) setLine(turnId, line.id, shown);
-      },
-      () => {
-        const why = closedWhy.current.get(c.nonce);
-        if (why === undefined) notWaiting.current.set(c.nonce, { turnId, id: line.id }); // why comes after
-        setLine(turnId, line.id, why ?? "ended");
-      },
+      (r) => setLine(turnId, line.id, grantedHow(how, r?.granted)),
+      () => setLine(turnId, line.id, closedWhy.current.get(c.nonce) ?? "ended"), // why may come after: onCardClosed
     );
   };
-  /** The line a card left in turn `turnId` says `how` now */
+  /** The line a card left in turn `turnId` says `how` now (no longer pending) */
   const setLine = (turnId: number, id: string, how: LogHow) =>
-    updateTurn(turnId, (t) => ({ ...t, rows: (t.rows ?? []).map((r) => (r.row === "log" && r.id === id ? { ...r, how } : r)) }));
+    updateTurn(turnId, (t) => ({ ...t, rows: (t.rows ?? []).map((r) => (r.row === "log" && r.id === id ? { ...r, how, pending: false } : r)) }));
 
   /** The card that waits in the running turn (the first one), with its turn */
   const waitingCard = (): { id: number; card: Card } | null => {

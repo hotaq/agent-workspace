@@ -74,6 +74,8 @@ for (const width of [1200, 420]) {
     await emit(page, "chat://approval", { chat: "c1", turn: 1, nonce: "n2", expiresInMs: 300000, kind: "mcp", server: "github", tool: "create_issue", arguments: "{\"repo\":\"sample-org/demo-app\"}" });
     await page.getByRole("button", { name: "Allow once" }).click();
     expect(await argsOf(page, "chat_approve")).toEqual({ chat: "c1", turn: 1, nonce: "n2", decision: "once" });
+    await expect(page.locator(`${pane} [data-testid=step-log] .verb`).nth(1)).toHaveText("Sending your answer…"); // until Rust answers
+    await settle(page, "chat_approve", true, { granted: "all" });
     await expect(page.locator(`${pane} [data-testid=step-log] .verb`).nth(1)).toHaveText("You allowed once");
   });
 }
@@ -90,6 +92,7 @@ test("a message typed while a card waits declines it and goes to Codex as the re
   await box.press("Enter");
   expect(await argsOf(page, "chat_approve")).toEqual({ chat: "c1", turn: 1, nonce: "n1", decision: "decline" });
   expect(await argsOf(page, "chat_steer")).toEqual({ chat: "c1", text: "Leave shared-config alone.", turn: 1 });
+  await settle(page, "chat_approve", true, { granted: null });
   await expect(page.locator(`${pane} [data-testid=step-log] .verb`)).toHaveText("You declined with a reply");
 });
 

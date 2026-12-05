@@ -306,6 +306,9 @@ pre.diff .d-del { color: var(--diff-del); }
 pre.diff .d-at { color: var(--ink-2); }
 .file + .file { margin-top: var(--s2); }
 .file .f-path { margin: 0 0 var(--s1); font: var(--w-regular) var(--text-code) / var(--lh-1) var(--font-mono); color: var(--ink); overflow-wrap: anywhere; }
+/* an older edit whose diffs weren't kept: its files as a plain list, like the URLs (PR 4) */
+.step-body > p.f-path { margin: 0; font: var(--w-regular) var(--text-code) / 1.6 var(--font-mono); color: var(--ink-2); overflow-wrap: anywhere; }
+.step-body > .res + p.f-path { margin-top: var(--s1); }
 .step-body .urls { margin: 0; padding: 0; list-style: none; font: var(--w-regular) var(--text-code) / 1.6 var(--font-mono); color: var(--ink-2); overflow-wrap: anywhere; }
 .step-body .res { margin: var(--s1) 0 0; font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
 .step-body .res:first-child { margin-top: 0; }

@@ -84,6 +84,31 @@ for (const width of [1200, 420]) {
   });
 }
 
+for (const width of [1200, 420]) {
+  test(`the MCP servers chip at ${width}: a click opens its list, Esc closes it (WebKit focuses no clicked button), a click outside too`, async ({ page }) => {
+    await folderChat(page, width);
+    await settle(page, "chat_mcp_servers", true, [{ name: "demo", status: "connected" }, { name: "drive", status: "signIn" }]);
+    const mcp = page.locator(`${pane} .mcp-btn`);
+    await expect(mcp).toHaveText(/2 MCP servers.*1 not connected/);
+    await mcp.click();
+    const list = page.getByRole("dialog", { name: "MCP servers" });
+    await expect(list).toBeVisible();
+    await expect(mcp).toBeFocused();
+    await expect(mcp).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(list).toHaveCount(0);
+    await expect(mcp).toBeFocused();
+    await mcp.click();
+    await list.locator(".mcp-name").first().click(); // a click inside keeps it open
+    await expect(list).toBeVisible();
+    await page.locator(`${pane} main`).click({ position: { x: 5, y: 5 } });
+    await expect(list).toHaveCount(0);
+    await mcp.click();
+    await page.keyboard.press("Tab"); // Tab away closes it
+    await expect(list).toHaveCount(0);
+  });
+}
+
 test("a message typed while a card waits declines it and goes to Codex as the reason", async ({ page }) => {
   await folderChat(page);
   const box = page.locator(`${pane} textarea`);

@@ -54,6 +54,7 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             chat::chat_close,
             chat::chat_folders,
             chat::chat_approve,
+            chat::chat_mcp_servers,
             chat::chat_choose_folder
         ])
 }

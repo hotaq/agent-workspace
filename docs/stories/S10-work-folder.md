@@ -343,6 +343,9 @@ Setup:
 | Folder dialog dependency (PR 3) | `tauri-plugin-dialog` 2.9.0 (+ `rfd` 0.18.0, `tauri-plugin-fs` 2.8.0 as a library, `objc2-uniform-type-identifiers` 0.3.2: 4 new crates); release binary 3,586,640 → 3,769,456 B (+182,816 B, +5.1%) | `cargo build --release`, before/after |
 | Screen JS (PR 3, logic only, before UX/UI's CSS) | 345,742 B (+19,360 B, +5.9%); gzip 105,963 B (+5,642 B) | `vite build`, main vs branch |
 | Screen JS (PR 3 round 2, with UX/UI's CSS and main's #73) | JS 351,415 B (+2,555 B on round 1's 348,860 B); CSS 26,724 B. Vitest 364 tests (round 1: 348); Rust 193 + 2 ignored, 33.3 s | `vite build`, `vitest run`, `cargo test` |
+| Folder chat start (PR 4, real Codex 0.169.0, warm, 1 MCP server) | each Codex start 1.5–2.1 s, of which `account/read` 1.4 s (`initialize` 0.1–0.3 s); with MCP servers it starts twice. Second start skips the sign-in check: new chat 3.2 → 1.7 s, new + open 7.1 → 3.5 s. The ~60 s first start after a reboot was not reproduced (no reboot here) | `real_codex_takes_the_folder_settings` timed, probe |
+| MCP server list (PR 4) | `mcpServerStatus/list` `toolsAndAuthOnly` 31 ms; `full` 2.5 s (not used) | probe |
+| Screen (PR 4) | JS 357,120 B (+5,090 B, +1.4% on main 352,030 B); gzip 111,040 B (+1,400 B); CSS 28,180 B (+1,270 B, UX/UI's). Vitest 380 (main 364); Rust 213 + 2 ignored, 36.8 s; e2e 27 | `vite build` main vs branch, `vitest run`, `cargo test`, `playwright test` |
 | Probe 8 | 313 s in 7 runs, 35 turns; 22 threads deleted, 0 processes and 0 temp folders left | `s10-permissions-probe.py` `granular|deny_glob|session|proxy`, `s10-security-probe.py` |
 
 ## Reviews
@@ -415,3 +418,24 @@ Setup:
   - **T4:** after you answer, the card's line says "Sending your answer…" until Rust answers, then what came of it (what it granted, or why it closed). A close reason that comes after the line said "Codex went on" (the turn ended first) wins.
   - **To PR 4** (Lead): T3 (search pages while the folder chats load; a partial retry that keeps known chats) and Tester's round-2 follow-ups. Also from the real-app run: a write refused by rule 3 with no card (a root-owned parent such as `/Users/Shared`) shows a "Blocked" step line with the reason; measure the ~60 s first folder-chat start after a reboot.
   - **Owner on the real card:** buttons 28 px (UX/UI's CSS). The auto-focused Decline is marked `data-ring="off"` until the first key press, then `"on"`; leaving it drops the mark (WebKit draws `:focus-visible` for a focus set by code after Enter).
+- 2026-12-05: PR 4 (Dev 2; Lead's scope, message 304a05d3):
+  - **1 History steps (Tester 7):** a saved folder chat's turns come back with their steps: `thread/turns/list` (`itemsView: full`) items are read as their live `item/completed` was, into `kind: "step"` history items; the screen draws them with the same `addActivity`. A chat's history keeps the newest 2 MB of output and diffs; older steps say "Not kept for older steps" (no "+0 −0").
+  - **2 MCP servers (Tester 8, UX/UI's design):** `chat_mcp_servers` returns names and status only (rule 5): connected, signIn, starting, failed (a status this app doesn't know is failed; turned-off servers are left out). The chip after the folder chip says how many, "K not connected" (red if one failed) or "K starting"; its list names each. Asked when the folder chat starts, after an MCP card closes, and every 2 s (5 times at most) while one starts. Couldn't list: a plain chip says so.
+  - **3 T3:** no page while `chat_folders` is out; a partial retry merges with what was found before; with a partial list a search with no match says "No listed chats match".
+  - **4 Blocked line:** a write rule 3 refuses with no card leaves "Blocked", the file, and why (`Guard::check_path` codes; `/Users/Shared` is `not_owned`). A patch with a refused path too.
+  - **5 Start time:** see Numbers. Cheap fix taken: the sign-in is checked once per folder chat start.
+  - **6 Follow-ups:** the queue send says "Decline and send" while a card waits; a hidden card that closes leaves focus where it is; Codex's start counts in the folder list's 10 s budget; a folder picked after the pane went away moves nothing; shorter partial/recheck lines; folderRefused names the folder first. Security to check: the Node folder first on a folder chat's PATH (#77).
+  - **Round 2 (Tester's 4 blocks, Security's 2 ต่อยอด):**
+    - An older step of several files still names them when its diffs were not kept.
+    - A step Codex never ended in an interrupted or failed turn ends as the turn did (not done).
+    - The MCP servers are asked again after each turn and after a late MCP card close; a chat that let go of its Codex keeps what the chip showed instead of "couldn't check".
+    - "Show older chats" asks for no page while the folder chats load.
+    - The history budget is strict newest-first.
+    - No "No saved chats yet" next to the partial note.
+    - MCP names pass `plain()`; status and reason lookups use `Object.hasOwn`.
+  - **Round 3 commit (EL ruling, no review):**
+    - A command that never finished (no exit code, in a stopped or failed turn, live or reopened) says "Stopped … didn’t finish", never "Ran".
+    - "No saved chats yet" waits for the folder chats.
+    - Follow-up: the MCP chip isn't asked again while a restarted Codex runs its first turn.
+    - Known limit: a Blocked line is live only (Codex keeps no item for a request refused with no card).
+

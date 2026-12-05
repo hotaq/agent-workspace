@@ -104,8 +104,8 @@ export const T = {
     missing: "This chat’s file is no longer on this Mac.",
     notOurs: "This chat wasn’t made by this app.",
     unsafe: "Codex refused this app’s safe settings for this chat.",
-    /** S10: a saved folder chat whose folder no longer passes (moved, now a link, …): why, then the folder */
-    folderRefused: (why: string) => `This chat’s work folder can’t be used now. ${why} Fix the folder, then click Try again.`,
+    /** S10: a saved folder chat whose folder no longer passes (moved, now a link, …): the folder first, then why (UX/UI) */
+    folderRefused: (why: string, path: string) => `This chat’s work folder ${path} can’t be used now. ${why} Fix the folder, then click Try again.`,
   },
 
   // the chat list (S8)
@@ -146,7 +146,23 @@ export const T = {
     loading: "Searching older chats…",
     failed: "Couldn’t search older chats. Showing loaded chats only.",
     noMatch: (q: string) => `No chats match “${q.trim()}”`,
+    /** S10: some folder chats couldn't be listed (the note above has Try again): not "No chats" outright (Tester T3) */
+    noMatchShort: (q: string) => `No listed chats match “${q.trim()}”`,
     found: (n: number) => (n === 1 ? "1 chat found" : `${n} chats found`),
+  },
+
+  /** S10 PR 4: the chat's MCP servers (UX/UI, Shared/Transfers/s10-mcp-servers) */
+  mcp: {
+    chip: (n: number) => (n === 1 ? "1 MCP server" : `${n} MCP servers`),
+    notConnected: (n: number) => `${n} not connected`,
+    starting: (n: number) => `${n} starting`,
+    list: "MCP servers",
+    listLabel: "MCP servers in this chat",
+    note: "Codex asks you before it uses a tool.",
+    state: { connected: "Connected", signIn: "Needs sign-in", starting: "Starting…", failed: "Failed" },
+    failedName: "MCP servers",
+    failedSum: "couldn’t check",
+    failedTitle: "Codex didn’t list its MCP servers",
   },
 
   // S10: the work folder (UX/UI mock A, Shared/Transfers/s10-work-folder/, owner pick 2026-12-05)
@@ -179,6 +195,9 @@ export const T = {
   step: {
     running: "Running",
     ran: "Ran",
+    /** a command that never finished (no exit code): its turn stopped or failed */
+    stopped: "Stopped",
+    unfinished: "didn’t finish",
     blocked: "Blocked",
     edited: "Edited",
     searching: "Searching",
@@ -193,6 +212,25 @@ export const T = {
     showAll: (n: number) => `Show all ${n} lines`,
     showLess: "Show last lines",
     noOutput: "No output",
+    /** S10 PR 4: why rule 3 refused a file Codex asked to use, with no card (Rust `Guard::check_path` codes) */
+    blockedWhy: {
+      not_plain: "Codex asked for a path that isn’t a plain full path.",
+      link: "A symbolic link is on its path.",
+      symlink: "A symbolic link is on its path.",
+      no_folder: "Its folder doesn’t exist.",
+      not_file: "Only files can be allowed, not folders.",
+      protected: "It’s a protected file: .git, .env, keys and the app’s data are never allowed.",
+      not_owned: "Its folder isn’t yours, so Codex can’t be allowed there.",
+      root_or_home: "Files right in your home folder or above it can’t be allowed.",
+      hidden_home: "It’s in a hidden folder in your home folder.",
+      home_system: "It’s in Library or Applications in your home folder.",
+      app_data: "It’s in the app’s data folders.",
+      temporary: "It’s in a system temporary folder.",
+      system: "It’s in a system folder.",
+      other: "This file can’t be allowed.",
+    } as Record<string, string>,
+    /** A saved chat's older step whose output or diffs were not kept */
+    notKept: "Not kept for older steps",
     /** The line a card leaves behind */
     log: {
       once: "You allowed once",
@@ -207,8 +245,8 @@ export const T = {
       /** You answered; Rust has not said yet what came of it */
       pending: "Sending your answer…",
       /** You allowed, but Rust checked the files again and some (partial) or all (recheck) no longer passed */
-      partial: "You allowed some: the other files changed",
-      recheck: "Not allowed: the files changed since Codex asked",
+      partial: "Allowed some: others changed",
+      recheck: "Not allowed: files changed",
     },
   },
   /** The Allow / Decline card */

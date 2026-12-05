@@ -34,7 +34,7 @@
 //! turn that is running keeps sending its own events. The chats folder is checked before Codex starts: if it is not
 //! a private empty folder, every command fails with kind `unsafe_folder` and its `path`.
 
-use crate::approvals::{Approvals, CARD_TIMEOUT, Card, Closed, Context, Decision};
+use crate::approvals::{Approvals, CARD_TIMEOUT, Card, Closed, Context, Decision, Outcome};
 use crate::codex::{self, ChatInfo, CodexError, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, Piece, STEER_TIMEOUT, StartHandle, TurnGuard, Turns};
 use crate::workspace::{Activity, Workspace};
 use serde::Serialize;
@@ -514,7 +514,7 @@ impl Chats {
         label: u64,
         text: &str,
         on_piece: impl FnMut(&Piece),
-        mut on_activity: impl FnMut(Activity),
+        on_activity: impl FnMut(Activity),
         mut on_card: impl FnMut(Card),
     ) -> Result<Vec<String>, CodexError> {
         if self.epoch() != since {
@@ -526,6 +526,8 @@ impl Chats {
         };
         // the turn's file changes by item id: an apply_patch approval shows the real diff of its item (rule 4)
         let items: RefCell<HashMap<String, Value>> = RefCell::default();
+        let on_activity = RefCell::new(on_activity);
+        let blocked = std::cell::Cell::new(0u32); // numbers the Blocked lines of this turn
         let result = conv.run_full(
             turn,
             text,
@@ -538,7 +540,7 @@ impl Chats {
                     items.borrow_mut().insert(id.to_owned(), item.clone());
                 }
                 if let Some(activity) = Activity::read(msg) {
-                    on_activity(activity);
+                    (on_activity.borrow_mut())(activity);
                 }
             },
             |req, this_turn| {
@@ -548,10 +550,17 @@ impl Chats {
                 let items = items.borrow();
                 let cx = Context { guard: ws.guard(), label, items: &items, reply: conv.replier() };
                 // a Stop of this turn is decided under the cards' lock: after it, no card is made or shown
-                approvals.request(req, cx, |card| {
+                let outcome = approvals.request(req, cx, |card| {
                     conv.turns().hold(Instant::now() + self.card_timeout + CARD_GRACE);
                     on_card(card.clone());
                 });
+                // rule 3 refused every path with no card: a Blocked line says which and why (S10 PR 4)
+                if let Outcome::Blocked(refused) = outcome {
+                    for r in refused {
+                        blocked.set(blocked.get() + 1);
+                        (on_activity.borrow_mut())(r.activity(format!("blocked-{}", blocked.get())));
+                    }
+                }
             },
         );
         approvals.end_turn(label);
@@ -660,12 +669,12 @@ impl Chats {
 
     /// The app's saved folder chats, newest first: in the record, listed by Codex in their folder (so saved, with
     /// that folder as `cwd`), and the folder passes rule 3 again
-    fn folder_list(&self, since: u64) -> Result<FolderList, ErrorPayload> {
+    fn folder_list(self: &Arc<Self>, since: u64) -> Result<FolderList, ErrorPayload> {
         self.folder_list_within(since, FOLDER_LIST_BUDGET)
     }
 
     /// [`Chats::folder_list`] with paging allowed for `budget` in all
-    fn folder_list_within(&self, since: u64, budget: Duration) -> Result<FolderList, ErrorPayload> {
+    fn folder_list_within(self: &Arc<Self>, since: u64, budget: Duration) -> Result<FolderList, ErrorPayload> {
         let err = |e: CodexError| ErrorPayload::from(&e);
         let ws = self.workspace().map_err(err)?;
         let recorded = ws.record().chats().map_err(err)?;
@@ -674,7 +683,15 @@ impl Chats {
         }
         let until = Instant::now() + budget;
         let mut partial = false;
-        let hub = self.hub(since).map_err(err)?;
+        // the hub's start counts in the budget too (S10 PR 4): one still starting past it makes the list partial, and
+        // goes on starting for the others (Try again finds it ready)
+        let (tx, started) = std::sync::mpsc::channel();
+        let me = self.clone();
+        std::thread::spawn(move || drop(tx.send(me.hub(since))));
+        let Ok(hub) = started.recv_timeout(until.saturating_duration_since(Instant::now())) else {
+            return Ok(FolderList { chats: vec![], partial: true });
+        };
+        let hub = hub.map_err(err)?;
         let mut by_folder: Vec<(PathBuf, Vec<String>)> = vec![];
         for (thread, folder) in recorded {
             match by_folder.iter_mut().find(|(f, _)| *f == folder) {
@@ -985,6 +1002,18 @@ pub async fn chat_steer(state: State<'_, Arc<Chats>>, chat: String, text: String
     let entry = chats(&state).entry(&chat).ok_or_else(not_open)?;
     let Some(conv) = entry.live() else { return Err(ErrorPayload::from(&CodexError::NotRunning)) };
     work(move || conv.steer(turn, &text, STEER_TIMEOUT).map(|s| Steered { turn: s.turn, after: s.after }).map_err(|e| ErrorPayload::from(&e))).await
+}
+
+/// How long listing a chat's MCP servers may take (31 ms on the real Codex; it never waits for a server to start)
+const MCP_LIST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The MCP servers folder chat `chat`'s Codex can use, names and status only (S10 PR 4, rule 5). A text-only chat
+/// has none the screen shows: `not_open`.
+#[tauri::command]
+pub async fn chat_mcp_servers(state: State<'_, Arc<Chats>>, chat: String) -> Result<Vec<codex::McpServer>, ErrorPayload> {
+    let entry = chats(&state).entry(&chat).filter(|e| e.folder.is_some()).ok_or_else(not_open)?;
+    let Some(conv) = entry.live() else { return Err(ErrorPayload::from(&CodexError::NotRunning)) };
+    work(move || conv.mcp_servers(MCP_LIST_TIMEOUT).map_err(|e| ErrorPayload::from(&e))).await
 }
 
 #[tauri::command]
@@ -2247,6 +2276,25 @@ mod tests {
         assert_eq!(list.chats.iter().map(|c| c.info.chat.clone()).collect::<Vec<_>>(), [id(150)]);
     }
 
+    /// S10 PR 4: Codex's start counts in the list's budget: still starting past it, the list is partial at once; the
+    /// start goes on, and the next ask finds it ready
+    #[test]
+    fn a_hub_still_starting_past_the_budget_makes_the_folder_list_partial() {
+        let (hub, folder) = (HubFake::new("start_slow", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+        let t = TestApp::folder(&hub.program(), &folder.program(), CARD_TIMEOUT);
+        let id = "01a23c62-33c1-7d61-99f5-000000000001";
+        hub.set_store(&json!({ id: { "id": id, "cwd": t.project(), "createdAt": 1_700_000_000, "updatedAt": 1_700_000_000, "preview": "t", "missing": false, "turns": [] } }));
+        let chats = t.app.state::<Arc<Chats>>().inner().clone();
+        chats.workspace.as_ref().unwrap().record().add(id, &t.project()).unwrap();
+        let at = Instant::now();
+        let list = chats.folder_list_within(chats.epoch(), Duration::from_millis(500)).unwrap();
+        assert!(at.elapsed() < Duration::from_secs(2), "{:?}: the 3 s start is not waited for", at.elapsed());
+        assert_eq!((list.partial, list.chats.len()), (true, 0));
+        let again = chats.folder_list_within(chats.epoch(), Duration::from_secs(10)).unwrap();
+        assert_eq!((again.partial, again.chats.len()), (false, 1));
+        assert_eq!(hub.methods().iter().filter(|m| *m == "initialize").count(), 1, "one start, not two");
+    }
+
     /// Tester #76: a text-only hub that starts (again) drops only its own chats; a folder chat runs in its own process
     /// and stays open
     #[test]
@@ -2274,5 +2322,62 @@ mod tests {
         assert_eq!(approve(&t, &chat, &nth_card(&t, 3), "chat").unwrap(), json!({ "granted": "all" }));
         assert_eq!(approve(&t, &chat, &nth_card(&t, 4), "decline").unwrap(), json!({ "granted": null })); // the patch
         send.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_write_rule_3_refuses_with_no_card_leaves_a_blocked_line_with_why() {
+        let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+        let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+        let env = t.project().join(".env");
+        let missing = t.project().join("missing/a.txt");
+        let answer = t.call("chat_send", json!({ "chat": chat, "text": format!("write refused {},{}", env.display(), missing.display()) })).unwrap();
+        assert_eq!(answer["text"], json!({ "permissions": {}, "scope": "turn" }).to_string(), "nothing granted");
+        assert!(events_named(&t, APPROVAL).is_empty(), "no card");
+        let blocked: Vec<Value> = events_named(&t, ACTIVITY).into_iter().filter(|a| a["kind"] == "blocked").collect();
+        assert_eq!(
+            blocked,
+            vec![
+                json!({ "chat": chat, "turn": 1, "item": "blocked-1", "kind": "blocked", "phase": "completed", "status": "declined", "detail": { "path": env, "access": "write", "why": "protected" } }),
+                json!({ "chat": chat, "turn": 1, "item": "blocked-2", "kind": "blocked", "phase": "completed", "status": "declined", "detail": { "path": missing, "access": "write", "why": "no_folder" } }),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_chat_lists_its_mcp_servers_by_name_and_status_only() {
+        let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+        let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+        let servers = t.call("chat_mcp_servers", json!({ "chat": chat })).unwrap();
+        assert_eq!(
+            servers,
+            json!([
+                { "name": "demo", "status": "connected" },
+                { "name": "drive", "status": "signIn" },
+                { "name": "notes", "status": "connected" }, // works, though it could also sign in
+                { "name": "mail", "status": "signIn" },
+                { "name": "slow", "status": "starting" },
+                { "name": "gone", "status": "failed" },
+                { "name": "odd", "status": "failed" }, // a status this app doesn't know
+                { "name": "red", "status": "connected" }, // escapes stripped, as all Codex text (Security #80)
+            ]),
+            "both pages; a turned off server and a nameless one left out; no URL, tools or error (rule 5)"
+        );
+        let asked = folder.requests("mcpServerStatus/list");
+        assert_eq!(asked.len(), 2);
+        assert_eq!(asked[1]["cursor"], "p2");
+        // a text-only chat has none to show, and an unknown chat isn't open
+        let plain = t.new_chat();
+        assert_eq!(t.call("chat_mcp_servers", json!({ "chat": plain })).unwrap_err()["kind"], "not_open");
+        assert_eq!(t.call("chat_mcp_servers", json!({ "chat": "nope" })).unwrap_err()["kind"], "not_open");
+    }
+
+    #[test]
+    fn a_failed_mcp_list_is_an_error_the_screen_can_show() {
+        let hub = HubFake::new("ok", (0, 0), &[]);
+        let folder = crate::testkit::FolderFake::new("list_fails");
+        let t = TestApp::folder(&hub.program(), &folder.program(), CARD_TIMEOUT);
+        let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+        let err = t.call("chat_mcp_servers", json!({ "chat": chat })).unwrap_err();
+        assert!(err["kind"].is_string() && err["kind"] != "not_open", "{err}");
     }
 }

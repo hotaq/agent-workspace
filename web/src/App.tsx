@@ -12,6 +12,7 @@ import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type Clo
 import { Steps } from "./Steps.tsx";
 import { AskCard } from "./AskCard.tsx";
 import { FolderChip, type FolderPick } from "./FolderChip.tsx";
+import { McpChip, useMcpServers } from "./McpChip.tsx";
 
 export type Phase = "starting" | "start_error" | "ready" | "working";
 /** `unsaved`: a saved turn opened again that has no answer (stopped, failed, or Codex stopped) */
@@ -55,7 +56,11 @@ export function fromHistory(turns: HistoryTurn[]): Turn[] {
       it.kind === "steer" ? [{ kind: "steer", key: -++key, text: it.text, pending: false }] : it.kind === "answer" ? [{ kind: "answer", item: `h${i}-${key}`, text: it.text }] : [],
     );
     const answered = segs.some((g) => g.kind === "answer");
-    return { id: i + 1, you: h.items.find((it) => it.kind === "user")?.text ?? "", segs, state: answered ? "done" : "unsaved", sentAt: 0 };
+    // S10: a saved folder chat's steps, read as their live ends were (Tester 7)
+    const read = h.items.reduce<Row[]>((r, it) => (it.kind === "step" ? addActivity(r, { ...it.step, turn: i + 1 }) : r), []);
+    // a step Codex never ended (its turn was interrupted or failed) ends as the turn did, as it would have live (Tester #80)
+    const rows = endSteps(read, h.status === "completed" ? "done" : h.status === "failed" ? "failed" : "stopped");
+    return { id: i + 1, you: h.items.find((it) => it.kind === "user")?.text ?? "", segs, state: answered ? "done" : "unsaved", sentAt: 0, ...(rows.length > 0 && { rows }) };
   });
 }
 
@@ -135,7 +140,10 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const [knownFolder, setKnownFolder] = useState<string | null>(null);
   const [folderErr, setFolderErr] = useState<string | null>(null);
   const [refolding, setRefolding] = useState(false);
+  /** S10 PR 4: changes when an MCP card closed, so the MCP servers are asked again */
+  const [mcpTick, setMcpTick] = useState(0);
   const refoldingRef = useRef(false);
+  const mcp = useMcpServers(api, folder !== null && (phase === "ready" || phase === "working") && !refolding ? folder : null, mcpTick);
   /** S10: the folder dialog is open (Rust's; one at a time) */
   const choosing = useRef(false);
   const openingRef = useRef(opening);
@@ -148,6 +156,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const stopping = useRef(false);
   const starting = useRef(false);
   const closing = useRef(false);
+  /** The pane went away (unmounted): a folder dialog that comes back after it changes nothing (S10 PR 4) */
+  const unmounted = useRef(false);
   const lastEnded = useRef(0); // Rust turn number of the last chat_send that ended: its late pieces (and older) are dropped
   const gotPiece = useRef(false); // the running turn has shown text
   const resendAfterStart = useRef<string | null>(null);
@@ -306,6 +316,9 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     const how: TurnEnd = stopAsked || ("error" in outcome && !failed) ? "stopped" : failed ? "failed" : "done";
     const rustTurn = turn ?? currentRust.current;
     updateTurn(id, (t) => ({ ...wrapUp(t, how, baseName(folderRef.current ?? ""), cardsDone.current), rustTurn }));
+    // the MCP servers are asked again after each turn: Codex may have been started again for it, and its cards closed
+    // (Tester #80: the chip stayed as it was)
+    setMcpTick((n) => n + 1);
     stopping.current = false;
     setStopAt(null);
     const update = (change: (t: Turn) => Turn | null) => updateTurn(id, change);
@@ -529,6 +542,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     if (typeof p?.nonce !== "string") return;
     if (cardsDone.current.has(p.nonce)) {
       closedWhy.current.set(p.nonce, p.reason); // you answered it, but Rust had closed it first
+      // an MCP card whose close came after its turn ended: ask for the servers again (Tester #80)
+      if (turnsRef.current.some((t) => t.rows?.some((r) => r.row === "log" && r.id === `card-${p.nonce}` && r.kind === "mcp"))) setMcpTick((n) => n + 1);
       // its line said "Codex went on" before Rust said why (its turn ended first, or Rust said it no longer waited):
       // the reason wins (Lead's ruling, #76)
       const id = `card-${p.nonce}`;
@@ -537,9 +552,12 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
       return;
     }
     cardsDone.current.add(p.nonce);
+    if (turnsRef.current.some((t) => t.cards?.some((x) => x.nonce === p.nonce && x.kind === "mcp"))) setMcpTick((n) => n + 1);
     // focus was in the card that waits (the one shown): it goes to the next card, or the box (Tester, #76)
     const at = document.activeElement;
-    if (at instanceof HTMLElement && main.current?.contains(at) && at.closest(".ask-card") !== null) refocus.current = true;
+    // only when it is the card shown: one waiting behind it closing leaves focus where it is (Tester #76 follow-up)
+    const shown = waitingCard()?.card.nonce === p.nonce;
+    if (shown && at instanceof HTMLElement && main.current?.contains(at) && at.closest(".ask-card") !== null) refocus.current = true;
     const name = baseName(folderRef.current ?? "");
     setTurns((ts) =>
       ts.map((t) => {
@@ -563,7 +581,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
       // Rust checks the files again before it grants them: the line says what it granted (Tester, #76)
       (r) => setLine(turnId, line.id, grantedHow(how, r?.granted)),
       () => setLine(turnId, line.id, closedWhy.current.get(c.nonce) ?? "ended"), // why may come after: onCardClosed
-    );
+    ).finally(() => c.kind === "mcp" && setMcpTick((n) => n + 1));
   };
   /** The line a card left in turn `turnId` says `how` now (no longer pending) */
   const setLine = (turnId: number, id: string, how: LogHow) =>
@@ -626,11 +644,12 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     api.invoke<string | null>("chat_choose_folder").then(
       (path) => {
         choosing.current = false;
-        if (typeof path === "string") go(path);
+        // the pane went away while the dialog was open: no new chat for it (it would be made and never let go)
+        if (typeof path === "string" && !unmounted.current && !closing.current) go(path);
       },
       (e: ErrorPayload) => {
         choosing.current = false;
-        if (!closing.current) setFolderErr(e?.path ? refusedText(e.path, e) : errorCopy(e?.kind ?? "internal").title);
+        if (!closing.current && !unmounted.current) setFolderErr(e?.path ? refusedText(e.path, e) : errorCopy(e?.kind ?? "internal").title);
       },
     );
   };
@@ -648,6 +667,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let gone = false;
+    unmounted.current = false;
     const begin = () => !gone && latest.current.start();
     api.listen<PiecePayload>(PIECE, (e) => latest.current.onPiece(e.payload)).then(
       (off) => (gone ? off() : ((unlisten = off), begin())),
@@ -675,6 +695,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     window.addEventListener("keydown", onKey);
     return () => {
       gone = true;
+      unmounted.current = true;
       unlisten?.();
       offs.forEach((off) => off());
       hooksRef.current?.onKeep?.(keep.current.text);
@@ -894,6 +915,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const blank = turns.length === 0;
   /** S10: a card waits in the running turn */
   const asking = working && !halting && (turns.find((t) => t.id === currentRef.current)?.cards?.length ?? 0) > 0;
+  /** The queue strip's send: it declines a waiting card and goes as the reason (Tester #76 follow-up: not "Steer") */
+  const queueAct = halting ? T.stopping : asking ? T.ask.sendDecline : STEER_LABEL;
   const replyFromBox = () => {
     if (!tooLong && replyDecline(text)) clearBox();
   };
@@ -952,14 +975,14 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
             <button className="q-edit" type="button" title={T.queue.editTitle} aria-label={T.queue.edit(queue)} onClick={editQueue}>
               <span className="q-label">{T.queue.label}</span>{queue}
             </button>
-            <button className="q-act" type="button" aria-label={halting ? T.stopping : STEER_LABEL} title={halting ? T.stopping : STEER_LABEL} disabled={!working || halting} onClick={steerQueue}>{STEER_ICON}</button>
+            <button className="q-act" type="button" aria-label={queueAct} title={queueAct} disabled={!working || halting} onClick={steerQueue}>{STEER_ICON}</button>
             <button className="q-x" type="button" aria-label={T.queue.drop} onClick={dropQueue}>
               <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.8" /></svg>
             </button>
           </div>
         )}
         {(folderKnown || (phase === "start_error" && opening === undefined)) && (
-          <FolderChip folder={folder} known={knownFolder} fixed={opening !== undefined || turns.length > 0} busy={refolding} error={folderErr} onPick={pickFolder} />
+          <FolderChip folder={folder} known={knownFolder} fixed={opening !== undefined || turns.length > 0} busy={refolding} error={folderErr} onPick={pickFolder} after={<McpChip list={mcp} />} />
         )}
         <div className={canType ? "box" : "box off"}>
           <label className="sr" htmlFor={`box${uid}`}>{T.boxLabel}</label>
@@ -1084,7 +1107,7 @@ function groups(segs: Seg[]) {
 }
 
 function ErrorBox({ kind, path, why, used, canAct, start, opening, onAct, actionRef }: { kind: string; path?: string; why?: string; used?: boolean; canAct: boolean; start?: boolean; opening?: boolean; onAct: () => void; actionRef?: React.Ref<HTMLButtonElement> }) {
-  const copy = errorCopy(kind, opening, why);
+  const copy = errorCopy(kind, opening, why, path);
   // starting Codex that failed can be tried again (process_died has no button inside a chat: the next send restarts)
   // a saved chat that cannot be opened for good (missing, not ours, unsafe) keeps no button
   const c = start && !opening && copy.action === "none" ? { ...copy, action: "start" as const, label: T.error.retry } : copy;
@@ -1101,7 +1124,7 @@ function ErrorBox({ kind, path, why, used, canAct, start, opening, onAct, action
       <p>
         {c.body}
         {c.code && <> <code>{c.code}</code></>}
-        {path && <> <code className="path">{path}</code></>}
+        {path && !c.inPath && <> <code className="path">{path}</code></>}
       </p>
       {c.action !== "none" && !used && (
         <button ref={actionRef} className="act label" type="button" disabled={!canAct} onClick={onAct}>{c.label}</button>

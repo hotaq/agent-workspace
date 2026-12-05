@@ -1,5 +1,6 @@
 // What the screen needs from Tauri (S3 commands and events) and the copy for each error kind (spec.md 5; words in copy.ts).
 import { type GroupKey, T } from "./copy.ts";
+import type { ActivityPayload } from "./folder.ts";
 
 /** `chat_*` commands reject with this (S3 `ErrorPayload`); `message` is English for logs and never shown.
  *  `turn` is set when it ended a `chat_send`. */
@@ -66,7 +67,7 @@ export const MAX_TEXT_BYTES = 64 * 1024;
 export const byteLength = (text: string) => new TextEncoder().encode(text).length;
 
 export type ErrorAction = "start" | "resend" | "none";
-export type ErrorCopy = { title: string; body: string; code?: string; action: ErrorAction; label?: string };
+export type ErrorCopy = { title: string; body: string; code?: string; action: ErrorAction; label?: string; inPath?: boolean };
 
 const E = T.error;
 const COPY: Record<string, ErrorCopy> = {
@@ -95,12 +96,13 @@ const OPEN: Record<string, ErrorCopy> = {
  * The copy for an error kind (copy.ts); `closed` that the app did not cause reads as `process_died`; unknown kinds
  * get the general copy. `opening`: the error came from opening a saved chat.
  */
-export function errorCopy(kind: string, opening = false, why?: string): ErrorCopy {
+export function errorCopy(kind: string, opening = false, why?: string, path?: string): ErrorCopy {
   if (opening && Object.hasOwn(OPEN, kind)) return OPEN[kind];
   // S10: a saved folder chat whose folder is refused now says why (Rust `FolderRefusal::code`); the folder can be fixed
   if (opening && kind === "folder_refused") {
     const reason = why !== undefined && Object.hasOwn(T.folder.why, why) ? T.folder.why[why as keyof typeof T.folder.why] : T.folder.why.other;
-    return { title: E.openTitle, body: E.folderRefused(reason), action: "start", label: E.retry };
+    // the path is in the sentence (UX/UI): `inPath` tells ErrorBox not to add it again
+    return { title: E.openTitle, body: E.folderRefused(reason, path ?? "").replace("  ", " "), action: "start", label: E.retry, inPath: true };
   }
   // other kinds (timeout, Codex stopped, …) while opening: the chat is still on this Mac; try again
   if (opening) return { title: E.openTitle, body: OPEN_AGAIN, action: "start", label: E.retry };
@@ -182,7 +184,8 @@ export function queueLines(a: QueuePart[], b: QueuePart[]): QueuePart[] {
 /** Saved chats (S8) */
 /** `folder`: a saved folder chat's folder (S10, from `chat_folders`) */
 export type ChatRow = { chat: string; title: string; createdAt: number; updatedAt: number; folder?: string };
-export type HistoryTurn = { status: string; items: { kind: "user" | "steer" | "answer"; text: string }[] };
+/** S10: a saved folder chat's steps come back as `step` items, each the activity its live end sent */
+export type HistoryTurn = { status: string; items: ({ kind: "user" | "steer" | "answer"; text: string } | { kind: "step"; text: string; step: Omit<ActivityPayload, "chat" | "turn"> })[] };
 /** `folder`: a folder chat's folder (S10) */
 export type Opened = { chat: string; loaded: boolean; turns: HistoryTurn[]; lastTurn: number; folder?: string };
 export const NOT_SAVED = T.notSaved;

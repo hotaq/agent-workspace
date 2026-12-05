@@ -3,13 +3,13 @@
 stdin/stdout, no network, no model. Needs Python 3.11 or later (tomllib; macOS's /usr/bin/python3 3.9 is too old). It reports settings the way Codex 0.169.0 did in docs/probes/s10-*-probe.py, built from the flags it got.
 
 FAKE_MODE: ok | mcp | mcp_from_project | sandbox_set | project_layer | feature_on | wrong_profile | no_profile |
-resume_missing | profile_merged | login_shell. FAKE_DIR gets: pids (pid and working folder per start), args and env (names only) of the latest
+resume_missing | profile_merged | login_shell | list_fails (mcpServerStatus/list fails). FAKE_DIR gets: pids (pid and working folder per start), args and env (names only) of the latest
 start, requests.jsonl (every request), group (the process group of a running command; group2: one started while
 a Stop comes in).
 
 Turn texts: "do work" (activity, then one request of each kind), "ask files <path>" (cards: a scoped write of
 <path> twice, an MCP call twice, an apply_patch of <path>), "late request" (requests after the turn ended), "report late",
-"slow command", "orphan command" (its shell exits at once,
+"write refused <path>,<path>" (one scoped write request of each), "slow command", "orphan command" (its shell exits at once,
 leaving a background job in the group), "tracked command" (the background job leaves the folder, then its shell exits),
 "command during stop" (another command starts as the Stop comes in).
 """
@@ -232,6 +232,15 @@ def ask_files(tid, turn, path):
     note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "completed", "items": []}})
 
 
+def write_refused(tid, turn, paths):
+    """One scoped write of each path (comma-separated), in one request; the answer is what came back"""
+    entries = [{"path": {"type": "path", "path": p}, "access": "write"} for p in paths.split(",")]
+    perms = {"fileSystem": {"read": None, "write": paths.split(","), "entries": entries}}
+    got = ask(240, "item/permissions/requestApproval", {"threadId": tid, "turnId": turn, "itemId": "exec-9", "environmentId": "local", "startedAtMs": 0, "cwd": threads[tid], "reason": "write it", "permissions": perms})
+    note(tid, turn, "item/completed", {"item": {"type": "agentMessage", "id": "a3", "text": json.dumps(got, separators=(",", ":"))}})
+    note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "completed", "items": []}})
+
+
 late = []
 
 
@@ -292,6 +301,18 @@ def slow_command(tid, turn, kind):
             return
 
 
+# mcpServerStatus/list in 2 pages, each status Codex 0.169.0 has, with the fields the screen must never get
+def mcp_status(name, runtime, auth="unsupported"):
+    return {"name": name, "runtimeStatus": runtime, "authStatus": auth, "httpOrigin": "https://mcp.example.com",
+            "tools": {"echo": {"name": "echo", "inputSchema": {}}}, "toolsError": "secret detail", "pluginId": None,
+            "resources": [], "resourceTemplates": [], "serverInfo": None, "serverCapabilities": None, "toolListMeta": None}
+MCP_PAGES = {None: ([mcp_status("demo", "connected"), mcp_status("drive", "authenticationRequired", "oAuth"),
+                     mcp_status("off", "disabled"), mcp_status("notes", "connected", "notLoggedIn")], "p2"),
+             "p2": ([mcp_status("mail", "starting", "notLoggedIn"), mcp_status("slow", "notStarted"), mcp_status("gone", "failed"),
+                     mcp_status("odd", "somethingNew"), mcp_status("", "connected"),
+                     mcp_status("\u001b[31mred\u001b[0m", "connected"), mcp_status("\u001b[0m", "connected")], None)}
+
+
 COMMANDS = {"slow command": "slow", "orphan command": "orphan", "tracked command": "tracked", "command during stop": "during_stop"}
 n = 0
 while True:
@@ -323,6 +344,8 @@ while True:
         reply(req, {"turn": {"id": turn, "status": "inProgress", "items": []}})
         if text.startswith("ask files "):
             ask_files(tid, turn, text[len("ask files "):])
+        elif text.startswith("write refused "):
+            write_refused(tid, turn, text[len("write refused "):])
         elif text == "late request":
             late_requests(tid, turn)
         elif text == "report late":
@@ -331,6 +354,13 @@ while True:
             slow_command(tid, turn, COMMANDS[text])
         else:
             work_turn(tid, turn)
+    elif method == "mcpServerStatus/list":
+        if mode == "list_fails":
+            send({"id": req["id"], "error": {"code": -32603, "message": "mcp manager not ready"}})
+            continue
+        assert p.get("threadId") in threads and p.get("detail") == "toolsAndAuthOnly", p
+        data, cursor = MCP_PAGES[p.get("cursor")]
+        reply(req, {"data": data, "nextCursor": cursor})
     elif method == "thread/turns/list":
         reply(req, {"data": [], "nextCursor": None})
     elif method in ("turn/interrupt", "thread/unsubscribe"):

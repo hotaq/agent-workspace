@@ -204,6 +204,9 @@ nav.chats { scroll-padding: var(--bar) 0 calc(var(--control) + 2 * var(--s2)); }
 .row-mark.error { background: var(--err); }
 .list-note { margin: var(--s3); line-height: var(--lh-1); color: var(--ink-2); }
 .list-note p { margin: 0 0 var(--s2); }
+/* a note's Try again is quiet: the filled button was the loudest thing on screen for a small notice (UX/UI, #76 note) */
+.list-note .act { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--edge); }
+.list-note .act:hover { background: var(--hover-strong); }
 .chats .more { margin: var(--s3); }
 /* icon buttons (◫, 🔍, ×): a 32 px target, a plain 16 px icon, a faint fill when you point at it */
 .icon { width: var(--control); height: var(--control); flex: none; display: inline-grid; place-items: center; border-radius: var(--r-action); background: transparent; color: var(--ink-2); position: relative;
@@ -303,6 +306,9 @@ pre.diff .d-del { color: var(--diff-del); }
 pre.diff .d-at { color: var(--ink-2); }
 .file + .file { margin-top: var(--s2); }
 .file .f-path { margin: 0 0 var(--s1); font: var(--w-regular) var(--text-code) / var(--lh-1) var(--font-mono); color: var(--ink); overflow-wrap: anywhere; }
+/* an older edit whose diffs weren't kept: its files as a plain list, like the URLs (PR 4) */
+.step-body > p.f-path { margin: 0; font: var(--w-regular) var(--text-code) / 1.6 var(--font-mono); color: var(--ink-2); overflow-wrap: anywhere; }
+.step-body > .res + p.f-path { margin-top: var(--s1); }
 .step-body .urls { margin: 0; padding: 0; list-style: none; font: var(--w-regular) var(--text-code) / 1.6 var(--font-mono); color: var(--ink-2); overflow-wrap: anywhere; }
 .step-body .res { margin: var(--s1) 0 0; font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
 .step-body .res:first-child { margin-top: 0; }
@@ -332,3 +338,21 @@ pre.diff .d-at { color: var(--ink-2); }
 .act.quiet { background: transparent; color: var(--ink); border-color: var(--edge); }
 .act.quiet:hover { background: var(--hover-strong); }
 .ask-card > p:is(.ask-note, .ask-more) { margin: var(--s3) 0 0; font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); } /* beats .codex p:last-child (the card sits in .codex) */
+
+/* S10 PR 4: the chat's MCP servers, a second chip after the folder chip (Shared/Transfers/s10-mcp-servers). Names and
+   status only (Security rule 5). No servers or still loading: no chip. */
+.folder-row > .folder { flex: none; } /* the folder name is never squeezed out; the MCP chip wraps under it */
+.mcp { min-width: 0; display: inline-flex; } /* not positioned: its list opens from the row's left edge, like the folder menu */
+.mcp-sum { flex: none; padding-left: var(--s1); color: var(--ink); white-space: nowrap; }
+.mcp-sum::before { content: "· "; color: var(--ink-2); }
+.mcp-sum.bad { color: var(--err); }
+.mcp-list { left: 0; min-width: 260px; max-width: min(360px, calc(100vw - 2 * var(--side))); }
+.mcp-list ul { margin: 0; padding: 0; list-style: none; }
+.mcp-list li { display: flex; align-items: center; gap: var(--s3); min-height: var(--control-small); padding: 0 var(--s2); }
+.mcp-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--w-regular) var(--text-code) / var(--lh-1) var(--font-mono); color: var(--ink); }
+.mcp-state { margin-left: auto; flex: none; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.mcp-state[data-status="needs sign-in"] { color: var(--ink); }
+.mcp-state[data-status="failed"] { color: var(--err); }
+.mcp-state[data-status="starting"] { color: var(--ink-2); } /* right after the chat starts; the list refreshes until it settles */
+.mcp-sum.wait { color: var(--ink-2); } /* "K starting": not a problem yet, so not ink and never red */
+.mcp-list p.mcp-note { margin: var(--s1) 0 0; padding: var(--s1) var(--s2) 0; border-top: 1px solid var(--rule); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }

@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ChatPane } from "./App.tsx";
+import { MCP_RECHECKS, MCP_RECHECK_MS } from "./McpChip.tsx";
 import { scopedApi } from "./Chats.tsx";
 import { type Api } from "./chat.ts";
 import { T } from "./copy.ts";
@@ -421,9 +422,10 @@ describe("a folder chat's turn", () => {
     await tauri.reject("chat_send", "stopped");
     expect($("[data-testid=ask-card]")).toBeNull();
     expect(lines()).toEqual([
-      ["cmd", "failed", T.step.ran, "sleep 9"],
+      ["cmd", "failed", T.step.stopped, "sleep 9"],
       ["file", "declined", T.step.log.stopped, "/Users/x/Projects/shared/ts.json"],
     ]);
+    expect($("[data-testid=step] .meta .bad")!.textContent).toBe(T.step.unfinished);
     await tauri.emit(APPROVAL_CLOSED, { chat: "c", turn: 1, nonce: "n1", reason: "stopped" }); // already closed: once
     expect(lines()).toHaveLength(2);
   });
@@ -503,13 +505,28 @@ describe("a folder chat's turn", () => {
     expect(document.activeElement).toBe(box());
   });
 
+  test("a card waiting behind the shown one closes: focus stays where you put it (on Allow), not back on Decline (Tester #76 follow-up)", async () => {
+    await folderChat();
+    await send("go");
+    await card({ nonce: "a" });
+    await tauri.emit(APPROVAL, { ...mcp("b"), turn: 1 });
+    const allow = $$(".ask-btns button")[1];
+    allow.focus();
+    await tauri.emit(APPROVAL_CLOSED, { chat: "c", turn: 1, nonce: "b", reason: "timeout" });
+    expect(document.activeElement).toBe(allow);
+    expect($("[data-testid=ask-card] h2")!.textContent).toBe(T.ask.writeFile("demo-app"));
+  });
+
   test("the queued message sent while a card waits declines it and goes as the reason, as the box does (Tester, #76)", async () => {
     await folderChat();
     await send("go");
     await type("Use the local config.");
     await key(box(), "Tab");
     expect($(".queued")).not.toBeNull();
+    expect($(".queued .q-act")!.getAttribute("aria-label")).toBe(T.steer);
     await card();
+    // named for what it does now (Tester #76 follow-up)
+    expect([$(".queued .q-act")!.getAttribute("aria-label"), $(".queued .q-act")!.getAttribute("title")]).toEqual([T.ask.sendDecline, T.ask.sendDecline]);
     await click($(".queued .q-act"));
     expect(tauri.last("chat_approve")).toEqual({ turn: 1, nonce: "n1", decision: "decline" });
     expect(tauri.last("chat_steer")).toEqual({ text: "Use the local config.", turn: 1 });
@@ -531,7 +548,7 @@ describe("a folder chat's turn", () => {
     await send("again");
     await tauri.emit(ACTIVITY, { ...cmd("started", { command: "npm run build" }, "inProgress", "c2"), turn: 2 });
     await tauri.reject("chat_send", "turn_failed");
-    expect(lines()[1]).toEqual(["cmd", "failed", T.step.ran, "npm run build"]);
+    expect(lines()[1]).toEqual(["cmd", "failed", T.step.stopped, "npm run build"]);
     // a late end of the first turn still goes to the first turn
     await tauri.emit(ACTIVITY, { ...cmd("completed", { command: "npm test", exitCode: 0, output: "ok\n" }, "completed"), turn: 1 });
     expect(lines().map((l) => l[1])).toEqual(["done", "failed"]);
@@ -619,12 +636,23 @@ describe("the folder chip", () => {
     expect($(".folder.fixed")!.textContent).toBe("demo-app");
   });
 
+  test("a folder picked after the chat went away moves nothing: no new chat is made for it (S10 PR 4)", async () => {
+    await folderChat();
+    await click(chip());
+    await click($$("[role=menu] [role^=menuitem]")[1]); // Choose folder…
+    await act(async () => root.unmount());
+    await tauri.resolve("chat_choose_folder", "/Users/x/Projects/other");
+    expect(tauri.count("chat_refolder")).toBe(0);
+  });
+
   test("a saved folder chat whose folder is refused now: the error says why and where; Try again (Tester, #76)", async () => {
     await mount("Old folder chat");
     await tauri.reject("chat_start", "folder_refused", { why: "symlink", path: DIR });
     const err = $(".err")!;
     expect(err.querySelector("h2")!.textContent).toBe(T.error.openTitle);
-    expect(err.querySelector("p")!.textContent).toBe(`${T.error.folderRefused(T.folder.why.symlink)} ${DIR}`);
+    // the folder first, in the sentence, not again after it (UX/UI, PR 4)
+    expect(err.querySelector("p")!.textContent).toBe(`This chat’s work folder ${DIR} can’t be used now. ${T.folder.why.symlink} Fix the folder, then click Try again.`);
+    expect(err.querySelector("code.path")).toBeNull();
     expect(err.querySelector("button")!.textContent).toBe(T.error.retry);
     await click(err.querySelector("button"));
     expect(tauri.count("chat_start")).toBe(2);
@@ -697,5 +725,261 @@ describe("placeFolderChats (folder.ts)", () => {
     expect(placeFolderChats([], [f("x", 1)], false)).toEqual({ rows: [], left: [f("x", 1)] }); // nothing loaded yet
     expect(placeFolderChats([], [f("x", 1)], true).rows).toEqual([f("x", 1)]);
     expect(placeFolderChats(rows, [], false).rows).toBe(rows);
+  });
+});
+
+describe("a saved folder chat's steps (S10 PR 4, Tester 7)", () => {
+  const saved = (step: Omit<ActivityPayload, "chat" | "turn">) => ({ kind: "step" as const, text: "", step });
+  test("they come back as the lines the live events drew; older steps whose output or diffs were not kept say so", async () => {
+    await mount("Saved chat");
+    const turns = [
+      { status: "completed", items: [
+        { kind: "user", text: "run the tests" },
+        saved({ item: "c1", kind: "command", phase: "completed", status: "completed", detail: { command: "/bin/zsh -lc 'npm test'", exitCode: 1, output: "FAIL a\n", outputCut: false } }),
+        saved({ item: "f1", kind: "fileChange", phase: "completed", status: "completed", detail: { changes: [{ path: `${DIR}/src/a.ts`, kind: "update", diff: "@@ -1 +1 @@\n-a\n+b\n" }] } }),
+        { kind: "answer", text: "Fixed." },
+      ] },
+      { status: "completed", items: [
+        { kind: "user", text: "again" },
+        saved({ item: "c2", kind: "command", phase: "completed", status: "completed", detail: { command: "ls", exitCode: 0, output: "", outputCut: true } }),
+        saved({ item: "f2", kind: "fileChange", phase: "completed", status: "completed", detail: { changes: [{ path: `${DIR}/b.ts`, kind: "add", diff: "" }], diffsCut: true } }),
+        { kind: "answer", text: "Done." },
+      ] },
+    ];
+    await tauri.resolve("chat_start", { chat: "s", loaded: false, turns, lastTurn: 2, folder: DIR });
+    expect(lines()).toEqual([
+      ["cmd", "failed", T.step.ran, "npm test"],
+      ["edit", "done", T.step.edited, "src/a.ts"],
+      ["cmd", "done", T.step.ran, "ls"],
+      ["edit", "done", T.step.edited, "b.ts"],
+    ]);
+    const [, edit, cut, cutEdit] = $$("[data-testid=step]");
+    expect(edit.querySelector(".meta")!.textContent).toBe("+1 −1");
+    expect(cutEdit.querySelector(".meta")!.textContent).toBe(""); // never "+0 −0"
+    for (const d of [cut, cutEdit] as HTMLDetailsElement[]) {
+      await click(d.querySelector("summary"));
+      expect(d.querySelector(".step-body p.res")!.textContent).toBe(T.step.notKept);
+    }
+    expect($$(".codex").map((c) => c.textContent)).toEqual([expect.stringContaining("Fixed."), expect.stringContaining("Done.")]);
+  });
+
+  test("an older step of several files still names them; a step Codex never ended in an interrupted turn is not done; a cut declined command says Not kept (Tester #80)", async () => {
+    await mount("Saved chat");
+    const turns = [
+      { status: "interrupted", items: [
+        { kind: "user", text: "go" },
+        saved({ item: "f1", kind: "fileChange", phase: "completed", status: "completed", detail: { changes: [{ path: `${DIR}/a.ts`, kind: "update", diff: "" }, { path: "/Users/x/other/b.ts", kind: "add", diff: "" }], diffsCut: true } }),
+        saved({ item: "c1", kind: "command", phase: "completed", status: "inProgress", detail: { command: "npm test", exitCode: null, output: "PASS a\n", outputCut: false } }),
+        saved({ item: "c2", kind: "command", phase: "completed", status: "declined", detail: { command: "rm x", exitCode: null, output: "", outputCut: true } }),
+      ] },
+      { status: "completed", items: [{ kind: "user", text: "again" }, saved({ item: "c3", kind: "command", phase: "completed", status: "inProgress", detail: { command: "ls", exitCode: null, output: "", outputCut: false } }), { kind: "answer", text: "ok" }] },
+    ];
+    await tauri.resolve("chat_start", { chat: "s", loaded: false, turns, lastTurn: 2, folder: DIR });
+    expect(lines()).toEqual([
+      ["edit", "done", T.step.edited, T.step.files(2)],
+      ["cmd", "failed", T.step.stopped, "npm test"], // interrupted: as a Stop leaves it, never done or "Ran" (T7)
+      ["blocked", "declined", T.step.blocked, "rm x"],
+      ["cmd", "done", T.step.ran, "ls"], // its turn completed
+    ]);
+    const metas = $$("[data-testid=step]").map((s) => [s.querySelector(".meta")!.textContent, !!s.querySelector(".meta .bad")]);
+    expect([metas[1], metas[3]]).toEqual([[T.step.unfinished, true], ["", false]]); // the same text and red mark as a live Stop; a finished one with no code has none
+    const [edit, , declined] = $$("details.step") as HTMLDetailsElement[];
+    await click(edit.querySelector("summary"));
+    expect([...edit.querySelectorAll(".step-body p")].map((p) => p.textContent)).toEqual([T.step.notKept, "a.ts", "/Users/x/other/b.ts"]);
+    await click(declined.querySelector("summary"));
+    expect(declined.querySelector(".step-body p.res")!.textContent).toBe(T.step.notKept);
+  });
+
+  test("a step with no output that was kept still says No output; a text-only chat's history has no lines", async () => {
+    const rows = addActivity([], act_({ item: "c", kind: "command", phase: "completed", status: "completed", detail: { command: "true", exitCode: 0, output: "", outputCut: false } }));
+    expect(step(rows, "c").cut).toBeUndefined();
+    const streamed = addActivity(addActivity([], cmd("output", { delta: "x\n" }, null, "c")), cmd("completed", { command: "x", exitCode: 0, output: "", outputCut: true }, "completed", "c"));
+    expect([step(streamed, "c").out, step(streamed, "c").cut]).toEqual(["x\n", undefined]); // pieces it saw: not "not kept"
+    await mount("Old chat");
+    await tauri.resolve("chat_start", { chat: "t", loaded: false, turns: [{ status: "completed", items: [{ kind: "user", text: "q" }, { kind: "answer", text: "a" }] }], lastTurn: 1 });
+    expect($("[data-testid=steps]")).toBeNull();
+  });
+});
+
+describe("the MCP servers chip (S10 PR 4, Tester 8)", () => {
+  const mcpChip = () => $("[data-testid=mcp-chip]");
+  const list = () => $("[role=dialog].mcp-list");
+  const servers = [
+    { name: "demo", status: "connected" },
+    { name: "drive", status: "signIn" },
+    { name: "a-very-long-server-name-that-is-cut", status: "failed" },
+    { name: "mail", status: "starting" },
+  ];
+
+  test("it follows the folder chip and says how many and how many are not connected; its list names each with its status", async () => {
+    await folderChat();
+    expect(tauri.last("chat_mcp_servers")).toBeUndefined(); // the scoped Api adds the chat
+    expect(mcpChip()).toBeNull(); // still loading
+    await tauri.resolve("chat_mcp_servers", servers);
+    const b = mcpChip() as HTMLButtonElement;
+    expect(b.closest(".folder-row")).toBe($(".folder-row"));
+    expect(b.closest(".mcp")!.previousElementSibling).toBe($("button.folder"));
+    expect([b.tagName, b.getAttribute("aria-haspopup"), b.getAttribute("aria-expanded")]).toEqual(["BUTTON", "dialog", "false"]);
+    expect(b.querySelector(".name")!.textContent).toBe(T.mcp.chip(4));
+    const sum = b.querySelector(".mcp-sum")!;
+    expect([sum.textContent, sum.className]).toEqual([T.mcp.notConnected(2), "mcp-sum bad"]); // starting is not told with a problem
+    await click(b);
+    expect(b.getAttribute("aria-expanded")).toBe("true");
+    expect(list()!.getAttribute("aria-label")).toBe(T.mcp.list);
+    expect(list()!.querySelector(".menu-label")!.textContent).toBe(T.mcp.listLabel);
+    expect([...list()!.querySelectorAll("li")].map((li) => [li.querySelector(".mcp-name")!.textContent, li.querySelector(".mcp-name")!.getAttribute("title"), li.querySelector(".mcp-state")!.getAttribute("data-status"), li.querySelector(".mcp-state")!.textContent])).toEqual([
+      ["demo", "demo", "connected", T.mcp.state.connected],
+      ["drive", "drive", "needs sign-in", T.mcp.state.signIn],
+      ["a-very-long-server-name-that-is-cut", "a-very-long-server-name-that-is-cut", "failed", T.mcp.state.failed],
+      ["mail", "mail", "starting", T.mcp.state.starting],
+    ]);
+    expect(list()!.querySelector("p.mcp-note")!.textContent).toBe(T.mcp.note);
+  });
+
+  test("Esc closes only the list (no Stop, no Decline); a click outside or Tab away closes it; focus stays on the button", async () => {
+    await folderChat();
+    await tauri.resolve("chat_mcp_servers", servers.slice(0, 1));
+    await send("work");
+    await card();
+    const b = mcpChip() as HTMLButtonElement;
+    expect(document.activeElement).not.toBe(b);
+    await click(b); // a click focuses it, as WebKit doesn't (UX/UI, PR 4)
+    expect(document.activeElement).toBe(b);
+    const esc = await key(b, "Escape");
+    expect([list(), esc.defaultPrevented, tauri.count("chat_approve"), tauri.count("chat_stop")]).toEqual([null, true, 0, 0]);
+    await click(b);
+    const inside = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    list()!.dispatchEvent(inside);
+    expect(inside.defaultPrevented).toBe(true); // a click in the list keeps focus on the button
+    await act(async () => document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })));
+    expect(list()).toBeNull();
+    await click(b);
+    await act(async () => b.blur());
+    expect(list()).toBeNull();
+  });
+
+  test("all connected: no summary; only starting: K starting, asked again until none starts (at most 5 times)", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date", "setTimeout", "clearTimeout"] });
+    await folderChat();
+    await tauri.resolve("chat_mcp_servers", [servers[0], servers[3]]);
+    const sum = () => mcpChip()!.querySelector(".mcp-sum");
+    expect([sum()!.textContent, sum()!.className]).toEqual([T.mcp.starting(1), "mcp-sum wait"]);
+    expect(tauri.has("chat_mcp_servers")).toBe(false);
+    await act(async () => vi.advanceTimersByTime(MCP_RECHECK_MS));
+    await tauri.resolve("chat_mcp_servers", [servers[0], { name: "mail", status: "connected" }]);
+    expect(sum()).toBeNull();
+    await act(async () => vi.advanceTimersByTime(MCP_RECHECK_MS * 3));
+    expect(tauri.count("chat_mcp_servers")).toBe(2);
+    // one that never starts is asked for MCP_RECHECKS more times, then left as it is
+    await act(async () => root.unmount());
+    host.remove();
+    await folderChat();
+    for (let i = 0; i < MCP_RECHECKS + 3; i++) {
+      if (tauri.has("chat_mcp_servers")) await tauri.resolve("chat_mcp_servers", [servers[3]]);
+      await act(async () => vi.advanceTimersByTime(MCP_RECHECK_MS));
+    }
+    expect(tauri.count("chat_mcp_servers")).toBe(1 + MCP_RECHECKS);
+    expect(sum()!.textContent).toBe(T.mcp.starting(1));
+  });
+
+  test("Codex didn't list them: a plain chip says it couldn't check; none, or a text-only chat: no chip", async () => {
+    await folderChat();
+    await tauri.reject("chat_mcp_servers", "turn_failed");
+    const s = mcpChip()!;
+    expect([s.tagName, s.getAttribute("title"), s.querySelector(".name")!.textContent, s.querySelector(".mcp-sum")!.textContent]).toEqual(["SPAN", T.mcp.failedTitle, T.mcp.failedName, T.mcp.failedSum]);
+    expect(s.textContent).not.toContain("SECRET");
+    await act(async () => root.unmount());
+    host.remove();
+    await folderChat();
+    await tauri.resolve("chat_mcp_servers", []);
+    expect(mcpChip()).toBeNull();
+    await act(async () => root.unmount());
+    host.remove();
+    await mount();
+    await tauri.resolve("chat_start", { chat: "t", loaded: false, turns: [], lastTurn: 0 }); // text only
+    expect([tauri.count("chat_mcp_servers"), mcpChip()]).toEqual([0, null]);
+  });
+
+  test("asked again after an MCP card closes (answered or closed by Rust), not after a files card; a saved chat shows it with its fixed folder", async () => {
+    await folderChat();
+    await tauri.resolve("chat_mcp_servers", [servers[1]]);
+    await send("use the drive");
+    await card({ kind: "mcp", nonce: "m1", server: "drive", tool: "search", arguments: "{}" } as Partial<Card>);
+    await click($$(".ask-btns button")[1]); // Allow once
+    await tauri.resolve("chat_approve", { granted: "all" });
+    expect(tauri.count("chat_mcp_servers")).toBe(2);
+    await tauri.resolve("chat_mcp_servers", [{ name: "drive", status: "connected" }]);
+    expect(mcpChip()!.querySelector(".mcp-sum")).toBeNull();
+    await card({ kind: "mcp", nonce: "m2", server: "drive", tool: "search", arguments: "{}" } as Partial<Card>);
+    await tauri.emit(APPROVAL_CLOSED, { chat: "c", turn: 1, nonce: "m2", reason: "timeout" });
+    expect(tauri.count("chat_mcp_servers")).toBe(3);
+    await tauri.resolve("chat_mcp_servers", [{ name: "drive", status: "connected" }]);
+    await card({ nonce: "f3" });
+    await tauri.emit(APPROVAL_CLOSED, { chat: "c", turn: 1, nonce: "f3", reason: "timeout" });
+    expect(tauri.count("chat_mcp_servers")).toBe(3);
+    await act(async () => root.unmount());
+    host.remove();
+    await mount("Saved chat");
+    await tauri.resolve("chat_start", { chat: "s", loaded: false, turns: [], lastTurn: 0, folder: DIR });
+    await tauri.resolve("chat_mcp_servers", [servers[0]]);
+    expect(mcpChip()!.closest(".mcp")!.previousElementSibling).toBe($(".folder.fixed"));
+  });
+
+  test("asked again after each turn; a late MCP card close asks too; a chat whose Codex was let go keeps what it showed, not couldn't check (Tester #80)", async () => {
+    await folderChat();
+    await tauri.resolve("chat_mcp_servers", [{ name: "drive", status: "constructor" }]); // not Object's own: failed (Security #80)
+    expect(mcpChip()!.querySelector(".mcp-sum")!.className).toBe("mcp-sum bad");
+    await send("go");
+    await card({ kind: "mcp", nonce: "m1", server: "drive", tool: "search", arguments: "{}" } as Partial<Card>);
+    await tauri.resolve("chat_send", "done"); // the turn ends first: the card closes as not needed
+    expect(tauri.count("chat_mcp_servers")).toBe(2);
+    await tauri.resolve("chat_mcp_servers", [{ name: "drive", status: "starting" }]);
+    await tauri.emit(APPROVAL_CLOSED, { chat: "c", turn: 1, nonce: "m1", reason: "timeout" }); // its close comes later
+    expect(tauri.count("chat_mcp_servers")).toBe(3);
+    await tauri.reject("chat_mcp_servers", "not_running"); // the chat let go of its Codex meanwhile
+    expect(mcpChip()!.querySelector(".mcp-sum")!.textContent).toBe(T.mcp.starting(1)); // kept, not "couldn't check"
+    await send("again"); // Codex runs again for the next turn
+    await tauri.resolve("chat_send", "ok");
+    await tauri.resolve("chat_mcp_servers", [{ name: "drive", status: "connected" }]);
+    expect(mcpChip()!.querySelector(".mcp-sum")).toBeNull();
+  });
+
+  test("a chat that went away asks no more: a late reply starts no new check", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date", "setTimeout", "clearTimeout"] });
+    await folderChat();
+    await tauri.resolve("chat_mcp_servers", [servers[3]]); // starting: a check is due in 2 s
+    await act(async () => root.unmount());
+    await act(async () => vi.advanceTimersByTime(MCP_RECHECK_MS * 2));
+    expect(tauri.count("chat_mcp_servers")).toBe(1);
+    await folderChat();
+    await act(async () => root.unmount());
+    await tauri.resolve("chat_mcp_servers", [servers[3]]); // came after it went away
+    await act(async () => vi.advanceTimersByTime(MCP_RECHECK_MS * 2));
+    expect(tauri.count("chat_mcp_servers")).toBe(1);
+  });
+});
+
+describe("a write rule 3 refused with no card (S10 PR 4)", () => {
+  test("a Blocked line names the file (from the folder when inside it) and says why in its body; no card, the turn goes on", async () => {
+    await folderChat();
+    await send("write the files");
+    await tauri.emit(ACTIVITY, act_({ chat: "c", item: "blocked-1", kind: "blocked", phase: "completed", status: "declined", detail: { path: "/Users/Shared/notes.txt", access: "write", why: "not_owned" } }));
+    await tauri.emit(ACTIVITY, act_({ chat: "c", item: "blocked-2", kind: "blocked", phase: "completed", status: "declined", detail: { path: `${DIR}/.env`, access: "write", why: "something_new" } }));
+    expect(lines()).toEqual([
+      ["blocked", "declined", T.step.blocked, "/Users/Shared/notes.txt"],
+      ["blocked", "declined", T.step.blocked, ".env"],
+    ]);
+    const [shared, env] = $$("details.step") as HTMLDetailsElement[];
+    expect([shared.querySelector(".tgt")!.getAttribute("title"), shared.querySelector(".meta")!.textContent]).toEqual(["/Users/Shared/notes.txt", ""]);
+    await click(shared.querySelector("summary"));
+    expect(shared.querySelector(".step-body")!.innerHTML).toBe(`<p class="res">${T.step.blockedWhy.not_owned}</p>`);
+    await click(env.querySelector("summary"));
+    expect(env.querySelector(".step-body p.res")!.textContent).toBe(T.step.blockedWhy.other); // a code this screen doesn't know
+    await tauri.emit(ACTIVITY, act_({ chat: "c", item: "blocked-3", kind: "blocked", phase: "completed", status: "declined", detail: { path: `${DIR}/x`, access: "write", why: "constructor" } }));
+    const odd = ($$("details.step") as HTMLDetailsElement[])[2];
+    await click(odd.querySelector("summary"));
+    expect(odd.querySelector(".step-body p.res")!.textContent).toBe(T.step.blockedWhy.other); // not Object's own (Security #80)
+    expect($("[data-testid=ask-card]")).toBeNull();
+    expect(status().textContent).toBe("Codex · Working");
   });
 });

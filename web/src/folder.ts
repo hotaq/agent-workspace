@@ -15,7 +15,7 @@ export type ActivityPayload = {
   turn: number;
   /** Codex's item id (the turn id for a diff) */
   item: string;
-  kind: "command" | "fileChange" | "webSearch" | "mcpToolCall" | "diff";
+  kind: "command" | "fileChange" | "webSearch" | "mcpToolCall" | "diff" | "blocked";
   phase: "started" | "output" | "completed" | "updated";
   status: string | null;
   detail: Record<string, unknown>;
@@ -62,6 +62,11 @@ export type Step = {
   args?: string | null;
   result?: string[];
   error?: string | null;
+  /** A saved chat's older step: its output or diffs were not kept (Rust keeps the newest 2 MB of a chat's history) */
+  cut?: boolean;
+  /** S10 PR 4, a file rule 3 refused with no card: its path and why (Rust's code) */
+  path?: string;
+  why?: string;
 };
 /** What Rust granted when you allowed (`chat_approve` `granted`): it checks the files again first (rule 3) */
 export type Granted = "all" | "part" | "none";
@@ -83,7 +88,8 @@ const keepTail = (s: string) => (s.length > MAX_OUT ? s.slice(s.length - MAX_OUT
 function stateOf(status: string | null, phase: string, exit?: number | null): StepState {
   if (status === "declined") return "declined";
   if (status === "failed" || (typeof exit === "number" && exit !== 0)) return "failed";
-  if (status === "completed" || phase === "completed") return "done";
+  // a saved turn that was interrupted keeps its item `inProgress` (Codex 0.169.0): not done (Tester #80)
+  if (status === "completed" || (phase === "completed" && status !== "inProgress")) return "done";
   return "running";
 }
 
@@ -112,14 +118,15 @@ export function addActivity(rows: Row[], a: ActivityPayload): Row[] {
         // Rust sends the whole output, or only its last 64 KiB from a line start (`outputCut`): then it is joined to the
         // pieces streamed before, so neither their start nor its last lines are lost (Lead's ruling, #76)
         const out = !ended || whole === null ? base.out : d.outputCut === true ? joinTail(base.out, whole) : whole;
-        next = { ...base, kind: state === "declined" ? "blocked" : "cmd", state, command: str(d.command) ?? base.command ?? "", exit, out: keepTail(out) };
+        const cut = ended && d.outputCut === true && whole === "" && out === "";
+        next = { ...base, kind: state === "declined" ? "blocked" : "cmd", state, command: str(d.command) ?? base.command ?? "", exit, out: keepTail(out), ...(cut && { cut }) };
         break;
       }
       case "fileChange": {
         const files = Array.isArray(d.changes)
           ? (d.changes as Record<string, unknown>[]).map((c) => ({ path: str(c?.path) ?? "", kind: str(c?.kind), diff: str(c?.diff) ?? "" }))
           : [];
-        next = { ...base, kind: "edit", state: stateOf(a.status, a.phase), files: files.length > 0 || !base.files ? files : base.files };
+        next = { ...base, kind: "edit", state: stateOf(a.status, a.phase), files: files.length > 0 || !base.files ? files : base.files, ...(d.diffsCut === true && { cut: true }) };
         break;
       }
       case "webSearch": {
@@ -131,6 +138,11 @@ export function addActivity(rows: Row[], a: ActivityPayload): Row[] {
         const act = d.action && typeof d.action === "object" ? (d.action as Record<string, unknown>) : null;
         const action = act ? { type: str(act.type), url: str(act.url), pattern: str(act.pattern) } : (base.action ?? null);
         next = { ...base, kind: "web", state: stateOf(a.status, a.phase), query: str(d.query) || base.query || "", urls, listed: listed || !!base.listed, action };
+        break;
+      }
+      case "blocked": {
+        // rule 3 refused a file Codex asked for, with no card: its path, and why in the step's body (S10 PR 4)
+        next = { ...base, kind: "blocked", state: "declined", path: str(d.path) ?? "", why: str(d.why) ?? "other" };
         break;
       }
       case "mcpToolCall": {
@@ -218,17 +230,21 @@ export function stepView(s: Step, folder: string | null = null): StepView {
   switch (s.kind) {
     case "cmd":
     case "blocked": {
+      if (s.kind === "blocked") return { verb: L.blocked, target: s.path !== undefined ? shownPath(s.path, folder) : shownCommand(s.command ?? ""), meta: "", bad: true };
       const target = shownCommand(s.command ?? "");
-      if (s.kind === "blocked") return { verb: L.blocked, target, meta: "", bad: true };
       if (running) return { verb: L.running, target, meta: "", bad: false };
-      return { verb: L.ran, target, meta: typeof s.exit === "number" ? L.exit(s.exit) : "", bad: s.state === "failed" };
+      if (typeof s.exit === "number") return { verb: L.ran, target, meta: L.exit(s.exit), bad: s.state === "failed" };
+      // failed with no exit code: it never finished (a Stop, or a turn that failed or was cut off), live or reopened (Tester T7, #80)
+      if (s.state === "failed") return { verb: L.stopped, target, meta: L.unfinished, bad: true };
+      return { verb: L.ran, target, meta: "", bad: false };
     }
     case "edit":
     case "file": {
       const files = s.files ?? [];
       const target = files.length === 1 ? shownPath(files[0].path, folder) : L.files(files.length);
       const sum = files.map(diffStats).reduce((a, b) => ({ add: a.add + b.add, del: a.del + b.del }), { add: 0, del: 0 });
-      return { verb: L.edited, target, meta: "", bad: s.state === "failed" || s.state === "declined", ...sum };
+      // diffs not kept: no "+0 −0"
+      return { verb: L.edited, target, meta: "", bad: s.state === "failed" || s.state === "declined", ...(!s.cut && sum) };
     }
     case "web": {
       const a = s.action;
@@ -249,10 +265,10 @@ export function hasBody(s: Step): boolean {
     case "cmd":
       return true; // its output, or "No output"
     case "blocked":
-      return s.out !== "";
+      return s.out !== "" || s.why !== undefined || !!s.cut;
     case "edit":
     case "file":
-      return (s.files ?? []).some((f) => f.diff !== "");
+      return !!s.cut || (s.files ?? []).some((f) => f.diff !== "");
     case "web":
       return (s.urls ?? []).length > 0 || (foundIn(s.action?.type) && !!s.action?.url);
     case "mcp":

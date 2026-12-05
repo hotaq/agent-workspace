@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { FRAME_LIMIT_MS, framePacing } from "./motion-pacing.ts";
+import { FRAME_LIMIT_MS, framePacing, waitForFrameCadence } from "./motion-pacing.ts";
 
 const milliseconds = { "--t-fast": 120, "--t-move": 200, "--t-menu": 160 } as const;
 
@@ -11,6 +11,7 @@ type Target = {
 
 /** Listen before the action so a short animation, including a reduced-motion regression, cannot be missed. */
 export async function measureMotion(page: Page, targets: Target[], action: () => Promise<void>, reduced: boolean) {
+  if (!reduced) await page.evaluate(waitForFrameCadence, FRAME_LIMIT_MS);
   const probe = await page.evaluateHandle((targets) => {
     const samples = targets.map((target) => ({
       ...target, tokenValue: getComputedStyle(document.documentElement).getPropertyValue(target.token).trim(),
@@ -36,9 +37,12 @@ export async function measureMotion(page: Page, targets: Target[], action: () =>
         sample.gaps.push(Math.max(0, performance.now() - sample.lastFrame));
       }
     };
-    const onFrame = (time: number) => {
+    const onFrame = () => {
+      // Use the same clock as the event handlers. The rAF timestamp can precede
+      // an animationstart delivered just before this callback in the same frame.
+      const time = performance.now();
       for (const s of samples) {
-        if (!s.started || s.ended || time <= s.lastFrame) continue;
+        if (!s.started || s.ended) continue;
         s.gaps.push(time - s.lastFrame);
         s.lastFrame = time;
         s.frames++;

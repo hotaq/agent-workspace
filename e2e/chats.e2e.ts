@@ -200,12 +200,14 @@ async function keyFocus(page: Page, el: Locator) {
   await el.evaluate((e) => (e as HTMLElement).focus());
   expect(await el.evaluate((e) => e.matches(":focus-visible"))).toBe(true);
 }
+/** A colour token as the engine computes it, so the test follows token changes */
+const tokenColor = (page: Page, token: string) => page.evaluate((t) => { const d = document.createElement("i"); d.style.color = `var(${t})`; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; }, token);
 /** Where an element's focus line ends, measured from its edge (≤ 0 is inside), and its room in the window */
 function insideBox(e: Element) {
   const s = getComputedStyle(e), r = e.getBoundingClientRect();
   return { visible: e.matches(":focus-visible"), style: s.outlineStyle, out: parseFloat(s.outlineWidth) + parseFloat(s.outlineOffset),
     outerShadow: s.boxShadow !== "none" && s.boxShadow.split(/,(?![^(]*\))/).some((x) => !x.includes("inset")),
-    room: [r.left, r.top, innerWidth - r.right], bg: s.backgroundColor, line: s.outlineColor };
+    room: [r.left, r.top, innerWidth - r.right], bg: s.backgroundColor, line: s.outlineColor, color: s.color };
 }
 
 /** The search field sits inside the bottom bar: ≥ 4 px clear on every side, its text at x = 16 like New chat; text fields
@@ -516,14 +518,48 @@ test("focus is the row highlight plus a 1 px line inside, never outside the box,
   await keyFocus(page, row);
   let m = await row.evaluate(insideBox);
   expect([m.visible, m.style, m.out, m.outerShadow]).toEqual([true, "solid", 0, false]);
-  const focus = await page.evaluate(() => { const d = document.createElement("i"); d.style.color = "var(--focus)"; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; });
+  const [focus, ink2, sel, err] = await Promise.all(["--focus", "--ink-2", "--sel", "--err"].map((t) => tokenColor(page, t)));
   expect(m.line).toBe(focus);
-  expect(focus).toBe("rgb(161, 161, 166)"); // --ink-2, not the white --ink
-  await expect.poll(() => row.evaluate((e) => getComputedStyle(e).backgroundColor)).toBe("rgb(46, 46, 48)");
+  expect(focus).toBe(ink2); // light grey, not the white --ink (owner, #90)
+  const bg = (l: Locator) => l.evaluate((e) => getComputedStyle(e).backgroundColor);
+  await expect.poll(() => bg(row)).toBe(sel);
   // a row that is not selected gets the same --sel fill when focused
   const other = page.locator('[data-managed-chat="c-1"] button.row');
   await keyFocus(page, other);
-  await expect.poll(() => other.evaluate((e) => getComputedStyle(e).backgroundColor)).toBe("rgb(46, 46, 48)");
+  await expect.poll(() => bg(other)).toBe(sel);
+  // the ⋯ menu from the keyboard: an item gets the fill and the line inside; the red Delete item keeps its red text and line
+  const more = page.locator('[data-managed-chat="c-1"]').getByRole("button", { name: /^More/ });
+  await keyFocus(page, more);
+  await page.keyboard.press("Shift+F10");
+  const first = page.getByRole("menuitem").first();
+  await expect(first).toBeFocused();
+  m = await first.evaluate(insideBox);
+  expect([m.visible, m.out <= 0, m.outerShadow]).toEqual([true, true, false]);
+  await expect.poll(() => bg(first)).toBe(sel);
+  const delItem = page.getByRole("menuitem", { name: /Delete/ });
+  for (let i = 0; i < 8 && !(await delItem.evaluate((e) => e === document.activeElement)); i++) await page.keyboard.press("ArrowDown");
+  await expect(delItem).toBeFocused();
+  m = await delItem.evaluate(insideBox);
+  expect([m.visible, m.color, m.line, m.out <= 0]).toEqual([true, err, err, true]);
+  await page.keyboard.press("Escape");
+  // the Delete confirm: Cancel shows the fill once a key flips data-ring on; Delete (Tab) keeps its red text and line
+  await keyFocus(page, other);
+  await page.keyboard.press("Meta+Backspace");
+  const confirm = page.getByRole("alertdialog", { name: /Delete/ });
+  const cancel = confirm.getByRole("button", { name: "Cancel" });
+  await expect(cancel).toHaveAttribute("data-ring", "off");
+  await page.keyboard.press("Shift");
+  await expect(cancel).toHaveAttribute("data-ring", "on");
+  m = await cancel.evaluate(insideBox);
+  expect([m.style, m.out <= 0, m.outerShadow]).toEqual(["solid", true, false]);
+  await expect.poll(() => bg(cancel)).toBe(sel);
+  await page.keyboard.press("Tab");
+  const remove = confirm.getByRole("button", { name: "Delete", exact: true });
+  await expect(remove).toBeFocused();
+  m = await remove.evaluate(insideBox);
+  expect([m.visible, m.color, m.line, m.out <= 0]).toEqual([true, err, err, true]);
+  await expect.poll(() => bg(remove)).toBe(sel);
+  await page.keyboard.press("Escape");
   // every button in the list and the header keeps its line inside its own box
   const all = page.locator("nav.chats button, section.pane:not([hidden]) header button, section.pane:not([hidden]) footer button");
   const n = await all.count();

@@ -400,7 +400,8 @@ pre.diff .d-at { color: var(--ink-2); }
 .row-err .act { min-height: var(--control-small); padding: 0 var(--s2); background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--edge); }
 
 /* Focus from the keyboard (owner, 2026-12-05): the row highlight (--sel) plus a 1 px light-grey line inside, nothing outside the box.
-   Filled buttons keep their fill and get the line in their text colour, 2 px in from the edge. A selected row keeps --sel
-   and shows the grey line. Outlines only, no inset shadows: CI paints fading cards late (#74, #78). */
-:is(button, summary, a):not(.act:not(.quiet, .danger, .list-note .act, .row-err .act), .send, .stop, .steer-btn, [data-ring="off"]):is(:focus-visible, [data-ring="on"]:focus) { background-color: var(--sel); color: var(--ink); }
+   Filled buttons keep their fill and get the line in their text colour, with a 2 px gap from the edge. A selected row keeps --sel
+   and shows the grey line. Red actions (Delete) keep their red text, and their line is red too. Outlines only, no inset shadows: CI paints fading cards late (#74, #78). */
+:is(button, summary, a):not(.act:not(.quiet, .danger, .list-note .act, .row-err .act), .send, .stop, .steer-btn, [data-ring="off"]):is(:focus-visible, [data-ring="on"]:focus) { background-color: var(--sel); }
 :is(.act:not(.quiet, .danger, .list-note .act, .row-err .act), .send, .stop, .steer-btn):is(:focus-visible, [data-ring="on"]:focus) { outline-color: currentColor; outline-offset: -3px; }
+:is(.act.danger, .mi.bad):is(:focus-visible, [data-ring="on"]:focus) { outline-color: currentColor; }

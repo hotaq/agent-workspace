@@ -94,6 +94,21 @@ for (const width of [1200, 420]) {
     await expect(page.locator(`${pane} .codex p.after`)).toHaveText(["Dismissed", "Dismissed"]);
   });
 
+  test(`at ${width} buttons that can't be pressed look it: all while saving, Accept when memory is full (UX/UI #94 round 2)`, async ({ page }) => {
+    await answered(page, width, ["Answer in Thai."]);
+    const card = page.locator(`${pane} [data-testid=suggest-card]`);
+    const colors = () => card.locator(".ask-btns button, .ask-note").evaluateAll((es) => es.map((e) => getComputedStyle(e).color));
+    const [dismiss, edit, accept, note] = await colors();
+    expect(edit).toBe(accept);
+    expect(edit).not.toBe(note); // pressable quiet buttons are ink, the note line is gray
+    expect(dismiss).not.toBe(note);
+    await card.getByRole("button", { name: "Accept" }).click();
+    expect(await colors()).toEqual([note, note, note, note]); // waiting for the save: all three look off
+    await settle(page, "memory_suggestion_save", false, { kind: "memory_full", message: "full" });
+    await expect(card.getByRole("alert")).toBeVisible();
+    expect(await colors()).toEqual([dismiss, edit, note, note]); // memory full: only Accept is off
+  });
+
   test(`Accept at ${width}: saved, one line, the status stays Ready`, async ({ page }) => {
     await answered(page, width, ["Answer in Thai."]);
     const card = page.locator(`${pane} [data-testid=suggest-card]`);

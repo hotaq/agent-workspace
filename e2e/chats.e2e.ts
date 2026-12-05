@@ -2,7 +2,7 @@
 // 1200 px and the drawer at 420 px. Rows are at least 32 px high (compact sizes: 32 px targets on a Mac with a mouse, Engineering Lead, S9), the chat column stays at most 680 px, and a closed
 // drawer never covers the text box.
 import { expect, type Page, test } from "@playwright/test";
-import { fakeTauri, settle } from "./fake-tauri.ts";
+import { argsOf, fakeTauri, settle } from "./fake-tauri.ts";
 
 const now = Math.floor(Date.now() / 1000);
 const ROWS = [
@@ -20,6 +20,73 @@ async function open(page: Page, width: number) {
   await expect(page.locator("section.pane:not([hidden]) textarea")).toBeEnabled();
 }
 const box = (page: Page) => page.locator("section.pane:not([hidden]) .box");
+
+test("420 px: Delete confirm owns Escape and Tab, and Enter on Cancel keeps the chat", async ({ page }) => {
+  await open(page, 420);
+  await page.getByRole("button", { name: /show sidebar/i }).click();
+  const row = page.locator('[data-managed-chat="c-1"] button.row');
+  await row.focus();
+  await page.keyboard.press("Meta+Backspace");
+  const confirm = page.getByRole("alertdialog", { name: /Delete/ });
+  const cancel = confirm.getByRole("button", { name: "Cancel" });
+  const remove = confirm.getByRole("button", { name: "Delete", exact: true });
+  await expect(cancel).toBeFocused();
+  await expect(cancel).toHaveAttribute("data-ring", "off");
+  await expect(cancel).toHaveCSS("outline-style", "none");
+  await page.keyboard.press("Shift");
+  await expect(cancel).toHaveAttribute("data-ring", "on");
+  await expect(cancel).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Enter");
+  await expect(confirm).toHaveCount(0);
+  await expect(row).toBeFocused();
+  await page.keyboard.press("Meta+Backspace");
+  await page.keyboard.press("Escape");
+  await expect(confirm).toHaveCount(0);
+  await expect(row).toBeFocused(); // Esc canceled the confirm and left the drawer open.
+  await page.keyboard.press("Meta+Backspace");
+  await page.keyboard.press("Tab");
+  await expect(remove).toBeFocused();
+  await page.keyboard.press("Enter");
+  expect(await argsOf(page, "chat_delete")).toEqual({ chat: "c-1", archived: false });
+  await settle(page, "chat_delete", true);
+  await expect(row).toHaveCount(0);
+  await expect(page.locator('[data-managed-chat="c-2"] button.row')).toBeFocused();
+});
+
+for (const { name, title, height } of [
+  { name: "short", title: "Saved chat 32", height: 640 },
+  { name: "512-byte", title: "W".repeat(512), height: 480 },
+]) {
+  test(`420 and 1200 px: Last-row Delete confirm fits above the bottom bar with a ${name} title`, async ({ page }) => {
+    const many = Array.from({ length: 32 }, (_, i) => ({
+      chat: `last-${i}`, title: i === 31 ? title : `Saved chat ${i + 1}`, createdAt: now - i, updatedAt: now - i,
+    }));
+    for (const width of [420, 1200]) {
+      await fakeTauri(page);
+      await page.setViewportSize({ width, height });
+      await page.goto("/");
+      await settle(page, "chat_list", true, { chats: many, next: null });
+      await settle(page, "chat_new", true, { chat: "new-1" });
+      if (width === 420) await page.getByRole("button", { name: /show sidebar/i }).click();
+      const nav = page.locator("nav.chats");
+      const row = nav.getByRole("button", { name: title, exact: true });
+      await nav.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      await row.focus();
+      await page.keyboard.press("Meta+Backspace");
+      const dialog = page.getByRole("alertdialog", { name: /Delete/ });
+      await expect(dialog).toHaveAccessibleName(`Delete “${title}”?`);
+      await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+      await expect.poll(() => nav.evaluate((el) => {
+        const dialog = el.querySelector('[role="alertdialog"]')!.getBoundingClientRect();
+        const top = el.querySelector(".chats-top")!.getBoundingClientRect();
+        const bottom = el.querySelector(".chats-bottom")!.getBoundingClientRect();
+        return dialog.top >= top.bottom - 1 && dialog.bottom <= Math.min(bottom.top, innerHeight) + 1;
+      })).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect(row).toBeFocused();
+    }
+  });
+}
 
 /** The header's icon buttons keep room for the whole focus ring (width + offset = 2 × --ring) inside the window (Tester, #56) */
 async function ringsFit(page: Page) {
@@ -221,8 +288,10 @@ test("1200 and 420 px: a row focused from the keyboard, going down then up a lon
       return { top: r.top - n.querySelector(".chats-top")!.getBoundingClientRect().bottom, bottom: n.querySelector(".chats-bottom")!.getBoundingClientRect().top - r.bottom, title: a.textContent };
     });
     const seen = new Set<string>();
+    // Each saved chat now has both a row and a keyboard-reachable options button.
+    const steps = await nav.locator("section button").count() - 2;
     for (const key of ["Alt+Tab", "Alt+Shift+Tab"]) {
-      for (let i = 0; i < 39; i++) {
+      for (let i = 0; i < steps; i++) {
         await page.keyboard.press(key);
         const b = await band();
         if (!b) continue;

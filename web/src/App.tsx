@@ -110,7 +110,7 @@ const STATUS: Record<Phase, string> = T.status;
  * come back), and every command and piece is this chat's only. `active`: it is the chat on screen; only focus and keys
  * read it. `opening`: the name of a saved chat while it opens; `draft`: the box text it had when it last went away.
  */
-export function ChatPane({ api, active = true, opening, draft = "", toolbar, hooks }: { api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks }) {
+export function ChatPane({ api, active = true, opening, draft = "", toolbar, hooks, keepListFocus = false }: { api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks; keepListFocus?: boolean }) {
   const [phase, setPhaseState] = useState<Phase>("starting");
   const [startKind, setStartKind] = useState("internal");
   const [startPath, setStartPath] = useState<string | undefined>();
@@ -713,6 +713,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     if (!activeRef.current) return; // focus moves only in the chat on screen
     // never out of another text field, such as the list's search field while the chat starts (Tester, #61)
     const at = document.activeElement;
+    if (keepListFocus && at?.closest("nav.chats")) return;
     const elsewhere = at instanceof HTMLInputElement || (at instanceof HTMLTextAreaElement && at !== box.current);
     if (elsewhere && (phase === "start_error" || before === "starting")) return;
     if (phase === "start_error") startAction.current?.focus();
@@ -750,7 +751,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   // Opened (made the chat on screen): focus goes to the box
   const wasActive = useRef(active);
   useEffect(() => {
-    if (active && !wasActive.current && (phaseRef.current === "ready" || phaseRef.current === "working")) box.current?.focus();
+    const listKeepsFocus = keepListFocus && document.activeElement?.closest("nav.chats");
+    if (active && !wasActive.current && !listKeepsFocus && (phaseRef.current === "ready" || phaseRef.current === "working")) box.current?.focus();
     wasActive.current = active;
   }, [active]);
 

@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { act } from "react";
 import { describe, expect, test, vi } from "vitest";
 import { EMPTY_LIST, MAX_PANES, NEW_ROW, scopedApi } from "./Chats.tsx";
+import { archivedChats } from "./ManageChat.tsx";
 import { NOT_SAVED, PIECE, type Api, type HistoryTurn } from "./chat.ts";
 import { round } from "./s8schedule.ts";
 import { FAILED_NOTE } from "./search.ts";
@@ -12,6 +13,123 @@ import { T } from "./copy.ts";
 import { NO_MATCH, at, click, dom, fakeHub, field, fieldOf, key, many, mountShell, notes, pageOf, pagedShell, pending, row, sameBatch, savedShown, send, setNarrow, shell, statusOf, type, typeIn, useHarness } from "./chats.test.kit.tsx";
 
 useHarness();
+
+describe("S12 saved chat management", () => {
+  test("the Archived count includes paged text and folder chats", async () => {
+    const invoke = vi.fn()
+      .mockResolvedValueOnce({ chats: [row("folder", 1)], partial: false })
+      .mockResolvedValueOnce({ chats: [row("text-1", 0)], next: "more" })
+      .mockResolvedValueOnce({ chats: [row("text-2", 2)], next: null });
+    const archived = await archivedChats({ invoke, listen: async () => () => {} });
+    expect(archived.rows.map((r) => r.chat)).toEqual(["text-1", "folder", "text-2"]);
+    expect(invoke.mock.calls).toEqual([
+      ["chat_folders", { archived: true }],
+      ["chat_list", { archived: true }],
+      ["chat_list", { archived: true, cursor: "more" }],
+    ]);
+    expect(archived.partial).toBe(false);
+  });
+
+  test("⌘⌫ opens the named confirm, Enter cancels by default and the confirmed delete focuses the neighbor", async () => {
+    const screen = await shell([row("a", 0, "One chat"), row("b", 1, "Next chat")]);
+    const a = screen.rowOf("One chat")!;
+    a.focus();
+    await key(a, { key: "Backspace", metaKey: true });
+    const dialog = screen.$('[role="alertdialog"]')!;
+    const [cancel, remove] = dialog.querySelectorAll("button");
+    expect(dialog.textContent).toContain("One chat");
+    expect(document.activeElement).toBe(cancel);
+    expect(cancel.dataset.ring).toBe("off");
+    await key(cancel, { key: "Shift" });
+    expect(cancel.dataset.ring).toBe("on");
+    await key(cancel, { key: "Enter" });
+    expect(screen.hub.count("chat_delete")).toBe(0);
+    expect(document.activeElement).toBe(a);
+
+    await key(a, { key: "Backspace", metaKey: true });
+    const [cancelAgain, removeAgain] = screen.$('[role="alertdialog"]')!.querySelectorAll("button");
+    await key(cancelAgain, { key: "Tab" });
+    expect(document.activeElement).toBe(removeAgain);
+    await click(removeAgain);
+    expect(screen.hub.calls.at(-1)).toEqual(["chat_delete", { chat: "a", archived: false }]);
+    await screen.hub.resolve("chat_delete", "a");
+    expect(screen.rowOf("One chat")).toBeNull();
+    expect(document.activeElement).toBe(screen.rowOf("Next chat"));
+    expect(remove.textContent).toBe("Delete");
+  });
+
+  test("F2 renames the open chat, then Archive and Unarchive move the row between lists", async () => {
+    const screen = await shell([row("a", 0, "Old name")]);
+    const a = screen.rowOf("Old name")!;
+    await click(a);
+    await screen.hub.resolve("chat_open", "a");
+    await key(a, { key: "F2" });
+    const rename = screen.$<HTMLInputElement>("input.rename")!;
+    expect(document.activeElement).toBe(rename);
+    await typeIn(rename, "New name");
+    await key(rename, { key: "Enter" });
+    await screen.hub.resolve("chat_rename", "a", "New name");
+    expect(screen.rowOf("New name")?.getAttribute("aria-current")).toBe("true");
+    await type(screen.boxOf("a"), "Unsent draft");
+    await click(screen.$(".row-more"));
+    await click([...screen.host.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent === "Archive") ?? null);
+    await screen.hub.resolve("chat_archive", "a");
+    expect(screen.rowOf("New name")).toBeNull();
+    expect(screen.pane("a")).toBeNull();
+    await click(screen.$(".archived-row"));
+    expect(screen.rowOf("New name")).not.toBeNull();
+    await click(screen.$(".row-more"));
+    await click([...screen.host.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent === "Unarchive") ?? null);
+    await screen.hub.resolve("chat_unarchive", "a");
+    expect(screen.rowOf("New name")).toBeNull();
+    await click(screen.$(".back"));
+    expect(screen.rowOf("New name")).not.toBeNull();
+    await click(screen.rowOf("New name"));
+    await screen.hub.resolve("chat_open", "a");
+    expect(screen.boxOf("a").value).toBe("Unsent draft");
+  });
+
+  test("archiving the open chat keeps the neighbor focused after the replacement is ready", async () => {
+    const screen = await shell([row("a"), row("b", 1)]);
+    await click(screen.rowOf("a"));
+    await screen.hub.resolve("chat_open", "a");
+    await click(screen.$('[data-managed-chat="a"] .row-more'));
+    await click([...screen.host.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent === "Archive") ?? null);
+    await screen.hub.resolve("chat_archive", "a");
+    expect(document.activeElement).toBe(screen.rowOf("b"));
+    await screen.hub.resolve("chat_new");
+    expect(document.activeElement).toBe(screen.rowOf("b"));
+  });
+
+  test("a late archive does not take focus from another chat's composer", async () => {
+    const screen = await shell([row("a"), row("b", 1)]);
+    await click(screen.rowOf("a"));
+    await screen.hub.resolve("chat_open", "a");
+    await click(screen.$('[data-managed-chat="a"] .row-more'));
+    await click([...screen.host.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent === "Archive") ?? null);
+    await click(screen.rowOf("b"));
+    await screen.hub.resolve("chat_open", "b");
+    screen.boxOf("b").focus();
+    await screen.hub.resolve("chat_archive", "a");
+    expect(document.activeElement).toBe(screen.boxOf("b"));
+  });
+
+  test("⌘⌫ still explains Delete is unavailable while its chat is busy", async () => {
+    const screen = await shell([row("a")]);
+    await click(screen.rowOf("a"));
+    await screen.hub.resolve("chat_open", "a");
+    await send(screen.boxOf("a"), "Hello");
+    const target = screen.rowOf("a")!;
+    target.focus();
+    await key(target, { key: "Backspace", metaKey: true });
+    const dialog = screen.$('[role="alertdialog"]')!;
+    expect(dialog.textContent).toContain(T.manage.busy);
+    expect(dialog.querySelector<HTMLButtonElement>(".danger")!.disabled).toBe(true);
+    expect(document.activeElement).toBe(dialog.querySelector(".quiet"));
+    expect(screen.hub.count("chat_delete")).toBe(0);
+    await screen.hub.resolve("chat_send", "a");
+  });
+});
 
 describe("the list", () => {
   test("launch: the list and a new empty chat; nothing is resumed; the new chat is the ✎ row, current", async () => {

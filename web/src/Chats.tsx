@@ -5,11 +5,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ChatPane, type Phase } from "./App.tsx";
+import { ManagedChatRow, archivedChats, type EditChat } from "./ManageChat.tsx";
+import { Chevron } from "./icons.tsx";
 import { DRAG } from "./titlebar.ts";
 import { type FolderList, type FolderRow, placeFolderChats } from "./folder.ts";
 import { type Api, type ChatRow, type ErrorPayload, chatGroup, titleOf } from "./chat.ts";
 import { type GroupKey, T } from "./copy.ts";
-import { FAILED_NOTE, LOADING_NOTE, type Paging, fieldKey, noMatchNote, searchKey, searchView, shownTitle, wantsPage } from "./search.ts";
+import { FAILED_NOTE, LOADING_NOTE, type Paging, fieldKey, noMatchNote, searchKey, searchView, wantsPage } from "./search.ts";
 
 /** The screen keeps the turns of at most this many chats (S8 "Screen cap") */
 export const MAX_PANES = 5;
@@ -57,6 +59,8 @@ type Pane = {
    *  it. Before that it shows as a temporary row, and the cap never drops it: Codex could not open it again
    *  (Security, #53 final round) */
   saved: boolean;
+  /** A replacement opened by a list action must leave focus in the list. */
+  keepListFocus?: boolean;
   /** When it was last opened, for the cap */
   used: number;
 };
@@ -112,7 +116,7 @@ function PaneHost({ api, pane, active, behind, toolbar, made, hooks }: { api: Ap
   const [scoped] = useState(() => scopedApi(api, { chat: pane.chat }, (chat, old) => made(pane.key, chat, old ?? null)));
   return (
     <section className="pane" hidden={!active} inert={behind || undefined} data-chat={pane.chat ?? undefined}>
-      <ChatPane api={scoped} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} />
+      <ChatPane api={scoped} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} keepListFocus={pane.keepListFocus} />
     </section>
   );
 }
@@ -122,10 +126,25 @@ const nowSec = () => Math.floor(Date.now() / 1000);
 /** `maxPanes`: the cap (tests use a smaller one) */
 export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number }) {
   const [rows, setRows] = useState<ChatRow[]>([]);
+  const [archives, setArchives] = useState<ChatRow[]>([]);
+  const [archiveView, setArchiveView] = useState(false);
+  const [archiveState, setArchiveState] = useState<"loading" | "ready" | "partial">("loading");
+  const archiveRequest = useRef(0);
+  const archiveStarted = useRef(false);
+  const archiveEdits = useRef(new Map<string, ChatRow | null>());
+  const hiddenActive = useRef(new Set<string>());
+  const renamed = useRef(new Map<string, string>());
+  const neighbor = useRef<{ chat?: string; archived: boolean } | null>(null);
+  const archivesButton = useRef<HTMLButtonElement>(null);
+  const archiveBack = useRef<HTMLButtonElement>(null);
+  const archiveViewRef = useRef(false);
+  archiveViewRef.current = archiveView;
   const [next, setNext] = useState<string | null>(null);
   const [listState, setListState] = useState<"loading" | "ok" | ErrorPayload>("loading");
   const [panes, setPanes] = useState<Pane[]>([]);
   const [open, setOpen] = useState<string | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
   const [phases, setPhases] = useState<Record<string, Phase>>({});
   /** Panes that may be dropped now (see PaneHooks.onQuiet) */
   const [quiet, setQuiet] = useState<Record<string, boolean>>({});
@@ -210,7 +229,9 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
         foldersAsked.current = list?.partial === true ? "no" : "done"; // partial: Try again asks for all of them again
         // merged with what an earlier, partial answer found: a retry that finds less forgets none (Tester T3); rows
         // already in the list are skipped
-        const got = Array.isArray(list?.chats) ? list.chats : [];
+        const got = (Array.isArray(list?.chats) ? list.chats : [])
+          .filter((r) => !hiddenActive.current.has(r.chat))
+          .map((r) => ({ ...r, title: renamed.current.get(r.chat) ?? r.title }));
         const fresh = new Set(got.map((f) => f.chat));
         foldersLeft.current = [...foldersLeft.current.filter((f) => !fresh.has(f.chat)), ...got];
         setFoldersShort(list?.partial === true);
@@ -258,7 +279,8 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
           if (gen !== listGen.current) return;
           setRows((rs) => {
             const have = new Set(rs.map((r) => r.chat));
-            return [...rs, ...page.chats.filter((r) => !have.has(r.chat))];
+            return [...rs, ...page.chats.filter((r) => !have.has(r.chat) && !hiddenActive.current.has(r.chat))
+              .map((r) => ({ ...r, title: renamed.current.get(r.chat) ?? r.title }))];
           });
           setNext(page.next ?? null);
           listComplete.current = (page.next ?? null) === null;
@@ -290,7 +312,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     ways.find((el): el is HTMLTextAreaElement | HTMLButtonElement => !!el && !(el as HTMLButtonElement).disabled)?.focus();
   };
   /** Opens `chat` (a row) or a new chat (`null`) */
-  const show = (chat: string | null, title?: string) => {
+  const show = (chat: string | null, title?: string, keepDrawer = false) => {
     let list = panesRef.current;
     // one new chat Codex has not saved at a time (S9, Engineering Lead): ✎ or ⌘N goes back to it, as its row does
     const unsaved = list.find((p) => !p.saved && p.opening === undefined);
@@ -312,10 +334,10 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     let key: string;
     if (target) {
       key = target.key;
-      list = list.map((p) => (p === target ? { ...p, used: now } : p));
+      list = list.map((p) => (p === target ? { ...p, used: now, keepListFocus: keepDrawer } : p));
     } else {
       key = chat ?? `new-${++newCount.current}`;
-      const pane: Pane = { key, chat, opening: chat === null ? undefined : (title ?? ""), draft: chat === null ? "" : (drafts.current.get(chat) ?? ""), sent: false, saved: chat !== null, used: now };
+      const pane: Pane = { key, chat, opening: chat === null ? undefined : (title ?? ""), draft: chat === null ? "" : (drafts.current.get(chat) ?? ""), sent: false, saved: chat !== null, used: now, keepListFocus: keepDrawer };
       list = [...list, pane];
       if (chat !== null) chatOfKey.current.set(key, chat);
       list = trim(list, key);
@@ -326,7 +348,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     const id = target ? idOf(target) : (chat ?? key);
     setSeen((s) => ({ ...s, [id]: endings[id]?.seq ?? 0 }));
     if (target?.key !== open) {
-      if (narrow) setListShown(false);
+      if (narrow && !keepDrawer) setListShown(false);
       return;
     }
     // the open saved chat again (its row, or Enter in the search field): nothing changes but where focus is; it goes to
@@ -336,6 +358,91 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   };
   const latest = useRef(show);
   latest.current = show;
+
+  const loadArchives = useCallback(() => {
+    archiveStarted.current = true;
+    const request = ++archiveRequest.current;
+    setArchiveState("loading");
+    archivedChats(api).then(({ rows: loaded, partial }) => {
+      if (request !== archiveRequest.current) return;
+      setArchives((previous) => {
+        const byId = new Map((partial ? previous : []).map((r) => [r.chat, r]));
+        for (const row of loaded) byId.set(row.chat, row);
+        for (const [chat, row] of archiveEdits.current) {
+          if (row) byId.set(chat, row);
+          else byId.delete(chat);
+        }
+        return [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+      });
+      setArchiveState(partial ? "partial" : "ready");
+    }, () => {
+      if (request === archiveRequest.current) setArchiveState("partial");
+    });
+  }, [api]);
+
+  useEffect(() => {
+    if (listState === "ok" && !foldersPending && !archiveStarted.current) loadArchives();
+  }, [foldersPending, listState, loadArchives]);
+  useEffect(() => () => { archiveRequest.current++; archiveStarted.current = false; }, [api]);
+
+  const editChat = async (row: ChatRow, action: EditChat, archived: boolean) => {
+    const args = { chat: row.chat };
+    if (action.kind === "rename") {
+      const title = await api.invoke<string>("chat_rename", { ...args, name: action.name });
+      renamed.current.set(row.chat, title);
+      setRows((list) => list.map((r) => r.chat === row.chat ? { ...r, title } : r));
+      return;
+    }
+    await api.invoke(`chat_${action.kind}`, action.kind === "delete" ? { ...args, archived } : args);
+    if (archiveViewRef.current === archived) {
+      const buttons = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-managed-chat]") ?? [])];
+      const index = buttons.findIndex((b) => b.dataset.managedChat === row.chat);
+      if (buttons[index]?.contains(document.activeElement)) {
+        neighbor.current = { chat: (buttons[index + 1] ?? buttons[index - 1])?.dataset.managedChat, archived };
+      }
+    }
+    if (action.kind === "unarchive") {
+      hiddenActive.current.delete(row.chat);
+      setRows((list) => [...list.filter((r) => r.chat !== row.chat), row].sort((a, b) => b.updatedAt - a.updatedAt));
+    } else {
+      hiddenActive.current.add(row.chat);
+      foldersLeft.current = foldersLeft.current.filter((r) => r.chat !== row.chat);
+      setRows((list) => list.filter((r) => r.chat !== row.chat));
+      const pane = panesRef.current.find((p) => p.chat === row.chat);
+      if (pane) {
+        gone.current.add(pane.key);
+        released.current.add(pane.key); // Rust already released it
+        if (action.kind === "delete") chatOfKey.current.delete(pane.key);
+        sentText.current.delete(pane.key);
+        const list = panesRef.current.filter((p) => p !== pane);
+        panesRef.current = list;
+        setPanes(list);
+        if (openRef.current === pane.key) latest.current(null, undefined, true);
+      }
+      if (action.kind === "delete") drafts.current.delete(row.chat);
+    }
+    archiveEdits.current.set(row.chat, action.kind === "archive" ? row : null);
+    setArchives((list) => {
+      const remaining = list.filter((r) => r.chat !== row.chat);
+      return action.kind === "archive" ? [...remaining, row].sort((a, b) => b.updatedAt - a.updatedAt) : remaining;
+    });
+  };
+
+  useLayoutEffect(() => {
+    const target = neighbor.current;
+    if (!target) return;
+    neighbor.current = null;
+    const row = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-managed-chat]") ?? [])]
+      .find((item) => item.dataset.managedChat === target.chat);
+    (row?.querySelector<HTMLElement>(".row") ?? (target.archived ? archiveBack.current : archivesButton.current))?.focus();
+  }, [rows, archives]);
+
+  const archiveNav = useRef(false);
+  useLayoutEffect(() => {
+    if (!archiveNav.current) return;
+    archiveNav.current = false;
+    (archiveView ? archiveBack : archivesButton).current?.focus();
+  }, [archiveView]);
 
   /** Pane keys Codex was told to let go of (unloaded while hidden and idle, or dropped by the cap) */
   const released = useRef(new Set<string>());
@@ -399,13 +506,16 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   // ⌘N new chat, ⌘\ the list. Esc closes the drawer only, before the chat sees it (capture), so one Esc never also stops.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof Element && e.target.closest("[data-chat-action]")) return;
       const mod = e.metaKey || e.ctrlKey;
       if (mod && !e.shiftKey && !e.altKey && (e.key === "n" || e.key === "N")) {
         e.preventDefault();
+        setArchiveView(false);
         latest.current(null);
       } else if (mod && !e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F")) {
         // the search field: the list is shown first (the drawer opens at ≤ 560 px); in the field, the field selects
         e.preventDefault();
+        setArchiveView(false);
         wantField.current = true;
         setListShown(true);
         setSearchOpen(true);
@@ -417,6 +527,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
       }
     };
     const onEsc = (e: KeyboardEvent) => {
+      if (e.target instanceof Element && e.target.closest("[data-chat-action]")) return;
       if (e.target === searchRef.current && searchRef.current !== null) return; // the field's own Esc (S9)
       if (e.key === "Escape" && narrowRef.current && shownRef.current) {
         e.preventDefault();
@@ -568,7 +679,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   const found = searchView(rows, query, paging);
   // only groups with a row: a search hides the empty headings
   const groups: [GroupKey, ChatRow[]][] = [];
-  for (const r of found.rows) {
+  for (const r of archiveView ? archives : found.rows) {
     const g = chatGroup(r.updatedAt, now);
     const last = groups.at(-1);
     if (last?.[0] === g) last[1].push(r);
@@ -609,7 +720,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     } else if (what === "open_first") {
       const r = found.rows[0]; // the first row shown: the first match, or with an empty field the first chat
       if (r) show(r.chat, r.title);
-    } else (first ?? listRef.current?.querySelector<HTMLElement>("button.row"))?.focus();
+    } else (first ?? listRef.current?.querySelector<HTMLElement>("button.new-row"))?.focus();
   };
 
   const toolbar = (
@@ -635,11 +746,16 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
           {/* the list's part of the window's top row (S9 overlay title bar): the traffic lights on its left, ◫ at its right
               edge; pressing it moves the window */}
           <div className="chats-top" {...DRAG}>
+            {archiveView && <button ref={archiveBack} className="back" type="button" onClick={() => {
+              archiveNav.current = true;
+              setArchiveView(false);
+            }}><Chevron to="right" />{T.manage.archived}</button>}
             {/* hides the list as ⌘\ does, and closes the drawer as the scrim does */}
             <button type="button" className="icon list-hide" aria-label={T.list.hide} title={T.list.hideTitle} onMouseDown={keepFocus} onClick={hideList}>
               {PANEL_ICON}
             </button>
           </div>
+          {!archiveView && <>
           {listState === "loading" && rows.length === 0 && <p className="list-note">{T.list.loading}</p>}
           {typeof listState === "object" && (
             <div className="list-note" role="alert">
@@ -657,6 +773,12 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
           )}
           {found.note === "loading" && listState === "ok" && <p className="list-note">{LOADING_NOTE}</p>}
           {found.note === "no_match" && <p className="list-note">{foldersShort ? T.search.noMatchShort(query) : noMatchNote(query)}</p>}
+          </>}
+          {archiveView && archiveState === "loading" && <p className="list-note">{T.manage.loading}</p>}
+          {archiveView && archiveState === "ready" && archives.length === 0 && <p className="list-note">{T.manage.empty}</p>}
+          {archiveView && archiveState === "partial" && <div className="list-note" role="alert">
+            <p>{T.manage.failed}</p><button type="button" className="act" onClick={loadArchives}>{T.error.retry}</button>
+          </div>}
           {groups.map(([g, rs]) => (
             <section key={g} aria-label={T.list.group[g]}>
               <h3 className="group label">{T.list.group[g]}</h3>
@@ -666,31 +788,35 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
                   const working = pane ? phases[pane.key] === "working" : false;
                   const mark = markOf(r.chat);
                   return (
-                    <li key={r.chat}>
-                      <button type="button" className="row" aria-current={r.chat === openId ? "true" : undefined} onClick={() => show(r.chat, r.title)}>
-                        <span className="title">{shownTitle(r)}</span>
-                        {/* design/S8-saved-chats/answers.md 1: answering wins over a mark (a queue sending in the background) */}
-                        <RowEnd state={working ? (pane && halting[pane.key] ? "stopping" : "working") : mark} />
-                      </button>
-                    </li>
+                    <ManagedChatRow key={`${archiveView}-${r.chat}`} row={r} archived={archiveView} selected={!archiveView && r.chat === openId}
+                      busy={working} open={() => show(r.chat, r.title)} edit={(action) => editChat(r, action, archiveView)}
+                      end={archiveView ? null : <RowEnd state={working ? (pane && halting[pane.key] ? "stopping" : "working") : mark} />} />
                   );
                 })}
               </ul>
             </section>
           ))}
-          {found.note === "failed" && typeof listState !== "object" && (
+          {!archiveView && <button className="row archived-row" type="button" ref={archivesButton} onClick={() => {
+            if (!archiveStarted.current) loadArchives();
+            archiveNav.current = true;
+            closeSearch();
+            setArchiveView(true);
+          }}><span className="title">{T.manage.archived}</span>
+            {archiveState === "ready" && <span className="n"> · {archives.length}</span>}
+          </button>}
+          {!archiveView && found.note === "failed" && typeof listState !== "object" && (
             <div className="list-note" role="alert">
               <p>{FAILED_NOTE}</p>
               <button type="button" className="act" onClick={() => setSearchFailed(false)}>{T.error.retry}</button>
             </div>
           )}
-          {next !== null && !found.on && (
+          {!archiveView && next !== null && !found.on && (
             // no page while the folder chats are asked for (T3, Tester #80): it waits for them, as the search does
             <button type="button" className="act more" disabled={foldersPending} onClick={() => !foldersPending && loadList(next)}>
               {T.list.more}
             </button>
           )}
-          <p className="sr" role="status">{foldersShort && found.note === "no_match" ? T.search.noMatchShort(query) : found.status}</p>
+          {!archiveView && <p className="sr" role="status">{foldersShort && found.note === "no_match" ? T.search.noMatchShort(query) : found.status}</p>}
           {/* S9 bottom bar (owner, round 4 direction 1). Working markup: its look is UX/UI's (story "Where it sits") */}
           <div className="chats-bottom">
             {searchOpen ? (
@@ -704,13 +830,13 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
             ) : (
               <>
                 {/* new chat, and the new chat Codex has not saved yet (one at a time): its marks show here */}
-                <button type="button" className="row new-row" aria-current={fresh && fresh.key === open ? "true" : undefined} title={T.list.newChatTitle} onClick={() => show(null)}>
+                <button type="button" className="row new-row" aria-current={fresh && fresh.key === open ? "true" : undefined} title={T.list.newChatTitle} onClick={() => { setArchiveView(false); show(null); }}>
                   <span className="pen" aria-hidden="true">{PEN_ICON}</span>
                   <span className="title">{NEW_ROW}</span>
                   <span className="keys" aria-hidden="true">{T.list.newChatKeys}</span>
                   {fresh && <RowEnd state={phases[fresh.key] === "working" ? (halting[fresh.key] ? "stopping" : "working") : freshMark} />}
                 </button>
-                <button type="button" ref={findRef} className="icon find" aria-label={T.search.open} title={T.search.openTitle} onMouseDown={keepFocus} onClick={openSearch}>
+                <button type="button" ref={findRef} className="icon find" aria-label={T.search.open} title={T.search.openTitle} onMouseDown={keepFocus} onClick={() => { setArchiveView(false); openSearch(); }}>
                   {SEARCH_ICON}
                 </button>
               </>

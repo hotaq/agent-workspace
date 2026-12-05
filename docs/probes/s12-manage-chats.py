@@ -117,6 +117,10 @@ def main():
                 assert listed(request, app, text) is None
                 assert listed(request, app, text, archived=True)["name"] == "Renamed text"
                 assert request("thread/read", text)["thread"]["preview"] == "S12 throwaway"
+                request("thread/unarchive", text)
+                assert listed(request, app, text)["name"] == "Renamed text"
+                assert listed(request, app, text, archived=True) is None
+                request("thread/archive", text)
                 with codex(store, folder, server.server_port) as (other, other_wait):
                     work = saved_chat(other, other_wait, folder)
                     request("thread/name/set", {**work, "name": "Renamed folder"})
@@ -134,7 +138,7 @@ def main():
         finally:
             server.shutdown()
             serving.join()
-    print(f"{version}: listed titles, archived open text, deleted open and closed folder chats")
+    print(f"{version}: listed titles, archived and restored open text, deleted open and closed folder chats")
     print("A different server cannot delete a chat with an active writer.")
     print("Temporary store and both app-server processes cleaned up.")
 

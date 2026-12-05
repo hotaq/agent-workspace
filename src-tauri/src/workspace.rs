@@ -981,6 +981,14 @@ pub struct FolderRecord {
     lock: Mutex<()>,
 }
 
+#[derive(serde::Serialize)]
+struct RecordedChat {
+    thread: String,
+    folder: PathBuf,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    archived: bool,
+}
+
 impl FolderRecord {
     pub fn at(app_data: &Path) -> Self {
         let dir = app_data.join("folder-chats");
@@ -1009,7 +1017,7 @@ impl FolderRecord {
         Ok(())
     }
 
-    fn read(&self) -> Result<Vec<(String, PathBuf)>, CodexError> {
+    fn read(&self) -> Result<Vec<RecordedChat>, CodexError> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         self.private_dir()?;
         let meta = match std::fs::symlink_metadata(&self.file) {
@@ -1030,16 +1038,17 @@ impl FolderRecord {
         let entry = |c: &Value| {
             let thread = c["thread"].as_str().filter(|t| valid_id(t))?;
             let folder = c["folder"].as_str().filter(|f| f.starts_with('/'))?;
-            Some((thread.to_owned(), PathBuf::from(folder)))
+            let archived = c.get("archived").map_or(Some(false), Value::as_bool)?;
+            Some(RecordedChat { thread: thread.to_owned(), folder: PathBuf::from(folder), archived })
         };
         chats.iter().map(entry).collect::<Option<Vec<_>>>().ok_or_else(|| self.unsafe_record())
     }
 
-    fn doc(chats: &[(String, PathBuf)]) -> String {
-        json!({ "version": 1, "chats": chats.iter().map(|(t, f)| json!({ "thread": t, "folder": f })).collect::<Vec<_>>() }).to_string()
+    fn doc(chats: &[RecordedChat]) -> String {
+        json!({ "version": 1, "chats": chats }).to_string()
     }
 
-    fn write(&self, chats: &[(String, PathBuf)]) -> Result<(), CodexError> {
+    fn stage(&self, chats: &[RecordedChat]) -> Result<PathBuf, CodexError> {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let doc = Self::doc(chats);
@@ -1049,33 +1058,51 @@ impl FolderRecord {
         let tmp = self.file.with_extension(format!("json.{}.tmp", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
         let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|_| self.unsafe_record())?;
-        let written = out.write_all(doc.as_bytes()).and_then(|_| out.sync_all()).and_then(|_| std::fs::rename(&tmp, &self.file));
+        let written = out.write_all(doc.as_bytes()).and_then(|_| out.sync_all());
         if written.is_err() {
             let _ = std::fs::remove_file(&tmp);
+            return Err(self.unsafe_record());
+        }
+        Ok(tmp)
+    }
+
+    fn commit(&self, tmp: &Path) -> Result<(), CodexError> {
+        if std::fs::rename(tmp, &self.file).is_err() {
+            let _ = std::fs::remove_file(tmp);
             return Err(self.unsafe_record());
         }
         Ok(())
     }
 
+    fn write(&self, chats: &[RecordedChat]) -> Result<(), CodexError> {
+        self.commit(&self.stage(chats)?)
+    }
+
     /// Every recorded folder chat, newest first
     pub fn chats(&self) -> Result<Vec<(String, PathBuf)>, CodexError> {
+        self.list(false)
+    }
+
+    pub(crate) fn list(&self, archived: bool) -> Result<Vec<(String, PathBuf)>, CodexError> {
         let _l = self.lock.lock().unwrap();
-        let mut chats = self.read()?;
-        chats.reverse();
-        Ok(chats)
+        Ok(self.read()?.into_iter().rev().filter(|c| c.archived == archived).map(|c| (c.thread, c.folder)).collect())
     }
 
     /// The recorded folder of `thread`
     pub fn folder_of(&self, thread: &str) -> Result<Option<PathBuf>, CodexError> {
+        Ok(self.location(thread)?.filter(|(_, archived)| !archived).map(|(folder, _)| folder))
+    }
+
+    pub(crate) fn location(&self, thread: &str) -> Result<Option<(PathBuf, bool)>, CodexError> {
         let _l = self.lock.lock().unwrap();
-        Ok(self.read()?.into_iter().find(|(t, _)| t == thread).map(|(_, f)| f))
+        Ok(self.read()?.into_iter().find(|c| c.thread == thread).map(|c| (c.folder, c.archived)))
     }
 
     pub fn add(&self, thread: &str, folder: &Path) -> Result<(), CodexError> {
         let _l = self.lock.lock().unwrap();
         let mut chats = self.read()?;
-        chats.retain(|(t, _)| t != thread);
-        chats.push((thread.to_owned(), folder.to_owned()));
+        chats.retain(|c| c.thread != thread);
+        chats.push(RecordedChat { thread: thread.to_owned(), folder: folder.to_owned(), archived: false });
         let over = chats.len().saturating_sub(MAX_RECORDED);
         chats.drain(..over); // the oldest go first
         while chats.len() > 1 && Self::doc(&chats).len() > MAX_RECORD_BYTES {
@@ -1089,8 +1116,26 @@ impl FolderRecord {
         let _l = self.lock.lock().unwrap();
         let mut chats = self.read()?;
         let before = chats.len();
-        chats.retain(|(t, _)| t != thread);
+        chats.retain(|c| c.thread != thread);
         if chats.len() == before { Ok(()) } else { self.write(&chats) }
+    }
+
+    /// Prepare the private replacement before asking Codex. Failed RPCs leave
+    /// the original record in place. The final rename publishes the change.
+    pub(crate) fn change_after(&self, thread: &str, archived: Option<bool>, change: impl FnOnce() -> Result<(), CodexError>) -> Result<(), CodexError> {
+        let _l = self.lock.lock().unwrap();
+        let mut chats = self.read()?;
+        let at = chats.iter().position(|c| c.thread == thread).ok_or(CodexError::NotOurs)?;
+        match archived {
+            Some(value) => chats[at].archived = value,
+            None => { chats.remove(at); }
+        }
+        let tmp = self.stage(&chats)?;
+        if let Err(e) = change() {
+            let _ = std::fs::remove_file(tmp);
+            return Err(e);
+        }
+        self.commit(&tmp).map_err(|_| CodexError::RecordUpdate)
     }
 }
 
@@ -1800,7 +1845,7 @@ mod tests {
         let r = FolderRecord::at(&root.0.join("data"));
         let long = PathBuf::from(format!("/{}", "x".repeat(4000)));
         let id = |n: usize| format!("01a23c62-33c1-7d61-99f5-{n:012x}");
-        let many: Vec<(String, PathBuf)> = (0..2_500).map(|n| (id(n), long.clone())).collect();
+        let many: Vec<_> = (0..2_500).map(|n| RecordedChat { thread: id(n), folder: long.clone(), archived: false }).collect();
         assert!(FolderRecord::doc(&many).len() > MAX_RECORD_BYTES);
         assert!(r.chats().unwrap().is_empty()); // makes the private folder
         r.write(&many[..1]).unwrap();

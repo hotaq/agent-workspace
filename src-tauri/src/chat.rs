@@ -38,7 +38,7 @@ use crate::approvals::{Approvals, CARD_TIMEOUT, Card, Closed, Context, Decision,
 use crate::codex::{self, ChatInfo, CodexError, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, Piece, STEER_TIMEOUT, StartHandle, TurnGuard, Turns};
 use crate::workspace::{Activity, Workspace};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -53,6 +53,29 @@ pub const ERROR: &str = "chat://error";
 pub const ACTIVITY: &str = "chat://activity";
 pub const APPROVAL: &str = "chat://approval";
 pub const APPROVAL_CLOSED: &str = "chat://approval-closed";
+
+enum ChatCommand {
+    Rename(String),
+    Archive,
+    Unarchive,
+    Delete { archived: bool },
+}
+
+impl ChatCommand {
+    fn archived(&self) -> bool {
+        matches!(self, Self::Unarchive | Self::Delete { archived: true })
+    }
+
+    fn rpc(&self, thread: &str) -> (&'static str, Value) {
+        let key = json!({ "threadId": thread });
+        match self {
+            Self::Rename(name) => ("thread/name/set", json!({ "threadId": thread, "name": name })),
+            Self::Archive => ("thread/archive", key),
+            Self::Unarchive => ("thread/unarchive", key),
+            Self::Delete { .. } => ("thread/delete", key),
+        }
+    }
+}
 
 /// One step of a folder chat's turn (`chat://activity`)
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -675,9 +698,13 @@ impl Chats {
 
     /// [`Chats::folder_list`] with paging allowed for `budget` in all
     fn folder_list_within(self: &Arc<Self>, since: u64, budget: Duration) -> Result<FolderList, ErrorPayload> {
+        self.folder_list_filtered(since, budget, false)
+    }
+
+    fn folder_list_filtered(self: &Arc<Self>, since: u64, budget: Duration, archived: bool) -> Result<FolderList, ErrorPayload> {
         let err = |e: CodexError| ErrorPayload::from(&e);
         let ws = self.workspace().map_err(err)?;
-        let recorded = ws.record().chats().map_err(err)?;
+        let recorded = ws.record().list(archived).map_err(err)?;
         if recorded.is_empty() {
             return Ok(FolderList { chats: vec![], partial: false });
         }
@@ -711,7 +738,7 @@ impl Chats {
                     partial = true; // out of time with chats of this folder still to look for
                     break;
                 }
-                let (page, next) = match hub.list_in(&folder, cursor.as_deref(), left.min(DEFAULT_TIMEOUT)) {
+                let (page, next) = match hub.list_filtered(&folder, cursor.as_deref(), archived, left.min(DEFAULT_TIMEOUT)) {
                     Ok(page) => page,
                     // the time ran out while a page was on its way: what was found stays (Tester #76)
                     Err(CodexError::Timeout) => {
@@ -825,12 +852,102 @@ impl Chats {
     /// True when `chat` is one of the app's recorded folder chats
     fn is_folder_chat(&self, chat: &str) -> bool {
         self.entry(chat).is_some_and(|e| e.folder.is_some())
-            || self.workspace.as_ref().is_some_and(|ws| codex::valid_id(chat) && ws.record().folder_of(chat).ok().flatten().is_some())
+            || self.workspace.as_ref().is_some_and(|ws| codex::valid_id(chat) && ws.record().location(chat).ok().flatten().is_some())
+    }
+
+    fn manage(&self, chat: &str, since: u64, action: ChatCommand) -> Result<(), CodexError> {
+        if !codex::valid_id(chat) {
+            return Err(CodexError::BadId);
+        }
+        let key = self.key_of(chat);
+        let thread = self.entry(&key).map_or_else(|| key.clone(), |e| e.thread.lock().unwrap().clone());
+        let lock = self.open_lock(&thread);
+        let _one = lock.lock().unwrap();
+        if self.epoch() != since {
+            return Err(CodexError::Closed);
+        }
+        let entry = self.entry(&key);
+        let change = entry.as_ref().map(|e| e.turn.change()).transpose()?;
+        if entry.as_ref().is_some_and(|e| *e.thread.lock().unwrap() != thread) {
+            return Err(CodexError::Busy); // a stand-in changed while this was waiting
+        }
+        let live = entry.as_ref().map(|e| e.live_since(since)).transpose()?.flatten();
+        let record = self.workspace.as_ref().map(|ws| ws.record());
+        let location = record.map(|r| r.location(&thread)).transpose()?.flatten();
+        if location.is_none() && entry.as_ref().is_some_and(|e| e.folder.is_some()) {
+            return Err(CodexError::NotOurs);
+        }
+        let hub = (location.is_none() || live.is_none()).then(|| self.hub(since)).transpose()?;
+        let request = |method, params| match (&live, &hub) {
+            (Some(conv), _) => conv.request(method, params),
+            (None, Some(hub)) => hub.request(method, params),
+            (None, None) => Err(CodexError::Closed),
+        };
+        if let Some((folder, archived)) = &location {
+            if *archived != action.archived() {
+                return Err(CodexError::NotOurs);
+            }
+            let read = request("thread/read", json!({ "threadId": thread }))?;
+            if read["thread"]["id"].as_str() != Some(thread.as_str())
+                || read["thread"]["cwd"].as_str().map(Path::new) != Some(folder.as_path())
+            {
+                return Err(CodexError::NotOurs);
+            }
+        } else if let Some(hub) = &hub {
+            let deadline = Instant::now() + DEFAULT_TIMEOUT;
+            let ours = if action.archived() {
+                hub.lists(&codex::app_folder(&self.folder)?, &thread, true, deadline)?
+            } else {
+                hub.owns(&thread, deadline)?
+            };
+            if !ours {
+                return Err(CodexError::NotOurs);
+            }
+        }
+        let mutate = || {
+            let (method, params) = action.rpc(&thread);
+            request(method, params).map(drop)
+        };
+        let result = match (record, location, &action) {
+            (Some(record), Some(_), ChatCommand::Archive) => record.change_after(&thread, Some(true), mutate),
+            (Some(record), Some(_), ChatCommand::Unarchive) => record.change_after(&thread, Some(false), mutate),
+            (Some(record), Some(_), ChatCommand::Delete { .. }) => record.change_after(&thread, None, mutate),
+            _ => mutate(),
+        };
+        if matches!(action, ChatCommand::Archive | ChatCommand::Delete { .. })
+            && (result.is_ok() || result == Err(CodexError::RecordUpdate))
+        {
+            if let Some(change) = change {
+                change.retire();
+            }
+            if let Some(hub) = hub {
+                hub.forget(&thread);
+            }
+            let removed = self.chats.lock().unwrap().remove(&key);
+            if let Some(entry) = removed {
+                if let Some(approvals) = entry.approvals() {
+                    approvals.close_all(Closed::Released);
+                    approvals.forget();
+                }
+                if let Some((conv, _)) = entry.conv.lock().unwrap().take() {
+                    conv.close();
+                }
+            }
+        }
+        result
     }
 
     fn list(&self, cursor: Option<&str>, since: u64) -> Result<ChatPage, ErrorPayload> {
+        self.list_filtered(cursor, since, false)
+    }
+
+    fn list_filtered(&self, cursor: Option<&str>, since: u64, archived: bool) -> Result<ChatPage, ErrorPayload> {
         let hub = self.hub(since).map_err(|e| ErrorPayload::from(&e))?;
-        let (mut list, next) = hub.list(cursor, DEFAULT_TIMEOUT).map_err(|e| ErrorPayload::from(&e))?;
+        let (mut list, next) = if archived {
+            hub.archived(cursor, DEFAULT_TIMEOUT)
+        } else {
+            hub.list(cursor, DEFAULT_TIMEOUT)
+        }.map_err(|e| ErrorPayload::from(&e))?;
         // a chat that stands in for another (see `Entry`) shows under the id the screen knows
         let stand_ins: HashMap<String, String> = self
             .chats
@@ -856,11 +973,6 @@ impl Chats {
         let key = self.key_of(chat);
         let loaded = |entry: &Entry| Opened { chat: key.clone(), loaded: true, turns: vec![], last_turn: entry.turns.load(Ordering::SeqCst), folder: None };
         let open_in = |entry: &Entry| entry.live_since(since).map_err(|e| ErrorPayload::from(&e).in_chat(&key)).map(|c| c.is_some());
-        if let Some(entry) = self.entry(&key)
-            && open_in(&entry)?
-        {
-            return Ok(loaded(&entry));
-        }
         let thread = self.entry(&key).map_or_else(|| key.clone(), |e| e.thread.lock().unwrap().clone());
         let lock = self.open_lock(&thread);
         let _one = lock.lock().unwrap();
@@ -916,10 +1028,13 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
 }
 
 #[tauri::command]
-pub async fn chat_folders(state: State<'_, Arc<Chats>>) -> Result<FolderList, ErrorPayload> {
+pub async fn chat_folders(state: State<'_, Arc<Chats>>, archived: Option<bool>) -> Result<FolderList, ErrorPayload> {
     let chats = chats(&state);
     let since = chats.epoch();
-    work(move || chats.folder_list(since)).await
+    work(move || {
+        if archived == Some(true) { chats.folder_list_filtered(since, FOLDER_LIST_BUDGET, true) }
+        else { chats.folder_list(since) }
+    }).await
 }
 
 /// "Choose folder…" (S10, owner: tauri-plugin-dialog from Rust only): the native folder dialog, then rule 3 on the
@@ -948,10 +1063,41 @@ pub fn chat_approve(state: State<'_, Arc<Chats>>, chat: String, turn: u64, nonce
 }
 
 #[tauri::command]
-pub async fn chat_list(state: State<'_, Arc<Chats>>, cursor: Option<String>) -> Result<ChatPage, ErrorPayload> {
+pub async fn chat_list(state: State<'_, Arc<Chats>>, cursor: Option<String>, archived: Option<bool>) -> Result<ChatPage, ErrorPayload> {
     let chats = chats(&state);
     let since = chats.epoch();
-    work(move || chats.list(cursor.as_deref(), since)).await
+    work(move || if archived == Some(true) { chats.list_filtered(cursor.as_deref(), since, true) } else { chats.list(cursor.as_deref(), since) }).await
+}
+
+async fn manage(state: State<'_, Arc<Chats>>, chat: String, action: ChatCommand) -> Result<(), ErrorPayload> {
+    let chats = chats(&state);
+    let since = chats.epoch();
+    work(move || chats.manage(&chat, since, action).map_err(|e| ErrorPayload::from(&e).in_chat(&chat))).await
+}
+
+#[tauri::command]
+pub async fn chat_rename(state: State<'_, Arc<Chats>>, chat: String, name: String) -> Result<String, ErrorPayload> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) {
+        return Err(ErrorPayload::from(&CodexError::BadTitle).in_chat(&chat));
+    }
+    manage(state, chat, ChatCommand::Rename(name.to_owned())).await?;
+    Ok(name.to_owned())
+}
+
+#[tauri::command]
+pub async fn chat_archive(state: State<'_, Arc<Chats>>, chat: String) -> Result<(), ErrorPayload> {
+    manage(state, chat, ChatCommand::Archive).await
+}
+
+#[tauri::command]
+pub async fn chat_unarchive(state: State<'_, Arc<Chats>>, chat: String) -> Result<(), ErrorPayload> {
+    manage(state, chat, ChatCommand::Unarchive).await
+}
+
+#[tauri::command]
+pub async fn chat_delete(state: State<'_, Arc<Chats>>, chat: String, archived: Option<bool>) -> Result<(), ErrorPayload> {
+    manage(state, chat, ChatCommand::Delete { archived: archived == Some(true) }).await
 }
 
 #[tauri::command]
@@ -1168,6 +1314,13 @@ mod tests {
         assert_eq!(t.call("chat_open", json!({ "chat": archived })).unwrap_err()["kind"], "not_ours");
         assert_eq!(fake.store()[&archived]["name"], "Renamed");
         assert_eq!(fake.store()[&archived]["archived"], true);
+        assert_eq!(t.call("chat_list", json!({ "archived": true })).unwrap()["chats"][0]["title"], "Renamed");
+        t.call("chat_unarchive", json!({ "chat": archived })).unwrap();
+        assert_eq!(t.call("chat_list", json!({ "archived": true })).unwrap()["chats"], json!([]));
+        t.call("chat_open", json!({ "chat": archived })).unwrap();
+        t.call("chat_archive", json!({ "chat": archived })).unwrap();
+        t.call("chat_delete", json!({ "chat": archived, "archived": true })).unwrap();
+        assert!(fake.store()[&archived].is_null());
         let closed = hub_seed_id(0);
         t.call("chat_delete", json!({ "chat": closed })).unwrap();
         assert!(fake.store()[&closed].is_null());
@@ -1216,6 +1369,34 @@ mod tests {
         assert_eq!(std::fs::metadata(record).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(t.call("chat_send", json!({ "chat": chat, "text": "gone" })).unwrap_err()["kind"], "not_open");
         folder.assert_none_running();
+    }
+
+    #[test]
+    fn manage_archived_folders_remain_owned_and_can_be_restored() {
+        let hub = HubFake::new("ok", (1, 1), &[]);
+        let folder = crate::testkit::FolderFake::new("ok");
+        let t = TestApp::folder(&hub.program(), &folder.program(), SHORT);
+        t.call("chat_list", json!({})).unwrap(); // seed the fake store
+        t.call("chat_close", json!({})).unwrap(); // the next hub loads the updated store
+        let (chat, foreign) = (hub_seed_id(0), hub_seed_id(1));
+        let mut store = hub.store();
+        for id in [&chat, &foreign] {
+            store[id]["cwd"] = json!(t.project());
+        }
+        store[&foreign]["archived"] = json!(true);
+        hub.set_store(&store);
+        let record = t.app.state::<Arc<Chats>>();
+        record.workspace().unwrap().record().add(&chat, &t.project()).unwrap();
+        t.call("chat_rename", json!({ "chat": chat, "name": "Work title" })).unwrap();
+        assert_eq!(t.call("chat_folders", json!({})).unwrap()["chats"][0]["title"], "Work title");
+        t.call("chat_archive", json!({ "chat": chat })).unwrap();
+        assert_eq!(t.call("chat_folders", json!({})).unwrap()["chats"], json!([]));
+        let rows = t.call("chat_folders", json!({ "archived": true })).unwrap()["chats"].as_array().unwrap().clone();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["chat"], chat);
+        assert_eq!(t.call("chat_unarchive", json!({ "chat": foreign })).unwrap_err()["kind"], "not_ours");
+        t.call("chat_unarchive", json!({ "chat": chat })).unwrap();
+        assert_eq!(t.call("chat_folders", json!({})).unwrap()["chats"][0]["chat"], chat);
     }
 
     #[test]

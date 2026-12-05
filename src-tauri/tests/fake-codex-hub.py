@@ -226,7 +226,7 @@ def handle(req):
                        key=lambda t: t["createdAt"], reverse=True)
         rest, nxt = page(items, p.get("cursor"), p.get("limit"))
         reply(req, {"data": [meta(t) for t in rest], "nextCursor": nxt})
-    elif method in ("thread/read", "thread/name/set", "thread/archive", "thread/delete"):
+    elif method in ("thread/read", "thread/name/set", "thread/archive", "thread/unarchive", "thread/delete"):
         tid = p.get("threadId")
         t = saved.get(tid)
         if t is None or t["missing"]:
@@ -235,8 +235,8 @@ def handle(req):
             return reply(req, {"thread": meta(t)})
         if method == "thread/name/set":
             t["name"] = p["name"]
-        elif method == "thread/archive":
-            t["archived"] = True
+        elif method in ("thread/archive", "thread/unarchive"):
+            t["archived"] = method == "thread/archive"
         else:
             del saved[tid]
         save()

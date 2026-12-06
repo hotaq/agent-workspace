@@ -810,10 +810,10 @@ fn random_move(chats: &Arc<Chats>, pick: u64, since: u64, sends: &Ends, slow_sto
             sends.lock().unwrap().push((chat, result, began.elapsed()));
         }
         2 if pick.is_multiple_of(5) => {
-            // a turn whose own timeout passes while it waits for Stop, and which Codex then completes with a steer
-            // in it: its one answer keeps the part before the steer
+            // Codex completes a stopped turn with a steer in it: its one answer keeps the part before the steer.
+            // The dedicated deadline test above covers the turn timeout passing while waiting for Stop.
             let label = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
-            let Ok(turn) = entry.turn.begin(label, Duration::from_millis(300)) else { return };
+            let Ok(turn) = entry.turn.begin(label, SHORT) else { return };
             let helper = {
                 let (chats, entry) = (chats.clone(), entry.clone());
                 std::thread::spawn(move || {
@@ -878,6 +878,23 @@ fn random_move(chats: &Arc<Chats>, pick: u64, since: u64, sends: &Ends, slow_sto
             }
         }
     }
+}
+
+#[test]
+fn random_brief_turn_survives_a_slow_start_reply() {
+    let fake = HubFake::new("slow_brief_ack", (2, 0), &[]);
+    let b = Bare::new(&fake);
+    let since = b.chats.epoch();
+    for i in 0..2 {
+        b.chats.open(&hub_seed_id(i), since).unwrap();
+    }
+    random_move(&b.chats, 10, since, &Arc::default(), &Arc::default());
+    assert_eq!(fake.methods().iter().filter(|m| *m == "initialize").count(), 1, "the shared process restarted");
+    let entry = b.chats.entry(&hub_seed_id(0)).unwrap();
+    let label = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+    assert!(b.chats.send(&entry, since, label, "check", |_| {}).is_ok());
+    assert_eq!(fake.methods().iter().filter(|m| *m == "initialize").count(), 1, "a slow start reply killed the shared process");
+    fake.assert_no_process_but_one();
 }
 
 #[test]

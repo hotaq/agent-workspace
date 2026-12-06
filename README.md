@@ -29,7 +29,7 @@ npm run tauri build -- --no-bundle   # the bare binary only: src-tauri/target/re
 Layout: `web/` is the page the window shows, `src-tauri/` is the Rust app, `tests/` holds the web tests.
 
 ## Codex
-`src-tauri/src/codex.rs` starts `codex app-server`, sends one message and returns the answer (`codex::ask`). It is written for **Codex 0.169.0** (`CODEX_VERSION`). Another version stops with a clear error: "Codex X is installed, but Thoth was written for Codex 0.169.0".
+`src-tauri/src/codex/` (`mod.rs`) starts `codex app-server`, sends one message and returns the answer (`codex::ask`). It is written for **Codex 0.169.0** (`CODEX_VERSION`). Another version stops with a clear error: "Codex X is installed, but Thoth was written for Codex 0.169.0".
 
 - Sign in once with `codex login`. The app never reads or writes Codex's sign-in files.
 - Codex runs read-only in a private empty folder (mode 0700, deleted afterwards) and can't run commands or change files.
@@ -38,7 +38,7 @@ Layout: `web/` is the page the window shows, `src-tauri/` is the Rust app, `test
 - Errors: not installed, not signed in, wrong version, message too long (64 KB), process stopped, timeout, failed turn (with Codex's error code), refused request (with a JSON-RPC code), unsafe settings. They never include text from Codex.
 - Try it: `cd src-tauri && cargo run --example ask -- "what time is it?"`
 - Chat: `codex::Conversation` keeps one app-server and one thread for many turns. `send(text, timeout, on_piece)` streams the answer piece by piece and returns the full text. `stop()` ends the running turn; the chat goes on (if Codex does not end the turn within 1 s, the process is closed). `close()` stops the process. One turn at a time (a second `send` gets `Busy`). After a timeout the turn is interrupted; if Codex does not confirm it ended within 1 s (or the turn had no id yet), the process is closed and later sends get `Closed`. Try it: `cargo run --example chat` (two turns, then a stopped one).
-- Tauri commands for the screen (S4), in `src-tauri/src/chat.rs`:
+- Tauri commands for the screen (S4), in `src-tauri/src/chat/commands.rs`:
   - `chat_start`, `chat_send { text }` (resolves with the full answer), `chat_stop`, `chat_close`.
   - Events: `chat://piece` `{ item, text }`, `chat://done` `{ text }`, `chat://error` `{ kind, message }`.
   - Errors are `{ kind, message }`, where `kind` is one of: `not_started`, `busy`, `stopped`, `closed`, `timeout`, `not_installed`, `not_signed_in`, `wrong_version`, `text_too_long`, `process_died`, `turn_failed`, `rpc`, `unsafe`, `protocol`.

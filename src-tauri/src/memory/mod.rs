@@ -18,6 +18,8 @@
 //! A file that isn't exactly what this module writes (wrong mode, owner, size, shape, a note over a cap or that looks
 //! like a secret) is refused, never overwritten.
 
+pub mod suggest;
+
 use crate::workspace::plain;
 use serde::Serialize;
 use serde_json::{Value, json};

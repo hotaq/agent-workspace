@@ -1,0 +1,541 @@
+//! Tauri commands for the app's saved chats with Codex (S8: many chats, one Codex app-server), and the events they send.
+//!
+//! - `chat_new`: starts Codex if needed and a new chat → `{ chat }`. Codex saves it from its first message.
+//! - `chat_list { cursor? }`: the app's saved chats, newest first, a page at a time → `{ chats, next }`
+//! - `chat_open { chat }`: opens a saved chat again → `{ chat, loaded, turns }`. `loaded: true` means it is already
+//!   open here (it may be answering): no turns come back, the screen has them. Otherwise `turns` is its saved history.
+//! - `chat_send { chat, text }`: one turn in that chat; resolves with the full answer ([`Answer`]), and on the way emits
+//!   `chat://piece` ([`PiecePayload`]), then `chat://done` ([`DonePayload`]) or `chat://error` ([`ErrorPayload`]).
+//!   Each chat numbers its sends (1, 2, …); its result, its error and all its events carry the chat and the number,
+//!   so the screen can drop an event of an ended turn that arrives late (events and command results travel apart).
+//!   If Codex had stopped, it is started again and the chat resumed first (Codex still remembers it).
+//! - `chat_steer { chat, text, turn }`: adds text to that turn while it runs (Codex `turn/steer`); resolves `{ turn, after }`
+//!   once Codex shows it ([`Steered`]); kinds `not_running` (no turn, or it ended first) and `stopping`; emits nothing
+//! - `chat_stop { chat, turn? }`: ends that chat's turn `turn` (the number the screen means; none: whichever runs). Its
+//!   `chat_send` fails with kind `stopped`, or `not_sent` when nothing had gone to Codex yet (also when the Stop came in
+//!   before the send: the turn is reserved by number, so the order the two commands run in does not matter). The chat
+//!   goes on.
+//! - `chat_release { chat }`: the screen no longer keeps that idle chat; Codex is told so (`thread/unsubscribe`)
+//! - `chat_close`: stops Codex, also one still starting (used when the window closes)
+//!
+//! S10 folder chats (each on its own folder process, `crate::workspace`):
+//! - `chat_new { folder }`: a new chat in that folder (checked by rule 3 first: kind `folder_refused`) →
+//!   `{ chat, folder }`
+//! - `chat_folders`: the app's saved folder chats, newest first → `[{ chat, title, createdAt, updatedAt, folder }]`.
+//!   Each one is in the app's record, Codex lists it in its folder, and the folder still passes rule 3.
+//! - `chat_open`, `chat_send`, `chat_steer`, `chat_stop`, `chat_release` work on them too. A folder chat's turn also
+//!   emits `chat://activity` ([`ActivityPayload`]: commands, output, file changes, diffs, web searches, MCP calls)
+//!   and `chat://approval` ([`Card`]); a card that closes without an answer emits `chat://approval-closed`
+//!   ([`ClosedPayload`]: timeout, stopped, ended, released, quit).
+//! - `chat_approve { chat, turn, nonce, decision }`: the owner's answer to one card (`decline`, `once`, `chat`), taken
+//!   once; kind `not_waiting` when that card no longer waits.
+//!
+//! S11 PR 3, notes Codex proposes ([`crate::memory::suggest`]; Security #87 block 2):
+//! - A turn's answer comes without its suggestion block (live, in its result and `chat://done`, and in saved history).
+//!   Each proposed note, at most 3 a turn, emits `chat://suggestion` ([`SuggestionPayload`]) after `chat://done`, with
+//!   a one-use `suggestionId` (128 random bits). It expires when the note is saved or dismissed, on Stop, when the
+//!   chat is released, archived or deleted, and when the app closes. Without a store, none is offered.
+//! - `memory_suggestion_save { chat, suggestionId, text? }`: Accept (no `text`) or Edit → Save note. The scope is the
+//!   chat's own, from its record, never from the screen or the text: a folder chat's folder (rule 3 again), a text-only
+//!   chat's all chats. The store checks M2 + M3 again; on an error (`secret_detected`, `memory_full`, a failed write)
+//!   the suggestion stays open, so Edit, Try again and Dismiss still work. → the saved note.
+//! - `memory_suggestion_dismiss { chat, suggestionId }`: Dismiss, also Esc. Kind `suggestion_gone` for an id that is
+//!   not open in that chat (used, expired, another chat's, or made up), for both commands.
+//!
+//! Every command error is an [`ErrorPayload`]. A `busy` error is only returned, not emitted, because the
+//! turn that is running keeps sending its own events. The chats folder is checked before Codex starts: if it is not
+//! a private empty folder, every command fails with kind `unsafe_folder` and its `path`.
+
+use crate::workspace::approvals::{Approvals, CARD_TIMEOUT, Card, Closed, Context, Decision, Outcome};
+use crate::codex::{self, ChatInfo, CodexError, ContextUse, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, Piece, STEER_TIMEOUT, StartHandle, TurnGuard, Turns};
+use crate::memory::{Memory, Note, Scope};
+use crate::codex::models::{self, InUse, ModelInfo, Pick};
+use crate::workspace::{Activity, Workspace};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Runtime, State};
+
+mod payload;
+mod suggestions;
+mod library;
+mod pick;
+mod commands;
+pub use payload::*;
+pub use pick::*;
+pub use commands::*;
+
+pub const PIECE: &str = "chat://piece";
+pub const DONE: &str = "chat://done";
+pub const ERROR: &str = "chat://error";
+pub const ACTIVITY: &str = "chat://activity";
+pub const APPROVAL: &str = "chat://approval";
+pub const APPROVAL_CLOSED: &str = "chat://approval-closed";
+pub const FOLDER_RESTARTED: &str = "chat://folder-restarted";
+pub const SUGGESTION: &str = "chat://suggestion";
+pub const CONTEXT: &str = "chat://context";
+
+/// More open suggestions than this in one chat: the oldest expire
+const MAX_OPEN_SUGGESTIONS: usize = 9;
+
+/// How much longer than a card a turn waits, so a card's own timeout always comes first
+const CARD_GRACE: Duration = Duration::from_secs(15);
+
+/// How long listing folder chats may page through Codex's lists in all (Tester #75: no page cap; a folder with
+/// many CLI threads is paged until each recorded chat is found, or this runs out and the list is `partial`)
+const FOLDER_LIST_BUDGET: Duration = Duration::from_secs(10);
+
+/// The app's chats: one Codex app-server for all of them, and what the app keeps of each chat it has used.
+pub struct Chats {
+    program: String,
+    /// The chats folder (checked by [`codex::app_folder`] before every Codex start)
+    folder: PathBuf,
+    hub: Mutex<Slot>,
+    /// How many times the hub was closed. Changed only with `hub` locked. A command notes it when it comes in
+    /// ([`Chats::epoch`]); if a close came since, the command never starts Codex (it would outlive the close).
+    closes: AtomicU64,
+    /// Held while a hub starts, so two commands never start two
+    opening: Mutex<()>,
+    chats: Mutex<HashMap<String, Arc<Entry>>>,
+    /// One lock per Codex thread id, held while that thread is opened (resumed), so it is never opened twice at once
+    /// (a second lane would replace the first and leave a conversation with no route)
+    opens: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// S10: starts and opens folder chats; `None` where folder chats are not available
+    workspace: Option<Arc<Workspace>>,
+    /// S10: folder processes being started, so a close can stop them mid-start
+    folder_starts: Mutex<Vec<std::sync::Weak<StartHandle>>>,
+    /// Runs once right before a new folder chat is kept (tests: a close in that gap)
+    #[cfg(test)]
+    before_keep: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// How long a card waits for the owner ([`CARD_TIMEOUT`]; shorter in tests)
+    card_timeout: Duration,
+    /// S11: the owner's saved notes, told to every new chat; `None` tells nothing (tests)
+    memory: Option<Arc<Memory>>,
+    /// S14: the models of the latest `model/list` that answered; `None` before it answered and after one failed, and
+    /// then nothing that was not in a list is sent. Kept in memory only.
+    models: Mutex<Option<Arc<Vec<ModelInfo>>>>,
+    /// S14: the last pick made in any chat, which a new chat starts with (in memory only)
+    last_pick: Mutex<Option<Pick>>,
+    /// S14: the number of the latest `model/list` ask, and the number whose answer was kept last: an older ask that
+    /// answers (or fails) late never replaces a newer one's list
+    models_ticket: AtomicU64,
+    models_applied: Mutex<u64>,
+    /// S14: the pick of an archived chat, kept (in memory) until it is opened again; a delete drops it
+    parked_picks: Mutex<HashMap<String, Pick>>,
+}
+
+/// The hub is set to `Starting` before Codex is started, so `chat_close` and app exit can always find the process and
+/// stop it, even mid-start.
+enum Slot {
+    Empty,
+    Starting(Arc<StartHandle>),
+    Ready(Arc<Hub>),
+}
+
+/// One chat the app has used in this run. `key` is the id the screen knows; `thread` is Codex's thread for it (the
+/// same, except for a new chat Codex never saved before it stopped: a new thread stands in for it).
+struct Entry {
+    thread: Mutex<String>,
+    /// Its conversation and the epoch ([`Chats::epoch`]) of the hub it lives in
+    conv: Mutex<Option<(Arc<Conversation>, u64)>>,
+    /// Its turn, for every conversation it has: send, Stop, release and resume all move it under its one lock
+    /// ([`Turns`]); it also knows whether Codex has saved the chat
+    turn: Arc<Turns>,
+    /// The last turn number this chat gave a `chat_send`
+    turns: AtomicU64,
+    /// S10: a folder chat's folder (real path) and its cards
+    folder: Option<(PathBuf, Arc<Approvals>)>,
+    /// S11: notes Codex proposed that wait for the owner, oldest first
+    suggestions: Mutex<Open>,
+    /// S14: the model and effort picked for this chat's next messages (in memory only; see [`models`])
+    pick: Mutex<Option<Pick>>,
+}
+
+impl Entry {
+    fn new(thread: &str, conv: Option<(Arc<Conversation>, u64)>, turn: Arc<Turns>) -> Arc<Self> {
+        Arc::new(Self { thread: Mutex::new(thread.into()), conv: Mutex::new(conv), turn, turns: AtomicU64::new(0), folder: None, suggestions: Mutex::default(), pick: Mutex::default() })
+    }
+
+    /// Every open suggestion expires (Stop, release, archive, delete, close)
+    fn expire_suggestions(&self) {
+        let mut open = self.suggestions.lock().unwrap();
+        open.list.clear();
+        open.expiries += 1;
+    }
+
+    /// For [`Chats::offer`]: taken when a turn begins
+    fn expiries(&self) -> u64 {
+        self.suggestions.lock().unwrap().expiries
+    }
+
+    fn approvals(&self) -> Option<&Arc<Approvals>> {
+        self.folder.as_ref().map(|(_, a)| a)
+    }
+
+    /// Its conversation, if it is open in a running Codex
+    fn live(&self) -> Option<Arc<Conversation>> {
+        self.conv.lock().unwrap().clone().map(|(c, _)| c).filter(|c| c.alive())
+    }
+
+    /// [`Entry::live`] for a command that came in at `since`: a conversation of a hub opened after a close since
+    /// then is not this command's (a send from before the close never goes out in the new hub): `Closed`.
+    fn live_since(&self, since: u64) -> Result<Option<Arc<Conversation>>, CodexError> {
+        match self.conv.lock().unwrap().clone() {
+            Some((c, epoch)) if c.alive() => if epoch == since { Ok(Some(c)) } else { Err(CodexError::Closed) },
+            _ => Ok(None),
+        }
+    }
+}
+
+impl Chats {
+    /// `program` is the Codex executable ("codex" in the app; a fake in tests); `folder` the app's chats folder
+    pub fn new(program: &str, folder: PathBuf) -> Self {
+        Self::with_workspace(program, folder, None)
+    }
+
+    /// [`Chats::new`] with folder chats (S10)
+    pub fn with_workspace(program: &str, folder: PathBuf, workspace: Option<Workspace>) -> Self {
+        Self {
+            program: program.into(),
+            folder,
+            hub: Mutex::new(Slot::Empty),
+            closes: AtomicU64::new(0),
+            opening: Mutex::new(()),
+            chats: Mutex::default(),
+            opens: Mutex::default(),
+            workspace: workspace.map(Arc::new),
+            folder_starts: Mutex::default(),
+            #[cfg(test)]
+            before_keep: Mutex::default(),
+            card_timeout: CARD_TIMEOUT,
+            memory: None,
+            models: Mutex::new(None),
+            last_pick: Mutex::new(None),
+            models_ticket: AtomicU64::new(0),
+            models_applied: Mutex::new(0),
+            parked_picks: Mutex::default(),
+        }
+    }
+
+    /// [`Chats`] that tell every new chat the owner's saved notes in `memory` (S11)
+    pub fn with_memory(mut self, memory: Memory) -> Self {
+        self.memory = Some(Arc::new(memory));
+        self
+    }
+
+    /// The saved notes a new chat is told: all chats, plus `folder`'s in a folder chat (empty without a store)
+    fn notes(&self, folder: Option<&Path>) -> String {
+        self.memory.as_ref().map(|m| m.section_for(folder)).unwrap_or_default()
+    }
+
+    /// The store, for the `memory_*` commands
+    pub(crate) fn memory(&self) -> Option<Arc<Memory>> {
+        self.memory.clone()
+    }
+
+    /// The scope a `memory_*` command names: all chats, or a work folder that passes rule 3 now (its real path)
+    pub(crate) fn memory_scope(&self, folder: Option<&str>) -> Result<Scope, CodexError> {
+        match folder {
+            None => Ok(Scope::All),
+            Some(path) => Ok(Scope::Folder(self.workspace()?.guard().folder(Path::new(path)).map_err(CodexError::FolderRefused)?)),
+        }
+    }
+
+    /// Cards wait `timeout` instead of [`CARD_TIMEOUT`] (tests)
+    #[cfg(test)]
+    fn with_card_timeout(mut self, timeout: Duration) -> Self {
+        self.card_timeout = timeout;
+        self
+    }
+
+    fn workspace(&self) -> Result<Arc<Workspace>, CodexError> {
+        self.workspace.clone().ok_or_else(no_folder_chats)
+    }
+
+    /// What a command notes when it comes in, for [`Chats::hub`]
+    pub fn epoch(&self) -> u64 {
+        self.closes.load(Ordering::SeqCst)
+    }
+
+    /// The lock that orders openings of the Codex thread `thread`
+    fn open_lock(&self, thread: &str) -> Arc<Mutex<()>> {
+        self.opens.lock().unwrap().entry(thread.to_owned()).or_default().clone()
+    }
+
+    /// The key the screen knows for `chat`: itself, or the chat a new thread stands in for (see [`Entry`])
+    fn key_of(&self, chat: &str) -> String {
+        let map = self.chats.lock().unwrap();
+        if map.contains_key(chat) {
+            return chat.to_owned();
+        }
+        map.iter().find(|(_, e)| *e.thread.lock().unwrap() == chat).map_or_else(|| chat.to_owned(), |(k, _)| k.clone())
+    }
+
+    /// The running hub, or a new one (the folder is checked first; nothing starts if it is not safe). `since` is
+    /// [`Chats::epoch`] when the command came in: after a close since then, it fails with `Closed` and starts nothing,
+    /// also when it waited for another start. Blocking: call it from a worker.
+    fn hub(&self, since: u64) -> Result<Arc<Hub>, CodexError> {
+        let _one = self.opening.lock().unwrap();
+        {
+            let slot = self.hub.lock().unwrap();
+            if self.epoch() != since {
+                return Err(CodexError::Closed);
+            }
+            if let Slot::Ready(hub) = &*slot
+                && hub.alive()
+            {
+                return Ok(hub.clone());
+            }
+        }
+        let folder = codex::app_folder(&self.folder)?;
+        let handle = Arc::new(StartHandle::default());
+        {
+            let mut slot = self.hub.lock().unwrap();
+            if self.epoch() != since {
+                return Err(CodexError::Closed); // closed while the folder was checked
+            }
+            *slot = Slot::Starting(handle.clone());
+        }
+        let started = Hub::open(&self.program, &folder, DEFAULT_TIMEOUT, &handle);
+        let mut slot = self.hub.lock().unwrap();
+        let ours = matches!(&*slot, Slot::Starting(h) if Arc::ptr_eq(h, &handle));
+        match started {
+            Ok(hub) if ours => {
+                let hub = Arc::new(hub);
+                *slot = Slot::Ready(hub.clone());
+                drop(slot);
+                // chats of the hub that stopped are not open any more: each is resumed when used. A folder chat runs in
+                // its own process, which this hub never had: it stays open (Tester #76)
+                for entry in self.chats.lock().unwrap().values().filter(|e| e.folder.is_none()) {
+                    entry.conv.lock().unwrap().take();
+                }
+                Ok(hub)
+            }
+            Ok(hub) => {
+                hub.close(); // closed while it started
+                Err(CodexError::Closed)
+            }
+            Err(e) => {
+                if ours {
+                    *slot = Slot::Empty;
+                }
+                Err(e)
+            }
+        }
+    }
+
+    fn entry(&self, chat: &str) -> Option<Arc<Entry>> {
+        self.chats.lock().unwrap().get(chat).cloned()
+    }
+
+    /// The chat's conversation, opened again (Codex resumed) if Codex stopped since. Only one of the hub of the
+    /// command's epoch (`since`): after a close since then it is `Closed`, even when a new hub has the chat open.
+    /// Blocking.
+    fn conversation(&self, entry: &Entry, since: u64) -> Result<Arc<Conversation>, CodexError> {
+        if let Some(conv) = entry.live_since(since)? {
+            return Ok(conv);
+        }
+        let thread = entry.thread.lock().unwrap().clone();
+        let lock = self.open_lock(&thread);
+        let _one = lock.lock().unwrap();
+        if let Some(conv) = entry.live_since(since)? {
+            return Ok(conv); // opened while this waited
+        }
+        if entry.folder.is_some() {
+            // its folder process stopped (or the chat was released): it is opened again from the record
+            let (chat, _) = self.start_folder(since, |ws, handle| ws.open_chat(&thread, entry.turn.clone(), DEFAULT_TIMEOUT, handle))?;
+            let map = self.chats.lock().unwrap(); // the lock a close takes to close every chat
+            if self.epoch() != since {
+                drop(map);
+                chat.close();
+                return Err(CodexError::Closed);
+            }
+            *entry.conv.lock().unwrap() = Some((chat.clone(), since));
+            return Ok(chat);
+        }
+        let hub = self.hub(since)?;
+        let conv = match hub.open_chat_in(&thread, entry.turn.clone(), DEFAULT_TIMEOUT) {
+            Ok((conv, _)) => conv,
+            // a new chat Codex never saved (no turn of it got a turn id, also when one was sent and Codex died before
+            // answering): a new thread stands in for it. A saved one is never replaced.
+            Err(CodexError::Missing | CodexError::NotOurs) if !entry.turn.saved() => {
+                let conv = hub.new_chat_in(entry.turn.clone(), DEFAULT_TIMEOUT, &self.notes(None))?;
+                *entry.thread.lock().unwrap() = conv.thread_id().to_owned();
+                conv
+            }
+            Err(e) => return Err(e),
+        };
+        let conv = Arc::new(conv);
+        *entry.conv.lock().unwrap() = Some((conv.clone(), since));
+        Ok(conv)
+    }
+
+    /// Stops Codex, if it runs, also one still starting (called when the window closes and when the app exits).
+    /// Every chat's conversation is closed first, so a turn that runs ends `closed`, not as if Codex died.
+    pub fn close(&self) {
+        let slot = {
+            let mut slot = self.hub.lock().unwrap();
+            self.closes.fetch_add(1, Ordering::SeqCst);
+            std::mem::replace(&mut *slot, Slot::Empty)
+        };
+        for start in self.folder_starts.lock().unwrap().drain(..) {
+            if let Some(start) = start.upgrade() {
+                start.cancel(); // a folder process still starting
+            }
+        }
+        for entry in self.chats.lock().unwrap().values() {
+            entry.expire_suggestions();
+            if let Some(approvals) = entry.approvals() {
+                approvals.close_all(Closed::Quit);
+                approvals.forget();
+            }
+            // a folder chat's process: its commands end first (`Proc::kill`)
+            if let Some((conv, _)) = entry.conv.lock().unwrap().take() {
+                conv.close();
+            }
+        }
+        match slot {
+            Slot::Ready(hub) => hub.close(),
+            Slot::Starting(start) => start.cancel(),
+            Slot::Empty => {}
+        }
+    }
+
+    /// Reserves the turn `label` in `entry` (idle → starting, or `busy`): `chat_send` does this when the command comes
+    /// in, before any worker, so a Stop or a release that comes while the chat is still being opened for it is decided
+    /// with the turn. A too long text reserves nothing.
+    fn reserve(entry: &Entry, label: u64, text: &str) -> Result<TurnGuard, CodexError> {
+        if text.len() > codex::MAX_TEXT_BYTES {
+            return Err(CodexError::TextTooLong);
+        }
+        entry.turn.begin(label, DEFAULT_TIMEOUT)
+    }
+
+    /// Runs the reserved `turn` in `entry`, for a command that came in at `since` (blocking)
+    #[cfg(test)]
+    fn run(&self, entry: &Entry, since: u64, turn: &TurnGuard, text: &str, on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
+        self.run_folder(entry, since, turn, 0, text, on_piece, |_| {}, |_| {}, |_| {}, || {})
+    }
+
+    /// [`Chats::run`] that also passes a folder chat's activity and cards on (`label`: the `chat_send` turn). Every
+    /// card of the turn that still waits when it ends is declined.
+    #[allow(clippy::too_many_arguments)]
+    fn run_folder(
+        &self,
+        entry: &Entry,
+        since: u64,
+        turn: &TurnGuard,
+        label: u64,
+        text: &str,
+        on_piece: impl FnMut(&Piece),
+        on_activity: impl FnMut(Activity),
+        mut on_context: impl FnMut(ContextUse),
+        mut on_card: impl FnMut(Card),
+        on_restart: impl FnOnce(),
+    ) -> Result<Vec<String>, CodexError> {
+        if self.epoch() != since {
+            return Err(CodexError::Closed); // came in before a close (checked again when its conversation is found)
+        }
+        let previous = entry.folder.as_ref().and_then(|_| entry.live());
+        let conv = self.conversation(entry, since)?;
+        let (Some(approvals), Some(ws)) = (entry.approvals(), self.workspace.as_ref()) else {
+            // S13: a text chat reports its turn's context use the moment Codex says it, while the turn is still ours
+            return conv.run_with(turn, text, on_piece, |msg| {
+                if let Some(c) = ContextUse::read(msg) {
+                    on_context(c);
+                }
+            });
+        };
+        if !previous.is_some_and(|old| Arc::ptr_eq(&old, &conv)) {
+            on_restart(); // the replacement can report its MCP state before this turn ends
+        }
+        // the turn's file changes by item id: an apply_patch approval shows the real diff of its item (rule 4)
+        let items: RefCell<HashMap<String, Value>> = RefCell::default();
+        let on_activity = RefCell::new(on_activity);
+        let on_context = RefCell::new(on_context);
+        let blocked = std::cell::Cell::new(0u32); // numbers the Blocked lines of this turn
+        let result = conv.run_full(
+            turn,
+            text,
+            on_piece,
+            |msg| {
+                let item = &msg["params"]["item"];
+                if item["type"] == "fileChange"
+                    && let Some(id) = item["id"].as_str()
+                {
+                    items.borrow_mut().insert(id.to_owned(), item.clone());
+                }
+                if let Some(activity) = Activity::read(msg) {
+                    (on_activity.borrow_mut())(activity);
+                }
+                if let Some(c) = ContextUse::read(msg) {
+                    (on_context.borrow_mut())(c); // S13: now, with this turn's number, not when the turn is over
+                }
+            },
+            |req, this_turn| {
+                if !this_turn || conv.turns().phase() == codex::Phase::Stopping {
+                    return conv.decline_request(req); // a request of another turn (one that ended), or after a Stop
+                }
+                let items = items.borrow();
+                let cx = Context { guard: ws.guard(), label, items: &items, reply: conv.replier() };
+                // a Stop of this turn is decided under the cards' lock: after it, no card is made or shown
+                let outcome = approvals.request(req, cx, |card| {
+                    conv.turns().hold(Instant::now() + self.card_timeout + CARD_GRACE);
+                    on_card(card.clone());
+                });
+                // rule 3 refused every path with no card: a Blocked line says which and why (S10 PR 4)
+                if let Outcome::Blocked(refused) = outcome {
+                    for r in refused {
+                        blocked.set(blocked.get() + 1);
+                        (on_activity.borrow_mut())(r.activity(format!("blocked-{}", blocked.get())));
+                    }
+                }
+            },
+        );
+        approvals.end_turn(label);
+        result
+    }
+
+    /// [`Chats::reserve`] and [`Chats::run`] at once
+    #[cfg(test)]
+    fn send(&self, entry: &Entry, since: u64, label: u64, text: &str, on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
+        let turn = Self::reserve(entry, label, text)?;
+        self.run(entry, since, &turn, text, on_piece)
+    }
+
+    /// Stop in `entry` for the turn `label` (`None`: whichever runs): also before its conversation is open for the
+    /// turn, and before the turn is reserved (see [`Turns`])
+    fn stop(&self, entry: &Entry, label: Option<u64>) {
+        entry.expire_suggestions(); // S11: Stop dismisses the notes Codex proposed
+        // then the cards of the turn it really stopped, and only those (Lead/Security/Tester #75): a late Stop of an
+        // older turn, or one for a turn that has not begun yet, closes no card
+        if let (Some(stopped), Some(approvals)) = (Conversation::stop_chat(&entry.turn, label), entry.approvals()) {
+            approvals.stop(stopped);
+        }
+    }
+}
+
+impl Chats {
+    fn release(&self, chat: &str) {
+        let Some(entry) = self.entry(chat) else { return };
+        let mut conv = entry.conv.lock().unwrap();
+        // idle → released, decided under the turn's lock (never while a turn has begun, also one still opening). A
+        // folder chat's process stops (its commands first); "Allow for this chat" ends with it.
+        if conv.as_ref().is_some_and(|(c, _)| c.release()) {
+            conv.take();
+            entry.expire_suggestions();
+            if let Some(approvals) = entry.approvals() {
+                approvals.close_all(Closed::Released);
+                approvals.forget();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,284 @@
+//! A chat's turns: the state a turn moves through, the guard that reserves it, and what Stop and steer see.
+
+use super::*;
+
+/// One piece of an answer as it streams in. `item` changes when Codex starts a new message in the same turn.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Piece {
+    pub item: String,
+    pub text: String,
+}
+
+/// One chat's turn: the only place it moves, under one lock (S8, Engineering Lead and Security, #53):
+///
+/// ```text
+/// idle ──begin──▶ starting ──turn/start sent──▶ running ──Stop──▶ stopping ──Codex confirms──▶ idle
+///   │                │  └─Stop: never sent (stopped)              └─the deadline passes: the process is stopped
+///   └─release (idle only)──▶ released (no conversation; the next begin opens one again)
+/// ```
+///
+/// A hub's chat keeps one `Turns` for all the conversations it has (it is opened again after Codex restarts or a
+/// release), so a Stop that comes while the chat is still being opened, or a release while a turn begins, is decided
+/// under the same lock as the turn itself. Each turn has one deadline; Stop moves it, and the wait for the answer
+/// reads it every time, so a turn has one answer and one end. A private conversation has its own.
+#[derive(Default)]
+pub struct Turns {
+    pub(super) state: std::sync::Mutex<TurnState>,
+    /// Signalled whenever the state changes in a way a waiting steer or send cares about
+    pub(super) changed: Condvar,
+    /// S10: clean-ups still ending a stopped turn's commands; no turn begins until they are done, so a clean-up
+    /// never meets the next turn's commands (each one only ends the groups it listed when it began)
+    pub(super) cleaning: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// The phases of [`Turns`], for tests and docs
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Phase {
+    Idle,
+    /// Begun: the conversation may still be opening, and `turn/start` has not gone out
+    Starting,
+    Running,
+    /// Stop was asked; Codex has not confirmed the end yet
+    Stopping,
+}
+
+/// The state of [`Turns`]
+#[derive(Default)]
+pub(super) struct TurnState {
+    /// Turns begun so far
+    pub(super) count: u64,
+    /// Number of the turn that has begun, 0 when idle (one turn at a time)
+    pub(super) running: u64,
+    /// The caller's number for that turn ([`Conversation::send_turn`])
+    pub(super) label: u64,
+    /// `turn/start` went out for it
+    pub(super) sent: bool,
+    /// The turn's id, once Codex has given it
+    pub(super) id: Option<String>,
+    pub(super) stop_asked: bool,
+    /// The turn's one deadline (a Stop moves it)
+    pub(super) deadline: Option<Instant>,
+    /// The deadline passed: the turn is ending (a Stop after this changes nothing)
+    pub(super) ending: bool,
+    /// Serial of the conversation that may run turns now; 0 when none (released, closed)
+    pub(super) open: u64,
+    /// Codex has saved the chat: one of its turns got a turn id (a hub's new chat is saved from its first turn)
+    pub(super) saved: bool,
+    /// A chat-management RPC owns the idle chat until its result is known.
+    pub(super) changing: bool,
+    pub(super) retired: bool,
+    /// Steers Codex has shown, by client id (ids are unique in the app's life, see [`steer_client_id`], so this is
+    /// never cleared): how many agent messages of the turn had text before it
+    pub(super) shown: HashMap<String, usize>,
+    /// The highest label begun so far
+    pub(super) last_label: u64,
+    /// A Stop for a label that had not begun yet (it came in before its send): that turn begins stopped
+    pub(super) stop_upto: u64,
+    /// Where the running turn was sent (its process and thread), set with `sent`: a Stop interrupts through it
+    /// under this lock, whoever calls it, so a turn id that comes in just before the Stop is never missed
+    pub(super) route: Option<(Arc<Proc>, String)>,
+    /// S14: where the running turn's `turn/start` reads its model and effort, at the moment it goes out
+    /// ([`TurnGuard::set_pick`]); none: Codex keeps what the thread has
+    pub(super) pick: Option<PickSource>,
+}
+
+impl TurnState {
+    pub(super) fn phase(&self) -> Phase {
+        match (self.running, self.sent, self.stop_asked) {
+            (0, _, _) => Phase::Idle,
+            (_, _, true) => Phase::Stopping,
+            (_, false, false) => Phase::Starting,
+            (_, true, false) => Phase::Running,
+        }
+    }
+}
+
+impl Turns {
+    /// idle → starting: the turn `label` begins now (its deadline is `timeout` from now), or `Busy`
+    pub fn begin(self: &Arc<Self>, label: u64, timeout: Duration) -> Result<TurnGuard, CodexError> {
+        let mut t = self.state.lock().unwrap();
+        if t.retired {
+            return Err(CodexError::Missing);
+        }
+        if t.running != 0 || t.changing || self.cleaning.load(SeqCst) != 0 {
+            // also while stopping (Codex would steer a turn/start into the old turn) and while the stopped turn's
+            // commands are still being ended
+            return Err(CodexError::Busy);
+        }
+        t.count += 1;
+        t.running = t.count;
+        t.label = label;
+        t.last_label = t.last_label.max(label);
+        t.sent = false;
+        t.id = None;
+        t.route = None;
+        t.pick = None;
+        // a Stop for this turn came in before it began: it begins stopped and nothing is sent
+        t.stop_asked = label != 0 && label <= t.stop_upto;
+        t.ending = false;
+        t.deadline = Some(Instant::now() + timeout);
+        Ok(TurnGuard { turns: self.clone(), number: t.count })
+    }
+
+    pub(crate) fn change(&self) -> Result<ChatChange<'_>, CodexError> {
+        let mut t = self.state.lock().unwrap();
+        if t.running != 0 || t.changing || self.cleaning.load(SeqCst) != 0 {
+            return Err(CodexError::Busy);
+        }
+        if t.retired || !t.saved {
+            return Err(CodexError::Missing);
+        }
+        t.changing = true;
+        Ok(ChatChange(self))
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.state.lock().unwrap().phase()
+    }
+
+    /// Codex has saved this chat (see [`TurnState::saved`])
+    pub fn saved(&self) -> bool {
+        self.state.lock().unwrap().saved
+    }
+
+    /// S10: a card waits for the owner until `until`: the running turn's deadline moves there if it is sooner (a
+    /// turn's own timeout never ends it while a card is open). Nothing once it is stopping or ending.
+    pub fn hold(&self, until: Instant) {
+        let mut t = self.state.lock().unwrap();
+        if t.running != 0 && !t.stop_asked && !t.ending {
+            t.deadline = t.deadline.map(|d| d.max(until));
+        }
+    }
+
+    /// For a chat known to be saved (it was in the list)
+    pub fn mark_saved(&self) {
+        self.state.lock().unwrap().saved = true;
+    }
+
+    /// Stop the turn `label` (`None`: whichever runs): starting → stopping (the turn is never sent) or running →
+    /// stopping (Codex is told at once if it gave the turn id, through the turn's own route; else the send interrupts
+    /// as soon as the id comes). A label that has not begun yet is kept: that turn begins stopped (a Stop that came
+    /// in before its send). The deadline moves to `wait` from now: later only (a hub's chat waits for Codex), or to
+    /// exactly that (a private conversation closes sooner). Nothing for a turn that ended, already stopping, or ending.
+    /// Returns the label of the turn this Stop stopped now, if any (not one that has not begun yet: nothing of it
+    /// waits for the owner).
+    pub(super) fn stop(&self, label: Option<u64>, wait: Duration, later_only: bool) -> Option<u64> {
+        let mut t = self.state.lock().unwrap();
+        if let Some(l) = label
+            && l > t.last_label
+        {
+            t.stop_upto = t.stop_upto.max(l); // not begun yet
+            return None;
+        }
+        if t.running == 0 || label.is_some_and(|l| l != t.label) || t.stop_asked || t.ending {
+            return None;
+        }
+        let stopped = t.label;
+        t.stop_asked = true;
+        let at = Instant::now() + wait;
+        t.deadline = Some(match t.deadline {
+            Some(d) if later_only => d.max(at),
+            _ => at,
+        });
+        if let (Some(id), Some((proc, thread))) = (&t.id, &t.route) {
+            interrupt_on(proc, thread, id); // the id of this very turn: read under the same lock
+        }
+        if let Some((proc, _)) = &t.route {
+            // S10: Codex goes on running a command after turn/interrupt: this turn's commands, listed now
+            self.end_commands(proc);
+        }
+        drop(t);
+        self.changed.notify_all();
+        Some(stopped)
+    }
+
+    /// S10: ends the commands a folder process runs now, on a thread of their own. Called under the state lock
+    /// while this turn runs (or as it ends), so the groups listed are this turn's; [`Turns::begin`] waits for it.
+    pub(super) fn end_commands(&self, proc: &Proc) {
+        let groups = proc.pause_and_term(); // Codex is paused only while they are listed and sent SIGTERM
+        if groups.is_empty() {
+            return;
+        }
+        let cleaning = self.cleaning.clone();
+        cleaning.fetch_add(1, SeqCst);
+        std::thread::spawn(move || {
+            crate::workspace::finish_groups(&groups);
+            cleaning.fetch_sub(1, SeqCst);
+        });
+    }
+
+    /// The running turn's deadline, or `None` once it has passed (then the turn is ending: a Stop after this
+    /// changes nothing). Decided under the lock, so a Stop and the deadline never both win.
+    pub(super) fn until(&self) -> Option<Instant> {
+        let mut t = self.state.lock().unwrap();
+        if t.ending {
+            return None;
+        }
+        match t.deadline {
+            Some(d) if Instant::now() < d => Some(d),
+            _ => {
+                t.ending = true;
+                None
+            }
+        }
+    }
+}
+
+pub(crate) struct ChatChange<'a>(pub(super) &'a Turns);
+
+impl ChatChange<'_> {
+    pub(crate) fn retire(&self) {
+        self.0.state.lock().unwrap().retired = true;
+    }
+}
+
+impl Drop for ChatChange<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().changing = false;
+    }
+}
+
+/// What gives a turn its model and effort: asked once, right before `turn/start` goes out, so a list that changed while
+/// the chat was being opened again (resumed) is the list that decides (S14, Tester #105)
+pub type PickSource = Arc<dyn Fn() -> Option<crate::codex::models::Pick> + Send + Sync>;
+
+/// The turn that has begun ([`Turns::begin`]); dropping it ends the turn (idle again), however it ended.
+pub struct TurnGuard {
+    pub(super) turns: Arc<Turns>,
+    pub(super) number: u64,
+}
+
+impl TurnGuard {
+    /// S14: where this turn's `turn/start` reads its model and effort. Set before the turn runs ([`Conversation::run`]);
+    /// a turn that already sent keeps what it started with.
+    pub fn set_pick(&self, source: PickSource) {
+        let mut t = self.turns.state.lock().unwrap();
+        if t.running == self.number && !t.sent {
+            t.pick = Some(source);
+        }
+    }
+}
+
+impl Drop for TurnGuard {
+    fn drop(&mut self) {
+        if let Ok(mut t) = self.turns.state.lock()
+            && t.running == self.number
+        {
+            if t.stop_asked
+                && let Some((proc, _)) = t.route.take()
+            {
+                // a command Codex started after the Stop was sent, before it took the interrupt
+                self.turns.end_commands(&proc);
+            }
+            t.running = 0;
+            t.sent = false;
+            t.id = None;
+            t.route = None;
+            t.pick = None;
+            t.stop_asked = false;
+            t.ending = false;
+            t.deadline = None;
+        }
+        self.turns.changed.notify_all();
+    }
+}

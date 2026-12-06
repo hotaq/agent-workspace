@@ -1,0 +1,149 @@
+//! What a folder turn did, as plain text.
+
+use super::*;
+
+// ---- activity ----
+
+/// Longest text of one activity field we pass on (bytes); longer text ends with "…"
+pub const MAX_ACTIVITY_TEXT: usize = 64 * 1024;
+
+/// One thing a folder chat's turn did, for the screen: plain text only (escape sequences and control characters
+/// removed, long text cut)
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Activity {
+    /// Codex's item id (the turn id for a diff)
+    pub item: String,
+    /// `command`, `fileChange`, `webSearch`, `mcpToolCall` or `diff`
+    pub kind: &'static str,
+    /// `started`, `output` (a piece of command output), `completed` or `updated` (the turn's diff)
+    pub phase: &'static str,
+    /// Codex's status (`inProgress`, `completed`, `failed`, `declined`), when it gives one
+    pub status: Option<String>,
+    pub detail: Value,
+}
+
+/// `text` without terminal escape sequences (CSI, OSC and other ESC sequences), control characters other than
+/// newline and tab, or bidirectional controls, cut at [`MAX_ACTIVITY_TEXT`]
+pub fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().min(MAX_ACTIVITY_TEXT));
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.next() {
+                Some('[') => {
+                    // CSI: parameters and intermediates, then one final byte @..~
+                    while let Some(&n) = chars.peek() {
+                        chars.next();
+                        if ('@'..='~').contains(&n) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | '_' | '^') => {
+                    // OSC / DCS / APC / PM: up to BEL or ST (ESC \)
+                    while let Some(n) = chars.next() {
+                        if n == '\u{7}' || (n == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\u{9b}' => {
+                for n in chars.by_ref() {
+                    if ('@'..='~').contains(&n) {
+                        break;
+                    }
+                }
+            }
+            '\n' | '\t' => out.push(c),
+            // bidirectional overrides, embeddings, isolates and marks: they can make text read in another order
+            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}' => {}
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+        if out.len() >= MAX_ACTIVITY_TEXT {
+            let mut cut = MAX_ACTIVITY_TEXT;
+            while !out.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            out.truncate(cut);
+            out.push('…');
+            break;
+        }
+    }
+    out
+}
+
+/// [`plain`] of the end of `text`, and whether it was cut: a long command output keeps its last
+/// [`MAX_ACTIVITY_TEXT`] (from a line start when one is near). The flag says so, not a mark in the text, as an output
+/// may start with "…" itself (Tester #76: the end of an output is what you read)
+pub fn plain_tail(text: &str) -> (String, bool) {
+    if text.len() <= MAX_ACTIVITY_TEXT {
+        return (plain(text), false);
+    }
+    let mut at = text.len() - MAX_ACTIVITY_TEXT + 1;
+    while !text.is_char_boundary(at) {
+        at += 1;
+    }
+    let tail = &text[at..];
+    let tail = tail.find('\n').filter(|&n| n < 4096).map_or(tail, |n| &tail[n + 1..]);
+    (plain(tail), true)
+}
+
+pub(super) fn text_of(v: &Value) -> Value {
+    v.as_str().map_or(Value::Null, |s| json!(plain(s)))
+}
+
+impl Activity {
+    /// The activity in one notification [`Conversation::run_with`] passed on, or `None`
+    pub fn read(msg: &Value) -> Option<Self> {
+        let p = &msg["params"];
+        let method = msg["method"].as_str()?;
+        if method == "item/commandExecution/outputDelta" {
+            return Some(Self { item: p["itemId"].as_str()?.into(), kind: "command", phase: "output", status: None, detail: json!({ "delta": text_of(&p["delta"]) }) });
+        }
+        if method == "turn/diff/updated" {
+            return Some(Self { item: p["turnId"].as_str()?.into(), kind: "diff", phase: "updated", status: None, detail: json!({ "diff": text_of(&p["diff"]) }) });
+        }
+        let phase = match method {
+            "item/started" => "started",
+            "item/completed" => "completed",
+            _ => return None,
+        };
+        let it = &p["item"];
+        let (kind, detail) = match it["type"].as_str()? {
+            "commandExecution" => {
+                // `outputCut`: `output` is only the end of it (the screen joins it to the pieces it streamed)
+                let (output, cut) = it["aggregatedOutput"].as_str().map_or((Value::Null, false), |s| {
+                    let (tail, cut) = plain_tail(s);
+                    (json!(tail), cut)
+                });
+                ("command", json!({ "command": text_of(&it["command"]), "cwd": text_of(&it["cwd"]), "exitCode": it["exitCode"], "durationMs": it["durationMs"], "output": output, "outputCut": cut }))
+            }
+            "fileChange" => {
+                let changes: Vec<Value> = it["changes"].as_array().into_iter().flatten()
+                    .map(|c| json!({ "path": text_of(&c["path"]), "kind": c["kind"]["type"].as_str().map(plain), "diff": text_of(&c["diff"]) }))
+                    .collect();
+                ("fileChange", json!({ "changes": changes }))
+            }
+            "webSearch" => {
+                // `results` comes only from a standalone search (Codex 0.169.0 schema: optional, often null); the
+                // `action` says what was done: search, openPage or findInPage (with its URL)
+                let results = it["results"].as_array().map(|all| {
+                    all.iter().map(|r| json!({ "title": text_of(&r["title"]), "url": text_of(&r["url"]) })).collect::<Vec<Value>>()
+                });
+                let a = &it["action"];
+                let action = if a.is_object() { json!({ "type": text_of(&a["type"]), "url": text_of(&a["url"]), "pattern": text_of(&a["pattern"]) }) } else { Value::Null };
+                ("webSearch", json!({ "query": text_of(&it["query"]), "results": results, "action": action }))
+            }
+            "mcpToolCall" => {
+                let result: Vec<Value> = it["result"]["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "text").map(|c| text_of(&c["text"])).collect();
+                let arguments = if it["arguments"].is_null() { Value::Null } else { json!(plain(&it["arguments"].to_string())) };
+                ("mcpToolCall", json!({ "server": text_of(&it["server"]), "tool": text_of(&it["tool"]), "arguments": arguments, "result": result, "error": text_of(&it["error"]["message"]) }))
+            }
+            _ => return None,
+        };
+        Some(Self { item: it["id"].as_str()?.into(), kind, phase, status: it["status"].as_str().map(plain), detail })
+    }
+}

@@ -1,0 +1,215 @@
+//! What the commands and events carry to the screen (all plain data, no text from Codex) and the errors it is told.
+
+use super::*;
+
+/// One step of a folder chat's turn (`chat://activity`)
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ActivityPayload {
+    pub chat: String,
+    pub turn: u64,
+    #[serde(flatten)]
+    pub activity: Activity,
+}
+
+/// A card that closed without the owner's answer (`chat://approval-closed`)
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ClosedPayload {
+    pub chat: String,
+    pub turn: u64,
+    pub nonce: String,
+    pub reason: &'static str,
+}
+
+/// One saved folder chat (`chat_folders`)
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct FolderChatInfo {
+    #[serde(flatten)]
+    pub info: ChatInfo,
+    pub folder: String,
+}
+
+/// `chat_folders`: the app's saved folder chats, newest first. `partial` when listing stopped at its time limit
+/// before every recorded chat was looked for (the screen says some may be missing).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct FolderList {
+    pub chats: Vec<FolderChatInfo>,
+    pub partial: bool,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct PiecePayload {
+    pub chat: String,
+    pub turn: u64,
+    /// Changes when Codex starts another message in the same turn
+    pub item: String,
+    pub text: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct DonePayload {
+    pub chat: String,
+    pub turn: u64,
+    pub text: String,
+    pub parts: Vec<String>,
+}
+
+/// `chat://context`: how much of the model's context the chat uses (S13), sent when Codex reports it during turn
+/// `turn`, so it can come before the turn ends. The screen shows nothing while `window` is absent. Numbers only: no
+/// text from Codex.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ContextPayload {
+    pub chat: String,
+    pub turn: u64,
+    pub used: u64,
+    pub window: Option<u64>,
+}
+
+/// `chat://suggestion`: one note Codex proposes for the chat's own scope (S11). `folder` is a folder chat's folder
+/// name for the card's title; absent in a text-only chat (all chats).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct SuggestionPayload {
+    pub chat: String,
+    pub turn: u64,
+    #[serde(rename = "suggestionId")]
+    pub suggestion_id: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// An open suggestion of one chat
+pub(super) struct Suggested {
+    pub(super) id: String,
+    pub(super) text: String,
+}
+
+/// A chat's open suggestions, and how many times they all expired: a turn offers its notes only if none expired
+/// since it began, decided under this one lock (Tester #93: a Stop or a release while the turn ends)
+#[derive(Default)]
+pub(super) struct Open {
+    pub(super) list: Vec<Suggested>,
+    pub(super) expiries: u64,
+}
+
+/// The result of `chat_send`: `parts` are the turn's agent messages in order (more than one after
+/// a steer); `text` is the last one, as before S7.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Answer {
+    pub turn: u64,
+    pub text: String,
+    pub parts: Vec<String>,
+}
+
+impl Answer {
+    pub(super) fn new(turn: u64, parts: Vec<String>) -> Self {
+        Self { turn, text: parts.last().cloned().unwrap_or_default(), parts }
+    }
+}
+
+/// The result of `chat_steer`: the `chat_send` turn the steer joined, and how many of that turn's `parts`
+/// come before it (where the screen shows the steer, whatever order the pieces arrived in)
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Steered {
+    pub turn: u64,
+    pub after: usize,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct NewChat {
+    pub chat: String,
+    /// A folder chat's folder (its real path)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// `chat_approve`: what the answer granted (`null` for a decline)
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Approved {
+    pub granted: Option<crate::workspace::approvals::Granted>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ChatPage {
+    pub chats: Vec<ChatInfo>,
+    pub next: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Opened {
+    pub chat: String,
+    /// Already open here: `turns` is empty, the screen has them
+    pub loaded: bool,
+    pub turns: Vec<HistoryTurn>,
+    /// The last turn number this chat gave a `chat_send` in this run (the screen numbers on from it)
+    #[serde(rename = "lastTurn")]
+    pub last_turn: u64,
+    /// A folder chat's folder (its real path)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// `kind` is stable (see [`CodexError::kind`], plus `not_started`, `not_open`); `message` is for people and never
+/// holds Codex text.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ErrorPayload {
+    pub kind: &'static str,
+    pub message: String,
+    /// The `chat_send` turn this error ended; absent for other commands
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u64>,
+    /// The chat of an emitted error
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
+    /// `unsafe_folder`: the folder to clear
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// `folder_refused`: which rule refused it ([`FolderRefusal::code`]; the screen has the words)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<&'static str>,
+}
+
+impl From<&CodexError> for ErrorPayload {
+    fn from(e: &CodexError) -> Self {
+        let path = match e {
+            CodexError::UnsafeFolder(path) => Some(path.clone()),
+            _ => None,
+        };
+        let why = match e {
+            CodexError::FolderRefused(why) => Some(why.code()),
+            _ => None,
+        };
+        Self { kind: e.kind(), message: e.to_string(), turn: None, chat: None, path, why }
+    }
+}
+
+impl ErrorPayload {
+    pub(super) fn in_turn(mut self, turn: u64) -> Self {
+        self.turn = Some(turn);
+        self
+    }
+
+    pub(super) fn in_chat(mut self, chat: &str) -> Self {
+        self.chat = Some(chat.to_owned());
+        self
+    }
+}
+
+pub(super) fn suggestion_gone() -> ErrorPayload {
+    ErrorPayload { kind: "suggestion_gone", message: "this suggestion is no longer open".into(), turn: None, chat: None, path: None, why: None }
+}
+
+pub(super) fn not_open() -> ErrorPayload {
+    ErrorPayload { kind: "not_open", message: "open or start that chat first".into(), turn: None, chat: None, path: None, why: None }
+}
+
+pub(super) fn worker_failed() -> ErrorPayload {
+    ErrorPayload { kind: "internal", message: "the chat worker stopped unexpectedly".into(), turn: None, chat: None, path: None, why: None }
+}
+
+pub(super) fn not_waiting() -> ErrorPayload {
+    ErrorPayload { kind: "not_waiting", message: "that request no longer waits for an answer".into(), turn: None, chat: None, path: None, why: None }
+}
+
+pub(super) fn no_folder_chats() -> CodexError {
+    CodexError::Unsafe("folder chats are not available on this computer")
+}

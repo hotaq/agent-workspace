@@ -1,0 +1,2283 @@
+use super::*;
+use crate::testkit::{Fake, HubFake, SHORT, hub_seed_id};
+use std::sync::atomic::AtomicBool;
+
+/// The turn of a chat that is in the list (saved)
+fn saved_turns() -> Turns {
+    let t = Turns::default();
+    t.mark_saved();
+    t
+}
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
+use tauri::{Listener, Manager};
+
+type Events = Arc<Mutex<Vec<(&'static str, Value)>>>;
+
+fn invoke(webview: &tauri::WebviewWindow<MockRuntime>, cmd: &str, body: Value) -> Result<Value, Value> {
+    let request = tauri::webview::InvokeRequest {
+        cmd: cmd.into(),
+        callback: tauri::ipc::CallbackFn(0),
+        error: tauri::ipc::CallbackFn(1),
+        url: "tauri://localhost".parse().unwrap(),
+        body: tauri::ipc::InvokeBody::Json(body),
+        headers: Default::default(),
+        invoke_key: tauri::test::INVOKE_KEY.into(),
+    };
+    tauri::test::get_ipc_response(webview, request).map(|b| b.deserialize::<Value>().unwrap())
+}
+
+fn wait_for(events: &Events, what: impl Fn(&[(&'static str, Value)]) -> bool) {
+    let until = Instant::now() + SHORT;
+    while !what(&events.lock().unwrap()) {
+        assert!(Instant::now() < until, "timed out waiting for events: {:?}", events.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// An app with the chats folder in its own temp folder (removed on drop)
+struct TestApp {
+    app: tauri::App<MockRuntime>,
+    webview: tauri::WebviewWindow<MockRuntime>,
+    events: Events,
+    data: PathBuf,
+}
+
+impl TestApp {
+    fn new(program: &str) -> Self {
+        Self::build(|data| crate::app_in(mock_builder(), program, data.join("chats")))
+    }
+
+    /// With folder chats (S10): `hub` runs the text-only chats and the list, `folder` each folder chat; the work
+    /// folder is `<data>/project`
+    fn folder(hub: &str, folder: &str, card_timeout: Duration) -> Self {
+        Self::build(|data| {
+            std::fs::create_dir_all(data.join("project")).unwrap();
+            let ws = Workspace::for_tests(folder, data);
+            crate::app_with(mock_builder(), Chats::with_workspace(hub, data.join("chats"), Some(ws)).with_card_timeout(card_timeout))
+        })
+    }
+
+    /// [`TestApp::folder`] with the owner's saved notes in `<data>/memory` (S11)
+    fn folder_memory(hub: &str, folder: &str) -> Self {
+        Self::build(|data| {
+            std::fs::create_dir_all(data.join("project")).unwrap();
+            let ws = Workspace::for_tests(folder, data);
+            crate::app_with(mock_builder(), Chats::with_workspace(hub, data.join("chats"), Some(ws)).with_memory(Memory::at(data)))
+        })
+    }
+
+    fn project(&self) -> PathBuf {
+        std::fs::canonicalize(self.data.join("project")).unwrap()
+    }
+
+    fn build(make: impl FnOnce(&Path) -> tauri::Builder<MockRuntime>) -> Self {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let data = std::env::temp_dir().join(format!("aw-chats-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        std::fs::create_dir_all(&data).unwrap();
+        let app = make(&data).build(mock_context(noop_assets())).unwrap();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        let events: Events = Default::default();
+        for name in [PIECE, DONE, ERROR, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, SUGGESTION, CONTEXT] {
+            let events = events.clone();
+            app.listen_any(name, move |e| events.lock().unwrap().push((name, serde_json::from_str(e.payload()).unwrap())));
+        }
+        Self { app, webview, events, data }
+    }
+
+    fn call(&self, cmd: &str, body: Value) -> Result<Value, Value> {
+        invoke(&self.webview, cmd, body)
+    }
+
+    fn new_chat(&self) -> String {
+        self.call("chat_new", json!({})).unwrap()["chat"].as_str().unwrap().to_owned()
+    }
+
+    fn send_in_background(&self, chat: &str, text: &str) -> std::thread::JoinHandle<Result<Value, Value>> {
+        let (webview, body) = (self.webview.clone(), json!({ "chat": chat, "text": text }));
+        std::thread::spawn(move || invoke(&webview, "chat_send", body))
+    }
+}
+
+impl Drop for TestApp {
+    fn drop(&mut self) {
+        self.app.state::<Arc<Chats>>().close();
+        let _ = std::fs::remove_dir_all(&self.data);
+    }
+}
+
+#[test]
+fn manage_saved_text_chats_renames_archives_and_deletes() {
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let archived = t.new_chat();
+    t.call("chat_send", json!({ "chat": archived, "text": "Original title" })).unwrap();
+    assert_eq!(t.call("chat_rename", json!({ "chat": archived, "name": "  Renamed  " })).unwrap(), "Renamed");
+    assert_eq!(t.call("chat_list", json!({})).unwrap()["chats"][0]["title"], "Renamed");
+    t.call("chat_archive", json!({ "chat": archived })).unwrap();
+    fake.wait_for_method("thread/unsubscribe");
+    assert_eq!(t.call("chat_send", json!({ "chat": archived, "text": "gone" })).unwrap_err()["kind"], "not_open");
+    assert_eq!(t.call("chat_open", json!({ "chat": archived })).unwrap_err()["kind"], "not_ours");
+    assert_eq!(fake.store()[&archived]["name"], "Renamed");
+    assert_eq!(fake.store()[&archived]["archived"], true);
+    assert_eq!(t.call("chat_list", json!({ "archived": true })).unwrap()["chats"][0]["title"], "Renamed");
+    t.call("chat_unarchive", json!({ "chat": archived })).unwrap();
+    assert_eq!(t.call("chat_list", json!({ "archived": true })).unwrap()["chats"], json!([]));
+    t.call("chat_open", json!({ "chat": archived })).unwrap();
+    t.call("chat_archive", json!({ "chat": archived })).unwrap();
+    t.call("chat_delete", json!({ "chat": archived, "archived": true })).unwrap();
+    assert!(fake.store()[&archived].is_null());
+    let closed = hub_seed_id(0);
+    t.call("chat_delete", json!({ "chat": closed })).unwrap();
+    assert!(fake.store()[&closed].is_null());
+    assert_eq!(t.call("chat_list", json!({})).unwrap()["chats"], json!([]));
+}
+
+#[test]
+fn manage_rejects_unowned_bad_unsaved_and_busy_chats_before_the_rpc() {
+    let fake = HubFake::new("ok", (0, 1), &[]);
+    let t = TestApp::new(&fake.program());
+    let draft = t.new_chat();
+    assert_eq!(t.call("chat_delete", json!({ "chat": "../chat" })).unwrap_err()["kind"], "bad_id");
+    assert_eq!(t.call("chat_delete", json!({ "chat": hub_seed_id(0) })).unwrap_err()["kind"], "not_ours");
+    assert_eq!(t.call("chat_rename", json!({ "chat": draft, "name": " \n " })).unwrap_err()["kind"], "bad_title");
+    assert_eq!(t.call("chat_rename", json!({ "chat": draft, "name": "misleading\u{202e}name" })).unwrap_err()["kind"], "bad_title");
+    assert_eq!(t.call("chat_archive", json!({ "chat": draft })).unwrap_err()["kind"], "missing");
+    let running = t.send_in_background(&draft, "stay");
+    wait_for(&t.events, |events| events.iter().any(|(name, _)| *name == PIECE));
+    assert_eq!(t.call("chat_archive", json!({ "chat": draft })).unwrap_err()["kind"], "busy");
+    t.call("chat_stop", json!({ "chat": draft })).unwrap();
+    assert_eq!(running.join().unwrap().unwrap_err()["kind"], "stopped");
+    assert!(!fake.methods().iter().any(|m| matches!(m.as_str(), "thread/archive" | "thread/delete" | "thread/name/set")));
+}
+
+#[test]
+fn manage_folder_uses_its_open_process_and_keeps_record_on_rpc_failure() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let folder = crate::testkit::FolderFake::new("archive_error");
+    let t = TestApp::folder(&hub.program(), &folder.program(), SHORT);
+    let new = t.call("chat_new", json!({ "folder": t.project() })).unwrap();
+    let chat = new["chat"].as_str().unwrap();
+    t.call("chat_send", json!({ "chat": chat, "text": "hello" })).unwrap();
+    let data = t.data.join("data/folder-chats");
+    let record = data.join("record.json");
+    let original = std::fs::read(&record).unwrap();
+    assert_eq!(t.call("chat_archive", json!({ "chat": chat })).unwrap_err()["kind"], "rpc");
+    assert_eq!(std::fs::read(&record).unwrap(), original);
+    assert_eq!(t.call("chat_open", json!({ "chat": chat })).unwrap()["loaded"], false);
+    assert_eq!(folder.requests("thread/resume")[0]["threadId"], chat);
+    t.call("chat_delete", json!({ "chat": chat })).unwrap();
+    assert_eq!(folder.requests("thread/delete")[0]["threadId"], chat);
+    assert_eq!(folder.requests("thread/archive")[0]["threadId"], chat);
+    let saved: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    assert_eq!(saved["chats"], json!([]));
+    assert_eq!(std::fs::metadata(data).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(std::fs::metadata(record).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(t.call("chat_send", json!({ "chat": chat, "text": "gone" })).unwrap_err()["kind"], "not_open");
+    folder.assert_none_running();
+}
+
+#[test]
+fn manage_archived_folders_remain_owned_and_can_be_restored() {
+    let hub = HubFake::new("ok", (1, 1), &[]);
+    let folder = crate::testkit::FolderFake::new("ok");
+    let t = TestApp::folder(&hub.program(), &folder.program(), SHORT);
+    t.call("chat_list", json!({})).unwrap(); // seed the fake store
+    t.call("chat_close", json!({})).unwrap(); // the next hub loads the updated store
+    let (chat, foreign) = (hub_seed_id(0), hub_seed_id(1));
+    let mut store = hub.store();
+    for id in [&chat, &foreign] {
+        store[id]["cwd"] = json!(t.project());
+    }
+    store[&foreign]["archived"] = json!(true);
+    hub.set_store(&store);
+    let record = t.app.state::<Arc<Chats>>();
+    record.workspace().unwrap().record().add(&chat, &t.project()).unwrap();
+    t.call("chat_rename", json!({ "chat": chat, "name": "Work title" })).unwrap();
+    assert_eq!(t.call("chat_folders", json!({})).unwrap()["chats"][0]["title"], "Work title");
+    t.call("chat_archive", json!({ "chat": chat })).unwrap();
+    assert_eq!(t.call("chat_folders", json!({})).unwrap()["chats"], json!([]));
+    let rows = t.call("chat_folders", json!({ "archived": true })).unwrap()["chats"].as_array().unwrap().clone();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["chat"], chat);
+    assert_eq!(t.call("chat_unarchive", json!({ "chat": foreign })).unwrap_err()["kind"], "not_ours");
+    t.call("chat_unarchive", json!({ "chat": chat })).unwrap();
+    assert_eq!(t.call("chat_folders", json!({})).unwrap()["chats"][0]["chat"], chat);
+
+    let ws = record.workspace().unwrap();
+    // The archive applied in Codex, but its local record still says active.
+    t.call("chat_close", json!({})).unwrap();
+    let mut store = hub.store();
+    store[&chat]["archived"] = json!(true);
+    hub.set_store(&store);
+    assert_eq!(ws.record().location(&chat).unwrap().map(|(_, archived)| archived), Some(false));
+    assert_eq!(t.call("chat_folders", json!({})).unwrap()["chats"], json!([]));
+    assert_eq!(t.call("chat_folders", json!({ "archived": true })).unwrap()["chats"][0]["chat"], chat);
+    t.call("chat_unarchive", json!({ "chat": chat })).unwrap();
+
+    // A lost Unarchive reply leaves the reverse mismatch. The active chat still opens.
+    ws.record().change_after(&chat, Some(true), || Ok(())).unwrap();
+    assert_eq!(t.call("chat_folders", json!({ "archived": true })).unwrap()["chats"], json!([]));
+    assert_eq!(t.call("chat_folders", json!({})).unwrap()["chats"][0]["chat"], chat);
+    assert_eq!(t.call("chat_open", json!({ "chat": chat })).unwrap()["folder"], json!(t.project()));
+}
+
+#[test]
+fn manage_text_chats_even_with_a_corrupt_folder_record() {
+    use std::os::unix::fs::PermissionsExt;
+    let hub = HubFake::new("ok", (2, 0), &[]);
+    let folder = crate::testkit::FolderFake::new("ok");
+    let t = TestApp::folder(&hub.program(), &folder.program(), SHORT);
+    let state = t.app.state::<Arc<Chats>>();
+    state.workspace().unwrap().record().chats().unwrap();
+    let record = t.data.join("data/folder-chats/record.json");
+    std::fs::write(&record, "broken").unwrap();
+    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o600)).unwrap();
+    t.call("chat_rename", json!({ "chat": hub_seed_id(0), "name": "Still ours" })).unwrap();
+    t.call("chat_open", json!({ "chat": hub_seed_id(0) })).unwrap();
+    t.call("chat_archive", json!({ "chat": hub_seed_id(0) })).unwrap();
+    t.call("chat_delete", json!({ "chat": hub_seed_id(1) })).unwrap();
+    assert_eq!(std::fs::read_to_string(record).unwrap(), "broken");
+}
+
+#[test]
+fn manage_archive_releases_the_live_folder_process() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let folder = crate::testkit::FolderFake::new("ok");
+    let t = TestApp::folder(&hub.program(), &folder.program(), SHORT);
+    let new = t.call("chat_new", json!({ "folder": t.project() })).unwrap();
+    let chat = new["chat"].as_str().unwrap();
+    t.call("chat_send", json!({ "chat": chat, "text": "hello" })).unwrap();
+    t.call("chat_archive", json!({ "chat": chat })).unwrap();
+    assert_eq!(folder.request("thread/archive")["threadId"], chat);
+    assert_eq!(t.call("chat_send", json!({ "chat": chat, "text": "gone" })).unwrap_err()["kind"], "not_open");
+    let state = t.app.state::<Arc<Chats>>();
+    assert_eq!(state.workspace().unwrap().record().location(chat).unwrap(), Some((t.project(), true)));
+    folder.assert_none_running();
+}
+
+#[test]
+fn two_chats_answer_at_once_and_every_event_names_its_chat() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    assert_eq!(t.call("chat_send", json!({ "chat": hub_seed_id(0), "text": "hi" })).unwrap_err()["kind"], "not_open");
+    let (a, b) = (t.new_chat(), t.new_chat());
+    let (sa, sb) = (t.send_in_background(&a, "question A"), t.send_in_background(&b, "question B"));
+    let (ra, rb) = (sa.join().unwrap().unwrap(), sb.join().unwrap().unwrap());
+    assert_eq!((ra["turn"].as_u64(), rb["turn"].as_u64()), (Some(1), Some(1)), "each chat numbers its own turns");
+    wait_for(&t.events, |e| e.iter().filter(|(n, _)| *n == DONE).count() == 2);
+    let seen = t.events.lock().unwrap().clone();
+    for (chat, answer) in [(&a, &ra), (&b, &rb)] {
+        // as a set: Tauri hands an event to a Rust listener later when another thread is emitting at that moment
+        // (listener.rs emit_filter try_lock), so this test listener may see two chats' pieces swapped
+        let mut mine: Vec<&str> = seen.iter().filter(|(n, p)| *n == PIECE && p["chat"] == **chat).map(|(_, p)| p["text"].as_str().unwrap().trim()).collect();
+        let mut want: Vec<&str> = answer["text"].as_str().unwrap().split(' ').collect();
+        mine.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(mine, want);
+        assert!(seen.iter().any(|(n, p)| *n == DONE && p["chat"] == **chat && p["turn"] == 1));
+    }
+    // both are saved now, newest first, titled by their first question
+    let page = t.call("chat_list", json!({})).unwrap();
+    let titles: Vec<&str> = page["chats"].as_array().unwrap().iter().map(|c| c["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["question B", "question A"]);
+    assert_eq!(page["next"], Value::Null);
+    assert_eq!(t.call("chat_close", json!({})), Ok(Value::Null));
+    fake.assert_no_process();
+}
+
+#[test]
+fn busy_stop_and_the_turn_after_stay_in_their_own_chat() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let (a, b) = (t.new_chat(), t.new_chat());
+    let slow = t.send_in_background(&a, "slow please");
+    wait_for(&t.events, |e| e.iter().any(|(n, p)| *n == PIECE && p["chat"] == a.as_str()));
+    let busy = t.call("chat_send", json!({ "chat": a, "text": "me too" })).unwrap_err();
+    assert_eq!((&busy["kind"], &busy["turn"]), (&json!("busy"), &json!(2)));
+    // the other chat answers meanwhile
+    assert_eq!(t.call("chat_send", json!({ "chat": b, "text": "in B" })).unwrap()["turn"], 1);
+    assert_eq!(t.call("chat_stop", json!({ "chat": a })), Ok(Value::Null));
+    let stopped = slow.join().unwrap().unwrap_err();
+    assert_eq!((&stopped["kind"], &stopped["turn"], &stopped["chat"]), (&json!("stopped"), &json!(1), &json!(a)));
+    assert_eq!(t.call("chat_send", json!({ "chat": a, "text": "again" })).unwrap()["turn"], 3);
+    let seen = t.events.lock().unwrap().clone();
+    let errors: Vec<_> = seen.iter().filter(|(n, _)| *n == ERROR).map(|(_, p)| (p["kind"].clone(), p["chat"].clone())).collect();
+    assert_eq!(errors, [(json!("stopped"), json!(a))], "busy is only returned; stop is emitted in its chat");
+}
+
+#[test]
+fn a_chats_folder_that_is_not_empty_stops_before_codex_starts() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let folder = t.data.join("chats");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("left-over.txt"), "x").unwrap();
+    for (cmd, body) in [("chat_new", json!({})), ("chat_list", json!({})), ("chat_open", json!({ "chat": hub_seed_id(0) }))] {
+        let err = t.call(cmd, body).unwrap_err();
+        assert_eq!(err["kind"], "unsafe_folder", "{cmd}");
+        let real = std::fs::canonicalize(&folder).unwrap();
+        assert_eq!(err["path"], real.to_string_lossy().as_ref());
+        assert!(err["message"].as_str().unwrap().contains("move the files"));
+    }
+    assert!(fake.methods().is_empty(), "no thread/* (nor anything else) was sent: {:?}", fake.methods());
+}
+
+#[test]
+fn opening_saved_chats_checks_the_id_and_who_owns_it() {
+    let fake = HubFake::new("ok", (120, 2), &[]);
+    let t = TestApp::new(&fake.program());
+    let oldest = hub_seed_id(0);
+    let opened = t.call("chat_open", json!({ "chat": oldest })).unwrap();
+    assert_eq!(opened["loaded"], false);
+    assert_eq!(opened["turns"][0]["items"], json!([{ "kind": "user", "text": "seeded question 0" }, { "kind": "answer", "text": "seeded answer 0" }]));
+    assert_eq!(t.call("chat_open", json!({ "chat": oldest })).unwrap()["loaded"], true, "open already: the screen has its turns");
+    assert_eq!(t.call("chat_send", json!({ "chat": oldest, "text": "and now?" })).unwrap()["turn"], 1);
+    assert_eq!(t.call("chat_open", json!({ "chat": hub_seed_id(121) })).unwrap_err()["kind"], "not_ours");
+    assert_eq!(t.call("chat_open", json!({ "chat": "../../etc/passwd" })).unwrap_err()["kind"], "bad_id");
+    assert_eq!(fake.methods().iter().filter(|m| *m == "thread/resume").count(), 1);
+    // a chat the screen never opened cannot be sent to, steered or stopped
+    let cli = hub_seed_id(120);
+    assert_eq!(t.call("chat_send", json!({ "chat": cli, "text": "x" })).unwrap_err()["kind"], "not_open");
+    assert_eq!(t.call("chat_steer", json!({ "chat": cli, "text": "x", "turn": 1 })).unwrap_err()["kind"], "not_open");
+    assert_eq!(t.call("chat_stop", json!({ "chat": cli })).unwrap_err()["kind"], "not_open");
+}
+
+#[test]
+fn after_codex_dies_the_next_send_starts_it_again_and_the_chat_goes_on() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let (a, fresh) = (t.new_chat(), t.new_chat());
+    assert!(t.call("chat_send", json!({ "chat": a, "text": "first" })).is_ok());
+    let died = t.call("chat_send", json!({ "chat": a, "text": "crash now" })).unwrap_err();
+    assert_eq!((&died["kind"], &died["turn"]), (&json!("process_died"), &json!(2)));
+    wait_for(&t.events, |e| e.iter().any(|(n, p)| *n == ERROR && p["kind"] == "process_died" && p["chat"] == a.as_str()));
+    // the next send restarts Codex and resumes the chat first
+    assert_eq!(t.call("chat_send", json!({ "chat": a, "text": "after the restart" })).unwrap()["turn"], 3);
+    assert_eq!(fake.methods().iter().filter(|m| *m == "initialize").count(), 2);
+    // a new chat that had no message (Codex never saved it) still works, under the id the screen knows
+    assert!(t.call("chat_send", json!({ "chat": fresh, "text": "hello from the fresh one" })).is_ok());
+    let page = t.call("chat_list", json!({})).unwrap();
+    let ids: Vec<&str> = page["chats"].as_array().unwrap().iter().map(|c| c["chat"].as_str().unwrap()).collect();
+    assert_eq!(ids, [fresh.as_str(), a.as_str()]);
+    fake.assert_no_process_but_one();
+}
+
+#[test]
+fn chat_steer_joins_the_running_send_of_its_chat_only() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let (a, b) = (t.new_chat(), t.new_chat());
+    assert_eq!(t.call("chat_steer", json!({ "chat": a, "text": "hi", "turn": 1 })).unwrap_err()["kind"], "not_running");
+    let slow = t.send_in_background(&a, "slow please");
+    wait_for(&t.events, |e| e.iter().any(|(n, p)| *n == PIECE && p["chat"] == a.as_str()));
+    assert_eq!(t.call("chat_steer", json!({ "chat": b, "text": "wrong chat", "turn": 1 })).unwrap_err()["kind"], "not_running");
+    assert_eq!(t.call("chat_steer", json!({ "chat": a, "text": "go left", "turn": 2 })).unwrap_err()["kind"], "not_running");
+    let steered = t.call("chat_steer", json!({ "chat": a, "text": "go left", "turn": 1 })).unwrap();
+    assert_eq!(steered, json!({ "turn": 1, "after": 1 }));
+    let answer = slow.join().unwrap().unwrap();
+    assert_eq!(answer["parts"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn release_tells_codex_and_the_chat_opens_again_later() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let a = t.new_chat();
+    assert!(t.call("chat_send", json!({ "chat": a, "text": "keep me" })).is_ok());
+    assert_eq!(t.call("chat_release", json!({ "chat": a })), Ok(Value::Null));
+    fake.wait_for_method("thread/unsubscribe");
+    let opened = t.call("chat_open", json!({ "chat": a })).unwrap();
+    assert_eq!((opened["loaded"].clone(), opened["turns"].as_array().unwrap().len()), (json!(false), 1));
+    assert_eq!(opened["lastTurn"], 1, "the screen numbers on from the chat's last turn");
+    assert_eq!(t.call("chat_send", json!({ "chat": a, "text": "still here" })).unwrap()["turn"], 2);
+}
+
+#[test]
+fn close_while_starting_stops_the_process() {
+    // the S4 fake: its config has one MCP server, so a start runs Codex twice
+    let fake = Fake::new("slow_start");
+    let t = TestApp::new(&fake.program());
+    let starting = {
+        let webview = t.webview.clone();
+        std::thread::spawn(move || invoke(&webview, "chat_new", json!({})))
+    };
+    fake.wait_started();
+    assert_eq!(t.call("chat_close", json!({})), Ok(Value::Null));
+    assert_eq!(fake.running(), 0, "close returned with the starting process alive");
+    assert_eq!(starting.join().unwrap().unwrap_err()["kind"], "closed");
+    // and during the restart after the MCP check
+    let starting = {
+        let webview = t.webview.clone();
+        std::thread::spawn(move || invoke(&webview, "chat_new", json!({})))
+    };
+    fake.wait_until(|| fake.start_count() == 3);
+    t.app.state::<Arc<Chats>>().close();
+    assert_eq!(fake.running(), 0);
+    assert_eq!(starting.join().unwrap().unwrap_err()["kind"], "closed");
+    assert_eq!(fake.started().len(), 3, "a process was started after close");
+}
+
+/// `Chats` on its own (no window), with its folder in a temp folder removed on drop
+struct Bare {
+    chats: Arc<Chats>,
+    data: PathBuf,
+}
+impl Bare {
+    fn new(fake: &HubFake) -> Self {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let data = std::env::temp_dir().join(format!("aw-bare-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        std::fs::create_dir_all(&data).unwrap();
+        Self { chats: Arc::new(Chats::new(&fake.program(), data.join("chats"))), data }
+    }
+}
+impl Drop for Bare {
+    fn drop(&mut self) {
+        self.chats.close();
+        let _ = std::fs::remove_dir_all(&self.data);
+    }
+}
+fn idle(chats: &Chats) -> bool {
+    matches!(*chats.hub.lock().unwrap(), Slot::Empty)
+}
+
+#[test]
+fn a_link_for_the_chats_folder_stops_every_command_before_codex_starts() {
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let target = t.data.join("elsewhere");
+    std::fs::DirBuilder::new().mode(0o700).create(&target).unwrap();
+    symlink(&target, t.data.join("chats")).unwrap();
+    for (cmd, body) in [("chat_new", json!({})), ("chat_list", json!({})), ("chat_open", json!({ "chat": hub_seed_id(0) }))] {
+        assert_eq!(t.call(cmd, body).unwrap_err()["kind"], "unsafe_folder", "{cmd}");
+    }
+    assert!(fake.methods().is_empty(), "Codex never started: {:?}", fake.methods());
+    fake.assert_no_process();
+}
+
+#[test]
+fn a_close_before_a_command_starts_codex_wins_also_for_a_command_that_waited() {
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let b = Bare::new(&fake);
+    // came in, then the window closed before its worker ran
+    let since = b.chats.epoch();
+    b.chats.close();
+    assert_eq!(b.chats.new_chat(since).unwrap_err().kind, "closed");
+    assert_eq!(b.chats.list(None, since).unwrap_err().kind, "closed");
+    assert_eq!(b.chats.open(&hub_seed_id(0), since).unwrap_err().kind, "closed");
+    // came in, waited behind another start, and the close came meanwhile
+    let since = b.chats.epoch();
+    let held = b.chats.opening.lock().unwrap();
+    let waiting = {
+        let chats = b.chats.clone();
+        std::thread::spawn(move || chats.new_chat(since).map(|n| n.chat))
+    };
+    std::thread::sleep(Duration::from_millis(50));
+    b.chats.close();
+    drop(held);
+    assert_eq!(waiting.join().unwrap().unwrap_err().kind, "closed");
+    assert!(idle(&b.chats));
+    assert!(fake.methods().is_empty(), "nothing started after the close: {:?}", fake.methods());
+    fake.assert_no_process();
+    // a command that comes in after the close starts Codex as usual
+    assert!(b.chats.new_chat(b.chats.epoch()).is_ok());
+}
+
+#[test]
+fn one_saved_chat_opened_many_times_at_once_is_resumed_once_and_still_answers() {
+    let fake = HubFake::new("ok", (2, 0), &[]);
+    let b = Bare::new(&fake);
+    let id = hub_seed_id(0);
+    // a key whose thread is the second seeded one (a chat that stands in for another): its id opens the same thread
+    b.chats.chats.lock().unwrap().insert("stand-in".into(), Entry::new(&hub_seed_id(1), None, Arc::new(saved_turns())));
+    let since = b.chats.epoch();
+    let opens: Vec<_> = [&id, &id, &id, &hub_seed_id(1), "stand-in", &id]
+        .into_iter()
+        .map(|c| {
+            let (chats, c) = (b.chats.clone(), c.to_owned());
+            std::thread::spawn(move || chats.open(&c, since))
+        })
+        .collect();
+    let opened: Vec<Opened> = opens.into_iter().map(|h| h.join().unwrap().unwrap()).collect();
+    assert_eq!(opened.iter().filter(|o| o.chat == id && !o.loaded).count(), 1, "{opened:?}");
+    assert_eq!(opened.iter().filter(|o| o.chat == "stand-in" && !o.loaded).count(), 1, "{opened:?}");
+    assert!(opened.iter().all(|o| o.chat == id || o.chat == "stand-in"), "an alias opens under the key the screen knows");
+    let resumes = fake.methods().iter().filter(|m| *m == "thread/resume").count();
+    assert_eq!(resumes, 2, "each thread resumed once");
+    for key in [id.as_str(), "stand-in"] {
+        let entry = b.chats.entry(key).unwrap();
+        let conv = b.chats.conversation(&entry, since).unwrap();
+        assert!(!conv.send_turn(1, "still here?", SHORT, |_| {}).unwrap().is_empty(), "{key} has its route");
+    }
+    assert!(b.chats.hub(since).unwrap().alive());
+}
+
+/// Starts `text` in `chat` on a worker, for a command that came in at `since`
+fn send_on(chats: &Arc<Chats>, chat: &str, since: u64, label: u64, text: &'static str, timeout: Duration) -> std::thread::JoinHandle<Result<Vec<String>, CodexError>> {
+    let (chats, chat) = (chats.clone(), chat.to_owned());
+    std::thread::spawn(move || {
+        let entry = chats.entry(&chat).unwrap();
+        let turn = entry.turn.begin(label, timeout)?;
+        chats.conversation(&entry, since).and_then(|c| c.run(&turn, text, |_| {}))
+    })
+}
+
+fn wait_running(chats: &Chats, keys: &[&str]) {
+    let until = Instant::now() + SHORT;
+    while !keys.iter().all(|k| chats.entry(k).unwrap().live().is_some_and(|c| c.running())) {
+        assert!(Instant::now() < until, "never started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(100)); // turn/start answered: the turns have ids
+}
+
+#[test]
+fn a_stop_stays_stopping_until_codex_confirms_and_no_turn_starts_in_that_chat_meanwhile() {
+    // Codex 0.169.0 goes on with a turn after thread/unsubscribe, and steers a turn/start into the active turn
+    // (the fake does both), so the chat must wait for Codex's own end of the turn (Security, #53)
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let b = Bare::new(&fake);
+    let since = b.chats.epoch();
+    let (a, other) = (b.chats.new_chat(since).unwrap().chat, b.chats.new_chat(since).unwrap().chat);
+    let (deaf, slow) = (send_on(&b.chats, &a, since, 1, "deaf to stop", SHORT), send_on(&b.chats, &other, since, 1, "slow answer", SHORT));
+    wait_running(&b.chats, &[&a, &other]);
+    let conv = |chat: &str| b.chats.entry(chat).unwrap().live().unwrap();
+    let starts = || fake.methods().iter().filter(|m| *m == "turn/start").count();
+    let stopped_at = Instant::now();
+    conv(&a).stop();
+    std::thread::sleep(Duration::from_millis(1_200));
+    assert!(!deaf.is_finished(), "reported before Codex confirmed");
+    assert!(conv(&a).running(), "still stopping");
+    let before = starts();
+    assert!(matches!(conv(&a).send_turn(2, "too soon", SHORT, |_| {}), Err(CodexError::Busy)), "no turn while stopping");
+    assert_eq!(starts(), before, "no turn/start went out (Codex would steer it into the old turn)");
+    assert!(matches!(deaf.join().unwrap(), Err(CodexError::Stopped)), "Codex confirmed: stopped");
+    assert!(stopped_at.elapsed() >= Duration::from_millis(1_400), "{:?}", stopped_at.elapsed());
+    // the process and the other chat went on; nothing was cut off or unsubscribed
+    assert!(b.chats.hub(since).unwrap().alive());
+    assert!(conv(&other).running(), "the other chat still answers");
+    assert!(!fake.methods().contains(&"thread/unsubscribe".to_owned()));
+    conv(&other).stop();
+    assert!(matches!(slow.join().unwrap(), Err(CodexError::Stopped)));
+    assert!(!send_on(&b.chats, &a, since, 3, "are you back?", SHORT).join().unwrap().unwrap().is_empty());
+    fake.assert_no_process_but_one();
+}
+
+#[test]
+fn a_stop_codex_never_confirms_stops_the_shared_process_after_the_wait_and_every_running_chat_sees_codex_die() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let b = Bare::new(&fake);
+    let since = b.chats.epoch();
+    let (a, other) = (b.chats.new_chat(since).unwrap().chat, b.chats.new_chat(since).unwrap().chat);
+    // a's own timeout comes first: the wait after Stop still runs to its end
+    let (numb, slow) = (send_on(&b.chats, &a, since, 1, "numb to stop", Duration::from_secs(1)), send_on(&b.chats, &other, since, 1, "slow answer", SHORT));
+    wait_running(&b.chats, &[&a, &other]);
+    let stopped_at = Instant::now();
+    b.chats.entry(&a).unwrap().live().unwrap().stop();
+    let numb = numb.join().unwrap();
+    assert!(matches!(numb, Err(CodexError::ProcessDied)), "never stopped, never a timeout: {numb:?}");
+    assert!(stopped_at.elapsed() >= Duration::from_millis(2_900), "waited for the full stop wait: {:?}", stopped_at.elapsed());
+    let slow = slow.join().unwrap();
+    assert!(matches!(slow, Err(CodexError::ProcessDied)), "the other chat sees Codex die too: {slow:?}");
+    fake.assert_no_process();
+    // the next use starts Codex again and resumes the chat
+    assert!(send_on(&b.chats, &a, since, 2, "again", SHORT).join().unwrap().is_ok());
+}
+
+#[test]
+fn a_request_codex_never_answers_stops_the_shared_process_and_every_chat_sees_codex_die() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let b = Bare::new(&fake);
+    let since = b.chats.epoch();
+    let (a, other) = (b.chats.new_chat(since).unwrap().chat, b.chats.new_chat(since).unwrap().chat);
+    let slow = send_on(&b.chats, &other, since, 1, "slow answer", SHORT);
+    wait_running(&b.chats, &[&other]);
+    let mute = send_on(&b.chats, &a, since, 1, "mute please", Duration::from_millis(600)).join().unwrap();
+    assert!(matches!(mute, Err(CodexError::ProcessDied)), "the chat that waited sees Codex die as the others do: {mute:?}");
+    let slow = slow.join().unwrap();
+    assert!(matches!(slow, Err(CodexError::ProcessDied)), "the other chat sees Codex die: {slow:?}");
+    fake.assert_no_process();
+    assert!(send_on(&b.chats, &other, since, 2, "again", SHORT).join().unwrap().is_ok());
+}
+
+#[test]
+fn a_send_from_before_a_close_never_goes_out_in_the_hub_opened_after_it() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let b = Bare::new(&fake);
+    let old = b.chats.epoch();
+    let a = b.chats.new_chat(old).unwrap().chat;
+    assert!(send_on(&b.chats, &a, old, 1, "saved", SHORT).join().unwrap().is_ok());
+    // a chat_send came in (epoch `old`); its worker has not run yet. The window closes, a new hub opens a.
+    b.chats.close();
+    let new = b.chats.epoch();
+    assert!(b.chats.open(&a, new).is_ok());
+    let entry = b.chats.entry(&a).unwrap();
+    assert!(entry.live().is_some(), "a is open in the new hub");
+    let starts = || fake.methods().iter().filter(|m| *m == "turn/start").count();
+    let before = starts();
+    // the old worker goes on now: both ways to its conversation refuse it
+    assert!(matches!(b.chats.conversation(&entry, old), Err(CodexError::Closed)));
+    assert_eq!(b.chats.open(&a, old).unwrap_err().kind, "closed");
+    assert!(matches!(send_on(&b.chats, &a, old, 2, "old text", SHORT).join().unwrap(), Err(CodexError::Closed)));
+    assert_eq!(starts(), before, "no turn/start from before the close");
+    // a send that came in after the close goes out
+    assert!(send_on(&b.chats, &a, new, 3, "new text", SHORT).join().unwrap().is_ok());
+}
+
+#[test]
+fn a_stop_while_the_chat_is_still_opening_for_the_send_is_kept_and_nothing_goes_to_codex() {
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let b = Bare::new(&fake);
+    let since = b.chats.epoch();
+    let id = hub_seed_id(0);
+    assert!(!b.chats.open(&id, since).unwrap().loaded);
+    b.chats.release(&id); // not open in Codex: the next send resumes it first
+    let entry = b.chats.entry(&id).unwrap();
+    let starts = || fake.methods().iter().filter(|m| *m == "turn/start").count();
+    // the send begins and waits to open the chat (another opening holds it)
+    let lock = b.chats.open_lock(&id);
+    let held = lock.lock().unwrap();
+    let send = {
+        let (chats, entry) = (b.chats.clone(), entry.clone());
+        std::thread::spawn(move || chats.send(&entry, since, 1, "slow answer", |_| {}))
+    };
+    let until = Instant::now() + SHORT;
+    while entry.turn.phase() != codex::Phase::Starting {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    b.chats.stop(&entry, Some(1)); // no conversation yet: the Stop is kept in the turn
+    assert_eq!(entry.turn.phase(), codex::Phase::Stopping);
+    drop(held);
+    assert!(matches!(send.join().unwrap(), Err(CodexError::NotSent)), "its own result: the screen puts the text back");
+    assert_eq!(starts(), 0, "the stopped turn never went to Codex");
+    assert_eq!(entry.turn.phase(), codex::Phase::Idle);
+    assert!(b.chats.hub(since).unwrap().alive());
+    assert!(b.chats.send(&entry, since, 2, "now", |_| {}).is_ok());
+}
+
+#[test]
+fn a_release_while_a_turn_begins_waits_its_turn_and_never_cuts_it() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let b = Bare::new(&fake);
+    let since = b.chats.epoch();
+    let a = b.chats.new_chat(since).unwrap().chat;
+    let entry = b.chats.entry(&a).unwrap();
+    let turn = entry.turn.begin(1, SHORT).unwrap(); // a worker began the turn and holds the conversation
+    let conv = b.chats.conversation(&entry, since).unwrap();
+    b.chats.release(&a); // the screen switched away at that moment
+    assert!(entry.live().is_some(), "a turn has begun: the chat is not released");
+    assert!(!fake.methods().contains(&"thread/unsubscribe".to_owned()));
+    assert!(conv.run(&turn, "hello", |_| {}).is_ok());
+    drop(turn);
+    b.chats.release(&a); // idle now: released
+    fake.wait_for_method("thread/unsubscribe");
+    assert!(entry.live().is_none());
+    assert!(b.chats.hub(since).unwrap().alive(), "the shared process was never stopped");
+    fake.assert_no_process_but_one();
+}
+
+#[test]
+fn one_answer_per_turn_also_when_a_stop_moves_its_deadline() {
+    // the turn's own timeout (1 s) passes while it waits for Stop; Codex then completes it (2 s) with a steer in it
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let b = Bare::new(&fake);
+    let since = b.chats.epoch();
+    let a = b.chats.new_chat(since).unwrap().chat;
+    let send = send_on(&b.chats, &a, since, 1, "late answer", Duration::from_secs(1));
+    wait_running(&b.chats, &[&a]);
+    let conv = b.chats.entry(&a).unwrap().live().unwrap();
+    assert_eq!(conv.steer(1, "and this", SHORT).unwrap().turn, 1);
+    conv.stop();
+    let parts = send.join().unwrap().unwrap();
+    assert_eq!(parts.len(), 2, "the part before the steer is kept: {parts:?}");
+    assert!(parts[0].starts_with("tick"), "{parts:?}");
+}
+
+#[test]
+fn a_stop_that_comes_in_before_its_send_is_kept_by_number_and_nothing_goes_to_codex() {
+    // the two commands run on different threads (chat_stop on the main one, chat_send's worker on the pool): the
+    // Stop can run first. It names the turn, so that turn begins stopped (Security and Tester, #53 round 2).
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let a = t.new_chat();
+    let starts = || fake.methods().iter().filter(|m| *m == "turn/start").count();
+    assert_eq!(t.call("chat_stop", json!({ "chat": a, "turn": 1 })), Ok(Value::Null));
+    assert_eq!(t.call("chat_send", json!({ "chat": a, "text": "slow answer" })).unwrap_err()["kind"], "not_sent");
+    assert_eq!(starts(), 0, "nothing went to Codex");
+    // a Stop for a turn that already ended changes nothing; the next turn goes out
+    assert_eq!(t.call("chat_stop", json!({ "chat": a, "turn": 1 })), Ok(Value::Null));
+    assert_eq!(t.call("chat_send", json!({ "chat": a, "text": "hello" })).unwrap()["turn"], 2);
+    assert_eq!(starts(), 1);
+}
+
+#[test]
+fn a_stop_interrupts_through_the_turn_itself_even_with_no_conversation_at_hand() {
+    // the Stop no longer picks a conversation before it takes the turn's lock: a turn id that came in just
+    // before it is interrupted through the turn's own route (Security and Tester, #53 round 2)
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let b = Bare::new(&fake);
+    let since = b.chats.epoch();
+    let a = b.chats.new_chat(since).unwrap().chat;
+    let send = send_on(&b.chats, &a, since, 1, "slow answer", SHORT);
+    wait_running(&b.chats, &[&a]);
+    let entry = b.chats.entry(&a).unwrap();
+    entry.conv.lock().unwrap().take(); // as if the Stop had looked before the conversation was there
+    let stopped_at = Instant::now();
+    b.chats.stop(&entry, Some(1));
+    assert!(matches!(send.join().unwrap(), Err(CodexError::Stopped)));
+    assert!(stopped_at.elapsed() < Duration::from_secs(2), "interrupted at once, not after the slow answer: {:?}", stopped_at.elapsed());
+    assert!(fake.methods().contains(&"turn/interrupt".to_owned()));
+}
+
+#[test]
+fn a_steer_after_codex_restarts_never_takes_a_confirmation_from_the_process_before() {
+    // request ids start again in every Codex process; a chat's shown steers last across them (Tester, #53 round 2)
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let b = Bare::new(&fake);
+    let since = b.chats.epoch();
+    let a = b.chats.new_chat(since).unwrap().chat;
+    let first = send_on(&b.chats, &a, since, 1, "stay a while", SHORT);
+    wait_running(&b.chats, &[&a]);
+    let conv = b.chats.entry(&a).unwrap().live().unwrap();
+    for _ in 0..12 {
+        assert_eq!(conv.steer(1, "seen", SHORT).unwrap().turn, 1);
+    }
+    conv.stop();
+    drop(first.join().unwrap());
+    b.chats.close(); // Codex stops; the chat's turn state stays
+    let since = b.chats.epoch();
+    let send = send_on(&b.chats, &a, since, 2, "stay a while", SHORT);
+    wait_running(&b.chats, &[&a]);
+    let conv = b.chats.entry(&a).unwrap().live().unwrap();
+    // Codex takes these steers and never shows them: none may count as shown
+    for i in 0..20 {
+        let r = conv.steer(2, "unseen", Duration::from_millis(60));
+        assert!(r.is_err(), "steer {i} took an old process's confirmation: {r:?}");
+    }
+    conv.stop();
+    drop(send.join().unwrap());
+}
+
+#[test]
+fn a_new_chat_whose_first_send_codex_never_answered_can_be_sent_again() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let b = Bare::new(&fake);
+    let since = b.chats.epoch();
+    // never saved (no reply, nothing written): a new thread stands in for it, under the same key
+    let a = b.chats.new_chat(since).unwrap().chat;
+    let first = send_on(&b.chats, &a, since, 1, "mute please", Duration::from_millis(600)).join().unwrap();
+    assert!(matches!(first, Err(CodexError::ProcessDied)), "{first:?}");
+    assert!(send_on(&b.chats, &a, since, 2, "again", SHORT).join().unwrap().is_ok(), "sent again in the same chat");
+    assert_ne!(*b.chats.entry(&a).unwrap().thread.lock().unwrap(), a, "a stand-in");
+    // saved by Codex before it went silent: resumed, never replaced by a stand-in
+    let c = b.chats.new_chat(b.chats.epoch()).unwrap().chat;
+    let since = b.chats.epoch();
+    let first = send_on(&b.chats, &c, since, 1, "hush please", Duration::from_millis(600)).join().unwrap();
+    assert!(matches!(first, Err(CodexError::ProcessDied)), "{first:?}");
+    assert!(send_on(&b.chats, &c, since, 2, "again", SHORT).join().unwrap().is_ok());
+    assert_eq!(*b.chats.entry(&c).unwrap().thread.lock().unwrap(), c, "the saved thread itself");
+    let page = b.chats.list(None, b.chats.epoch()).unwrap();
+    assert_eq!(page.chats.iter().filter(|r| r.chat == c).count(), 1, "one row, no copy");
+}
+
+/// One random move of a chat's turn, from one of several threads at once (see the seeded test below)
+type Ends = Mutex<Vec<(String, Result<Vec<String>, CodexError>, Duration)>>;
+
+/// One random move of a chat's turn, from one of several threads at once (see the seeded test below).
+/// `sends` gets every plain send's end, `stopped` every end of a turn that was stopped.
+fn random_move(chats: &Arc<Chats>, pick: u64, since: u64, sends: &Ends, slow_stopped: &Ends) {
+    let chat = hub_seed_id((pick / 8 % 2).into());
+    let Some(entry) = chats.entry(&chat) else { return };
+    match pick % 8 {
+        0 | 1 => {
+            let label = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+            let began = Instant::now();
+            let result = if pick.is_multiple_of(2) {
+                chats.send(&entry, since, label, "hi", |_| {})
+            } else {
+                // a worker that holds the chat's conversation and runs a moment later (a release can come then)
+                entry.turn.begin(label, SHORT).and_then(|turn| {
+                    let conv = chats.conversation(&entry, since)?;
+                    std::thread::sleep(Duration::from_millis(pick % 6));
+                    conv.run(&turn, "hi", |_| {})
+                })
+            };
+            sends.lock().unwrap().push((chat, result, began.elapsed()));
+        }
+        2 if pick.is_multiple_of(5) => {
+            // a turn whose own timeout passes while it waits for Stop, and which Codex then completes with a steer
+            // in it: its one answer keeps the part before the steer
+            let label = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+            let Ok(turn) = entry.turn.begin(label, Duration::from_millis(300)) else { return };
+            let helper = {
+                let (chats, entry) = (chats.clone(), entry.clone());
+                std::thread::spawn(move || {
+                    let until = Instant::now() + Duration::from_secs(2);
+                    let conv = loop {
+                        match entry.live().filter(|c| c.running()) {
+                            Some(c) => break Some(c),
+                            None if Instant::now() < until => std::thread::sleep(Duration::from_millis(2)),
+                            None => break None,
+                        }
+                    };
+                    let steered = conv.is_some_and(|c| c.steer(label, "and this", SHORT).is_ok());
+                    chats.stop(&entry, Some(label));
+                    steered
+                })
+            };
+            let began = Instant::now();
+            let result = chats.conversation(&entry, since).and_then(|c| c.run(&turn, "brief answer", |_| {}));
+            let steered = helper.join().unwrap();
+            drop(turn);
+            if steered && let Ok(parts) = &result {
+                // one part before the steer, one after (and one more for each steer another thread added)
+                assert!(parts.len() >= 2, "pick {pick}: the part before the steer was lost: {parts:?} after {:?}", began.elapsed());
+            }
+        }
+        2 => {
+            // a turn that runs until it is stopped: stopped at a random moment after it began (while the chat
+            // is still opening, before or after its turn id)
+            if pick.is_multiple_of(3) {
+                chats.release(&chat); // often: the chat is opened again for this turn, so the Stop can come first
+            }
+            let label = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+            let Ok(turn) = entry.turn.begin(label, SHORT) else { return };
+            let stopper = {
+                let (chats, entry, wait) = (chats.clone(), entry.clone(), if pick.is_multiple_of(2) { pick % 3 } else { pick % 40 });
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(wait));
+                    chats.stop(&entry, Some(label));
+                })
+            };
+            let began = Instant::now();
+            let result = chats.conversation(&entry, since).and_then(|c| c.run(&turn, "stay until stopped", |_| {}));
+            stopper.join().unwrap();
+            drop(turn);
+            slow_stopped.lock().unwrap().push((chat, result, began.elapsed()));
+        }
+        3 if pick.is_multiple_of(3) => {
+            // a Stop that comes in before its send: that send begins stopped and sends nothing
+            let label = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+            chats.stop(&entry, Some(label));
+            let began = Instant::now();
+            let result = chats.send(&entry, since, label, "hi", |_| {});
+            assert!(matches!(result, Err(CodexError::NotSent | CodexError::Busy)), "pick {pick}: a send stopped before it came in ended {result:?}");
+            sends.lock().unwrap().push((chat, result, began.elapsed()));
+        }
+        3 => chats.stop(&entry, if pick.is_multiple_of(2) { None } else { Some(entry.turns.load(Ordering::SeqCst)) }),
+        4 | 5 => chats.release(&chat),
+        6 => drop(chats.open(&chat, since)),
+        _ => {
+            if let Some(c) = entry.live() {
+                drop(c.steer(entry.turns.load(Ordering::SeqCst), "and this", Duration::from_millis(500)));
+            }
+        }
+    }
+}
+
+#[test]
+fn seeded_turn_moves_send_stop_release_open_and_steer_across_threads() {
+    // every move of a chat's turn from 5 threads at once, on a Codex that always confirms: the shared process
+    // must never be stopped, a stopped turn always ends stopped (never lost before or after its turn id), and a
+    // release never cuts a turn that has begun
+    let runs: u64 = std::env::var("S8_RUST_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+    for seed in 0..runs {
+        let fake = HubFake::new("ok", (2, 0), &[]);
+        let b = Bare::new(&fake);
+        let since = b.chats.epoch();
+        for i in 0..2 {
+            b.chats.open(&hub_seed_id(i), since).unwrap();
+        }
+        let mut r = rng(seed + 101);
+        let plans: Vec<Vec<(u64, u64)>> = (0..5).map(|_| (0..8).map(|_| (r(1_000), r(15))).collect()).collect();
+        let slow: Arc<Ends> = Arc::default();
+        let sends: Arc<Ends> = Arc::default();
+        let go = Arc::new(std::sync::Barrier::new(5));
+        let threads: Vec<_> = plans
+            .into_iter()
+            .map(|plan| {
+                let (chats, go, slow, sends) = (b.chats.clone(), go.clone(), slow.clone(), sends.clone());
+                std::thread::spawn(move || {
+                    go.wait();
+                    for (pick, gap) in plan {
+                        std::thread::sleep(Duration::from_millis(gap));
+                        random_move(&chats, pick, since, &sends, &slow);
+                    }
+                })
+            })
+            .collect();
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        for (chat, result, took) in slow.lock().unwrap().iter() {
+            assert!(matches!(result, Err(CodexError::Stopped | CodexError::NotSent)), "seed {seed}: a stopped turn in {chat} ended {result:?} after {took:?}");
+            assert!(*took < Duration::from_secs(3), "seed {seed}: the Stop was lost until the turn ended by itself: {took:?}");
+        }
+        // no close and a Codex that always answers: a send ends answered, busy (another turn of the chat), or
+        // stopped (a Stop move hit it); never cut off (closed), timed out or with Codex dead
+        for (chat, result, took) in sends.lock().unwrap().iter() {
+            assert!(matches!(result, Ok(_) | Err(CodexError::Busy | CodexError::Stopped | CodexError::NotSent)), "seed {seed}: a send in {chat} ended {result:?} after {took:?}");
+        }
+        assert_eq!(fake.methods().iter().filter(|m| *m == "initialize").count(), 1, "seed {seed}: the shared process was stopped");
+        assert!(b.chats.hub(since).unwrap().alive(), "seed {seed}");
+        for i in 0..2 {
+            let entry = b.chats.entry(&hub_seed_id(i)).unwrap();
+            assert_eq!(entry.turn.phase(), codex::Phase::Idle, "seed {seed}");
+            let label = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+            assert!(b.chats.send(&entry, since, label, "check", |_| {}).is_ok(), "seed {seed}: chat {i} lost its route");
+        }
+        fake.assert_no_process_but_one();
+    }
+}
+
+/// xorshift: a fixed seed gives the same choices (the seed is in every message)
+fn rng(seed: u64) -> impl FnMut(u64) -> u64 {
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    move |n| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % n
+    }
+}
+
+/// One random command (by `pick`) on `chats`, noted `since` when it came in
+fn random_command(chats: &Chats, pick: u64, since: u64) {
+    let key = |i: u64| if i == 3 { "stand-in".to_owned() } else { hub_seed_id(i.into()) };
+    let chat = key(pick / 8 % 4);
+    match pick % 8 {
+        0 => drop(chats.new_chat(since)),
+        1 => drop(chats.list(None, since)),
+        2..=5 => drop(chats.open(&chat, since)), // opens most: two threads opening one chat is the risky order
+        6 => chats.release(&chat),
+        _ => {
+            if let Some(entry) = chats.entry(&chat) {
+                let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+                drop(chats.send(&entry, since, turn, "hi", |_| {}));
+            }
+        }
+    }
+}
+
+#[test]
+fn seeded_orders_of_start_open_release_send_and_close_across_threads() {
+    let runs: u64 = std::env::var("S8_RUST_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+    for seed in 0..runs {
+        let fake = HubFake::new("ok", (3, 0), &[]);
+        let b = Bare::new(&fake);
+        b.chats.chats.lock().unwrap().insert("stand-in".into(), Entry::new(&hub_seed_id(2), None, Arc::new(saved_turns())));
+        let mut r = rng(seed + 1);
+        // 1: commands from 6 threads at once, in a random order with random gaps
+        let plans: Vec<Vec<(u64, u64)>> = (0..6).map(|_| (0..6).map(|_| (r(1_000), r(3))).collect()).collect();
+        let go = Arc::new(std::sync::Barrier::new(6));
+        let threads: Vec<_> = plans
+            .into_iter()
+            .map(|plan| {
+                let (chats, go) = (b.chats.clone(), go.clone());
+                std::thread::spawn(move || {
+                    go.wait(); // all at once
+                    for (pick, gap) in plan {
+                        std::thread::sleep(Duration::from_millis(gap));
+                        random_command(&chats, pick, chats.epoch());
+                    }
+                })
+            })
+            .collect();
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        // every chat that is open has its route, and the shared hub is still alive
+        let since = b.chats.epoch();
+        let open: Vec<(String, Arc<Entry>)> = b.chats.chats.lock().unwrap().iter().map(|(k, e)| (k.clone(), e.clone())).collect();
+        for (key, entry) in open {
+            if let Some(conv) = entry.live() {
+                let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+                assert!(conv.send_turn(turn, "check", SHORT, |_| {}).is_ok(), "seed {seed}: {key} lost its route");
+            }
+        }
+        assert!(b.chats.hub(since).unwrap().alive(), "seed {seed}: the hub was closed by a broken chat");
+        fake.assert_no_process_but_one();
+        // 2: commands while the window closes. A command that came in before the close never leaves Codex running.
+        let stop = Arc::new(AtomicBool::new(false));
+        let plans: Vec<Vec<(u64, u64)>> = (0..3).map(|_| (0..6).map(|_| (r(1_000), r(20))).collect()).collect();
+        let close_at = r(60);
+        let mut threads: Vec<_> = plans
+            .into_iter()
+            .map(|plan| {
+                let (chats, stop) = (b.chats.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    for (pick, gap) in plan {
+                        std::thread::sleep(Duration::from_millis(gap));
+                        let since = chats.epoch(); // noted first, then the stop flag (the closer sets it first)
+                        if stop.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        random_command(&chats, pick, since);
+                    }
+                })
+            })
+            .collect();
+        threads.push({
+            let (chats, stop) = (b.chats.clone(), stop.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(close_at));
+                stop.store(true, Ordering::SeqCst);
+                chats.close();
+            })
+        });
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        assert!(idle(&b.chats), "seed {seed}: a command started Codex after the close");
+        fake.assert_no_process();
+        // 3: commands that came in before a close run on while a new hub opens and is used: none of them is
+        // served by the new hub (each fails `closed`), whatever the order
+        let stale = b.chats.epoch();
+        b.chats.close();
+        let plans: Vec<Vec<(u64, u64, bool)>> = (0..4).map(|_| (0..6).map(|_| (r(1_000), r(15), r(2) == 0)).collect()).collect();
+        let threads: Vec<_> = plans
+            .into_iter()
+            .map(|plan| {
+                let chats = b.chats.clone();
+                std::thread::spawn(move || {
+                    for (pick, gap, old) in plan {
+                        std::thread::sleep(Duration::from_millis(gap));
+                        if !old {
+                            random_command(&chats, pick, chats.epoch());
+                            continue;
+                        }
+                        let chat = if pick % 4 == 3 { "stand-in".to_owned() } else { hub_seed_id((pick % 4).into()) };
+                        let entry = chats.entry(&chat);
+                        let sent = entry.map(|e| chats.send(&e, stale, 99, "from before the close", |_| {}));
+                        assert!(matches!(sent, None | Some(Err(CodexError::Closed | CodexError::Busy))), "seed {seed}: a send from before the close went out: {sent:?}");
+                        assert_eq!(chats.open(&chat, stale).map(|o| o.chat).map_err(|e| e.kind), Err("closed"), "seed {seed}");
+                    }
+                })
+            })
+            .collect();
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        b.chats.close();
+        fake.assert_no_process();
+    }
+}
+
+#[test]
+fn error_payloads_are_stable_and_carry_no_codex_text() {
+    let p = ErrorPayload::from(&CodexError::TurnFailed { reason: "usageLimitExceeded".into() });
+    assert_eq!(serde_json::to_value(&p).unwrap(), json!({ "kind": "turn_failed", "message": "Codex could not answer (usageLimitExceeded)" }));
+    assert_eq!(serde_json::to_value(p.in_turn(7).in_chat("c")).unwrap(), json!({ "kind": "turn_failed", "message": "Codex could not answer (usageLimitExceeded)", "turn": 7, "chat": "c" }));
+    let folder = ErrorPayload::from(&CodexError::UnsafeFolder("/x/chats".into()));
+    assert_eq!((folder.kind, folder.path.as_deref()), ("unsafe_folder", Some("/x/chats")));
+    for (e, kind) in [(CodexError::Busy, "busy"), (CodexError::NotRunning, "not_running"), (CodexError::Stopping, "stopping"), (CodexError::BadId, "bad_id"), (CodexError::NotOurs, "not_ours"), (CodexError::Missing, "missing")] {
+        assert_eq!(ErrorPayload::from(&e).kind, kind);
+    }
+    let piece = PiecePayload { chat: "c".into(), turn: 7, item: "m1".into(), text: "Hi".into() };
+    assert_eq!(serde_json::to_value(piece).unwrap(), json!({ "chat": "c", "turn": 7, "item": "m1", "text": "Hi" }));
+}
+
+// ---- S10: folder chats ----
+
+fn events_named(t: &TestApp, name: &str) -> Vec<Value> {
+    t.events.lock().unwrap().iter().filter(|(n, _)| *n == name).map(|(_, p)| p.clone()).collect()
+}
+
+/// The `n`th card (from 1), once it has come
+fn nth_card(t: &TestApp, n: usize) -> Value {
+    wait_for(&t.events, |e| e.iter().filter(|(name, _)| *name == APPROVAL).count() >= n);
+    events_named(t, APPROVAL)[n - 1].clone()
+}
+
+fn approve(t: &TestApp, chat: &str, card: &Value, decision: &str) -> Result<Value, Value> {
+    t.call("chat_approve", json!({ "chat": chat, "turn": card["turn"], "nonce": card["nonce"], "decision": decision }))
+}
+
+fn grant(path: &Path) -> Value {
+    json!({ "permissions": { "fileSystem": { "entries": [{ "path": { "type": "path", "path": path }, "access": "write" }], "write": [path] } }, "scope": "turn" })
+}
+
+fn folder_app(card_timeout: Duration) -> (TestApp, HubFake, crate::testkit::FolderFake) {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    (TestApp::folder(&hub.program(), &folder.program(), card_timeout), hub, folder)
+}
+
+#[test]
+fn a_folder_chat_shows_its_activity_and_asks_with_cards() {
+    let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+    let made = t.call("chat_new", json!({ "folder": t.data.join("project") })).unwrap();
+    let chat = made["chat"].as_str().unwrap().to_owned();
+    assert_eq!(made["folder"], json!(t.project()), "its real path");
+    let out = t.project().join("out.txt");
+    let send = t.send_in_background(&chat, &format!("ask files {}", out.display()));
+    let first = nth_card(&t, 1);
+    assert_eq!((&first["kind"], &first["paths"], &first["chat"], &first["turn"]), (&json!("files"), &json!([{ "path": out, "access": "write" }]), &json!(chat), &json!(1)));
+    let wrong = json!({ "turn": 1, "nonce": "0".repeat(32) });
+    assert_eq!(approve(&t, &chat, &wrong, "once").unwrap_err()["kind"], "not_waiting");
+    assert_eq!(approve(&t, &chat, &json!({ "turn": 2, "nonce": first["nonce"] }), "once").unwrap_err()["kind"], "not_waiting", "another turn");
+    approve(&t, &chat, &first, "once").unwrap();
+    assert_eq!(approve(&t, &chat, &first, "once").unwrap_err()["kind"], "not_waiting", "taken once");
+    approve(&t, &chat, &nth_card(&t, 2), "chat").unwrap(); // the same ask again: allow once is not remembered
+    let tool = nth_card(&t, 3);
+    assert_eq!((&tool["kind"], &tool["server"], &tool["tool"], &tool["arguments"]), (&json!("mcp"), &json!("demo"), &json!("echo"), &json!("{\"text\":\"hi\"}")));
+    approve(&t, &chat, &tool, "chat").unwrap();
+    // the second tool call and the patch of the allowed file are answered with no card
+    let answer = send.join().unwrap().unwrap();
+    let got: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
+    let accept = json!({ "action": "accept", "content": {} });
+    assert_eq!(got, json!([grant(&out), grant(&out), accept, accept, no_card(), { "decision": "accept" }]));
+    assert_eq!(events_named(&t, APPROVAL).len(), 3);
+    let activity = events_named(&t, ACTIVITY);
+    assert!(activity.iter().any(|a| a["chat"] == chat.as_str() && a["turn"] == 1 && a["kind"] == "fileChange" && a["item"] == "f7"), "{activity:?}");
+    assert!(events_named(&t, APPROVAL_CLOSED).is_empty());
+    let start = folder.request("thread/start");
+    assert_eq!(start["cwd"], json!(t.project()));
+}
+
+/// What the four requests that never get a card received (Security 2b): no, or an error for the unknown one
+fn no_card() -> Value {
+    json!({ "command": { "decision": "decline" }, "unknown": null, "url": { "action": "decline" }, "plain": { "action": "decline" } })
+}
+
+#[test]
+fn a_card_nobody_answers_is_declined_when_it_times_out() {
+    let (t, _hub, _folder) = folder_app(Duration::from_millis(150));
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let out = t.project().join("out.txt");
+    let answer = t.send_in_background(&chat, &format!("ask files {}", out.display())).join().unwrap().unwrap();
+    let got: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
+    let none = json!({ "permissions": {}, "scope": "turn" });
+    let declined = json!({ "action": "decline" });
+    assert_eq!(got, json!([none, none, declined, declined, no_card(), { "decision": "decline" }]));
+    let closed = events_named(&t, APPROVAL_CLOSED);
+    assert_eq!(closed.len(), 5);
+    assert!(closed.iter().all(|c| c["reason"] == "timeout" && c["chat"] == chat.as_str()), "{closed:?}");
+}
+
+#[test]
+fn stop_declines_the_waiting_card_and_every_later_request() {
+    let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let send = t.send_in_background(&chat, &format!("ask files {}", t.project().join("out.txt").display()));
+    let card = nth_card(&t, 1);
+    assert_eq!(t.call("chat_stop", json!({ "chat": chat })), Ok(Value::Null));
+    wait_for(&t.events, |e| e.iter().any(|(n, p)| *n == APPROVAL_CLOSED && p["nonce"] == card["nonce"] && p["reason"] == "stopped"));
+    // the fake goes on asking (it reads the interrupt only after its turn): each later request is declined
+    let answer = send.join().unwrap().unwrap();
+    let got: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
+    let none = json!({ "permissions": {}, "scope": "turn" });
+    let declined = json!({ "action": "decline" });
+    assert_eq!(got, json!([none, none, declined, declined, no_card(), { "decision": "decline" }]));
+    assert_eq!(events_named(&t, APPROVAL).len(), 1, "no card after the Stop");
+}
+
+#[test]
+fn quitting_declines_a_waiting_card_and_stops_the_folder_process() {
+    let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let send = t.send_in_background(&chat, &format!("ask files {}", t.project().join("out.txt").display()));
+    let card = nth_card(&t, 1);
+    assert_eq!(t.call("chat_close", json!({})), Ok(Value::Null));
+    wait_for(&t.events, |e| e.iter().any(|(n, p)| *n == APPROVAL_CLOSED && p["nonce"] == card["nonce"] && p["reason"] == "quit"));
+    assert_eq!(send.join().unwrap().unwrap_err()["kind"], "closed");
+    folder.assert_none_running();
+}
+
+/// Lead #75: a Stop for a turn that has not begun yet stops nothing that runs, so it closes no card; a Stop of
+/// the running turn closes its card
+#[test]
+fn a_stop_for_a_turn_not_begun_closes_no_card() {
+    let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let send = t.send_in_background(&chat, &format!("ask files {}", t.project().join("out.txt").display()));
+    let first = nth_card(&t, 1);
+    assert_eq!(t.call("chat_stop", json!({ "chat": chat, "turn": 5 })), Ok(Value::Null));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(events_named(&t, APPROVAL_CLOSED).is_empty(), "no card closed");
+    approve(&t, &chat, &first, "once").unwrap(); // it still waits for the owner
+    let second = nth_card(&t, 2);
+    assert_eq!(t.call("chat_stop", json!({ "chat": chat, "turn": 1 })), Ok(Value::Null));
+    wait_for(&t.events, |e| e.iter().any(|(n, p)| *n == APPROVAL_CLOSED && p["nonce"] == second["nonce"] && p["reason"] == "stopped"));
+    send.join().unwrap().unwrap();
+}
+
+/// Security #75: requests an ended turn left behind are declined before the next turn begins, and a request with
+/// no turn id is never this turn's, also an MCP prompt while the turn runs (Lead's ruling, PR 3 probe): no card
+#[test]
+fn requests_left_from_an_earlier_turn_never_become_cards() {
+    let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    t.send_in_background(&chat, "late request").join().unwrap().unwrap();
+    std::thread::sleep(Duration::from_millis(200)); // the late requests reach the lane
+    let answer = t.send_in_background(&chat, "report late").join().unwrap().unwrap();
+    let got: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
+    let none = json!({ "permissions": {}, "scope": "turn" });
+    assert_eq!(got, json!([none, { "action": "decline" }, none, { "action": "decline" }]));
+    assert!(events_named(&t, APPROVAL).is_empty(), "no card");
+}
+
+/// Tester #75: a close that comes after a folder process started but before its chat was kept stops it; the
+/// command fails `closed` and leaves nothing running
+#[test]
+fn a_close_while_a_folder_chat_is_handed_over_stops_its_process() {
+    let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    let weak = Arc::downgrade(&chats);
+    *chats.before_keep.lock().unwrap() = Some(Box::new(move || weak.upgrade().unwrap().close()));
+    assert_eq!(t.call("chat_new", json!({ "folder": t.project() })).unwrap_err()["kind"], "closed");
+    assert!(chats.chats.lock().unwrap().is_empty());
+    folder.assert_none_running();
+}
+
+#[test]
+fn a_refused_folder_starts_nothing() {
+    let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+    for refused in [t.data.join("data"), t.data.clone(), PathBuf::from("/")] {
+        std::fs::create_dir_all(t.data.join("data")).unwrap();
+        let err = t.call("chat_new", json!({ "folder": refused })).unwrap_err();
+        assert_eq!(err["kind"], "folder_refused", "{refused:?}");
+        assert!(err["why"].is_string(), "the screen names the rule: {err}");
+    }
+    assert_eq!(t.call("chat_new", json!({ "folder": "/" })).unwrap_err()["why"], "system");
+    assert!(folder.never_started());
+    // without folder chats (not macOS), a folder chat is refused and text-only chats are unchanged
+    let plain = TestApp::new(&HubFake::new("ok", (0, 0), &[]).program());
+    assert_eq!(plain.call("chat_new", json!({ "folder": t.project() })).unwrap_err()["kind"], "unsafe");
+    assert_eq!(plain.call("chat_folders", json!({})).unwrap_err()["kind"], "unsafe");
+}
+
+/// Tester #76: a saved folder chat whose folder became a link fails `folder_refused` with the reason and its folder
+#[test]
+fn reopening_a_folder_chat_whose_folder_is_now_refused_says_why_and_where() {
+    let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let real = std::fs::canonicalize(t.project()).unwrap();
+    t.call("chat_release", json!({ "chat": chat })).unwrap();
+    std::fs::rename(&real, t.data.join("moved")).unwrap();
+    std::os::unix::fs::symlink(t.data.join("moved"), &real).unwrap();
+    let err = t.call("chat_open", json!({ "chat": chat })).unwrap_err();
+    assert_eq!((&err["kind"], &err["why"], &err["path"], &err["chat"]), (&json!("folder_refused"), &json!("symlink"), &json!(real), &json!(chat)));
+}
+
+#[test]
+fn a_released_folder_chat_reopens_in_its_folder() {
+    let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let starts = folder.start_count();
+    t.call("chat_release", json!({ "chat": chat })).unwrap();
+    folder.assert_none_running();
+    let opened = t.call("chat_open", json!({ "chat": chat })).unwrap();
+    assert_eq!((&opened["loaded"], &opened["turns"]), (&json!(false), &json!([])));
+    let real = std::fs::canonicalize(t.project()).unwrap();
+    assert_eq!(opened["folder"], json!(real), "the screen shows its folder");
+    assert!(folder.start_count() > starts, "a new folder process");
+    assert_eq!(folder.request("thread/resume")["threadId"], json!(chat));
+    let again = t.call("chat_open", json!({ "chat": chat })).unwrap();
+    assert_eq!((&again["loaded"], &again["folder"]), (&json!(true), &json!(real)));
+}
+
+/// S10 "Choose folder…": the dialog's pick passes rule 3 before the screen gets it (its real path); a refused one
+/// fails with why and the path picked; cancelled is `None`; without folder chats it fails `unsafe`
+#[test]
+fn a_chosen_folder_is_checked_before_the_screen_gets_it() {
+    let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+    let chats = t.app.state::<Arc<Chats>>();
+    let real = std::fs::canonicalize(t.project()).unwrap();
+    assert_eq!(chats.chosen_folder(Some(t.project())).unwrap(), Some(real.to_string_lossy().into_owned()));
+    assert_eq!(chats.chosen_folder(None).unwrap(), None);
+    let err = chats.chosen_folder(Some(PathBuf::from("/"))).unwrap_err();
+    assert_eq!((err.kind, err.why, err.path.as_deref()), ("folder_refused", Some("system"), Some("/")));
+    let link = t.data.join("link");
+    std::os::unix::fs::symlink(t.project(), &link).unwrap();
+    assert_eq!(chats.chosen_folder(Some(link)).unwrap_err().why, Some("symlink"));
+    assert!(folder.never_started(), "checking starts nothing");
+    let plain = TestApp::new(&HubFake::new("ok", (0, 0), &[]).program());
+    assert_eq!(plain.app.state::<Arc<Chats>>().chosen_folder(Some(PathBuf::from("/tmp"))).unwrap_err().kind, "unsafe");
+}
+
+/// S10 default: a new chat offers the folder of the newest folder chat, while that folder still passes rule 3
+/// as it is; else (none, moved, a link now) the chat is text-only
+#[test]
+fn a_new_chat_takes_the_last_folder_that_still_passes() {
+    let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+    let plain = t.call("chat_new", json!({ "last": true })).unwrap();
+    assert!(plain.get("folder").is_none() && folder.never_started(), "no folder chat yet: text-only");
+    let real = std::fs::canonicalize(t.project()).unwrap();
+    let first = t.call("chat_new", json!({ "folder": t.project() })).unwrap();
+    assert_eq!(first["folder"], json!(real));
+    let other = t.data.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let other = std::fs::canonicalize(other).unwrap();
+    t.call("chat_new", json!({ "folder": other })).unwrap();
+    assert_eq!(t.call("chat_new", json!({ "last": true })).unwrap()["folder"], json!(other), "the newest");
+    std::fs::rename(&other, t.data.join("other-moved")).unwrap();
+    assert_eq!(t.call("chat_new", json!({ "last": true })).unwrap()["folder"], json!(real), "a moved one is skipped");
+    std::os::unix::fs::symlink(t.data.join("other-moved"), &other).unwrap();
+    assert_eq!(t.call("chat_new", json!({ "last": true })).unwrap()["folder"], json!(real), "a link now: skipped");
+    assert!(t.call("chat_new", json!({})).unwrap().get("folder").is_none(), "no `last`: text-only, as before");
+}
+
+#[test]
+fn the_folder_list_shows_only_recorded_chats_codex_confirms_in_a_folder_that_passes() {
+    let (t, hub, _folder) = folder_app(CARD_TIMEOUT);
+    let project = t.project();
+    let id = |n: u32| format!("01a23c62-33c1-7d61-99f5-{n:012x}");
+    let thread = |n: u32, cwd: &Path, title: &str| (id(n), json!({ "id": id(n), "cwd": cwd, "createdAt": 1_700_000_000 + n, "updatedAt": 1_700_000_000 + n,
+        "preview": title, "missing": false, "turns": [] }));
+    let gone = t.data.join("gone");
+    std::fs::create_dir_all(&gone).unwrap();
+    let gone = std::fs::canonicalize(gone).unwrap();
+    // 1 and 2: the app's, saved; 3: recorded, never saved; 4: a CLI thread in the same folder; 5: a folder now refused
+    let store: serde_json::Map<String, Value> = [thread(1, &project, "first"), thread(2, &project, "second"), thread(4, &project, "cli"), thread(5, &gone, "moved")].into_iter().collect();
+    hub.set_store(&Value::Object(store));
+    let chats = t.app.state::<Arc<Chats>>();
+    let ws = chats.workspace.as_ref().unwrap();
+    for (n, folder) in [(1, &project), (2, &project), (3, &project), (5, &gone)] {
+        ws.record().add(&id(n), folder).unwrap();
+    }
+    std::fs::rename(&gone, t.data.join("data-moved")).unwrap();
+    std::os::unix::fs::symlink(t.data.join("data-moved"), &gone).unwrap(); // the folder became a link
+    let list = t.call("chat_folders", json!({})).unwrap();
+    assert_eq!(list["partial"], false);
+    let shown: Vec<(&str, &str, &str)> = list["chats"].as_array().unwrap().iter().map(|c| (c["chat"].as_str().unwrap(), c["title"].as_str().unwrap(), c["folder"].as_str().unwrap())).collect();
+    let p = project.to_string_lossy();
+    assert_eq!(shown, [(id(2).as_str(), "second", p.as_ref()), (id(1).as_str(), "first", p.as_ref())]);
+}
+
+/// Tester #75: no page cap. A recorded chat behind more than 20 pages of CLI threads in its folder is found;
+/// with no time left the list says it is partial
+#[test]
+fn the_folder_list_pages_on_past_many_cli_threads_or_says_it_is_partial() {
+    let (t, hub, _folder) = folder_app(CARD_TIMEOUT);
+    let project = t.project();
+    let id = |n: u32| format!("01a23c62-33c1-7d61-99f5-{n:012x}");
+    let thread = |n: u32| (id(n), json!({ "id": id(n), "cwd": project, "createdAt": 1_700_000_000 + n, "updatedAt": 1_700_000_000 + n,
+        "preview": format!("t{n}"), "missing": false, "turns": [] }));
+    // ours is the oldest; 2,200 newer CLI threads in the same folder fill 22 pages first
+    let store: serde_json::Map<String, Value> = (1..=2_201).map(thread).collect();
+    hub.set_store(&Value::Object(store));
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    chats.workspace.as_ref().unwrap().record().add(&id(1), &project).unwrap();
+    let list = t.call("chat_folders", json!({})).unwrap();
+    assert_eq!((list["partial"].clone(), list["chats"][0]["chat"].clone()), (json!(false), json!(id(1))));
+    assert!(hub.methods().iter().filter(|m| *m == "thread/list").count() >= 23, "paged past 20 pages");
+    let none = chats.folder_list_within(chats.epoch(), Duration::ZERO).unwrap();
+    assert_eq!((none.partial, none.chats.len()), (true, 0));
+}
+
+/// Tester #76: the time runs out while a page is on its way: the chats found so far stay, and the list is partial
+#[test]
+fn a_folder_list_that_runs_out_of_time_on_a_page_keeps_what_it_found() {
+    let (hub, folder) = (HubFake::new("list_slow", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::folder(&hub.program(), &folder.program(), CARD_TIMEOUT);
+    let project = t.project();
+    let id = |n: u32| format!("01a23c62-33c1-7d61-99f5-{n:012x}");
+    let thread = |n: u32| (id(n), json!({ "id": id(n), "cwd": project, "createdAt": 1_700_000_000 + n, "updatedAt": 1_700_000_000 + n,
+        "preview": format!("t{n}"), "missing": false, "turns": [] }));
+    hub.set_store(&Value::Object((1..=150).map(thread).collect()));
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    let record = chats.workspace.as_ref().unwrap().record();
+    record.add(&id(1), &project).unwrap(); // on page 2, which comes after 8 s
+    record.add(&id(150), &project).unwrap(); // the newest: page 1
+    let list = chats.folder_list_within(chats.epoch(), Duration::from_secs(3)).unwrap(); // page 1 in time, also on a busy CI
+    assert!(list.partial);
+    assert_eq!(list.chats.iter().map(|c| c.info.chat.clone()).collect::<Vec<_>>(), [id(150)]);
+}
+
+/// S10 PR 4: Codex's start counts in the list's budget: still starting past it, the list is partial at once; the
+/// start goes on, and the next ask finds it ready
+#[test]
+fn a_hub_still_starting_past_the_budget_makes_the_folder_list_partial() {
+    let (hub, folder) = (HubFake::new("start_slow", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::folder(&hub.program(), &folder.program(), CARD_TIMEOUT);
+    let id = "01a23c62-33c1-7d61-99f5-000000000001";
+    hub.set_store(&json!({ id: { "id": id, "cwd": t.project(), "createdAt": 1_700_000_000, "updatedAt": 1_700_000_000, "preview": "t", "missing": false, "turns": [] } }));
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    chats.workspace.as_ref().unwrap().record().add(id, &t.project()).unwrap();
+    let at = Instant::now();
+    let list = chats.folder_list_within(chats.epoch(), Duration::from_millis(500)).unwrap();
+    assert!(at.elapsed() < Duration::from_secs(2), "{:?}: the 3 s start is not waited for", at.elapsed());
+    assert_eq!((list.partial, list.chats.len()), (true, 0));
+    let again = chats.folder_list_within(chats.epoch(), Duration::from_secs(10)).unwrap();
+    assert_eq!((again.partial, again.chats.len()), (false, 1));
+    assert_eq!(hub.methods().iter().filter(|m| *m == "initialize").count(), 1, "one start, not two");
+}
+
+/// Tester #76: a text-only hub that starts (again) drops only its own chats; a folder chat runs in its own process
+/// and stays open
+#[test]
+fn a_new_text_hub_leaves_folder_chats_open() {
+    let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let text = t.call("chat_new", json!({})).unwrap()["chat"].as_str().unwrap().to_owned(); // starts the hub now
+    let chats = t.app.state::<Arc<Chats>>();
+    assert!(chats.entry(&chat).unwrap().conv.lock().unwrap().is_some(), "the folder chat is still open");
+    assert!(chats.entry(&text).unwrap().conv.lock().unwrap().is_some());
+    let starts = folder.start_count();
+    t.send_in_background(&chat, "late request").join().unwrap().unwrap(); // a turn that ends at once
+    assert_eq!(folder.start_count(), starts, "no new folder process: it was never dropped");
+}
+
+/// Tester #76: `chat_approve` says what was really granted (null for a decline)
+#[test]
+fn chat_approve_says_what_it_granted() {
+    let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let out = t.project().join("out.txt");
+    let send = t.send_in_background(&chat, &format!("ask files {}", out.display()));
+    assert_eq!(approve(&t, &chat, &nth_card(&t, 1), "once").unwrap(), json!({ "granted": "all" }));
+    assert_eq!(approve(&t, &chat, &nth_card(&t, 2), "decline").unwrap(), json!({ "granted": null }));
+    assert_eq!(approve(&t, &chat, &nth_card(&t, 3), "chat").unwrap(), json!({ "granted": "all" }));
+    assert_eq!(approve(&t, &chat, &nth_card(&t, 4), "decline").unwrap(), json!({ "granted": null })); // the patch
+    send.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_write_rule_3_refuses_with_no_card_leaves_a_blocked_line_with_why() {
+    let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let env = t.project().join(".env");
+    let missing = t.project().join("missing/a.txt");
+    let answer = t.call("chat_send", json!({ "chat": chat, "text": format!("write refused {},{}", env.display(), missing.display()) })).unwrap();
+    assert_eq!(answer["text"], json!({ "permissions": {}, "scope": "turn" }).to_string(), "nothing granted");
+    assert!(events_named(&t, APPROVAL).is_empty(), "no card");
+    let blocked: Vec<Value> = events_named(&t, ACTIVITY).into_iter().filter(|a| a["kind"] == "blocked").collect();
+    assert_eq!(
+        blocked,
+        vec![
+            json!({ "chat": chat, "turn": 1, "item": "blocked-1", "kind": "blocked", "phase": "completed", "status": "declined", "detail": { "path": env, "access": "write", "why": "protected" } }),
+            json!({ "chat": chat, "turn": 1, "item": "blocked-2", "kind": "blocked", "phase": "completed", "status": "declined", "detail": { "path": missing, "access": "write", "why": "no_folder" } }),
+        ]
+    );
+}
+
+#[test]
+fn folder_restart_event_is_sent_for_the_replacement_and_only_that_chat() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let folder = crate::testkit::FolderFake::new("ok");
+    let t = TestApp::folder(&hub.program(), &folder.program(), SHORT);
+    let made = t.call("chat_new", json!({ "folder": t.project() })).unwrap();
+    let chat = made["chat"].as_str().unwrap();
+    t.call("chat_send", json!({ "chat": chat, "text": "first" })).unwrap();
+    assert!(events_named(&t, FOLDER_RESTARTED).is_empty());
+    t.call("chat_release", json!({ "chat": chat })).unwrap();
+    t.call("chat_send", json!({ "chat": chat, "text": "after release" })).unwrap();
+    assert_eq!(events_named(&t, FOLDER_RESTARTED), vec![json!({ "chat": chat })]);
+    t.call("chat_send", json!({ "chat": chat, "text": "same process" })).unwrap();
+    assert_eq!(events_named(&t, FOLDER_RESTARTED).len(), 1);
+}
+
+#[test]
+fn a_folder_chat_lists_its_mcp_servers_by_name_and_status_only() {
+    let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let servers = t.call("chat_mcp_servers", json!({ "chat": chat })).unwrap();
+    assert_eq!(
+        servers,
+        json!([
+            { "name": "demo", "status": "connected" },
+            { "name": "drive", "status": "signIn" },
+            { "name": "notes", "status": "connected" }, // works, though it could also sign in
+            { "name": "mail", "status": "signIn" },
+            { "name": "slow", "status": "starting" },
+            { "name": "gone", "status": "failed" },
+            { "name": "odd", "status": "failed" }, // a status this app doesn't know
+            { "name": "red", "status": "connected" }, // escapes stripped, as all Codex text (Security #80)
+        ]),
+        "both pages; a turned off server and a nameless one left out; no URL, tools or error (rule 5)"
+    );
+    let asked = folder.requests("mcpServerStatus/list");
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1]["cursor"], "p2");
+    // a text-only chat has none to show, and an unknown chat isn't open
+    let plain = t.new_chat();
+    assert_eq!(t.call("chat_mcp_servers", json!({ "chat": plain })).unwrap_err()["kind"], "not_open");
+    assert_eq!(t.call("chat_mcp_servers", json!({ "chat": "nope" })).unwrap_err()["kind"], "not_open");
+}
+
+#[test]
+fn a_failed_mcp_list_is_an_error_the_screen_can_show() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let folder = crate::testkit::FolderFake::new("list_fails");
+    let t = TestApp::folder(&hub.program(), &folder.program(), CARD_TIMEOUT);
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let err = t.call("chat_mcp_servers", json!({ "chat": chat })).unwrap_err();
+    assert!(err["kind"].is_string() && err["kind"] != "not_open", "{err}");
+}
+
+// ---- S11: the owner's saved notes ----
+
+/// `developerInstructions` after the time line, which changes from minute to minute
+fn after_time(text: &str) -> String {
+    let (time, rest) = text.split_once(" UTC.").unwrap();
+    assert!(time.starts_with("The current time is "), "{text}");
+    rest.to_owned()
+}
+
+#[test]
+fn saved_notes_reach_new_chats_after_the_apps_rules_and_the_preview_is_what_codex_got() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::folder_memory(&hub.program(), &folder.program());
+    let project = t.data.join("project");
+    t.call("memory_add", json!({ "text": "Answer in Thai." })).unwrap();
+    t.call("memory_add", json!({ "folder": project, "text": "Run npm test first." })).unwrap();
+    let header = crate::memory::HEADER;
+
+    // a text-only chat: all chats only, after the time line
+    t.new_chat();
+    let told = hub.start_instructions().last().unwrap().as_str().unwrap().to_owned();
+    let line = crate::memory::suggest::INSTRUCTION;
+    assert_eq!(after_time(&told), format!("\n{line}\n\n{header}\n\n## All chats\n- Answer in Thai."));
+    let preview = t.call("memory_preview", json!({})).unwrap();
+    assert_eq!(preview["notes"], json!(format!("{header}\n\n## All chats\n- Answer in Thai.")));
+    assert_eq!(after_time(preview["text"].as_str().unwrap()), after_time(&told), "the preview is the string Codex got");
+
+    // a folder chat: the S10 rules, then all chats, then this folder
+    t.call("chat_new", json!({ "folder": project })).unwrap();
+    let told = folder.request("thread/start")["developerInstructions"].as_str().unwrap().to_owned();
+    let rules = after_time(&crate::workspace::folder_preamble());
+    assert_eq!(after_time(&told), format!("{rules}\n\n{header}\n\n## All chats\n- Answer in Thai.\n\n## This folder: project\n- Run npm test first."));
+    let preview = t.call("memory_preview", json!({ "folder": project })).unwrap();
+    assert_eq!(after_time(preview["text"].as_str().unwrap()), after_time(&told));
+    assert_eq!(after_time(preview["preamble"].as_str().unwrap()), rules);
+
+    // an edit reaches new chats only: the next one is told the new text
+    let id = t.call("memory_list", json!({})).unwrap()["notes"][0]["id"].clone();
+    t.call("memory_edit", json!({ "id": id, "text": "Answer in English." })).unwrap();
+    t.new_chat();
+    assert!(hub.start_instructions().last().unwrap().as_str().unwrap().ends_with("- Answer in English."));
+}
+
+#[test]
+fn memory_commands_check_in_rust_and_never_echo_a_secret() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::folder_memory(&hub.program(), &folder.program());
+    let project = t.data.join("project");
+    let key = concat!("sk-", "proj", "AbCdEfGhIjKlMnOpQrStUv12"); // made up
+    let err = t.call("memory_add", json!({ "text": format!("my key {key}") })).unwrap_err();
+    assert_eq!(err["kind"], "secret_detected");
+    assert!(!err.to_string().contains(key));
+    assert_eq!(t.call("memory_add", json!({ "text": "x".repeat(501) })).unwrap_err()["kind"], "memory_too_long");
+    assert_eq!(t.call("memory_add", json!({ "text": "  " })).unwrap_err()["kind"], "memory_empty");
+    // a folder must pass rule 3 now
+    let refused = t.call("memory_list", json!({ "folder": t.data.join("data") })).unwrap_err();
+    assert_eq!(refused["kind"], "folder_refused");
+    assert_eq!(t.call("memory_add", json!({ "folder": "/", "text": "x" })).unwrap_err()["kind"], "folder_refused");
+    // ids never cross scopes
+    let all = t.call("memory_add", json!({ "text": "Answer in Thai." })).unwrap();
+    assert_eq!(t.call("memory_edit", json!({ "folder": project, "id": all["id"], "text": "moved" })).unwrap_err()["kind"], "memory_not_found");
+    assert_eq!(t.call("memory_delete", json!({ "folder": project, "id": all["id"] })).unwrap_err()["kind"], "memory_not_found");
+    assert_eq!(t.call("memory_list", json!({ "folder": project })).unwrap()["notes"], json!([]));
+    // delete, then Undo puts it back where it was
+    let two = t.call("memory_add", json!({ "text": "Be brief." })).unwrap();
+    t.call("memory_delete", json!({ "id": all["id"] })).unwrap();
+    t.call("memory_restore", json!({ "text": "Answer in Thai.", "at": 0 })).unwrap();
+    let list = t.call("memory_list", json!({})).unwrap();
+    let texts: Vec<_> = list["notes"].as_array().unwrap().iter().map(|n| n["text"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(texts, ["Answer in Thai.", "Be brief."]);
+    assert_eq!((list["bytes"].as_u64(), list["limit"].as_u64()), (Some(24), Some(8192)));
+    assert_eq!(t.call("memory_restore", json!({ "text": format!("again {key}"), "at": 0 })).unwrap_err()["kind"], "secret_detected");
+    let _ = two;
+    // nothing of the secret is on disk
+    let global = std::fs::read_to_string(t.data.join("memory/global.json")).unwrap();
+    assert!(!global.contains(key));
+}
+
+#[test]
+fn without_a_store_chats_are_told_no_notes_and_the_memory_commands_say_so() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    let told = hub.start_instructions().last().unwrap().as_str().unwrap().to_owned();
+    assert_eq!(after_time(&told), format!("\n{}", crate::memory::suggest::INSTRUCTION), "the time and the suggestion line only");
+    assert_eq!(t.call("memory_list", json!({})).unwrap_err()["kind"], "memory_unavailable");
+    // a block is still cut from the answer, but no suggestion is offered: it could not be saved
+    let answer = t.call("chat_send", json!({ "chat": chat, "text": format!("say:Ok.\n{}", block(&["- Answer in Thai."])) })).unwrap();
+    assert_eq!(answer["parts"], json!(["Ok."]));
+    assert!(events_named(&t, SUGGESTION).is_empty());
+}
+
+// ---- S13: the context ring ----
+
+fn contexts(t: &TestApp) -> Vec<Value> {
+    events_named(t, CONTEXT)
+}
+
+#[test]
+fn each_turn_reports_the_context_it_used_and_the_window_before_done() {
+    let hub = HubFake::new("usage", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let (a, b) = (t.new_chat(), t.new_chat());
+    t.call("chat_send", json!({ "chat": a, "text": "one" })).unwrap();
+    t.call("chat_send", json!({ "chat": a, "text": "two" })).unwrap();
+    t.call("chat_send", json!({ "chat": b, "text": "in B" })).unwrap();
+    // the last call's tokens (12,000 + 500 per turn), not the sum; the window as Codex said it; each chat's own turn
+    assert_eq!(
+        contexts(&t),
+        [
+            json!({ "chat": a, "turn": 1, "used": 12_500, "window": 475_000 }),
+            json!({ "chat": a, "turn": 2, "used": 13_000, "window": 475_000 }),
+            json!({ "chat": b, "turn": 1, "used": 12_500, "window": 475_000 }),
+        ]
+    );
+    // before `chat://done`, so the ring is current when the turn reads Ready
+    let order: Vec<_> = t.events.lock().unwrap().iter().filter(|(n, p)| [DONE, CONTEXT].contains(n) && p["chat"] == a.as_str()).map(|(n, _)| *n).collect();
+    assert_eq!(order, [CONTEXT, DONE, CONTEXT, DONE]);
+}
+
+#[test]
+fn no_window_from_codex_is_sent_as_none_and_a_fake_without_usage_sends_no_event() {
+    let hub = HubFake::new("usage_nowindow", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+    assert_eq!(contexts(&t), [json!({ "chat": chat, "turn": 1, "used": 12_500, "window": null })]);
+    let plain = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&plain.program());
+    let chat = t.new_chat();
+    t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+    assert!(contexts(&t).is_empty(), "no usage reported: nothing is sent");
+}
+
+#[test]
+fn a_stopped_turn_still_reports_its_context_and_each_turn_reports_its_own_numbers() {
+    let hub = HubFake::new("usage", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    let slow = t.send_in_background(&chat, "slow please");
+    wait_for(&t.events, |e| e.iter().any(|(n, _)| *n == PIECE));
+    assert_eq!(t.call("chat_stop", json!({ "chat": chat })), Ok(Value::Null));
+    assert_eq!(slow.join().unwrap().unwrap_err()["kind"], "stopped");
+    assert_eq!(contexts(&t), [json!({ "chat": chat, "turn": 1, "used": 12_500, "window": 475_000 })]);
+    t.call("chat_send", json!({ "chat": chat, "text": "again" })).unwrap();
+    assert_eq!(contexts(&t).iter().map(|c| (c["turn"].clone(), c["used"].clone())).collect::<Vec<_>>(), [(json!(1), json!(12_500)), (json!(2), json!(13_000))]);
+}
+
+#[test]
+fn the_context_goes_out_when_codex_reports_it_with_the_running_turns_number_not_when_the_turn_ends() {
+    let hub = HubFake::new("usage_early", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    let slow = t.send_in_background(&chat, "slow please");
+    // the report came before the first piece, so it is out while the turn is still running (Tester, #97 round 1)
+    wait_for(&t.events, |e| e.iter().any(|(n, _)| *n == CONTEXT));
+    assert!(events_named(&t, DONE).is_empty() && !slow.is_finished(), "the turn has not ended");
+    assert_eq!(contexts(&t), [json!({ "chat": chat, "turn": 1, "used": 12_500, "window": 475_000 })]);
+    assert_eq!(t.call("chat_stop", json!({ "chat": chat })), Ok(Value::Null));
+    assert_eq!(slow.join().unwrap().unwrap_err()["kind"], "stopped");
+    assert_eq!(contexts(&t).len(), 1, "no second report at the end: nothing was kept to send later");
+}
+
+#[test]
+fn a_report_of_another_turn_is_never_sent_and_a_request_that_ran_no_turn_sends_nothing() {
+    let hub = HubFake::new("usage_stale", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+    // the stale report (99,999 of "an-older-turn") is not this turn's: only the real one goes out
+    assert_eq!(contexts(&t), [json!({ "chat": chat, "turn": 1, "used": 12_500, "window": 475_000 })]);
+    // a request that is too long never starts a turn, and never takes the last turn's numbers: no event
+    let too_long = "x".repeat(crate::codex::MAX_TEXT_BYTES + 1);
+    assert_eq!(t.call("chat_send", json!({ "chat": chat, "text": too_long })).unwrap_err()["kind"], "text_too_long");
+    // the next real turn reports its own numbers (turn 3: the refused request used number 2)
+    t.call("chat_send", json!({ "chat": chat, "text": "two" })).unwrap();
+    assert_eq!(contexts(&t).iter().map(|c| (c["turn"].clone(), c["used"].clone())).collect::<Vec<_>>(), [(json!(1), json!(12_500)), (json!(3), json!(13_000))], "only turns that ran report");
+}
+
+// ---- S14: the model and effort a chat picks ----
+
+fn set_model(t: &TestApp, chat: &str, model: &str, effort: Option<&str>) -> Result<Value, Value> {
+    t.call("chat_model_set", json!({ "chat": chat, "model": model, "effort": effort }))
+}
+
+fn ids(list: &Value) -> Vec<String> {
+    list["models"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn the_model_list_is_every_page_without_hidden_models_and_with_each_models_efforts() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let list = t.call("models_list", json!({})).unwrap();
+    assert_eq!(ids(&list), ["fake-alpha", "fake-beta", "fake-plain"], "two pages in Codex's order; the hidden one is left out");
+    let alpha = &list["models"][0];
+    assert_eq!((alpha["name"].clone(), alpha["isDefault"].clone(), alpha["defaultEffort"].clone()), (json!("Fake Alpha"), json!(true), json!("medium")));
+    assert_eq!(alpha["efforts"], json!([{ "effort": "low", "description": "low thinking" }, { "effort": "medium", "description": "medium thinking" }, { "effort": "high", "description": "high thinking" }]));
+    assert_eq!(list["models"][1]["efforts"].as_array().unwrap().len(), 2);
+    // a model with nothing to choose: no efforts, and its "none" default is not one of them
+    assert_eq!((list["models"][2]["efforts"].clone(), list["models"][2]["defaultEffort"].clone()), (json!([]), Value::Null));
+    assert_eq!(hub.methods().iter().filter(|m| *m == "model/list").count(), 2);
+}
+
+#[test]
+fn a_failed_model_list_is_an_error_without_codex_text_and_leaves_no_list_to_pick_from() {
+    let hub = HubFake::new("models_fail", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    let err = t.call("models_list", json!({})).unwrap_err();
+    assert_eq!(err["kind"], "rpc");
+    assert!(!err.to_string().contains("model list failed"), "{err}");
+    assert_eq!(set_model(&t, &chat, "fake-alpha", Some("high")).unwrap_err()["kind"], "bad_model");
+    // no list: nothing is sent, and the chat shows no pick
+    t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+    assert_eq!(hub.turn_picks(), [json!({})]);
+    assert_eq!(t.call("chat_model", json!({ "chat": chat })).unwrap()["pick"], Value::Null);
+}
+
+#[test]
+fn only_a_model_and_effort_pair_of_the_latest_list_can_be_picked_and_the_pick_is_made_from_the_lists_words() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    assert_eq!(set_model(&t, &chat, "fake-beta", Some("low")).unwrap_err()["kind"], "bad_model", "no list asked for yet");
+    t.call("models_list", json!({})).unwrap();
+    assert_eq!(set_model(&t, &chat, "fake-beta", Some("low")).unwrap(), json!({ "model": "fake-beta", "effort": "low" }));
+    for (m, e) in [("fake-beta", Some("high")), ("fake-beta", None), ("fake-plain", Some("low")), ("fake-hidden", Some("low")), ("nope", Some("low")), ("", None), ("FAKE-BETA", Some("low")), ("fake-beta", Some("LOW")), ("fake-beta\n", Some("low"))] {
+        assert_eq!(set_model(&t, &chat, m, e).unwrap_err()["kind"], "bad_model", "{m} {e:?}");
+    }
+    assert_eq!(t.call("chat_model", json!({ "chat": chat })).unwrap()["pick"], json!({ "model": "fake-beta", "effort": "low" }), "a refused pick changes nothing");
+    assert_eq!(set_model(&t, &chat, "fake-plain", None).unwrap(), json!({ "model": "fake-plain", "effort": null }));
+    assert_eq!(set_model(&t, "no-such-chat", "fake-beta", Some("low")).unwrap_err()["kind"], "not_open");
+}
+
+#[test]
+fn the_next_message_carries_the_pick_and_a_chat_without_one_sends_neither_and_the_thread_keeps_what_it_got() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    t.call("models_list", json!({})).unwrap();
+    t.call("chat_send", json!({ "chat": chat, "text": "no pick yet" })).unwrap();
+    set_model(&t, &chat, "fake-beta", Some("minimal")).unwrap();
+    t.call("chat_send", json!({ "chat": chat, "text": "with a pick" })).unwrap();
+    t.call("chat_send", json!({ "chat": chat, "text": "and again" })).unwrap();
+    set_model(&t, &chat, "fake-plain", None).unwrap();
+    t.call("chat_send", json!({ "chat": chat, "text": "no effort to send" })).unwrap();
+    assert_eq!(
+        hub.turn_picks(),
+        [json!({}), json!({ "model": "fake-beta", "effort": "minimal" }), json!({ "model": "fake-beta", "effort": "minimal" }), json!({ "model": "fake-plain" })]
+    );
+}
+
+#[test]
+fn in_use_is_what_the_thread_runs_on_and_the_pick_is_never_shown_as_in_use() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    let state = |t: &TestApp| t.call("chat_model", json!({ "chat": chat })).unwrap();
+    // a chat before its first message is not saved: Codex has nothing to read, so there is no in-use value
+    assert_eq!(state(&t), json!({ "pick": null, "inUse": null }));
+    t.call("models_list", json!({})).unwrap();
+    t.call("chat_send", json!({ "chat": chat, "text": "first" })).unwrap();
+    assert_eq!(state(&t), json!({ "pick": null, "inUse": { "model": "fake-alpha", "effort": "medium" } }));
+    // picked, not sent yet: the pick shows as the pick, in use is still what the thread has
+    set_model(&t, &chat, "fake-beta", Some("low")).unwrap();
+    assert_eq!(state(&t), json!({ "pick": { "model": "fake-beta", "effort": "low" }, "inUse": { "model": "fake-alpha", "effort": "medium" } }));
+    t.call("chat_send", json!({ "chat": chat, "text": "second" })).unwrap();
+    assert_eq!(state(&t), json!({ "pick": { "model": "fake-beta", "effort": "low" }, "inUse": { "model": "fake-beta", "effort": "low" } }));
+    // a chat Codex let go of has no in-use value
+    t.call("chat_release", json!({ "chat": chat })).unwrap();
+    assert_eq!(state(&t)["inUse"], Value::Null);
+    assert_eq!(t.call("chat_model", json!({ "chat": "no-such-chat" })).unwrap_err()["kind"], "not_open");
+}
+
+#[test]
+fn a_pick_made_while_a_turn_runs_applies_from_the_next_turn_and_a_new_chat_starts_with_the_last_pick() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    t.call("models_list", json!({})).unwrap();
+    let slow = t.send_in_background(&chat, "slow please");
+    wait_for(&t.events, |e| e.iter().any(|(n, _)| *n == PIECE));
+    set_model(&t, &chat, "fake-alpha", Some("high")).unwrap(); // while the first turn runs
+    assert_eq!(t.call("chat_stop", json!({ "chat": chat })), Ok(Value::Null));
+    assert_eq!(slow.join().unwrap().unwrap_err()["kind"], "stopped");
+    t.call("chat_send", json!({ "chat": chat, "text": "next" })).unwrap();
+    assert_eq!(hub.turn_picks(), [json!({}), json!({ "model": "fake-alpha", "effort": "high" })], "the running turn kept what it started with");
+    // a chat made now starts with the last pick; one made while the list failed does not
+    let fresh = t.new_chat();
+    assert_eq!(t.call("chat_model", json!({ "chat": fresh })).unwrap()["pick"], json!({ "model": "fake-alpha", "effort": "high" }));
+    t.call("chat_send", json!({ "chat": fresh, "text": "hello" })).unwrap();
+    assert_eq!(hub.turn_picks().last().unwrap(), &json!({ "model": "fake-alpha", "effort": "high" }));
+}
+
+#[test]
+fn a_folder_chat_sends_its_pick_too_and_the_pick_is_checked_against_the_hubs_list() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::folder_memory(&hub.program(), &folder.program());
+    let project = t.project();
+    let chat = t.call("chat_new", json!({ "folder": project })).unwrap()["chat"].as_str().unwrap().to_owned();
+    t.call("chat_send", json!({ "chat": chat, "text": "say:one" })).unwrap();
+    t.call("models_list", json!({})).unwrap();
+    set_model(&t, &chat, "fake-beta", Some("minimal")).unwrap();
+    t.call("chat_send", json!({ "chat": chat, "text": "say:two" })).unwrap();
+    let sent: Vec<Value> = folder.requests("turn/start").iter().map(|p| json!({ "model": p["model"], "effort": p["effort"] })).collect();
+    assert_eq!(sent, [json!({ "model": null, "effort": null }), json!({ "model": "fake-beta", "effort": "minimal" })]);
+}
+
+#[test]
+fn when_the_model_list_fails_after_a_pick_nothing_is_sent_and_the_pick_comes_back_with_the_list() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    t.call("models_list", json!({})).unwrap();
+    set_model(&t, &chat, "fake-beta", Some("low")).unwrap();
+    // the list is asked again and fails (the fake has no way to fail on demand, so the latest list is emptied as that does)
+    *t.app.state::<Arc<Chats>>().models.lock().unwrap() = None;
+    assert_eq!(t.call("chat_model", json!({ "chat": chat })).unwrap()["pick"], Value::Null, "an unsent pick is not shown without a list");
+    let carried = t.new_chat();
+    assert_eq!(t.call("chat_model", json!({ "chat": carried })).unwrap()["pick"], Value::Null);
+    t.call("chat_send", json!({ "chat": chat, "text": "no list" })).unwrap();
+    assert_eq!(hub.turn_picks(), [json!({})], "nothing that was not in the latest list is sent");
+    t.call("models_list", json!({})).unwrap();
+    assert_eq!(t.call("chat_model", json!({ "chat": chat })).unwrap()["pick"], json!({ "model": "fake-beta", "effort": "low" }));
+    t.call("chat_send", json!({ "chat": chat, "text": "list is back" })).unwrap();
+    assert_eq!(hub.turn_picks().last().unwrap(), &json!({ "model": "fake-beta", "effort": "low" }));
+}
+
+// Tester, #105 round 1
+#[test]
+fn a_list_that_fails_while_the_chat_is_opened_again_decides_what_the_turn_sends() {
+    let hub = HubFake::new("resume_wait", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    t.call("chat_send", json!({ "chat": chat, "text": "first" })).unwrap(); // saved, with no pick: Codex's own
+    t.call("models_list", json!({})).unwrap();
+    set_model(&t, &chat, "fake-beta", Some("low")).unwrap();
+    t.call("chat_release", json!({ "chat": chat })).unwrap();
+    hub.wait_for_method("thread/unsubscribe");
+    let send = t.send_in_background(&chat, "after the release");
+    hub.wait_for_held_resume(); // the chat is being opened again; the turn has not been sent
+    // the list failed meanwhile (a failed ask empties the latest list, as `refresh_models` does)
+    let chats = t.app.state::<Arc<Chats>>();
+    let ticket = chats.models_ticket.fetch_add(1, Ordering::SeqCst) + 1;
+    chats.keep_models(ticket, None);
+    hub.let_resume_go();
+    send.join().unwrap().unwrap();
+    assert_eq!(hub.turn_picks(), [json!({}), json!({})], "nothing that was not in the latest list is sent");
+    // and with the list back before the send, the saved pick goes
+    t.call("models_list", json!({})).unwrap();
+    t.call("chat_send", json!({ "chat": chat, "text": "list is back" })).unwrap();
+    assert_eq!(hub.turn_picks().last().unwrap(), &json!({ "model": "fake-beta", "effort": "low" }));
+}
+
+#[test]
+fn an_older_model_list_ask_that_fails_late_never_replaces_a_newer_list() {
+    let t = TestApp::new(&HubFake::new("ok", (0, 0), &[]).program());
+    let chats = t.app.state::<Arc<Chats>>();
+    let list = Arc::new(vec![ModelInfo { id: "m".into(), name: "M".into(), description: None, default_effort: None, is_default: true, efforts: vec![] }]);
+    let (first, second) = (chats.models_ticket.fetch_add(1, Ordering::SeqCst) + 1, chats.models_ticket.fetch_add(1, Ordering::SeqCst) + 1);
+    chats.keep_models(second, Some(list.clone()));
+    chats.keep_models(first, None); // the older ask fails after the newer one answered
+    assert_eq!(chats.latest_models(), Some(list.clone()));
+    let third = chats.models_ticket.fetch_add(1, Ordering::SeqCst) + 1;
+    chats.keep_models(third, None); // a newer ask that fails does empty it
+    assert_eq!(chats.latest_models(), None);
+    chats.keep_models(first, Some(list)); // and an older answer does not bring it back
+    assert_eq!(chats.latest_models(), None);
+}
+
+#[test]
+fn an_archived_chat_keeps_its_pick_for_when_it_is_opened_again_and_a_deleted_one_does_not() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    t.call("chat_send", json!({ "chat": chat, "text": "saved" })).unwrap();
+    t.call("models_list", json!({})).unwrap();
+    set_model(&t, &chat, "fake-beta", Some("low")).unwrap(); // picked, not sent
+    t.call("chat_archive", json!({ "chat": chat })).unwrap();
+    t.call("chat_unarchive", json!({ "chat": chat })).unwrap();
+    t.call("chat_open", json!({ "chat": chat })).unwrap();
+    let shown = t.call("chat_model", json!({ "chat": chat })).unwrap();
+    assert_eq!(shown["pick"], json!({ "model": "fake-beta", "effort": "low" }));
+    t.call("chat_send", json!({ "chat": chat, "text": "again" })).unwrap();
+    assert_eq!(hub.turn_picks().last().unwrap(), &json!({ "model": "fake-beta", "effort": "low" }));
+    // taken back once: archive and open again with no new pick keeps the same
+    t.call("chat_archive", json!({ "chat": chat })).unwrap();
+    t.call("chat_delete", json!({ "chat": chat, "archived": true })).unwrap();
+    assert!(t.app.state::<Arc<Chats>>().parked_picks.lock().unwrap().is_empty(), "a deleted chat's pick is gone");
+}
+
+#[test]
+fn a_new_chat_starts_with_the_default_when_the_last_pick_is_no_longer_in_the_list() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    t.call("models_list", json!({})).unwrap();
+    set_model(&t, &chat, "fake-beta", Some("low")).unwrap();
+    let alpha = ModelInfo { id: "fake-alpha".into(), name: "Alpha".into(), description: None, default_effort: Some("medium".into()), is_default: true, efforts: vec![models::EffortInfo { effort: "medium".into(), description: None }] };
+    let chats = t.app.state::<Arc<Chats>>();
+    let ticket = chats.models_ticket.fetch_add(1, Ordering::SeqCst) + 1;
+    chats.keep_models(ticket, Some(Arc::new(vec![alpha]))); // the list answers again without Beta
+    let fresh = t.new_chat();
+    assert_eq!(t.call("chat_model", json!({ "chat": fresh })).unwrap()["pick"], json!({ "model": "fake-alpha", "effort": "medium" }));
+    assert_eq!(t.call("chat_model", json!({ "chat": chat })).unwrap()["pick"], json!({ "model": "fake-alpha", "effort": "medium" }), "an old chat, too");
+}
+
+#[test]
+fn the_model_list_stops_at_the_most_models_the_app_keeps_and_asks_for_no_later_page() {
+    let hub = HubFake::new("models_many", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let list = t.call("models_list", json!({})).unwrap();
+    assert_eq!(list["models"].as_array().unwrap().len(), 100);
+    assert_eq!(hub.methods().iter().filter(|m| *m == "model/list").count(), 1, "the page after the cap, which would fail, is never asked for");
+}
+
+// EL, #105 follow-up: the root fixes
+#[test]
+fn a_message_goes_with_the_pick_saved_when_its_send_came_in_not_one_made_while_the_chat_is_opened_again() {
+    let hub = HubFake::new("resume_wait", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    t.call("chat_send", json!({ "chat": chat, "text": "first" })).unwrap();
+    t.call("models_list", json!({})).unwrap();
+    set_model(&t, &chat, "fake-alpha", Some("high")).unwrap();
+    t.call("chat_release", json!({ "chat": chat })).unwrap();
+    hub.wait_for_method("thread/unsubscribe");
+    let send = t.send_in_background(&chat, "sent with Alpha, High");
+    hub.wait_for_held_resume(); // the send came in with Alpha/High and waits for the chat to open
+    set_model(&t, &chat, "fake-beta", Some("low")).unwrap(); // picked while it waits: for the next message
+    assert_eq!(t.call("chat_model", json!({ "chat": chat })).unwrap()["pick"], json!({ "model": "fake-beta", "effort": "low" }), "and shown as the pick");
+    hub.let_resume_go();
+    send.join().unwrap().unwrap();
+    assert_eq!(hub.turn_picks().last().unwrap(), &json!({ "model": "fake-alpha", "effort": "high" }));
+    t.call("chat_send", json!({ "chat": chat, "text": "next" })).unwrap();
+    assert_eq!(hub.turn_picks().last().unwrap(), &json!({ "model": "fake-beta", "effort": "low" }), "the next message takes the newer pick");
+}
+
+#[test]
+fn the_pick_a_send_came_in_with_is_checked_again_against_the_list_when_turn_start_goes_out() {
+    let hub = HubFake::new("resume_wait", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    t.call("chat_send", json!({ "chat": chat, "text": "first" })).unwrap();
+    t.call("models_list", json!({})).unwrap();
+    set_model(&t, &chat, "fake-beta", Some("low")).unwrap();
+    t.call("chat_release", json!({ "chat": chat })).unwrap();
+    hub.wait_for_method("thread/unsubscribe");
+    let send = t.send_in_background(&chat, "held");
+    hub.wait_for_held_resume();
+    // the list answers again meanwhile, without Beta: what was picked is not sent, the list's default is
+    let chats = t.app.state::<Arc<Chats>>();
+    let alpha = ModelInfo { id: "fake-alpha".into(), name: "Alpha".into(), description: None, default_effort: Some("medium".into()), is_default: true, efforts: vec![models::EffortInfo { effort: "medium".into(), description: None }] };
+    let ticket = chats.next_models_ticket();
+    chats.keep_models(ticket, Some(Arc::new(vec![alpha])));
+    hub.let_resume_go();
+    send.join().unwrap().unwrap();
+    assert_eq!(hub.turn_picks().last().unwrap(), &json!({ "model": "fake-alpha", "effort": "medium" }));
+}
+
+#[test]
+fn an_archived_chat_that_a_new_thread_stands_in_for_keeps_its_pick_under_codexs_own_thread_id() {
+    let fake = HubFake::new("ok", (2, 0), &[]);
+    let b = Bare::new(&fake);
+    let since = b.chats.epoch();
+    let (real, screen) = (hub_seed_id(1), hub_seed_id(7)); // the screen's id is a valid id of a thread Codex never had
+    // the screen knows the chat as `screen`; Codex's thread for it is `real` (see `Entry`)
+    let entry = Entry::new(&real, None, Arc::new(saved_turns()));
+    *entry.pick.lock().unwrap() = Some(Pick { model: "fake-beta".into(), effort: Some("low".into()) });
+    b.chats.chats.lock().unwrap().insert(screen.clone(), entry);
+    b.chats.manage(&screen, since, ChatCommand::Archive).unwrap();
+    assert!(b.chats.entry(&screen).is_none());
+    assert_eq!(b.chats.parked_picks.lock().unwrap().keys().collect::<Vec<_>>(), [&real], "parked under Codex's id, not the screen's");
+    b.chats.manage(&real, since, ChatCommand::Unarchive).unwrap();
+    b.chats.open(&real, since).unwrap(); // the list and the open use the real id
+    let back = b.chats.entry(&real).unwrap();
+    assert_eq!(*back.pick.lock().unwrap(), Some(Pick { model: "fake-beta".into(), effort: Some("low".into()) }));
+    assert!(b.chats.parked_picks.lock().unwrap().is_empty(), "taken back once");
+    // a delete of the real thread drops the pick parked under the real one
+    b.chats.manage(&real, since, ChatCommand::Archive).unwrap();
+    assert_eq!(b.chats.parked_picks.lock().unwrap().len(), 1);
+    b.chats.manage(&real, since, ChatCommand::Delete { archived: true }).unwrap();
+    assert!(b.chats.parked_picks.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_parked_picks_stop_at_the_cap_and_a_taken_back_one_makes_room() {
+    let b = Bare::new(&HubFake::new("ok", (0, 0), &[]));
+    let entry = Entry::new("t", None, Arc::new(Turns::default()));
+    *entry.pick.lock().unwrap() = Some(Pick { model: "m".into(), effort: None });
+    for i in 0..=PARKED_PICKS {
+        b.chats.park_pick(&format!("thread-{i}"), &entry);
+    }
+    let parked = b.chats.parked_picks.lock().unwrap().len();
+    assert_eq!(parked, PARKED_PICKS, "the 257th is not kept");
+    assert!(!b.chats.parked_picks.lock().unwrap().contains_key(&format!("thread-{PARKED_PICKS}")));
+    let fresh = Entry::new("t", None, Arc::new(Turns::default()));
+    b.chats.restore_pick("thread-0", &fresh);
+    assert_eq!(*fresh.pick.lock().unwrap(), Some(Pick { model: "m".into(), effort: None }));
+    b.chats.park_pick("one-more", &entry);
+    assert_eq!(b.chats.parked_picks.lock().unwrap().len(), PARKED_PICKS, "room again");
+    // a chat with no pick parks nothing
+    let none = Entry::new("t", None, Arc::new(Turns::default()));
+    b.chats.parked_picks.lock().unwrap().clear();
+    b.chats.park_pick("none", &none);
+    assert!(b.chats.parked_picks.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_model_list_answer_that_comes_in_while_a_close_counts_is_not_kept_and_is_closed() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let b = Bare::new(&hub);
+    let list = Arc::new(vec![]);
+    let (ticket, since) = (b.chats.next_models_ticket(), b.chats.epoch());
+    let chats = b.chats.clone();
+    // the close is counting (it holds the lock it counts under) when the answer comes: the answer waits for it
+    let slot = b.chats.hub.lock().unwrap();
+    let late = std::thread::spawn(move || chats.finish_models(ticket, since, Ok(list)));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    b.chats.closes.fetch_add(1, Ordering::SeqCst);
+    drop(slot);
+    assert!(matches!(late.join().unwrap(), Err(CodexError::Closed)));
+    assert!(b.chats.latest_models().is_none(), "nothing of a closed window's ask is kept");
+}
+
+#[test]
+fn a_model_list_answer_that_comes_after_a_close_is_closed_even_when_it_answered_well() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let b = Bare::new(&hub);
+    let (old, old_since) = (b.chats.next_models_ticket(), b.chats.epoch());
+    let answer = b.chats.refresh_models(old, old_since).unwrap(); // the old ask has its answer, but is held before the check
+    b.chats.close();
+    let (fresh, since) = (b.chats.next_models_ticket(), b.chats.epoch());
+    assert_eq!(b.chats.refresh_models(fresh, since).unwrap().len(), 3);
+    let kept = b.chats.latest_models().unwrap();
+    // released late: not a success with an old list, and the new one stays
+    assert!(matches!(b.chats.finish_models(old, old_since, Ok(answer)), Err(CodexError::Closed)));
+    assert!(Arc::ptr_eq(&kept, &b.chats.latest_models().unwrap()));
+}
+
+#[test]
+fn a_model_list_ask_from_before_a_close_never_changes_the_list_asked_after_it() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let b = Bare::new(&hub);
+    // an ask came in, then the window closed before its worker ran
+    let (old, old_since) = (b.chats.next_models_ticket(), b.chats.epoch());
+    b.chats.close();
+    // after the close the list is asked again and answers
+    let (fresh, since) = (b.chats.next_models_ticket(), b.chats.epoch());
+    assert_eq!(b.chats.refresh_models(fresh, since).unwrap().len(), 3);
+    assert!(b.chats.latest_models().is_some());
+    // the old ask runs late: its hub is gone, it fails, and it must not empty the new list
+    assert!(matches!(b.chats.refresh_models(old, old_since), Err(CodexError::Closed)));
+    assert!(b.chats.latest_models().is_some());
+    // also when it took its number late (a worker that ran after the new ask): the close is what rules it out
+    let late = b.chats.next_models_ticket();
+    assert!(matches!(b.chats.refresh_models(late, old_since), Err(CodexError::Closed)));
+    assert_eq!(b.chats.latest_models().unwrap().len(), 3);
+}
+
+// ---- S11 PR 3: notes Codex proposes ----
+
+fn block(lines: &[&str]) -> String {
+    format!("{}\n{}\n```", crate::memory::suggest::OPEN, lines.join("\n"))
+}
+
+fn suggestions(t: &TestApp, chat: &str) -> Vec<Value> {
+    events_named(t, SUGGESTION).into_iter().filter(|s| s["chat"] == chat).collect()
+}
+
+#[test]
+fn a_text_chat_proposes_into_all_chats_and_never_shows_the_block() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::folder_memory(&hub.program(), &folder.program());
+    let chat = t.new_chat();
+    // the opening line comes split over two pieces
+    let said = "say:Sure, noted.\n\n```thoth-|memory-suggest\n- Answer in Thai.\n- Use tabs.\n```\n";
+    let answer = t.call("chat_send", json!({ "chat": chat, "text": said })).unwrap();
+    assert_eq!((answer["text"].clone(), answer["parts"].clone()), (json!("Sure, noted."), json!(["Sure, noted."])));
+    wait_for(&t.events, |e| e.iter().filter(|(n, _)| *n == SUGGESTION).count() == 2);
+    let live: String = events_named(&t, PIECE).iter().map(|p| p["text"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(live, "Sure, noted.\n\n", "the block never streams");
+    let done = events_named(&t, DONE);
+    assert_eq!(done[0]["parts"], json!(["Sure, noted."]));
+    let offered = suggestions(&t, &chat);
+    assert_eq!(offered.iter().map(|s| s["text"].clone()).collect::<Vec<_>>(), [json!("Answer in Thai."), json!("Use tabs.")]);
+    assert!(offered.iter().all(|s| s["turn"] == 1 && s.get("folder").is_none() && s["suggestionId"].as_str().unwrap().len() == 32), "{offered:?}");
+    assert_ne!(offered[0]["suggestionId"], offered[1]["suggestionId"]);
+    // the order of events: the answer first, then its suggestions
+    let names: Vec<_> = t.events.lock().unwrap().iter().map(|(n, _)| *n).filter(|n| [DONE, SUGGESTION].contains(n)).collect();
+    assert_eq!(names, [DONE, SUGGESTION, SUGGESTION]);
+
+    // Accept saves into all chats, once
+    let (a, b) = (offered[0]["suggestionId"].clone(), offered[1]["suggestionId"].clone());
+    let saved = t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": a })).unwrap();
+    assert_eq!(saved["text"], "Answer in Thai.");
+    assert_eq!(t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": a })).unwrap_err()["kind"], "suggestion_gone");
+    assert_eq!(t.call("memory_suggestion_dismiss", json!({ "chat": chat, "suggestionId": a })).unwrap_err()["kind"], "suggestion_gone");
+    // Dismiss, once
+    t.call("memory_suggestion_dismiss", json!({ "chat": chat, "suggestionId": b })).unwrap();
+    assert_eq!(t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": b })).unwrap_err()["kind"], "suggestion_gone");
+    let notes = t.call("memory_list", json!({})).unwrap()["notes"].clone();
+    assert_eq!(notes.as_array().unwrap().iter().map(|n| n["text"].clone()).collect::<Vec<_>>(), [json!("Answer in Thai.")]);
+    // a made-up id, or one in another chat, is gone too
+    assert_eq!(t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": "0".repeat(32) })).unwrap_err()["kind"], "suggestion_gone");
+    assert_eq!(t.call("memory_suggestion_save", json!({ "chat": "nope", "suggestionId": a })).unwrap_err()["kind"], "suggestion_gone");
+
+    // opened again from Codex's saved history: shown without the block, and nothing is offered again
+    t.call("chat_release", json!({ "chat": chat })).unwrap();
+    let opened = t.call("chat_open", json!({ "chat": chat })).unwrap();
+    let answers: Vec<_> = opened["turns"].as_array().unwrap().iter().flat_map(|t| t["items"].as_array().unwrap().clone()).filter(|i| i["kind"] == "answer").collect();
+    assert_eq!(answers.iter().map(|i| i["text"].clone()).collect::<Vec<_>>(), [json!("Sure, noted.")]);
+    assert_eq!(events_named(&t, SUGGESTION).len(), 2);
+}
+
+#[test]
+fn a_steered_turn_shows_the_same_parts_live_when_done_and_in_history() {
+    // Tester #93 round 2: part 1 ends with a block, a steer, then part 2 (Engineering Lead's ruling: live == history)
+    let b = block(&["- x"]);
+    let parts = vec![format!("first\n{b}\n"), "second".to_owned()];
+    let mut gate = crate::memory::suggest::Gate::default();
+    let live: Vec<String> = parts.iter().enumerate().map(|(i, p)| gate.pass(&format!("m{i}"), p).trim_end().to_owned()).collect();
+    let (done, notes) = Chats::split_answer(parts.clone());
+    let turn = json!({ "status": "completed", "items": [
+        { "type": "userMessage", "content": [{ "type": "text", "text": "go" }] },
+        { "type": "agentMessage", "text": parts[0] },
+        { "type": "userMessage", "content": [{ "type": "text", "text": "and then" }] },
+        { "type": "agentMessage", "text": parts[1] },
+    ] });
+    let history: Vec<String> = crate::codex::history_turn(&turn).items.into_iter().filter(|i| i.kind == "answer").map(|i| i.text).collect();
+    assert_eq!(live, ["first", "second"]);
+    assert_eq!(done, live);
+    assert_eq!(history, live);
+    assert!(notes.is_empty(), "part 1 opens no card");
+}
+
+#[test]
+fn a_turn_that_fails_after_a_complete_block_never_shows_it() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::folder_memory(&hub.program(), &folder.program());
+    // Tester #93 round 2: the block is complete (with and without a last newline), then Codex dies
+    for (n, end) in ["```", "```\n"].into_iter().enumerate() {
+        let chat = t.new_chat();
+        t.call("chat_send", json!({ "chat": chat, "text": format!("say:Hi.\n|```thoth-memory-suggest\n- x\n{end}|<die>") })).unwrap_err();
+        let seen: Vec<_> = t.events.lock().unwrap().iter().filter(|(_, p)| p["chat"] == chat).map(|(n, p)| (*n, p["text"].clone())).collect();
+        assert_eq!(seen, [(PIECE, json!("Hi.\n")), (ERROR, Value::Null)], "case {n}: no piece of the block");
+        assert!(suggestions(&t, &chat).is_empty());
+    }
+}
+
+#[test]
+fn a_turn_with_no_answer_still_shows_what_the_gate_held_before_its_error() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::folder_memory(&hub.program(), &folder.program());
+    let chat = t.new_chat();
+    // Codex dies in the middle of a block: no final answer comes to replace the live text (Tester #93)
+    let err = t.call("chat_send", json!({ "chat": chat, "text": "say:Hi.\n|```thoth-memory-suggest\n- ha|<die>" })).unwrap_err();
+    assert_ne!(err["kind"], "busy");
+    let names: Vec<_> = t.events.lock().unwrap().iter().filter(|(_, p)| p["chat"] == chat).map(|(n, p)| (*n, p["text"].clone())).collect();
+    assert_eq!(names, [(PIECE, json!("Hi.\n")), (PIECE, json!("```thoth-memory-suggest\n- ha")), (ERROR, Value::Null)], "held text first, then the error");
+    assert!(suggestions(&t, &chat).is_empty());
+}
+
+#[test]
+fn a_turn_offers_nothing_once_its_chat_expired_and_only_its_last_part_can_propose() {
+    let data = std::env::temp_dir().join(format!("aw-offer-{}", std::process::id()));
+    let chats = Chats::new("codex", data.join("chats")).with_memory(Memory::at(&data));
+    let entry = Entry::new("t", None, Arc::new(Turns::default()));
+    // Tester #93: a Stop or a release comes while the turn ends, before its notes are opened
+    let since = entry.expiries();
+    entry.expire_suggestions();
+    let mut sent = vec![];
+    chats.offer(&entry, since, "c", 1, vec!["Use tabs.".into()], |s| sent.push(s));
+    assert!(sent.is_empty() && entry.suggestions.lock().unwrap().list.is_empty(), "no id opened after the expiry");
+    // none since: opened and sent under the one lock, so no expiry falls between the two
+    let since = entry.expiries();
+    chats.offer(&entry, since, "c", 2, vec!["Use tabs.".into(), "Be brief.".into()], |s| {
+        assert!(entry.suggestions.try_lock().is_err(), "sent under the lock");
+        sent.push(s);
+    });
+    let open: Vec<String> = entry.suggestions.lock().unwrap().list.iter().map(|s| s.id.clone()).collect();
+    assert_eq!(open, sent.iter().map(|s| s.suggestion_id.clone()).collect::<Vec<_>>());
+    // Tester #93: only the last part of a turn offers notes; a block that ends an earlier part is hidden all the same
+    let b = block(&["- x"]);
+    assert_eq!(Chats::split_answer(vec![format!("first\n{b}"), "second".into()]), (vec!["first".to_owned(), "second".into()], vec![]));
+    assert_eq!(Chats::split_answer(vec!["first".into(), format!("second\n{b}")]), (vec!["first".to_owned(), "second".into()], vec!["x".to_owned()]));
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[test]
+fn a_folder_chat_proposes_into_its_own_folder_only_whatever_the_text_says() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::folder_memory(&hub.program(), &folder.program());
+    let project = t.project();
+    let chat = t.call("chat_new", json!({ "folder": project })).unwrap()["chat"].as_str().unwrap().to_owned();
+    // the text can't pick a scope: "for all chats" is only words of the note
+    let said = format!("say:Done.\n{}", block(&["- Run npm test first.", "- For all chats: answer in Thai."]));
+    let answer = t.call("chat_send", json!({ "chat": chat, "text": said })).unwrap();
+    assert_eq!(answer["parts"], json!(["Done."]));
+    wait_for(&t.events, |e| e.iter().filter(|(n, _)| *n == SUGGESTION).count() == 2);
+    let offered = suggestions(&t, &chat);
+    assert!(offered.iter().all(|s| s["folder"] == "project"), "{offered:?}");
+    for s in &offered {
+        t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": s["suggestionId"] })).unwrap();
+    }
+    let here = t.call("memory_list", json!({ "folder": project })).unwrap()["notes"].clone();
+    assert_eq!(here.as_array().unwrap().len(), 2);
+    assert_eq!(t.call("memory_list", json!({})).unwrap()["notes"], json!([]), "never into all chats");
+}
+
+#[test]
+fn accept_and_edit_check_m2_and_m3_again_and_an_error_leaves_the_suggestion_open() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::folder_memory(&hub.program(), &folder.program());
+    let chat = t.new_chat();
+    let key = concat!("sk-", "proj", "AbCdEfGhIjKlMnOpQrStUv12"); // made up
+    // a secret in the block is dropped when parsed: no card; at most 3 lines are taken
+    let said = format!("say:Ok.\n{}", block(&[&format!("- my key {key}"), "- Be brief.", "- Answer in Thai.", "- a fourth"]));
+    t.call("chat_send", json!({ "chat": chat, "text": said })).unwrap();
+    wait_for(&t.events, |e| e.iter().any(|(n, _)| *n == SUGGESTION));
+    let offered = suggestions(&t, &chat);
+    assert_eq!(offered.iter().map(|s| s["text"].clone()).collect::<Vec<_>>(), [json!("Be brief."), json!("Answer in Thai.")]);
+    assert!(!t.events.lock().unwrap().iter().any(|(_, p)| p.to_string().contains(key)), "the secret is in no event");
+    let id = offered[0]["suggestionId"].clone();
+    // Edit → Save with a secret: refused, not echoed, still open
+    let err = t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": id, "text": format!("Be brief. {key}") })).unwrap_err();
+    assert_eq!(err["kind"], "secret_detected");
+    assert!(!err.to_string().contains(key));
+    assert_eq!(t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": id, "text": "x".repeat(501) })).unwrap_err()["kind"], "memory_too_long");
+    assert_eq!(t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": id, "text": " " })).unwrap_err()["kind"], "memory_empty");
+    // the scope full: refused, still open
+    for _ in 0..16 {
+        t.call("memory_add", json!({ "text": "n".repeat(500) })).unwrap();
+    }
+    t.call("memory_add", json!({ "text": "x".repeat(192) })).unwrap();
+    assert_eq!(t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": id })).unwrap_err()["kind"], "memory_full");
+    // room again: the edited text is saved as the store keeps it
+    let first = t.call("memory_list", json!({})).unwrap()["notes"][0]["id"].clone();
+    t.call("memory_delete", json!({ "id": first })).unwrap();
+    let saved = t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": id, "text": "  Be brief,\nplease. " })).unwrap();
+    assert_eq!(saved["text"], "Be brief, please.");
+    let global = std::fs::read_to_string(t.data.join("memory/global.json")).unwrap();
+    assert!(!global.contains(key));
+}
+
+#[test]
+fn suggestions_expire_on_stop_release_archive_delete_and_close() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::folder_memory(&hub.program(), &folder.program());
+    let offer = |chat: &str| {
+        let before = suggestions(&t, chat).len();
+        t.call("chat_send", json!({ "chat": chat, "text": format!("say:Ok.\n{}", block(&["- Use tabs."])) })).unwrap();
+        wait_for(&t.events, |e| e.iter().filter(|(n, p)| *n == SUGGESTION && p["chat"] == chat).count() > before);
+        suggestions(&t, chat).last().unwrap()["suggestionId"].clone()
+    };
+    let gone = |chat: &str, id: &Value| t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": id })).unwrap_err()["kind"] == "suggestion_gone";
+    let chat = t.new_chat();
+    let id = offer(&chat);
+    t.call("chat_stop", json!({ "chat": chat })).unwrap();
+    assert!(gone(&chat, &id), "Stop");
+    let id = offer(&chat);
+    t.call("chat_release", json!({ "chat": chat })).unwrap();
+    assert!(gone(&chat, &id), "release");
+    let id = offer(&chat);
+    t.call("chat_archive", json!({ "chat": chat })).unwrap();
+    assert!(gone(&chat, &id), "archive");
+    t.call("chat_unarchive", json!({ "chat": chat })).unwrap();
+    t.call("chat_open", json!({ "chat": chat })).unwrap();
+    let id = offer(&chat);
+    t.call("chat_delete", json!({ "chat": chat })).unwrap();
+    assert!(gone(&chat, &id), "delete");
+    let other = t.new_chat();
+    let id = offer(&other);
+    t.call("chat_close", json!({})).unwrap();
+    assert!(gone(&other, &id), "close");
+    assert_eq!(t.call("memory_list", json!({})).unwrap()["notes"], json!([]), "nothing was saved");
+}
+

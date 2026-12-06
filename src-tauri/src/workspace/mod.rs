@@ -1,0 +1,181 @@
+//! S10: Codex works in a folder the owner picked (the engine, PR 2a; docs/stories/S10-work-folder.md).
+//!
+//! Each folder chat gets its own `codex app-server` (never the text-only one), started from a private empty folder
+//! with only the core environment variables, and with Codex's own barrier on (Security rules 1, 7 and 9):
+//! - the filesystem permission profile `aw_folder`: writes only in the chat's folder, the secret folders and `.env`
+//!   files denied, no network
+//! - approval policy `granular`: Codex itself rejects every request to run outside the sandbox and keeps only scoped
+//!   permission requests and MCP tool prompts
+//! - only `request_permissions_tool` turned on among the permission features; the rest of block 6 and more off
+//!
+//! Every setting is read back (`config/read` from the private folder, then from the chat's folder) and every thread
+//! reply is checked; anything else stops the chat before a turn (fail closed). Until PR 2b forwards approvals, every
+//! request is declined and every scoped permission request gets nothing ([`crate::codex`]'s `decline`).
+//!
+//! Also here: [`Guard`] (rule 8, the path filter every grant goes through), [`Activity`] (what a turn did, as plain
+//! text), [`kill_command_groups`] (Stop ends a running command) and [`FolderRecord`] (which folder chats are the app's).
+
+pub mod approvals;
+pub mod folder;
+
+use crate::codex::{history_of, initialize_params, valid_id, CodexError, Conversation, HistoryTurn, Proc, StartHandle, Turns, WorkDir};
+use crate::workspace::folder::{check_folder, FolderRefusal};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+mod config;
+mod guard;
+mod activity;
+mod groups;
+mod record;
+pub use config::*;
+pub use guard::*;
+pub use activity::*;
+pub use groups::*;
+pub use record::*;
+
+// ---- folder chats ----
+
+/// One open folder chat: its conversation (on its own process, which keeps its private folder) and its folder's
+/// real path
+pub struct FolderChat {
+    pub conversation: Arc<Conversation>,
+    pub folder: PathBuf,
+}
+
+/// Starts and reopens folder chats
+pub struct Workspace {
+    program: String,
+    guard: Guard,
+    record: FolderRecord,
+}
+
+impl Workspace {
+    /// `app_data`: the app's data folder (the record lives there); `chats`: the text-only chats folder (both are
+    /// refused as work folders and denied to Codex)
+    pub fn new(program: &str, app_data: &Path, chats: &Path) -> Result<Self, CodexError> {
+        if !cfg!(target_os = "macos") {
+            return Err(CodexError::Unsafe("folder chats need macOS (Stop must be able to end a running command)"));
+        }
+        Ok(Self::with(program, Guard::new(app_data, chats)?, FolderRecord::at(app_data)))
+    }
+
+    /// Only [`Workspace::new`] (which refuses systems where Stop cannot end a command) and the tests make one
+    fn with(program: &str, guard: Guard, record: FolderRecord) -> Self {
+        Self { program: program.to_owned(), guard, record }
+    }
+
+    /// A workspace for other modules' tests: any real folder inside `root` (not `root` itself) is a work folder;
+    /// the record lives in `root/data`, the deny list under `root/home`
+    #[cfg(test)]
+    pub(crate) fn for_tests(program: &str, root: &Path) -> Self {
+        let base = std::fs::canonicalize(root).unwrap();
+        let inside = base.clone();
+        let check: Checker = Box::new(move |p| {
+            let meta = std::fs::symlink_metadata(p).map_err(|_| FolderRefusal::CannotCheck)?;
+            if meta.file_type().is_symlink() {
+                return Err(FolderRefusal::Symlink);
+            }
+            let real = std::fs::canonicalize(p).map_err(|_| FolderRefusal::CannotCheck)?;
+            if !real.is_dir() {
+                return Err(FolderRefusal::NotDirectory);
+            }
+            if !real.starts_with(&inside) || real == inside || real.starts_with(inside.join("data")) || real.starts_with(inside.join("home")) {
+                return Err(FolderRefusal::System);
+            }
+            Ok(real)
+        });
+        Self::with(program, Guard::with(check, &base.join("home"), &base.join("data")), FolderRecord::at(&base.join("data")))
+    }
+
+    pub fn guard(&self) -> &Guard {
+        &self.guard
+    }
+
+    pub fn record(&self) -> &FolderRecord {
+        &self.record
+    }
+
+    /// A new folder chat in `folder` (checked by rule 3 first). It is recorded at once; Codex saves it from its first turn.
+    /// `notes` gives the owner's saved notes (S11) for the folder's real path.
+    pub fn new_chat(&self, folder: &Path, timeout: Duration, handle: &StartHandle, notes: impl FnOnce(&Path) -> String) -> Result<FolderChat, CodexError> {
+        let deadline = Instant::now() + timeout;
+        let folder = self.guard.folder(folder).map_err(CodexError::FolderRefused)?;
+        let (proc, dir) = self.open(&folder, deadline, handle)?;
+        let started = proc.request("thread/start", thread_start_params(&folder, &notes(&folder)), deadline)?;
+        check_effective(&started, &folder)?;
+        let id = started["thread"]["id"].as_str().filter(|id| valid_id(id)).ok_or(CodexError::Protocol("thread/start without a thread id"))?.to_owned();
+        let lane = proc.lane(&id)?;
+        self.record.add(&id, &folder)?;
+        let conversation = Conversation::on(&proc, id, lane, false, Arc::default()).with_dir(dir);
+        Ok(FolderChat { conversation: Arc::new(conversation), folder })
+    }
+
+    /// Opens a recorded folder chat again: the record names its folder, which must pass rule 3 again and still be the
+    /// same real path; then a new folder process resumes it, its settings are checked, and its latest turns are
+    /// loaded. [`CodexError::Missing`] when Codex cannot resume it; the record still keeps it.
+    pub fn open_chat(&self, id: &str, turns: Arc<Turns>, timeout: Duration, handle: &StartHandle) -> Result<(FolderChat, Vec<HistoryTurn>), CodexError> {
+        let deadline = Instant::now() + timeout;
+        if !valid_id(id) {
+            return Err(CodexError::BadId);
+        }
+        let (recorded, _) = self.record.location(id)?.ok_or(CodexError::NotOurs)?;
+        let folder = self.guard.folder(&recorded).map_err(CodexError::FolderRefused)?;
+        if folder != recorded {
+            return Err(CodexError::Unsafe("the chat's folder is not the same folder any more"));
+        }
+        let (proc, dir) = self.open(&folder, deadline, handle)?;
+        let lane = proc.lane(id)?;
+        // -32600 is Codex's error for any bad request, not only a missing chat: the record keeps the chat (the owner
+        // can remove it from the list)
+        let resumed = match proc.request("thread/resume", thread_resume_params(id, &folder), deadline) {
+            Err(CodexError::Rpc { code: -32600, .. }) => return Err(CodexError::Missing),
+            other => other?,
+        };
+        check_effective(&resumed, &folder)?;
+        let history = history_of(&proc, id, deadline)?;
+        turns.mark_saved();
+        let conversation = Conversation::on(&proc, id.to_owned(), lane, false, turns).with_dir(dir);
+        Ok((FolderChat { conversation: Arc::new(conversation), folder }, history))
+    }
+
+    /// A checked folder process for `folder`. The first start (core environment, MCP servers as configured) reads
+    /// which MCP servers the user has; with any, it starts again with each forced to `prompt` and the environment
+    /// variables they declare. Its config is then checked from its private folder and from `folder`.
+    fn open(&self, folder: &Path, deadline: Instant, handle: &StartHandle) -> Result<(Arc<Proc>, WorkDir), CodexError> {
+        let closed = |e| if handle.cancelled() { CodexError::Closed } else { e };
+        let dir = WorkDir::new()?;
+        let get = |n: &str| std::env::var(n).ok();
+        // `again`: the start with the MCP servers: the first start, a moment before, already found Codex signed in
+        // (S10 PR 4: account/read took 1.4 s of each 1.5 s start)
+        let start = |mcp: &Mcp, again: bool| -> Result<Proc, CodexError> {
+            let env = folder_env(get, &mcp.env_vars);
+            let proc = handle.spawn(|| Proc::spawn_with(&self.program, &dir.0, folder_args(self.guard.deny(), mcp), Some((folder, &env))))?;
+            proc.handshake_with(folder_initialize_params(), deadline, !again)?;
+            Ok(proc)
+        };
+        let read = |proc: &Proc, cwd: &Path| proc.request("config/read", json!({ "cwd": cwd, "includeLayers": true }), deadline);
+        let mut proc = start(&Mcp::default(), false).map_err(closed)?;
+        let deny = self.guard.deny();
+        let mcp = check_folder_config(&read(&proc, &dir.0).map_err(closed)?, deny, None)?;
+        let mut again: Vec<&Path> = vec![folder];
+        if !mcp.names.is_empty() || !mcp.tools.is_empty() {
+            drop(proc); // stopped before the next one starts
+            proc = start(&mcp, true).map_err(closed)?;
+            again.insert(0, &dir.0);
+        }
+        for cwd in again {
+            let again = check_folder_config(&read(&proc, cwd).map_err(closed)?, deny, Some(&mcp))?;
+            if again.names != mcp.names {
+                return Err(CodexError::Unsafe("the MCP servers changed while the folder chat started"));
+            }
+        }
+        Ok((Arc::new(proc), dir))
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,411 @@
+//! The chats the screen lists and opens: new chats, folder chats, rename/archive/delete, saved chats.
+
+use super::*;
+
+impl Chats {
+    pub(super) fn new_chat(&self, since: u64) -> Result<NewChat, ErrorPayload> {
+        let hub = self.hub(since).map_err(|e| ErrorPayload::from(&e))?;
+        let conv = hub.new_chat_in(Arc::default(), DEFAULT_TIMEOUT, &self.notes(None)).map_err(|e| ErrorPayload::from(&e))?;
+        let chat = conv.thread_id().to_owned();
+        let turn = conv.turns().clone();
+        let entry = Entry::new(&chat, Some((Arc::new(conv), since)), turn);
+        self.inherit_pick(&entry);
+        self.chats.lock().unwrap().insert(chat.clone(), entry);
+        Ok(NewChat { chat, folder: None })
+    }
+
+    /// Starts a folder process with `start`, so a close that comes meanwhile stops it: after a close since `since`
+    /// it fails with `Closed`, and the chat it opened is closed.
+    pub(super) fn start_folder<T>(
+        &self,
+        since: u64,
+        start: impl FnOnce(&Workspace, &StartHandle) -> Result<(crate::workspace::FolderChat, T), CodexError>,
+    ) -> Result<(Arc<Conversation>, T), CodexError> {
+        let ws = self.workspace()?;
+        let handle = Arc::new(StartHandle::default());
+        {
+            let mut starts = self.folder_starts.lock().unwrap();
+            if self.epoch() != since {
+                return Err(CodexError::Closed);
+            }
+            starts.retain(|s| s.strong_count() > 0);
+            starts.push(Arc::downgrade(&handle));
+        }
+        let (chat, more) = start(&ws, &handle).map_err(|e| if handle.cancelled() { CodexError::Closed } else { e })?;
+        if self.epoch() != since {
+            chat.conversation.close(); // closed while it started
+            return Err(CodexError::Closed);
+        }
+        Ok((chat.conversation, more))
+    }
+
+    /// The cards of folder chat `chat`, emitting `chat://approval-closed` through `emit`
+    pub(super) fn approvals_for(&self, chat: &str, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Arc<Approvals> {
+        let key = chat.to_owned();
+        Approvals::new(chat, self.card_timeout, move |nonce, turn, why| emit(ClosedPayload { chat: key.clone(), turn, nonce: nonce.to_owned(), reason: why.as_str() }))
+    }
+
+    /// A new folder chat in `folder` (rule 3 first)
+    pub(super) fn new_folder_chat(&self, folder: &Path, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<NewChat, ErrorPayload> {
+        let (conv, real) = self
+            .start_folder(since, |ws, handle| ws.new_chat(folder, DEFAULT_TIMEOUT, handle, |real| self.notes(Some(real))).map(|c| {
+                let real = c.folder.clone();
+                (c, real)
+            }))
+            .map_err(|e| ErrorPayload::from(&e))?;
+        let chat = conv.thread_id().to_owned();
+        let turn = conv.turns().clone();
+        let approvals = self.approvals_for(&chat, emit);
+        let entry = Arc::new(Entry {
+            thread: Mutex::new(chat.clone()),
+            conv: Mutex::new(Some((conv.clone(), since))),
+            turn,
+            turns: AtomicU64::new(0),
+            folder: Some((real.clone(), approvals)),
+            suggestions: Mutex::default(),
+            pick: Mutex::default(),
+        });
+        self.inherit_pick(&entry);
+        #[cfg(test)]
+        if let Some(gap) = self.before_keep.lock().unwrap().take() {
+            gap();
+        }
+        let mut map = self.chats.lock().unwrap();
+        if self.epoch() != since {
+            drop(map);
+            conv.close(); // a close came after it started: it never saw this chat (Tester/Security #75)
+            return Err(ErrorPayload::from(&CodexError::Closed));
+        }
+        map.insert(chat.clone(), entry);
+        Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()) })
+    }
+
+    /// The app's saved folder chats, newest first: in the record, listed by Codex in their folder (so saved, with
+    /// that folder as `cwd`), and the folder passes rule 3 again
+    pub(super) fn folder_list(self: &Arc<Self>, since: u64) -> Result<FolderList, ErrorPayload> {
+        self.folder_list_within(since, FOLDER_LIST_BUDGET)
+    }
+
+    /// [`Chats::folder_list`] with paging allowed for `budget` in all
+    pub(super) fn folder_list_within(self: &Arc<Self>, since: u64, budget: Duration) -> Result<FolderList, ErrorPayload> {
+        self.folder_list_filtered(since, budget, false)
+    }
+
+    pub(super) fn folder_list_filtered(self: &Arc<Self>, since: u64, budget: Duration, archived: bool) -> Result<FolderList, ErrorPayload> {
+        let until = Instant::now() + budget;
+        let err = |e: CodexError| ErrorPayload::from(&e);
+        let ws = self.workspace().map_err(err)?;
+        let recorded = ws.record().owned().map_err(err)?;
+        if recorded.is_empty() {
+            return Ok(FolderList { chats: vec![], partial: false });
+        }
+        let mut partial = false;
+        // the hub's start counts in the budget too (S10 PR 4): one still starting past it makes the list partial, and
+        // goes on starting for the others (Try again finds it ready)
+        let (tx, started) = std::sync::mpsc::channel();
+        let me = self.clone();
+        std::thread::spawn(move || drop(tx.send(me.hub(since))));
+        let Ok(hub) = started.recv_timeout(until.saturating_duration_since(Instant::now())) else {
+            return Ok(FolderList { chats: vec![], partial: true });
+        };
+        let hub = hub.map_err(err)?;
+        let mut by_folder: Vec<(PathBuf, Vec<String>)> = vec![];
+        for (thread, folder) in recorded {
+            match by_folder.iter_mut().find(|(f, _)| *f == folder) {
+                Some((_, ids)) => ids.push(thread),
+                None => by_folder.push((folder, vec![thread])),
+            }
+        }
+        let mut out = vec![];
+        for (folder, mut ids) in by_folder {
+            if ws.guard().folder(&folder).ok().as_ref() != Some(&folder) {
+                continue; // moved, replaced by a link, or refused now
+            }
+            let mut cursor: Option<String> = None;
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    partial = true; // out of time with chats of this folder still to look for
+                    break;
+                }
+                let (page, next) = match hub.list_filtered(&folder, cursor.as_deref(), archived, left.min(DEFAULT_TIMEOUT)) {
+                    Ok(page) => page,
+                    // the time ran out while a page was on its way: what was found stays (Tester #76)
+                    Err(CodexError::Timeout) => {
+                        partial = true;
+                        break;
+                    }
+                    Err(e) => return Err(err(e)),
+                };
+                for info in page {
+                    if let Some(at) = ids.iter().position(|id| *id == info.chat) {
+                        ids.swap_remove(at);
+                        out.push(FolderChatInfo { info, folder: folder.to_string_lossy().into_owned() });
+                    }
+                }
+                match next {
+                    Some(next) if !ids.is_empty() && Some(&next) != cursor.as_ref() => cursor = Some(next),
+                    _ => break, // every recorded chat found, or the list ended (the rest were never saved)
+                }
+            }
+        }
+        out.sort_by_key(|c| std::cmp::Reverse(c.info.updated_at));
+        Ok(FolderList { chats: out, partial })
+    }
+
+    /// Opens a recorded folder chat (rule 3 again, a new folder process, its settings checked)
+    pub(super) fn open_folder(&self, chat: &str, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<Opened, ErrorPayload> {
+        let in_chat = |e: CodexError| {
+            let mut p = ErrorPayload::from(&e).in_chat(chat);
+            if matches!(e, CodexError::FolderRefused(_)) {
+                // its folder was moved, replaced by a link or refused now: the screen names it with the reason (Tester #76)
+                p.path = self.workspace.as_ref().and_then(|ws| ws.record().folder_of(chat).ok().flatten()).map(|f| f.to_string_lossy().into_owned());
+            }
+            p
+        };
+        let loaded = |entry: &Entry| Opened {
+            chat: chat.to_owned(),
+            loaded: true,
+            turns: vec![],
+            last_turn: entry.turns.load(Ordering::SeqCst),
+            folder: entry.folder.as_ref().map(|(f, _)| f.to_string_lossy().into_owned()),
+        };
+        let lock = self.open_lock(chat);
+        let _one = lock.lock().unwrap();
+        let known = self.entry(chat);
+        if let Some(entry) = &known
+            && entry.live_since(since).map_err(in_chat)?.is_some()
+        {
+            return Ok(loaded(entry));
+        }
+        let turn = known.as_ref().map_or_else(Arc::default, |e| e.turn.clone());
+        let (conv, (folder, turns)) = self
+            .start_folder(since, |ws, handle| {
+                ws.open_chat(chat, turn.clone(), DEFAULT_TIMEOUT, handle).map(|(c, history)| {
+                    let folder = c.folder.clone();
+                    (c, (folder, history))
+                })
+            })
+            .map_err(in_chat)?;
+        let mut map = self.chats.lock().unwrap();
+        if self.epoch() != since {
+            drop(map);
+            conv.close(); // a close came after it started: it never saw this chat (Tester/Security #75)
+            return Err(in_chat(CodexError::Closed));
+        }
+        let shown = folder.to_string_lossy().into_owned();
+        let last_turn = match map.get(chat) {
+            Some(entry) => {
+                *entry.conv.lock().unwrap() = Some((conv, since));
+                entry.turns.load(Ordering::SeqCst)
+            }
+            None => {
+                let approvals = self.approvals_for(chat, emit);
+                let entry = Entry { thread: Mutex::new(chat.to_owned()), conv: Mutex::new(Some((conv, since))), turn, turns: AtomicU64::new(0), folder: Some((folder, approvals)), suggestions: Mutex::default(), pick: Mutex::default() };
+                self.restore_pick(chat, &entry);
+                map.insert(chat.to_owned(), Arc::new(entry));
+                0
+            }
+        };
+        Ok(Opened { chat: chat.to_owned(), loaded: false, turns, last_turn, folder: Some(shown) })
+    }
+
+    /// The folder picked in the dialog, if it passes rule 3: its real path (`None`: nothing picked)
+    pub(super) fn chosen_folder(&self, picked: Option<PathBuf>) -> Result<Option<String>, ErrorPayload> {
+        let Some(path) = picked else { return Ok(None) };
+        let ws = self.workspace().map_err(|e| ErrorPayload::from(&e))?;
+        match ws.guard().folder(&path) {
+            Ok(real) => Ok(Some(real.to_string_lossy().into_owned())),
+            Err(why) => {
+                let mut e = ErrorPayload::from(&CodexError::FolderRefused(why));
+                e.path = Some(path.to_string_lossy().into_owned());
+                Err(e)
+            }
+        }
+    }
+
+    /// The folder of the newest recorded folder chat whose folder still passes rule 3 as it is (not moved, not a link)
+    pub(super) fn last_folder(&self) -> Option<PathBuf> {
+        let ws = self.workspace.as_ref()?;
+        let mut tried: Vec<PathBuf> = vec![];
+        for (_, folder) in ws.record().chats().ok()? {
+            if tried.contains(&folder) {
+                continue;
+            }
+            if ws.guard().folder(&folder).ok().as_ref() == Some(&folder) {
+                return Some(folder);
+            }
+            tried.push(folder);
+        }
+        None
+    }
+
+    /// True when `chat` is one of the app's recorded folder chats
+    pub(super) fn is_folder_chat(&self, chat: &str) -> bool {
+        self.entry(chat).is_some_and(|e| e.folder.is_some())
+            || self.workspace.as_ref().is_some_and(|ws| codex::valid_id(chat) && ws.record().location(chat).ok().flatten().is_some())
+    }
+
+    pub(super) fn manage(&self, chat: &str, since: u64, action: ChatCommand) -> Result<(), CodexError> {
+        if !codex::valid_id(chat) {
+            return Err(CodexError::BadId);
+        }
+        let key = self.key_of(chat);
+        let thread = self.entry(&key).map_or_else(|| key.clone(), |e| e.thread.lock().unwrap().clone());
+        let lock = self.open_lock(&thread);
+        let _one = lock.lock().unwrap();
+        if self.epoch() != since {
+            return Err(CodexError::Closed);
+        }
+        let entry = self.entry(&key);
+        let change = entry.as_ref().map(|e| e.turn.change()).transpose()?;
+        if entry.as_ref().is_some_and(|e| *e.thread.lock().unwrap() != thread) {
+            return Err(CodexError::Busy); // a stand-in changed while this was waiting
+        }
+        let live = entry.as_ref().map(|e| e.live_since(since)).transpose()?.flatten();
+        let record = self.workspace.as_ref().map(|ws| ws.record());
+        let known_folder = entry.as_ref().is_some_and(|e| e.folder.is_some());
+        let location = if entry.is_some() && !known_folder {
+            Ok(None) // a broken folder record cannot block an app-owned text chat
+        } else {
+            record.map(|r| r.location(&thread)).transpose().map(Option::flatten)
+        };
+        let hub = (!matches!(&location, Ok(Some(_))) || live.is_none()).then(|| self.hub(since)).transpose()?;
+        let location = match location {
+            Ok(Some(location)) => Some(location),
+            other => {
+                let folder_error = || other.err().unwrap_or(CodexError::NotOurs);
+                let Some(hub) = hub.as_ref().filter(|_| !known_folder) else { return Err(folder_error()) };
+                let deadline = Instant::now() + DEFAULT_TIMEOUT;
+                let ours = if action.archived() {
+                    hub.lists(&codex::app_folder(&self.folder)?, &thread, true, deadline)?
+                } else {
+                    hub.owns(&thread, deadline)?
+                };
+                if !ours { return Err(folder_error()); }
+                None
+            }
+        };
+        let request = |method, params| match (&live, &hub) {
+            (Some(conv), _) => conv.request(method, params),
+            (None, Some(hub)) => hub.request(method, params),
+            (None, None) => Err(CodexError::Closed),
+        };
+        if let Some((folder, _)) = &location {
+            let read = request("thread/read", json!({ "threadId": thread }))?;
+            if read["thread"]["id"].as_str() != Some(thread.as_str())
+                || read["thread"]["cwd"].as_str().map(Path::new) != Some(folder.as_path())
+            {
+                return Err(CodexError::NotOurs);
+            }
+        }
+        let attempted = std::cell::Cell::new(false);
+        let mutate = || {
+            let (method, params) = action.rpc(&thread);
+            attempted.set(true);
+            request(method, params).map(drop)
+        };
+        let result = match (record, location, &action) {
+            (Some(record), Some(_), ChatCommand::Archive) => record.change_after(&thread, Some(true), mutate),
+            (Some(record), Some(_), ChatCommand::Unarchive) => record.change_after(&thread, Some(false), mutate),
+            (Some(record), Some(_), ChatCommand::Delete { .. }) => record.change_after(&thread, None, mutate),
+            _ => mutate(),
+        };
+        if attempted.get() && matches!(action, ChatCommand::Archive | ChatCommand::Delete { .. }) {
+            let removed = result.is_ok() || result == Err(CodexError::RecordUpdate);
+            if removed {
+                if let Some(change) = &change { change.retire(); }
+                if let Some(hub) = &hub { hub.forget(&thread); }
+                let gone = self.chats.lock().unwrap().remove(&key);
+                match (&action, &gone) {
+                    // under Codex's own thread id: the screen's id may be one of a chat that a new thread stands in for
+                    (ChatCommand::Archive, Some(gone)) => self.park_pick(&thread, gone),
+                    (ChatCommand::Delete { .. }, _) => drop(self.parked_picks.lock().unwrap().remove(&thread)),
+                    _ => {}
+                }
+            }
+            // Codex can unload the thread before reporting an archive/delete error. Keep an unsuccessful chat's
+            // entry, but drop its stale conversation so the next open/send resumes it.
+            if let Some(entry) = &entry {
+                entry.expire_suggestions();
+                if let Some(approvals) = entry.approvals() {
+                    approvals.close_all(Closed::Released);
+                    approvals.forget();
+                }
+                if let Some((conv, _)) = entry.conv.lock().unwrap().take() {
+                    conv.close();
+                }
+            }
+        }
+        result
+    }
+
+    pub(super) fn list(&self, cursor: Option<&str>, since: u64) -> Result<ChatPage, ErrorPayload> {
+        self.list_filtered(cursor, since, false)
+    }
+
+    pub(super) fn list_filtered(&self, cursor: Option<&str>, since: u64, archived: bool) -> Result<ChatPage, ErrorPayload> {
+        let hub = self.hub(since).map_err(|e| ErrorPayload::from(&e))?;
+        let (mut list, next) = if archived {
+            hub.archived(cursor, DEFAULT_TIMEOUT)
+        } else {
+            hub.list(cursor, DEFAULT_TIMEOUT)
+        }.map_err(|e| ErrorPayload::from(&e))?;
+        // a chat that stands in for another (see `Entry`) shows under the id the screen knows
+        let stand_ins: HashMap<String, String> = self
+            .chats
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(key, e)| {
+                let thread = e.thread.lock().unwrap().clone();
+                (thread != *key).then(|| (thread, key.clone()))
+            })
+            .collect();
+        for c in &mut list {
+            if let Some(key) = stand_ins.get(&c.chat) {
+                c.chat = key.clone();
+            }
+        }
+        Ok(ChatPage { chats: list, next })
+    }
+
+    /// Opens a saved chat. One thread is opened by one command at a time (also through the id of a chat it stands
+    /// in for); a second one waits and then finds it open.
+    pub(super) fn open(&self, chat: &str, since: u64) -> Result<Opened, ErrorPayload> {
+        let key = self.key_of(chat);
+        let loaded = |entry: &Entry| Opened { chat: key.clone(), loaded: true, turns: vec![], last_turn: entry.turns.load(Ordering::SeqCst), folder: None };
+        let open_in = |entry: &Entry| entry.live_since(since).map_err(|e| ErrorPayload::from(&e).in_chat(&key)).map(|c| c.is_some());
+        let thread = self.entry(&key).map_or_else(|| key.clone(), |e| e.thread.lock().unwrap().clone());
+        let lock = self.open_lock(&thread);
+        let _one = lock.lock().unwrap();
+        if let Some(entry) = self.entry(&key)
+            && open_in(&entry)?
+        {
+            return Ok(loaded(&entry)); // opened while this waited
+        }
+        let hub = self.hub(since).map_err(|e| ErrorPayload::from(&e))?;
+        let known = self.entry(&key).map(|e| e.turn.clone());
+        let opened = match known {
+            Some(turn) => hub.open_chat_in(&thread, turn, DEFAULT_TIMEOUT),
+            None => hub.open_chat(&thread, DEFAULT_TIMEOUT), // in the list: saved
+        };
+        let (conv, turns) = opened.map_err(|e| ErrorPayload::from(&e).in_chat(&key))?;
+        let conv = Arc::new(conv);
+        let mut map = self.chats.lock().unwrap();
+        let last_turn = match map.get(&key) {
+            Some(entry) => {
+                *entry.conv.lock().unwrap() = Some((conv, since));
+                entry.turns.load(Ordering::SeqCst)
+            }
+            None => {
+                let turn = conv.turns().clone();
+                let entry = Entry::new(&thread, Some((conv, since)), turn);
+                self.restore_pick(&thread, &entry);
+                map.insert(key.clone(), entry);
+                0
+            }
+        };
+        Ok(Opened { chat: key, loaded: false, turns, last_turn, folder: None })
+    }
+}

@@ -61,7 +61,23 @@ Paths below are relative to `web/src/`. Tests and helpers retain their assertion
 
 `lib/test/` helpers currently import the app composition and are explicitly **test-only**, not a production shared library; avoid importing them from shipped code. A test named after its owning module stays alongside it. Cross-feature integration tests stay under `app/`, where the composition is exercised. Keep the seeded test shards and coverage unchanged.
 
-## Rust: current → target
+## Rust: done in S15 PR 1a
+
+The Rust split is done (S15 PR 1a; no behavior change, same 292 test names; the five modules that moved changed only their path prefix). Result, under `src-tauri/src/`:
+
+```text
+codex/      mod.rs (errors, constants, ask) · turns · conversation · proc · protocol · threads · launch · models · tests · hub_tests
+chat/       mod.rs (Chats, Entry, run/send/close) · payload · commands · library · pick · suggestions · tests
+workspace/  mod.rs (Workspace) · config · guard · activity · groups · record · folder · approvals · tests
+memory/     mod.rs · suggest
+testkit/    mod.rs
+```
+
+Rules the split followed: items moved with their `impl`; a private item that another file of the same folder uses became `pub(super)` (its reach is the same: the parent module and its children); crate-level paths of public items did not change (`pub use child::*`, so `chat::chat_send` and `codex::Hub` are still those paths and `generate_handler!` is unchanged); `use crate::models` became `crate::codex::models`, `crate::folder`/`approvals` became `crate::workspace::...`, `crate::suggest` became `crate::memory::suggest`, `codex_launch` became `codex::launch`. No check, lock order, path or approval rule was edited.
+
+The original plan text, kept for the record:
+
+## Rust: current → target (original plan)
 
 Paths are relative to `src-tauri/src/`. The module split is a planned seam, not an instruction to break a large file into arbitrary chunks. Existing `pub`/`pub(crate)` visibility, feature gates, security checks and tests must still work; move tests with the module under test, with cross-module test helpers in `testkit/`.
 

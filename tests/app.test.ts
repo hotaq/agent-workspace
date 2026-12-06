@@ -58,7 +58,7 @@ test("S10: the dialog plugin is pinned and used from Rust only: no npm package, 
   expect(read("src-tauri/Cargo.toml")).toMatch(/^tauri-plugin-dialog = "=2\.9\.0"/m);
   expect(JSON.parse(read("package.json")).dependencies["@tauri-apps/plugin-dialog"]).toBeUndefined();
   expect(read("src-tauri/capabilities/main.json")).not.toMatch(/dialog/);
-  expect(read("src-tauri/src/chat.rs")).toMatch(/fn chat_choose_folder[\s\S]*blocking_pick_folder\(\)[\s\S]*chats\.chosen_folder\(path\)/);
+  expect(read("src-tauri/src/chat/commands.rs")).toMatch(/fn chat_choose_folder[\s\S]*blocking_pick_folder\(\)[\s\S]*chats\.chosen_folder\(path\)/);
 });
 
 test("each bundled font ships with its license, and only those fonts", () => {

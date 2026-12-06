@@ -10,9 +10,7 @@ use std::io::Read;
 use std::io::Write;
 #[cfg(any(target_os = "macos", test))]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
-#[cfg(any(target_os = "macos", test))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "macos", test))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -383,7 +381,7 @@ fn auth_status_with_verifier(
             Ok(current.is_file()
                 && opened.dev() == current.dev()
                 && opened.ino() == current.ino()
-                && opened.mode() & 0o777 == 0o500)
+                && current.mode() & 0o777 == 0o500)
         };
         if !matches()? {
             return Err(invalid("runtime changed before verification"));

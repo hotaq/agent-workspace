@@ -347,7 +347,13 @@ fn signature_verification_rejects_fake_binary() {
     let dir = TestDir::new();
     let fake = fake_binary(&dir, "return 0;");
     let path = install_bytes(&dir.0, &fake, &sha(&fake)).unwrap();
-    assert!(verify_signature(&path).is_err());
+    assert!(
+        verify_signature(
+            &path,
+            std::time::Instant::now() + std::time::Duration::from_secs(10)
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -413,4 +419,107 @@ fn codesign_requirement_is_valid_and_rejects_non_anthropic_binary() {
         String::from_utf8_lossy(&result.stderr)
             .contains("failed to satisfy specified code requirement")
     );
+}
+
+#[test]
+fn extra_home_symlink_denies_both_the_alias_and_real_target() {
+    let dir = TestDir::new();
+    let home = dir.0.join("home");
+    let data = dir.0.join("data");
+    let target = dir.0.join("target");
+    for path in [&home, &data, &target] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let alias = dir.0.join("alternate");
+    symlink(&target, &alias).unwrap();
+    let account = account_dir(&data, "first").unwrap();
+    let binary = install_bytes(&data, b"fake", &sha(b"fake")).unwrap();
+    let profile =
+        sandbox::profile(&home, &data, &account, &binary, &account, Some(&alias)).unwrap();
+    assert!(profile.contains(&sandbox::quote(&alias).unwrap()));
+    assert!(profile.contains(&sandbox::quote(&std::fs::canonicalize(&target).unwrap()).unwrap()));
+}
+
+#[test]
+fn extra_home_symlink_with_file_in_the_middle_fails_closed() {
+    let dir = TestDir::new();
+    let home = dir.0.join("home");
+    let data = dir.0.join("data");
+    for path in [&home, &data] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let file = dir.0.join("file");
+    std::fs::write(&file, b"not a directory").unwrap();
+    let alias = dir.0.join("alternate");
+    symlink(file.join("child"), &alias).unwrap();
+    let account = account_dir(&data, "first").unwrap();
+    let binary = install_bytes(&data, b"fake", &sha(b"fake")).unwrap();
+    assert!(sandbox::profile(&home, &data, &account, &binary, &account, Some(&alias)).is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn sandbox_denies_reads_through_extra_home_symlink_and_target() {
+    let dir = TestDir::new();
+    let home = dir.0.join("home");
+    let data = dir.0.join("data");
+    let target = dir.0.join("target");
+    for path in [&home, &data, &target] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let alias = dir.0.join("alternate");
+    symlink(&target, &alias).unwrap();
+    std::fs::write(target.join("secret"), b"secret").unwrap();
+    let account = account_dir(&data, "first").unwrap();
+    let profile = sandbox::profile(
+        &home,
+        &data,
+        &account,
+        Path::new("/bin/cat"),
+        &account,
+        Some(&alias),
+    )
+    .unwrap();
+    for path in [alias.join("secret"), target.join("secret")] {
+        assert!(
+            !std::process::Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", &profile, "/bin/cat"])
+                .arg(path)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn expired_signature_deadline_refuses_to_spawn() {
+    let deadline = std::time::Instant::now() - std::time::Duration::from_millis(1);
+    let error = verify_signature(Path::new("/does-not-exist"), deadline).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn signature_and_auth_share_the_same_deadline() {
+    let dir = TestDir::new();
+    let fake = fake_binary(
+        &dir,
+        r#"FILE *f=fopen("called", "w"); if (f) fclose(f); return 0;"#,
+    );
+    install_bytes(&dir.0, &fake, &sha(&fake)).unwrap();
+    let error = auth_status_with_verifier(
+        &dir.0,
+        "first",
+        &sha(&fake),
+        std::time::Duration::from_millis(100),
+        |_, _| {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert!(!dir.0.join("accounts/first/called").exists());
 }

@@ -918,7 +918,7 @@ fn a_permission_request_keeps_only_path_entries_with_read_or_write_as_asked() {
     assert!(kept.lock().unwrap().is_empty(), "nothing is sent before an answer");
     responder.answer(Answer::Grant(vec![Grant { path: "/a/b.txt".into(), access: Access::Write }]));
     let sent = kept.lock().unwrap().clone();
-    assert_eq!(sent, [(json!(7), crate::workspace::grant_answer(&[Grant { path: "/a/b.txt".into(), access: Access::Write }]))]);
+    assert_eq!(sent, [(json!(7), grant_answer(&[Grant { path: "/a/b.txt".into(), access: Access::Write }]))]);
     assert_eq!(sent[0].1["scope"], "turn");
     // a permission request is never answered yes: that is no grant
     for answer in [Answer::Yes, Answer::No, Answer::Grant(vec![])] {

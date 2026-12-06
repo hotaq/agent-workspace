@@ -458,3 +458,95 @@ fn process_temp(account: &Path) -> io::Result<ProcessTemp> {
     }
     Err(invalid("cannot create process temp"))
 }
+
+/// An isolated, verified runtime process and its private working directory.
+#[cfg(target_os = "macos")]
+pub(crate) struct TextProcess {
+    pub(crate) child: std::process::Child,
+    _temp: ProcessTemp,
+}
+
+#[cfg(target_os = "macos")]
+impl TextProcess {
+    pub(crate) fn cwd(&self) -> io::Result<PathBuf> {
+        fs::canonicalize(&self._temp.0)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for TextProcess {
+    fn drop(&mut self) {
+        let pid = self.child.id() as libc::pid_t;
+        if matches!(self.child.try_wait(), Ok(None)) {
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn spawn_text(
+    data: &Path,
+    account: &str,
+    model: &str,
+    session: &str,
+) -> io::Result<TextProcess> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let args = crate::engine::claude::protocol::text_args(model, session)
+        .map_err(|_| invalid("invalid Claude model or session"))?;
+    let binary = runtime_dir(data, BINARY_SHA)?.join("claude");
+    let config = account_dir(data, account)?;
+    let temp = process_temp(&config)?;
+    let home = crate::workspace::folder::account_home(crate::codex::user_id())
+        .ok_or_else(|| invalid("account home missing"))?;
+    let verified = open_verified(&binary, BINARY_SHA)?;
+    let opened = verified.metadata()?;
+    let canonical = fs::canonicalize(&binary)?;
+    let matches = || -> io::Result<bool> {
+        let current = fs::symlink_metadata(&canonical)?;
+        Ok(current.is_file()
+            && opened.dev() == current.dev()
+            && opened.ino() == current.ino()
+            && opened.mode() & 0o777 == 0o500)
+    };
+    if !matches()? {
+        return Err(invalid("runtime changed before verification"));
+    }
+    verify_signature(&canonical)?;
+    let env_home = std::env::var_os("HOME").map(PathBuf::from);
+    let profile = sandbox::profile(
+        &home,
+        data,
+        &config,
+        &canonical,
+        &temp.0,
+        env_home.as_deref(),
+    )?;
+    if !matches()? {
+        return Err(invalid("runtime changed before spawn"));
+    }
+    let mut command = Command::new("/usr/bin/sandbox-exec");
+    command
+        .args(["-p", &profile])
+        .arg(&canonical)
+        .args(args)
+        .env_clear()
+        .env("CLAUDE_CONFIG_DIR", &config)
+        .current_dir(&temp.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0);
+    for key in CORE_ENV {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command.env("TMPDIR", &temp.0).env("HOME", &home);
+    let child = command.spawn()?;
+    Ok(TextProcess { child, _temp: temp })
+}

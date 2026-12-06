@@ -1,22 +1,96 @@
 //! Claude's stream-json boundary. This module is not connected to a process yet.
 use crate::codex::CodexError;
 use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+/// Fixed text-only command arguments. The cwd comes from the private sandbox temp directory.
+pub(crate) fn text_args(model: &str, session: &str) -> Result<Vec<String>, CodexError> {
+    if !crate::codex::valid_id(session)
+        || model.starts_with('-')
+        || model.is_empty()
+        || model.len() > 128
+        || !model
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_' || c == b'.')
+    {
+        return Err(CodexError::Protocol("invalid Claude model or session"));
+    }
+    Ok([
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--safe-mode",
+        "--setting-sources",
+        "",
+        "--strict-mcp-config",
+        "--mcp-config",
+        r#"{"mcpServers":{}}"#,
+        "--tools",
+        "",
+        "--permission-prompts",
+        "none",
+        "--no-session-persistence",
+        "--model",
+        model,
+        "--session-id",
+        session,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect())
+}
+
+pub(super) fn initialize() -> String {
+    serde_json::json!({"type":"control_request", "request_id":"init", "request":{"subtype":"initialize"}}).to_string()
+}
+pub(super) fn user(text: &str, session: &str) -> String {
+    serde_json::json!({"type":"user", "message":{"role":"user", "content":text}, "parent_tool_use_id":null, "session_id":session}).to_string()
+}
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Message {
     Init,
+    ControlResponse { request_id: String, ok: bool },
     Text(String),
-    Result { text: String, is_error: bool },
+    Result(String),
     Ignore,
 }
 
-#[derive(Default)]
 pub(super) struct Decoder {
     initialized: bool,
+    failed: bool,
+    model: String,
+    cwd: PathBuf,
+    session: String,
 }
 
 impl Decoder {
+    pub(super) fn new(model: &str, cwd: PathBuf, session: &str) -> Self {
+        Self {
+            initialized: false,
+            failed: false,
+            model: model.to_owned(),
+            cwd,
+            session: session.to_owned(),
+        }
+    }
+
     pub(super) fn read(&mut self, line: &str) -> Result<Message, CodexError> {
+        if self.failed {
+            return Err(CodexError::Protocol("Claude decoder closed"));
+        }
+        let result = self.read_inner(line);
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+
+    fn read_inner(&mut self, line: &str) -> Result<Message, CodexError> {
         if line.len() > 1_048_576 {
             return Err(CodexError::Protocol("Claude message too large"));
         }
@@ -27,28 +101,74 @@ impl Decoder {
             .and_then(Value::as_str)
             .ok_or(CodexError::Protocol("missing Claude message type"))?;
         if kind == "control_request" {
-            return Err(CodexError::Unsafe(
-                "Claude requested a tool or control operation",
-            ));
+            return Err(CodexError::Unsafe("Claude requested a control operation"));
+        }
+        if kind == "control_response" {
+            let response = value
+                .get("response")
+                .and_then(Value::as_object)
+                .ok_or(CodexError::Protocol("invalid Claude control response"))?;
+            let request_id = response
+                .get("request_id")
+                .and_then(Value::as_str)
+                .filter(|v| {
+                    v.len() <= 64
+                        && v.bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+                })
+                .ok_or(CodexError::Protocol("invalid Claude request id"))?;
+            let subtype = response
+                .get("subtype")
+                .and_then(Value::as_str)
+                .ok_or(CodexError::Protocol("invalid Claude control response"))?;
+            if subtype != "success" && subtype != "error" {
+                return Err(CodexError::Protocol("invalid Claude control response"));
+            }
+            return Ok(Message::ControlResponse {
+                request_id: request_id.to_owned(),
+                ok: subtype == "success",
+            });
         }
         if kind == "system" && value.get("subtype").and_then(Value::as_str) == Some("init") {
+            let empty = |name: &str| {
+                value
+                    .get(name)
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
+            };
+            let optional_empty = |name: &str| {
+                value
+                    .get(name)
+                    .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+            };
+            let cwd = value
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(Path::new)
+                .and_then(|p| std::fs::canonicalize(p).ok());
             if self.initialized
-                || value
-                    .get("tools")
-                    .and_then(Value::as_array)
-                    .is_none_or(|v| !v.is_empty())
-                || value
-                    .get("mcp_servers")
-                    .and_then(Value::as_array)
-                    .is_none_or(|v| !v.is_empty())
+                || !crate::codex::valid_id(&self.session)
+                || self.model.is_empty()
+                || self.model.starts_with('-')
+                || self.model.len() > 128
+                || !self
+                    .model
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_' || c == b'.')
+                || value.get("model").and_then(Value::as_str) != Some(self.model.as_str())
+                || value.get("session_id").and_then(Value::as_str) != Some(self.session.as_str())
+                || cwd.as_deref() != Some(self.cwd.as_path())
+                || !empty("tools")
+                || !empty("mcp_servers")
+                || !optional_empty("plugins")
+                || !optional_empty("agents")
             {
-                return Err(CodexError::Unsafe("Claude tools or MCP are not disabled"));
+                return Err(CodexError::Unsafe(
+                    "Claude init does not match safe configuration",
+                ));
             }
             self.initialized = true;
             return Ok(Message::Init);
-        }
-        if kind == "control_response" {
-            return Ok(Message::Ignore);
         }
         if !self.initialized {
             return Err(CodexError::Protocol("Claude message before init"));
@@ -56,13 +176,14 @@ impl Decoder {
         match kind {
             "stream_event" => {
                 let event = &value["event"];
-                if event["type"] == "content_block_start"
-                    && event["content_block"]["type"] == "tool_use"
+                let block = event["content_block"]["type"].as_str();
+                let delta = event["delta"]["type"].as_str();
+                if matches!(block, Some("tool_use" | "server_tool_use" | "mcp_tool_use"))
+                    || delta == Some("input_json_delta")
                 {
                     return Err(CodexError::Unsafe("Claude attempted tool use"));
                 }
-                if event["type"] == "content_block_delta" && event["delta"]["type"] == "text_delta"
-                {
+                if event["type"] == "content_block_delta" && delta == Some("text_delta") {
                     let text = event["delta"]["text"]
                         .as_str()
                         .ok_or(CodexError::Protocol("invalid Claude text"))?;
@@ -71,17 +192,39 @@ impl Decoder {
                     Ok(Message::Ignore)
                 }
             }
+            "assistant" => {
+                let content = value["message"]["content"]
+                    .as_array()
+                    .ok_or(CodexError::Protocol("invalid Claude assistant message"))?;
+                if content.iter().any(|block| {
+                    matches!(
+                        block["type"].as_str(),
+                        Some("tool_use" | "server_tool_use" | "mcp_tool_use")
+                    )
+                }) {
+                    return Err(CodexError::Unsafe("Claude attempted tool use"));
+                }
+                Ok(Message::Ignore)
+            }
             "result" => {
                 let is_error = value["is_error"]
                     .as_bool()
                     .ok_or(CodexError::Protocol("invalid Claude result"))?;
+                if is_error {
+                    let reason = match value.get("subtype").and_then(Value::as_str) {
+                        Some("error_during_execution") => "execution",
+                        Some("error_max_turns") => "turn_limit",
+                        Some("error_max_budget_usd") => "budget_limit",
+                        _ => "claude_error",
+                    };
+                    return Err(CodexError::TurnFailed {
+                        reason: reason.into(),
+                    });
+                }
                 let text = value["result"]
                     .as_str()
                     .ok_or(CodexError::Protocol("invalid Claude result"))?;
-                Ok(Message::Result {
-                    text: text.to_owned(),
-                    is_error,
-                })
+                Ok(Message::Result(text.to_owned()))
             }
             _ => Ok(Message::Ignore),
         }
@@ -91,42 +234,86 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn checks_tools_and_mcp_before_emitting_stream() {
-        let mut d = Decoder::default();
-        assert!(d.read(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}}"#).is_err());
-        for init in [
-            r#"{"type":"system","subtype":"init","tools":["Bash"],"mcp_servers":[]}"#,
-            r#"{"type":"system","subtype":"init","tools":[],"mcp_servers":[{"name":"server"}]}"#,
-            r#"{"type":"system","subtype":"init","tools":[]}"#,
-        ] {
-            assert!(Decoder::default().read(init).is_err());
-        }
-        assert_eq!(
-            d.read(r#"{"type":"system","subtype":"init","tools":[],"mcp_servers":[]}"#)
-                .unwrap(),
-            Message::Init
-        );
-        assert_eq!(d.read(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}}"#).unwrap(), Message::Text("hi".into()));
+    fn decoder() -> Decoder {
+        Decoder::new(
+            "model-a",
+            std::fs::canonicalize(std::env::temp_dir()).unwrap(),
+            "01234567-89ab-cdef-0123-456789abcdef",
+        )
+    }
+    fn init() -> String {
+        serde_json::json!({"type":"system","subtype":"init","model":"model-a","cwd":std::env::temp_dir(),"session_id":"01234567-89ab-cdef-0123-456789abcdef","tools":[],"mcp_servers":[],"plugins":[],"agents":[]}).to_string()
     }
 
     #[test]
-    fn rejects_control_requests_and_invalid_result() {
-        let mut d = Decoder::default();
-        d.read(r#"{"type":"system","subtype":"init","tools":[],"mcp_servers":[]}"#)
-            .unwrap();
-        assert!(
-            d.read(r#"{"type":"control_request","request":{"subtype":"can_use_tool"}}"#)
-                .is_err()
-        );
-        assert!(d.read(r#"{"type":"result","is_error":false}"#).is_err());
+    fn text_arguments_are_fixed_and_forbid_tools() {
+        let args = text_args("model-a", "01234567-89ab-cdef-0123-456789abcdef").unwrap();
+        for flag in [
+            "--safe-mode",
+            "--strict-mcp-config",
+            "--no-session-persistence",
+            "--include-partial-messages",
+        ] {
+            assert!(args.iter().any(|arg| arg == flag));
+        }
+        for flag in ["--setting-sources", "--tools"] {
+            let i = args.iter().position(|a| a == flag).unwrap();
+            assert_eq!(args[i + 1], "");
+        }
+        assert!(text_args("--bad", "01234567-89ab-cdef-0123-456789abcdef").is_err());
+        assert!(text_args("model-a", "../bad").is_err());
+    }
+    #[test]
+    fn checks_init_and_latches_on_failure() {
+        let mut d = decoder();
+        assert!(d.read(r#"{"type":"stream_event"}"#).is_err());
+        assert!(d.read(&init()).is_err());
+        let mut d = decoder();
+        assert_eq!(d.read(&init()).unwrap(), Message::Init);
+        assert_eq!(d.read(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}}"#).unwrap(), Message::Text("hi".into()));
+    }
+    #[test]
+    fn rejects_unsafe_init() {
+        for (key, value) in [
+            ("tools", serde_json::json!(["Bash"])),
+            ("mcp_servers", serde_json::json!(["server"])),
+            ("plugins", serde_json::json!(["plugin"])),
+            ("agents", serde_json::json!(["agent"])),
+            ("model", serde_json::json!("wrong")),
+            ("cwd", serde_json::json!("/")),
+            ("session_id", serde_json::json!("other")),
+        ] {
+            let mut init: Value = serde_json::from_str(&init()).unwrap();
+            init[key] = value;
+            assert!(decoder().read(&init.to_string()).is_err(), "{key}");
+        }
+    }
+    #[test]
+    fn control_responses_are_typed() {
+        assert_eq!(decoder().read(r#"{"type":"control_response","response":{"subtype":"success","request_id":"init"}}"#).unwrap(), Message::ControlResponse {request_id:"init".into(), ok:true});
+        assert!(decoder().read(r#"{"type":"control_response","response":{"subtype":"other","request_id":"init"}}"#).is_err());
+    }
+    #[test]
+    fn rejects_tools_and_redacts_errors() {
+        for line in [
+            r#"{"type":"control_request"}"#,
+            r#"{"type":"stream_event","event":{"content_block":{"type":"server_tool_use"}}}"#,
+            r#"{"type":"stream_event","event":{"content_block":{"type":"mcp_tool_use"}}}"#,
+            r#"{"type":"stream_event","event":{"delta":{"type":"input_json_delta"}}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use"}]}}"#,
+        ] {
+            let mut d = decoder();
+            d.read(&init()).unwrap();
+            assert!(d.read(line).is_err());
+            assert!(d.read(&init()).is_err());
+        }
+        let mut d = decoder();
+        d.read(&init()).unwrap();
         assert_eq!(
-            d.read(r#"{"type":"result","is_error":false,"result":"ok"}"#)
-                .unwrap(),
-            Message::Result {
-                text: "ok".into(),
-                is_error: false
+            d.read(r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["private path"]}"#)
+                .unwrap_err(),
+            CodexError::TurnFailed {
+                reason: "execution".into()
             }
         );
     }

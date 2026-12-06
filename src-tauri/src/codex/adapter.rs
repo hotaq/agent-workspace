@@ -2,7 +2,9 @@
 //! call of the method of the same name; nothing here adds a check, a lock or a request.
 
 use super::*;
-use crate::engine::{Capabilities, Engine, EngineId, Session, Steer};
+use crate::engine::{Capabilities, Engine, EngineId, Event, Session, Steer};
+use crate::workspace::Activity;
+use std::cell::RefCell;
 
 impl Engine for Hub {
     fn id(&self) -> EngineId {
@@ -83,15 +85,32 @@ impl Session for Conversation {
         Conversation::alive(self)
     }
 
-    fn run_dyn(
-        &self,
-        turn: &TurnGuard,
-        text: &str,
-        on_piece: &mut dyn FnMut(&Piece),
-        on_activity: &mut dyn FnMut(&Value),
-        on_request: &mut dyn FnMut(&Value, bool),
-    ) -> Result<Vec<String>, CodexError> {
-        Conversation::run_full(self, turn, text, on_piece, on_activity, on_request)
+    fn run_dyn(&self, turn: &TurnGuard, text: &str, on_event: &mut dyn FnMut(Event)) -> Result<Vec<String>, CodexError> {
+        // the three callbacks of the turn all report to the one `on_event`; they run one after the other on this thread
+        let events = RefCell::new(on_event);
+        Conversation::run_full(
+            self,
+            turn,
+            text,
+            |piece| (events.borrow_mut())(Event::Text(piece)),
+            |msg| {
+                let mut report = events.borrow_mut();
+                // in this order: the item of a file change, what the turn did, the context it used (as the chat read them)
+                let item = &msg["params"]["item"];
+                if item["type"] == "fileChange"
+                    && let Some(id) = item["id"].as_str()
+                {
+                    report(Event::FileChange { id: id.to_owned(), item: item.clone() });
+                }
+                if let Some(activity) = Activity::read(msg) {
+                    report(Event::Activity(activity));
+                }
+                if let Some(usage) = ContextUse::read(msg) {
+                    report(Event::Usage(usage));
+                }
+            },
+            |request, this_turn| (events.borrow_mut())(Event::Request { request, this_turn }),
+        )
     }
 
     fn send_turn_dyn(&self, label: u64, text: &str, timeout: Duration, on_piece: &mut dyn FnMut(&Piece)) -> Result<Vec<String>, CodexError> {

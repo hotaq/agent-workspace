@@ -5,12 +5,14 @@
 //! [`Session`] is one chat in it (send, steer, stop, release, close, what the thread uses). [`Capabilities`] says what
 //! an engine really does, so the screen shows a feature only where it is there and never simulates one that is not.
 //!
-//! This is the seam only: it changes no behavior. The types of the messages are still Codex's own (`CodexError`,
-//! `Piece`, JSON-RPC `Value`s for activity and server requests); making them the app's own typed events is the next
-//! step (S15 PR 1c) and needs its own Security review, because approvals travel on them.
+//! A turn reports itself to the app as typed [`Event`]s (S15 PR 1c): text, usage, activity, a file change's item and
+//! a server request. The engine reads its own wire format into them; the app never looks into a JSON-RPC message of
+//! Codex for these. What is still Codex's own: `CodexError`, `Piece`, and the body of a server request and of a file
+//! change's item, which the approvals read (typed approvals are the next step and need their own Security review).
 
 use crate::codex::models::{InUse, ModelInfo};
-use crate::codex::{ChatInfo, CodexError, HistoryTurn, McpServer, Piece, Replier, Steered, TurnGuard, Turns};
+use crate::codex::{ChatInfo, CodexError, ContextUse, HistoryTurn, McpServer, Piece, Replier, Steered, TurnGuard, Turns};
+use crate::workspace::Activity;
 use serde_json::Value;
 use std::path::Path;
 use std::sync::Arc;
@@ -53,6 +55,21 @@ pub struct Capabilities {
     pub folders: bool,
 }
 
+/// One thing a running turn reports, in the order it happened
+pub enum Event<'a> {
+    /// A piece of the answer
+    Text(&'a Piece),
+    /// The context the turn used so far (S13)
+    Usage(ContextUse),
+    /// What a folder chat's turn did (S10), as plain text
+    Activity(Activity),
+    /// A file change of the turn by its item id: an approval of a patch shows the real diff of its item
+    FileChange { id: String, item: Value },
+    /// A server request of a folder chat, and whether it is this turn's; it must be answered, now or later
+    /// ([`Session::replier`]), or declined ([`Session::decline_request`])
+    Request { request: &'a Value, this_turn: bool },
+}
+
 /// An engine: the process that keeps the chats
 pub trait Engine: Send + Sync {
     fn id(&self) -> EngineId;
@@ -87,17 +104,9 @@ pub trait Session: Send + Sync {
     fn running(&self) -> bool;
     /// False once the session was closed or its process has gone
     fn alive(&self) -> bool;
-    /// Runs the turn that has begun (`turn`, from this chat's [`Turns::begin`]). `on_piece` gets the answer as it streams;
-    /// `on_activity` the turn's activity and `on_request` each server request of a folder chat (and whether it is this
-    /// turn's), both as the engine sent them (S10). Returns the turn's agent messages in order.
-    fn run_dyn(
-        &self,
-        turn: &TurnGuard,
-        text: &str,
-        on_piece: &mut dyn FnMut(&Piece),
-        on_activity: &mut dyn FnMut(&Value),
-        on_request: &mut dyn FnMut(&Value, bool),
-    ) -> Result<Vec<String>, CodexError>;
+    /// Runs the turn that has begun (`turn`, from this chat's [`Turns::begin`]); `on_event` gets everything the turn
+    /// reports while it runs. Returns the turn's agent messages in order.
+    fn run_dyn(&self, turn: &TurnGuard, text: &str, on_event: &mut dyn FnMut(Event)) -> Result<Vec<String>, CodexError>;
     /// Begins a turn numbered `label` and runs it
     fn send_turn_dyn(&self, label: u64, text: &str, timeout: Duration, on_piece: &mut dyn FnMut(&Piece)) -> Result<Vec<String>, CodexError>;
     /// Adds `text` to the running turn
@@ -125,23 +134,13 @@ pub trait Session: Send + Sync {
 
 /// The generic forms of the closure methods (a trait object cannot take `impl FnMut`)
 impl dyn Session {
+    /// A turn of a text chat: the answer in pieces; any server request is declined
     pub fn run(&self, turn: &TurnGuard, text: &str, mut on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
-        self.run_dyn(turn, text, &mut on_piece, &mut |_| {}, &mut |req, _| self.decline_request(req))
-    }
-
-    pub fn run_with(&self, turn: &TurnGuard, text: &str, mut on_piece: impl FnMut(&Piece), mut on_activity: impl FnMut(&Value)) -> Result<Vec<String>, CodexError> {
-        self.run_dyn(turn, text, &mut on_piece, &mut on_activity, &mut |req, _| self.decline_request(req))
-    }
-
-    pub fn run_full(
-        &self,
-        turn: &TurnGuard,
-        text: &str,
-        mut on_piece: impl FnMut(&Piece),
-        mut on_activity: impl FnMut(&Value),
-        mut on_request: impl FnMut(&Value, bool),
-    ) -> Result<Vec<String>, CodexError> {
-        self.run_dyn(turn, text, &mut on_piece, &mut on_activity, &mut on_request)
+        self.run_dyn(turn, text, &mut |event| match event {
+            Event::Text(piece) => on_piece(piece),
+            Event::Request { request, .. } => self.decline_request(request),
+            _ => {}
+        })
     }
 
     pub fn send_turn(&self, label: u64, text: &str, timeout: Duration, mut on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {

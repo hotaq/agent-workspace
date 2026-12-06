@@ -2315,3 +2315,32 @@ fn codex_is_an_engine_with_what_it_really_does_and_its_chats_are_sessions() {
     b.chats.close();
     assert!(!engine.alive(), "closing the window closes the engine");
 }
+
+#[test]
+fn a_turn_reports_typed_events_text_pieces_then_the_context_it_used_and_nothing_of_a_folder() {
+    use crate::engine::Event;
+    let fake = HubFake::new("usage", (0, 0), &[]);
+    let b = Bare::new(&fake);
+    let since = b.chats.epoch();
+    let chat = b.chats.hub(since).unwrap().new_chat_in(Arc::default(), SHORT, "").unwrap();
+    let turn = chat.turns().begin(1, SHORT).unwrap();
+    let (mut pieces, mut usage, mut other) = (0, Vec::new(), 0);
+    let mut order = Vec::new();
+    let answers = chat
+        .run_dyn(&turn, "hello", &mut |event| match event {
+            Event::Text(_) => {
+                pieces += 1;
+                order.push("text");
+            }
+            Event::Usage(c) => {
+                usage.push(c);
+                order.push("usage");
+            }
+            Event::Activity(_) | Event::FileChange { .. } | Event::Request { .. } => other += 1,
+        })
+        .unwrap();
+    assert!(!answers.is_empty() && pieces > 0, "the answer comes as text events");
+    assert_eq!(usage, [crate::codex::ContextUse { used: 12_500, window: Some(475_000) }], "the turn's own context, once");
+    assert_eq!(other, 0, "a text chat has no activity, file change or request");
+    assert_eq!(order.first(), Some(&"text"), "the answer starts before the context is known: {order:?}");
+}

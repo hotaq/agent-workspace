@@ -293,6 +293,15 @@ mod tests {
             let i = args.iter().position(|a| a == flag).unwrap();
             assert_eq!(args[i + 1], "");
         }
+        for (flag, value) in [
+            ("--mcp-config", r#"{"mcpServers":{}}"#),
+            ("--permission-prompts", "none"),
+            ("--input-format", "stream-json"),
+            ("--output-format", "stream-json"),
+        ] {
+            let i = args.iter().position(|a| a == flag).unwrap();
+            assert_eq!(args[i + 1], value);
+        }
         assert!(text_args("--bad", "01234567-89ab-cdef-0123-456789abcdef").is_err());
         assert!(text_args("model-a", "../bad").is_err());
     }

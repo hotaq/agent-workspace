@@ -14,7 +14,7 @@ def init(tools=()):
 
 if not sys.stdin.readline():
     sys.exit(1)
-emit({"type": "control_response", "response": {"request_id": "init", "subtype": "success"}})
+emit({"type": "control_response", "response": {"request_id": "init", "subtype": "error" if mode == "control-error" else "success"}})
 if mode == "stuck":
     time.sleep(30)
 for turn, _ in enumerate(sys.stdin, start=1):
@@ -25,6 +25,14 @@ for turn, _ in enumerate(sys.stdin, start=1):
     if mode == "early":
         emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "private"}}})
         continue
+    if mode == "descendant" and turn == 1:
+        if os.fork() == 0:
+            time.sleep(1)
+            with open(os.environ["FAKE_MARKER"], "w", encoding="utf-8") as marker:
+                marker.write("alive")
+            os._exit(0)
+        init(["Bash"])
+        time.sleep(30)
     if turn == 1:
         init(["Bash"] if mode == "tools" else [])
     elif mode == "repeat-ok":

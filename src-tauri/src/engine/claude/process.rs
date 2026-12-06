@@ -140,7 +140,6 @@ impl Transport {
         let outcome = (|| {
             if !self.initialized {
                 send(&mut self.stdin, &super::protocol::initialize(), deadline)?;
-                events += 1;
                 match self.receive(deadline)? {
                     Message::ControlResponse {
                         request_id,
@@ -159,9 +158,10 @@ impl Transport {
             let mut events = 0usize;
             let mut total = 0usize;
             loop {
-                if events > 4096 {
+                if events >= 4096 {
                     return Err(CodexError::Protocol("too many Claude events"));
                 }
+                events += 1;
                 match self.receive(deadline)? {
                     Message::Init => {
                         gate = true;
@@ -281,6 +281,7 @@ mod tests {
     fn errors_close_process_and_emit_no_text() {
         for mode in [
             "tools",
+            "control-error",
             "missing",
             "early",
             "dead",
@@ -388,6 +389,48 @@ int main(int argc, char **argv) {
                 .unwrap(),
             "ok-2"
         );
+    }
+
+    #[test]
+    fn rejected_init_kills_descendants_in_the_process_group() {
+        let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let dir = cwd.join(format!("claude-descendant-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let marker = dir.join("alive");
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-gate.py");
+        let child = Command::new("/usr/bin/python3")
+            .arg(fixture)
+            .arg("descendant")
+            .env("FAKE_CWD", &cwd)
+            .env("FAKE_MARKER", &marker)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut process = Transport::new(
+            child,
+            "model-a",
+            cwd,
+            "01234567-89ab-cdef-0123-456789abcdef",
+        )
+        .unwrap();
+        assert!(
+            process
+                .turn("prompt", Duration::from_secs(3), |_| {})
+                .is_err()
+        );
+        std::thread::sleep(Duration::from_millis(1300));
+        assert!(!marker.exists());
     }
 
     #[test]

@@ -132,7 +132,7 @@ impl ClaudeSession {
             loop {
                 std::thread::sleep(idle.min(Duration::from_secs(1)));
                 let Some(session) = weak.upgrade() else { break };
-                if session.closed.load(Ordering::SeqCst) {
+                if !session.alive() {
                     break;
                 }
                 let last = session.last.lock().unwrap();

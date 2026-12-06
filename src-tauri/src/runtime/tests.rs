@@ -201,3 +201,30 @@ exit 1
         AuthStatus { logged_in: false }
     );
 }
+
+#[test]
+fn failed_archive_verification_keeps_prior_binary_and_cleans_temps() {
+    let dir = TestDir::new();
+    let source = TestDir::new();
+    std::fs::create_dir(source.0.join("package")).unwrap();
+    std::fs::write(source.0.join("package/claude"), b"bad binary").unwrap();
+    let archive = source.0.join("fake.tgz");
+    assert!(
+        std::process::Command::new("/usr/bin/tar")
+            .args(["-czf"])
+            .arg(&archive)
+            .arg("-C")
+            .arg(&source.0)
+            .arg("package/claude")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let good = b"old binary";
+    let path = install_bytes(&dir.0, good, &sha(good)).unwrap();
+    let runtime = dir.0.join("runtime");
+    let archive_hash = sha(&std::fs::read(&archive).unwrap());
+    assert!(install_archive(&runtime, &archive, &archive_hash, &sha(good)).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), good);
+    assert_eq!(std::fs::read_dir(runtime).unwrap().count(), 1);
+}

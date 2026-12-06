@@ -127,6 +127,10 @@ fn publish(mut input: impl Read, dir: &Path, expected: &str) -> io::Result<PathB
     io::copy(&mut input, &mut file)?;
     file.flush()?;
     drop(file);
+    publish_file(&temp, dir, expected)
+}
+
+fn publish_file(temp: &TempFile, dir: &Path, expected: &str) -> io::Result<PathBuf> {
     let verified = open_verified(&temp.0, expected)?;
     verified.set_permissions(fs::Permissions::from_mode(0o700))?;
     verified.sync_all()?;
@@ -206,9 +210,7 @@ fn install_archive(
     if !status.success() {
         return Err(invalid("runtime extraction failed"));
     }
-    let mut binary = open_verified(&extracted.0, binary_sha)?;
-    binary.seek(SeekFrom::Start(0))?;
-    publish(binary, dir, binary_sha)
+    publish_file(&extracted, dir, binary_sha)
 }
 
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]

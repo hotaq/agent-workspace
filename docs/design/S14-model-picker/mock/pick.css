@@ -1,0 +1,30 @@
+/* S14 model + thinking picker, mock only (directions A/B/C). Tokens only. */
+#root { height: 100vh; }
+.pick-menu { min-width: 280px; }
+.pick-menu .mi.two small { display: block; color: var(--ink-2); font-size: var(--text-small); line-height: var(--lh-small); }
+/* Thinking: after memorabl.es' category bar (owner, 2026-12-06): words on nothing, one round --sel pill behind the chosen word that slides to the new pick */
+.effort { position: relative; display: flex; padding: 0 var(--s1) var(--s1); }
+.effort-pill { position: absolute; left: 0; top: 0; width: var(--pill-w, 0); height: var(--control-small); translate: var(--pill-x, 0) 0; border-radius: calc(var(--control-small) / 2); background: var(--sel); pointer-events: none; transition: translate var(--t-move) var(--ease-out), width var(--t-move) var(--ease-out); }
+.effort button { position: relative; height: var(--control-small); display: inline-flex; align-items: center; padding: 0 var(--s2); border-radius: calc(var(--control-small) / 2); background: transparent; color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); transition: color var(--t-fast) var(--ease-out); }
+.effort button:hover, .effort button[aria-checked="true"] { color: var(--ink); }
+.pick-chip .name { color: var(--ink); }
+.pick-chip .eff { color: var(--ink-2); }
+header .pick-wrap { order: 3; margin-left: auto; position: relative; }
+header .pick { white-space: nowrap; height: var(--control-small); display: inline-flex; align-items: center; gap: var(--s1); padding: 0 var(--s2); border-radius: var(--r-s); background: transparent; color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); position: relative; }
+header .pick:hover, header .pick[aria-expanded="true"] { background: var(--hover-strong); color: var(--ink); }
+header .status { order: 4; }
+header .pick-menu { top: calc(100% + var(--s1)); left: auto; right: 0; }
+.box .pick-in { flex: none; height: var(--round); display: inline-flex; align-items: center; gap: var(--s1); padding: 0 var(--s2); border-radius: var(--r-round); background: transparent; color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); white-space: nowrap; }
+.box .pick-in:hover, .box .pick-in[aria-expanded="true"] { background: var(--hover-strong); color: var(--ink); }
+.box { position: relative; }
+.box .pick-menu { bottom: calc(100% + var(--s2)); top: auto; left: auto; right: 0; }
+.ctx { --ctx-fill: var(--accent); width: var(--round); height: var(--round); flex: none; display: inline-grid; place-items: center; }
+.ctx::before { content: ""; width: 24px; height: 24px; border-radius: var(--r-round); background: conic-gradient(var(--ctx-fill) calc(var(--used, 0) * 1%), var(--soft) 0); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), currentColor calc(100% - 3px)); }
+:root { --round: 28px; } footer .box textarea { padding-top: 4px; padding-bottom: 4px; }
+@media (max-width: 560px) { header .pick-wrap { position: static; } header .pick-menu { left: auto; right: var(--side); } }
+/* C, the owner's pick: the model name ellipses at 160 px; at <= 560 px only the effort shows (the full name is in title and aria-label) */
+.box textarea { min-width: 160px; }
+.box .pick-in .pm { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.box .pick-in .pm::after { content: " ·"; }
+.box .pick-in .pm { white-space: nowrap; }
+@media (max-width: 560px) { .box .pick-in .pm { display: none; } }

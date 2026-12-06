@@ -21,7 +21,10 @@ fn invalid(message: &str) -> io::Error {
 
 fn private_dir(parent: &Path, name: &str) -> io::Result<PathBuf> {
     let parent_meta = fs::symlink_metadata(parent)?;
-    if !parent_meta.is_dir() || parent_meta.uid() != unsafe { libc::geteuid() } {
+    if !parent_meta.is_dir()
+        || parent_meta.uid() != unsafe { libc::geteuid() }
+        || parent_meta.mode() & 0o022 != 0
+    {
         return Err(invalid("unsafe parent directory"));
     }
     let path = parent.join(name);
@@ -42,7 +45,7 @@ fn account_dir(data: &Path, id: &str) -> io::Result<PathBuf> {
         || id.len() > 64
         || !id
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
     {
         return Err(invalid("invalid account id"));
     }
@@ -67,7 +70,12 @@ fn open_verified(path: &Path, expected: &str) -> io::Result<File> {
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)?;
-    if !file.metadata()?.is_file() || digest(&file)? != expected {
+    let meta = file.metadata()?;
+    if !meta.is_file()
+        || meta.uid() != unsafe { libc::geteuid() }
+        || meta.nlink() != 1
+        || digest(&file)? != expected
+    {
         return Err(invalid("SHA-256 mismatch"));
     }
     Ok(file)
@@ -154,6 +162,11 @@ pub fn install(data: &Path) -> io::Result<PathBuf> {
             "=https",
             "--proto-redir",
             "=https",
+            "--tlsv1.2",
+            "--connect-timeout",
+            "30",
+            "--max-redirs",
+            "5",
             "--max-time",
             "600",
             "--max-filesize",
@@ -161,6 +174,8 @@ pub fn install(data: &Path) -> io::Result<PathBuf> {
             URL,
         ])
         .env_clear()
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
         .stdout(Stdio::from(file))
         .status()?;
     if !status.success() {
@@ -176,21 +191,22 @@ fn install_archive(
     binary_sha: &str,
 ) -> io::Result<PathBuf> {
     use std::process::{Command, Stdio};
-    let _verified_archive = open_verified(archive, archive_sha)?;
+    let mut verified_archive = open_verified(archive, archive_sha)?;
+    use std::io::{Seek, SeekFrom};
+    verified_archive.seek(SeekFrom::Start(0))?;
     let (name, binary) = temporary(dir)?;
     let extracted = TempFile(name);
     let status = Command::new("/usr/bin/tar")
-        .args(["-xOzf"])
-        .arg(archive)
-        .arg("package/claude")
+        .args(["-xOz", "-f", "-", "package/claude"])
         .env_clear()
+        .stdin(Stdio::from(verified_archive))
+        .stderr(Stdio::null())
         .stdout(Stdio::from(binary))
         .status()?;
     if !status.success() {
         return Err(invalid("runtime extraction failed"));
     }
     let mut binary = open_verified(&extracted.0, binary_sha)?;
-    use std::io::{Seek, SeekFrom};
     binary.seek(SeekFrom::Start(0))?;
     publish(binary, dir, binary_sha)
 }
@@ -207,12 +223,29 @@ const CORE_ENV: &[&str] = &[
     "HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
 ];
 
-/// Inspect this account's CLI login. OS confinement is a gate for PR 4 before connecting to chats.
-pub fn auth_status(data: &Path, account: &str) -> io::Result<serde_json::Value> {
+/// Only the authentication state is exposed; OS confinement is a gate for PR 4.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AuthStatus {
+    pub logged_in: bool,
+}
+
+pub fn auth_status(data: &Path, account: &str) -> io::Result<AuthStatus> {
     auth_status_with(data, account, BINARY_SHA)
 }
 
-fn auth_status_with(data: &Path, account: &str, expected: &str) -> io::Result<serde_json::Value> {
+fn auth_status_with(data: &Path, account: &str, expected: &str) -> io::Result<AuthStatus> {
+    auth_status_with_timeout(data, account, expected, std::time::Duration::from_secs(10))
+}
+
+fn auth_status_with_timeout(
+    data: &Path,
+    account: &str,
+    expected: &str,
+    timeout: std::time::Duration,
+) -> io::Result<AuthStatus> {
+    use std::os::fd::AsRawFd;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
     let binary = verified_binary(data, expected)?;
     let config = account_dir(data, account)?;
     let mut command = std::process::Command::new(binary);
@@ -220,13 +253,82 @@ fn auth_status_with(data: &Path, account: &str, expected: &str) -> io::Result<se
         .args(["auth", "status", "--json"])
         .env_clear()
         .env("CLAUDE_CONFIG_DIR", &config)
-        .current_dir(&config);
+        .current_dir(&config)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped());
     for key in CORE_ENV {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }
     }
-    let output = command.output()?;
-    // The CLI can return a nonzero code for a signed-out account, with a valid JSON status.
-    serde_json::from_slice(&output.stdout).map_err(|_| invalid("invalid Claude auth status"))
+    let mut child = command.spawn()?;
+    let result = (|| {
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| invalid("missing stdout"))?;
+        let flags = unsafe { libc::fcntl(stdout.as_raw_fd(), libc::F_GETFL) };
+        if flags < 0
+            || unsafe { libc::fcntl(stdout.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) }
+                < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let deadline = Instant::now() + timeout;
+        let mut bytes = Vec::new();
+        let mut eof = false;
+        let status = loop {
+            let mut buf = [0u8; 4096];
+            loop {
+                match stdout.read(&mut buf) {
+                    Ok(0) => {
+                        eof = true;
+                        break;
+                    }
+                    Ok(n) => {
+                        bytes.extend_from_slice(&buf[..n]);
+                        if bytes.len() > 65536 {
+                            return Err(invalid("auth status too large"));
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            if let Some(status) = child.try_wait()?
+                && eof
+            {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "auth status timeout",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let value: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|_| invalid("invalid auth status"))?;
+        let logged_in = value
+            .get("loggedIn")
+            .and_then(|v| v.as_bool())
+            .ok_or_else(|| invalid("missing auth status"))?;
+        if status.code() != Some(if logged_in { 0 } else { 1 }) {
+            return Err(invalid("auth status exit mismatch"));
+        }
+        let reported = value
+            .get("configDirectory")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| invalid("missing account directory"))?;
+        if std::fs::canonicalize(reported)? != std::fs::canonicalize(&config)? {
+            return Err(invalid("wrong account directory"));
+        }
+        Ok(AuthStatus { logged_in })
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    result
 }

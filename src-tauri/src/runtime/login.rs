@@ -79,7 +79,7 @@ printf '%s\n' "$1" > "$THOTH_CLAUDE_BROWSER_URL"
 "#;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-fn browser_helper(data: &Path) -> std::io::Result<super::TempFile> {
+pub(super) fn browser_helper(data: &Path) -> std::io::Result<super::TempFile> {
     use super::*;
     use std::io::Write;
     let dir = private_dir(data, "helpers")?;
@@ -91,8 +91,12 @@ fn browser_helper(data: &Path) -> std::io::Result<super::TempFile> {
     Ok(helper)
 }
 
-#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
-fn private_file(path: &Path, mode_mask: u32, mode: u32) -> std::io::Result<Option<std::fs::File>> {
+#[cfg(any(test, target_os = "macos"))]
+pub(super) fn private_file(
+    path: &Path,
+    mode_mask: u32,
+    mode: u32,
+) -> std::io::Result<Option<std::fs::File>> {
     use std::fs::OpenOptions;
     use std::io::ErrorKind;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -140,13 +144,10 @@ fn read_browser_url(file: &Path) -> std::io::Result<Option<tauri::Url>> {
         .ok_or_else(|| super::invalid("invalid login URL"))
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-fn login_profile(mut profile: String, helper: &Path) -> std::io::Result<String> {
-    let literal = super::sandbox::quote(helper)?;
-    profile.push_str(&format!(
-        "(allow file-read* (literal {literal}))(allow process-exec (literal {literal}) (literal \"/bin/dash\"))"
-    ));
-    Ok(profile)
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+fn keychain_save_failed(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    line.contains("couldn't save your login") || line.contains("couldn’t save your login")
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -184,7 +185,7 @@ pub fn login(
     let helper = browser_helper(data).map_err(fail)?;
     let helper_path = helper.0.canonicalize().map_err(fail)?;
     let url_file = temp.0.join("browser-url");
-    let profile = sandbox::profile(
+    let mut profile = sandbox::profile(
         &home,
         data,
         &config,
@@ -192,8 +193,10 @@ pub fn login(
         &temp.0,
         extra_home.as_deref(),
     )
-    .and_then(|profile| login_profile(profile, &helper_path))
     .map_err(fail)?;
+    let credential_helper = CredentialHelper::new(data).map_err(fail)?;
+    credential_helper.allow_in(&mut profile).map_err(fail)?;
+    sandbox::allow_shell_helper(&mut profile, &helper_path).map_err(fail)?;
     let current = fs::symlink_metadata(&binary).map_err(fail)?;
     if !current.is_file()
         || current.ino() != verified.ino()
@@ -226,7 +229,10 @@ pub fn login(
             command.env(key, value);
         }
     }
-    command.env("TMPDIR", &temp.0).env("HOME", &home);
+    command
+        .env("TMPDIR", &temp.0)
+        .env("HOME", &home)
+        .env("PATH", &credential_helper.dir.0);
     let mut child = {
         let mut group = cancel.group.lock().unwrap();
         if cancel.cancelled() {
@@ -237,6 +243,7 @@ pub fn login(
         child
     };
     drop(command); // close the parent's write ends
+    let browser_deadline = Instant::now() + Duration::from_secs(30);
     enum Event {
         Keychain,
         Broken,
@@ -258,10 +265,7 @@ pub fn login(
             let Ok(line) = std::str::from_utf8(&bytes) else {
                 continue;
             };
-            if line
-                .to_ascii_lowercase()
-                .contains("couldn't save your login")
-            {
+            if keychain_save_failed(line) {
                 let _ = tx.send(Event::Keychain);
                 break;
             }
@@ -274,6 +278,9 @@ pub fn login(
             break Err(LoginError::Failed);
         }
         if open.is_some() {
+            if Instant::now() >= browser_deadline {
+                break Err(LoginError::Failed);
+            }
             match read_browser_url(&url_file) {
                 Ok(Some(url)) if !cancel.cancelled() => {
                     // Keep the OAuth URL on disk only until it has been read and validated.
@@ -344,6 +351,13 @@ pub fn login(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_keychain_save_failure_with_either_apostrophe() {
+        assert!(keychain_save_failed("Couldn't save your login"));
+        assert!(keychain_save_failed("Couldn’t save your login"));
+        assert!(!keychain_save_failed("Sign-in didn’t finish"));
+    }
 
     #[test]
     fn opens_only_official_oauth_urls_with_one_loopback_callback() {
@@ -424,6 +438,33 @@ mod tests {
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
+    #[ignore = "downloads the pinned Claude CLI and initiates OAuth in a temporary account"]
+    fn pinned_cli_relays_oauth_url_under_the_login_sandbox() {
+        use crate::runtime::{auth_status, install, process_temp};
+        use std::cell::Cell;
+
+        let dir = process_temp(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let account = "test";
+        install(&dir.0).expect("install pinned Claude CLI");
+        assert!(!auth_status(&dir.0, account).unwrap().logged_in);
+
+        let control = LoginControl::default();
+        let captured = Cell::new(false);
+        let result = login(&dir.0, account, &control, |_| {
+            captured.set(true);
+            control.cancel();
+            Ok(())
+        });
+        assert!(
+            captured.get(),
+            "validated browser URL never reached Rust: {result:?}"
+        );
+        assert_eq!(result, Err(LoginError::Failed));
+        assert!(!auth_status(&dir.0, account).unwrap().logged_in);
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
     fn browser_helper_runs_only_under_the_login_profile() {
         use crate::runtime::{ProcessTemp, account_dir, process_temp, sandbox, temporary};
         use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -447,7 +488,7 @@ mod tests {
             0o500
         );
         let home = crate::workspace::folder::account_home(crate::codex::user_id()).unwrap();
-        let profile = sandbox::profile(
+        let mut profile = sandbox::profile(
             &home,
             &private.0,
             &account,
@@ -474,7 +515,8 @@ mod tests {
         };
         assert!(!invoke(&profile));
         assert!(!url_file.exists());
-        assert!(invoke(&login_profile(profile, &helper_path).unwrap()));
+        sandbox::allow_shell_helper(&mut profile, &helper_path).unwrap();
+        assert!(invoke(&profile));
         assert!(read_browser_url(&url_file).unwrap().is_some());
     }
 }

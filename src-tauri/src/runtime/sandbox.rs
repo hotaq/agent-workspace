@@ -16,6 +16,15 @@ pub(super) fn quote(path: &Path) -> io::Result<String> {
     ))
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn allow_shell_helper(profile: &mut String, path: &Path) -> io::Result<()> {
+    let literal = quote(path)?;
+    profile.push_str(&format!(
+        "(allow file-read* (literal {literal}))(allow process-exec (literal {literal}) (literal \"/bin/dash\"))"
+    ));
+    Ok(())
+}
+
 fn resolved(path: &Path) -> io::Result<PathBuf> {
     fn walk(path: &Path, depth: usize) -> io::Result<PathBuf> {
         if depth > 40 {

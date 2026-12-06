@@ -1,0 +1,49 @@
+# S15: Providers — Claude text chats first
+
+Status: probe · Owner: Engineering Lead · Date: 2026-12-06
+
+## Goal and owner decisions
+
+Thoth can use Claude alongside Codex while keeping the chat, Stop, saved history and permission boundaries understandable. The owner chose:
+
+- The CLI handles its own login. Thoth stores no API key. Separate accounts use separate config directories. The application must use its own config directory and invoke the CLI's login, as OpenBot does.
+- Thoth downloads a pinned version of its Claude runtime and verifies its SHA-256 before running it; it does not use the installed program for the product.
+- First ship Claude in text-only chats. Folder chats come later and need Security approval before release.
+- Add another provider only when it can match Codex's steer, usage and approvals. ACP is not part of S15.
+
+## Architecture and PR layers
+
+An `Engine` trait will expose start/resume, send/steer/interrupt, chat history, models and capabilities, and typed events for text, usage, completion, errors and approvals. A Codex adapter wraps existing behavior; a Claude adapter translates the pinned CLI's stream-json and control protocol. A private app-owned index maps provider and native session id to the app's chat. The API and lifecycle, including failure and cancellation, need design and Security review before migration. Never change existing Codex sandbox, config and approval checks while refactoring.
+
+1. **PR 0:** this story and probe, with Security review.
+2. **PR 1:** Engine trait and Codex adapter; existing behavior unchanged, existing tests pass.
+3. **PR 2:** app-owned provider/chat index and safe migration; no lost chats or concurrent-write regressions.
+4. **PR 3:** pinned and SHA-256 verified runtime, account configuration and CLI login, with Security review.
+5. **PR 4:** Claude text-only adapter and UI, only after the capabilities and text-only isolation are demonstrated. Cover streaming, Stop, queue/steer, resume, usage and model/effort. A capability not proven must be surfaced as unavailable, not simulated as supported.
+6. **Later:** Claude folder chats only after Security verifies process confinement, path restrictions and approval parity. Other providers must meet the owner's feature floor; ACP is excluded.
+
+## Probe, 2026-12-06
+
+The owner approved using the machine's existing CLI login for **this probe**, because that login did not work in a fresh `CLAUDE_CONFIG_DIR`. This is not the app's account design. Claude Code 2.1.332, `claude-haiku-5-5`, low effort, an empty temporary cwd, empty user/project/local setting sources, `--safe-mode`, an empty strict MCP config, empty tools, permission prompts off and a $0.50 cap **per CLI process** were used. An OS sandbox denied writes to `~/.claude` and `~/.claude.json`, except the unique resume project's directory. The temporary resume project had not existed before; its one generated session file and directory were removed after the test. No credentials were read or copied. Seven short user inputs were sent across the exploratory and recorded runs, within the owner's limit of ten.
+
+| Thoth capability | Evidence from this probe | Status |
+|---|---|---|
+| Streaming | `stream_event` observed and baseline replied `OK` | Observed |
+| Stop | `interrupt` control request returned success; result was `error_during_execution` | Observed; map interruption distinctly from other errors |
+| Mid-turn steer | A second input submitted after a stream event returned **after** the counting answer, as a second result | Queue observed; mid-turn steer **not demonstrated** |
+| Resume | Separate saved test session remembered `ZEBRA` on `--resume`; generated project deleted | Observed on installed CLI, not the pinned runtime |
+| Usage | `result.usage` was present on success and interrupted result | Presence observed; fields and context-ring semantics not verified |
+| Model / effort | `--model haiku --effort low` accepted; init reported `claude-haiku-5-5` | Model observed; effective effort and dynamic model list not verified |
+| Text-only tools / MCP | Each observed init reported `tools=[]`, `mcp_servers=[]` | Observed for this run; not a confinement proof |
+| Approvals / folder sandbox | Not probed; owner deferred folder chats | Unknown; Security gate remains |
+
+The initial `initialize` control request succeeded with `--setting-sources ''`; the observed CLI accepted that argument. `--safe-mode` does not disable administrator-managed policy and managed-plugin hooks, per the CLI's own help; their absence was not independently proven. `--tools ''` and empty strict MCP do not by themselves prove process-wide denial of file reads. The CLI control protocol is not a stable public interface. The resume command uses one-shot text input; stream-json resume and the exact script's combined resume path still require verification. See `docs/probes/s15-claude-probe.py`; the original research is in `Shared/team/agent-workspace/S15-providers-research.md` (outside this repo).
+
+## Acceptance criteria and risks
+
+- [ ] Verify real mid-turn steering or explicitly keep queue behavior and obtain an owner decision before release; do not claim feature parity.
+- [ ] Confirm usage fields, context limits, supported model/effort options and the pinned runtime's behavior using bounded probes.
+- [ ] Security reviews credential isolation, managed settings/hooks, tools and MCP, pinned downloads/hash verification, session cleanup, index permissions, atomic writes and process shutdown.
+- [ ] Preserve existing Codex chats and approvals through the adapter/index changes. Unknown control requests fail closed; interrupted messages cannot be lost.
+- [ ] Folder access remains disabled for Claude until its sandbox and approval checks meet Security's rules; CLI Bash sandbox alone does not confine built-in file tools.
+- [ ] Review applicable Anthropic terms for the intended CLI-login integration before shipping; the probe is not a policy determination.

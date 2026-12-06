@@ -12,6 +12,10 @@
 //! that still arrives is declined. The sign-in stays with Codex: this module never reads or writes
 //! its auth files, never reads its stderr, and never puts text from Codex into an error.
 
+#[cfg(any(target_os = "macos", test))]
+mod launch;
+pub mod models;
+
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -98,7 +102,7 @@ pub enum CodexError {
     BadTitle,
     RecordUpdate,
     /// S10: the work folder may not be used (security rule 3)
-    FolderRefused(crate::folder::FolderRefusal),
+    FolderRefused(crate::workspace::folder::FolderRefusal),
 }
 
 impl std::fmt::Display for CodexError {
@@ -416,7 +420,7 @@ impl Drop for ChatChange<'_> {
 
 /// What gives a turn its model and effort: asked once, right before `turn/start` goes out, so a list that changed while
 /// the chat was being opened again (resumed) is the list that decides (S14, Tester #105)
-pub type PickSource = Arc<dyn Fn() -> Option<crate::models::Pick> + Send + Sync>;
+pub type PickSource = Arc<dyn Fn() -> Option<crate::codex::models::Pick> + Send + Sync>;
 
 /// The turn that has begun ([`Turns::begin`]); dropping it ends the turn (idle again), however it ended.
 pub struct TurnGuard {
@@ -579,10 +583,10 @@ impl Conversation {
     /// S14: the model and effort this thread really runs on (`thread/read`, metadata only). `None` when Codex has none
     /// to tell (a chat before its first turn, or one that is not saved yet) or the request fails: the screen shows
     /// nothing then, never a guess.
-    pub fn in_use(&self, timeout: Duration) -> Option<crate::models::InUse> {
+    pub fn in_use(&self, timeout: Duration) -> Option<crate::codex::models::InUse> {
         let deadline = Instant::now() + timeout;
         let result = self.proc.request("thread/read", json!({ "threadId": self.thread_id, "includeTurns": false }), deadline).ok()?;
-        crate::models::InUse::read(&result)
+        crate::codex::models::InUse::read(&result)
     }
 
     /// The MCP servers this chat's Codex can use: names and status only (S10 rule 5: no URLs, tools or errors reach
@@ -1023,7 +1027,7 @@ fn thread_start_params(cwd: &Path, ephemeral: bool, notes: &str) -> Value {
 /// What a text-only chat is always told first: Codex has no tools here, so it can only know the time if we tell it
 pub fn text_preamble() -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    format!("The current time is {} UTC.\n{}", utc(now), crate::suggest::INSTRUCTION)
+    format!("The current time is {} UTC.\n{}", utc(now), crate::memory::suggest::INSTRUCTION)
 }
 
 /// Unix seconds → "2026-12-02 10:05" (UTC), days-to-date from Howard Hinnant's `civil_from_days`
@@ -1041,7 +1045,7 @@ fn utc(secs: u64) -> String {
     format!("{year:04}-{month:02}-{day:02} {:02}:{:02}", rem / 3_600, rem % 3_600 / 60)
 }
 
-fn turn_start_params(thread_id: &str, text: &str, pick: Option<&crate::models::Pick>) -> Value {
+fn turn_start_params(thread_id: &str, text: &str, pick: Option<&crate::codex::models::Pick>) -> Value {
     let mut p = json!({ "threadId": thread_id, "input": [{ "type": "text", "text": text }] });
     // S14: the pick, checked against the latest model list before it got here; no pick: Codex keeps what the thread has
     if let Some(pick) = pick {
@@ -1233,7 +1237,7 @@ impl Proc {
         }
         #[cfg(target_os = "macos")]
         if program == "codex" {
-            command = crate::codex_launch::local().ok_or(CodexError::NotInstalled)?.command(folder.map(|(_, vars)| vars));
+            command = crate::codex::launch::local().ok_or(CodexError::NotInstalled)?.command(folder.map(|(_, vars)| vars));
         }
         let mut child = command
             .args(args)
@@ -1831,8 +1835,8 @@ impl Hub {
         Ok(chat)
     }
 
-    /// S14: the models Codex lists, in its order (hidden ones left out; `crate::models` checks every word)
-    pub fn models(&self, timeout: Duration) -> Result<Vec<crate::models::ModelInfo>, CodexError> {
+    /// S14: the models Codex lists, in its order (hidden ones left out; `crate::codex::models` checks every word)
+    pub fn models(&self, timeout: Duration) -> Result<Vec<crate::codex::models::ModelInfo>, CodexError> {
         let deadline = Instant::now() + timeout;
         let mut models = Vec::new();
         let mut cursor: Option<String> = None;
@@ -1842,10 +1846,10 @@ impl Hub {
                 params["cursor"] = json!(cursor);
             }
             let page = self.proc.request("model/list", params, deadline)?;
-            crate::models::read_page(&page, &mut models);
+            crate::codex::models::read_page(&page, &mut models);
             cursor = page["nextCursor"].as_str().filter(|c| !c.is_empty()).map(str::to_owned);
             // at the most models the app keeps, later pages are not asked: a page it would drop can't fail the list
-            if cursor.is_none() || models.len() >= crate::models::MAX_MODELS {
+            if cursor.is_none() || models.len() >= crate::codex::models::MAX_MODELS {
                 break;
             }
         }
@@ -2019,7 +2023,7 @@ pub(crate) fn history_turn(turn: &Value) -> HistoryTurn {
                 (if items.iter().any(|i: &HistoryItem| i.kind == "user") { "steer" } else { "user" }, text.join("\n"))
             }
             // S11: a saved answer is shown without its suggestion block, and its suggestions are not offered again
-            Some("agentMessage") => ("answer", crate::suggest::split(item["text"].as_str().unwrap_or("")).0),
+            Some("agentMessage") => ("answer", crate::memory::suggest::split(item["text"].as_str().unwrap_or("")).0),
             // S10: the same reader as the live events, as if the item had just completed (plain text, cut)
             Some("commandExecution" | "fileChange" | "webSearch" | "mcpToolCall") => {
                 if let Some(step) = crate::workspace::Activity::read(&json!({ "method": "item/completed", "params": { "item": item } })) {
@@ -2831,10 +2835,10 @@ mod tests {
         assert_fits(&turn, &schema("v2/TurnStartParams.json"));
         // S14: the pick adds exactly `model` and `effort`, both in the schema; none sends neither
         assert!(turn.get("model").is_none() && turn.get("effort").is_none());
-        let picked = turn_start_params("t1", "hi", Some(&crate::models::Pick { model: "m".into(), effort: Some("high".into()) }));
+        let picked = turn_start_params("t1", "hi", Some(&crate::codex::models::Pick { model: "m".into(), effort: Some("high".into()) }));
         assert_fits(&picked, &schema("v2/TurnStartParams.json"));
         assert_eq!((&picked["model"], &picked["effort"]), (&json!("m"), &json!("high")));
-        let no_effort = turn_start_params("t1", "hi", Some(&crate::models::Pick { model: "m".into(), effort: None }));
+        let no_effort = turn_start_params("t1", "hi", Some(&crate::codex::models::Pick { model: "m".into(), effort: None }));
         assert_eq!((&no_effort["model"], no_effort.get("effort")), (&json!("m"), None));
         assert_fits(&json!({ "limit": 100, "cursor": "c" }), &schema("v2/ModelListParams.json"));
         assert_fits(&json!({ "threadId": "t1", "includeTurns": false }), &schema("v2/ThreadReadParams.json"));
@@ -2879,7 +2883,7 @@ mod tests {
         for m in ["initialize", "account/read", "config/read", "thread/start", "turn/start", "turn/interrupt", "turn/steer", "thread/list", "thread/resume", "thread/turns/list", "thread/unsubscribe", "model/list", "thread/read"] {
             assert!(methods("ClientRequest.json").contains(&m.into()), "{m}");
         }
-        // S14: every key `crate::models` reads is in Codex's own schema
+        // S14: every key `crate::codex::models` reads is in Codex's own schema
         let model = &schema("v2/ModelListResponse.json")["definitions"]["Model"]["properties"];
         for key in ["model", "id", "displayName", "description", "hidden", "isDefault", "defaultReasoningEffort", "supportedReasoningEfforts"] {
             assert!(model.get(key).is_some(), "Model.{key}");

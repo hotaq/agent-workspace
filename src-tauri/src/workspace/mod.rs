@@ -15,8 +15,11 @@
 //! Also here: [`Guard`] (rule 8, the path filter every grant goes through), [`Activity`] (what a turn did, as plain
 //! text), [`kill_command_groups`] (Stop ends a running command) and [`FolderRecord`] (which folder chats are the app's).
 
+pub mod approvals;
+pub mod folder;
+
 use crate::codex::{history_of, initialize_params, valid_id, CodexError, Conversation, HistoryTurn, Proc, StartHandle, Turns, WorkDir};
-use crate::folder::{check_folder, FolderRefusal};
+use crate::workspace::folder::{check_folder, FolderRefusal};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
@@ -309,7 +312,7 @@ fn thread_start_params(folder: &Path, notes: &str) -> Value {
 
 /// What a folder chat is always told first: the time and the S10 rules
 pub fn folder_preamble() -> String {
-    format!("The current time is {} UTC. {INSTRUCTIONS}\n{}", utc_now(), crate::suggest::INSTRUCTION)
+    format!("The current time is {} UTC. {INSTRUCTIONS}\n{}", utc_now(), crate::memory::suggest::INSTRUCTION)
 }
 
 /// `thread/resume` of a folder chat: the same settings again, no instructions (they are kept from the start)
@@ -420,7 +423,7 @@ pub struct Guard {
 impl Guard {
     /// The app's guard: `check_folder` with the app's data and chats folders, and the deny list under the account's home
     pub fn new(app_data: &Path, chats: &Path) -> Result<Self, CodexError> {
-        let home = crate::folder::account_home(crate::codex::user_id()).ok_or(CodexError::Unsafe("the home folder could not be found"))?;
+        let home = crate::workspace::folder::account_home(crate::codex::user_id()).ok_or(CodexError::Unsafe("the home folder could not be found"))?;
         let (data, chat_dir) = (app_data.to_owned(), chats.to_owned());
         let check: Checker = Box::new(move |p| check_folder(p, &data, &chat_dir).map(|f| f.as_path().to_owned()));
         Ok(Self::with(check, &home, app_data))
@@ -456,7 +459,7 @@ impl Guard {
 
     /// [`Guard::path`], saying why a path is refused: a stable name for the screen, which has the words (S10 PR 4:
     /// a write refused with no card shows a Blocked line). `not_plain`, `link`, `no_folder`, `not_file`, `protected`,
-    /// or the folder's [`crate::folder::FolderRefusal::code`] (`not_owned` for /Users/Shared, owned by root).
+    /// or the folder's [`crate::workspace::folder::FolderRefusal::code`] (`not_owned` for /Users/Shared, owned by root).
     pub fn check_path(&self, raw: &str, access: Access) -> Result<Grant, &'static str> {
         let path = Path::new(raw);
         // checked on the text: Path drops "." and doubled or trailing slashes before anyone sees them

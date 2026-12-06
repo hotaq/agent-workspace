@@ -30,7 +30,7 @@
 //! - `chat_approve { chat, turn, nonce, decision }`: the owner's answer to one card (`decline`, `once`, `chat`), taken
 //!   once; kind `not_waiting` when that card no longer waits.
 //!
-//! S11 PR 3, notes Codex proposes ([`crate::suggest`]; Security #87 block 2):
+//! S11 PR 3, notes Codex proposes ([`crate::memory::suggest`]; Security #87 block 2):
 //! - A turn's answer comes without its suggestion block (live, in its result and `chat://done`, and in saved history).
 //!   Each proposed note, at most 3 a turn, emits `chat://suggestion` ([`SuggestionPayload`]) after `chat://done`, with
 //!   a one-use `suggestionId` (128 random bits). It expires when the note is saved or dismissed, on Stop, when the
@@ -46,10 +46,10 @@
 //! turn that is running keeps sending its own events. The chats folder is checked before Codex starts: if it is not
 //! a private empty folder, every command fails with kind `unsafe_folder` and its `path`.
 
-use crate::approvals::{Approvals, CARD_TIMEOUT, Card, Closed, Context, Decision, Outcome};
+use crate::workspace::approvals::{Approvals, CARD_TIMEOUT, Card, Closed, Context, Decision, Outcome};
 use crate::codex::{self, ChatInfo, CodexError, ContextUse, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, Piece, STEER_TIMEOUT, StartHandle, TurnGuard, Turns};
 use crate::memory::{Memory, Note, Scope};
-use crate::models::{self, InUse, ModelInfo, Pick};
+use crate::codex::models::{self, InUse, ModelInfo, Pick};
 use crate::workspace::{Activity, Workspace};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -220,7 +220,7 @@ pub struct NewChat {
 /// `chat_approve`: what the answer granted (`null` for a decline)
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Approved {
-    pub granted: Option<crate::approvals::Granted>,
+    pub granted: Option<crate::workspace::approvals::Granted>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -756,7 +756,7 @@ impl Chats {
             .into_iter()
             .enumerate()
             .map(|(i, part)| {
-                let (shown, proposed) = crate::suggest::split(&part);
+                let (shown, proposed) = crate::memory::suggest::split(&part);
                 if i == last {
                     notes = proposed;
                 }
@@ -778,8 +778,8 @@ impl Chats {
         if open.expiries != since {
             return; // stopped, released, archived, deleted or closed while it ran
         }
-        for text in notes.into_iter().take(crate::suggest::MAX_PER_TURN) {
-            let Some(id) = crate::approvals::nonce() else { continue }; // no random bits from the system: no card
+        for text in notes.into_iter().take(crate::memory::suggest::MAX_PER_TURN) {
+            let Some(id) = crate::workspace::approvals::nonce() else { continue }; // no random bits from the system: no card
             open.list.push(Suggested { id: id.clone(), text: text.clone() });
             emit(SuggestionPayload { chat: chat.to_owned(), turn, suggestion_id: id, text, folder: folder.clone() });
         }
@@ -801,7 +801,7 @@ impl Chats {
                 let refused = |why| ErrorPayload::from(&CodexError::FolderRefused(why));
                 let real = self.workspace().map_err(|e| ErrorPayload::from(&e))?.guard().folder(path).map_err(refused)?;
                 if real != *path {
-                    return Err(refused(crate::folder::FolderRefusal::CannotCheck)); // moved or replaced since the chat began
+                    return Err(refused(crate::workspace::folder::FolderRefusal::CannotCheck)); // moved or replaced since the chat began
                 }
                 Scope::Folder(real)
             }
@@ -1289,7 +1289,7 @@ pub async fn chat_choose_folder<R: Runtime>(app: AppHandle<R>, state: State<'_, 
     work(move || {
         let picked = app.dialog().file().blocking_pick_folder();
         // a pick that is not a local path (not on macOS) can't be checked
-        let path = picked.map(|p| p.into_path().map_err(|_| ErrorPayload::from(&CodexError::FolderRefused(crate::folder::FolderRefusal::CannotCheck)))).transpose()?;
+        let path = picked.map(|p| p.into_path().map_err(|_| ErrorPayload::from(&CodexError::FolderRefused(crate::workspace::folder::FolderRefusal::CannotCheck)))).transpose()?;
         chats.chosen_folder(path)
     })
     .await
@@ -1366,7 +1366,7 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
     // when `turn/start` goes out
     let chosen = entry.pick.lock().unwrap().clone();
     work(move || {
-        let mut gate = crate::suggest::Gate::default(); // S11: the suggestion block never shows while it streams
+        let mut gate = crate::memory::suggest::Gate::default(); // S11: the suggestion block never shows while it streams
         let result = reserved.and_then(|guard| {
             // S14: this turn's model and effort: the chat's pick if the latest list still has it (else the list's default),
             // none without a pick or a list. Read when `turn/start` goes out, after the chat was opened again (resumed),
@@ -3147,7 +3147,7 @@ mod tests {
         // a text-only chat: all chats only, after the time line
         t.new_chat();
         let told = hub.start_instructions().last().unwrap().as_str().unwrap().to_owned();
-        let line = crate::suggest::INSTRUCTION;
+        let line = crate::memory::suggest::INSTRUCTION;
         assert_eq!(after_time(&told), format!("\n{line}\n\n{header}\n\n## All chats\n- Answer in Thai."));
         let preview = t.call("memory_preview", json!({})).unwrap();
         assert_eq!(preview["notes"], json!(format!("{header}\n\n## All chats\n- Answer in Thai.")));
@@ -3210,7 +3210,7 @@ mod tests {
         let t = TestApp::new(&hub.program());
         let chat = t.new_chat();
         let told = hub.start_instructions().last().unwrap().as_str().unwrap().to_owned();
-        assert_eq!(after_time(&told), format!("\n{}", crate::suggest::INSTRUCTION), "the time and the suggestion line only");
+        assert_eq!(after_time(&told), format!("\n{}", crate::memory::suggest::INSTRUCTION), "the time and the suggestion line only");
         assert_eq!(t.call("memory_list", json!({})).unwrap_err()["kind"], "memory_unavailable");
         // a block is still cut from the answer, but no suggestion is offered: it could not be saved
         let answer = t.call("chat_send", json!({ "chat": chat, "text": format!("say:Ok.\n{}", block(&["- Answer in Thai."])) })).unwrap();
@@ -3690,7 +3690,7 @@ mod tests {
     // ---- S11 PR 3: notes Codex proposes ----
 
     fn block(lines: &[&str]) -> String {
-        format!("{}\n{}\n```", crate::suggest::OPEN, lines.join("\n"))
+        format!("{}\n{}\n```", crate::memory::suggest::OPEN, lines.join("\n"))
     }
 
     fn suggestions(t: &TestApp, chat: &str) -> Vec<Value> {
@@ -3747,7 +3747,7 @@ mod tests {
         // Tester #93 round 2: part 1 ends with a block, a steer, then part 2 (Engineering Lead's ruling: live == history)
         let b = block(&["- x"]);
         let parts = vec![format!("first\n{b}\n"), "second".to_owned()];
-        let mut gate = crate::suggest::Gate::default();
+        let mut gate = crate::memory::suggest::Gate::default();
         let live: Vec<String> = parts.iter().enumerate().map(|(i, p)| gate.pass(&format!("m{i}"), p).trim_end().to_owned()).collect();
         let (done, notes) = Chats::split_answer(parts.clone());
         let turn = json!({ "status": "completed", "items": [

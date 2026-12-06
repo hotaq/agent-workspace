@@ -2,11 +2,6 @@
 #root { height: 100vh; }
 .pick-menu { min-width: 280px; }
 .pick-menu .mi.two small { display: block; color: var(--ink-2); font-size: var(--text-small); line-height: var(--lh-small); }
-/* Thinking: after memorabl.es' category bar (owner, 2026-12-06): words on nothing, one round --sel pill behind the chosen word that slides to the new pick */
-.effort { position: relative; display: flex; padding: 0 var(--s1) var(--s1); }
-.effort-pill { position: absolute; left: 0; top: 0; width: var(--pill-w, 0); height: var(--control-small); translate: var(--pill-x, 0) 0; border-radius: calc(var(--control-small) / 2); background: var(--sel); pointer-events: none; transition: translate var(--t-move) var(--ease-out), width var(--t-move) var(--ease-out); }
-.effort button { position: relative; height: var(--control-small); display: inline-flex; align-items: center; padding: 0 var(--s2); border-radius: calc(var(--control-small) / 2); background: transparent; color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); transition: color var(--t-fast) var(--ease-out); }
-.effort button:hover, .effort button[aria-checked="true"] { color: var(--ink); }
 .pick-chip .name { color: var(--ink); }
 .pick-chip .eff { color: var(--ink-2); }
 header .pick-wrap { order: 3; margin-left: auto; position: relative; }
@@ -28,3 +23,17 @@ header .pick-menu { top: calc(100% + var(--s1)); left: auto; right: 0; }
 .box .pick-in .pm::after { content: " ·"; }
 .box .pick-in .pm { white-space: nowrap; }
 @media (max-width: 560px) { .box .pick-in .pm { display: none; } }
+
+/* Thinking: a stepped slider (owner picked A, 2026-12-06): a stone track, a dot per effort, the Thoth mark as the thumb */
+.gate-head { display: flex; justify-content: space-between; }
+.gate-v { color: var(--ink); }
+.gate { --x: calc(11px + (100% - 22px) * var(--v) / (var(--n) - 1)); position: relative; height: var(--control); margin: 0 var(--s1) var(--s1); border-radius: var(--r-s); cursor: pointer; touch-action: none; }
+.gate-tr { position: absolute; left: 11px; right: 11px; top: 50%; height: 4px; margin-top: -2px; border-radius: 2px; background: var(--soft); }
+.gate-tr::before { content: ""; display: block; width: calc(100% * var(--v) / (var(--n) - 1)); height: 100%; border-radius: inherit; background: var(--brand-stone); transition: width var(--t-move) var(--ease-out); }
+.gate-tk { position: absolute; top: 50%; left: calc(11px + (100% - 22px) * var(--i) / (var(--n) - 1)); width: 6px; height: 6px; translate: -50% -50%; border-radius: var(--r-round); background: var(--edge); }
+.gate-tk[data-on] { background: var(--brand-stone); }
+.gate-th { position: absolute; top: 50%; left: var(--x); width: 22px; height: 22px; translate: -50% -78%; transition: left var(--t-move) var(--ease-out); pointer-events: none; }
+.gate-th svg { display: block; width: 100%; height: 100%; }
+.gate-th .stone { fill: var(--brand-stone); }
+.gate-th .door { fill: var(--bg); }
+.gate-th .ibis { fill: var(--brand-ibis); }

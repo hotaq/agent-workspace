@@ -1,11 +1,22 @@
 //! Private, pinned Claude runtime. No search of PATH or installed Claude.
+#[cfg(any(target_os = "macos", test))]
 use sha2::{Digest, Sha256};
+#[cfg(any(target_os = "macos", test))]
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io;
+#[cfg(any(target_os = "macos", test))]
+use std::io::Read;
+#[cfg(test)]
+use std::io::Write;
+#[cfg(any(target_os = "macos", test))]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(target_os = "macos", test))]
+use std::path::PathBuf;
+#[cfg(any(target_os = "macos", test))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(any(target_os = "macos", test))]
 mod sandbox;
 #[cfg(test)]
 mod tests;
@@ -14,12 +25,15 @@ pub const VERSION: &str = "0.3.309";
 pub const URL: &str = "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-darwin-arm64/-/claude-agent-sdk-darwin-arm64-0.3.309.tgz";
 pub const ARCHIVE_SHA: &str = "f9617f96503f735c5d6172648d0829aff391bf8d6b6fe3ad4cc3144e7acedbbe";
 pub const BINARY_SHA: &str = "5eadc0009cdcdbc0d06e58110d7b2baf88ced6088b1c33a60a21217fe410619c";
+#[cfg(any(target_os = "macos", test))]
 static TEMP: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(any(target_os = "macos", test))]
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn private_dir(parent: &Path, name: &str) -> io::Result<PathBuf> {
     let parent_meta = fs::symlink_metadata(parent)?;
     if !parent_meta.is_dir()
@@ -41,6 +55,7 @@ fn private_dir(parent: &Path, name: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn account_dir(data: &Path, id: &str) -> io::Result<PathBuf> {
     if id.is_empty()
         || id.len() > 64
@@ -53,6 +68,7 @@ fn account_dir(data: &Path, id: &str) -> io::Result<PathBuf> {
     private_dir(&private_dir(data, "accounts")?, id)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn digest(mut file: &File) -> io::Result<String> {
     let mut hash = Sha256::new();
     let mut buffer = [0; 65536];
@@ -66,6 +82,7 @@ fn digest(mut file: &File) -> io::Result<String> {
     Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn open_verified(path: &Path, expected: &str) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
@@ -82,6 +99,7 @@ fn open_verified(path: &Path, expected: &str) -> io::Result<File> {
     Ok(file)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn runtime_dir(data: &Path, expected: &str) -> io::Result<PathBuf> {
     if expected.len() != 64
         || !expected
@@ -93,6 +111,7 @@ fn runtime_dir(data: &Path, expected: &str) -> io::Result<PathBuf> {
     private_dir(&private_dir(data, "runtime")?, expected)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn verified_binary(data: &Path, expected: &str) -> io::Result<PathBuf> {
     let dir = runtime_dir(data, expected)?;
     let path = dir.join("claude");
@@ -103,6 +122,7 @@ fn verified_binary(data: &Path, expected: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn temporary(dir: &Path) -> io::Result<(PathBuf, File)> {
     for _ in 0..100 {
         let path = dir.join(format!(
@@ -126,13 +146,16 @@ fn temporary(dir: &Path) -> io::Result<(PathBuf, File)> {
     Err(invalid("cannot create private temporary file"))
 }
 
+#[cfg(any(target_os = "macos", test))]
 struct TempFile(PathBuf);
+#[cfg(any(target_os = "macos", test))]
 impl Drop for TempFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
     }
 }
 
+#[cfg(test)]
 fn publish(mut input: impl Read, dir: &Path, expected: &str) -> io::Result<PathBuf> {
     let (name, mut file) = temporary(dir)?;
     let temp = TempFile(name);
@@ -142,6 +165,7 @@ fn publish(mut input: impl Read, dir: &Path, expected: &str) -> io::Result<PathB
     publish_file(&temp, dir, expected)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn publish_file(temp: &TempFile, dir: &Path, expected: &str) -> io::Result<PathBuf> {
     let verified = open_verified(&temp.0, expected)?;
     verified.set_permissions(fs::Permissions::from_mode(0o500))?;
@@ -200,6 +224,7 @@ pub fn install(data: &Path) -> io::Result<PathBuf> {
     install_archive(&dir, &archive.0, ARCHIVE_SHA, BINARY_SHA)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn install_archive(
     dir: &Path,
     archive: &Path,
@@ -233,6 +258,7 @@ pub fn install(_data: &Path) -> io::Result<PathBuf> {
     ))
 }
 
+#[cfg(target_os = "macos")]
 const CORE_ENV: &[&str] = &[
     "HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
 ];
@@ -241,9 +267,15 @@ const CORE_ENV: &[&str] = &[
 const SIGNATURE_REQUIREMENT: &str = "=anchor apple generic and identifier \"com.anthropic.claude-code\" and certificate leaf[subject.OU] = \"Q6L2SF6YDW\"";
 
 #[cfg(target_os = "macos")]
-fn verify_signature(path: &Path) -> io::Result<()> {
+fn verify_signature(path: &Path, deadline: std::time::Instant) -> io::Result<()> {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
+    if Instant::now() >= deadline {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "auth status timeout",
+        ));
+    }
     let mut child = Command::new("/usr/bin/codesign")
         .args(["--verify", "--strict", "-R", SIGNATURE_REQUIREMENT])
         .arg(path)
@@ -252,8 +284,13 @@ fn verify_signature(path: &Path) -> io::Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(10);
     let result = loop {
+        if Instant::now() >= deadline {
+            break Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "auth status timeout",
+            ));
+        }
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break Ok(()),
             Ok(Some(_)) => break Err(invalid("runtime signature mismatch")),
@@ -292,17 +329,40 @@ fn auth_status_with_timeout(
     expected: &str,
     timeout: std::time::Duration,
 ) -> io::Result<AuthStatus> {
-    use std::os::fd::AsRawFd;
-    use std::process::Stdio;
-    use std::time::{Duration, Instant};
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (data, account, expected, timeout);
-        return Err(io::Error::new(
+        Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Claude sandbox requires macOS",
-        ));
+        ))
     }
+    #[cfg(target_os = "macos")]
+    {
+        auth_status_with_verifier(data, account, expected, timeout, |path, deadline| {
+            if expected == BINARY_SHA {
+                verify_signature(path, deadline)
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn auth_status_with_verifier(
+    data: &Path,
+    account: &str,
+    expected: &str,
+    timeout: std::time::Duration,
+    verifier: impl FnOnce(&Path, std::time::Instant) -> io::Result<()>,
+) -> io::Result<AuthStatus> {
+    use std::os::fd::AsRawFd;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    // One budget covers preparation, signature verification and the child status check.
+    // Filesystem calls are synchronous and cannot be interrupted mid-call.
+    let deadline = Instant::now() + timeout;
     #[cfg(target_os = "macos")]
     let binary = runtime_dir(data, expected)?.join("claude");
     #[cfg(target_os = "macos")]
@@ -328,8 +388,12 @@ fn auth_status_with_timeout(
         if !matches()? {
             return Err(invalid("runtime changed before verification"));
         }
-        if expected == BINARY_SHA {
-            verify_signature(&canonical)?;
+        verifier(&canonical, deadline)?;
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "auth status timeout",
+            ));
         }
         let env_home = std::env::var_os("HOME").map(PathBuf::from);
         let profile = sandbox::profile(
@@ -360,6 +424,12 @@ fn auth_status_with_timeout(
             }
         }
         command.env("TMPDIR", &temp.0).env("HOME", &home);
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "auth status timeout",
+            ));
+        }
         let mut child = command.spawn()?;
         let result = (|| {
             let mut stdout = child
@@ -374,10 +444,15 @@ fn auth_status_with_timeout(
             {
                 return Err(io::Error::last_os_error());
             }
-            let deadline = Instant::now() + timeout;
             let mut bytes = Vec::new();
             let mut eof = false;
             let status = loop {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "auth status timeout",
+                    ));
+                }
                 let mut buf = [0u8; 4096];
                 loop {
                     match stdout.read(&mut buf) {

@@ -29,6 +29,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub(crate) mod transcript_context;
+pub(crate) mod transcript_recovery;
 
 /// Most chats the index keeps
 pub const MAX_ENTRIES: usize = 20_000;

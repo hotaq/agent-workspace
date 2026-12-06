@@ -12,6 +12,7 @@
 
 use crate::codex::models::{InUse, ModelInfo};
 pub mod approval;
+mod claude;
 
 use crate::codex::{ChatInfo, CodexError, ContextUse, HistoryTurn, McpServer, Piece, Steered, TurnGuard, Turns};
 use approval::{Answer, Change, Request, Responder};

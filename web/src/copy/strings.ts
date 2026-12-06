@@ -23,7 +23,7 @@ export const T = {
   emptyTextOnly: "Codex replies with text only. It can’t run commands or edit files on this Mac.",
   emptySaved: "Chats are saved on this Mac, so you can pick up where you left off. · The first reply may take a little longer.",
   waiting: (ms: number) => `Waiting for reply · ${elapsed(ms)}`,
-  starting: (ms: number) => `You can type once Codex starts · ${elapsed(ms)}`,
+  starting: (ms: number) => `You can type now · it sends when Codex starts · ${elapsed(ms)}`,
   restarting: (ms: number) => `Restarting Codex · ${elapsed(ms)}`,
 
   // turns
@@ -51,8 +51,6 @@ export const T = {
   boxLabel: "Message Codex",
   placeholder: {
     stopping: "Waiting to stop…",
-    opening: "Opening chat…",
-    starting: "Starting Codex…",
     openFailed: "You can send once the chat opens",
     startFailed: "You can send once Codex starts",
     working: "Ask Codex · Enter to add",

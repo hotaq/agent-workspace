@@ -620,6 +620,24 @@ describe("the folder chip", () => {
     expect(tauri.count("chat_refolder")).toBe(2);
   });
 
+  test("typing while the chat moves to another folder: Send waits, so the message never goes to the old folder or the one being left", async () => {
+    await folderChat();
+    await click(chip());
+    await click($$("[role=menu] [role^=menuitem]")[2]); // No folder: the new chat is being made
+    expect(chip()!.disabled).toBe(true);
+    expect(box().disabled).toBe(false);
+    await type("for the new folder");
+    expect($<HTMLButtonElement>("button.send")!.disabled).toBe(true);
+    await key(box(), "Enter");
+    expect(tauri.count("chat_send")).toBe(0);
+    expect(box().value).toBe("for the new folder"); // still there, not lost
+    await tauri.resolve("chat_refolder", { folder: null });
+    expect(tauri.count("chat_send")).toBe(0); // and not sent by itself
+    expect($<HTMLButtonElement>("button.send")!.disabled).toBe(false);
+    await key(box(), "Enter");
+    expect(tauri.last("chat_send")).toMatchObject({ text: "for the new folder" });
+  });
+
   test("one folder dialog at a time; a message sent while it was open keeps the chat where it is (Security, #76)", async () => {
     await folderChat();
     await click(chip());

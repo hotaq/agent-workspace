@@ -142,6 +142,15 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const [slowOpen, setSlowOpen] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [text, setText] = useState(draft);
+  /** The one message sent while Codex still starts (or the chat opens): shown as your message, waiting; it goes to Codex
+   *  once the chat is ready, or comes back to the box if starting failed. Never in `turns` until it is sent, so the
+   *  saved turns of an opening chat still load. Per pane (and `api` is scoped to its chat), so it can't reach another chat. */
+  const [pending, setPendingState] = useState<{ text: string; at: number } | null>(null);
+  const pendingRef = useRef<{ text: string; at: number } | null>(null);
+  const setPending = (p: { text: string; at: number } | null) => {
+    pendingRef.current = p;
+    setPendingState(p);
+  };
   const uid = useId(); // the window keeps several chats: ids must differ
   const [busy, setBusy] = useState(false);
   const [follow, setFollow] = useState(true);
@@ -234,7 +243,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
    *  chat was let go, never replaces what a newer turn said (Tester, #97) */
   const contextFrom = useRef(0);
   /** S14: the model and thinking effort: the list Codex gave, this chat's pick, and what its thread runs on */
-  const modelPick = useModelPick(api, !claudeModel && (phase === "ready" || phase === "working"), phase === "working", active, folder);
+  const modelPick = useModelPick(api, !claudeModel && pending === null && (phase === "ready" || phase === "working"), phase === "working", active, folder);
   /** S11: suggestion ids answered or gone (one-shot: never shown again) */
   const sugsDone = useRef(new Set<string>());
   const releasedRef = useRef(released);
@@ -759,7 +768,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   /** The chip may move the chat now: a new chat with no message, not opening, no move or dialog under way, and ready
    *  (or Codex failed to start). Read from refs: it is checked again when the dialog comes back. */
   const canRefold = () =>
-    !refoldingRef.current && !choosing.current && openingRef.current === undefined && turnsRef.current.length === 0 && (phaseRef.current === "ready" || phaseRef.current === "start_error");
+    !refoldingRef.current && !choosing.current && openingRef.current === undefined && turnsRef.current.length === 0 && pendingRef.current === null && (phaseRef.current === "ready" || phaseRef.current === "start_error");
 
   // The handlers above change with each render; the listeners below call the latest one
   const latest = useRef({ onPiece, onActivity, onCard, onCardClosed, onSuggestion, onContext, endSuggestion, start, stop, escape, answer: answerCard, pin: () => {} });
@@ -806,7 +815,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
       unmounted.current = true;
       unlisten?.();
       offs.forEach((off) => off());
-      hooksRef.current?.onKeep?.(keep.current.text);
+      hooksRef.current?.onKeep?.(joinBack(pendingRef.current?.text ?? "", keep.current.text, "\n")); // a message still waiting is kept too
       window.removeEventListener("pagehide", onHide);
       window.removeEventListener("keydown", onKey);
     };
@@ -912,7 +921,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     findReading();
   };
   latest.current.pin = pin;
-  useLayoutEffect(pin, [turns, sugs, sugLines]); // S11: a card or its line came under the last answer
+  useLayoutEffect(pin, [turns, sugs, sugLines, pending]); // S11: a card or its line came under the last answer
   // S10: you answered a card while focus was in it: focus goes to the next card's Decline, or to the box
   useEffect(() => {
     if (!refocus.current) return;
@@ -1056,13 +1065,31 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const working = phase === "working";
   /** Stop was asked; until Codex confirms, nothing is sent, steered or queued in this chat (S8, Security #53) */
   const halting = working && stopAt !== null;
-  const canType = !claudeClosed && !signIn && (phase === "ready" || working);
+  const canType = !claudeClosed && !signIn && (phase === "ready" || phase === "starting" || working);
   const tooLong = byteLength(text) > MAX_TEXT_BYTES;
-  const canSend = canType && !refolding && phase === "ready" && text.trim() !== "" && !tooLong;
+  // while Codex starts one message may wait (`pending`); not while the chat moves to another folder
+  const canSend = canType && !refolding && (phase === "ready" || (phase === "starting" && pending === null)) && text.trim() !== "" && !tooLong;
   const hasText = text.trim() !== "";
   const sendFromBox = () => {
-    if (canSend && send(text)) clearBox();
+    if (!canSend) return;
+    if (phaseRef.current === "starting") {
+      setPending({ text, at: Date.now() });
+      clearBox();
+      setNow(Date.now());
+    } else if (send(text)) clearBox();
   };
+  // The waiting message goes once the chat is ready (after a folder move too); if starting failed it is back in the box
+  useEffect(() => {
+    const p = pendingRef.current;
+    if (p === null) return;
+    if (phase === "start_error") {
+      setPending(null);
+      backToBox(p.text, nextId.current + 1, 0);
+    } else if (phase === "ready" && !refolding) {
+      setPending(null);
+      if (!send(p.text)) backToBox(p.text, nextId.current + 1, 0);
+    }
+  }, [phase, pending, refolding]); // eslint-disable-line react-hooks/exhaustive-deps -- reads the latest handlers through refs
   const steerFromBox = () => {
     if (!tooLong && steer(text)) clearBox();
   };
@@ -1112,7 +1139,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const startError = phase === "start_error" && (
     <ErrorBox kind={startKind} path={startPath} why={startWhy} canAct start opening={opening !== undefined} onAct={() => latest.current.start()} actionRef={startAction} />
   );
-  const blank = turns.length === 0;
+  const blank = turns.length === 0 && pending === null;
+  const shown: Turn[] = pending === null ? turns : [...turns, { id: -1, you: pending.text, segs: [], state: "waiting", sentAt: pending.at }];
   /** S10: a card waits in the running turn */
   const asking = working && !halting && (turns.find((t) => t.id === currentRef.current)?.cards?.length ?? 0) > 0;
   /** The queue strip's send: it declines a waiting card and goes as the reason (Tester #76 follow-up: not "Steer") */
@@ -1162,13 +1190,13 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
           </div>
         ) : (
           <div className="col">
-            {turns.map((t, i) => (
-              <TurnView key={t.id} claude={claudeModel !== null} turn={t} latest={i === turns.length - 1} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} folder={folderName} folderPath={folder} focusCard={focusCard} onAnswer={onAnswer}
+            {shown.map((t, i) => (
+              <TurnView key={t.id} claude={claudeModel !== null} turn={t} latest={i === shown.length - 1} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} folder={folderName} folderPath={folder} focusCard={focusCard} onAnswer={onAnswer}
                 sug={top !== undefined && t.rustTurn === top.turn ? top : undefined} sugMore={top !== undefined && t.rustTurn === top.turn ? sugs.length - 1 : 0}
                 sugFocus={top !== undefined && t.rustTurn === top.turn && focusCard && follow}
                 sugLines={t.rustTurn === undefined ? NONE : linesOf.get(t.rustTurn) ?? NONE} onSaveSuggestion={onSaveSuggestion} onEndSuggestion={onEndSuggestion} />
             ))}
-            {phase === "starting" && <p className="after starting">{restartingText(now - startedAt)}</p>}
+            {phase === "starting" && turns.length > 0 && <p className="after starting">{restartingText(now - startedAt)}</p>}
             {startError}
           </div>
         )}
@@ -1191,7 +1219,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
           </div>
         )}
         {!claudeModel && (folderKnown || (phase === "start_error" && opening === undefined)) && (
-          <FolderChip folder={folder} known={knownFolder} fixed={opening !== undefined || turns.length > 0} busy={refolding} error={folderErr} onPick={pickFolder} onMemory={onMemory} after={<McpChip list={mcp} />} />
+          <FolderChip folder={folder} known={knownFolder} fixed={opening !== undefined || turns.length > 0 || pending !== null} busy={refolding} error={folderErr} onPick={pickFolder} onMemory={onMemory} after={<McpChip list={mcp} />} />
         )}
         <div className={canType ? "box" : "box off"}>
           <label className="sr" htmlFor={`box${uid}`}>{T.boxLabel}</label>
@@ -1202,7 +1230,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
             value={text}
             disabled={!canType}
             aria-describedby={`hint${uid}`}
-            placeholder={halting ? T.placeholder.stopping : asking ? T.ask.placeholder : phase === "starting" ? (opening !== undefined ? T.placeholder.opening : T.placeholder.starting) : phase === "start_error" ? (opening !== undefined ? T.placeholder.openFailed : T.placeholder.startFailed) : working ? T.placeholder.working : T.placeholder.ready}
+            placeholder={halting ? T.placeholder.stopping : asking ? T.ask.placeholder : phase === "start_error" ? (opening !== undefined ? T.placeholder.openFailed : T.placeholder.startFailed) : working ? T.placeholder.working : T.placeholder.ready}
             onChange={(e) => setBoxState(edited(boxState.current, e.target.value))}
             onKeyDown={onKeyDown}
           />

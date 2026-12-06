@@ -1,0 +1,21 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>S13 model picker: directions</title>
+<link rel="stylesheet" href="../../../../web/src/tokens.css"><link rel="stylesheet" href="../../../../web/src/app.css"><link rel="stylesheet" href="pick.css"></head>
+<body><div id="root"></div><script>
+// Sample data only: model names and descriptions are placeholders; the real list and each model's efforts come from Codex model/list.
+const q = new URLSearchParams(location.search), D = q.get("d") || "A", OPEN = q.get("open") === "1", narrow = innerWidth <= 560;
+const MODELS = [["gpt-5-codex", "Sample: tuned for code", 1], ["gpt-5", "Sample: general", 0], ["gpt-5-mini", "Sample: faster, lighter", 0]];
+const EFF = ["Low", "Medium", "High"];
+const ok = '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
+const down = '<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
+const folder = '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 4.25v8.5h12.5v-7H7.6L6.1 4.25z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>';
+const chip = '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6 1.5v2M10 1.5v2M6 12.5v2M10 12.5v2M1.5 6h2M1.5 10h2M12.5 6h2M12.5 10h2" stroke="currentColor" stroke-width="1.2"/></svg>';
+const panel = '<svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="3" width="14" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7 3v12" stroke="currentColor" stroke-width="1.6"/></svg>';
+const send = '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V4M4 8.5L9 3.5l5 5" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+const menu = (cls) => `<div class="menu wide pick-menu ${cls}" role="menu"><div class="menu-label">Model · from the next message</div>${MODELS.map(([n, d, on]) => `<button class="mi two" role="menuitemradio" aria-checked="${!!on}"><span class="txt">${n}<small>${d}</small></span>${on ? `<span class="ck">${ok}</span>` : ""}</button>`).join("")}<hr><div class="menu-label">Thinking</div><div class="effort" role="radiogroup">${EFF.map((e) => `<button role="radio" aria-checked="${e === "High"}">${e}</button>`).join("")}</div></div>`;
+const label = `<span class="name">gpt-5-codex</span><span class="eff">· High</span>`;
+const head = `<header>${narrow ? `<button class="icon">${panel}</button>` : ""}<h1>Thoth</h1>${narrow ? "" : `<span class="chat-name">Seed the demo table</span>`}${D === "B" ? `<span class="pick-wrap"><button class="pick" aria-expanded="${OPEN}">${narrow ? "High" : label}${down}</button>${OPEN ? menu("") : ""}</span>` : ""}<span class="status">Codex · Ready</span></header>`;
+const row = `<div class="folder-row"><button class="folder">${folder}<span class="name">demo-app</span>${down}</button>${D === "A" ? `<button class="folder pick-chip" aria-expanded="${OPEN}">${chip}${label}${down}</button>${OPEN ? menu("up") : ""}` : ""}</div>`;
+const box = `<div class="box"><textarea rows="1" placeholder="Ask Codex"></textarea>${D === "C" ? `<button class="pick-in" aria-expanded="${OPEN}">${narrow ? "High" : "gpt-5-codex · High"}${down}</button>${OPEN ? menu("") : ""}` : ""}<span class="ctx" style="--used:12"></span><button class="btn send" disabled>${send}</button></div>`;
+const nav = narrow ? "" : `<nav class="chats"><div class="chats-top"><button class="icon">${panel}</button></div><section><h3 class="group label">Today</h3><ul><li><button class="row" aria-current="true"><span class="title">Seed the demo table</span></button></li></ul></section></nav>`;
+document.getElementById("root").innerHTML = `<div class="shell" style="flex:1;min-height:0">${nav}<section class="pane">${head}<main><div class="col"><div class="you">Seed the demo table with sample rows</div><div class="codex"><p>Done: 20 sample rows are in fixtures/demo.json.</p></div></div></main><footer>${row}${box}</footer></section></div>`;
+</script></body></html>

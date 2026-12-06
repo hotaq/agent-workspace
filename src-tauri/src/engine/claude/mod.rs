@@ -1,3 +1,497 @@
-//! Claude adapter work in progress; not connected to the application.
+//! Claude text-only adapter under development; not connected to the application.
 mod process;
 pub(crate) mod protocol;
+
+use crate::codex::{
+    ChatInfo, CodexError, HistoryTurn, McpServer, Piece, Steered, TurnGuard, Turns,
+    models::{InUse, ModelInfo},
+};
+use crate::engine::{Capabilities, Engine, EngineId, Event, Session, Steer};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+static PROCESSES: AtomicUsize = AtomicUsize::new(0);
+const IDLE: Duration = Duration::from_secs(15 * 60);
+
+struct Permit;
+impl Permit {
+    fn take() -> Result<Self, CodexError> {
+        PROCESSES
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < 3).then_some(n + 1)
+            })
+            .map_err(|_| CodexError::Busy)?;
+        Ok(Self)
+    }
+}
+impl Drop for Permit {
+    fn drop(&mut self) {
+        PROCESSES.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Manages only live, in-memory sessions; it cannot reopen saved chats.
+pub(crate) struct ClaudeEngine {
+    data: PathBuf,
+    account: String,
+    model: String,
+    closed: AtomicBool,
+    sessions: Mutex<Vec<Weak<ClaudeSession>>>,
+}
+impl ClaudeEngine {
+    pub(crate) fn new(data: PathBuf, account: String, model: String) -> Self {
+        Self {
+            data,
+            account,
+            model,
+            closed: AtomicBool::new(false),
+            sessions: Mutex::new(Vec::new()),
+        }
+    }
+}
+fn unsupported() -> CodexError {
+    CodexError::Unsafe("Claude capability unavailable")
+}
+fn new_id() -> Result<String, CodexError> {
+    use std::io::Read;
+    let mut b = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut b))
+        .map_err(|_| CodexError::Protocol("session id unavailable"))?;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    ))
+}
+struct Live {
+    transport: process::Transport,
+    #[cfg(target_os = "macos")]
+    _runtime: Option<crate::runtime::TextProcess>,
+    _permit: Permit,
+}
+struct ClaudeSession {
+    id: String,
+    turns: Arc<Turns>,
+    live: Mutex<Option<Live>>,
+    pid: AtomicI32,
+    closed: AtomicBool,
+    active: AtomicBool,
+    stopped: AtomicBool,
+    last: Mutex<Instant>,
+}
+impl ClaudeSession {
+    #[cfg(target_os = "macos")]
+    fn start(
+        data: &Path,
+        account: &str,
+        model: &str,
+        turns: Arc<Turns>,
+    ) -> Result<Arc<Self>, CodexError> {
+        let permit = Permit::take()?;
+        let id = new_id()?;
+        let mut runtime = crate::runtime::spawn_text(data, account, model, &id)
+            .map_err(|_| CodexError::Unsafe("Claude sandbox could not start"))?;
+        let cwd = runtime
+            .cwd()
+            .map_err(|_| CodexError::Unsafe("Claude working directory unavailable"))?;
+        let child = runtime
+            .take_child()
+            .map_err(|_| CodexError::Unsafe("Claude process unavailable"))?;
+        let transport = process::Transport::new(child, model, cwd, &id)?;
+        let pid = transport.pid();
+        let session = Arc::new(Self {
+            id,
+            turns,
+            live: Mutex::new(Some(Live {
+                transport,
+                _runtime: Some(runtime),
+                _permit: permit,
+            })),
+            pid: AtomicI32::new(pid),
+            closed: AtomicBool::new(false),
+            active: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            last: Mutex::new(Instant::now()),
+        });
+        Self::watch_idle(&session, IDLE);
+        Ok(session)
+    }
+    fn watch_idle(session: &Arc<Self>, idle: Duration) {
+        let weak = Arc::downgrade(session);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(idle.min(Duration::from_secs(1)));
+                let Some(session) = weak.upgrade() else { break };
+                if session.closed.load(Ordering::SeqCst) {
+                    break;
+                }
+                let last = session.last.lock().unwrap();
+                if !session.active.load(Ordering::SeqCst) && last.elapsed() >= idle {
+                    session.close();
+                    break;
+                }
+            }
+        });
+    }
+    fn kill(&self) {
+        let pid = self.pid.swap(0, Ordering::SeqCst);
+        if pid > 1 {
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+    }
+}
+impl Engine for ClaudeEngine {
+    fn id(&self) -> EngineId {
+        EngineId::Claude
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            streaming: false,
+            steer: Steer::Unavailable,
+            interrupt: true,
+            usage: false,
+            resume: false,
+            history: false,
+            models: false,
+            folders: false,
+        }
+    }
+    fn alive(&self) -> bool {
+        !self.closed.load(Ordering::SeqCst)
+    }
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        for session in self
+            .sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(Weak::upgrade)
+        {
+            session.close();
+        }
+    }
+    fn new_chat_in(
+        &self,
+        turns: Arc<Turns>,
+        _timeout: Duration,
+        notes: &str,
+    ) -> Result<Arc<dyn Session>, CodexError> {
+        if !self.alive() {
+            return Err(CodexError::Closed);
+        }
+        if !notes.is_empty() {
+            return Err(unsupported());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut sessions = self.sessions.lock().unwrap();
+            if !self.alive() {
+                return Err(CodexError::Closed);
+            }
+            let session = ClaudeSession::start(&self.data, &self.account, &self.model, turns)?;
+            sessions.retain(|s| s.strong_count() > 0);
+            sessions.push(Arc::downgrade(&session));
+            Ok(session)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = turns;
+            Err(unsupported())
+        }
+    }
+    fn open_chat(
+        &self,
+        _: &str,
+        _: Duration,
+    ) -> Result<(Arc<dyn Session>, Vec<HistoryTurn>), CodexError> {
+        Err(unsupported())
+    }
+    fn open_chat_in(
+        &self,
+        _: &str,
+        _: Arc<Turns>,
+        _: Duration,
+    ) -> Result<(Arc<dyn Session>, Vec<HistoryTurn>), CodexError> {
+        Err(unsupported())
+    }
+    fn models(&self, _: Duration) -> Result<Vec<ModelInfo>, CodexError> {
+        Err(unsupported())
+    }
+    fn list(
+        &self,
+        _: Option<&str>,
+        _: Duration,
+    ) -> Result<(Vec<ChatInfo>, Option<String>), CodexError> {
+        Err(unsupported())
+    }
+    fn archived(
+        &self,
+        _: Option<&str>,
+        _: Duration,
+    ) -> Result<(Vec<ChatInfo>, Option<String>), CodexError> {
+        Err(unsupported())
+    }
+    fn list_filtered(
+        &self,
+        _: &Path,
+        _: Option<&str>,
+        _: bool,
+        _: Duration,
+    ) -> Result<(Vec<ChatInfo>, Option<String>), CodexError> {
+        Err(unsupported())
+    }
+    fn request(&self, _: &'static str, _: Value) -> Result<Value, CodexError> {
+        Err(unsupported())
+    }
+    fn forget(&self, _: &str) {}
+    fn owns(&self, _: &str, _: Instant) -> Result<bool, CodexError> {
+        Ok(false)
+    }
+    fn lists(&self, _: &Path, _: &str, _: bool, _: Instant) -> Result<bool, CodexError> {
+        Ok(false)
+    }
+}
+impl Drop for ClaudeEngine {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+impl Session for ClaudeSession {
+    fn thread_id(&self) -> &str {
+        &self.id
+    }
+    fn turns(&self) -> &Arc<Turns> {
+        &self.turns
+    }
+    fn running(&self) -> bool {
+        self.active.load(Ordering::SeqCst)
+    }
+    fn alive(&self) -> bool {
+        if self.closed.load(Ordering::SeqCst) {
+            return false;
+        }
+        let alive = self
+            .live
+            .lock()
+            .unwrap()
+            .as_mut()
+            .is_some_and(|l| l.transport.alive());
+        if !alive {
+            self.close();
+        }
+        alive
+    }
+    fn run_dyn(
+        &self,
+        turn: &TurnGuard,
+        text: &str,
+        on_event: &mut dyn FnMut(Event),
+    ) -> Result<Vec<String>, CodexError> {
+        let deadline = turn.claude_deadline(&self.turns)?;
+        {
+            let _last = self.last.lock().unwrap();
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(CodexError::ContextLost);
+            }
+            if self.active.swap(true, Ordering::SeqCst) {
+                return Err(CodexError::Busy);
+            }
+        }
+        let mut pieces = Vec::new();
+        let result = (|| {
+            if self.stopped.swap(false, Ordering::SeqCst) {
+                return Err(CodexError::NotSent);
+            }
+            let timeout = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or(CodexError::Timeout)?;
+            let mut live = self.live.lock().unwrap();
+            let live = live.as_mut().ok_or(CodexError::ContextLost)?;
+            let result = live
+                .transport
+                .turn(text, timeout, |event| pieces.push(event));
+            if self.stopped.swap(false, Ordering::SeqCst) {
+                Err(CodexError::Stopped)
+            } else {
+                result.map(|s| vec![s])
+            }
+        })();
+        {
+            let mut last = self.last.lock().unwrap();
+            *last = Instant::now();
+            self.active.store(false, Ordering::SeqCst);
+        }
+        if result.is_err() && !matches!(result, Err(CodexError::TextTooLong)) {
+            self.close();
+        }
+        if result.is_ok() {
+            for event in pieces {
+                match event {
+                    protocol::Message::Text(text) => {
+                        let piece = Piece {
+                            item: self.id.clone(),
+                            text,
+                        };
+                        on_event(Event::Text(&piece));
+                    }
+                    protocol::Message::Usage(usage) => on_event(Event::Usage(usage)),
+                    _ => (),
+                }
+            }
+        }
+        result
+    }
+    fn send_turn_dyn(
+        &self,
+        label: u64,
+        text: &str,
+        timeout: Duration,
+        on_piece: &mut dyn FnMut(&Piece),
+    ) -> Result<Vec<String>, CodexError> {
+        let turn = self.turns.begin(label, timeout)?;
+        self.run_dyn(&turn, text, &mut |event| {
+            if let Event::Text(piece) = event {
+                on_piece(piece)
+            }
+        })
+    }
+    fn steer(&self, _: u64, _: &str, _: Duration) -> Result<Steered, CodexError> {
+        Err(unsupported())
+    }
+    fn stop(&self) {
+        if self.running() || self.turns.phase() != crate::codex::Phase::Idle {
+            self.stopped.store(true, Ordering::SeqCst);
+            self.kill();
+        }
+    }
+    fn close(&self) {
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            self.kill();
+            self.live.lock().unwrap().take();
+        }
+    }
+    fn release(&self) -> bool {
+        if self.running() {
+            false
+        } else {
+            self.close();
+            true
+        }
+    }
+    fn in_use(&self, _: Duration) -> Option<InUse> {
+        None
+    }
+    fn mcp_servers(&self, _: Duration) -> Result<Vec<McpServer>, CodexError> {
+        Err(unsupported())
+    }
+    fn request(&self, _: &'static str, _: Value) -> Result<Value, CodexError> {
+        Err(unsupported())
+    }
+    #[cfg(test)]
+    fn process_id(&self) -> u32 {
+        self.pid.load(Ordering::SeqCst) as u32
+    }
+    #[cfg(test)]
+    fn command_groups(&self) -> Vec<libc::pid_t> {
+        Vec::new()
+    }
+}
+impl Drop for ClaudeSession {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn fake_session(mode: &str, idle: Duration) -> Arc<ClaudeSession> {
+        let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-gate.py");
+        let child = Command::new("/usr/bin/python3")
+            .arg(fixture)
+            .arg(mode)
+            .env("FAKE_CWD", &cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let id = "01234567-89ab-cdef-0123-456789abcdef".to_owned();
+        let transport = process::Transport::new(child, "model-a", cwd, &id).unwrap();
+        let pid = transport.pid();
+        let session = Arc::new(ClaudeSession {
+            id,
+            turns: Arc::default(),
+            live: Mutex::new(Some(Live {
+                transport,
+                #[cfg(target_os = "macos")]
+                _runtime: None,
+                _permit: Permit::take().unwrap(),
+            })),
+            pid: AtomicI32::new(pid),
+            closed: AtomicBool::new(false),
+            active: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            last: Mutex::new(Instant::now()),
+        });
+        ClaudeSession::watch_idle(&session, idle);
+        session
+    }
+    #[test]
+    fn session_keeps_context_until_idle_close() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        let session = fake_session("repeat-ok", Duration::from_millis(300));
+        assert_eq!(
+            session
+                .send_turn_dyn(1, "first", Duration::from_secs(2), &mut |_| {})
+                .unwrap(),
+            ["hello-1"]
+        );
+        assert_eq!(
+            session
+                .send_turn_dyn(2, "second", Duration::from_secs(2), &mut |_| {})
+                .unwrap(),
+            ["hello-2"]
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !session.closed.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(session.closed.load(Ordering::SeqCst));
+        assert_eq!(
+            session
+                .send_turn_dyn(3, "again", Duration::from_secs(1), &mut |_| {})
+                .unwrap_err(),
+            CodexError::ContextLost
+        );
+    }
+    #[test]
+    fn process_cap_is_three() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        let a = Permit::take().unwrap();
+        let b = Permit::take().unwrap();
+        let c = Permit::take().unwrap();
+        assert!(matches!(Permit::take(), Err(CodexError::Busy)));
+        drop((a, b, c));
+        assert!(Permit::take().is_ok());
+    }
+}

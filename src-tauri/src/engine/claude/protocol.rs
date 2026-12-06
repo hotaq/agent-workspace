@@ -1,5 +1,5 @@
 //! Claude's stream-json boundary. This module is not connected to a process yet.
-use crate::codex::CodexError;
+use crate::codex::{CodexError, ContextUse};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -56,6 +56,7 @@ pub(super) enum Message {
     Init,
     ControlResponse { request_id: String, ok: bool },
     Text(String),
+    Usage(ContextUse),
     Result(String),
     Ignore,
 }
@@ -66,6 +67,7 @@ pub(super) struct Decoder {
     model: String,
     cwd: PathBuf,
     session: String,
+    input_tokens: Option<u64>,
 }
 
 impl Decoder {
@@ -76,7 +78,12 @@ impl Decoder {
             model: model.to_owned(),
             cwd,
             session: session.to_owned(),
+            input_tokens: None,
         }
+    }
+
+    pub(super) fn start_turn(&mut self) {
+        self.input_tokens = None;
     }
 
     pub(super) fn read(&mut self, line: &str) -> Result<Message, CodexError> {
@@ -146,8 +153,7 @@ impl Decoder {
                 .and_then(Value::as_str)
                 .map(Path::new)
                 .and_then(|p| std::fs::canonicalize(p).ok());
-            if self.initialized
-                || !crate::codex::valid_id(&self.session)
+            if !crate::codex::valid_id(&self.session)
                 || self.model.is_empty()
                 || self.model.starts_with('-')
                 || self.model.len() > 128
@@ -176,6 +182,25 @@ impl Decoder {
         match kind {
             "stream_event" => {
                 let event = &value["event"];
+                if event["type"] == "message_start" {
+                    let usage = &event["message"]["usage"];
+                    self.input_tokens = usage["input_tokens"]
+                        .as_u64()
+                        .zip(usage["cache_read_input_tokens"].as_u64())
+                        .zip(usage["cache_creation_input_tokens"].as_u64())
+                        .and_then(|((input, read), created)| {
+                            input.checked_add(read)?.checked_add(created)
+                        });
+                }
+                if event["type"] == "message_delta" {
+                    if let Some(used) = self
+                        .input_tokens
+                        .zip(event["usage"]["output_tokens"].as_u64())
+                        .and_then(|(a, b)| a.checked_add(b))
+                    {
+                        return Ok(Message::Usage(ContextUse { used, window: None }));
+                    }
+                }
                 let block = event["content_block"]["type"].as_str();
                 let delta = event["delta"]["type"].as_str();
                 if matches!(block, Some("tool_use" | "server_tool_use" | "mcp_tool_use"))
@@ -287,6 +312,13 @@ mod tests {
             init[key] = value;
             assert!(decoder().read(&init.to_string()).is_err(), "{key}");
         }
+    }
+    #[test]
+    fn usage_is_one_model_call_not_a_cumulative_result() {
+        let mut d = decoder();
+        d.read(&init()).unwrap();
+        assert_eq!(d.read(r#"{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":20,"cache_creation_input_tokens":5}}}}"#).unwrap(), Message::Ignore);
+        assert_eq!(d.read(r#"{"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":3}}}"#).unwrap(), Message::Usage(ContextUse {used:38, window:None}));
     }
     #[test]
     fn control_responses_are_typed() {

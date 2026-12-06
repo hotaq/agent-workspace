@@ -462,7 +462,7 @@ fn process_temp(account: &Path) -> io::Result<ProcessTemp> {
 /// An isolated, verified runtime process and its private working directory.
 #[cfg(target_os = "macos")]
 pub(crate) struct TextProcess {
-    pub(crate) child: std::process::Child,
+    child: Option<std::process::Child>,
     _temp: ProcessTemp,
 }
 
@@ -471,19 +471,26 @@ impl TextProcess {
     pub(crate) fn cwd(&self) -> io::Result<PathBuf> {
         fs::canonicalize(&self._temp.0)
     }
+    pub(crate) fn take_child(&mut self) -> io::Result<std::process::Child> {
+        self.child
+            .take()
+            .ok_or_else(|| invalid("Claude process already taken"))
+    }
 }
 
 #[cfg(target_os = "macos")]
 impl Drop for TextProcess {
     fn drop(&mut self) {
-        let pid = self.child.id() as libc::pid_t;
-        if matches!(self.child.try_wait(), Ok(None)) {
-            unsafe {
-                libc::kill(-pid, libc::SIGKILL);
+        if let Some(child) = &mut self.child {
+            let pid = child.id() as libc::pid_t;
+            if matches!(child.try_wait(), Ok(None)) {
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                }
             }
+            let _ = child.kill();
+            let _ = child.wait();
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
@@ -548,5 +555,8 @@ pub(crate) fn spawn_text(
     }
     command.env("TMPDIR", &temp.0).env("HOME", &home);
     let child = command.spawn()?;
-    Ok(TextProcess { child, _temp: temp })
+    Ok(TextProcess {
+        child: Some(child),
+        _temp: temp,
+    })
 }

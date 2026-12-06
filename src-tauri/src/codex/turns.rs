@@ -249,6 +249,13 @@ pub struct TurnGuard {
 }
 
 impl TurnGuard {
+    pub(crate) fn claude_deadline(&self, expected: &Arc<Turns>) -> Result<Instant, CodexError> {
+        if !Arc::ptr_eq(&self.turns, expected) { return Err(CodexError::Protocol("wrong turn")); }
+        let state = self.turns.state.lock().unwrap();
+        if state.running != self.number { return Err(CodexError::NotRunning); }
+        if state.stop_asked { return Err(CodexError::NotSent); }
+        state.deadline.ok_or(CodexError::NotRunning)
+    }
     /// S14: where this turn's `turn/start` reads its model and effort. Set before the turn runs ([`Conversation::run`]);
     /// a turn that already sent keeps what it started with.
     pub fn set_pick(&self, source: PickSource) {

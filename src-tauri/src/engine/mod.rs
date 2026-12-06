@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineId {
     Codex,
+    Claude,
 }
 
 /// What a message that arrives in a running turn does

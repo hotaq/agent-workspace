@@ -252,7 +252,9 @@ def handle(req):
             time.sleep(3)
         reply(req, {"userAgent": "agent-workspace/0.169.0 (fake hub)", "codexHome": "/nonexistent", "platformFamily": "unix", "platformOs": "fake"})
     elif method == "account/read":
-        reply(req, {"account": {"type": "chatgpt", "email": None, "planType": "plus"}, "requiresOpenaiAuth": True})
+        if mode == "slow_account":
+            time.sleep(2)
+        reply(req, {"account": None if mode == "signed_out" else {"type": "chatgpt", "email": None, "planType": "plus"}, "requiresOpenaiAuth": True})
     elif method == "config/read":
         off = {args[i + 1]: False for i, a in enumerate(args[:-1]) if a == "--disable"}
         reply(req, {"config": {"features": off, "mcp_servers": {}}, "origins": {}})

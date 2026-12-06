@@ -297,9 +297,28 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     else queueToBox(parts);
   };
 
+  const accountCheck = useRef(0);
+  const showStartError = (e: ErrorPayload) => {
+    if (closing.current || unmounted.current) return;
+    setStartKind(e?.kind ?? "internal");
+    setStartPath(e?.path);
+    setStartWhy(typeof e?.why === "string" ? e.why : undefined);
+    setPhase("start_error");
+    hooksRef.current?.onOpenError?.(e?.kind ?? "internal");
+  };
+
+  const checkAccount = () => {
+    const check = ++accountCheck.current;
+    api.invoke("chat_check_account").catch((e: ErrorPayload) => {
+      // A send already in flight handles its own failure and restores its text.
+      if (check === accountCheck.current && !releasedRef.current && phaseRef.current === "ready") showStartError(e);
+    });
+  };
+
   const start = () => {
     if (starting.current) return;
     starting.current = true;
+    ++accountCheck.current;
     setPhase("starting");
     setStartedAt(Date.now());
     setNow(Date.now());
@@ -316,18 +335,14 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
         }
         showFolder(typeof opened?.folder === "string" ? opened.folder : null); // S10: a folder chat's folder
         setPhase("ready");
+        if (opened?.chat && !opened.folder) checkAccount();
         const again = resendAfterStart.current;
         resendAfterStart.current = null;
         if (again !== null) send(again, false, true);
       },
       (e: ErrorPayload) => {
         resendAfterStart.current = null;
-        if (closing.current) return;
-        setStartKind(e?.kind ?? "internal");
-        setStartPath(e?.path);
-        setStartWhy(typeof e?.why === "string" ? e.why : undefined);
-        setPhase("start_error");
-        hooksRef.current?.onOpenError?.(e?.kind ?? "internal");
+        showStartError(e);
       },
     ).finally(() => (starting.current = false));
   };
@@ -394,6 +409,12 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
       }
       // S8 table: a queued send that fails (any error but Stop and busy) gives its text back to this chat's box with
       // the S7 notice; the turn shows the error with no action (the text is already in the box)
+      if (kind === "not_signed_in" && !fromQueue) {
+        update(() => null);
+        backToBox(you, id, 0);
+        showStartError(outcome.error);
+        return;
+      }
       if (kind === "not_sent") {
         // Stop came before Codex got the message: nothing was sent and nothing is saved, so the turn goes and its
         // text goes back in the box (oldest first), never only on screen (Security and Tester, #53 round 2)
@@ -704,13 +725,16 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
       setPhase("starting");
       api.invoke<{ folder: string | null }>("chat_refolder", { folder: path }).then(
         (r) => {
+          ++accountCheck.current;
           showFolder(r?.folder ?? null);
           setPhase("ready");
+          if (!r?.folder) checkAccount();
         },
         (e: ErrorPayload) => {
           if (closing.current) return;
           setFolderErr(path === null ? errorCopy(e?.kind ?? "internal").title : refusedText(path, e));
           setPhase(before);
+          if (before === "ready" && folderRef.current === null) checkAccount();
         },
       ).finally(() => {
         refoldingRef.current = false;

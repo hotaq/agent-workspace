@@ -329,11 +329,11 @@ impl Hub {
         if !valid_id(id) {
             return Err(CodexError::BadId);
         }
-        if !self.owns(id, deadline)? {
-            return Err(CodexError::NotOurs);
+        if !self.owns(id, deadline).map_err(|e| self.proc.open_error(e, deadline))? {
+            return Err(self.proc.open_error(CodexError::NotOurs, deadline));
         }
         let lane = self.proc.lane(id)?; // before resume: its events come here
-        let resumed = match self.proc.request("thread/resume", thread_resume_params(id, &self.folder), deadline) {
+        let resumed = match self.proc.request("thread/resume", thread_resume_params(id, &self.folder), deadline).map_err(|e| self.proc.open_error(e, deadline)) {
             Err(CodexError::Rpc { code: -32600, .. }) => {
                 // Codex refuses it: gone, or archived. A chat the index believed is looked up in the list once more: if
                 // it is not an active chat of the app, that is `NotOurs` (the index was stale), not a missing file.

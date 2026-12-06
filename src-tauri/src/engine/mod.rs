@@ -120,6 +120,8 @@ pub trait Engine: Send + Sync {
 
 /// One chat of an engine
 pub trait Session: Send + Sync {
+    /// Verifies any account check deferred from session startup. Other providers finish their own login flow at open.
+    fn check_account(&self, _deadline: Instant) -> Result<(), CodexError> { Ok(()) }
     fn thread_id(&self) -> &str;
     fn turns(&self) -> &Arc<Turns>;
     /// True while a turn has begun and not ended

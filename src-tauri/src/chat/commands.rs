@@ -66,6 +66,13 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
     .await
 }
 
+/// Resolves the startup sign-in check for this exact live session without opening or resuming a chat.
+#[tauri::command]
+pub async fn chat_check_account(state: State<'_, Arc<Chats>>, chat: String) -> Result<(), ErrorPayload> {
+    let session = chats(&state).entry(&chat).and_then(|entry| entry.live()).ok_or_else(not_open)?;
+    work(move || session.check_account(Instant::now() + DEFAULT_TIMEOUT).map_err(|e| ErrorPayload::from(&e))).await
+}
+
 #[tauri::command]
 pub async fn chat_folders(state: State<'_, Arc<Chats>>, archived: Option<bool>) -> Result<FolderList, ErrorPayload> {
     let chats = chats(&state);

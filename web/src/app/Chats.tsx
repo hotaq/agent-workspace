@@ -101,6 +101,13 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
           return { folder: r.folder ?? null } as T;
         });
       }
+      if (cmd === "chat_check_account") {
+        const chat = pane.chat;
+        return api.invoke<T>(cmd, { chat }).catch((error) => {
+          if (pane.chat === chat) throw error;
+          return undefined as T; // the replacement chat handles its own sign-in
+        });
+      }
       if (cmd === "chat_choose_folder") return api.invoke<T>(cmd);
       return api.invoke<T>(cmd, { ...args, chat: pane.chat });
     },

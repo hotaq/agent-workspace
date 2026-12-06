@@ -166,6 +166,31 @@ describe("start", () => {
     expect(document.activeElement).toBe(box());
   });
 
+  test("a background sign-in failure uses the startup screen and keeps the draft", async () => {
+    await mount();
+    await tauri.resolve("chat_start", { chat: "one", turns: [] });
+    expect(box().disabled).toBe(false);
+    await type("unfinished draft");
+    await tauri.reject("chat_check_account", "not_signed_in");
+    expect($(".err code")!.textContent).toBe("codex login");
+    expect(box().value).toBe("unfinished draft");
+    await click($(".err button"));
+    await tauri.resolve("chat_start", { chat: "one", turns: [] });
+    await tauri.resolve("chat_check_account");
+    expect(box().disabled).toBe(false);
+    expect(box().value).toBe("unfinished draft");
+  });
+
+  test("Send during sign-in restores the unsent message and shows the login command", async () => {
+    await mount();
+    await tauri.resolve("chat_start", { chat: "one", turns: [] });
+    await sendText("my first message");
+    await tauri.reject("chat_check_account", "not_signed_in");
+    await tauri.reject("chat_send", "not_signed_in");
+    expect($(".err code")!.textContent).toBe("codex login");
+    expect(box().value).toBe("my first message");
+  });
+
   test("not signed in shows the command as code", async () => {
     await mount();
     await tauri.reject("chat_start", "not_signed_in");

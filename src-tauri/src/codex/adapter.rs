@@ -72,6 +72,10 @@ impl Engine for Hub {
 }
 
 impl Session for Conversation {
+    fn check_account(&self, deadline: Instant) -> Result<(), CodexError> {
+        self.proc.check_account(deadline)
+    }
+
     fn thread_id(&self) -> &str {
         Conversation::thread_id(self)
     }

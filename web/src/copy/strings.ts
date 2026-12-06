@@ -342,6 +342,48 @@ export const T = {
     dismissed: "Dismissed",
     gone: "Not saved: the suggestion closed",
   },
+
+  /** S15: Claude text chats and engine switching (docs/design/S15-claude-ui/spec.md) */
+  engine: { codex: "Codex", claude: "Claude" },
+  claude: {
+    /** The Claude group's one state row in the model picker (§1) */
+    row: {
+      out: { title: "Sign in to use Claude…", note: "Uses your own Claude account" },
+      downloading: { title: "Downloading Claude…", note: "Sign-in comes next. You can keep using Codex." },
+      failed: { title: "Couldn’t download Claude", note: "Check the connection, then click to try again" },
+      folder: { title: "Not in folder chats yet", note: "Claude chats are text only for now. Start a chat without a folder to use Claude." },
+    },
+    /** The sign-in card (§2) */
+    signIn: {
+      title: "Sign in to Claude",
+      body: "Thoth uses your own Claude account. Sign in once in your browser.",
+      bodyInChat: "Until then this chat stays on Codex.",
+      waitingBody: "Finish signing in in your browser. This page updates by itself.",
+      button: "Sign in with browser",
+      waiting: "Waiting for the browser…",
+      cancel: "Cancel",
+      notNow: "Not now",
+      failed: "Sign-in didn’t finish. Try again.",
+      placeholder: "Sign in to Claude to send",
+      status: "Not signed in",
+    },
+    /** When Claude closes (§3): fixed text, never the raw error */
+    closed: {
+      lost: { title: "Claude closed this chat", body: "Your next message starts Claude again and sends this chat’s text, so you can keep going here." },
+      stopfail: { title: "Claude didn’t stop in time", body: "Thoth closed it. The partial reply is kept. Your next message starts Claude again and sends this chat’s text." },
+      idle: { title: "Closed after 15 minutes without use", body: "Your next message starts Claude again and sends this chat’s text." },
+      full: { title: "3 Claude chats are already open", body: "Claude runs up to 3 chats at a time. One frees up after 15 minutes without use. Your message is still in the box." },
+    },
+    emptyTitle: "Ask Claude anything",
+    emptyTextOnly: "Claude replies with text only. It can’t run commands or read files on this Mac.",
+  },
+  /** Switching engine within a chat (§5) */
+  switch: {
+    line: (engine: string, model: string) => `Switched to ${engine} · ${model}`,
+    restarted: "Claude restarted · history resent",
+    by: (engine: string, model: string) => `${engine} · ${model}`,
+    usage: (engine: string) => `Your next message also sends this chat’s text to ${engine}, so it uses more of your ${engine} usage.`,
+  },
 } as const;
 
 export type GroupKey = keyof typeof T.list.group;

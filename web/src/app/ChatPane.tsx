@@ -6,6 +6,7 @@ import { T } from "../copy/strings.ts";
 import { DRAG, NO_DRAG } from "./titlebar.ts";
 import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
 import { Mark } from "../ui/Brand.tsx";
+import { ErrGlyph } from "../ui/icons.tsx";
 import { ReplyActions } from "../ui/Copy.tsx";
 import { Markdown, plainText } from "../ui/markdown.tsx";
 import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Granted, type LogHow, type Row, type TurnEnd, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, grantedHow, logLine, refusedText } from "../features/folder/folder.ts";
@@ -1237,11 +1238,7 @@ function ErrorBox({ kind, path, why, used, canAct, start, opening, onAct, action
   return (
     <div className="err" role="alert">
       <h2>
-        <svg viewBox="0 0 18 18" aria-hidden="true">
-          <circle cx="9" cy="9" r="8" fill="var(--err)" />
-          <rect x="8" y="4" width="2" height="6.5" fill="var(--err-glyph)" />
-          <rect x="8" y="12" width="2" height="2" fill="var(--err-glyph)" />
-        </svg>
+        <ErrGlyph />
         {c.title}
       </h2>
       <p>

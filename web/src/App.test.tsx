@@ -119,7 +119,7 @@ afterEach(async () => {
 describe("start", () => {
   test("starting: listens for pieces first, then chat_start; the box waits", async () => {
     await mount();
-    expect(tauri.listened).toEqual([PIECE, "chat://activity", "chat://approval", "chat://approval-closed", "chat://folder-restarted", "chat://suggestion"]);
+    expect(tauri.listened).toEqual([PIECE, "chat://activity", "chat://approval", "chat://approval-closed", "chat://folder-restarted", "chat://suggestion", "chat://context"]);
     expect(tauri.calls).toEqual([["chat_start", undefined]]);
     expect(status()).toBe(`Codex · ${T.status.starting}`);
     expect($("main h2")!.textContent).toBe(T.startingTitle);
@@ -607,7 +607,7 @@ describe("helpers and style rules", () => {
 
   test("colors, fonts and sizes live only in tokens.css (a theme changes one file)", () => {
     const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
-    for (const f of ["./app.css", "./App.tsx", "./Brand.tsx", "./icons.tsx", "./Steps.tsx", "./AskCard.tsx", "./SuggestCard.tsx", "./FolderChip.tsx"]) {
+    for (const f of ["./app.css", "./App.tsx", "./Brand.tsx", "./icons.tsx", "./Steps.tsx", "./AskCard.tsx", "./SuggestCard.tsx", "./ContextRing.tsx", "./FolderChip.tsx"]) {
       const src = read(f);
       expect(src, f).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
       expect(src, f).not.toMatch(/Noto|Oswald|Plex|system-ui|sans-serif/);
@@ -642,7 +642,7 @@ describe("helpers and style rules", () => {
     expect(rule(".send:disabled"), ".send:disabled").toMatch(/background: var\(--soft\);.*color: var\(--ink-2\);/);
     expect(rule(".btn")).toMatch(/width: var\(--round\);.*height: var\(--round\);.*border-radius: var\(--r-round\);/);
     expect(read("./App.tsx")).toMatch(/<rect x="5" y="5" width="8" height="8" rx="1.5"/);
-    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\*::after \{ animation: none !important; \}/); // the spinner stops
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\*::after \{ animation: none !important; \}/); // the steps' spinner stops (the context ring never moves)
   });
 });
 
@@ -823,8 +823,9 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     expect(box().getAttribute("aria-describedby")).toBe(hint.id);
     expect(host.querySelector(".row")).toBeNull();
     await sendText("q");
-    expect([...$(".box")!.children].map((e) => e.className).slice(-2)).toEqual(["spin", "btn stop"]);
-    expect($(".spin")!.getAttribute("aria-hidden")).toBe("true"); // the header status says Working
+    // no spinner beside Stop any more (S13): Stop is first until Codex reports the context, then the ring comes before it
+    expect([...$(".box")!.children].map((e) => e.className).slice(-2)).toEqual(["", "btn stop"]);
+    expect($(".box .spin")).toBeNull();
     expect($(".box")!.nextElementSibling!.textContent).toBe(T.hint.working.join(""));
   });
 
@@ -1263,7 +1264,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
   test("box has text while Codex answers: soft Stop + steer icon button, the hint shown, the new placeholder", async () => {
     await working();
     expect(box().placeholder).toBe(T.placeholder.working);
-    expect([...$(".box")!.children].map((e) => e.className).slice(-2)).toEqual(["spin", "btn stop"]);
+    expect([...$(".box")!.children].map((e) => e.className).slice(-2)).toEqual(["", "btn stop"]);
     expect($(".hint")!.className).toBe("hint sr");
     await type("shorter please");
     expect([...$(".box")!.children].map((e) => e.className).slice(-2)).toEqual(["btn stop soft", "btn steer-btn"]);
@@ -1275,7 +1276,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     expect($(".hint")!.textContent).toBe(T.hint.steer.join(""));
     expect($(".hint .key")!.textContent).toBe("Tab");
     await type("   ");
-    expect($(".spin")).not.toBeNull(); // only spaces is an empty box
+    expect($(".btn.stop:not(.soft)")).not.toBeNull(); // only spaces is an empty box: the plain Stop, no steer
   });
 
   test("Enter steers: chat_steer, box cleared, the block sits where the answer was; the answer goes on below it", async () => {

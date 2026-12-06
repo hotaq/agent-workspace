@@ -1,5 +1,5 @@
 /* Layout and states from spec.md (direction "1 thread"), styled as S9 system B "thin lines" (owner). Values come from tokens.css only.
-   Motion: hover and the reply icons (--t-fast), the drawer (--t-move), the ⋯ menu (--t-menu), the spinner; none with reduced motion. */
+   Motion: hover and the reply icons (--t-fast), the drawer (--t-move), the ⋯ menu (--t-menu), the steps' spinner; none with reduced motion. */
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 body { font: var(--w-regular) var(--text) / var(--leading) var(--font-text); color: var(--ink); background: var(--bg); }
@@ -123,10 +123,14 @@ textarea:disabled { cursor: not-allowed; }
 .send:hover { background: var(--primary-hover); }
 .send:active { background: var(--primary-active); }
 .send:disabled { background: var(--soft); color: var(--ink-2); }
-/* While Codex answers: a spinner beside Stop (the header status already says so; the one motion in the app) */
-.spin { width: var(--round); height: var(--round); border-radius: var(--r-round); background: var(--soft); display: inline-grid; place-items: center; flex: none; }
-.spin::after { content: ""; width: var(--icon); height: var(--icon); border-radius: var(--r-round); border: var(--ring) solid var(--ink-2); border-right-color: transparent; animation: spin 1s linear infinite; }
-@keyframes spin { to { transform: rotate(1turn); } }
+/* S13: how much of the model's context is used, in the text box before the buttons, whenever there is a number: a ring
+   that fills clockwise from 12 (--used is the percent), red from 80 %. No disc and no motion (docs/design/context-ring) */
+.ctx { --ctx-fill: var(--accent); width: var(--round); height: var(--round); flex: none; display: inline-grid; place-items: center; }
+.ctx::before { content: ""; width: var(--ctx-size); height: var(--ctx-size); border-radius: var(--r-round);
+  background: conic-gradient(var(--ctx-fill) calc(var(--used, 0) * 1%), var(--soft) 0);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - var(--ctx-line)), currentColor calc(100% - var(--ctx-line)));
+  mask: radial-gradient(farthest-side, transparent calc(100% - var(--ctx-line)), currentColor calc(100% - var(--ctx-line))); }
+.ctx[data-high] { --ctx-fill: var(--err); }
 .stop { background: var(--stop); color: var(--on-stop); }
 .stop:hover { background: var(--stop-hover); }
 .stop:active { background: var(--stop-active); }

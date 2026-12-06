@@ -149,7 +149,9 @@
   --lights: 78px; /* the macOS traffic lights' room at the left of the top row (overlay title bar, macOS app only: app.css) */
   --control: 32px; /* rows, buttons, the search field */
   --control-small: 28px; /* the icons under a reply and on a code block */
-  --round: 32px; /* Send, Stop and the spinner in the text box (the box is 40) */
+  --round: 32px; /* Send, Stop and the context ring's slot in the text box (the box is 40) */
+  --ctx-size: 20px; /* the context ring in the text box (in a --round slot) */
+  --ctx-line: 3px;
   --code-bar: 32px;
   --box-max: 160px;
   --mark: 9px;
@@ -163,7 +165,7 @@
   --r-l: 16px;
   --r-write: var(--r-l); /* your message block */
   --r-box: var(--r-l); /* the text box */
-  --r-round: 50%; /* Send, Stop, spinner */
+  --r-round: 50%; /* Send, Stop, the context ring */
   --r-control: var(--r-m);
   --r-action: var(--r-m);
   --r-code: var(--r-s);

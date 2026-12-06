@@ -122,7 +122,7 @@ async function checkStrip(page: Page, what: string) {
       return out;
     };
     const boxPad = Number.parseFloat(getComputedStyle(q(".box")).paddingTop);
-    const controls = [...document.querySelectorAll(".box button, .box .spin")].map(rect);
+    const controls = [...document.querySelectorAll(".box button, .box .ctx")].map(rect);
     return { strip: rect(strip), text: rect(text), act: rect(act), x: rect(x), boxPad, controls, hitAct: grid(act), hitX: grid(x), hitText: grid(text) };
   });
   for (const [name, r] of [["↳", m.act], ["✕", m.x]] as const) {
@@ -161,10 +161,10 @@ for (const width of WIDTHS) {
       await expect(page.locator(".btn.stop")).toHaveCount(0); // nothing was sent while pressing
     });
 
-    test("Stop and the spinner while Codex answers: 32×32 circles in every state", async ({ page }) => {
+    test("Stop while Codex answers: a 32×32 circle in every state (the context ring is in context.e2e.ts)", async ({ page }) => {
       await open(page, width);
       await working(page);
-      await checkRound(page, ".spin", "spinner");
+      await expect(page.locator(".spin")).toHaveCount(0); // no spinner any more (S13)
       for (const s of STATES) await inState(page, ".btn.stop", s, () => checkRound(page, ".btn.stop", `Stop ${s}`));
     });
 

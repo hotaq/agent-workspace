@@ -20,7 +20,9 @@ saves the thread and its turn but never answers turn/start; a steer with "unseen
 (the process answers nothing more for that request), "crash" kills the process after
 two pieces; "say:<a>|<b>|…" answers exactly "<a><b>…", one piece each (no other word in it counts; a piece "<die>" kills the process there); anything else answers in 5 pieces. Several turns run at once and their pieces are sent round robin.
 
-FAKE_MODE: ok | unsafe_resume (resume answers approval "on-request") | list_fail (page 2 of thread/list fails) |
+FAKE_MODE: usage | usage_nowindow (as ok, and each turn reports `thread/tokenUsage/updated` before it completes, as
+Codex 0.169.0 does: last.totalTokens 12000 + 500 per turn of the thread, modelContextWindow 475000 or null) |
+ok | unsafe_resume (resume answers approval "on-request") | list_fail (page 2 of thread/list fails) |
 list_slow (pages after the first answer after 8 s) | start_slow (initialize answers after 3 s).
 FAKE_STORE: the JSON file holding the saved threads; FAKE_SEED="<ours>,<cli>" fills an empty store with that many
 threads in this folder and in another folder; FAKE_MISSING="<i>,…" marks seeded threads whose file is gone. FAKE_LOG: every method received is appended, one per line.
@@ -192,6 +194,11 @@ def end_turn(tid, status):
     t = loaded[tid]
     t["updatedAt"] = now()
     save()
+    if mode.startswith("usage"):
+        last = 12000 + 500 * len(t["turns"])
+        usage = {"inputTokens": last - 5, "cachedInputTokens": 0, "cacheWriteInputTokens": 0, "outputTokens": 5, "reasoningOutputTokens": 0, "totalTokens": last}
+        event(tid, {"method": "thread/tokenUsage/updated", "params": {"threadId": tid, "turnId": r["turn"]["id"], "tokenUsage": {
+            "last": usage, "total": {**usage, "totalTokens": 3 * last}, "modelContextWindow": None if mode == "usage_nowindow" else 475000}}})
     event(tid, {"method": "turn/completed", "params": {"threadId": tid, "turn": {"id": r["turn"]["id"], "status": status, "items": []}}})
     if tid in muted:  # unsubscribed while it ran: its end is not sent either, and it is unloaded now
         muted.discard(tid)

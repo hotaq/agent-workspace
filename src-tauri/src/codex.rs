@@ -459,7 +459,31 @@ pub struct Conversation {
     shared: bool,
     /// The generation of this chat's lane, to take its route away (see [`cut_off`])
     lane_gen: u64,
+    /// The context use Codex last reported for a turn of this thread, until [`Conversation::take_context`] (S13)
+    context: std::sync::Mutex<Option<ContextUse>>,
     _dir: Option<WorkDir>,
+}
+
+/// How much of the model's context a thread uses (S13), from Codex's `thread/tokenUsage/updated`
+/// (probe: `docs/probes/s13-context-probe.py`, Codex 0.169.0). `used` is `tokenUsage.last.totalTokens`: the tokens of
+/// the latest model call, which is the context the next call starts from. `tokenUsage.total` is a running sum over
+/// every call of the thread and says nothing about the window. `window` is `modelContextWindow` of the same
+/// notification (`config/read` has none in 0.169.0); `None` when Codex sends no positive number: the screen then
+/// shows nothing, and this never guesses a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct ContextUse {
+    pub used: u64,
+    pub window: Option<u64>,
+}
+
+impl ContextUse {
+    /// The numbers of one `thread/tokenUsage/updated` notification; `None` when `last.totalTokens` is not a count
+    pub(crate) fn read(msg: &Value) -> Option<Self> {
+        let usage = &msg["params"]["tokenUsage"];
+        let used = usage["last"]["totalTokens"].as_u64()?;
+        let window = usage["modelContextWindow"].as_u64().filter(|w| *w > 0);
+        Some(Self { used, window })
+    }
 }
 
 impl Conversation {
@@ -498,7 +522,12 @@ impl Conversation {
         static SERIAL: AtomicU64 = AtomicU64::new(0);
         let serial = SERIAL.fetch_add(1, SeqCst) + 1;
         turns.state.lock().unwrap().open = serial;
-        Self { lane_gen: lane.generation, shared, lane: std::sync::Mutex::new(lane), proc: proc.clone(), thread_id, turns, serial, _dir: None }
+        Self { lane_gen: lane.generation, shared, lane: std::sync::Mutex::new(lane), proc: proc.clone(), thread_id, turns, serial, context: Default::default(), _dir: None }
+    }
+
+    /// The context use Codex reported during the turns since the last call, once (S13)
+    pub fn take_context(&self) -> Option<ContextUse> {
+        self.context.lock().unwrap().take()
     }
 
     /// Keeps `dir` (the process's private folder) until this conversation is dropped (S10 folder chats)
@@ -630,6 +659,15 @@ impl Conversation {
             }
         }
         let until = || self.turns.until();
+        // S13: the turn's token usage is kept here for `take_context`; everything else goes to `on_activity`
+        let mut on_note = |msg: &Value| {
+            if msg["method"] != "thread/tokenUsage/updated" {
+                return on_activity(msg);
+            }
+            if let Some(context) = ContextUse::read(msg) {
+                *self.context.lock().unwrap() = Some(context); // the last report of the turn wins
+            }
+        };
         let result = (|| {
             let started = self.proc.request_until("turn/start", turn_start_params(&self.thread_id, text), &until)?;
             let turn_id = started["turn"]["id"].as_str().ok_or(CodexError::Protocol("turn/start without turn.id"))?.to_owned();
@@ -645,7 +683,7 @@ impl Conversation {
                 self.turns.state.lock().unwrap().shown.insert(client_id.to_owned(), after);
                 self.turns.changed.notify_all();
             };
-            lane.answer(&turn_id, &until, &mut on_piece, &mut shown, &mut on_activity, &mut on_request)
+            lane.answer(&turn_id, &until, &mut on_piece, &mut shown, &mut on_note, &mut on_request)
         })();
         let (turn_id, stop_asked, owner_closed) = {
             let t = self.turns.state.lock().unwrap();
@@ -1553,7 +1591,7 @@ impl Lane {
                 {
                     on_activity(&msg);
                 }
-                Some("item/commandExecution/outputDelta" | "turn/diff/updated") => on_activity(&msg),
+                Some("item/commandExecution/outputDelta" | "turn/diff/updated" | "thread/tokenUsage/updated") => on_activity(&msg),
                 Some("item/started") if params["item"]["type"] == "userMessage" => {
                     if let Some(client_id) = params["item"]["clientId"].as_str() {
                         on_shown(client_id, parts.iter().filter(|p| !p.1.is_empty()).count());
@@ -1994,6 +2032,30 @@ mod tests {
     use crate::testkit::Fake;
 
     const SHORT: Duration = crate::testkit::SHORT;
+
+    fn usage(last: Value, window: Value) -> Value {
+        json!({ "method": "thread/tokenUsage/updated", "params": { "threadId": "t", "turnId": "u", "tokenUsage": {
+            "last": last, "total": { "totalTokens": 999_999 }, "modelContextWindow": window } } })
+    }
+
+    #[test]
+    fn context_use_is_the_last_call_over_the_window_and_never_guesses() {
+        // `last.totalTokens`, not the running `total` (probe: 12,968 then 12,987, while total went 12,968 → 25,955)
+        let read = ContextUse::read(&usage(json!({ "totalTokens": 12_987 }), json!(475_000)));
+        assert_eq!(read, Some(ContextUse { used: 12_987, window: Some(475_000) }));
+        // no window, a zero, a negative or a fraction: the number of tokens stays, the window is absent (the screen hides it)
+        for window in [json!(null), json!(0), json!(-5), json!(1.5), json!("475000")] {
+            assert_eq!(ContextUse::read(&usage(json!({ "totalTokens": 7 }), window)), Some(ContextUse { used: 7, window: None }));
+        }
+        let mut no_window_key = usage(json!({ "totalTokens": 7 }), json!(1));
+        no_window_key["params"]["tokenUsage"].as_object_mut().unwrap().remove("modelContextWindow");
+        assert_eq!(ContextUse::read(&no_window_key), Some(ContextUse { used: 7, window: None }));
+        // `last.totalTokens` is not a count: nothing
+        for last in [json!({}), json!({ "totalTokens": -1 }), json!({ "totalTokens": "12" }), json!({ "totalTokens": null }), json!(null)] {
+            assert_eq!(ContextUse::read(&usage(last, json!(475_000))), None);
+        }
+        assert_eq!(ContextUse::read(&json!({ "method": "thread/tokenUsage/updated" })), None);
+    }
 
     #[test]
     fn answers_and_declines_every_approval() {

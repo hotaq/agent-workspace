@@ -11,6 +11,7 @@ import { Markdown, plainText } from "./markdown.tsx";
 import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Granted, type LogHow, type Row, type TurnEnd, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, grantedHow, logLine, refusedText } from "./folder.ts";
 import { Steps } from "./Steps.tsx";
 import { AskCard } from "./AskCard.tsx";
+import { CONTEXT, ContextRing, contextOf, type ContextUse } from "./ContextRing.tsx";
 import { SUGGESTION, SuggestCard, type Suggestion, type SuggestionEnd } from "./SuggestCard.tsx";
 import { FolderChip, type FolderPick } from "./FolderChip.tsx";
 import { McpChip, useMcpServers } from "./McpChip.tsx";
@@ -208,6 +209,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const sugsRef = useRef(sugs);
   sugsRef.current = sugs;
   const [sugLines, setSugLines] = useState<SugLine[]>([]);
+  /** S13: how much of the model's context the chat has used, once Codex has said (none: no ring) */
+  const [context, setContext] = useState<ContextUse | null>(null);
   /** S11: suggestion ids answered or gone (one-shot: never shown again) */
   const sugsDone = useRef(new Set<string>());
   const releasedRef = useRef(released);
@@ -739,6 +742,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     on<ClosedPayload>(APPROVAL_CLOSED, (p) => latest.current.onCardClosed(p));
     on<{ chat: string }>(FOLDER_RESTARTED, () => setMcpTick((n) => n + 1));
     on<Suggestion>(SUGGESTION, (p) => latest.current.onSuggestion(p)); // S11
+    on<unknown>(CONTEXT, (p) => setContext(contextOf(p))); // S13: after each turn; numbers that are not counts hide the ring
     const keep = boxState;
     const onHide = () => {
       closing.current = true;
@@ -1070,9 +1074,9 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
             onChange={(e) => setBoxState(edited(boxState.current, e.target.value))}
             onKeyDown={onKeyDown}
           />
+          {context && <ContextRing use={context} />}
           {halting ? (
             <>
-              {!hasText && <span className="spin" aria-hidden="true" />}
               <button className={hasText ? "btn stop soft" : "btn stop"} type="button" aria-label={T.stopping} title={T.stopping} disabled>{STOP_ICON}</button>
               {hasText && <button className="btn steer-btn" type="button" aria-label={T.stopping} title={T.stopping} disabled>{STEER_ICON}</button>}
             </>
@@ -1087,10 +1091,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
               <button className="btn steer-btn" type="button" aria-label={STEER_LABEL} title={T.steerTitle} disabled={tooLong} onClick={steerFromBox}>{STEER_ICON}</button>
             </>
           ) : working ? (
-            <>
-              <span className="spin" aria-hidden="true" />
-              <button className="btn stop" type="button" aria-label={T.stop} title={T.stop} onClick={stop}>{STOP_ICON}</button>
-            </>
+            <button className="btn stop" type="button" aria-label={T.stop} title={T.stop} onClick={stop}>{STOP_ICON}</button>
           ) : (
             <button className="btn send" type="button" aria-label={T.send} title={T.sendTitle} disabled={!canSend} onClick={sendFromBox}>{SEND_ICON}</button>
           )}

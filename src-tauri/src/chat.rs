@@ -68,6 +68,7 @@ pub const APPROVAL: &str = "chat://approval";
 pub const APPROVAL_CLOSED: &str = "chat://approval-closed";
 pub const FOLDER_RESTARTED: &str = "chat://folder-restarted";
 pub const SUGGESTION: &str = "chat://suggestion";
+pub const CONTEXT: &str = "chat://context";
 
 /// More open suggestions than this in one chat: the oldest expire
 const MAX_OPEN_SUGGESTIONS: usize = 9;
@@ -144,6 +145,16 @@ pub struct DonePayload {
     pub turn: u64,
     pub text: String,
     pub parts: Vec<String>,
+}
+
+/// `chat://context`: how much of the model's context the chat uses after a turn (S13). The screen shows nothing
+/// while `window` is absent. Numbers only: no text from Codex.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ContextPayload {
+    pub chat: String,
+    pub turn: u64,
+    pub used: u64,
+    pub window: Option<u64>,
 }
 
 /// `chat://suggestion`: one note Codex proposes for the chat's own scope (S11). `folder` is a folder chat's folder
@@ -1328,6 +1339,12 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
                 || drop(app.emit(FOLDER_RESTARTED, serde_json::json!({ "chat": chat }))),
             )
         });
+        // S13: what the turn used of the context, also when it was stopped or failed (not when it was never ours: Busy)
+        if !matches!(result, Err(CodexError::Busy))
+            && let Some(c) = entry.live().and_then(|conv| conv.take_context())
+        {
+            drop(app.emit(CONTEXT, ContextPayload { chat: chat.clone(), turn, used: c.used, window: c.window }));
+        }
         let result = result.map(|parts| {
             let (parts, notes) = Chats::split_answer(parts);
             (Answer::new(turn, parts), notes)
@@ -1494,7 +1511,7 @@ mod tests {
             let app = make(&data).build(mock_context(noop_assets())).unwrap();
             let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
             let events: Events = Default::default();
-            for name in [PIECE, DONE, ERROR, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, SUGGESTION] {
+            for name in [PIECE, DONE, ERROR, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, SUGGESTION, CONTEXT] {
                 let events = events.clone();
                 app.listen_any(name, move |e| events.lock().unwrap().push((name, serde_json::from_str(e.payload()).unwrap())));
             }
@@ -3007,6 +3024,63 @@ mod tests {
         let answer = t.call("chat_send", json!({ "chat": chat, "text": format!("say:Ok.\n{}", block(&["- Answer in Thai."])) })).unwrap();
         assert_eq!(answer["parts"], json!(["Ok."]));
         assert!(events_named(&t, SUGGESTION).is_empty());
+    }
+
+    // ---- S13: the context ring ----
+
+    fn contexts(t: &TestApp) -> Vec<Value> {
+        events_named(t, CONTEXT)
+    }
+
+    #[test]
+    fn each_turn_reports_the_context_it_used_and_the_window_before_done() {
+        let hub = HubFake::new("usage", (0, 0), &[]);
+        let t = TestApp::new(&hub.program());
+        let (a, b) = (t.new_chat(), t.new_chat());
+        t.call("chat_send", json!({ "chat": a, "text": "one" })).unwrap();
+        t.call("chat_send", json!({ "chat": a, "text": "two" })).unwrap();
+        t.call("chat_send", json!({ "chat": b, "text": "in B" })).unwrap();
+        // the last call's tokens (12,000 + 500 per turn), not the sum; the window as Codex said it; each chat's own turn
+        assert_eq!(
+            contexts(&t),
+            [
+                json!({ "chat": a, "turn": 1, "used": 12_500, "window": 475_000 }),
+                json!({ "chat": a, "turn": 2, "used": 13_000, "window": 475_000 }),
+                json!({ "chat": b, "turn": 1, "used": 12_500, "window": 475_000 }),
+            ]
+        );
+        // before `chat://done`, so the ring is current when the turn reads Ready
+        let order: Vec<_> = t.events.lock().unwrap().iter().filter(|(n, p)| [DONE, CONTEXT].contains(n) && p["chat"] == a.as_str()).map(|(n, _)| *n).collect();
+        assert_eq!(order, [CONTEXT, DONE, CONTEXT, DONE]);
+    }
+
+    #[test]
+    fn no_window_from_codex_is_sent_as_none_and_a_fake_without_usage_sends_no_event() {
+        let hub = HubFake::new("usage_nowindow", (0, 0), &[]);
+        let t = TestApp::new(&hub.program());
+        let chat = t.new_chat();
+        t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+        assert_eq!(contexts(&t), [json!({ "chat": chat, "turn": 1, "used": 12_500, "window": null })]);
+        let plain = HubFake::new("ok", (0, 0), &[]);
+        let t = TestApp::new(&plain.program());
+        let chat = t.new_chat();
+        t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+        assert!(contexts(&t).is_empty(), "no usage reported: nothing is sent");
+    }
+
+    #[test]
+    fn a_stopped_turn_still_reports_its_context_and_one_turn_never_reports_another_turns_numbers() {
+        let hub = HubFake::new("usage", (0, 0), &[]);
+        let t = TestApp::new(&hub.program());
+        let chat = t.new_chat();
+        let slow = t.send_in_background(&chat, "slow please");
+        wait_for(&t.events, |e| e.iter().any(|(n, _)| *n == PIECE));
+        assert_eq!(t.call("chat_stop", json!({ "chat": chat })), Ok(Value::Null));
+        assert_eq!(slow.join().unwrap().unwrap_err()["kind"], "stopped");
+        assert_eq!(contexts(&t), [json!({ "chat": chat, "turn": 1, "used": 12_500, "window": 475_000 })]);
+        // taken once: the next turn reports its own
+        t.call("chat_send", json!({ "chat": chat, "text": "again" })).unwrap();
+        assert_eq!(contexts(&t).iter().map(|c| (c["turn"].clone(), c["used"].clone())).collect::<Vec<_>>(), [(json!(1), json!(12_500)), (json!(2), json!(13_000))]);
     }
 
     // ---- S11 PR 3: notes Codex proposes ----

@@ -71,7 +71,7 @@ chat/       mod.rs (Chats, Entry, run/send/close) · payload · commands · libr
 workspace/  mod.rs (Workspace) · config · guard · activity · groups · record · folder · approvals · tests
 memory/     mod.rs · suggest
 testkit/    mod.rs
-engine/     mod.rs (S15 PR 1b: `Engine`, `Session`, `Capabilities`; Codex implements them in `codex/adapter.rs`)
+engine/     mod.rs (S15 PR 1b: `Engine`, `Session`, `Capabilities`; Codex implements them in `codex/adapter.rs`), approval.rs (S15 PR 1d: typed `Request`, `Answer`, `Responder`; Codex's request JSON is read and answered in `codex/protocol.rs` only)
 ```
 
 Rules the split followed: items moved with their `impl`; a private item that another file of the same folder uses became `pub(super)` (its reach is the same: the parent module and its children); crate-level paths of public items did not change (`pub use child::*`, so `chat::chat_send` and `codex::Hub` are still those paths and `generate_handler!` is unchanged); `use crate::models` became `crate::codex::models`, `crate::folder`/`approvals` became `crate::workspace::...`, `crate::suggest` became `crate::memory::suggest`, `codex_launch` became `codex::launch`. No check, lock order, path or approval rule was edited.

@@ -37,6 +37,8 @@ The owner approved using the machine's existing CLI login for **this probe**, be
 | Text-only tools / MCP | Each observed init reported `tools=[]`, `mcp_servers=[]` | Observed for this run; not a confinement proof |
 | Approvals / folder sandbox | Not probed; owner deferred folder chats | Unknown; Security gate remains |
 
+After the probe, the script was hardened to deny writes under HOME except the temporary cwd and unique resume project, resolve and include both path forms, and terminate the resume process group. These changes passed offline checks but were not run against Claude. The resume path still checks init after the process completes; checking it while streaming remains a follow-up.
+
 The initial `initialize` control request succeeded with `--setting-sources ''`; the observed CLI accepted that argument. `--safe-mode` does not disable administrator-managed policy and managed-plugin hooks, per the CLI's own help; their absence was not independently proven. `--tools ''` and empty strict MCP do not by themselves prove process-wide denial of file reads. The CLI control protocol is not a stable public interface. The resume command uses one-shot text input; stream-json resume and the exact script's combined resume path still require verification. See `docs/probes/s15-claude-probe.py`; the original research is in `Shared/team/agent-workspace/S15-providers-research.md` (outside this repo).
 
 ## Acceptance criteria and risks

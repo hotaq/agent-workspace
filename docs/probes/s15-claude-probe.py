@@ -3,7 +3,7 @@
 
 Run only with the owner's permission. At most six short test prompts, each process
 has a $0.50 cap. It never reads, prints or copies credentials. On macOS a sandbox
-refuses changes to ~/.claude except the unique, disposable resume project.
+refuses changes under HOME except the unique, disposable resume project and cwd.
 """
 import argparse
 import json
@@ -28,17 +28,21 @@ def safe_env():
 
 
 def sbpl_string(path):
-    path = os.path.realpath(path)
+    path = os.path.abspath(path)
     if any(ord(c) < 32 for c in path):
         raise ValueError('control character in sandbox path')
     return '"' + path.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
-def profile_for(config, config_file, project=None):
-    profile = (f'(version 1) (allow default) (deny file-write* (subpath {sbpl_string(config)}) '
-               f'(literal {sbpl_string(config_file)}))')
-    if project is not None:
-        profile += f' (allow file-write* (subpath {sbpl_string(project)}))'
+def profile_for(config, config_file, project=None, *, home=None, cwd=None):
+    home = home if home is not None else os.path.expanduser('~')
+    def rules(kind, path):
+        return ' '.join(f'({kind} {sbpl_string(p)})' for p in dict.fromkeys((os.path.abspath(path), os.path.realpath(path))))
+    profile = (f'(version 1) (allow default) (deny file-write* {rules("subpath", home)} '
+               f'{rules("subpath", config)} {rules("literal", config_file)})')
+    for allowed in (project, cwd):
+        if allowed is not None:
+            profile += f' (allow file-write* {rules("subpath", allowed)})'
     return profile
 
 
@@ -52,7 +56,7 @@ def probe(mode):
     with tempfile.TemporaryDirectory(prefix='thoth-s15-') as cwd:
         config = os.path.expanduser('~/.claude')
         config_file = os.path.expanduser('~/.claude.json')
-        profile = profile_for(config, config_file)
+        profile = profile_for(config, config_file, cwd=cwd)
         env = safe_env()
         args = ['/usr/bin/sandbox-exec', '-p', profile, CLAUDE, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--safe-mode', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--tools', '', '--permission-prompts', 'none', '--no-session-persistence', '--model', 'haiku', '--effort', 'low', '--max-budget-usd', '0.50']
         proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
@@ -107,6 +111,27 @@ def probe(mode):
             except subprocess.TimeoutExpired: os.killpg(proc.pid, signal.SIGKILL); proc.wait()
 
 
+def run_captured(args, cwd, env, timeout=60):
+    proc = subprocess.Popen(args, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        stdout, _ = proc.communicate(timeout=timeout)
+        return proc.returncode, stdout
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.communicate(timeout=3)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.communicate()
+
+
 def resume_probe():
     root = os.path.expanduser('~/.claude')
     session = str(uuid.uuid4())
@@ -116,19 +141,19 @@ def resume_probe():
         if os.path.lexists(project):
             raise RuntimeError('refused: project directory already exists')
         config_file = os.path.expanduser('~/.claude.json')
-        profile = profile_for(root, config_file, project)
+        profile = profile_for(root, config_file, project, cwd=cwd)
         env = safe_env()
         base = ['/usr/bin/sandbox-exec', '-p', profile, CLAUDE, '-p', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--tools', '', '--permission-prompts', 'none', '--model', 'haiku', '--effort', 'low', '--max-budget-usd', '0.50']
         try:
             for label, args, prompt in [('start', ['--session-id', session], 'Remember the word ZEBRA. Reply OK.'), ('resume', ['--resume', session], 'Which word did I ask you to remember? Reply only the word.')]:
-                proc = subprocess.run(base + args + [prompt], cwd=cwd, env=env, text=True, capture_output=True, timeout=60)
-                messages = [json.loads(line) for line in proc.stdout.splitlines()]
+                returncode, stdout = run_captured(base + args + [prompt], cwd, env)
+                messages = [json.loads(line) for line in stdout.splitlines()]
                 init = next((e for e in messages if e.get('type') == 'system' and e.get('subtype') == 'init'), {})
                 result = next((e for e in reversed(messages) if e.get('type') == 'result'), {})
                 if not init or init.get('tools') != [] or init.get('mcp_servers') != []:
                     raise RuntimeError('missing init, tools or MCP enabled; stopped')
-                print(label, 'exit=' + str(proc.returncode), 'error=' + str(result.get('is_error')), 'text=' + repr(str(result.get('result', ''))[:120]))
-                if proc.returncode or result.get('is_error') or (label == 'start' and not os.path.isdir(project)):
+                print(label, 'exit=' + str(returncode), 'error=' + str(result.get('is_error')), 'text=' + repr(str(result.get('result', ''))[:120]))
+                if returncode or result.get('is_error') or (label == 'start' and not os.path.isdir(project)):
                     raise RuntimeError('resume session not safely saved')
         finally:
             if os.path.isdir(project) and not os.path.islink(project):

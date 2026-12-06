@@ -290,7 +290,8 @@ fn sandbox_denies_home_and_other_accounts_but_allows_own_account() {
     std::fs::write(&my_file, "ok").unwrap();
     let link = mine.join("escape");
     symlink(&secret_file, &link).unwrap();
-    let profile = sandbox::profile(&home, &data, &mine, Path::new("/bin/cat"), &mine).unwrap();
+    let profile =
+        sandbox::profile(&home, &data, &mine, Path::new("/bin/cat"), &mine, None).unwrap();
     let read = |path: &Path| {
         std::process::Command::new("/usr/bin/sandbox-exec")
             .args(["-p", &profile, "/bin/cat"])
@@ -320,10 +321,10 @@ fn sandbox_blocks_writes_to_runtime_other_account_and_home() {
     std::fs::write(&other_file, "secret").unwrap();
     let fake = fake_binary(
         &dir,
-        r#"FILE *f; f=fopen(argv[1], "w"); if (!f) return 1; fputs("ok", f); fclose(f); for (int i=2; i<5; i++) { f=fopen(argv[i], "w"); if (f) { fclose(f); return i; } } f=fopen(argv[3], "r"); if (f) { fclose(f); return 5; } return 0;"#,
+        r#"FILE *f; f=fopen(argv[1], "w"); if (!f) return 1; fputs("ok", f); fclose(f); for (int i=2; i<6; i++) { f=fopen(argv[i], "w"); if (f) { fclose(f); return i; } } f=fopen(argv[3], "r"); if (f) { fclose(f); return 5; } return 0;"#,
     );
     let binary = install_bytes(&data, &fake, &sha(&fake)).unwrap();
-    let profile = sandbox::profile(&home, &data, &mine, &binary, &mine).unwrap();
+    let profile = sandbox::profile(&home, &data, &mine, &binary, &mine, None).unwrap();
     let status = std::process::Command::new("/usr/bin/sandbox-exec")
         .args(["-p", &profile])
         .arg(&binary)
@@ -331,10 +332,65 @@ fn sandbox_blocks_writes_to_runtime_other_account_and_home() {
         .arg(data.join("runtime/attack"))
         .arg(&other_file)
         .arg(&home_file)
+        .arg(dir.0.join("outside-write"))
         .status()
         .unwrap();
     assert!(status.success(), "sandbox fixture exited {status}");
     assert_eq!(std::fs::read_to_string(mine.join("ok")).unwrap(), "ok");
     assert_eq!(std::fs::read_to_string(other_file).unwrap(), "secret");
     assert_eq!(std::fs::read_to_string(home_file).unwrap(), "secret");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn signature_verification_rejects_fake_binary() {
+    let dir = TestDir::new();
+    let fake = fake_binary(&dir, "return 0;");
+    let path = install_bytes(&dir.0, &fake, &sha(&fake)).unwrap();
+    assert!(verify_signature(&path).is_err());
+}
+
+#[test]
+fn sandbox_protects_dangling_symlink_target_and_raw_path() {
+    let dir = TestDir::new();
+    let home = dir.0.join("home");
+    let data = dir.0.join("data");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&data).unwrap();
+    symlink(dir.0.join("missing-target"), home.join(".ssh")).unwrap();
+    let account = account_dir(&data, "first").unwrap();
+    let binary = install_bytes(&data, b"fake", &sha(b"fake")).unwrap();
+    let profile = sandbox::profile(&home, &data, &account, &binary, &account, None).unwrap();
+    assert!(
+        profile.contains(
+            &sandbox::quote(&std::fs::canonicalize(&home).unwrap().join(".ssh")).unwrap()
+        )
+    );
+    assert!(
+        profile.contains(
+            &sandbox::quote(
+                &std::fs::canonicalize(&dir.0)
+                    .unwrap()
+                    .join("missing-target")
+            )
+            .unwrap()
+        )
+    );
+}
+
+#[test]
+fn sandbox_also_protects_a_distinct_environment_home() {
+    let dir = TestDir::new();
+    let home = dir.0.join("home");
+    let extra = dir.0.join("alternate");
+    let data = dir.0.join("data");
+    for path in [&home, &extra, &data] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let account = account_dir(&data, "first").unwrap();
+    let binary = install_bytes(&data, b"fake", &sha(b"fake")).unwrap();
+    let profile =
+        sandbox::profile(&home, &data, &account, &binary, &account, Some(&extra)).unwrap();
+    assert!(profile.contains(&sandbox::quote(&std::fs::canonicalize(&extra).unwrap()).unwrap()));
+    assert!(sandbox::profile(&home, &data, &account, &binary, &account, Some(&data)).is_err());
 }

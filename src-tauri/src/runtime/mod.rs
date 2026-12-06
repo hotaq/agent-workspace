@@ -237,6 +237,33 @@ const CORE_ENV: &[&str] = &[
     "HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
 ];
 
+#[cfg(target_os = "macos")]
+fn verify_signature(path: &Path) -> io::Result<()> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let mut child = Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict", "-R", "anchor apple generic and identifier \"com.anthropic.claude-code\" and certificate leaf[subject.OU] = \"Q6L2SF6YDW\""])
+        .arg(path).env_clear().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let result = loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break Ok(()),
+            Ok(Some(_)) => break Err(invalid("runtime signature mismatch")),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                break Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "signature verification timeout",
+                ));
+            }
+            Err(e) => break Err(e),
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+
 /// Only the authentication state is exposed; OS confinement is a gate for PR 4.
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub struct AuthStatus {
@@ -275,33 +302,37 @@ fn auth_status_with_timeout(
     #[cfg(target_os = "macos")]
     let temp = process_temp(&config)?;
     #[cfg(target_os = "macos")]
-    let home = std::env::var_os("HOME").ok_or_else(|| invalid("HOME missing"))?;
-    #[cfg(target_os = "macos")]
-    let profile = sandbox::profile(Path::new(&home), data, &config, &binary, &temp.0)?;
-    #[cfg(target_os = "macos")]
-    if expected == BINARY_SHA {
-        let status = std::process::Command::new("/usr/bin/codesign")
-            .args(["--verify", "--strict", "-R", "anchor apple generic and identifier \"com.anthropic.claude-code\" and certificate leaf[subject.OU] = \"Q6L2SF6YDW\""])
-            .arg(&binary)
-            .env_clear()
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-            .status()?;
-        if !status.success() {
-            return Err(invalid("runtime signature mismatch"));
-        }
-    }
+    let home = crate::workspace::folder::account_home(crate::codex::user_id())
+        .ok_or_else(|| invalid("account home missing"))?;
     #[cfg(target_os = "macos")]
     let verified = open_verified(&binary, expected)?;
     #[cfg(target_os = "macos")]
     {
         let opened = verified.metadata()?;
         let canonical = fs::canonicalize(&binary)?;
-        let current = fs::symlink_metadata(&canonical)?;
-        if !current.is_file()
-            || opened.dev() != current.dev()
-            || opened.ino() != current.ino()
-            || opened.mode() & 0o777 != 0o500
-        {
+        let matches = || -> io::Result<bool> {
+            let current = fs::symlink_metadata(&canonical)?;
+            Ok(current.is_file()
+                && opened.dev() == current.dev()
+                && opened.ino() == current.ino()
+                && opened.mode() & 0o777 == 0o500)
+        };
+        if !matches()? {
+            return Err(invalid("runtime changed before verification"));
+        }
+        if expected == BINARY_SHA {
+            verify_signature(&canonical)?;
+        }
+        let env_home = std::env::var_os("HOME").map(PathBuf::from);
+        let profile = sandbox::profile(
+            &home,
+            data,
+            &config,
+            &canonical,
+            &temp.0,
+            env_home.as_deref(),
+        )?;
+        if !matches()? {
             return Err(invalid("runtime changed before spawn"));
         }
         let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
@@ -320,7 +351,7 @@ fn auth_status_with_timeout(
                 command.env(key, value);
             }
         }
-        command.env("TMPDIR", &temp.0);
+        command.env("TMPDIR", &temp.0).env("HOME", &home);
         let mut child = command.spawn()?;
         let result = (|| {
             let mut stdout = child

@@ -17,22 +17,31 @@ pub(super) fn quote(path: &Path) -> io::Result<String> {
 }
 
 fn resolved(path: &Path) -> io::Result<PathBuf> {
-    match std::fs::canonicalize(path) {
-        Ok(path) => Ok(path),
-        Err(e)
-            if e.kind() == io::ErrorKind::NotFound
-                && !path.exists()
-                && std::fs::symlink_metadata(path)
-                    .is_err_and(|e| e.kind() == io::ErrorKind::NotFound) =>
-        {
-            let parent = path.parent().ok_or_else(|| invalid("path has no parent"))?;
-            Ok(std::fs::canonicalize(parent)?.join(
-                path.file_name()
-                    .ok_or_else(|| invalid("path has no name"))?,
-            ))
+    fn walk(path: &Path, depth: usize) -> io::Result<PathBuf> {
+        if depth > 40 {
+            return Err(invalid("too many sandbox path links"));
         }
-        Err(e) => Err(e),
+        match std::fs::canonicalize(path) {
+            Ok(path) => Ok(path),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let parent = path.parent().ok_or_else(|| invalid("path has no parent"))?;
+                let name = path
+                    .file_name()
+                    .ok_or_else(|| invalid("path has no name"))?;
+                if let Ok(target) = std::fs::read_link(path) {
+                    let target = if target.is_absolute() {
+                        target
+                    } else {
+                        parent.join(target)
+                    };
+                    return walk(&target, depth + 1);
+                }
+                Ok(walk(parent, depth + 1)?.join(name))
+            }
+            Err(e) => Err(e),
+        }
     }
+    walk(path, 0)
 }
 
 pub(super) fn profile(
@@ -41,6 +50,7 @@ pub(super) fn profile(
     account: &Path,
     binary: &Path,
     tmp: &Path,
+    extra_home: Option<&Path>,
 ) -> io::Result<String> {
     let home = std::fs::canonicalize(home)?;
     let data = std::fs::canonicalize(data)?;
@@ -55,13 +65,36 @@ pub(super) fn profile(
         return Err(invalid("unsafe sandbox paths"));
     }
     let mut protected = vec![home.clone(), data.clone()];
+    if let Some(extra) = extra_home {
+        if !extra.is_absolute() {
+            return Err(invalid("invalid extra HOME"));
+        }
+        let real = resolved(extra)?;
+        if real != home {
+            if account.starts_with(&real) || binary.starts_with(&real) {
+                return Err(invalid("sandbox exception overlaps extra HOME"));
+            }
+            protected.push(extra.to_path_buf());
+            if real.as_path() != extra {
+                protected.push(real);
+            }
+        }
+    }
+    let library = resolved(&home.join("Library"))?;
     for name in crate::workspace::HOME_DENY
         .iter()
         .chain(std::iter::once(&".claude.json"))
     {
-        protected.push(resolved(&home.join(name))?);
+        let raw = home.join(name);
+        protected.push(raw.clone());
+        let real = resolved(&raw)?;
+        if real != raw {
+            protected.push(real);
+        }
     }
-    let mut profile = String::from("(version 1)(allow default)");
+    let mut profile = String::from(
+        "(version 1)(allow default)(deny file-write*)(allow file-write* (literal \"/dev/null\"))",
+    );
     for path in &protected {
         profile.push_str(&format!(
             "(deny file-read* file-write* (subpath {}))",
@@ -76,7 +109,7 @@ pub(super) fn profile(
     for path in protected.iter().skip(2) {
         if account.starts_with(path) || binary.starts_with(path) {
             // The app data can live in ~/Library; all other paths still deny outside the chosen account/binary.
-            if path != &home.join("Library") {
+            if path != &home.join("Library") && path != &library {
                 return Err(invalid("sandbox exception overlaps HOME_DENY"));
             }
         } else {

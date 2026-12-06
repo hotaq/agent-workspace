@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { ChatPane as App } from "./App.tsx";
 import { type Api } from "./chat.ts";
 import { T } from "./copy.ts";
-import { CONTEXT, HIGH, contextOf, percent, tokens } from "./ContextRing.tsx";
+import { CONTEXT, HIGH, contextOf, isHigh, percent, tokens } from "./ContextRing.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -90,13 +90,16 @@ describe("what the ring says", () => {
     const p = (used: number, window = 258_000) => percent({ used, window });
     expect([p(0), p(1), p(100), p(1290), p(108_000), p(206_400), p(258_000), p(300_000)]).toEqual([0, 1, 1, 1, 42, 80, 100, 100]);
     expect(HIGH).toBe(80);
-    expect([p(206_399), p(206_400)].map((x) => x >= HIGH)).toEqual([true, true]); // 79.99 % rounds to 80: red from the whole 80
+    // red is the real share (used / window ≥ 0.8), not the rounded number (Tester, #97): 79.8 % reads 80% and is not red
+    expect([p(206_399), p(206_400)]).toEqual([80, 80]);
+    const high = (used: number, window = 258_000) => isHigh({ used, window });
+    expect([high(206_399), high(206_400), high(79_800, 100_000), high(80_000, 100_000), high(79_999, 100_000), high(0), high(100_000, 100_000)]).toEqual([false, true, false, true, false, false, true]);
     expect(p(203_000)).toBe(79);
   });
 
   test("tokens: whole numbers under 1,000, k for thousands, M with one decimal from 1,000,000", () => {
     expect([0, 7, 812, 999, 1000, 1499, 1500, 12_987, 108_400, 258_000, 475_000, 999_499, 999_500, 1_000_000, 1_234_567, 20_000_000].map(tokens)).toEqual(
-      ["0", "7", "812", "999", "1k", "1k", "2k", "13k", "108k", "258k", "475k", "999k", "1.0M", "1.0M", "1.2M", "20.0M"],
+      ["0", "7", "812", "999", "1k", "1k", "2k", "13k", "108k", "258k", "475k", "999k", "999k", "1.0M", "1.2M", "20.0M"],
     );
   });
 
@@ -169,6 +172,60 @@ describe("the ring in the box", () => {
     await ctx(1, 1, 258_000);
     expect(ring.style.getPropertyValue("--used")).toBe("1"); // 0.0004 % still shows 1
     expect(ring.hasAttribute("data-high")).toBe(false);
+    // the real share decides red, the rounded number only reads: 79.8 % says 80% and is not red (Tester, #97)
+    await ctx(1, 79_800, 100_000);
+    expect(ring.getAttribute("aria-label")).toBe("Context 80% used · 80k of 100k tokens");
+    expect(ring.hasAttribute("data-high")).toBe(false);
+    await ctx(1, 80_000, 100_000);
+    expect(ring.hasAttribute("data-high")).toBe(true);
+  });
+
+  test("a report of an older turn that comes late never replaces a newer one's", async () => {
+    await working();
+    await ctx(2, 55_000, 100_000);
+    await ctx(1, 81_000, 100_000); // turn 1's report, late
+    expect([$(".ctx")!.getAttribute("aria-label"), $(".ctx")!.hasAttribute("data-high")]).toEqual(["Context 55% used · 55k of 100k tokens", false]);
+    await ctx(2, 56_000, 100_000); // the same turn may say it again
+    expect($(".ctx")!.getAttribute("aria-label")).toBe("Context 56% used · 56k of 100k tokens");
+    // no turn number, or one that is not a count: not from a turn, not shown
+    for (const turn of [undefined, null, "3", 1.5, -1, NaN]) {
+      await tauri.emit(CONTEXT, { chat: "c", turn, used: 1, window: 2 });
+      expect($(".ctx")!.getAttribute("aria-label")).toBe("Context 56% used · 56k of 100k tokens");
+    }
+  });
+
+  test("the ring comes the moment Codex reports, while the turn still runs", async () => {
+    await working();
+    expect($(".ctx")).toBeNull();
+    await ctx(1, 12_500, 475_000); // no chat_send answer yet: the box is still Working
+    expect(inBox()).toEqual(["sr", "textarea", "ctx", "btn stop"]);
+  });
+
+  test("a chat let go in Codex loses its ring, and reports of its turns so far no longer bring it back (chat_release)", async () => {
+    tauri = fakeTauri();
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    mounted = true;
+    const render = (released: boolean) => act(async () => root.render(<App api={tauri.api} released={released} />));
+    await render(false);
+    await tauri.resolve("chat_start", { chat: "c", loaded: false, turns: [], lastTurn: 0 });
+    await setText("q");
+    await act(async () => box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    await ctx(1, 81_000, 100_000);
+    await tauri.resolve("chat_send", "Done.");
+    expect($(".ctx")).not.toBeNull();
+    await render(true); // chat_release
+    expect($(".ctx")).toBeNull();
+    await ctx(1, 81_000, 100_000); // a late report of the turn that was
+    expect($(".ctx")).toBeNull();
+    await render(false); // opened again: no ring until a new turn says something
+    expect($(".ctx")).toBeNull();
+    await setText("again");
+    await act(async () => box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    await tauri.resolve("chat_start", { chat: "c", loaded: false, turns: [], lastTurn: 1 }).catch(() => {});
+    await ctx(2, 55_000, 100_000);
+    expect($(".ctx")!.getAttribute("aria-label")).toBe("Context 55% used · 55k of 100k tokens");
   });
 
   test("a later event without a window, or with bad numbers, takes the ring away: nothing is shown that is not known", async () => {
@@ -201,7 +258,9 @@ describe("the style", () => {
     expect(css).toMatch(/textarea \{[^}]*padding: 4px var\(--s1\) 4px var\(--s2\);/); // the box is 4 + 28 + 4 = 36
     // no disc behind it, no motion, and the old spinner is gone (the steps' small `.spin-s` stays)
     expect(rule(".ctx") + rule(".ctx::before")).not.toMatch(/animation|transition|background: var\(--soft\);/);
-    expect(css).not.toMatch(/\.spin(?![-\w])|@keyframes spin\b/);
-    expect(css).toMatch(/\.spin-s \{/);
+    expect(css).not.toMatch(/\.spin(?![-\w])/);
+    // the steps' small spinner still turns: it needs `@keyframes spin` (Tester, #97)
+    expect(css).toMatch(/\.spin-s \{[^}]*animation: spin 1s linear infinite;/);
+    expect(css).toMatch(/@keyframes spin \{ to \{ transform: rotate\(1turn\); \} \}/);
   });
 });

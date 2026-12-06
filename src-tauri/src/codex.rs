@@ -459,13 +459,11 @@ pub struct Conversation {
     shared: bool,
     /// The generation of this chat's lane, to take its route away (see [`cut_off`])
     lane_gen: u64,
-    /// The context use Codex last reported for a turn of this thread, until [`Conversation::take_context`] (S13)
-    context: std::sync::Mutex<Option<ContextUse>>,
     _dir: Option<WorkDir>,
 }
 
 /// How much of the model's context a thread uses (S13), from Codex's `thread/tokenUsage/updated`
-/// (probe: `docs/probes/s13-context-probe.py`, Codex 0.169.0). `used` is `tokenUsage.last.totalTokens`: the tokens of
+/// (probed on Codex 0.169.0, see PR #97). `used` is `tokenUsage.last.totalTokens`: the tokens of
 /// the latest model call, which is the context the next call starts from. `tokenUsage.total` is a running sum over
 /// every call of the thread and says nothing about the window. `window` is `modelContextWindow` of the same
 /// notification (`config/read` has none in 0.169.0); `None` when Codex sends no positive number: the screen then
@@ -477,8 +475,13 @@ pub struct ContextUse {
 }
 
 impl ContextUse {
-    /// The numbers of one `thread/tokenUsage/updated` notification; `None` when `last.totalTokens` is not a count
+    /// The numbers of one `thread/tokenUsage/updated` notification; `None` for any other message, or when
+    /// `last.totalTokens` is not a count. [`Conversation::run_full`] passes on only this turn's messages (the lane
+    /// drops another turn's by its `turnId`), so a report is always the running turn's own.
     pub(crate) fn read(msg: &Value) -> Option<Self> {
+        if msg["method"] != "thread/tokenUsage/updated" {
+            return None;
+        }
         let usage = &msg["params"]["tokenUsage"];
         let used = usage["last"]["totalTokens"].as_u64()?;
         let window = usage["modelContextWindow"].as_u64().filter(|w| *w > 0);
@@ -522,12 +525,7 @@ impl Conversation {
         static SERIAL: AtomicU64 = AtomicU64::new(0);
         let serial = SERIAL.fetch_add(1, SeqCst) + 1;
         turns.state.lock().unwrap().open = serial;
-        Self { lane_gen: lane.generation, shared, lane: std::sync::Mutex::new(lane), proc: proc.clone(), thread_id, turns, serial, context: Default::default(), _dir: None }
-    }
-
-    /// The context use Codex reported during the turns since the last call, once (S13)
-    pub fn take_context(&self) -> Option<ContextUse> {
-        self.context.lock().unwrap().take()
+        Self { lane_gen: lane.generation, shared, lane: std::sync::Mutex::new(lane), proc: proc.clone(), thread_id, turns, serial, _dir: None }
     }
 
     /// Keeps `dir` (the process's private folder) until this conversation is dropped (S10 folder chats)
@@ -659,15 +657,6 @@ impl Conversation {
             }
         }
         let until = || self.turns.until();
-        // S13: the turn's token usage is kept here for `take_context`; everything else goes to `on_activity`
-        let mut on_note = |msg: &Value| {
-            if msg["method"] != "thread/tokenUsage/updated" {
-                return on_activity(msg);
-            }
-            if let Some(context) = ContextUse::read(msg) {
-                *self.context.lock().unwrap() = Some(context); // the last report of the turn wins
-            }
-        };
         let result = (|| {
             let started = self.proc.request_until("turn/start", turn_start_params(&self.thread_id, text), &until)?;
             let turn_id = started["turn"]["id"].as_str().ok_or(CodexError::Protocol("turn/start without turn.id"))?.to_owned();
@@ -683,7 +672,7 @@ impl Conversation {
                 self.turns.state.lock().unwrap().shown.insert(client_id.to_owned(), after);
                 self.turns.changed.notify_all();
             };
-            lane.answer(&turn_id, &until, &mut on_piece, &mut shown, &mut on_note, &mut on_request)
+            lane.answer(&turn_id, &until, &mut on_piece, &mut shown, &mut on_activity, &mut on_request)
         })();
         let (turn_id, stop_asked, owner_closed) = {
             let t = self.turns.state.lock().unwrap();

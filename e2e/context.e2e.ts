@@ -146,4 +146,43 @@ for (const width of [1200, 420]) {
     expect(await page.evaluate(() => (window as unknown as { __fake: { pending: unknown[] } }).__fake.pending.length)).toBe(before);
     await expect(box(page)).toHaveValue("hello");
   });
+
+  test(`a draft that fits one line is not cut off when the ring takes room from it, and fits again when it goes at ${width}`, async ({ page }) => {
+    await open(page, width);
+    await working(page);
+    // the most the box holds on one line without the ring (binary search in the engine: it wraps by character)
+    const lines = () => box(page).evaluate((e) => ({ h: e.clientHeight, need: e.scrollHeight, over: getComputedStyle(e).overflowY }));
+    const line = (await lines()).h; // one line (the box fits itself to its text: an empty one is one line high)
+    let [lo, hi] = [10, 400];
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      await box(page).fill("w".repeat(mid));
+      if ((await lines()).need <= line) lo = mid;
+      else hi = mid - 1;
+    }
+    await box(page).fill("w".repeat(lo));
+    const one = await lines();
+    expect([one.need, one.h]).toEqual([line, line]); // one line, to its last character
+    await used(page, 108_000); // the ring comes: the line is now 32 px shorter, so this wraps to two lines
+    await expect(ring(page)).toHaveCount(1);
+    await expect.poll(async () => { const m = await lines(); return m.need <= m.h; }, { message: "all of the draft is shown, nothing hidden by overflow" }).toBe(true);
+    expect((await lines()).h).toBeGreaterThan(one.h); // it grew to the second line
+    await used(page, 5_000, null); // the ring goes: one line again
+    await expect(ring(page)).toHaveCount(0);
+    await expect.poll(async () => (await lines()).h).toBe(one.h);
+    await box(page).fill("");
+  });
 }
+
+test("the steps' small spinner still turns while a command runs, and stands still with reduced motion (Tester, #97)", async ({ page }) => {
+  await open(page, 1200);
+  await working(page);
+  await emit(page, "chat://activity", { chat: "c1", turn: 1, item: "c1", kind: "command", phase: "started", status: "inProgress", detail: { command: "/bin/zsh -c 'npm test'", cwd: "/Users/sample/demo-app" } });
+  const spin = page.locator(`${pane} .spin-s`);
+  await expect(spin).toHaveCount(1);
+  const animation = () => spin.evaluate((e) => ({ name: getComputedStyle(e).animationName, running: e.getAnimations().length }));
+  expect(await animation()).toEqual({ name: "spin", running: 1 });
+  await expect(page.locator(`${pane} .box .spin`)).toHaveCount(0); // none in the text box
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await animation()).toEqual({ name: "none", running: 0 });
+});

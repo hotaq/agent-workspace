@@ -1,5 +1,5 @@
 /* Layout and states from spec.md (direction "1 thread"), styled as S9 system B "thin lines" (owner). Values come from tokens.css only.
-   Motion: hover and the reply icons (--t-fast), the drawer (--t-move), the ⋯ menu (--t-menu), the steps' spinner; none with reduced motion. */
+   Motion: hover and the reply icons (--t-fast), the drawer (--t-move), the ⋯ menu (--t-menu), the steps' spinner (`@keyframes spin`); none with reduced motion. */
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 body { font: var(--w-regular) var(--text) / var(--leading) var(--font-text); color: var(--ink); background: var(--bg); }
@@ -301,6 +301,7 @@ details[open] > summary .chev { transform: rotate(90deg); }
 .step .sum::after { content: ""; width: 12px; flex: none; } /* a line without details keeps the meta column */
 .step.answered { animation: fade var(--t-fast) var(--ease-out); } /* the line a card leaves */
 .spin-s { width: 12px; height: 12px; margin: 2px; flex: none; border-radius: var(--r-round); border: 1.5px solid var(--ink-2); border-right-color: transparent; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(1turn); } } /* the running step's spinner (the text box has none: the context ring does not move) */
 .step-body { margin: var(--s1) 0 var(--s2) calc(var(--icon) / 2 - .5px); padding: 0 0 0 calc(var(--icon) / 2 + var(--s2) + .5px); border-left: 1px solid var(--rule); }
 .step-body > * { animation: fade var(--t-fast) var(--ease-out); }
 .step-body pre, .ask-raw pre { margin: 0; overflow-x: auto; font: var(--w-regular) var(--text-code) / 1.6 var(--font-mono); color: var(--ink-2); white-space: pre; }

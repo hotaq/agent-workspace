@@ -47,7 +47,7 @@
 //! a private empty folder, every command fails with kind `unsafe_folder` and its `path`.
 
 use crate::approvals::{Approvals, CARD_TIMEOUT, Card, Closed, Context, Decision, Outcome};
-use crate::codex::{self, ChatInfo, CodexError, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, Piece, STEER_TIMEOUT, StartHandle, TurnGuard, Turns};
+use crate::codex::{self, ChatInfo, CodexError, ContextUse, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, Piece, STEER_TIMEOUT, StartHandle, TurnGuard, Turns};
 use crate::memory::{Memory, Note, Scope};
 use crate::workspace::{Activity, Workspace};
 use serde::Serialize;
@@ -147,8 +147,9 @@ pub struct DonePayload {
     pub parts: Vec<String>,
 }
 
-/// `chat://context`: how much of the model's context the chat uses after a turn (S13). The screen shows nothing
-/// while `window` is absent. Numbers only: no text from Codex.
+/// `chat://context`: how much of the model's context the chat uses (S13), sent when Codex reports it during turn
+/// `turn`, so it can come before the turn ends. The screen shows nothing while `window` is absent. Numbers only: no
+/// text from Codex.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct ContextPayload {
     pub chat: String,
@@ -625,7 +626,7 @@ impl Chats {
     /// Runs the reserved `turn` in `entry`, for a command that came in at `since` (blocking)
     #[cfg(test)]
     fn run(&self, entry: &Entry, since: u64, turn: &TurnGuard, text: &str, on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
-        self.run_folder(entry, since, turn, 0, text, on_piece, |_| {}, |_| {}, || {})
+        self.run_folder(entry, since, turn, 0, text, on_piece, |_| {}, |_| {}, |_| {}, || {})
     }
 
     /// [`Chats::run`] that also passes a folder chat's activity and cards on (`label`: the `chat_send` turn). Every
@@ -640,6 +641,7 @@ impl Chats {
         text: &str,
         on_piece: impl FnMut(&Piece),
         on_activity: impl FnMut(Activity),
+        mut on_context: impl FnMut(ContextUse),
         mut on_card: impl FnMut(Card),
         on_restart: impl FnOnce(),
     ) -> Result<Vec<String>, CodexError> {
@@ -649,7 +651,12 @@ impl Chats {
         let previous = entry.folder.as_ref().and_then(|_| entry.live());
         let conv = self.conversation(entry, since)?;
         let (Some(approvals), Some(ws)) = (entry.approvals(), self.workspace.as_ref()) else {
-            return conv.run(turn, text, on_piece);
+            // S13: a text chat reports its turn's context use the moment Codex says it, while the turn is still ours
+            return conv.run_with(turn, text, on_piece, |msg| {
+                if let Some(c) = ContextUse::read(msg) {
+                    on_context(c);
+                }
+            });
         };
         if !previous.is_some_and(|old| Arc::ptr_eq(&old, &conv)) {
             on_restart(); // the replacement can report its MCP state before this turn ends
@@ -657,6 +664,7 @@ impl Chats {
         // the turn's file changes by item id: an apply_patch approval shows the real diff of its item (rule 4)
         let items: RefCell<HashMap<String, Value>> = RefCell::default();
         let on_activity = RefCell::new(on_activity);
+        let on_context = RefCell::new(on_context);
         let blocked = std::cell::Cell::new(0u32); // numbers the Blocked lines of this turn
         let result = conv.run_full(
             turn,
@@ -671,6 +679,9 @@ impl Chats {
                 }
                 if let Some(activity) = Activity::read(msg) {
                     (on_activity.borrow_mut())(activity);
+                }
+                if let Some(c) = ContextUse::read(msg) {
+                    (on_context.borrow_mut())(c); // S13: now, with this turn's number, not when the turn is over
                 }
             },
             |req, this_turn| {
@@ -1335,16 +1346,13 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
                     }
                 },
                 |activity| drop(app.emit(ACTIVITY, ActivityPayload { chat: chat.clone(), turn, activity })),
+                // S13: tied to this turn when Codex reports it (the lane takes only the running turn's own reports);
+                // nothing is kept for a later request to pick up, and a send that never ran a turn reports nothing
+                |c| drop(app.emit(CONTEXT, ContextPayload { chat: chat.clone(), turn, used: c.used, window: c.window })),
                 |card| drop(app.emit(APPROVAL, card)),
                 || drop(app.emit(FOLDER_RESTARTED, serde_json::json!({ "chat": chat }))),
             )
         });
-        // S13: what the turn used of the context, also when it was stopped or failed (not when it was never ours: Busy)
-        if !matches!(result, Err(CodexError::Busy))
-            && let Some(c) = entry.live().and_then(|conv| conv.take_context())
-        {
-            drop(app.emit(CONTEXT, ContextPayload { chat: chat.clone(), turn, used: c.used, window: c.window }));
-        }
         let result = result.map(|parts| {
             let (parts, notes) = Chats::split_answer(parts);
             (Answer::new(turn, parts), notes)
@@ -3069,7 +3077,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_turn_still_reports_its_context_and_one_turn_never_reports_another_turns_numbers() {
+    fn a_stopped_turn_still_reports_its_context_and_each_turn_reports_its_own_numbers() {
         let hub = HubFake::new("usage", (0, 0), &[]);
         let t = TestApp::new(&hub.program());
         let chat = t.new_chat();
@@ -3078,9 +3086,39 @@ mod tests {
         assert_eq!(t.call("chat_stop", json!({ "chat": chat })), Ok(Value::Null));
         assert_eq!(slow.join().unwrap().unwrap_err()["kind"], "stopped");
         assert_eq!(contexts(&t), [json!({ "chat": chat, "turn": 1, "used": 12_500, "window": 475_000 })]);
-        // taken once: the next turn reports its own
         t.call("chat_send", json!({ "chat": chat, "text": "again" })).unwrap();
         assert_eq!(contexts(&t).iter().map(|c| (c["turn"].clone(), c["used"].clone())).collect::<Vec<_>>(), [(json!(1), json!(12_500)), (json!(2), json!(13_000))]);
+    }
+
+    #[test]
+    fn the_context_goes_out_when_codex_reports_it_with_the_running_turns_number_not_when_the_turn_ends() {
+        let hub = HubFake::new("usage_early", (0, 0), &[]);
+        let t = TestApp::new(&hub.program());
+        let chat = t.new_chat();
+        let slow = t.send_in_background(&chat, "slow please");
+        // the report came before the first piece, so it is out while the turn is still running (Tester, #97 round 1)
+        wait_for(&t.events, |e| e.iter().any(|(n, _)| *n == CONTEXT));
+        assert!(events_named(&t, DONE).is_empty() && !slow.is_finished(), "the turn has not ended");
+        assert_eq!(contexts(&t), [json!({ "chat": chat, "turn": 1, "used": 12_500, "window": 475_000 })]);
+        assert_eq!(t.call("chat_stop", json!({ "chat": chat })), Ok(Value::Null));
+        assert_eq!(slow.join().unwrap().unwrap_err()["kind"], "stopped");
+        assert_eq!(contexts(&t).len(), 1, "no second report at the end: nothing was kept to send later");
+    }
+
+    #[test]
+    fn a_report_of_another_turn_is_never_sent_and_a_request_that_ran_no_turn_sends_nothing() {
+        let hub = HubFake::new("usage_stale", (0, 0), &[]);
+        let t = TestApp::new(&hub.program());
+        let chat = t.new_chat();
+        t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+        // the stale report (99,999 of "an-older-turn") is not this turn's: only the real one goes out
+        assert_eq!(contexts(&t), [json!({ "chat": chat, "turn": 1, "used": 12_500, "window": 475_000 })]);
+        // a request that is too long never starts a turn, and never takes the last turn's numbers: no event
+        let too_long = "x".repeat(crate::codex::MAX_TEXT_BYTES + 1);
+        assert_eq!(t.call("chat_send", json!({ "chat": chat, "text": too_long })).unwrap_err()["kind"], "text_too_long");
+        // the next real turn reports its own numbers (turn 3: the refused request used number 2)
+        t.call("chat_send", json!({ "chat": chat, "text": "two" })).unwrap();
+        assert_eq!(contexts(&t).iter().map(|c| (c["turn"].clone(), c["used"].clone())).collect::<Vec<_>>(), [(json!(1), json!(12_500)), (json!(3), json!(13_000))], "only turns that ran report");
     }
 
     // ---- S11 PR 3: notes Codex proposes ----

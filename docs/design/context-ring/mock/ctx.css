@@ -1,4 +1,8 @@
-/* Context ring: the rules for app.css, tokens only (they replace .spin, .spin::after and @keyframes spin) */
+/* Context ring: the rules for app.css, tokens only (they replace .spin, .spin::after and @keyframes spin).
+   Owner 2026-12-06: the box's round buttons go 32 -> 28 px (--round in tokens.css), so the box is 36 px; the text keeps
+   its place with 4 px above and below (was 6 px). In the mock these overrides stand in for the token changes. */
+:root { --round: 28px; --ctx-size: 24px; --ctx-line: 3px; }
+footer .box textarea { padding-top: 4px; padding-bottom: 4px; }
 .ctx { --ctx-fill: var(--accent); width: var(--round); height: var(--round); flex: none; display: inline-grid; place-items: center; }
 .ctx::before { content: ""; width: var(--ctx-size); height: var(--ctx-size); border-radius: var(--r-round);
   background: conic-gradient(var(--ctx-fill) calc(var(--used, 0) * 1%), var(--soft) 0);

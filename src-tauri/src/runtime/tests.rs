@@ -394,3 +394,23 @@ fn sandbox_also_protects_a_distinct_environment_home() {
     assert!(profile.contains(&sandbox::quote(&std::fs::canonicalize(&extra).unwrap()).unwrap()));
     assert!(sandbox::profile(&home, &data, &account, &binary, &account, Some(&data)).is_err());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn codesign_requirement_is_valid_and_rejects_non_anthropic_binary() {
+    let result = std::process::Command::new("/usr/bin/codesign")
+        .args([
+            "--verify",
+            "--strict",
+            "-R",
+            SIGNATURE_REQUIREMENT,
+            "/usr/bin/true",
+        ])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .contains("failed to satisfy specified code requirement")
+    );
+}

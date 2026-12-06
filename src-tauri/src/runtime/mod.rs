@@ -238,12 +238,20 @@ const CORE_ENV: &[&str] = &[
 ];
 
 #[cfg(target_os = "macos")]
+const SIGNATURE_REQUIREMENT: &str = "=anchor apple generic and identifier \"com.anthropic.claude-code\" and certificate leaf[subject.OU] = \"Q6L2SF6YDW\"";
+
+#[cfg(target_os = "macos")]
 fn verify_signature(path: &Path) -> io::Result<()> {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
     let mut child = Command::new("/usr/bin/codesign")
-        .args(["--verify", "--strict", "-R", "anchor apple generic and identifier \"com.anthropic.claude-code\" and certificate leaf[subject.OU] = \"Q6L2SF6YDW\""])
-        .arg(path).env_clear().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+        .args(["--verify", "--strict", "-R", SIGNATURE_REQUIREMENT])
+        .arg(path)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
     let deadline = Instant::now() + Duration::from_secs(10);
     let result = loop {
         match child.try_wait() {

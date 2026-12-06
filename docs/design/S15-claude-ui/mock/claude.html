@@ -1,0 +1,82 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>S15 Claude chats</title>
+<link rel="stylesheet" href="../../../../web/src/styles/tokens.css"><link rel="stylesheet" href="../../../../web/src/styles/app.css"><link rel="stylesheet" href="claude.css"></head>
+<body><div id="root"></div><script>
+// Sample data only: model names, chat titles and text are placeholders. ?s= picks the state (see spec.md).
+const S = new URLSearchParams(location.search).get("s") || "menu-in", narrow = innerWidth <= 560;
+const ok = '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
+const down = '<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
+const panel = '<svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="3" width="14" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7 3v12" stroke="currentColor" stroke-width="1.6"/></svg>';
+const send = '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 15V4M4 8.5L9 3.5l5 5" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+const folderI = '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 4.25v8.5h12.5v-7H7.6L6.1 4.25z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>';
+const bang = '<svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="8" fill="var(--err)"/><rect x="8" y="4" width="2" height="6.5" fill="var(--err-glyph)"/><rect x="8" y="12" width="2" height="2" fill="var(--err-glyph)"/></svg>';
+const MARK = '<svg class="mark-brand" viewBox="0 0 64 64" aria-hidden="true"><path class="stone" d="M5 61 12 10h40l7 51Z"/><rect class="stone" x="9" y="6" width="46" height="4" rx="1"/><path class="door" d="M25 61V36a7 7 0 0 1 14 0v25Z"/><g transform="translate(25.5 31) scale(.3)"><path class="ibis" d="M24 15.5a12.5 12.5 0 0 1 11.6 7.8C47.5 26.5 55.5 38.5 58.5 55.5a1.6 1.6 0 0 1-3 .9C50.5 43 44.5 36.5 35.4 34.6A12.5 12.5 0 1 1 24 15.5Z"/></g></svg>';
+// engine icons: own simple shapes. Codex = code brackets, Claude = a speech bubble. role=img + aria-label gives the name.
+const ICON = {
+  Codex: '<path d="M6 4.5 2.5 8 6 11.5M10 4.5 13.5 8 10 11.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>',
+  Claude: '<path d="M2.75 3.25h10.5v7H7.5l-3 2.5v-2.5H2.75z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>',
+};
+const eico = (e, named = true) => `<svg class="ico eng" viewBox="0 0 16 16" ${named ? `role="img" aria-label="${e}"` : 'aria-hidden="true"'}>${ICON[e]}</svg>`;
+const EFF = ["Low", "Medium", "High"];
+const gate = (v) => `<hr><div class="menu-label gate-head"><span>Thinking</span><span class="gate-v">${EFF[v]}</span></div><div class="gate" role="slider" tabindex="0" aria-valuetext="${EFF[v]}" style="--n:3;--v:${v}"><span class="gate-tr"></span>${EFF.map((e, i) => `<span class="gate-tk" style="--i:${i}"${i <= v ? " data-on" : ""}></span>`).join("")}<span class="gate-th">${MARK}</span></div>`;
+const CODEX = [["gpt-5-codex", "Sample: tuned for code"], ["gpt-5-mini", "Sample: faster, lighter"]];
+const CLAUDE = [["sample-claude-large", "Sample: deeper answers"], ["sample-claude-small", "Sample: quick answers"]];
+const rows = (list, on) => list.map(([n, d]) => `<button class="mi two" role="menuitemradio" aria-checked="${n === on}"><span class="txt">${n}<small>${d}</small></span>${n === on ? `<span class="ck">${ok}</span>` : ""}</button>`).join("");
+const one = (t, small, attr = "", cls = "mi two") => `<button class="${cls}" role="menuitem"${attr}><span class="txt">${t}<small>${small}</small></span></button>`;
+const claudeGroup = {
+  "menu-in": rows(CLAUDE, "sample-claude-large"),
+  "menu-chat": rows(CLAUDE, ""),
+  "menu-out": one("Sign in to use Claude…", "Uses your own Claude account"),
+  "menu-dl": one("Downloading Claude…", "Sign-in comes next. You can keep using Codex.", " disabled"),
+  "menu-dlfail": one("Couldn’t download Claude", "Check the connection, then click to try again", "", "mi two bad"),
+  "menu-folder": one("Not in folder chats yet", "Claude chats are text only for now. Start a chat without a folder to use Claude.", " disabled"),
+};
+const MENU = S.startsWith("menu");
+const folderChat = S === "menu-folder";
+// the engine the next message uses
+const claude = ["menu-in", "switch-pick", "switched", "signin-a", "signin-wait", "lost", "stopfail", "full", "idle", "restarted"].includes(S);
+const eng = claude ? "Claude" : "Codex", model = claude ? "sample-claude-large" : "gpt-5-codex";
+const closed = ["lost", "stopfail", "idle"].includes(S), signinNew = S === "signin-a" || S === "signin-wait";
+const blank = S === "menu-in" || S === "menu-out" || S === "menu-dl" || S === "menu-dlfail" || signinNew;
+const menu = MENU ? `<div class="menu wide pick-menu" role="menu"><div class="menu-label">Model · from the next message</div><div class="menu-label">Codex</div>${rows(CODEX, claude ? "" : "gpt-5-codex")}<div class="menu-label">Claude</div>${claudeGroup[S]}${gate(2)}</div>` : "";
+const status = signinNew ? "Not signed in" : "Ready";
+const title = folderChat ? "Tidy the test folder" : S === "list" ? "Seed the demo table" : "Plan a reading list";
+const head = `<header>${narrow ? `<button class="icon">${panel}</button>` : ""}<h1>Thoth</h1>${narrow || blank ? "" : `<span class="chat-name">${title}</span>`}<span class="status">${eng} · ${status}</span></header>`;
+const off = signinNew;
+const ph = signinNew ? "Sign in to Claude to send" : `Ask ${eng}`;
+const draft = S === "full" ? "Can you add three more books on design?" : "";
+const hint = S === "switch-pick" || S === "lost" ? `<p class="hint">Your next message also sends this chat’s text to Claude, so it uses more of your Claude usage.</p>` : "";
+const frow = folderChat ? `<div class="folder-row"><button class="folder">${folderI}<span class="name">test-folder</span>${down}</button></div>` : "";
+const box = `${frow}<div class="box"><textarea rows="1" placeholder="${ph}"${off ? " disabled" : ""}>${draft}</textarea>${off ? "" : `<button class="pick-in" aria-expanded="${MENU}"><span class="pm">${model}</span><span class="pe">High</span>${down}</button>${menu}`}${claude ? "" : '<span class="ctx" style="--used:12"></span>'}${off ? "" : `<button class="btn send"${draft ? "" : " disabled"}>${send}</button>`}</div>${hint}`;
+const card = (icon, t, b, acts) => `<div class="err${icon ? "" : " calm"}" role="${icon ? "alert" : "status"}"><h2>${icon ? bang : ""}${t}</h2><p>${b}</p>${acts ? `<div class="err-acts">${acts}</div>` : ""}</div>`;
+const CARD = {
+  lost: card(1, "Claude closed this chat", "Your next message starts Claude again and sends this chat’s text, so you can keep going here."),
+  stopfail: card(1, "Claude didn’t stop in time", "Thoth closed it. The partial reply is kept. Your next message starts Claude again and sends this chat’s text."),
+  full: card(1, "3 Claude chats are already open", "Claude runs up to 3 chats at a time. One frees up after 15 minutes without use. Your message is still in the box."),
+  idle: card(0, "Closed after 15 minutes without use", "Your next message starts Claude again and sends this chat’s text."),
+  "signin-chat": card(0, "Sign in to Claude", "Thoth uses your own Claude account. Sign in once in your browser. Until then this chat stays on Codex.", '<button class="act label">Sign in with browser</button><button class="act quiet label">Not now</button>'),
+};
+const SIGN = {
+  "signin-a": card(0, "Sign in to Claude", "Thoth uses your own Claude account. Sign in once in your browser.", '<button class="act label">Sign in with browser</button>'),
+  "signin-wait": card(0, "Sign in to Claude", "Finish signing in in your browser. This page updates by itself.", '<button class="act label" aria-disabled="true">Waiting for the browser…</button><button class="act quiet label">Cancel</button>'),
+};
+const by = (e, m) => `<div class="by">${eico(e, false)}<span>${e} · ${m}</span></div>`;
+const you = (t) => `<div class="you">${t}</div>`;
+const reply = (t, label) => `<div class="codex">${label || ""}<p>${t}</p></div>`;
+const codexTalk = you("Suggest five books to start learning about UX") + reply("Here are five good places to start (sample reply): a book on everyday design, one on usability testing, one on interaction patterns, one on research and one on writing for screens.");
+let body;
+if (signinNew) body = `<div class="col blank">${SIGN[S]}</div>`;
+else if (blank) body = claude ? `<div class="col blank"><h2>Ask Claude anything</h2><p>Claude replies with text only. It can’t run commands or read files on this Mac.</p></div>` : `<div class="col blank"><h2>Ask Codex anything</h2><p>Codex replies with text only. It can’t run commands or edit files on this Mac.</p></div>`;
+else if (folderChat) body = `<div class="col">${you("List the test files in this folder")}${reply("There are 4 test files: (sample reply)")}</div>`;
+else if (S === "switched") body = `<div class="col">${you("Suggest five books to start learning about UX")}${reply("Here are five good places to start (sample reply): a book on everyday design, one on usability testing, one on interaction patterns…", by("Codex", "gpt-5-codex"))}<div class="switch" role="separator">${eico("Claude", false)}<span>Switched to Claude · sample-claude-large</span></div>${you("Which one should I read first?")}${reply("Start with the one on everyday design: it gives you the words the others use. (sample reply)", by("Claude", "sample-claude-large"))}</div>`;
+else if (S === "restarted") body = `<div class="col">${you("Suggest five books to start learning about UX")}${reply("Here are five good places to start (sample reply): a book on everyday design, one on usability testing, one on interaction patterns…")}<div class="switch" role="separator">${eico("Claude", false)}<span>Claude restarted · history resent</span></div>${you("Which one should I read first?")}${reply("Start with the one on everyday design: it gives you the words the others use. (sample reply)")}</div>`;
+else if (claude && S !== "switch-pick") {
+  const stop = S === "stopfail";
+  body = `<div class="col">${you("Suggest five books to start learning about UX")}<div class="codex"><p>Here are five good places to start (sample reply): a book on everyday design, one on usability testing${stop ? "" : ", one on interaction patterns, one on research and one on writing for screens"}.</p>${stop ? '<p class="after">Stopped. The partial reply is kept.</p>' : ""}</div>${CARD[S]}</div>`;
+} else body = `<div class="col">${codexTalk}${CARD[S] || ""}</div>`;
+// the list: an engine icon on every row (the chat's current engine), with the name for screen readers
+const LIST = [["Plan a reading list", "Claude"], ["Seed the demo table", "Codex"], ["Fix the week number", "Codex", "working"], ["Draft a short bio", "Claude", "done"], ["Rename the photos script", "Codex"]];
+const cur = blank ? "" : S === "list" ? "Seed the demo table" : folderChat ? "" : "Plan a reading list";
+const end = (st) => st === "working" ? '<span class="end"><span class="row-mark working" aria-hidden="true"></span>Working</span>' : st === "done" ? '<span class="end"><span class="row-mark done" aria-hidden="true"></span>Done</span>' : "";
+const nav = narrow && S !== "list" ? "" : `<nav class="chats"${narrow ? ' style="width:100%"' : ""}><div class="chats-top"><button class="icon">${panel}</button></div><section><ul><li><button class="row new-row"${blank ? ' aria-current="true"' : ""}><span class="title">New chat</span></button></li></ul></section><section><h3 class="group label">Today</h3><ul>${LIST.map(([t, e, st]) => `<li><button class="row"${t === cur ? ' aria-current="true"' : ""}>${eico(e)}<span class="title">${t}</span>${end(st)}</button></li>`).join("")}</ul></section></nav>`;
+document.getElementById("root").innerHTML = narrow && S === "list" ? `<div class="shell" style="flex:1;min-height:0">${nav}</div>` : `<div class="shell" style="flex:1;min-height:0">${nav}<section class="pane">${head}<main>${body}</main><footer>${box}</footer></section></div>`;
+</script></body></html>

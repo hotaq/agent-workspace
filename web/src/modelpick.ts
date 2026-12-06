@@ -126,6 +126,11 @@ export function useModelPick(api: Api, live: boolean, running: boolean, active: 
   const [inUse, setInUse] = useState<Pick | null>(null);
   /** the chat has said what it has (its pick and what it uses), even if that is nothing */
   const [known, setKnown] = useState(false);
+  /** the chat's values were asked after the latest list came: until then a list is not trusted for this chat (what the label
+   *  says must be what the next message sends; Tester, #107 round 2) */
+  const [fresh, setFresh] = useState(false);
+  const runningNow = useRef(running);
+  runningNow.current = running;
   const chatSeq = useRef(0);
   const pickEpoch = useRef(0);
   const gone = useRef(false);
@@ -144,13 +149,17 @@ export function useModelPick(api: Api, live: boolean, running: boolean, active: 
     api.invoke<{ pick?: unknown; inUse?: unknown } | null>("chat_model").then(
       (r) => {
         if (gone.current || mine !== chatSeq.current) return;
-        setInUse(readPick(r?.inUse));
+        if (!runningNow.current) setInUse(readPick(r?.inUse)); // while a turn runs the thread's own answer is not asked for (it is when the turn ends)
         if (epoch === pickEpoch.current) setSaved(readPick(r?.pick)); // a pick made since is newer than this answer
         setKnown(true);
+        setFresh(true);
       },
       () => {
         // the chat isn't open now: it has nothing to say
-        if (!gone.current && mine === chatSeq.current) setKnown(true);
+        if (!gone.current && mine === chatSeq.current) {
+          setKnown(true);
+          setFresh(true);
+        }
       },
     );
   }, [api]);
@@ -159,9 +168,17 @@ export function useModelPick(api: Api, live: boolean, running: boolean, active: 
   useEffect(() => {
     if (live) askList();
   }, [live, askList]);
+  const seen = useRef({ key: listKey, running });
   useEffect(() => {
-    if (live && !running) askChat();
-  }, [live, running, listKey, askChat]);
+    const was = seen.current;
+    seen.current = { key: listKey, running };
+    const listChanged = was.key !== listKey;
+    if (listChanged && listKey === "list") setFresh(false); // a list came back: this chat's values are asked again before it is trusted
+    if (!live) return;
+    if (!running || listChanged) askChat();
+    // a turn ended and there is still no list (Codex may have started again under it): ask for it again
+    if (was.running && !running && !Array.isArray(shared.list)) askList();
+  }, [live, running, listKey, askChat, askList]);
   // another folder is another chat (Rust made a new one): what the old one had is not this one's
   const folderSeen = useRef(folder);
   useEffect(() => {
@@ -202,5 +219,5 @@ export function useModelPick(api: Api, live: boolean, running: boolean, active: 
     if (!Array.isArray(shared.list)) askList();
   }, [askList]);
 
-  return { view: known ? pickView(list, saved, inUse) : null, choose, retry };
+  return { view: known ? pickView(fresh ? list : Array.isArray(list) ? null : list, saved, inUse) : null, choose, retry };
 }

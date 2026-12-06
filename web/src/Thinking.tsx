@@ -3,7 +3,7 @@
 // value you can step, so it follows the slider pattern: Left/Down and Right/Up step, Home and End go to the ends, and a
 // press anywhere on the row jumps to the nearest step. A key picks at once; a press or a drag only moves the mark, and
 // letting go picks it (a cancelled press picks nothing); Enter, or letting go of a press, is "done".
-import { type CSSProperties, useId, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useId, useRef, useState } from "react";
 import { Mark } from "./Brand.tsx";
 import { T } from "./copy.ts";
 import { type Effort, effortWord } from "./modelpick.ts";
@@ -27,10 +27,25 @@ export function Thinking({ efforts, value, onStep, onDone }: { efforts: Effort[]
   /** The step under a press or drag, until it is let go (then it is picked) */
   const [held, setHeld] = useState<number | null>(null);
   const heldRef = useRef<number | null>(null);
+  const pointerId = useRef<number | null>(null);
   const n = efforts.length;
+  // the model's list of efforts changed under a press (another chat's list came in): the press is over, nothing is picked,
+  // and the mark never reads a step of the old list (Tester, #107 round 2)
+  const shape = efforts.map((e) => e.effort).join("\u0000");
+  const lastShape = useRef(shape);
+  useEffect(() => {
+    if (lastShape.current === shape) return;
+    lastShape.current = shape;
+    if (dragging.current) {
+      dragging.current = false;
+      if (pointerId.current !== null) row.current?.releasePointerCapture?.(pointerId.current);
+    }
+    heldRef.current = null;
+    setHeld(null);
+  }, [shape]);
   if (n === 0) return null;
   const chosen = Math.max(0, efforts.findIndex((e) => e.effort === value));
-  const at = held ?? chosen;
+  const at = Math.min(n - 1, Math.max(0, held ?? chosen)); // never past the list it is drawn from
   const word = effortWord(efforts[at].effort);
   const head = (
     <div className="menu-label gate-head">
@@ -48,7 +63,7 @@ export function Thinking({ efforts, value, onStep, onDone }: { efforts: Effort[]
   }
   const go = (i: number) => {
     const to = Math.min(n - 1, Math.max(0, i));
-    if (to !== chosen) onStep(efforts[to].effort);
+    if (to !== chosen && efforts[to]) onStep(efforts[to].effort);
   };
   const hold = (i: number | null) => {
     heldRef.current = i;
@@ -89,6 +104,7 @@ export function Thinking({ efforts, value, onStep, onDone }: { efforts: Effort[]
         onPointerDown={(e) => {
           if (e.button !== 0) return;
           dragging.current = true;
+          pointerId.current = e.pointerId;
           row.current!.setPointerCapture?.(e.pointerId);
           row.current!.focus();
           fromPointer(e);
@@ -99,7 +115,7 @@ export function Thinking({ efforts, value, onStep, onDone }: { efforts: Effort[]
           dragging.current = false;
           const to = heldRef.current;
           hold(null);
-          if (to !== null) go(to);
+          if (to !== null && to < n) go(to);
           onDone();
         }}
         onPointerCancel={() => {

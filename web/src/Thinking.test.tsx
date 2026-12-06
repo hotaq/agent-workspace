@@ -153,3 +153,22 @@ describe("the Thinking slider", () => {
     expect([steps, done]).toEqual([[], 0]);
   });
 });
+
+describe("a list of efforts that changes under a press (Tester, #107 round 2)", () => {
+  test("the press is over: nothing is picked, the mark is read from the new list only, and a late release picks nothing", async () => {
+    await show(E5, "medium");
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ left: 100, width: 222, top: 0, right: 322, bottom: 32, height: 32, x: 100, y: 0, toJSON() {} });
+    const release = vi.fn();
+    vi.spyOn(HTMLElement.prototype, "setPointerCapture").mockImplementation(() => {});
+    vi.spyOn(HTMLElement.prototype, "releasePointerCapture").mockImplementation(release);
+    await pointer("pointerdown", 100 + 11 + 150); // the 4th step of five
+    expect(slider().getAttribute("aria-valuetext")).toBe("High");
+    await act(async () => root.render(<Thinking efforts={E5.slice(0, 2)} value="low" onStep={(e) => steps.push(e)} onDone={() => done++} />)); // the list of this model shrank
+    expect([slider().getAttribute("aria-valuetext"), release.mock.calls.length, steps]).toEqual(["Low", 1, []]);
+    await pointer("pointerup", 0);
+    expect(steps).toEqual([]);
+    // even before the effect ran, nothing past the end is read
+    await act(async () => root.render(<Thinking efforts={E5.slice(0, 1)} value="low" onStep={(e) => steps.push(e)} onDone={() => done++} />));
+    expect($(".gate-v")!.textContent).toBe("Minimal");
+  });
+});

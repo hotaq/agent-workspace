@@ -437,6 +437,8 @@ describe("no list, or a list that failed", () => {
     await again(true);
     expect(tauri.count("models_list")).toBe(2);
     await tauri.resolve("models_list", { models: MODELS });
+    expect(picker()!.getAttribute("aria-disabled")).toBe("true"); // the list is back, the chat's values are not yet
+    await tauri.resolveAll("chat_model", { pick: null, inUse: { model: "fake-alpha", effort: "high" } });
     expect(picker()!.getAttribute("aria-disabled")).toBeNull();
     await again(false);
     await act(async () => vi.setSystemTime(Date.now() + 10 * RETRY_MS));
@@ -536,5 +538,46 @@ describe("round 2 (Tester, #107)", () => {
     expect(api.has("chat_model")).toBe(true);
     await api.resolveAll("chat_model", { pick: null, inUse: null });
     expect($("#v")!.textContent).toBe("fake-alpha/medium");
+  });
+
+  test("a list that comes back stays locked on what the thread uses until the chat's own values answer again: the label is what the next message sends (Tester, #107 round 2)", async () => {
+    await chat(MODELS, { pick: { model: "fake-beta", effort: "low" }, inUse: { model: "fake-alpha", effort: "high" } });
+    expect(label()).toBe(`${BETA.name}Low`);
+    const other = document.createElement("div");
+    document.body.append(other);
+    const root2 = createRoot(other);
+    const second = fake();
+    await act(async () => root2.render(<ChatPane api={second.api} active={false} />));
+    await second.resolve("chat_start", { chat: "d", loaded: false, turns: [], lastTurn: 0 });
+    await second.reject("models_list", "timeout"); // the list fails: Rust forgets the pick of this chat
+    await tauri.resolveAll("chat_model", { pick: null, inUse: { model: "fake-alpha", effort: "high" } });
+    expect([label(), picker()!.getAttribute("aria-disabled")]).toEqual(["fake-alphaHigh", "true"]);
+    await act(async () => vi.setSystemTime(Date.now() + RETRY_MS));
+    await again(false);
+    await again(true); // this chat gets focus: the list is asked again
+    await tauri.resolve("models_list", { models: MODELS }); // and comes back; this chat's values are on their way
+    expect([label(), picker()!.getAttribute("aria-disabled")]).toEqual(["fake-alphaHigh", "true"]); // not "Alpha" with a live picker
+    await click(picker());
+    expect(menu()).toBeNull();
+    await tauri.resolveAll("chat_model", { pick: { model: "fake-beta", effort: "low" }, inUse: { model: "fake-alpha", effort: "high" } });
+    expect([label(), picker()!.getAttribute("aria-disabled")]).toEqual([`${BETA.name}Low`, null]);
+    await act(async () => root2.unmount());
+    other.remove();
+  });
+
+  test("a text chat asks for a failed list again when a turn ends (Codex may have started again under it), and not when the list is there", async () => {
+    await chat("fail", { pick: null, inUse: { model: "fake-alpha", effort: "high" } });
+    expect(tauri.count("models_list")).toBe(1);
+    await type("go");
+    await key(box(), "Enter");
+    expect(tauri.count("models_list")).toBe(1); // not during the turn
+    await tauri.resolve("chat_send", "done");
+    expect(tauri.count("models_list")).toBe(2);
+    await tauri.resolve("models_list", { models: MODELS });
+    await tauri.resolveAll("chat_model", { pick: null, inUse: null });
+    await type("again");
+    await key(box(), "Enter");
+    await tauri.resolve("chat_send", "done");
+    expect(tauri.count("models_list")).toBe(2); // there is a list now
   });
 });

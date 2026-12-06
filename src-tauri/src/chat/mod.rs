@@ -109,6 +109,8 @@ pub struct Chats {
     opens: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// S10: starts and opens folder chats; `None` where folder chats are not available
     workspace: Option<Arc<Workspace>>,
+    /// S15 PR 2: the app's chat index, beside the chats folder (in the app data folder)
+    index: Arc<crate::store::ChatIndex>,
     /// S10: folder processes being started, so a close can stop them mid-start
     folder_starts: Mutex<Vec<std::sync::Weak<StartHandle>>>,
     /// Runs once right before a new folder chat is kept (tests: a close in that gap)
@@ -202,6 +204,8 @@ impl Chats {
 
     /// [`Chats::new`] with folder chats (S10)
     pub fn with_workspace(program: &str, folder: PathBuf, workspace: Option<Workspace>) -> Self {
+        // the index lives in the app data folder, the chats folder's parent (never inside the chats folder: Codex's)
+        let index = workspace.as_ref().map_or_else(|| Arc::new(crate::store::ChatIndex::at(folder.parent().unwrap_or(Path::new("/")))), |w| w.record().index());
         Self {
             program: program.into(),
             folder,
@@ -210,6 +214,7 @@ impl Chats {
             opening: Mutex::new(()),
             chats: Mutex::default(),
             opens: Mutex::default(),
+            index,
             workspace: workspace.map(Arc::new),
             folder_starts: Mutex::default(),
             #[cfg(test)]
@@ -303,7 +308,7 @@ impl Chats {
             }
             *slot = Slot::Starting(handle.clone());
         }
-        let started = Hub::open(&self.program, &folder, DEFAULT_TIMEOUT, &handle);
+        let started = Hub::open(&self.program, &folder, DEFAULT_TIMEOUT, &handle).map(|hub| hub.with_index(self.index.clone()));
         let mut slot = self.hub.lock().unwrap();
         let ours = matches!(&*slot, Slot::Starting(h) if Arc::ptr_eq(h, &handle));
         match started {

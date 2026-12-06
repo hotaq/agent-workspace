@@ -1,0 +1,95 @@
+//! Seatbelt policy for the unconnected Claude runtime. Never relax HOME_DENY or other accounts.
+use super::invalid;
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub(super) fn quote(path: &Path) -> io::Result<String> {
+    let text = path
+        .to_str()
+        .ok_or_else(|| invalid("non-UTF-8 sandbox path"))?;
+    if text.chars().any(|c| c.is_control()) {
+        return Err(invalid("control character in sandbox path"));
+    }
+    Ok(format!(
+        "\"{}\"",
+        text.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
+}
+
+fn resolved(path: &Path) -> io::Result<PathBuf> {
+    match std::fs::canonicalize(path) {
+        Ok(path) => Ok(path),
+        Err(e)
+            if e.kind() == io::ErrorKind::NotFound
+                && !path.exists()
+                && std::fs::symlink_metadata(path)
+                    .is_err_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
+            let parent = path.parent().ok_or_else(|| invalid("path has no parent"))?;
+            Ok(std::fs::canonicalize(parent)?.join(
+                path.file_name()
+                    .ok_or_else(|| invalid("path has no name"))?,
+            ))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) fn profile(
+    home: &Path,
+    data: &Path,
+    account: &Path,
+    binary: &Path,
+    tmp: &Path,
+) -> io::Result<String> {
+    let home = std::fs::canonicalize(home)?;
+    let data = std::fs::canonicalize(data)?;
+    let account = std::fs::canonicalize(account)?;
+    let binary = std::fs::canonicalize(binary)?;
+    let tmp = std::fs::canonicalize(tmp)?;
+    if !account.starts_with(&data)
+        || !tmp.starts_with(&account)
+        || account == data
+        || binary.starts_with(&account)
+    {
+        return Err(invalid("unsafe sandbox paths"));
+    }
+    let mut protected = vec![home.clone(), data.clone()];
+    for name in crate::workspace::HOME_DENY
+        .iter()
+        .chain(std::iter::once(&".claude.json"))
+    {
+        protected.push(resolved(&home.join(name))?);
+    }
+    let mut profile = String::from("(version 1)(allow default)");
+    for path in &protected {
+        profile.push_str(&format!(
+            "(deny file-read* file-write* (subpath {}))",
+            quote(path)?
+        ));
+    }
+    profile.push_str(&format!(
+        "(allow file-read* file-write* (subpath {}))(allow file-read* (literal {}))",
+        quote(&account)?,
+        quote(&binary)?
+    ));
+    for path in protected.iter().skip(2) {
+        if account.starts_with(path) || binary.starts_with(path) {
+            // The app data can live in ~/Library; all other paths still deny outside the chosen account/binary.
+            if path != &home.join("Library") {
+                return Err(invalid("sandbox exception overlaps HOME_DENY"));
+            }
+        } else {
+            profile.push_str(&format!(
+                "(deny file-read* file-write* (subpath {}))",
+                quote(path)?
+            ));
+        }
+    }
+    profile.push_str(&format!(
+        "(deny file-write* (subpath {}))(deny process-exec*)(allow process-exec (literal {}))",
+        quote(&data.join("runtime"))?,
+        quote(&binary)?
+    ));
+    Ok(profile)
+}

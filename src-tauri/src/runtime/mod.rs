@@ -6,6 +6,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod sandbox;
 #[cfg(test)]
 mod tests;
 
@@ -68,7 +69,7 @@ fn digest(mut file: &File) -> io::Result<String> {
 fn open_verified(path: &Path, expected: &str) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file()
@@ -85,7 +86,7 @@ fn verified_binary(data: &Path, expected: &str) -> io::Result<PathBuf> {
     let dir = private_dir(data, "runtime")?;
     let path = dir.join("claude");
     let file = open_verified(&path, expected)?;
-    if file.metadata()?.mode() & 0o777 != 0o700 {
+    if file.metadata()?.mode() & 0o777 != 0o500 {
         return Err(invalid("unsafe executable mode"));
     }
     Ok(path)
@@ -132,7 +133,7 @@ fn publish(mut input: impl Read, dir: &Path, expected: &str) -> io::Result<PathB
 
 fn publish_file(temp: &TempFile, dir: &Path, expected: &str) -> io::Result<PathBuf> {
     let verified = open_verified(&temp.0, expected)?;
-    verified.set_permissions(fs::Permissions::from_mode(0o700))?;
+    verified.set_permissions(fs::Permissions::from_mode(0o500))?;
     verified.sync_all()?;
     let destination = dir.join("claude");
     fs::rename(&temp.0, &destination)?;
@@ -248,89 +249,149 @@ fn auth_status_with_timeout(
     use std::os::fd::AsRawFd;
     use std::process::Stdio;
     use std::time::{Duration, Instant};
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (data, account, expected, timeout);
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Claude sandbox requires macOS",
+        ));
+    }
+    #[cfg(target_os = "macos")]
     let binary = verified_binary(data, expected)?;
+    #[cfg(target_os = "macos")]
     let config = account_dir(data, account)?;
-    let mut command = std::process::Command::new(binary);
-    command
-        .args(["auth", "status", "--json"])
-        .env_clear()
-        .env("CLAUDE_CONFIG_DIR", &config)
-        .current_dir(&config)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped());
-    for key in CORE_ENV {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
+    #[cfg(target_os = "macos")]
+    let temp = process_temp(&config)?;
+    #[cfg(target_os = "macos")]
+    let home = std::env::var_os("HOME").ok_or_else(|| invalid("HOME missing"))?;
+    #[cfg(target_os = "macos")]
+    let profile = sandbox::profile(Path::new(&home), data, &config, &binary, &temp.0)?;
+    #[cfg(target_os = "macos")]
+    let verified = open_verified(&binary, expected)?;
+    #[cfg(target_os = "macos")]
+    {
+        let opened = verified.metadata()?;
+        let current = fs::symlink_metadata(&binary)?;
+        if !current.is_file()
+            || opened.dev() != current.dev()
+            || opened.ino() != current.ino()
+            || opened.mode() & 0o777 != 0o500
+        {
+            return Err(invalid("runtime changed before spawn"));
+        }
+        let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
+        command
+            .args(["-p", &profile])
+            .arg(&binary)
+            .args(["auth", "status", "--json"])
+            .env_clear()
+            .env("CLAUDE_CONFIG_DIR", &config)
+            .current_dir(&config)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::piped());
+        for key in CORE_ENV {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        command.env("TMPDIR", &temp.0);
+        let mut child = command.spawn()?;
+        let result = (|| {
+            let mut stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| invalid("missing stdout"))?;
+            let flags = unsafe { libc::fcntl(stdout.as_raw_fd(), libc::F_GETFL) };
+            if flags < 0
+                || unsafe {
+                    libc::fcntl(stdout.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK)
+                } < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let deadline = Instant::now() + timeout;
+            let mut bytes = Vec::new();
+            let mut eof = false;
+            let status = loop {
+                let mut buf = [0u8; 4096];
+                loop {
+                    match stdout.read(&mut buf) {
+                        Ok(0) => {
+                            eof = true;
+                            break;
+                        }
+                        Ok(n) => {
+                            bytes.extend_from_slice(&buf[..n]);
+                            if bytes.len() > 65536 {
+                                return Err(invalid("auth status too large"));
+                            }
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                if let Some(status) = child.try_wait()?
+                    && eof
+                {
+                    break status;
+                }
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "auth status timeout",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            let value: serde_json::Value =
+                serde_json::from_slice(&bytes).map_err(|_| invalid("invalid auth status"))?;
+            let logged_in = value
+                .get("loggedIn")
+                .and_then(|v| v.as_bool())
+                .ok_or_else(|| invalid("missing auth status"))?;
+            if status.code() != Some(if logged_in { 0 } else { 1 }) {
+                return Err(invalid("auth status exit mismatch"));
+            }
+            let reported = value
+                .get("configDirectory")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| invalid("missing account directory"))?;
+            if std::fs::canonicalize(reported)? != std::fs::canonicalize(&config)? {
+                return Err(invalid("wrong account directory"));
+            }
+            Ok(AuthStatus { logged_in })
+        })();
+        let _ = child.kill();
+        let _ = child.wait();
+        result
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct ProcessTemp(PathBuf);
+#[cfg(target_os = "macos")]
+impl Drop for ProcessTemp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+#[cfg(target_os = "macos")]
+fn process_temp(account: &Path) -> io::Result<ProcessTemp> {
+    for _ in 0..100 {
+        let name = format!(
+            ".process-{}-{}",
+            std::process::id(),
+            TEMP.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = account.join(name);
+        match fs::DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => return Ok(ProcessTemp(path)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
         }
     }
-    let mut child = command.spawn()?;
-    let result = (|| {
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| invalid("missing stdout"))?;
-        let flags = unsafe { libc::fcntl(stdout.as_raw_fd(), libc::F_GETFL) };
-        if flags < 0
-            || unsafe { libc::fcntl(stdout.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) }
-                < 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        let deadline = Instant::now() + timeout;
-        let mut bytes = Vec::new();
-        let mut eof = false;
-        let status = loop {
-            let mut buf = [0u8; 4096];
-            loop {
-                match stdout.read(&mut buf) {
-                    Ok(0) => {
-                        eof = true;
-                        break;
-                    }
-                    Ok(n) => {
-                        bytes.extend_from_slice(&buf[..n]);
-                        if bytes.len() > 65536 {
-                            return Err(invalid("auth status too large"));
-                        }
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(e) => return Err(e),
-                }
-            }
-            if let Some(status) = child.try_wait()?
-                && eof
-            {
-                break status;
-            }
-            if Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "auth status timeout",
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        let value: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(|_| invalid("invalid auth status"))?;
-        let logged_in = value
-            .get("loggedIn")
-            .and_then(|v| v.as_bool())
-            .ok_or_else(|| invalid("missing auth status"))?;
-        if status.code() != Some(if logged_in { 0 } else { 1 }) {
-            return Err(invalid("auth status exit mismatch"));
-        }
-        let reported = value
-            .get("configDirectory")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid("missing account directory"))?;
-        if std::fs::canonicalize(reported)? != std::fs::canonicalize(&config)? {
-            return Err(invalid("wrong account directory"));
-        }
-        Ok(AuthStatus { logged_in })
-    })();
-    let _ = child.kill();
-    let _ = child.wait();
-    result
+    Err(invalid("cannot create process temp"))
 }

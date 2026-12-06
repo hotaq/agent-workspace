@@ -38,7 +38,7 @@ fn installs_verified_binary_and_keeps_directories_private() {
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     assert_eq!(
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
-        0o700
+        0o500
     );
     let account = account_dir(&dir.0, "account-1").unwrap();
     assert_eq!(
@@ -54,6 +54,7 @@ fn bad_hash_or_partial_file_cannot_replace_or_run_binary() {
     let path = install_bytes(&dir.0, good, &sha(good)).unwrap();
     assert!(install_bytes(&dir.0, b"partial", &sha(good)).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), good);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::write(&path, b"partial").unwrap();
     assert!(verified_binary(&dir.0, &sha(good)).is_err());
 }
@@ -70,6 +71,7 @@ fn rejects_symlinks_and_unsafe_account_names() {
     assert!(install_bytes(&dir.0, b"binary", &sha(b"binary")).is_err());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn auth_status_runs_only_verified_binary_with_its_account_environment() {
     let dir = TestDir::new();
@@ -85,6 +87,7 @@ printf called > "$CLAUDE_CONFIG_DIR/called"
     let second = auth_status_with(&dir.0, "second", &sha(fake)).unwrap();
     assert_eq!(second.logged_in, true);
     std::fs::remove_file(dir.0.join("accounts/first/called")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::write(&path, b"#!/bin/sh\ntouch called\n").unwrap();
     assert!(auth_status_with(&dir.0, "first", &sha(fake)).is_err());
     assert!(!dir.0.join("accounts/first/called").exists());
@@ -114,6 +117,7 @@ fn manifest_matches_the_pinned_installer_constants() {
     assert_eq!(manifest["binary_sha256"], BINARY_SHA);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn archive_is_verified_before_extraction_and_only_a_complete_binary_is_published() {
     let dir = TestDir::new();
@@ -158,6 +162,7 @@ fn refuses_writable_parent_and_hardlinked_binary() {
     assert!(verified_binary(&dir.0, &sha(b"fake")).is_err());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn rejects_wrong_status_shape_exit_directory_and_oversized_output() {
     let dir = TestDir::new();
@@ -173,6 +178,7 @@ fn rejects_wrong_status_shape_exit_directory_and_oversized_output() {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn auth_timeout_kills_the_fake_process() {
     let dir = TestDir::new();
@@ -188,6 +194,7 @@ fn auth_timeout_kills_the_fake_process() {
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn signed_out_status_accepts_only_exit_one_and_returns_no_extra_fields() {
     let dir = TestDir::new();
@@ -227,4 +234,48 @@ fn failed_archive_verification_keeps_prior_binary_and_cleans_temps() {
     assert!(install_archive(&runtime, &archive, &archive_hash, &sha(good)).is_err());
     assert_eq!(std::fs::read(path).unwrap(), good);
     assert_eq!(std::fs::read_dir(runtime).unwrap().count(), 1);
+}
+
+#[test]
+fn sandbox_profile_escapes_paths_and_rejects_controls() {
+    let dir = TestDir::new();
+    let strange = dir.0.join("space \"quote\\ไทย");
+    std::fs::create_dir(&strange).unwrap();
+    let quoted = sandbox::quote(&strange).unwrap();
+    assert!(quoted.contains("\\\"quote\\\\ไทย"));
+    assert!(sandbox::quote(&dir.0.join("bad\npath")).is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn sandbox_denies_home_and_other_accounts_but_allows_own_account() {
+    let dir = TestDir::new();
+    let home = dir.0.join("home");
+    let data = home.join("Library/Thoth");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mine = account_dir(&data, "mine").unwrap();
+    let other = account_dir(&data, "other").unwrap();
+    let secret = home.join(".ssh");
+    std::fs::create_dir(&secret).unwrap();
+    let secret_file = secret.join("secret");
+    let other_file = other.join("secret");
+    let my_file = mine.join("ok");
+    std::fs::write(&secret_file, "secret").unwrap();
+    std::fs::write(&other_file, "secret").unwrap();
+    std::fs::write(&my_file, "ok").unwrap();
+    let link = mine.join("escape");
+    symlink(&secret_file, &link).unwrap();
+    let profile = sandbox::profile(&home, &data, &mine, Path::new("/bin/cat"), &mine).unwrap();
+    let read = |path: &Path| {
+        std::process::Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", &profile, "/bin/cat"])
+            .arg(path)
+            .output()
+            .unwrap()
+    };
+    assert!(read(&my_file).status.success());
+    assert!(!read(&secret_file).status.success());
+    assert!(!read(&other_file).status.success());
+    assert!(!read(&link).status.success());
 }

@@ -1,6 +1,6 @@
 // S10 (docs/stories/S10-work-folder.md, mock A): what a folder chat's turn shows besides the answer — one quiet line per
 // step, the Allow / Decline card, and the line a card leaves behind — and the folder chip's words. Pure logic; the
-// components (Steps.tsx, AskCard.tsx, FolderChip.tsx) draw it, App.tsx wires it. Every text here is plain text from
+// components (Steps.tsx, AskCard.tsx, FolderChip.tsx) draw it, ChatPane.tsx wires it. Every text here is plain text from
 // Rust (escapes stripped there) and is drawn as React text, never as HTML.
 import { type ChatRow } from "../chat/chat.ts";
 import { T } from "../../copy/strings.ts";

@@ -1,9 +1,9 @@
 // S10 PR 3 logic tests: a folder chat's steps, the Allow / Decline card and the folder chip (folder.ts, Steps.tsx,
-// AskCard.tsx, FolderChip.tsx, their wiring in App.tsx and Chats.tsx). A fake Tauri stands in for Rust; never Codex.
+// AskCard.tsx, FolderChip.tsx, their wiring in ChatPane.tsx and Chats.tsx). A fake Tauri stands in for Rust; never Codex.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { ChatPane } from "./App.tsx";
+import { ChatPane } from "./ChatPane.tsx";
 import { MCP_RECHECKS, MCP_RECHECK_MS } from "../features/folder/McpChip.tsx";
 import { scopedApi } from "./Chats.tsx";
 import { type Api } from "../features/chat/chat.ts";

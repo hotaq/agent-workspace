@@ -49,7 +49,7 @@ describe("English copy (S9)", () => {
   });
 
   test("no screen word is typed in the components: they read copy.ts", () => {
-    for (const f of ["../app/App.tsx", "../app/Chats.tsx", "../ui/Copy.tsx", "../ui/markdown.tsx", "../features/chats/search.ts", "../features/chat/chat.ts"]) {
+    for (const f of ["../app/ChatPane.tsx", "../app/Chats.tsx", "../ui/Copy.tsx", "../ui/markdown.tsx", "../features/chats/search.ts", "../features/chat/chat.ts"]) {
       const code = read(f).replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, ""); // comments may name a word
       expect(THAI.test(code), f).toBe(false);
     }

@@ -1,9 +1,9 @@
 // S14: the model and thinking picker: the rules of modelpick.ts and the picker in the chat's text box (ModelPicker.tsx,
-// Thinking.tsx, App.tsx), with a fake Tauri for Rust; never Codex. Sample model names only.
+// Thinking.tsx, ChatPane.tsx), with a fake Tauri for Rust; never Codex. Sample model names only.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { ChatPane } from "../../app/App.tsx";
+import { ChatPane } from "../../app/ChatPane.tsx";
 import { type Api } from "../chat/chat.ts";
 import { T } from "../../copy/strings.ts";
 import { type Model, RETRY_MS, effortFor, effortWord, pickView, readModels, readPick, resetModelList, shownPick, startEffort, useModelPick } from "./modelpick.ts";

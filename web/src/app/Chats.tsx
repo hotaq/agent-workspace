@@ -4,7 +4,7 @@
 // no hook reads which chat is open (only drawing and focus do), see "Screen state" in docs/stories/S8-saved-chats.md.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { ChatPane, type Phase } from "./App.tsx";
+import { ChatPane, type Phase } from "./ChatPane.tsx";
 import { ManagedChatRow, archivedChats, type EditChat } from "../features/chats/ManageChat.tsx";
 import { Chevron, Glyph } from "../ui/icons.tsx";
 import { MemoryPage, orderedMemoryApi } from "../features/memory/MemoryPage.tsx";

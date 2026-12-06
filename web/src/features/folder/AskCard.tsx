@@ -1,5 +1,5 @@
 // S10 mock A: the Allow / Decline card in the chat. The raw request first; Codex's reason only as a quote.
-// Decline is the default: first, focused when the card comes (unless you are typing in the box), and Esc (App.tsx).
+// Decline is the default: first, focused when the card comes (unless you are typing in the box), and Esc (ChatPane.tsx).
 // Split with UX/UI: props, ARIA, labels, button order, focus and data-* are the logic's; the look and `.ico` are UX/UI's.
 import { useEffect, useId, useRef } from "react";
 import { T } from "../../copy/strings.ts";

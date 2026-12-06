@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import { ChatPane as App } from "./App.tsx";
+import { ChatPane as App } from "./ChatPane.tsx";
 import { type Api, type Seg, type BoxState, PIECE, emptyBox, putBack, edited, queueLines, waitingText, startingText, restartingText, errorCopy, paragraphs, addPiece, applyParts, answerParts, answerText, joinBack } from "../features/chat/chat.ts";
 import { T } from "../copy/strings.ts";
 import { COPY_MS } from "../ui/Copy.tsx";
@@ -608,12 +608,12 @@ describe("helpers and style rules", () => {
 
   test("colors, fonts and sizes live only in tokens.css (a theme changes one file)", () => {
     const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
-    for (const f of ["../styles/app.css", "./App.tsx", "../ui/Brand.tsx", "../ui/icons.tsx", "../features/folder/Steps.tsx", "../features/folder/AskCard.tsx", "../features/memory/SuggestCard.tsx", "../features/chat/ContextRing.tsx", "../features/folder/FolderChip.tsx"]) {
+    for (const f of ["../styles/app.css", "./ChatPane.tsx", "../ui/Brand.tsx", "../ui/icons.tsx", "../features/folder/Steps.tsx", "../features/folder/AskCard.tsx", "../features/memory/SuggestCard.tsx", "../features/chat/ContextRing.tsx", "../features/folder/FolderChip.tsx"]) {
       const src = read(f);
       expect(src, f).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
       expect(src, f).not.toMatch(/Noto|Oswald|Plex|system-ui|sans-serif/);
     }
-    expect(read("./App.tsx")).not.toMatch(/dangerouslySetInnerHTML|innerHTML|outerHTML|insertAdjacentHTML/);
+    expect(read("./ChatPane.tsx")).not.toMatch(/dangerouslySetInnerHTML|innerHTML|outerHTML|insertAdjacentHTML/);
     expect(read("../styles/tokens.css")).toMatch(/--font-text: "Noto Sans Thai", system-ui, sans-serif;/);
     expect(read("../styles/tokens.css")).toMatch(/--font-display: "Oswald", "Noto Sans Thai Title", "Noto Sans Thai", sans-serif;/);
     expect(read("../styles/tokens.css")).toMatch(/--font-label: "Oswald", "Noto Sans Thai Label", "Noto Sans Thai", sans-serif;/);
@@ -642,7 +642,7 @@ describe("helpers and style rules", () => {
     expect(rule(".act:disabled"), ".act:disabled").toMatch(/background: transparent;.*color: var\(--ink-2\);.*box-shadow: inset 0 0 0 1px var\(--edge\)/);
     expect(rule(".send:disabled"), ".send:disabled").toMatch(/background: var\(--soft\);.*color: var\(--ink-2\);/);
     expect(rule(".btn")).toMatch(/width: var\(--round\);.*height: var\(--round\);.*border-radius: var\(--r-round\);/);
-    expect(read("./App.tsx")).toMatch(/<rect x="5" y="5" width="8" height="8" rx="1.5"/);
+    expect(read("./ChatPane.tsx")).toMatch(/<rect x="5" y="5" width="8" height="8" rx="1.5"/);
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\*::after \{ animation: none !important; \}/); // the steps' spinner stops (the context ring never moves)
   });
 });

@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import { ChatPane as App } from "../../app/App.tsx";
+import { ChatPane as App } from "../../app/ChatPane.tsx";
 import { type Api } from "./chat.ts";
 import { T } from "../../copy/strings.ts";
 import { CONTEXT, HIGH, contextOf, isHigh, percent, tokens } from "./ContextRing.tsx";

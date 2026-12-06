@@ -177,7 +177,9 @@ fn a_half_written_temp_file_never_changes_the_index_and_is_swept() {
     assert_eq!(chats(&i), [id(1), id(2)]);
     assert!(!half.exists(), "swept by the next write");
     // a staged replacement that is never published (the request it waited for failed, or the app stopped) changes nothing
-    let staged = i.stage(&[Entry::codex_text(&id(9))]).unwrap();
+    let lock = i.lock().unwrap();
+    let staged = i.stage(&lock, &[Entry::codex_text(&id(9))]).unwrap();
+    drop(lock);
     assert!(staged.exists());
     assert_eq!(chats(&t.index()), [id(1), id(2)]);
     std::fs::remove_file(staged).unwrap();
@@ -278,7 +280,8 @@ fn a_full_file_drops_what_a_list_can_bring_back_first_and_is_never_written_too_b
     assert!(i.get(&oldest).unwrap().is_none() && i.get(&id(500_003)).unwrap().is_some());
     assert!(std::fs::metadata(t.file()).unwrap().len() <= MAX_BYTES as u64);
     // a file that could not be read back is never written at all
-    assert!(i.stage(&vec![Entry::codex_folder(&id(1), &long); 2_500]).is_err());
+    let lock = i.lock().unwrap();
+    assert!(i.stage(&lock, &vec![Entry::codex_folder(&id(1), &long); 2_500]).is_err());
 }
 
 // ---- migration of the S10 record ----
@@ -364,4 +367,123 @@ fn a_record_that_is_not_exactly_as_the_app_wrote_it_is_refused_and_nothing_is_lo
     t.index().put(Entry::codex_text(&id(1))).unwrap();
     legacy(&t, "not json");
     assert_eq!(chats(&t.index()), [id(1)]);
+}
+
+// ---- Security #117 round 1: what is read, what is written, and which chat a view may change ----
+
+#[test]
+fn a_file_that_is_not_one_plain_private_file_of_this_user_is_never_read() {
+    let t = Tmp::new();
+    let i = t.index();
+    i.put(Entry::codex_text(&id(1))).unwrap();
+    let file = t.file();
+    // a second hard link to it: anyone who can reach the other name can change what is read
+    std::fs::hard_link(&file, t.0.join("other-name")).unwrap();
+    assert!(matches!(i.all(), Err(CodexError::UnsafeFolder(_))), "two names");
+    assert!(i.put(Entry::codex_text(&id(2))).is_err(), "nothing is written beside it either");
+    std::fs::remove_file(t.0.join("other-name")).unwrap();
+    assert_eq!(chats(&i), [id(1)]);
+    // a file larger than the limit is refused without being read whole; a link and a pipe are no file
+    let big = "x".repeat(MAX_BYTES + 1);
+    std::fs::remove_file(&file).unwrap();
+    write_private(&file, &big);
+    assert!(i.all().is_err());
+    std::fs::remove_file(&file).unwrap();
+    let fifo = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+    // SAFETY: a valid NUL-ended path
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    assert!(i.all().is_err(), "a pipe is no file (and reading it would wait for ever)");
+    std::fs::remove_file(&file).unwrap();
+    // the legacy record gets the same care
+    let t2 = Tmp::new();
+    let record = legacy(&t2, r#"{"version": 1, "chats": []}"#);
+    std::fs::hard_link(&record, t2.0.join("elsewhere")).unwrap();
+    assert!(t2.index().all().is_err() && !t2.file().exists());
+}
+
+#[test]
+fn nothing_is_written_if_the_index_folder_was_swapped_while_the_lock_was_held() {
+    let t = Tmp::new();
+    let i = t.index();
+    i.put(Entry::codex_text(&id(1))).unwrap();
+    let lock = i.lock().unwrap();
+    // another folder (private, this user's) takes the place of the one the lock is on
+    let moved = t.0.join("moved");
+    std::fs::rename(t.0.join("chat-index"), &moved).unwrap();
+    std::fs::create_dir(t.0.join("chat-index")).unwrap();
+    std::fs::set_permissions(t.0.join("chat-index"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(i.stage(&lock, &[Entry::codex_text(&id(9))]).is_err());
+    assert_eq!(std::fs::read_dir(t.0.join("chat-index")).unwrap().count(), 0, "nothing in the new folder");
+    assert_eq!(std::fs::read_dir(&moved).unwrap().count(), 1, "nothing but the index in the old one");
+    // the same for a link put in its place
+    std::fs::remove_dir(t.0.join("chat-index")).unwrap();
+    symlink(&moved, t.0.join("chat-index")).unwrap();
+    assert!(i.stage(&lock, &[Entry::codex_text(&id(9))]).is_err());
+    assert!(i.commit(&lock, &moved.join("chats.json.1.tmp")).is_err());
+    drop(lock);
+    assert!(i.all().is_err(), "a link is never the folder");
+}
+
+#[test]
+fn the_index_folder_must_sit_in_a_folder_no_one_else_can_write_to() {
+    let t = Tmp::new();
+    let data = t.0.join("data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o775)).unwrap();
+    let i = ChatIndex::at(&data);
+    assert!(matches!(i.all(), Err(CodexError::UnsafeFolder(_))), "group can write");
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o757)).unwrap();
+    assert!(i.put(Entry::codex_text(&id(1))).is_err(), "everyone can write");
+    assert!(!data.join("chat-index").exists(), "nothing made there");
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+    i.put(Entry::codex_text(&id(1))).unwrap();
+}
+
+#[test]
+fn an_entry_that_could_not_be_read_back_is_never_written() {
+    use std::os::unix::ffi::OsStrExt;
+    let t = Tmp::new();
+    let i = t.index();
+    i.put(Entry::codex_text(&id(1))).unwrap();
+    let before = std::fs::read(t.file()).unwrap();
+    let ok = Entry::codex_text(&id(2));
+    let bad = [
+        Entry { chat: "not-an-id".into(), native: "not-an-id".into(), ..ok.clone() },
+        Entry { native: id(3), ..ok.clone() }, // a Codex chat is its thread
+        Entry { engine: EngineId::Claude, native: "a/b".into(), ..ok.clone() },
+        Entry { engine: EngineId::Claude, native: String::new(), ..ok.clone() },
+        Entry { engine: EngineId::Claude, native: "x".repeat(129), ..ok.clone() },
+        Entry { folder: Some(PathBuf::from("relative")), ..ok.clone() },
+        Entry { folder: Some(PathBuf::from(std::ffi::OsStr::from_bytes(b"/not-utf8-\xff"))), ..ok.clone() },
+    ];
+    for entry in &bad {
+        assert!(!entry.valid(), "{entry:?}");
+        assert!(i.put(entry.clone()).is_err(), "{entry:?}");
+        assert!(i.observe(&[ok.clone(), entry.clone()]).is_err(), "none of a group with a bad one: {entry:?}");
+        assert_eq!(std::fs::read(t.file()).unwrap(), before, "{entry:?}");
+    }
+    assert!(ok.valid() && Entry::codex_folder(&id(3), Path::new("/w")).valid());
+    assert!(Entry { engine: EngineId::Claude, native: "sess_01-AbC.x".into(), ..ok }.valid());
+}
+
+#[test]
+fn a_record_near_the_limit_still_moves_in_with_the_oldest_chats_trimmed() {
+    let t = Tmp::new();
+    let long = format!("/{}", "x".repeat(4000));
+    // as many chats as the OLD record could hold: the index's longer entries (engine, native) do not fit them all
+    let one = |n: usize| format!(r#"{{"thread": "{}", "folder": "{long}"}}"#, id(n));
+    let mut n = 0;
+    let mut size = 30;
+    while size + one(n).len() + 2 < MAX_BYTES {
+        size += one(n).len() + 2;
+        n += 1;
+    }
+    let record = format!(r#"{{"version": 1, "chats": [{}]}}"#, (0..n).map(one).collect::<Vec<_>>().join(", "));
+    assert!(record.len() <= MAX_BYTES);
+    let file = legacy(&t, &record);
+    let got = t.index().all().unwrap();
+    assert!(!got.is_empty() && got.len() < n && got.len() + 40 > n, "a few of the oldest went: {} of {n}", got.len());
+    assert_eq!(got.last().unwrap().chat, id(n - 1), "the newest stays");
+    assert!(std::fs::metadata(t.file()).unwrap().len() <= MAX_BYTES as u64);
+    assert_eq!(std::fs::read_to_string(file).unwrap(), record, "the old record is as it was");
 }

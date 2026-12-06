@@ -51,12 +51,12 @@ impl FolderRecord {
     }
 
     pub fn remove(&self, thread: &str) -> Result<(), CodexError> {
-        self.index.remove(thread)
+        self.index.remove_folder(thread)
     }
 
     /// Prepare the private replacement before asking Codex. Failed RPCs leave
     /// the original record in place. The final rename publishes the change.
     pub(crate) fn change_after(&self, thread: &str, archived: Option<bool>, change: impl FnOnce() -> Result<(), CodexError>) -> Result<(), CodexError> {
-        self.index.change_after(thread, archived, change)
+        self.index.change_folder_after(thread, archived, change)
     }
 }

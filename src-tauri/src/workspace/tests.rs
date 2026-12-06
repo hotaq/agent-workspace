@@ -672,6 +672,15 @@ fn the_record_sees_only_folder_chats_of_the_index() {
     assert_eq!(r.chats().unwrap(), vec![]);
     assert_eq!(r.location(folder).unwrap(), Some((root.project(), true)));
     assert_eq!(r.index().all().unwrap().len(), 2, "the text chat stayed");
+    // the view never removes or changes a text chat (decided under the index's lock), whatever calls it
+    let before = std::fs::read(root.0.join("data/chat-index/chats.json")).unwrap();
+    assert_eq!(r.remove(text), Err(CodexError::NotOurs));
+    assert_eq!(r.change_after(text, Some(true), || panic!("Codex must not be asked about a chat that is not a folder chat")), Err(CodexError::NotOurs));
+    assert_eq!(r.change_after(text, None, || panic!("never")), Err(CodexError::NotOurs));
+    assert_eq!(std::fs::read(root.0.join("data/chat-index/chats.json")).unwrap(), before, "the file is as it was");
+    assert_eq!(r.remove("01a23c62-33c1-7d61-99f5-20e3981d2099"), Ok(()), "a chat that is not there: nothing to do");
+    r.remove(folder).unwrap();
+    assert_eq!(r.index().all().unwrap().len(), 1);
 }
 
 // ---- with the fake folder app-server (tests/fake-codex-folder.py) ----

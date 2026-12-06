@@ -53,6 +53,15 @@ impl Entry {
         Self { folder: Some(folder.to_owned()), ..Self::codex_text(thread) }
     }
 
+    /// The invariants every entry in the file has (the same ones [`Entry::read`] checks), so one bad caller can never
+    /// make the whole file unreadable
+    pub fn valid(&self) -> bool {
+        valid_id(&self.chat)
+            && native_ok(&self.native)
+            && (self.engine != EngineId::Codex || self.native == self.chat)
+            && self.folder.as_ref().is_none_or(|f| f.to_str().is_some_and(|f| f.starts_with('/')))
+    }
+
     /// What a Codex list can bring back, so it is the first to go when the file is full
     fn restorable(&self) -> bool {
         self.engine == EngineId::Codex && self.folder.is_none()
@@ -123,12 +132,16 @@ impl ChatIndex {
         Self::unsafe_at(&self.file)
     }
 
-    /// The index's folder: made (0700) if missing; it must be a real folder of this user's that no one else can use
+    /// The index's folder: made (0700) if missing; it must be a real folder of this user's that no one else can use,
+    /// in a folder no one else can write to
     fn private_dir(&self) -> Result<(), CodexError> {
         use std::os::unix::fs::DirBuilderExt;
         let bad = || Self::unsafe_at(&self.dir);
         if let Some(parent) = self.dir.parent() {
             std::fs::create_dir_all(parent).map_err(|_| bad())?;
+            if !std::fs::metadata(parent).is_ok_and(|m| m.is_dir() && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o022 == 0) {
+                return Err(bad()); // anyone who can write there could swap the index's folder
+            }
         }
         match std::fs::DirBuilder::new().mode(0o700).create(&self.dir) {
             Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(bad()),
@@ -137,22 +150,39 @@ impl ChatIndex {
         private_dir_ok(&self.dir).then_some(()).ok_or_else(bad)
     }
 
-    /// The exclusive lock of the index, held until it is dropped: `flock` on the private folder itself
+    /// The exclusive lock of the index, held until it is dropped: `flock` on the private folder itself, opened without
+    /// following a link and checked on the descriptor it locks
     fn lock(&self) -> Result<Lock, CodexError> {
         use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
         self.private_dir()?;
-        let dir = std::fs::File::open(&self.dir).map_err(|_| Self::unsafe_at(&self.dir))?;
+        let bad = || Self::unsafe_at(&self.dir);
+        let dir = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(&self.dir).map_err(|_| bad())?;
+        let meta = dir.metadata().map_err(|_| bad())?;
+        if !dir_meta_ok(&meta) {
+            return Err(bad());
+        }
         // SAFETY: a valid open descriptor and a constant operation
         if unsafe { libc::flock(dir.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(Self::unsafe_at(&self.dir));
+            return Err(bad());
         }
-        Ok(Lock(dir))
+        Ok(Lock { _dir: dir, id: (std::os::unix::fs::MetadataExt::dev(&meta), std::os::unix::fs::MetadataExt::ino(&meta)) })
+    }
+
+    /// The folder this lock holds is still the one at the index's path (nothing swapped it for another folder or a link
+    /// since the lock was taken): a file is written there only if so
+    fn held(&self, lock: &Lock) -> Result<(), CodexError> {
+        use std::os::unix::fs::MetadataExt;
+        match std::fs::symlink_metadata(&self.dir) {
+            Ok(m) if m.file_type().is_dir() && (m.dev(), m.ino()) == lock.id && dir_meta_ok(&m) => Ok(()),
+            _ => Err(Self::unsafe_at(&self.dir)),
+        }
     }
 
     /// Every chat, oldest first. The caller holds the lock.
-    fn read(&self) -> Result<Vec<Entry>, CodexError> {
+    fn read(&self, lock: &Lock) -> Result<Vec<Entry>, CodexError> {
         let Some(text) = read_private(&self.file, MAX_BYTES).map_err(|_| self.unsafe_file())? else {
-            return self.import();
+            return self.import(lock);
         };
         let doc: Value = serde_json::from_str(&text).map_err(|_| self.unsafe_file())?;
         if doc["version"] != 1 || doc.as_object().is_none_or(|o| o.len() != 2) {
@@ -171,7 +201,7 @@ impl ChatIndex {
 
     /// No index yet: the S10 record's folder chats (as strictly read as it always was), written as the first index.
     /// No record: empty, and nothing is written until the first change.
-    fn import(&self) -> Result<Vec<Entry>, CodexError> {
+    fn import(&self, lock: &Lock) -> Result<Vec<Entry>, CodexError> {
         let bad = || Self::unsafe_at(&self.legacy);
         let Some(parent) = self.legacy.parent() else { return Ok(vec![]) };
         match std::fs::symlink_metadata(parent) {
@@ -198,7 +228,8 @@ impl ChatIndex {
         entries.reverse();
         entries.retain(|e| seen.insert(e.chat.clone()));
         entries.reverse();
-        self.commit(&self.stage(&entries)?)?;
+        Self::trim(&mut entries); // the new keys make an entry longer: a record near the limit still moves in
+        self.commit(lock, &self.stage(lock, &entries)?)?;
         Ok(entries)
     }
 
@@ -221,16 +252,17 @@ impl ChatIndex {
 
     /// Writes `entries` to a private temp file, ready for [`ChatIndex::commit`]. Left-over temp files of an app that
     /// stopped half way are removed first (the lock is ours, so none is in use).
-    fn stage(&self, entries: &[Entry]) -> Result<PathBuf, CodexError> {
+    fn stage(&self, lock: &Lock, entries: &[Entry]) -> Result<PathBuf, CodexError> {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let text = doc(entries);
         if text.len() > MAX_BYTES {
             return Err(self.unsafe_file()); // never written: it could not be read back
         }
+        self.held(lock)?;
         self.sweep();
         let tmp = self.file.with_extension(format!("json.{}.tmp", std::process::id()));
-        let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|_| self.unsafe_file())?;
+        let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp).map_err(|_| self.unsafe_file())?;
         if out.write_all(text.as_bytes()).and_then(|_| out.sync_all()).is_err() {
             let _ = std::fs::remove_file(&tmp);
             return Err(self.unsafe_file());
@@ -250,8 +282,8 @@ impl ChatIndex {
     }
 
     /// The atomic step: the staged file replaces the index
-    fn commit(&self, tmp: &Path) -> Result<(), CodexError> {
-        if std::fs::rename(tmp, &self.file).is_err() {
+    fn commit(&self, lock: &Lock, tmp: &Path) -> Result<(), CodexError> {
+        if self.held(lock).is_err() || std::fs::rename(tmp, &self.file).is_err() {
             let _ = std::fs::remove_file(tmp);
             return Err(self.unsafe_file());
         }
@@ -263,19 +295,19 @@ impl ChatIndex {
 
     /// Changes the chats under the lock: `change` edits the list (oldest first) and says whether it did
     fn edit(&self, change: impl FnOnce(&mut Vec<Entry>) -> bool) -> Result<(), CodexError> {
-        let _lock = self.lock()?;
-        let mut entries = self.read()?;
+        let lock = self.lock()?;
+        let mut entries = self.read(&lock)?;
         if change(&mut entries) {
             Self::trim(&mut entries);
-            self.commit(&self.stage(&entries)?)?;
+            self.commit(&lock, &self.stage(&lock, &entries)?)?;
         }
         Ok(())
     }
 
     /// Every chat, oldest first
     pub fn all(&self) -> Result<Vec<Entry>, CodexError> {
-        let _lock = self.lock()?;
-        self.read()
+        let lock = self.lock()?;
+        self.read(&lock)
     }
 
     pub fn get(&self, chat: &str) -> Result<Option<Entry>, CodexError> {
@@ -284,6 +316,9 @@ impl ChatIndex {
 
     /// The chat as the newest (an existing one moves to the end)
     pub fn put(&self, entry: Entry) -> Result<(), CodexError> {
+        if !entry.valid() {
+            return Err(CodexError::Protocol("a chat that cannot be kept in the index"));
+        }
         self.edit(|all| {
             all.retain(|e| e.chat != entry.chat);
             all.push(entry);
@@ -294,6 +329,9 @@ impl ChatIndex {
     /// Chats an engine says it has: each one not here is added (newest last), and a text chat's archived flag follows the
     /// engine. Nothing else changes, nothing is reordered, and nothing is written when nothing changed.
     pub fn observe(&self, seen: &[Entry]) -> Result<(), CodexError> {
+        if !seen.iter().all(Entry::valid) {
+            return Err(CodexError::Protocol("a chat that cannot be kept in the index")); // none of them is kept
+        }
         self.edit(|all| {
             let mut changed = false;
             for s in seen {
@@ -325,48 +363,88 @@ impl ChatIndex {
         })
     }
 
+    /// [`ChatIndex::remove`] for a folder chat only: a text chat of that id is left alone (`NotOurs`)
+    pub fn remove_folder(&self, chat: &str) -> Result<(), CodexError> {
+        let mut text = false;
+        self.edit(|all| {
+            text = all.iter().any(|e| e.chat == chat && e.folder.is_none());
+            let before = all.len();
+            if !text {
+                all.retain(|e| e.chat != chat);
+            }
+            all.len() != before
+        })?;
+        if text { Err(CodexError::NotOurs) } else { Ok(()) }
+    }
+
     /// A change of `chat` that Codex must accept first (`archived`: the new state, or none to forget the chat): the
     /// replacement is staged before `change` runs and published only if it succeeds, so a failed request leaves the
     /// index as it was. Holds the lock meanwhile; `change` must not use the index.
     pub fn change_after(&self, chat: &str, archived: Option<bool>, change: impl FnOnce() -> Result<(), CodexError>) -> Result<(), CodexError> {
-        let _lock = self.lock()?;
-        let mut entries = self.read()?;
-        let at = entries.iter().position(|e| e.chat == chat).ok_or(CodexError::NotOurs)?;
+        self.change_after_in(chat, false, archived, change)
+    }
+
+    /// [`ChatIndex::change_after`] for a folder chat only: a text chat of that id is `NotOurs`, decided under the lock
+    pub fn change_folder_after(&self, chat: &str, archived: Option<bool>, change: impl FnOnce() -> Result<(), CodexError>) -> Result<(), CodexError> {
+        self.change_after_in(chat, true, archived, change)
+    }
+
+    fn change_after_in(&self, chat: &str, folder_only: bool, archived: Option<bool>, change: impl FnOnce() -> Result<(), CodexError>) -> Result<(), CodexError> {
+        let lock = self.lock()?;
+        let mut entries = self.read(&lock)?;
+        let at = entries.iter().position(|e| e.chat == chat && (!folder_only || e.folder.is_some())).ok_or(CodexError::NotOurs)?;
         match archived {
             Some(value) => entries[at].archived = value,
             None => {
                 entries.remove(at);
             }
         }
-        let tmp = self.stage(&entries)?;
+        let tmp = self.stage(&lock, &entries)?;
         if let Err(e) = change() {
             let _ = std::fs::remove_file(tmp);
             return Err(e);
         }
-        self.commit(&tmp).map_err(|_| CodexError::RecordUpdate)
+        self.commit(&lock, &tmp).map_err(|_| CodexError::RecordUpdate)
     }
 }
 
-struct Lock(#[allow(dead_code)] std::fs::File);
+/// The held lock: the folder's descriptor (closing it unlocks) and which folder it is
+struct Lock {
+    _dir: std::fs::File,
+    id: (u64, u64),
+}
+
+/// What makes a folder private: a folder (never a link), this user's, 0700
+fn dir_meta_ok(m: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    m.file_type().is_dir() && m.permissions().mode() & 0o777 == 0o700 && m.uid() == crate::codex::user_id()
+}
 
 /// A real folder of this user's that no one else can use
 fn private_dir_ok(dir: &Path) -> bool {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_dir() && m.permissions().mode() & 0o777 == 0o700 && m.uid() == crate::codex::user_id())
+    std::fs::symlink_metadata(dir).is_ok_and(|m| dir_meta_ok(&m))
 }
 
-/// A private file's text: `Ok(None)` when there is no such file; an error when it is a link, not this user's, open to
-/// others, too big, or unreadable
+/// A private file's text: `Ok(None)` when there is no such file; an error when it is a link, not a plain file of this
+/// user's, open to others, linked from anywhere else, too big, or unreadable. It is opened without following a link
+/// and checked on the descriptor it is read from (nothing can be swapped in between), and never read past `max`.
 fn read_private(file: &Path, max: usize) -> Result<Option<String>, ()> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let meta = match std::fs::symlink_metadata(file) {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    let mut f = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(file) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         other => other.map_err(drop)?,
     };
-    if !meta.file_type().is_file() || meta.permissions().mode() & 0o077 != 0 || meta.uid() != crate::codex::user_id() || meta.len() > max as u64 {
+    let meta = f.metadata().map_err(drop)?;
+    if !meta.file_type().is_file() || meta.permissions().mode() & 0o077 != 0 || meta.uid() != crate::codex::user_id() || meta.nlink() != 1 || meta.len() > max as u64 {
         return Err(());
     }
-    std::fs::read_to_string(file).map(Some).map_err(drop)
+    let mut text = String::new();
+    f.by_ref().take(max as u64 + 1).read_to_string(&mut text).map_err(drop)?;
+    if text.len() > max {
+        return Err(()); // grew while it was read
+    }
+    Ok(Some(text))
 }
 
 #[cfg(test)]

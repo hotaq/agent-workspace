@@ -283,12 +283,11 @@ impl Session for ClaudeSession {
         if self.closed.load(Ordering::SeqCst) {
             return false;
         }
-        let alive = self
-            .live
-            .lock()
-            .unwrap()
-            .as_mut()
-            .is_some_and(|l| l.transport.alive());
+        let alive = match self.live.try_lock() {
+            Ok(mut live) => live.as_mut().is_some_and(|l| l.transport.alive()),
+            Err(std::sync::TryLockError::WouldBlock) => return true,
+            Err(std::sync::TryLockError::Poisoned(_)) => false,
+        };
         if !alive {
             self.close();
         }
@@ -477,6 +476,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(session.closed.load(Ordering::SeqCst));
+        assert!(session.live.lock().unwrap().is_none());
         assert_eq!(
             session
                 .send_turn_dyn(3, "again", Duration::from_secs(1), &mut |_| {})
@@ -484,6 +484,44 @@ mod tests {
             CodexError::ContextLost
         );
     }
+    #[test]
+    fn stop_ends_the_session_without_respawn() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        let session = fake_session("missing", Duration::from_secs(10));
+        let running = Arc::clone(&session);
+        let worker = std::thread::spawn(move || {
+            running.send_turn_dyn(1, "first", Duration::from_secs(5), &mut |_| {})
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !session.running() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(session.running());
+        session.stop();
+        assert_eq!(worker.join().unwrap().unwrap_err(), CodexError::Stopped);
+        assert_eq!(
+            session
+                .send_turn_dyn(2, "again", Duration::from_secs(1), &mut |_| {})
+                .unwrap_err(),
+            CodexError::ContextLost
+        );
+    }
+
+    #[test]
+    fn engine_close_ends_every_session() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        let one = fake_session("ok", Duration::from_secs(10));
+        let two = fake_session("ok", Duration::from_secs(10));
+        let engine = ClaudeEngine::new(PathBuf::new(), "test".into(), "model-a".into());
+        engine
+            .sessions
+            .lock()
+            .unwrap()
+            .extend([Arc::downgrade(&one), Arc::downgrade(&two)]);
+        engine.close();
+        assert!(!one.alive() && !two.alive());
+    }
+
     #[test]
     fn process_cap_is_three() {
         let _lock = TEST_LOCK.lock().unwrap();

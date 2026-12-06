@@ -317,6 +317,83 @@ mod tests {
             );
         }
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fake_native_binary_runs_through_verified_runtime_and_sandbox() {
+        use sha2::{Digest, Sha256};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "claude-sandbox-fixture-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let source = root.join("fake.c");
+        let binary = root.join("fake");
+        std::fs::write(&source, r#"
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  int safe=0, tools=0, mcp=0, settings=0, quiet=0; char cwd[4096], line[131072];
+  for(int i=1;i<argc;i++) {
+    if(!strcmp(argv[i],"--safe-mode")) safe=1;
+    if(!strcmp(argv[i],"--strict-mcp-config")) mcp=1;
+    if(!strcmp(argv[i],"--tools") && i+1<argc && !strcmp(argv[i+1],"")) tools=1;
+    if(!strcmp(argv[i],"--setting-sources") && i+1<argc && !strcmp(argv[i+1],"")) settings=1;
+    if(!strcmp(argv[i],"--permission-prompts") && i+1<argc && !strcmp(argv[i+1],"none")) quiet=1;
+  }
+  if(!safe || !tools || !mcp || !settings || !quiet || !getcwd(cwd,sizeof(cwd)) || !fgets(line,sizeof(line),stdin)) return 1;
+  puts("{\"type\":\"control_response\",\"response\":{\"request_id\":\"init\",\"subtype\":\"success\"}}"); fflush(stdout);
+  for(int turn=1; fgets(line,sizeof(line),stdin); turn++) {
+    if(turn==1) printf("{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"model-a\",\"session_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"cwd\":\"%s\",\"tools\":[],\"mcp_servers\":[],\"plugins\":[],\"agents\":[]}\n",cwd);
+    printf("{\"type\":\"result\",\"is_error\":false,\"result\":\"ok-%d\"}\n",turn); fflush(stdout);
+  } return 0;
+}
+"#).unwrap();
+        assert!(
+            Command::new("/usr/bin/cc")
+                .arg(&source)
+                .arg("-o")
+                .arg(&binary)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let bytes = std::fs::read(binary).unwrap();
+        let hash: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        crate::runtime::install_bytes(&root, &bytes, &hash).unwrap();
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        let mut runtime =
+            crate::runtime::spawn_test_text(&root, "first", "model-a", id, &hash).unwrap();
+        let cwd = runtime.cwd().unwrap();
+        let mut process =
+            Transport::new(runtime.take_child().unwrap(), "model-a", cwd, id).unwrap();
+        assert_eq!(
+            process
+                .turn("first", Duration::from_secs(5), |_| {})
+                .unwrap(),
+            "ok-1"
+        );
+        assert_eq!(
+            process
+                .turn("second", Duration::from_secs(5), |_| {})
+                .unwrap(),
+            "ok-2"
+        );
+    }
+
     #[test]
     fn blocked_prompt_write_times_out() {
         let mut process = fixture("stuck");

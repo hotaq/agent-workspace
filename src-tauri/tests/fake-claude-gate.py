@@ -30,6 +30,7 @@ for turn, _ in enumerate(sys.stdin, start=1):
     elif mode == "repeat-ok":
         init()
     elif mode == "repeat-bad":
+        emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "discard"}}})
         init(["Bash"])
     emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": f"hello-{turn}"}}})
     emit({"type": "result", "is_error": False, "result": f"hello-{turn}"})

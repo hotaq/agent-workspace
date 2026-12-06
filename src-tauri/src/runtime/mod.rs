@@ -153,7 +153,7 @@ fn publish_file(temp: &TempFile, dir: &Path, expected: &str) -> io::Result<PathB
 }
 
 #[cfg(test)]
-fn install_bytes(data: &Path, bytes: &[u8], expected: &str) -> io::Result<PathBuf> {
+pub(crate) fn install_bytes(data: &Path, bytes: &[u8], expected: &str) -> io::Result<PathBuf> {
     publish(bytes, &runtime_dir(data, expected)?, expected)
 }
 
@@ -501,16 +501,38 @@ pub(crate) fn spawn_text(
     model: &str,
     session: &str,
 ) -> io::Result<TextProcess> {
+    spawn_text_with(data, account, model, session, BINARY_SHA)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn spawn_test_text(
+    data: &Path,
+    account: &str,
+    model: &str,
+    session: &str,
+    expected: &str,
+) -> io::Result<TextProcess> {
+    spawn_text_with(data, account, model, session, expected)
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_text_with(
+    data: &Path,
+    account: &str,
+    model: &str,
+    session: &str,
+    expected: &str,
+) -> io::Result<TextProcess> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let args = crate::engine::claude::protocol::text_args(model, session)
         .map_err(|_| invalid("invalid Claude model or session"))?;
-    let binary = runtime_dir(data, BINARY_SHA)?.join("claude");
+    let binary = runtime_dir(data, expected)?.join("claude");
     let config = account_dir(data, account)?;
     let temp = process_temp(&config)?;
     let home = crate::workspace::folder::account_home(crate::codex::user_id())
         .ok_or_else(|| invalid("account home missing"))?;
-    let verified = open_verified(&binary, BINARY_SHA)?;
+    let verified = open_verified(&binary, expected)?;
     let opened = verified.metadata()?;
     let canonical = fs::canonicalize(&binary)?;
     let matches = || -> io::Result<bool> {
@@ -523,7 +545,9 @@ pub(crate) fn spawn_text(
     if !matches()? {
         return Err(invalid("runtime changed before verification"));
     }
-    verify_signature(&canonical)?;
+    if expected == BINARY_SHA {
+        verify_signature(&canonical)?;
+    }
     let env_home = std::env::var_os("HOME").map(PathBuf::from);
     let profile = sandbox::profile(
         &home,

@@ -62,8 +62,11 @@ export function ModelPicker({ view, onChoose, onDone }: {
       e.stopPropagation(); // closes the menu only (not Stop, not Decline)
       setOpen(false);
       btn.current?.focus();
-    } else if (e.key === "Tab") setOpen(false);
-    else if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
+    } else if (e.key === "Tab") {
+      // from a model row, Tab goes on to the slider (the next stop in the menu); from anywhere else it leaves the menu
+      const onRow = (e.target as HTMLElement).getAttribute("role") === "menuitemradio";
+      if (!(onRow && !e.shiftKey && menu.current?.querySelector("[role=slider]"))) setOpen(false);
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
       const items = [...(menu.current?.querySelectorAll<HTMLElement>("[role=menuitemradio]") ?? [])];
       const at = items.indexOf(document.activeElement as HTMLElement);
       if (at < 0) return; // not on a model: the slider's own keys (it stops them first)

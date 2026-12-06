@@ -218,7 +218,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
    *  chat was let go, never replaces what a newer turn said (Tester, #97) */
   const contextFrom = useRef(0);
   /** S14: the model and thinking effort: the list Codex gave, this chat's pick, and what its thread runs on */
-  const modelPick = useModelPick(api, phase === "ready" || phase === "working", phase === "working", active);
+  const modelPick = useModelPick(api, phase === "ready" || phase === "working", phase === "working", active, folder);
   /** S11: suggestion ids answered or gone (one-shot: never shown again) */
   const sugsDone = useRef(new Set<string>());
   const releasedRef = useRef(released);
@@ -759,7 +759,10 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     on<ActivityPayload>(ACTIVITY, (p) => latest.current.onActivity(p));
     on<Card>(APPROVAL, (p) => latest.current.onCard(p));
     on<ClosedPayload>(APPROVAL_CLOSED, (p) => latest.current.onCardClosed(p));
-    on<{ chat: string }>(FOLDER_RESTARTED, () => setMcpTick((n) => n + 1));
+    on<{ chat: string }>(FOLDER_RESTARTED, () => {
+      setMcpTick((n) => n + 1);
+      modelPick.retry(); // Codex started again: a model list that failed is asked again (S14)
+    });
     on<Suggestion>(SUGGESTION, (p) => latest.current.onSuggestion(p)); // S11
     on<unknown>(CONTEXT, (p) => latest.current.onContext(p)); // S13: as Codex reports it during a turn
     const keep = boxState;

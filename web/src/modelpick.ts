@@ -2,7 +2,7 @@
 // next message; Rust checks it against the latest list and saves it per chat) and what the thread is using now
 // (`thread/read`). With a list the picker shows the pick; without one it shows only what is in use, locked
 // (docs/design/S14-model-picker/spec.md). Rust sends only what the list gave, so the screen never invents a model.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Api } from "./chat.ts";
 
 export type Effort = { effort: string; description: string | null };
@@ -79,19 +79,55 @@ export function pickView(list: ModelList, saved: Pick | null, inUse: Pick | null
   return inUse === null ? null : { kind: "locked", name: inUse.model, effort: inUse.effort, loading: list === null };
 }
 
+/** `list`, once for the whole window: Rust keeps one latest list for every chat, so the screen does too. A failed ask in
+ *  one chat empties it for all, and no chat keeps showing a list that Rust no longer has (Tester, #107). */
+const shared = { list: null as ModelList, askedAt: 0, seq: 0, subs: new Set<() => void>() };
+const subscribe = (f: () => void) => {
+  shared.subs.add(f);
+  return () => void shared.subs.delete(f);
+};
+const setShared = (list: ModelList) => {
+  shared.list = list;
+  shared.subs.forEach((f) => f());
+};
+/** For tests: forget the list */
+export function resetModelList() {
+  shared.list = null;
+  shared.askedAt = 0;
+  shared.seq++;
+}
+
+/** Asks Rust for the list; an answer of an older ask than the latest is dropped */
+function askModels(api: Api) {
+  const mine = ++shared.seq;
+  shared.askedAt = Date.now();
+  api.invoke<{ models?: unknown } | null>("models_list").then(
+    (r) => {
+      if (mine !== shared.seq) return;
+      const models = readModels(r?.models);
+      setShared(models.length > 0 ? models : "failed");
+    },
+    () => {
+      if (mine === shared.seq) setShared("failed");
+    },
+  );
+}
+
 /**
  * The chat's model state. `live`: the chat is open (ready or working), when the list and the chat's values are asked;
  * `running`: a turn runs (what the thread uses is asked again when it ends); `active`: the chat is on screen (a failed
- * list is asked again after a minute). Replies after a newer ask or a newer pick are dropped.
+ * list is asked again after a minute); `folder`: when it changes (a new chat in another folder) the chat's values are
+ * forgotten and asked again. There is no picker until the chat's own values have answered: a default shown before
+ * that could be taken for the chat's pick. Replies after a newer ask or a newer pick are dropped.
  */
-export function useModelPick(api: Api, live: boolean, running: boolean, active: boolean) {
-  const [list, setList] = useState<ModelList>(null);
+export function useModelPick(api: Api, live: boolean, running: boolean, active: boolean, folder: string | null = null) {
+  const list = useSyncExternalStore(subscribe, () => shared.list);
   const [saved, setSaved] = useState<Pick | null>(null);
   const [inUse, setInUse] = useState<Pick | null>(null);
-  const listSeq = useRef(0);
+  /** the chat has said what it has (its pick and what it uses), even if that is nothing */
+  const [known, setKnown] = useState(false);
   const chatSeq = useRef(0);
   const pickEpoch = useRef(0);
-  const askedAt = useRef(0);
   const gone = useRef(false);
   useEffect(() => {
     gone.current = false;
@@ -100,20 +136,7 @@ export function useModelPick(api: Api, live: boolean, running: boolean, active: 
     };
   }, []);
 
-  const askList = useCallback(() => {
-    const mine = ++listSeq.current;
-    askedAt.current = Date.now();
-    api.invoke<{ models?: unknown } | null>("models_list").then(
-      (r) => {
-        if (gone.current || mine !== listSeq.current) return;
-        const models = readModels(r?.models);
-        setList(models.length > 0 ? models : "failed");
-      },
-      () => {
-        if (!gone.current && mine === listSeq.current) setList("failed");
-      },
-    );
-  }, [api]);
+  const askList = useCallback(() => askModels(api), [api]);
 
   const askChat = useCallback(() => {
     const mine = ++chatSeq.current;
@@ -123,8 +146,12 @@ export function useModelPick(api: Api, live: boolean, running: boolean, active: 
         if (gone.current || mine !== chatSeq.current) return;
         setInUse(readPick(r?.inUse));
         if (epoch === pickEpoch.current) setSaved(readPick(r?.pick)); // a pick made since is newer than this answer
+        setKnown(true);
       },
-      () => {}, // the chat isn't open now: what was known stays
+      () => {
+        // the chat isn't open now: it has nothing to say
+        if (!gone.current && mine === chatSeq.current) setKnown(true);
+      },
     );
   }, [api]);
 
@@ -135,8 +162,19 @@ export function useModelPick(api: Api, live: boolean, running: boolean, active: 
   useEffect(() => {
     if (live && !running) askChat();
   }, [live, running, listKey, askChat]);
+  // another folder is another chat (Rust made a new one): what the old one had is not this one's
+  const folderSeen = useRef(folder);
   useEffect(() => {
-    if (active && live && !Array.isArray(list) && Date.now() - askedAt.current >= RETRY_MS) askList();
+    if (folderSeen.current === folder) return;
+    folderSeen.current = folder;
+    pickEpoch.current++;
+    setSaved(null);
+    setInUse(null);
+    setKnown(false);
+    if (live) askChat();
+  }, [folder]); // eslint-disable-line react-hooks/exhaustive-deps -- only when the folder changes
+  useEffect(() => {
+    if (active && live && !Array.isArray(list) && Date.now() - shared.askedAt >= RETRY_MS) askList();
   }, [active]); // eslint-disable-line react-hooks/exhaustive-deps -- only when the chat gets focus
 
   const choose = useCallback(
@@ -159,5 +197,10 @@ export function useModelPick(api: Api, live: boolean, running: boolean, active: 
     [api, askList, askChat],
   );
 
-  return { view: pickView(list, saved, inUse), choose };
+  /** Codex started again (a folder chat): a list that failed is asked again */
+  const retry = useCallback(() => {
+    if (!Array.isArray(shared.list)) askList();
+  }, [askList]);
+
+  return { view: known ? pickView(list, saved, inUse) : null, choose, retry };
 }

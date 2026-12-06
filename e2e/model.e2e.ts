@@ -62,6 +62,7 @@ for (const width of [1200, 420]) {
     expect(info.h).toBe(28);
     expect(info.bg).toBe("rgba(0, 0, 0, 0)");
     expect(info.pad).toEqual(["8px", "8px"]);
+    expect(info.radius).toBe("14px"); // round ends: half the 28 px, not an ellipse
     expect(info.pe).toBe("High");
     expect([info.title, info.aria]).toEqual(["Model: Alpha, thinking: High. Change model", "Model: Alpha, thinking: High. Change model"]);
     expect(info.tab).toBe(0);
@@ -144,6 +145,14 @@ for (const width of [1200, 420]) {
     expect(wrap.fits).toBe(true);
     expect(wrap.h).toBeGreaterThan(40);
   });
+  test(`a name with no space in it wraps in the menu at ${width}: no row is wider than the menu`, async ({ page }) => {
+    const NOSPACE = { ...LONG, id: "fake-nospace", name: "x".repeat(70) };
+    await open(page, width, [ALPHA, NOSPACE]);
+    await picker(page).click();
+    const r = await menu(page).evaluate((m) => ({ over: m.scrollWidth - m.clientWidth, rows: [...m.querySelectorAll("[role=menuitemradio]")].map((e) => e.scrollWidth - e.clientWidth) }));
+    expect(r.over).toBeLessThanOrEqual(0);
+    expect(Math.max(...r.rows)).toBeLessThanOrEqual(0);
+  });
 
   test(`the Thinking slider at ${width}: a 4 px track, a 6 px dot per effort, the 22 px logo on the picked one, the same in colour as the track`, async ({ page }) => {
     await open(page, width, MODELS, { pick: { model: "fake-long", effort: "medium" }, inUse: null });
@@ -206,6 +215,19 @@ test("keys and a press on the slider: arrows step and each is a pick; Home/End; 
   await settle(page, "chat_model_set", true, { model: "fake-long", effort: "low" });
   await expect(menu(page)).toHaveCount(0);
   await expect(picker(page)).toHaveAttribute("aria-label", `Model: ${LONG.name}, thinking: Low. Change model`);
+  // a drag only moves the mark: nothing is picked until the button is let go; Esc-like cancel is not testable here
+  await picker(page).click();
+  const tr = (await slider(page).boundingBox())!;
+  const y = tr.y + 16;
+  await page.mouse.move(tr.x + 11, y);
+  await page.mouse.down();
+  await page.mouse.move(tr.x + tr.width - 11, y, { steps: 6 });
+  await expect(slider(page)).toHaveAttribute("aria-valuetext", "Xhigh");
+  expect((await pending(page)).filter((c) => c === "chat_model_set")).toEqual([]); // shown, not picked
+  await page.mouse.up();
+  expect(await argsOf(page, "chat_model_set")).toEqual({ chat: "c1", model: "fake-long", effort: "xhigh" });
+  await settle(page, "chat_model_set", true, { model: "fake-long", effort: "xhigh" });
+  await expect(menu(page)).toHaveCount(0);
   // Enter on the slider: closes, and focus goes to the text box
   await picker(page).click();
   await slider(page).focus();

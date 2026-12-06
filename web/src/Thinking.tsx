@@ -1,8 +1,9 @@
 // S14: the Thinking effort as a stepped slider (owner, 2026-12-06: option A, a stone track with a dot at each step and the
 // Thoth mark as the thumb; docs/design/S14-model-picker/spec.md). One component, used inside the model menu. It is a
 // value you can step, so it follows the slider pattern: Left/Down and Right/Up step, Home and End go to the ends, and a
-// press anywhere on the row jumps to the nearest step. Each step picks at once; Enter, or letting go of a press, is "done".
-import { type CSSProperties, useId, useRef } from "react";
+// press anywhere on the row jumps to the nearest step. A key picks at once; a press or a drag only moves the mark, and
+// letting go picks it (a cancelled press picks nothing); Enter, or letting go of a press, is "done".
+import { type CSSProperties, useId, useRef, useState } from "react";
 import { Mark } from "./Brand.tsx";
 import { T } from "./copy.ts";
 import { type Effort, effortWord } from "./modelpick.ts";
@@ -23,9 +24,13 @@ export function Thinking({ efforts, value, onStep, onDone }: { efforts: Effort[]
   const label = useId();
   const row = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
+  /** The step under a press or drag, until it is let go (then it is picked) */
+  const [held, setHeld] = useState<number | null>(null);
+  const heldRef = useRef<number | null>(null);
   const n = efforts.length;
   if (n === 0) return null;
-  const at = Math.max(0, efforts.findIndex((e) => e.effort === value));
+  const chosen = Math.max(0, efforts.findIndex((e) => e.effort === value));
+  const at = held ?? chosen;
   const word = effortWord(efforts[at].effort);
   const head = (
     <div className="menu-label gate-head">
@@ -43,11 +48,15 @@ export function Thinking({ efforts, value, onStep, onDone }: { efforts: Effort[]
   }
   const go = (i: number) => {
     const to = Math.min(n - 1, Math.max(0, i));
-    if (to !== at) onStep(efforts[to].effort);
+    if (to !== chosen) onStep(efforts[to].effort);
+  };
+  const hold = (i: number | null) => {
+    heldRef.current = i;
+    setHeld(i);
   };
   const fromPointer = (e: React.PointerEvent) => {
     const r = row.current!.getBoundingClientRect();
-    go(stepAt(e.clientX - r.left, r.width, n));
+    hold(stepAt(e.clientX - r.left, r.width, n));
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
     const to: Record<string, number> = { ArrowLeft: at - 1, ArrowDown: at - 1, ArrowRight: at + 1, ArrowUp: at + 1, Home: 0, End: n - 1 };
@@ -88,10 +97,14 @@ export function Thinking({ efforts, value, onStep, onDone }: { efforts: Effort[]
         onPointerUp={() => {
           if (!dragging.current) return;
           dragging.current = false;
+          const to = heldRef.current;
+          hold(null);
+          if (to !== null) go(to);
           onDone();
         }}
         onPointerCancel={() => {
           dragging.current = false;
+          hold(null); // nothing was picked: the mark goes back
         }}
       >
         <span className="gate-tr" aria-hidden="true" />

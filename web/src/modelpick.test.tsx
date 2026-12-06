@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ChatPane } from "./App.tsx";
 import { type Api } from "./chat.ts";
 import { T } from "./copy.ts";
-import { type Model, RETRY_MS, effortFor, effortWord, pickView, readModels, readPick, shownPick, startEffort } from "./modelpick.ts";
+import { type Model, RETRY_MS, effortFor, effortWord, pickView, readModels, readPick, resetModelList, shownPick, startEffort, useModelPick } from "./modelpick.ts";
+import { FOLDER_RESTARTED } from "./folder.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -93,6 +94,7 @@ function fake() {
   return {
     api,
     calls,
+    emit: async (event: string, payload: unknown) => act(async () => (handlers.get(event) ?? []).forEach((h) => h({ payload }))),
     has: (cmd: string) => pending.some((p) => p.cmd === cmd),
     count: (cmd: string) => calls.filter(([c]) => c === cmd).length,
     lastArgs: (cmd: string) => calls.filter(([c]) => c === cmd).at(-1)?.[1],
@@ -160,7 +162,10 @@ async function type(value: string) {
 }
 const setCall = () => tauri.lastArgs("chat_model_set");
 
-beforeEach(() => vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] }));
+beforeEach(() => {
+  resetModelList(); // the list is the window's: nothing of an earlier test is left
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+});
 afterEach(async () => {
   await act(async () => root?.unmount());
   host?.remove();
@@ -175,7 +180,26 @@ describe("the picker button", () => {
     expect([tauri.count("models_list"), tauri.count("chat_model")]).toEqual([1, 1]);
     expect(picker()).toBeNull();
     await tauri.resolve("models_list", { models: MODELS });
+    expect(picker()).toBeNull(); // the list is here, but the chat has not said what it has: no default shown yet
+    await tauri.resolveAll("chat_model", { pick: null, inUse: null });
     expect(label()).toBe("Alpha" + "Medium"); // no pick, nothing in use: the list's default
+  });
+
+  test("until the chat has said what it has there is no picker, so a default is never taken for its pick; a reply of nothing, or an error, ends the wait", async () => {
+    await mount();
+    await tauri.resolve("chat_start", { chat: "c", loaded: false, turns: [], lastTurn: 0 });
+    await tauri.resolve("models_list", { models: MODELS });
+    expect(picker()).toBeNull();
+    expect(tauri.has("chat_model")).toBe(true);
+    await tauri.resolveAll("chat_model", { pick: { model: "fake-beta", effort: "low" }, inUse: null });
+    expect(label()).toBe(`${BETA.name}Low`); // the chat's own, never "Alpha" first
+    await act(async () => root.unmount());
+    host.remove();
+    await mount();
+    await tauri.resolve("chat_start", { chat: "c", loaded: false, turns: [], lastTurn: 0 });
+    await tauri.resolve("models_list", { models: MODELS });
+    while (tauri.has("chat_model")) await tauri.reject("chat_model", "not_open");
+    expect(label()).toBe("AlphaMedium"); // the chat is not open: it has nothing to say, so the list's default
   });
 
   test("it is a button before the ring and the buttons, after the text: text · picker · Send; the full words are its title and aria-label", async () => {
@@ -272,9 +296,6 @@ describe("the menu", () => {
   test("the slider steps with the arrow keys and each step is a pick; Enter closes the menu and the text box takes focus", async () => {
     await chat(MODELS, { pick: { model: "fake-alpha", effort: "medium" }, inUse: null });
     await click(picker());
-    await key(rows()[0], "Tab"); // Tab leaves for the slider by itself in a browser; the menu closes only on the slider's Tab
-    expect(menu()).toBeNull();
-    await click(picker());
     slider()!.focus();
     await key(slider()!, "ArrowRight");
     expect([setCall(), label(), menu() !== null]).toEqual([{ model: "fake-alpha", effort: "high" }, "AlphaHigh", true]);
@@ -341,7 +362,7 @@ describe("the menu", () => {
   test("Tab and a click outside close the menu without choosing", async () => {
     await chat();
     await click(picker());
-    await key(rows()[0], "Tab");
+    await key(rows()[0], "Tab", { shiftKey: true });
     expect([menu(), tauri.count("chat_model_set")]).toEqual([null, 0]);
     await click(picker());
     await act(async () => document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })));
@@ -448,5 +469,72 @@ describe("no list, or a list that failed", () => {
     expect(label()).toBe(`${BETA.name}Low`);
     await act(async () => root.unmount());
     await tauri.resolve("chat_model_set", { model: "fake-beta", effort: "low" }); // no error after unmount
+  });
+});
+
+describe("round 2 (Tester, #107)", () => {
+  test("Tab on a model row goes on to the slider and the menu stays open; Tab on the slider, Shift+Tab on a row, and Tab on a model with no slider leave the menu", async () => {
+    await chat(MODELS, { pick: { model: "fake-alpha", effort: "medium" }, inUse: null });
+    await click(picker());
+    await key(rows()[0], "Tab");
+    expect(menu()).not.toBeNull();
+    await key(slider()!, "Tab");
+    expect(menu()).toBeNull();
+    await click(picker());
+    await key(rows()[0], "Tab", { shiftKey: true });
+    expect(menu()).toBeNull();
+    await click(picker());
+    await click(rows()[2]); // Plain: no slider
+    await key(rows()[2], "Tab");
+    expect(menu()).toBeNull();
+  });
+
+  test("one list for the window: a chat whose ask failed takes the list from the other chat, which then shows only what its thread uses", async () => {
+    await chat(MODELS, { pick: { model: "fake-beta", effort: "low" }, inUse: { model: "fake-alpha", effort: "high" } });
+    expect(label()).toBe(`${BETA.name}Low`);
+    const first = tauri;
+    const other = document.createElement("div");
+    document.body.append(other);
+    const root2 = createRoot(other);
+    const second = fake();
+    await act(async () => root2.render(<ChatPane api={second.api} active={false} />));
+    await second.resolve("chat_start", { chat: "d", loaded: false, turns: [], lastTurn: 0 });
+    await second.reject("models_list", "timeout"); // the second chat's ask fails: Rust has no list now
+    expect(first.count("models_list")).toBe(1);
+    await first.resolveAll("chat_model", { pick: { model: "fake-beta", effort: "low" }, inUse: { model: "fake-alpha", effort: "high" } });
+    expect([label(), picker()!.getAttribute("aria-disabled")]).toEqual(["fake-alphaHigh", "true"]); // not the unsent Beta, not the old list
+    await act(async () => root2.unmount());
+    other.remove();
+  });
+
+  test("Codex started again in a folder chat: a failed list is asked again; a list that came is not", async () => {
+    await chat("fail", { pick: null, inUse: { model: "fake-alpha", effort: "high" } });
+    expect(tauri.count("models_list")).toBe(1);
+    await tauri.emit(FOLDER_RESTARTED, { chat: "c" });
+    expect(tauri.count("models_list")).toBe(2);
+    await tauri.resolve("models_list", { models: MODELS });
+    await tauri.emit(FOLDER_RESTARTED, { chat: "c" });
+    expect(tauri.count("models_list")).toBe(2);
+  });
+
+  test("another folder is another chat: what the old one had is forgotten and the new one's values are asked", async () => {
+    const api = fake();
+    function Probe({ folder }: { folder: string | null }) {
+      const { view } = useModelPick(api.api, true, false, true, folder);
+      return <p id="v">{view === null ? "none" : view.kind === "live" ? `${view.model.id}/${view.effort}` : `locked ${view.name}`}</p>;
+    }
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    tauri = api;
+    await act(async () => root.render(<Probe folder="/a" />));
+    await api.resolve("models_list", { models: MODELS });
+    await api.resolveAll("chat_model", { pick: { model: "fake-beta", effort: "low" }, inUse: null });
+    expect($("#v")!.textContent).toBe("fake-beta/low");
+    await act(async () => root.render(<Probe folder="/b" />));
+    expect($("#v")!.textContent).toBe("none"); // not the old chat's pick while the new one answers
+    expect(api.has("chat_model")).toBe(true);
+    await api.resolveAll("chat_model", { pick: null, inUse: null });
+    expect($("#v")!.textContent).toBe("fake-alpha/medium");
   });
 });

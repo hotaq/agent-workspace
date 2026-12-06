@@ -22,11 +22,23 @@ pub fn recover(engine: Engine, state: State, source: Source) -> Action {
 mod tests {
     use super::*;
     #[test]
-    fn recovery_keeps_history_when_source_exists_or_is_unknown() {
+    fn codex_source_present_restores_chat() {
         assert_eq!(recover(Engine::Codex, State::Pending, Source::Present), Action::Restore);
+    }
+    #[test]
+    fn codex_source_unknown_keeps_chat_hidden() {
         assert_eq!(recover(Engine::Codex, State::Pending, Source::Unknown), Action::KeepHidden);
+    }
+    #[test]
+    fn codex_source_absent_must_be_marked_deleted_before_removal() {
         assert_eq!(recover(Engine::Codex, State::Pending, Source::Absent), Action::ConfirmDeleted);
+    }
+    #[test]
+    fn claude_pending_must_be_marked_deleted_before_removal() {
         assert_eq!(recover(Engine::Claude, State::Pending, Source::Unknown), Action::ConfirmDeleted);
+    }
+    #[test]
+    fn only_confirmed_deletion_can_remove_transcript() {
         assert_eq!(recover(Engine::Codex, State::SourceDeleted, Source::Unknown), Action::Remove);
     }
 }

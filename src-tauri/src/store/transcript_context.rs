@@ -70,6 +70,10 @@ mod tests {
     fn budget_reserves_half_and_caps_size() {
         assert_eq!(history_budget(None), 32_000);
         assert_eq!(history_budget(Some(200_000)), 200_000);
+        assert_eq!(history_budget(Some(1)), 0);
+        assert_eq!(history_budget(Some(32_001)), 32_000);
+        assert_eq!(history_budget(Some(1 << 20)), 1 << 20);
         assert_eq!(history_budget(Some(2_000_000)), 1 << 20);
+        assert_eq!(history_budget(Some(usize::MAX)), 1 << 20);
     }
 }

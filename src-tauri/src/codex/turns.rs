@@ -94,6 +94,13 @@ impl TurnState {
 }
 
 impl Turns {
+    /// Runs Claude release while no turn can begin, preserving unsent messages.
+    pub(crate) fn claude_release_idle(&self, close: impl FnOnce()) -> bool {
+        let state = self.state.lock().unwrap();
+        if state.running != 0 || state.changing { return false; }
+        close();
+        true
+    }
     /// idle → starting: the turn `label` begins now (its deadline is `timeout` from now), or `Busy`
     pub fn begin(self: &Arc<Self>, label: u64, timeout: Duration) -> Result<TurnGuard, CodexError> {
         let mut t = self.state.lock().unwrap();
@@ -249,6 +256,13 @@ pub struct TurnGuard {
 }
 
 impl TurnGuard {
+    pub(crate) fn claude_deadline(&self, expected: &Arc<Turns>) -> Result<Instant, CodexError> {
+        if !Arc::ptr_eq(&self.turns, expected) { return Err(CodexError::Protocol("wrong turn")); }
+        let state = self.turns.state.lock().unwrap();
+        if state.running != self.number { return Err(CodexError::NotRunning); }
+        if state.stop_asked { return Err(CodexError::NotSent); }
+        state.deadline.ok_or(CodexError::NotRunning)
+    }
     /// S14: where this turn's `turn/start` reads its model and effort. Set before the turn runs ([`Conversation::run`]);
     /// a turn that already sent keeps what it started with.
     pub fn set_pick(&self, source: PickSource) {

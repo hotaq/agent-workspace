@@ -81,6 +81,8 @@ pub enum CodexError {
     TextTooLong,
     /// The app-server exited before the answer arrived.
     ProcessDied,
+    /// Claude ended and its in-memory context is gone; start a new chat.
+    ContextLost,
     /// No answer before the time limit.
     Timeout,
     /// The turn was stopped with [`Conversation::stop`].
@@ -130,6 +132,7 @@ impl std::fmt::Display for CodexError {
             ),
             Self::TextTooLong => write!(f, "the message is longer than {MAX_TEXT_BYTES} bytes"),
             Self::ProcessDied => write!(f, "Codex stopped before it answered"),
+            Self::ContextLost => write!(f, "Claude session ended; start a new chat"),
             Self::Timeout => write!(f, "Codex did not answer in time"),
             Self::Stopped => write!(f, "the answer was stopped"),
             Self::NotSent => write!(f, "stopped before the message was sent"),
@@ -164,6 +167,7 @@ impl CodexError {
             Self::WrongVersion { .. } => "wrong_version",
             Self::TextTooLong => "text_too_long",
             Self::ProcessDied => "process_died",
+            Self::ContextLost => "context_lost",
             Self::Timeout => "timeout",
             Self::Stopped => "stopped",
             Self::NotSent => "not_sent",

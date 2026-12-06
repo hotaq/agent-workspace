@@ -1,0 +1,639 @@
+//! Persistent text-only transport under development; not yet connected to the app.
+use super::protocol::{Decoder, Message};
+use crate::codex::CodexError;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
+use std::process::{Child, ChildStdin};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, Instant};
+
+pub(super) type Group = Arc<Mutex<Option<libc::pid_t>>>;
+
+/// The group id is consumed while locked before any waiter may reap the child.
+pub(super) fn signal(group: &Group) -> bool {
+    let mut slot = group.lock().unwrap();
+    if let Some(pid) = slot.take() {
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+        true
+    } else {
+        false
+    }
+}
+
+fn send(
+    stdin: &mut ChildStdin,
+    line: &str,
+    deadline: Instant,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), CodexError> {
+    let bytes = format!("{line}\n");
+    let mut pending = bytes.as_bytes();
+    while !pending.is_empty() {
+        if cancel.is_some_and(|s| s.load(Ordering::SeqCst)) {
+            return Err(if pending.len() == bytes.len() {
+                CodexError::NotSent
+            } else {
+                CodexError::ContextLost
+            });
+        }
+        if Instant::now() >= deadline {
+            return Err(CodexError::Timeout);
+        }
+        match stdin.write(pending) {
+            Ok(0) => return Err(CodexError::ContextLost),
+            Ok(n) => pending = &pending[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => (),
+            Err(_) => return Err(CodexError::ContextLost),
+        }
+    }
+    Ok(())
+}
+
+pub(super) struct Transport {
+    child: Child,
+    group: Group,
+    stdin: ChildStdin,
+    rx: Receiver<Result<String, ()>>,
+    reader_done: Arc<AtomicBool>,
+    decoder: Decoder,
+    session: String,
+    initialized: bool,
+    control_ready: bool,
+    draining: bool,
+    stop: Arc<AtomicBool>,
+    closed: bool,
+}
+impl Transport {
+    /// Child is owned by this transport and must lead a private process group.
+    pub(super) fn new(
+        mut child: Child,
+        model: &str,
+        cwd: std::path::PathBuf,
+        session: &str,
+    ) -> Result<Self, CodexError> {
+        let pid = child.id() as libc::pid_t;
+        if unsafe { libc::getpgid(pid) } != pid {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(CodexError::Unsafe("Claude process group missing"));
+        }
+        let setup = (|| {
+            let stdin = child
+                .stdin
+                .take()
+                .ok_or(CodexError::Protocol("Claude stdin missing"))?;
+            let flags = unsafe { libc::fcntl(stdin.as_raw_fd(), libc::F_GETFL) };
+            if flags < 0
+                || unsafe {
+                    libc::fcntl(stdin.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK)
+                } < 0
+            {
+                return Err(CodexError::Protocol("Claude stdin unavailable"));
+            }
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or(CodexError::Protocol("Claude stdout missing"))?;
+            let (tx, rx) = mpsc::sync_channel(16);
+            let reader_done = Arc::new(AtomicBool::new(false));
+            let done = Arc::clone(&reader_done);
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                loop {
+                    let mut bytes = Vec::new();
+                    match reader
+                        .by_ref()
+                        .take(1_048_577)
+                        .read_until(b'\n', &mut bytes)
+                    {
+                        Ok(0) => break,
+                        Ok(n) if n <= 1_048_576 && bytes.last() == Some(&b'\n') => {
+                            if tx.send(String::from_utf8(bytes).map_err(|_| ())).is_err() {
+                                break;
+                            }
+                        }
+                        _ => {
+                            let _ = tx.send(Err(()));
+                            break;
+                        }
+                    }
+                }
+                done.store(true, Ordering::SeqCst);
+            });
+            Ok((stdin, rx, reader_done))
+        })();
+        match setup {
+            Ok((stdin, rx, reader_done)) => Ok(Self {
+                child,
+                group: Arc::new(Mutex::new(Some(pid))),
+                stdin,
+                rx,
+                reader_done,
+                decoder: Decoder::new(model, cwd, session),
+                session: session.to_owned(),
+                initialized: false,
+                control_ready: false,
+                draining: false,
+                stop: Arc::new(AtomicBool::new(false)),
+                closed: false,
+            }),
+            Err(e) => {
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                }
+                let _ = child.wait();
+                Err(e)
+            }
+        }
+    }
+    fn receive(&mut self, deadline: Instant) -> Result<Option<Message>, CodexError> {
+        let remain = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or(CodexError::Timeout)?;
+        match self.rx.recv_timeout(remain.min(Duration::from_millis(25))) {
+            Ok(Ok(line)) => self.decoder.read(&line).map(Some),
+            Ok(Err(())) => Err(CodexError::Protocol("invalid Claude output")),
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(CodexError::ContextLost),
+        }
+    }
+    pub(super) fn stop_handle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop)
+    }
+    pub(super) fn turn(
+        &mut self,
+        prompt: &str,
+        timeout: Duration,
+        mut on_event: impl FnMut(Message),
+    ) -> Result<String, CodexError> {
+        if self.closed {
+            return Err(CodexError::ContextLost);
+        }
+        if prompt.len() > crate::codex::MAX_TEXT_BYTES {
+            return Err(CodexError::TextTooLong);
+        }
+        let deadline = Instant::now() + timeout;
+        let outcome = (|| {
+            if !self.control_ready {
+                send(
+                    &mut self.stdin,
+                    &super::protocol::initialize(),
+                    deadline,
+                    None,
+                )?;
+                let mut stop_deadline = None;
+                loop {
+                    if self.stop.load(Ordering::SeqCst) && stop_deadline.is_none() {
+                        stop_deadline =
+                            Some((Instant::now() + Duration::from_secs(5)).min(deadline));
+                    }
+                    let received = match self.receive(stop_deadline.unwrap_or(deadline)) {
+                        Err(_) if stop_deadline.is_some() => return Err(CodexError::ContextLost),
+                        result => result?,
+                    };
+                    match received {
+                        Some(Message::ControlResponse {
+                            request_id,
+                            ok: true,
+                        }) if request_id == "init" => {
+                            self.control_ready = true;
+                            break;
+                        }
+                        None => (),
+                        _ if stop_deadline.is_some() => return Err(CodexError::ContextLost),
+                        _ => return Err(CodexError::Protocol("Claude initialize failed")),
+                    }
+                }
+            }
+            if self.stop.swap(false, Ordering::SeqCst) {
+                return Err(CodexError::NotSent);
+            }
+            // An acknowledged interruption may finish asynchronously. Drain its terminal
+            // record before sending another prompt so results cannot cross turns.
+            let mut drained_events = 0usize;
+            while self.draining {
+                if drained_events >= 4096 {
+                    return Err(CodexError::Protocol(
+                        "too many Claude events while draining",
+                    ));
+                }
+                if self.stop.swap(false, Ordering::SeqCst) {
+                    return Err(CodexError::NotSent);
+                }
+                match self.receive(deadline)? {
+                    Some(message) => {
+                        drained_events += 1;
+                        match message {
+                            Message::Result(_) | Message::Failure(_) => self.draining = false,
+                            Message::Init => self.initialized = true,
+                            Message::Text(_) | Message::Usage(_) | Message::Ignore => (),
+                            _ => {
+                                return Err(CodexError::Protocol(
+                                    "unexpected message while stopping",
+                                ));
+                            }
+                        }
+                    }
+                    None => (),
+                }
+            }
+            self.decoder.start_turn();
+            let sent = send(
+                &mut self.stdin,
+                &super::protocol::user(prompt, &self.session),
+                deadline,
+                Some(&self.stop),
+            );
+            if matches!(sent, Err(CodexError::NotSent)) {
+                self.stop.store(false, Ordering::SeqCst);
+            }
+            sent?;
+            let mut gate = self.initialized;
+            let mut events = 0usize;
+            let mut total = 0usize;
+            let mut interrupt_deadline = None;
+            let mut interrupt_ack = false;
+            let mut interrupted_result = false;
+            loop {
+                if self.stop.load(Ordering::SeqCst) && interrupt_deadline.is_none() {
+                    let stop_deadline = (Instant::now() + Duration::from_secs(5)).min(deadline);
+                    send(
+                        &mut self.stdin,
+                        &super::protocol::interrupt(),
+                        stop_deadline,
+                        None,
+                    )
+                    .map_err(|_| CodexError::ContextLost)?;
+                    interrupt_deadline = Some(stop_deadline);
+                }
+                let active_deadline = interrupt_deadline.unwrap_or(deadline);
+                if events >= 4096 {
+                    return Err(CodexError::Protocol("too many Claude events"));
+                }
+                let message = match self.receive(active_deadline) {
+                    Err(_) if interrupt_deadline.is_some() => return Err(CodexError::ContextLost),
+                    other => other?,
+                };
+                let Some(message) = message else { continue };
+                events += 1;
+                match message {
+                    Message::ControlResponse {
+                        request_id,
+                        ok: true,
+                    } if interrupt_deadline.is_some() && request_id == "interrupt" => {
+                        interrupt_ack = true
+                    }
+                    Message::ControlResponse { .. } => return Err(CodexError::ContextLost),
+                    Message::Init => {
+                        gate = true;
+                        self.initialized = true;
+                    }
+                    Message::Text(text) if gate => {
+                        total = total
+                            .checked_add(text.len())
+                            .ok_or(CodexError::Protocol("Claude output too large"))?;
+                        if total > 1_048_576 {
+                            return Err(CodexError::Protocol("Claude output too large"));
+                        }
+                        if interrupt_deadline.is_none() && !self.stop.load(Ordering::SeqCst) {
+                            on_event(Message::Text(text));
+                        }
+                    }
+                    Message::Usage(usage) if gate => {
+                        if interrupt_deadline.is_none() && !self.stop.load(Ordering::SeqCst) {
+                            on_event(Message::Usage(usage));
+                        }
+                    }
+                    Message::Result(_) | Message::Failure(_)
+                        if gate && interrupt_deadline.is_some() =>
+                    {
+                        interrupted_result = true
+                    }
+                    Message::Result(text) if gate => return Ok(text),
+                    Message::Failure(reason) if gate => {
+                        return Err(CodexError::TurnFailed {
+                            reason: reason.into(),
+                        });
+                    }
+                    Message::Ignore if gate => (),
+                    _ => return Err(CodexError::Protocol("unexpected Claude message")),
+                }
+                if interrupt_ack {
+                    self.draining = !interrupted_result;
+                    self.stop.store(false, Ordering::SeqCst);
+                    return Err(CodexError::Stopped);
+                }
+            }
+        })();
+        if outcome.is_err()
+            && !matches!(
+                outcome,
+                Err(CodexError::Stopped | CodexError::NotSent | CodexError::TextTooLong)
+            )
+        {
+            self.close();
+        }
+        outcome
+    }
+    pub(super) fn group(&self) -> Group {
+        Arc::clone(&self.group)
+    }
+    pub(super) fn alive(&mut self) -> bool {
+        if self.closed {
+            return false;
+        }
+        if self.reader_done.load(Ordering::SeqCst) {
+            self.close();
+            false
+        } else {
+            true
+        }
+    }
+    pub(super) fn close(&mut self) {
+        if !self.closed {
+            self.closed = true;
+            signal(&self.group);
+            let _ = self.child.wait();
+        }
+    }
+}
+impl Drop for Transport {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    fn fixture(mode: &str) -> Transport {
+        let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-gate.py");
+        let child = Command::new("/usr/bin/python3")
+            .arg(fixture)
+            .arg(mode)
+            .env("FAKE_CWD", &cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        Transport::new(
+            child,
+            "model-a",
+            cwd,
+            "01234567-89ab-cdef-0123-456789abcdef",
+        )
+        .unwrap()
+    }
+    #[test]
+    fn accepts_two_turns_on_same_process_with_or_without_repeated_init() {
+        for mode in ["ok", "repeat-ok"] {
+            let mut process = fixture(mode);
+            let mut pieces = Vec::new();
+            assert_eq!(
+                process
+                    .turn("first", Duration::from_secs(2), |s| {
+                        if let Message::Text(text) = s {
+                            pieces.push(text);
+                        }
+                    })
+                    .unwrap(),
+                "hello-1"
+            );
+            assert_eq!(
+                process
+                    .turn("second", Duration::from_secs(2), |s| {
+                        if let Message::Text(text) = s {
+                            pieces.push(text);
+                        }
+                    })
+                    .unwrap(),
+                "hello-2"
+            );
+            assert_eq!(pieces, ["hello-1", "hello-2"]);
+        }
+    }
+    #[test]
+    fn errors_close_process_and_emit_no_text() {
+        for mode in [
+            "tools",
+            "control-error",
+            "missing",
+            "early",
+            "dead",
+            "repeat-bad",
+            "dead-second",
+        ] {
+            let mut process = fixture(mode);
+            if mode == "repeat-bad" || mode == "dead-second" {
+                process
+                    .turn("first", Duration::from_secs(2), |_| {})
+                    .unwrap();
+            }
+            let mut pieces = Vec::new();
+            assert!(
+                process
+                    .turn("prompt", Duration::from_millis(500), |s| {
+                        if let Message::Text(text) = s {
+                            pieces.push(text);
+                        }
+                    })
+                    .is_err(),
+                "{mode}"
+            );
+            assert!(pieces.is_empty(), "{mode}");
+            assert_eq!(
+                process
+                    .turn("again", Duration::from_secs(1), |_| {})
+                    .unwrap_err(),
+                CodexError::ContextLost
+            );
+        }
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fake_native_binary_runs_through_verified_runtime_and_sandbox() {
+        use sha2::{Digest, Sha256};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "claude-sandbox-fixture-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let source = root.join("fake.c");
+        let binary = root.join("fake");
+        std::fs::write(&source, r#"
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  int safe=0, tools=0, mcp=0, settings=0, quiet=0; char cwd[4096], line[131072];
+  for(int i=1;i<argc;i++) {
+    if(!strcmp(argv[i],"--safe-mode")) safe=1;
+    if(!strcmp(argv[i],"--strict-mcp-config")) mcp=1;
+    if(!strcmp(argv[i],"--tools") && i+1<argc && !strcmp(argv[i+1],"")) tools=1;
+    if(!strcmp(argv[i],"--setting-sources") && i+1<argc && !strcmp(argv[i+1],"")) settings=1;
+    if(!strcmp(argv[i],"--permission-prompts") && i+1<argc && !strcmp(argv[i+1],"none")) quiet=1;
+  }
+  if(!safe || !tools || !mcp || !settings || !quiet || !getcwd(cwd,sizeof(cwd)) || !fgets(line,sizeof(line),stdin)) return 1;
+  puts("{\"type\":\"control_response\",\"response\":{\"request_id\":\"init\",\"subtype\":\"success\"}}"); fflush(stdout);
+  for(int turn=1; fgets(line,sizeof(line),stdin); turn++) {
+    if(turn==1) printf("{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"model-a\",\"session_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"cwd\":\"%s\",\"tools\":[],\"mcp_servers\":[],\"plugins\":[],\"agents\":[]}\n",cwd);
+    printf("{\"type\":\"result\",\"is_error\":false,\"result\":\"ok-%d\"}\n",turn); fflush(stdout);
+  } return 0;
+}
+"#).unwrap();
+        assert!(
+            Command::new("/usr/bin/cc")
+                .arg(&source)
+                .arg("-o")
+                .arg(&binary)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let bytes = std::fs::read(binary).unwrap();
+        let hash: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        crate::runtime::install_bytes(&root, &bytes, &hash).unwrap();
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        let mut runtime =
+            crate::runtime::spawn_test_text(&root, "first", "model-a", id, &hash).unwrap();
+        let cwd = runtime.cwd().unwrap();
+        let mut process =
+            Transport::new(runtime.take_child().unwrap(), "model-a", cwd, id).unwrap();
+        assert_eq!(
+            process
+                .turn("first", Duration::from_secs(5), |_| {})
+                .unwrap(),
+            "ok-1"
+        );
+        assert_eq!(
+            process
+                .turn("second", Duration::from_secs(5), |_| {})
+                .unwrap(),
+            "ok-2"
+        );
+    }
+
+    #[test]
+    fn rejected_init_kills_descendants_in_the_process_group() {
+        let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let dir = cwd.join(format!("claude-descendant-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let marker = dir.join("alive");
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-gate.py");
+        let child = Command::new("/usr/bin/python3")
+            .arg(fixture)
+            .arg("descendant")
+            .env("FAKE_CWD", &cwd)
+            .env("FAKE_MARKER", &marker)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut process = Transport::new(
+            child,
+            "model-a",
+            cwd,
+            "01234567-89ab-cdef-0123-456789abcdef",
+        )
+        .unwrap();
+        assert!(
+            process
+                .turn("prompt", Duration::from_secs(3), |_| {})
+                .is_err()
+        );
+        std::thread::sleep(Duration::from_millis(1300));
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn late_init_or_tool_closes_session_after_streamed_text() {
+        for mode in ["late-init", "tool-middle"] {
+            let mut process = fixture(mode);
+            let mut pieces = Vec::new();
+            let error = process
+                .turn("prompt", Duration::from_secs(2), |event| {
+                    if let Message::Text(text) = event {
+                        pieces.push(text);
+                    }
+                })
+                .unwrap_err();
+            assert_eq!(pieces, ["hello-1"]);
+            match mode {
+                "late-init" => assert!(matches!(error, CodexError::Protocol(_))),
+                _ => assert!(matches!(error, CodexError::Unsafe(_))),
+            }
+            assert_eq!(
+                process
+                    .turn("again", Duration::from_secs(1), |_| {})
+                    .unwrap_err(),
+                CodexError::ContextLost
+            );
+        }
+    }
+    #[test]
+    fn text_is_delivered_before_result() {
+        let mut process = fixture("stream-delay");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            process.turn("prompt", Duration::from_secs(4), |event| {
+                if let Message::Text(text) = event {
+                    tx.send(text).unwrap();
+                }
+            })
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), "hello-1");
+        assert!(!worker.is_finished());
+        assert_eq!(worker.join().unwrap().unwrap(), "hello-1");
+    }
+
+    #[test]
+    fn blocked_prompt_write_times_out() {
+        let mut process = fixture("stuck");
+        let prompt = "\"".repeat(crate::codex::MAX_TEXT_BYTES);
+        assert_eq!(
+            process
+                .turn(&prompt, Duration::from_millis(500), |_| {})
+                .unwrap_err(),
+            CodexError::Timeout
+        );
+    }
+}

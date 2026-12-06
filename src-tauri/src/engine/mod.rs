@@ -12,6 +12,7 @@
 
 use crate::codex::models::{InUse, ModelInfo};
 pub mod approval;
+pub(crate) mod claude;
 
 use crate::codex::{ChatInfo, CodexError, ContextUse, HistoryTurn, McpServer, Piece, Steered, TurnGuard, Turns};
 use approval::{Answer, Change, Request, Responder};
@@ -25,7 +26,6 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineId {
     Codex,
-    /// Not an engine yet: the chat index (S15 PR 2) can already say a chat belongs to it
     Claude,
 }
 

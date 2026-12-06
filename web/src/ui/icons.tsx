@@ -26,3 +26,26 @@ export const Chevron = ({ to }: { to: "right" | "down" }) => (
     <path d={to === "right" ? "M4.5 3l3 3-3 3" : "M3 4.5l3 3 3-3"} fill="none" stroke="currentColor" strokeWidth={1.4} />
   </svg>
 );
+
+/** S15: which engine (docs/design/S15-claude-ui/spec.md §4). Our own shapes, not company logos: Codex is code brackets,
+ *  Claude a speech bubble. `named` gives it the engine's name for screen readers (a list row); without it, the text
+ *  beside it says the engine. */
+export type Engine = "codex" | "claude";
+const ENGINES = {
+  codex: <path d="M6 4.5 2.5 8 6 11.5M10 4.5 13.5 8 10 11.5" {...line} strokeWidth={1.4} strokeLinecap="round" />,
+  claude: <path d="M2.75 3.25h10.5v7H7.5l-3 2.5v-2.5H2.75z" {...line} />,
+} satisfies Record<Engine, ReactNode>;
+export const EngineIcon = ({ engine, name }: { engine: Engine; name?: string }) => (
+  <svg className="ico eng" viewBox="0 0 16 16" focusable="false" data-engine={engine} {...(name ? { role: "img", "aria-label": name } : { "aria-hidden": true })}>
+    {ENGINES[engine]}
+  </svg>
+);
+
+/** The error card's mark: a filled circle with "!" (the card's title says what went wrong) */
+export const ErrGlyph = () => (
+  <svg viewBox="0 0 18 18" aria-hidden="true" focusable="false">
+    <circle cx="9" cy="9" r="8" fill="var(--err)" />
+    <rect x="8" y="4" width="2" height="6.5" fill="var(--err-glyph)" />
+    <rect x="8" y="12" width="2" height="2" fill="var(--err-glyph)" />
+  </svg>
+);

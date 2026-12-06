@@ -608,7 +608,7 @@ describe("helpers and style rules", () => {
 
   test("colors, fonts and sizes live only in tokens.css (a theme changes one file)", () => {
     const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
-    for (const f of ["../styles/app.css", "./ChatPane.tsx", "../ui/Brand.tsx", "../ui/icons.tsx", "../features/folder/Steps.tsx", "../features/folder/AskCard.tsx", "../features/memory/SuggestCard.tsx", "../features/chat/ContextRing.tsx", "../features/folder/FolderChip.tsx"]) {
+    for (const f of ["../styles/app.css", "./ChatPane.tsx", "../ui/Brand.tsx", "../ui/icons.tsx", "../features/folder/Steps.tsx", "../features/folder/AskCard.tsx", "../features/memory/SuggestCard.tsx", "../features/chat/ContextRing.tsx", "../features/folder/FolderChip.tsx", "../features/claude/ClaudeLook.tsx"]) {
       const src = read(f);
       expect(src, f).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
       expect(src, f).not.toMatch(/Noto|Oswald|Plex|system-ui|sans-serif/);

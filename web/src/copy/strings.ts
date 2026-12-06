@@ -342,6 +342,44 @@ export const T = {
     dismissed: "Dismissed",
     gone: "Not saved: the suggestion closed",
   },
+
+  /** S15: Claude text chats (docs/design/S15-claude-ui/spec.md) */
+  engine: { codex: "Codex", claude: "Claude" },
+  claude: {
+    /** The Claude group's one state row in the model picker (§1) */
+    row: {
+      out: { title: "Sign in to use Claude…", note: "Uses your own Claude account" },
+      downloading: { title: "Downloading Claude…", note: "Sign-in comes next. You can keep using Codex." },
+      failed: { title: "Couldn’t download Claude", note: "Check the connection, then click to try again" },
+      folder: { title: "Not in folder chats yet", note: "Claude chats are text only for now. Start a chat without a folder to use Claude." },
+    },
+    /** The sign-in card (§2): a button, the browser, back to the app; nothing to paste */
+    signIn: {
+      title: "Sign in to Claude",
+      body: "Thoth uses your own Claude account. Sign in once in your browser.",
+      waitingBody: "Finish signing in in your browser, then come back to Thoth.",
+      button: "Sign in with browser",
+      waiting: "Waiting for the browser…",
+      cancel: "Cancel",
+      retry: "Try again",
+      failed: "Sign-in didn’t finish.",
+      /** Claude can't keep the login on this computer */
+      notKept: "Claude couldn’t save your sign-in on this Mac, so you’re not signed in.",
+      placeholder: "Sign in to Claude to send",
+      status: "Not signed in",
+    },
+    /** When Claude closes (§3): fixed text, never the raw error. First version: the chat can't go on, so start a new one */
+    closed: {
+      lost: { title: "Claude closed this chat", body: "Claude no longer remembers it. You can read it until you quit Thoth. Start a new chat to keep going." },
+      stopfail: { title: "Claude didn’t stop in time", body: "Thoth closed it, so Claude no longer remembers this chat. The partial reply is kept until you quit Thoth. Start a new chat to keep going." },
+      idle: { title: "Closed after 60 minutes without use", body: "Claude no longer remembers this chat. You can read it until you quit Thoth. Start a new chat to keep going." },
+      full: { title: "3 Claude chats are already open", body: "Claude runs up to 3 chats at a time. One frees up after 60 minutes without use. Your message is still in the box." },
+    },
+    emptyTitle: "Ask Claude anything",
+    emptyTextOnly: "Claude replies with text only. It can’t run commands or read files on this Mac.",
+    /** In place of `emptySaved`: the first version keeps no Claude chats */
+    notSaved: "Claude chats aren’t saved. They’re gone when you quit Thoth.",
+  },
 } as const;
 
 export type GroupKey = keyof typeof T.list.group;

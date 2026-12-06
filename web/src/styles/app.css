@@ -93,6 +93,11 @@ main { flex: 1; position: relative; overflow-y: auto; padding: var(--s5) var(--s
 .err h2 svg { display: inline-block; width: var(--icon); height: var(--icon); margin-right: var(--s2); vertical-align: -3px; }
 .err p { margin: 0 0 var(--s3); line-height: var(--lh-1); color: var(--ink-2); }
 .err p:last-child { margin: 0; }
+/* S15 (docs/design/S15-claude-ui/spec.md): nothing failed (sign-in, idle close): no red line */
+.err.calm { border-color: var(--edge); }
+.err-acts { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.err p.sign-err { color: var(--err); }
+.eng { color: var(--ink-2); } /* the engine icon in a list row */
 code { font: var(--w-bold) var(--text-meta) var(--font-text); background: var(--code-bg); padding: 1px 6px; border-radius: var(--r-code); color: var(--ink); }
 .act { min-height: var(--control); display: inline-flex; align-items: center; line-height: var(--lh-small); padding: 0 var(--s3); border-radius: var(--r-action); background: var(--primary); color: var(--primary-ink); box-shadow: inset 0 0 0 1px var(--primary-ring); letter-spacing: normal; transition: background-color var(--t-fast) var(--ease-out); }
 .act:hover { background: var(--primary-hover); }

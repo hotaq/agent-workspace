@@ -1,0 +1,74 @@
+// S15: how Claude chats look (docs/design/S15-claude-ui/spec.md). Display only: every piece takes
+// props and calls back; no state, no invoke, no timers. Dev wires the logic; the look is app.css (tokens only).
+import { T } from "../../copy/strings.ts";
+import { type Engine, ErrGlyph } from "../../ui/icons.tsx";
+
+/** The engine's name as the screen says it */
+export const engineName = (e: Engine) => T.engine[e];
+
+export type ClosedWhy = keyof typeof T.claude.closed;
+/** §3: why Claude closed (New chat is the way on), or why it can't open (3 already open: no button) */
+export const ClosedCard = ({ why, onNewChat }: { why: ClosedWhy; onNewChat: () => void }) => {
+  const c = T.claude.closed[why];
+  const calm = why === "idle"; // nothing failed
+  return (
+    <div className={calm ? "err calm" : "err"} role={calm ? "status" : "alert"} data-closed={why}>
+      <h2>{!calm && <ErrGlyph />}{c.title}</h2>
+      <p>{c.body}</p>
+      {why !== "full" && <button className="act label" type="button" onClick={onNewChat}>{T.list.newChat}</button>}
+    </div>
+  );
+};
+
+export type SignInPhase = "ready" | "waiting" | "failed" | "notKept";
+/** §2: the sign-in card, in an empty Claude chat in place of `ClaudeEmpty`. "failed" and "notKept" can be tried again */
+export const SignInCard = ({ phase, onSignIn, onCancel }: { phase: SignInPhase; onSignIn: () => void; onCancel: () => void }) => {
+  const S = T.claude.signIn;
+  const waiting = phase === "waiting";
+  const bad = phase === "failed" || phase === "notKept";
+  return (
+    <div className="err calm" role="status" data-sign-in={phase}>
+      <h2>{S.title}</h2>
+      <p>{waiting ? S.waitingBody : S.body}</p>
+      {bad && <p className="sign-err">{S[phase]}</p>}
+      <div className="err-acts">
+        {waiting
+          ? <>
+              <button className="act label" type="button" aria-disabled="true">{S.waiting}</button>
+              <button className="act quiet label" type="button" onClick={onCancel}>{S.cancel}</button>
+            </>
+          : <button className="act label" type="button" onClick={onSignIn}>{bad ? S.retry : S.button}</button>}
+      </div>
+    </div>
+  );
+};
+
+/** An empty Claude chat's words, inside `.col.blank`: text only, and not saved */
+export const ClaudeEmpty = () => (
+  <>
+    <h2>{T.claude.emptyTitle}</h2>
+    <p>{T.claude.emptyTextOnly}</p>
+    <p>{T.claude.notSaved}</p>
+  </>
+);
+
+/** §1: a group heading in the model picker ("Codex", "Claude"); not focusable, the arrow keys skip it */
+export const GroupLabel = ({ engine }: { engine: Engine }) => (
+  <div className="menu-label" aria-hidden="true">{engineName(engine)}</div>
+);
+
+export type ClaudeRowState = keyof typeof T.claude.row;
+/** §1: the Claude group's one row when its models can't be listed. "out" and "failed" act (sign in, download again);
+ *  "downloading" and "folder" are disabled and still read. */
+export const ClaudeStateRow = ({ state, onAct }: { state: ClaudeRowState; onAct: () => void }) => {
+  const r = T.claude.row[state];
+  const off = state === "downloading" || state === "folder";
+  return (
+    <button className={state === "failed" ? "mi two bad" : "mi two"} type="button" role="menuitem" tabIndex={-1} disabled={off} onClick={onAct} data-claude={state}>
+      <span className="txt">
+        {r.title}
+        <small>{r.note}</small>
+      </span>
+    </button>
+  );
+};

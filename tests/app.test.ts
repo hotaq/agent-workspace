@@ -62,7 +62,7 @@ test("S10: the dialog plugin is pinned and used from Rust only: no npm package, 
 });
 
 test("each bundled font ships with its license, and only those fonts", () => {
-  expect(readdirSync(new URL("../web/src/fonts/", import.meta.url)).sort()).toEqual(["NotoSansThai-subset.woff2", "Oswald-subset.woff2"]);
+  expect(readdirSync(new URL("../web/src/styles/fonts/", import.meta.url)).sort()).toEqual(["NotoSansThai-subset.woff2", "Oswald-subset.woff2"]);
   for (const name of ["NotoSansThai", "Oswald"]) {
     expect(read(`web/public/licenses/OFL-${name}.txt`)).toMatch(/SIL OPEN FONT LICENSE Version 1\.1/);
   }

@@ -1,0 +1,8 @@
+{
+  "platform": "darwin-arm64",
+  "package": "@anthropic-ai/claude-agent-sdk-darwin-arm64",
+  "version": "0.3.309",
+  "url": "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-darwin-arm64/-/claude-agent-sdk-darwin-arm64-0.3.309.tgz",
+  "archive_sha256": "f9617f96503f735c5d6172648d0829aff391bf8d6b6fe3ad4cc3144e7acedbbe",
+  "binary_sha256": "5eadc0009cdcdbc0d06e58110d7b2baf88ced6088b1c33a60a21217fe410619c"
+}

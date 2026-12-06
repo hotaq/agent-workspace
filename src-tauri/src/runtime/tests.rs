@@ -1,0 +1,153 @@
+use super::*;
+use sha2::{Digest, Sha256};
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+struct TestDir(PathBuf);
+impl TestDir {
+    fn new() -> Self {
+        let p = std::env::temp_dir().join(format!(
+            "thoth-runtime-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&p).unwrap();
+        Self(p)
+    }
+}
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn sha(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[test]
+fn installs_verified_binary_and_keeps_directories_private() {
+    let dir = TestDir::new();
+    let bytes = b"fake claude executable";
+    let path = install_bytes(&dir.0, bytes, &sha(bytes)).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let account = account_dir(&dir.0, "account-1").unwrap();
+    assert_eq!(
+        std::fs::metadata(account).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+}
+
+#[test]
+fn bad_hash_or_partial_file_cannot_replace_or_run_binary() {
+    let dir = TestDir::new();
+    let good = b"good binary";
+    let path = install_bytes(&dir.0, good, &sha(good)).unwrap();
+    assert!(install_bytes(&dir.0, b"partial", &sha(good)).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), good);
+    std::fs::write(&path, b"partial").unwrap();
+    assert!(verified_binary(&dir.0, &sha(good)).is_err());
+}
+
+#[test]
+fn rejects_symlinks_and_unsafe_account_names() {
+    let dir = TestDir::new();
+    let outside = TestDir::new();
+    symlink(&outside.0, dir.0.join("accounts")).unwrap();
+    assert!(account_dir(&dir.0, "account-1").is_err());
+    assert!(account_dir(&dir.0, "../escape").is_err());
+    symlink(&outside.0, dir.0.join("runtime")).unwrap();
+    assert!(install_bytes(&dir.0, b"binary", &sha(b"binary")).is_err());
+}
+
+#[test]
+fn auth_status_runs_only_verified_binary_with_its_account_environment() {
+    let dir = TestDir::new();
+    let fake = br##"#!/bin/sh
+[ "$1" = auth ] && [ "$2" = status ] && [ "$3" = --json ] || exit 2
+printf '{"config":"%s"}' "$CLAUDE_CONFIG_DIR"
+printf called > "$CLAUDE_CONFIG_DIR/called"
+"##;
+    let path = install_bytes(&dir.0, fake, &sha(fake)).unwrap();
+    let result = auth_status_with(&dir.0, "first", &sha(fake)).unwrap();
+    assert_eq!(
+        result["config"],
+        dir.0.join("accounts/first").to_str().unwrap()
+    );
+    assert!(dir.0.join("accounts/first/called").is_file());
+    let second = auth_status_with(&dir.0, "second", &sha(fake)).unwrap();
+    assert_eq!(
+        second["config"],
+        dir.0.join("accounts/second").to_str().unwrap()
+    );
+    std::fs::remove_file(dir.0.join("accounts/first/called")).unwrap();
+    std::fs::write(&path, b"#!/bin/sh\ntouch called\n").unwrap();
+    assert!(auth_status_with(&dir.0, "first", &sha(fake)).is_err());
+    assert!(!dir.0.join("accounts/first/called").exists());
+}
+
+#[test]
+fn refuses_symlink_at_installed_executable() {
+    let dir = TestDir::new();
+    let outside = TestDir::new();
+    let bytes = b"untrusted";
+    let target = outside.0.join("claude");
+    std::fs::write(&target, bytes).unwrap();
+    let runtime = private_dir(&dir.0, "runtime").unwrap();
+    symlink(&target, runtime.join("claude")).unwrap();
+    assert!(verified_binary(&dir.0, &sha(bytes)).is_err());
+    assert!(auth_status_with(&dir.0, "first", &sha(bytes)).is_err());
+}
+
+#[test]
+fn manifest_matches_the_pinned_installer_constants() {
+    let manifest: serde_json::Value = serde_json::from_str(include_str!("manifest.json")).unwrap();
+    assert_eq!(manifest["platform"], "darwin-arm64");
+    assert_eq!(manifest["version"], VERSION);
+    assert_eq!(manifest["url"], URL);
+    assert!(URL.starts_with("https://"));
+    assert_eq!(manifest["archive_sha256"], ARCHIVE_SHA);
+    assert_eq!(manifest["binary_sha256"], BINARY_SHA);
+}
+
+#[test]
+fn archive_is_verified_before_extraction_and_only_a_complete_binary_is_published() {
+    let dir = TestDir::new();
+    let source = TestDir::new();
+    std::fs::create_dir(source.0.join("package")).unwrap();
+    let binary = b"#!/bin/sh\nprintf invoked > \"$CLAUDE_CONFIG_DIR/called\"\nprintf '{}\\n'\n";
+    std::fs::write(source.0.join("package/claude"), binary).unwrap();
+    let archive = source.0.join("fake.tgz");
+    assert!(
+        std::process::Command::new("/usr/bin/tar")
+            .args(["-czf"])
+            .arg(&archive)
+            .arg("-C")
+            .arg(&source.0)
+            .arg("package/claude")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let bytes = std::fs::read(&archive).unwrap();
+    let runtime = private_dir(&dir.0, "runtime").unwrap();
+    assert!(install_archive(&runtime, &archive, &sha(b"wrong"), &sha(binary)).is_err());
+    assert!(!runtime.join("claude").exists());
+    assert!(install_archive(&runtime, &archive, &sha(&bytes), &sha(b"wrong")).is_err());
+    assert!(!runtime.join("claude").exists());
+    let path = install_archive(&runtime, &archive, &sha(&bytes), &sha(binary)).unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), binary);
+    assert_eq!(
+        auth_status_with(&dir.0, "first", &sha(binary)).unwrap(),
+        serde_json::json!({})
+    );
+}

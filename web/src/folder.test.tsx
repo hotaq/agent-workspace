@@ -957,6 +957,25 @@ describe("the MCP servers chip (S10 PR 4, Tester 8)", () => {
     await tauri.resolve("chat_send", "ok");
   });
 
+  test("Send again after a timeout closed Codex: the chip stays while Codex starts and its status reloads (S12 follow-up)", async () => {
+    await folderChat();
+    await tauri.resolve("chat_mcp_servers", [servers[0], servers[1]]);
+    const shown = () => mcpChip()?.querySelector(".mcp-sum")?.textContent;
+    expect(shown()).toBe(T.mcp.notConnected(1));
+    await send("hello");
+    await tauri.reject("chat_send", "timeout");
+    await click($(".act")); // Send again
+    await tauri.reject("chat_send", "closed"); // Rust closed Codex after the timeout: chat_start runs again
+    expect($("header .status")!.textContent).toBe(`Codex · ${T.status.starting}`);
+    expect(shown()).toBe(T.mcp.notConnected(1)); // not gone while Codex starts
+    await tauri.resolve("chat_start", { chat: "c", loaded: false, turns: [], lastTurn: 1, folder: DIR });
+    expect(shown()).toBe(T.mcp.notConnected(1)); // nor while the new status is on its way
+    expect(tauri.has("chat_mcp_servers")).toBe(true); // asked again once Codex is up
+    while (tauri.has("chat_mcp_servers")) await tauri.resolve("chat_mcp_servers", [servers[0]]); // the new status replaces it (older asks were dropped)
+    expect(mcpChip()!.querySelector(".mcp-sum")).toBeNull();
+    await tauri.resolve("chat_send", "ok");
+  });
+
   test("a chat that went away asks no more: a late reply starts no new check", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date", "setTimeout", "clearTimeout"] });
     await folderChat();

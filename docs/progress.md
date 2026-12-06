@@ -19,8 +19,9 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 | [S8](stories/S8-saved-chats.md) | Saved chats you can open again | done | Dev 2, then UX/UI | #48, #50 (probes), #49, #51, #52 (story), #53 (code) | 2026-12-04 |
 | [S9](stories/S9-search.md) | Search chats, bottom bar, English UI, design system B, title bar | done | Dev 2, UX/UI, Dev | #58, #59, #61, #63, #60, #69 | 2026-12-05 |
 | [S10](stories/S10-work-folder.md) | Codex works in a folder you pick | done | Engineering Lead, Dev 2, Dev, UX/UI | #65, #66, #68 (plan and probes), #67 (folder checks), #72, #75 (engine), #76 (screens), #80 (history and MCP) | 2026-12-05 |
-| [S11](stories/S11-memory.md) | Memory and standing instructions | ready | Engineering Lead, Dev 2, UX/UI | #86 (research and decisions) | 2026-12-05 |
+| [S11](stories/S11-memory.md) | Memory and standing instructions | done | Engineering Lead, Dev 2, Dev, UX/UI | #86 (research and decisions), #87 (screen spec), #91, #92, #93, #94 (code), #95 (retro) | 2026-12-05 |
 | [S12](stories/S12-manage-chats.md) | Manage saved chats | done | Engineering Lead, Dev, UX/UI | #82, #83, #84, #85, #88 | 2026-12-05 |
+| [S13](design/context-ring/spec.md) | Context ring in the text box, in place of the spinner | review | Engineering Lead, UX/UI, Dev 2 | #96, #98 (spec), #97 (code) | 2026-12-06 |
 
 ## Waiting on the owner
 - Nothing.
@@ -69,3 +70,4 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 - 2026-12-05: S11 decided by the owner (B, both scopes, suggestion card, direction 1); story ready with a 3-PR build plan.
 - 2026-12-05: S12 done. Rename, Archive, Unarchive and Delete shipped with the MCP restart refresh and the mouse focus-ring fix. [Retro](retro/2026-12-05-s12-manage-chats.md).
 - 2026-12-05: S11 done. Saved notes for all chats and per folder (#91), the Memory page (#92), suggestions in Rust (#93) and the suggestion card (#94). [Retro](retro/2026-12-05-s11-memory.md).
+- 2026-12-06: S13 context ring: the owner asked to take out the spinner beside Stop and show how much context is used; then picked 28 px buttons. Spec merged (#96, #98); code in #97 (review).

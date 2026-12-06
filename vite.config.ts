@@ -11,6 +11,6 @@ export default defineConfig({
   test: {
     root: ".",
     environment: "happy-dom",
-    include: ["web/src/**/*.test.tsx", "tests/*.test.ts"],
+    include: ["web/src/**/*.test.{ts,tsx}", "tests/*.test.ts"],
   },
 });

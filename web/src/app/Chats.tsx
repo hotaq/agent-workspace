@@ -1,0 +1,913 @@
+// S8: the window. A list of saved chats (layout A) and one ChatPane per chat the screen keeps (at most 5).
+// Each pane is today's S4/S7 chat, unchanged, given an Api scoped to its chat: so every rule of S4/S7 runs in
+// one chat only, and a piece for another chat never reaches it. The list learns from the panes through hooks;
+// no hook reads which chat is open (only drawing and focus do), see "Screen state" in docs/stories/S8-saved-chats.md.
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { ChatPane, type Phase } from "./App.tsx";
+import { ManagedChatRow, archivedChats, type EditChat } from "../features/chats/ManageChat.tsx";
+import { Chevron, Glyph } from "../ui/icons.tsx";
+import { MemoryPage, orderedMemoryApi } from "../features/memory/MemoryPage.tsx";
+import { DRAG } from "./titlebar.ts";
+import { focusWithDeferredRing } from "../ui/focus.ts";
+import { type FolderList, type FolderRow, placeFolderChats } from "../features/folder/folder.ts";
+import { type Api, type ChatRow, type ErrorPayload, chatGroup, titleOf } from "../features/chat/chat.ts";
+import { type GroupKey, T } from "../copy/strings.ts";
+import { FAILED_NOTE, LOADING_NOTE, type Paging, fieldKey, noMatchNote, searchKey, searchView, wantsPage } from "../features/chats/search.ts";
+
+/** The screen keeps the turns of at most this many chats (S8 "Screen cap") */
+export const MAX_PANES = 5;
+/** The bottom bar's new-chat row (S9 direction 1): also the new chat Codex has not saved yet (one at a time) */
+export const NEW_ROW = T.list.newChat;
+export const EMPTY_LIST = T.list.empty;
+const NARROW = "(max-width: 560px)";
+/** The list button (a panel with its side bar); design/S8-saved-chats/notes.md. No + since S9 (owner, round 4): ✎ New chat in the
+ *  list's bottom bar, and ⌘N */
+const PANEL_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="3" width="14" height="12" rx="2" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M7 3v12" stroke="currentColor" strokeWidth="1.6" /></svg>;
+/** On ◫ and +: a mouse press never takes focus (WebKit moves it to the page on mousedown, before the click), so
+ *  focus stays where it was, such as in the box while typing (Tester, #57); the keyboard still reaches them */
+const keepFocus = (e: React.MouseEvent) => e.preventDefault();
+
+/**
+ * A row's end (UX/UI, system B): its mark only, no time. The word is for screen readers, except "Failed", which shows:
+ * it differs from the working ■ only by color.
+ */
+function RowEnd({ state }: { state: "working" | "stopping" | "done" | "error" | null | undefined }) {
+  if (!state) return null;
+  if (state === "error") return <span className="end error">{T.list.error}<span className="row-mark error" aria-hidden="true" /></span>;
+  return (
+    <span className="end">
+      <span className={`row-mark ${state === "done" ? "done" : "working"}`} aria-hidden="true" />
+      <span className="sr">{T.list[state]}</span>
+    </span>
+  );
+}
+const CLEAR_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
+const SEARCH_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="8" cy="8" r="4.8" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M11.6 11.6L15 15" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
+const PEN_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3.5 14.5l.8-3.2 7.9-7.9 2.4 2.4-7.9 7.9-3.2.8z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /></svg>;
+
+type Pane = {
+  /** Stable for the pane's life: the chat id, or `new-N` for a chat that is not made yet */
+  key: string;
+  /** The chat id, once Codex made it (a new chat) or from its row (a saved chat) */
+  chat: string | null;
+  /** A saved chat: its row's title while it opens */
+  opening?: string;
+  /** The actual folder reported by Codex after the pane starts. */
+  folder?: string | null;
+  /** Its box text when it last went away (the cap dropped it) */
+  draft: string;
+  /** A new chat with a sent message: it stays when you leave it */
+  sent: boolean;
+  /** Codex has saved it (a row opened it, or Codex took one of its turns): then it has a row, and the cap may drop
+   *  it. Before that it shows as a temporary row, and the cap never drops it: Codex could not open it again
+   *  (Security, #53 final round) */
+  saved: boolean;
+  /** A replacement opened by a list action must leave focus in the list. */
+  keepListFocus?: boolean;
+  /** When it was last opened, for the cap */
+  used: number;
+};
+type Ending = { kind: "done" | "error"; seq: number };
+
+/**
+ * The Api one pane sees. `chat_start` makes the chat (`chat_new`) or opens it (`chat_open`); every other command
+ * gets `chat`; pieces of other chats are dropped. `chat_close` is the window's, not a pane's (see App).
+ */
+export function scopedApi(api: Api, pane: { chat: string | null; folder?: string | null }, made: (chat: string, old?: string | null) => void): Api {
+  /** S10 `pane.folder`: unset: the last folder (Rust picks it, if it still passes); null: text only; else that folder */
+  const newArgs = () => (pane.folder === undefined ? { last: true } : pane.folder === null ? undefined : { folder: pane.folder });
+  return {
+    invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+      if (cmd === "chat_close") return Promise.resolve(undefined as T);
+      if (cmd === "chat_start") {
+        if (pane.chat !== null) return api.invoke<T>("chat_open", { chat: pane.chat });
+        return api.invoke<{ chat: string; folder?: string }>("chat_new", newArgs()).then((r) => {
+          pane.chat = r.chat;
+          made(r.chat);
+          return { chat: r.chat, loaded: false, turns: [], lastTurn: 0, folder: r.folder } as T;
+        });
+      }
+      if (cmd === "chat_refolder") {
+        // S10: a new chat with no message yet moves to another folder (or none): the new chat is made first (Rust
+        // checks the folder), then `made` lets the old one go, so a refused folder leaves the chat as it was. `made`
+        // lets it go, not this, as the pane may have been unloaded or dropped meanwhile (Tester, #76 round 1)
+        const want = typeof args?.folder === "string" ? args.folder : null;
+        return api.invoke<{ chat: string; folder?: string }>("chat_new", want === null ? undefined : { folder: want }).then((r) => {
+          const old = pane.chat;
+          pane.chat = r.chat;
+          pane.folder = want;
+          made(r.chat, old);
+          return { folder: r.folder ?? null } as T;
+        });
+      }
+      if (cmd === "chat_choose_folder") return api.invoke<T>(cmd);
+      return api.invoke<T>(cmd, { ...args, chat: pane.chat });
+    },
+    listen<T>(event: string, handler: (e: { payload: T }) => void) {
+      return api.listen<T>(event, (e) => {
+        const chat = (e.payload as { chat?: unknown } | null)?.chat;
+        if (pane.chat !== null && chat === pane.chat) handler(e);
+      });
+    },
+  };
+}
+
+/** One pane: its scoped Api lives as long as it does */
+/** `behind`: the drawer is open over this pane: it is inert (no focus, no clicks, hidden from screen readers) until the
+ *  drawer closes (Engineering Lead, S9) */
+function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, onMemory }: { api: Api; pane: Pane; active: boolean; behind: boolean; released: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string) => void }) {
+  const [scoped] = useState(() => scopedApi(api, { chat: pane.chat }, (chat, old) => made(pane.key, chat, old ?? null)));
+  return (
+    <section className="pane" hidden={!active} inert={behind || undefined} data-chat={pane.chat ?? undefined}>
+      <ChatPane api={scoped} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} onMemory={onMemory} keepListFocus={pane.keepListFocus} released={released} />
+    </section>
+  );
+}
+
+const nowSec = () => Math.floor(Date.now() / 1000);
+
+/** `maxPanes`: the cap (tests use a smaller one) */
+export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number }) {
+  const [rows, setRows] = useState<ChatRow[]>([]);
+  const [archives, setArchives] = useState<ChatRow[]>([]);
+  const [archiveView, setArchiveView] = useState(false);
+  const [archiveState, setArchiveState] = useState<"loading" | "ready" | "partial">("loading");
+  const archiveRequest = useRef(0);
+  const archiveStarted = useRef(false);
+  const archiveEdits = useRef(new Map<string, ChatRow | null>());
+  const hiddenActive = useRef(new Set<string>());
+  const renamed = useRef(new Map<string, string>());
+  const neighbor = useRef<{ chat?: string; archived: boolean; showRing: boolean } | null>(null);
+  const archivesButton = useRef<HTMLButtonElement>(null);
+  const archiveBack = useRef<HTMLButtonElement>(null);
+  const archiveViewRef = useRef(false);
+  archiveViewRef.current = archiveView;
+  const [next, setNext] = useState<string | null>(null);
+  const [listState, setListState] = useState<"loading" | "ok" | ErrorPayload>("loading");
+  const [panes, setPanes] = useState<Pane[]>([]);
+  const [open, setOpen] = useState<string | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const [phases, setPhases] = useState<Record<string, Phase>>({});
+  /** Panes that may be dropped now (see PaneHooks.onQuiet) */
+  const [quiet, setQuiet] = useState<Record<string, boolean>>({});
+  /** Panes with nothing running or about to send (see PaneHooks.onIdle), and panes whose Stop waits for Codex */
+  const [idle, setIdle] = useState<Record<string, boolean>>({});
+  const [halting, setHalting] = useState<Record<string, boolean>>({});
+  const [endings, setEndings] = useState<Record<string, Ending>>({});
+  const [seen, setSeen] = useState<Record<string, number>>({});
+  const narrowQuery = typeof window.matchMedia === "function" ? window.matchMedia(NARROW) : null;
+  const [narrow, setNarrow] = useState(() => narrowQuery?.matches ?? false);
+  const [listShown, setListShown] = useState(() => !(narrowQuery?.matches ?? false));
+  const seq = useRef(0);
+  const newCount = useRef(0);
+  const panesRef = useRef(panes);
+  panesRef.current = panes;
+  const drafts = useRef(new Map<string, string>());
+  /** pane key → chat id; kept after a pane goes, for its last `onKeep` */
+  const chatOfKey = useRef(new Map<string, string>());
+  /** pane key → the latest message sent in a new chat Codex has not saved: its row's title once Codex takes that
+   *  turn (Tester, #53: a message stopped before Codex took it never names the row) */
+  const sentText = useRef(new Map<string, string>());
+  const listRef = useRef<HTMLElement>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const [memory, setMemory] = useState<{ folder: string | null } | null>(null);
+  const memoryApi = useMemo(() => orderedMemoryApi(api), [api]);
+  const memoryButton = useRef<HTMLButtonElement>(null);
+  const memoryReturn = useRef<boolean | null>(null);
+  const openMemory = (folder: string | null) => {
+    setMemory({ folder });
+    closeSearch();
+    if (narrow) setListShown(false);
+  };
+  const returnToMemoryIcon = (showRing: boolean) => {
+    memoryReturn.current = showRing;
+    closeSearch();
+    setListShown(true);
+  };
+  const closeMemory = (showRing: boolean) => {
+    returnToMemoryIcon(showRing);
+    setMemory(null);
+  };
+  /** The list button in the open chat's header */
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  /** The list was hidden while focus was in it: focus goes to the list button once it is drawn */
+  const refocus = useRef(false);
+  /** Hides the list (◫, ⌘\, Esc on the drawer). Focus in the list would else fall to the page: it moves to the list
+   *  button, which opens the list again */
+  const hideList = () => {
+    if (listRef.current?.contains(document.activeElement)) refocus.current = true; // focus elsewhere (the box) stays
+    setListShown(false);
+  };
+  const hideRef = useRef(hideList);
+  hideRef.current = hideList;
+  // S9 search (logic in search.ts; the field's place and look wait for the owner's mock)
+  const [query, setQuery] = useState("");
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  /** Loading the rest of the list for a search failed (cleared by Try again, or by clearing the field) */
+  const [searchFailed, setSearchFailed] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  /** The bottom bar shows the search field (🔍 or ⌘F) instead of ✎ New chat and 🔍; Esc on it empty, or ×, turns it back */
+  const [searchOpen, setSearchOpen] = useState(false);
+  const findRef = useRef<HTMLButtonElement>(null);
+  /** × closed the field: focus goes to 🔍 once it is drawn again */
+  const wantFind = useRef(false);
+  /** ⌘F asked for the field: it is focused once the list is drawn */
+  const wantField = useRef(false);
+  const [, setFindTick] = useState(0);
+  /** A page after the first is on its way (the search's or Show older chats): only one at a time */
+  const pageBusy = useRef(false);
+  /** Bumped when the first page loads again: a later page asked for before it is dropped */
+  const listGen = useRef(0);
+  /** Bumped when the field is cleared: a search's page that fails marks only the search that asked for it (Tester, #61) */
+  const searchGen = useRef(0);
+  /** A page after the first settled: the search asks for its next page again (pageBusy is a ref, not state) */
+  const [, setPageDone] = useState(0);
+  /** S10: saved folder chats not placed in the list yet (older than the last loaded page), and whether the text-only
+   *  list has every page; `foldersShort`: listing them ran out of time or failed */
+  const foldersLeft = useRef<FolderRow[]>([]);
+  const listComplete = useRef(false);
+  const foldersAsked = useRef<"no" | "asked" | "done">("no");
+  const [foldersShort, setFoldersShort] = useState(false);
+  /** The folder chats were asked for and have not come yet: a search does not say "No chats match" before (Tester, #76) */
+  const [foldersPending, setFoldersPending] = useState(false);
+  const placeFolders = () => {
+    if (foldersLeft.current.length === 0) return;
+    setRows((rs) => {
+      const placed = placeFolderChats(rs, foldersLeft.current, listComplete.current);
+      foldersLeft.current = placed.left;
+      return placed.rows;
+    });
+  };
+  /** S10: the app's saved folder chats join the list (once; again on Try again if it failed) */
+  const loadFolders = () => {
+    if (foldersAsked.current !== "no") return;
+    foldersAsked.current = "asked";
+    setFoldersPending(true);
+    api.invoke<FolderList>("chat_folders").then(
+      (list) => {
+        foldersAsked.current = list?.partial === true ? "no" : "done"; // partial: Try again asks for all of them again
+        // merged with what an earlier, partial answer found: a retry that finds less forgets none (Tester T3); rows
+        // already in the list are skipped
+        const got = (Array.isArray(list?.chats) ? list.chats : [])
+          .filter((r) => !hiddenActive.current.has(r.chat))
+          .map((r) => ({ ...r, title: renamed.current.get(r.chat) ?? r.title }));
+        const fresh = new Set(got.map((f) => f.chat));
+        foldersLeft.current = [...foldersLeft.current.filter((f) => !fresh.has(f.chat)), ...got];
+        setFoldersShort(list?.partial === true);
+        setFoldersPending(false);
+        placeFolders();
+      },
+      (e: ErrorPayload) => {
+        foldersAsked.current = "no";
+        setFoldersPending(false);
+        if (e?.kind !== "unsafe") setFoldersShort(true); // `unsafe`: no folder chats on this system
+      },
+    );
+  };
+  /** The note's Try again: the folder chats are asked for again, the text-only list stays */
+  const retryFolders = () => {
+    setFoldersShort(false);
+    loadFolders();
+  };
+
+  /** A pane's id for marks and rows: its chat once known */
+  const idOf = (p: Pane) => p.chat ?? p.key;
+  const paneOf = (key: string) => panesRef.current.find((p) => p.key === key);
+
+  /** The first page (no cursor), or the page at `cursor`. A later page that fails while a search is open shows the
+   *  search's fail line, whose Try again asks for that page again; a search's page that fails after its search was
+   *  cleared marks nothing (the next search asks again); Show older chats failing with no search open is the list's */
+  const loadList = useCallback(
+    (cursor?: string, search = false) => {
+      if (cursor && pageBusy.current) return;
+      if (cursor) pageBusy.current = true;
+      else {
+        setListState("loading");
+        loadFolders();
+      }
+      const gen = cursor ? listGen.current : ++listGen.current;
+      const asked = searchGen.current;
+      const settled = () => {
+        if (!cursor) return;
+        pageBusy.current = false;
+        setPageDone((n) => n + 1);
+      };
+      api.invoke<{ chats: ChatRow[]; next: string | null }>("chat_list", cursor ? { cursor } : {}).then(
+        (page) => {
+          settled();
+          if (gen !== listGen.current) return;
+          setRows((rs) => {
+            const have = new Set(rs.map((r) => r.chat));
+            return [...rs, ...page.chats.filter((r) => !have.has(r.chat) && !hiddenActive.current.has(r.chat))
+              .map((r) => ({ ...r, title: renamed.current.get(r.chat) ?? r.title }))];
+          });
+          setNext(page.next ?? null);
+          listComplete.current = (page.next ?? null) === null;
+          placeFolders(); // after this page: the folder chats that belong in it
+          setListState("ok");
+        },
+        (e: ErrorPayload) => {
+          settled();
+          if (gen !== listGen.current) return;
+          const searching = searchKey(queryRef.current) !== "";
+          if (cursor && searching && (!search || asked === searchGen.current)) setSearchFailed(true);
+          else if (!search) setListState(e ?? { kind: "internal", message: "" });
+        },
+      );
+    },
+    [api],
+  );
+
+  /** At ≤ 560 px: closes the drawer before the next line runs, so the chat behind it is no longer inert and its box can
+   *  take focus at once (a focus() on an inert box does nothing) */
+  const closeDrawerNow = () => {
+    if (narrow) flushSync(() => setListShown(false));
+  };
+  /** Focus for the open chat once the drawer is gone, never the page: its box; while the box is off (the chat is still
+   *  opening, or it could not open) its error's action (Try again), else the list button (Tester, #60) */
+  const focusPane = () => {
+    const pane = shellRef.current?.querySelector<HTMLElement>("section.pane:not([hidden])");
+    const ways = [pane?.querySelector("textarea"), pane?.querySelector(".err button.act"), pane?.querySelector("header .list-toggle")];
+    ways.find((el): el is HTMLTextAreaElement | HTMLButtonElement => !!el && !(el as HTMLButtonElement).disabled)?.focus();
+  };
+  /** Opens `chat` (a row) or a new chat (`null`) */
+  const show = (chat: string | null, title?: string, keepDrawer = false) => {
+    if (!keepDrawer) setMemory(null);
+    let list = panesRef.current;
+    // one new chat Codex has not saved at a time (S9, Engineering Lead): ✎ or ⌘N goes back to it, as its row does
+    const unsaved = list.find((p) => !p.saved && p.opening === undefined);
+    if (chat === null && unsaved && unsaved.key === open) {
+      // picking the open chat's row closes the drawer and changes nothing else; focus goes to its box, never to the
+      // page (a mouse press on a row moves focus off the box in WebKit; Tester, #61)
+      closeDrawerNow();
+      focusPane();
+      return;
+    }
+    const now = performance.now() + list.length; // strictly later than any earlier use
+    // an unsent new chat goes away when you leave it (Codex never saved it)
+    const leaving = list.find((p) => p.key === open);
+    const target = chat === null ? unsaved : list.find((p) => p.chat === chat);
+    if (leaving && leaving !== target && !leaving.sent && leaving.opening === undefined && phases[leaving.key] !== "working") {
+      list = list.filter((p) => p !== leaving);
+      drop(leaving);
+    }
+    let key: string;
+    if (target) {
+      key = target.key;
+      list = list.map((p) => (p === target ? { ...p, used: now, keepListFocus: keepDrawer } : p));
+    } else {
+      key = chat ?? `new-${++newCount.current}`;
+      const pane: Pane = { key, chat, opening: chat === null ? undefined : (title ?? ""), draft: chat === null ? "" : (drafts.current.get(chat) ?? ""), sent: false, saved: chat !== null, used: now, keepListFocus: keepDrawer };
+      list = [...list, pane];
+      if (chat !== null) chatOfKey.current.set(key, chat);
+      list = trim(list, key);
+    }
+    panesRef.current = list; // read at once by `made` and the next `show`, also before React renders (same batch)
+    setPanes(list);
+    setOpen(key);
+    const id = target ? idOf(target) : (chat ?? key);
+    setSeen((s) => ({ ...s, [id]: endings[id]?.seq ?? 0 }));
+    if (target?.key !== open) {
+      if (narrow && !keepDrawer) setListShown(false);
+      return;
+    }
+    // the open saved chat again (its row, or Enter in the search field): nothing changes but where focus is; it goes to
+    // its box, never to the page (at 420 the row it was on goes with the drawer; Engineering Lead, #61 follow-up)
+    closeDrawerNow();
+    focusPane();
+  };
+  const latest = useRef(show);
+  latest.current = show;
+
+  const loadArchives = useCallback(() => {
+    archiveStarted.current = true;
+    const request = ++archiveRequest.current;
+    setArchiveState("loading");
+    archivedChats(api).then(({ rows: loaded, partial }) => {
+      if (request !== archiveRequest.current) return;
+      setArchives((previous) => {
+        const byId = new Map((partial ? previous : []).map((r) => [r.chat, r]));
+        for (const row of loaded) byId.set(row.chat, row);
+        for (const [chat, row] of archiveEdits.current) {
+          if (row) byId.set(chat, row);
+          else byId.delete(chat);
+        }
+        return [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+      });
+      setArchiveState(partial ? "partial" : "ready");
+    }, () => {
+      if (request === archiveRequest.current) setArchiveState("partial");
+    });
+  }, [api]);
+
+  useEffect(() => {
+    if (listState === "ok" && !foldersPending && !archiveStarted.current) loadArchives();
+  }, [foldersPending, listState, loadArchives]);
+  useEffect(() => () => { archiveRequest.current++; archiveStarted.current = false; }, [api]);
+
+  const editChat = async (row: ChatRow, action: EditChat, archived: boolean) => {
+    const args = { chat: row.chat };
+    if (action.kind === "rename") {
+      const title = await api.invoke<string>("chat_rename", { ...args, name: action.name });
+      renamed.current.set(row.chat, title);
+      setRows((list) => list.map((r) => r.chat === row.chat ? { ...r, title } : r));
+      return;
+    }
+    await api.invoke(`chat_${action.kind}`, action.kind === "delete" ? { ...args, archived } : args);
+    if (archiveViewRef.current === archived) {
+      const buttons = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-managed-chat]") ?? [])];
+      const index = buttons.findIndex((b) => b.dataset.managedChat === row.chat);
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && buttons[index]?.contains(focused)) {
+        neighbor.current = {
+          chat: (buttons[index + 1] ?? buttons[index - 1])?.dataset.managedChat,
+          archived,
+          showRing: focused.dataset.ring !== "off",
+        };
+      }
+    }
+    if (action.kind === "unarchive") {
+      hiddenActive.current.delete(row.chat);
+      setRows((list) => [...list.filter((r) => r.chat !== row.chat), row].sort((a, b) => b.updatedAt - a.updatedAt));
+    } else {
+      hiddenActive.current.add(row.chat);
+      foldersLeft.current = foldersLeft.current.filter((r) => r.chat !== row.chat);
+      setRows((list) => list.filter((r) => r.chat !== row.chat));
+      const pane = panesRef.current.find((p) => p.chat === row.chat);
+      if (pane) {
+        gone.current.add(pane.key);
+        released.current.add(pane.key); // Rust already released it
+        if (action.kind === "delete") chatOfKey.current.delete(pane.key);
+        sentText.current.delete(pane.key);
+        const list = panesRef.current.filter((p) => p !== pane);
+        panesRef.current = list;
+        setPanes(list);
+        if (openRef.current === pane.key) latest.current(null, undefined, true);
+      }
+      if (action.kind === "delete") drafts.current.delete(row.chat);
+    }
+    archiveEdits.current.set(row.chat, action.kind === "archive" ? row : null);
+    setArchives((list) => {
+      const remaining = list.filter((r) => r.chat !== row.chat);
+      return action.kind === "archive" ? [...remaining, row].sort((a, b) => b.updatedAt - a.updatedAt) : remaining;
+    });
+  };
+
+  useLayoutEffect(() => {
+    const target = neighbor.current;
+    if (!target) return;
+    neighbor.current = null;
+    const row = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-managed-chat]") ?? [])]
+      .find((item) => item.dataset.managedChat === target.chat);
+    const button = row?.querySelector<HTMLElement>(".row") ?? (target.archived ? archiveBack.current : archivesButton.current);
+    if (button) focusWithDeferredRing(button, { preventScroll: false, showRing: target.showRing });
+  }, [rows, archives]);
+
+  const archiveNav = useRef(false);
+  useLayoutEffect(() => {
+    if (!archiveNav.current) return;
+    archiveNav.current = false;
+    (archiveView ? archiveBack : archivesButton).current?.focus();
+  }, [archiveView]);
+
+  /** Pane keys Codex was told to let go of (unloaded while hidden and idle, or dropped by the cap) */
+  const released = useRef(new Set<string>());
+  /** Pane keys taken off the screen: a `chat_new` that answers for one later is released at once */
+  const gone = useRef(new Set<string>());
+  /** A pane leaves the screen: Codex lets its chat go, once. Its chat id is read from refs, not from the rendered
+   *  pane, so a `chat_new` that answered in the same React batch is still released (Tester, #53 round 2). */
+  const drop = (p: Pane) => {
+    gone.current.add(p.key);
+    const chat = p.chat ?? chatOfKey.current.get(p.key);
+    if (chat !== undefined && !released.current.has(p.key)) api.invoke("chat_release", { chat }).catch(() => {});
+    if (chat !== undefined) released.current.add(p.key);
+  };
+  /** The cap: while more than MAX_PANES, drop the least recently opened quiet chat that is not `keep` */
+  const trim = (list: Pane[], keep: string | null) => {
+    while (list.length > maxPanes) {
+      const old = list.filter((p) => p.key !== keep && p.saved && quiet[p.key] === true).sort((a, b) => a.used - b.used)[0];
+      if (!old) break; // every other chat still has work or text in flight: it goes once one is quiet
+      list = list.filter((p) => p !== old);
+      drop(old);
+    }
+    return list;
+  };
+  // A chat became quiet while there were too many (they were all busy when the last one opened): drop one now
+  useEffect(() => {
+    if (panes.length <= maxPanes) return;
+    const trimmed = trim(panes, open);
+    if (trimmed.length < panes.length) setPanes(trimmed);
+  });
+  // Unloading (story: "a chat is closed in Codex when it is idle and not open"): a hidden chat that is idle is
+  // released once; the screen keeps its turns and box text, and its next send opens it in Codex again. Its pane is told
+  // (`released`): its suggestion cards close, as Rust drops them (S11)
+  const letGo = (p: Pane) => p.key !== open && idle[p.key] === true && p.chat !== null;
+  useEffect(() => {
+    for (const p of panes) {
+      const off = letGo(p);
+      if (off && !released.current.has(p.key)) {
+        released.current.add(p.key);
+        api.invoke("chat_release", { chat: p.chat }).catch(() => {});
+      } else if (!off) released.current.delete(p.key);
+    }
+  });
+
+  // Launch: the list, and a new empty chat (decision 3: nothing is resumed)
+  useEffect(() => {
+    loadList();
+    latest.current(null);
+    const onHide = () => api.invoke("chat_close").catch(() => {});
+    window.addEventListener("pagehide", onHide);
+    return () => window.removeEventListener("pagehide", onHide);
+  }, [api, loadList]);
+
+  useEffect(() => {
+    if (!narrowQuery) return;
+    const onChange = () => {
+      setNarrow(narrowQuery.matches);
+      setListShown(!narrowQuery.matches);
+    };
+    narrowQuery.addEventListener("change", onChange);
+    return () => narrowQuery.removeEventListener("change", onChange);
+  }, [narrowQuery]);
+
+  // ⌘N new chat, ⌘\ the list. Esc closes the drawer only, before the chat sees it (capture), so one Esc never also stops.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof Element && e.target.closest("[data-chat-action]")) return;
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && !e.shiftKey && !e.altKey && (e.key === "n" || e.key === "N")) {
+        e.preventDefault();
+        setArchiveView(false);
+        latest.current(null);
+      } else if (mod && !e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F")) {
+        // the search field: the list is shown first (the drawer opens at ≤ 560 px); in the field, the field selects
+        e.preventDefault();
+        setArchiveView(false);
+        wantField.current = true;
+        setListShown(true);
+        setSearchOpen(true);
+        setFindTick((t) => t + 1);
+      } else if (mod && e.key === "\\") {
+        e.preventDefault();
+        if (shownRef.current) hideRef.current();
+        else setListShown(true);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.target instanceof Element && e.target.closest("[data-chat-action]")) return;
+      if (e.target === searchRef.current && searchRef.current !== null) return; // the field's own Esc (S9)
+      if (e.key === "Escape" && narrowRef.current && shownRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        hideRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onEsc, true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onEsc, true);
+    };
+  }, []);
+  const narrowRef = useRef(narrow);
+  narrowRef.current = narrow;
+  const shownRef = useRef(listShown);
+  shownRef.current = listShown;
+
+  // Drawing the open chat after a new ending: it was seen (the only place, with `show`, that reads `open`)
+  const openId = (() => {
+    if (memory) return null;
+    const p = panes.find((x) => x.key === open);
+    return p ? idOf(p) : null;
+  })();
+  useLayoutEffect(() => {
+    if (openId === null) return;
+    const e = endings[openId];
+    if (e && e.seq > (seen[openId] ?? 0)) setSeen((s) => ({ ...s, [openId]: e.seq }));
+  }, [openId, endings, seen]);
+
+  // The list was hidden from inside it: focus on the list button
+  useEffect(() => {
+    if (listShown || !refocus.current) return;
+    refocus.current = false;
+    toggleRef.current?.focus();
+  }, [listShown]);
+
+  // On ordinary drawer opens use the active row.
+  useEffect(() => {
+    if (!narrow || !listShown || memoryReturn.current !== null) return;
+    const nav = listRef.current;
+    const target = nav?.querySelector<HTMLElement>(memory ? "[aria-current='page']" : "[aria-current='true']")
+      ?? nav?.querySelector<HTMLElement>("button");
+    if (target) {
+      if (memory) return focusWithDeferredRing(target);
+      target.focus();
+    }
+  }, [memory, narrow, listShown]);
+
+  // The Memory icon is drawn again once Search is closed.
+  useEffect(() => {
+    if (searchOpen || !listShown || memoryReturn.current === null || !memoryButton.current) return;
+    const showRing = memoryReturn.current;
+    memoryReturn.current = null;
+    return focusWithDeferredRing(memoryButton.current, { showRing });
+  }, [memory, listShown, searchOpen]);
+
+  // ⌘F: the field, once the list is drawn (after the drawer's own focus above)
+  useEffect(() => {
+    if (wantField.current && searchRef.current) {
+      wantField.current = false;
+      searchRef.current.focus();
+    }
+    if (wantFind.current && findRef.current) {
+      wantFind.current = false;
+      findRef.current.focus();
+    }
+  });
+
+  // Searching: the rest of the list loads, a page at a time, while the field has text (story "What it searches")
+  // S10: while the folder chats have not come, not every chat is known yet ("more"; wantsPage asks for no page then)
+  const paging: Paging = searchFailed ? "failed" : listState === "ok" && next === null && !foldersPending ? "all" : "more";
+  useEffect(() => {
+    // no page while the folder chats are asked for: the search waits for them first (Tester T3)
+    if (listState === "ok" && !foldersPending && wantsPage(query, next, paging, pageBusy.current)) loadList(next!, true);
+  });
+
+  /** Hooks of one pane. They change state by the pane's key and never read `open`. */
+  const hooksFor = (key: string) => ({
+    onPhase: (p: Phase) => setPhases((ps) => ({ ...ps, [key]: p })),
+    onFolder: (folder: string | null) => setPane(key, { folder }),
+    onQuiet: (q: boolean) => setQuiet((qs) => ({ ...qs, [key]: q })),
+    onIdle: (q: boolean) => setIdle((qs) => ({ ...qs, [key]: q })),
+    onStopping: (q: boolean) => setHalting((qs) => ({ ...qs, [key]: q })),
+    onEnding: (kind: "done" | "error") => {
+      const pane = paneOf(key);
+      const id = pane ? idOf(pane) : key;
+      const s = ++seq.current;
+      setEndings((es) => ({ ...es, [id]: { kind, seq: s } }));
+      if (kind === "done") setRows((rs) => touch(rs, id));
+    },
+    onSent: (text: string) => {
+      const pane = paneOf(key);
+      if (!pane || pane.chat === null) return;
+      const chat = pane.chat;
+      if (!pane.saved) sentText.current.set(key, text); // the latest send names the row (an earlier one may be not_sent)
+      if (!pane.sent) setPane(key, { sent: true });
+      setRows((rs) => touch(rs, chat));
+    },
+    onSaved: () => {
+      const pane = paneOf(key);
+      if (!pane || pane.chat === null || pane.saved) return;
+      const chat = pane.chat;
+      const title = titleOf(sentText.current.get(key) ?? "");
+      sentText.current.delete(key);
+      setPane(key, { saved: true });
+      setRows((rs) => (rs.some((r) => r.chat === chat) ? touch(rs, chat) : [{ chat, title, createdAt: nowSec(), updatedAt: nowSec() }, ...rs]));
+    },
+    onKeep: (draft: string) => {
+      const chat = chatOfKey.current.get(key);
+      if (chat) drafts.current.set(chat, draft);
+    },
+    onOpenError: (kind: string) => {
+      const pane = paneOf(key);
+      if (kind === "missing" && pane?.chat) {
+        const chat = pane.chat;
+        setRows((rs) => rs.filter((r) => r.chat !== chat));
+      }
+    },
+  });
+  /** Changes one pane, also in the ref (read at once by other hooks, before React renders) */
+  const setPane = (key: string, change: Partial<Pane>) => {
+    panesRef.current = panesRef.current.map((p) => (p.key === key ? { ...p, ...change } : p));
+    setPanes((ps) => ps.map((p) => (p.key === key ? { ...p, ...change } : p)));
+  };
+  /** Codex made the pane's chat. `old`: the chat it replaces (S10, a new chat moved to another folder) */
+  const made = (key: string, chat: string, old: string | null = null) => {
+    const prev = chatOfKey.current.get(key);
+    chatOfKey.current.set(key, chat);
+    if (gone.current.has(key)) {
+      // the new chat was left before Codex made it: nothing on screen keeps it, so Codex lets it go (Tester, #53).
+      // A moved chat's old one went when the pane went; the new one is another chat and goes too (Tester, #76)
+      if (!released.current.has(key) || (prev !== undefined && prev !== chat)) api.invoke("chat_release", { chat }).catch(() => {});
+      released.current.add(key);
+      return;
+    }
+    // the old chat goes (only a new chat with nothing sent moves, while open: leaving it drops it, so it is gone above)
+    if (old !== null && old !== chat) api.invoke("chat_release", { chat: old }).catch(() => {});
+    setPane(key, { chat });
+  };
+
+  // Drawing
+  const now = Date.now();
+  const openPane = panes.find((p) => p.key === open);
+  // the new chat Codex has not saved (at most one): the ✎ New chat row stands for it until Codex saves it
+  const fresh = panes.find((p) => !p.saved && p.opening === undefined);
+  const paneByChat = new Map(panes.flatMap((p) => (p.chat ? [[p.chat, p] as const] : [])));
+  const markOf = (id: string): Ending["kind"] | null => {
+    const e = endings[id];
+    return e && id !== openId && e.seq > (seen[id] ?? 0) ? e.kind : null;
+  };
+  // the marks that wait: on rows, and on the ✎ row (a new chat whose first send failed while hidden; Tester, #53)
+  const shownMarks = new Set([
+    ...rows.filter((r) => phases[paneByChat.get(r.chat)?.key ?? ""] !== "working").map((r) => markOf(r.chat)),
+    ...(fresh && phases[fresh.key] !== "working" ? [markOf(idOf(fresh))] : []),
+  ]);
+  const freshMark = fresh ? markOf(idOf(fresh)) : null;
+  const anyMark = shownMarks.has("done") || shownMarks.has("error");
+  // the button says which marks wait, as the rows do (● Done, ■ Failed)
+  const listLabel =
+    T.list.toggle +
+    (shownMarks.has("done") && shownMarks.has("error") ? T.list.marksBoth : shownMarks.has("error") ? T.list.marksError : shownMarks.has("done") ? T.list.marksDone : "");
+  const found = searchView(rows, query, paging);
+  // only groups with a row: a search hides the empty headings
+  const groups: [GroupKey, ChatRow[]][] = [];
+  for (const r of archiveView ? archives : found.rows) {
+    const g = chatGroup(r.updatedAt, now);
+    const last = groups.at(-1);
+    if (last?.[0] === g) last[1].push(r);
+    else groups.push([g, [r]]);
+  }
+
+  /** Ends the search session: the field is empty, or holds only spaces (`text`, kept; the filter trims them: Tester,
+   *  #61 round 2). A page of the ended session that fails later marks nothing. */
+  const clearSearch = (text = "") => {
+    searchGen.current++;
+    setQuery(text);
+    setSearchFailed(false);
+  };
+  const openSearch = () => {
+    wantField.current = true;
+    setSearchOpen(true);
+  };
+  /** The bar turns back into ✎ New chat and 🔍 */
+  const closeSearch = () => {
+    clearSearch();
+    setSearchOpen(false);
+  };
+  const onFieldKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    const what = fieldKey({ key: e.key, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing }, query);
+    // every Esc stays in the field, also one with a modifier or an input method's own: it never stops a turn (Tester, #61)
+    if (e.key === "Escape") e.stopPropagation();
+    if (what === null) return;
+    // the field's keys stay in it: an Esc here never reaches the chat (no Stop) nor the drawer's own Esc
+    e.preventDefault();
+    e.stopPropagation();
+    const first = listRef.current?.querySelector<HTMLElement>("section button.row") ?? null;
+    if (what === "select") e.currentTarget.select();
+    else if (what === "clear") clearSearch();
+    else if (what === "leave") {
+      if (memory) returnToMemoryIcon(true);
+      else {
+        closeSearch();
+        closeDrawerNow(); // the drawer would cover the box
+        focusPane();
+      }
+    } else if (what === "open_first") {
+      const r = found.rows[0]; // the first row shown: the first match, or with an empty field the first chat
+      if (r) show(r.chat, r.title);
+    } else (first ?? listRef.current?.querySelector<HTMLElement>("button.new-row"))?.focus();
+  };
+
+  const toolbar = (
+    <>
+      {(!listShown || narrow) && (
+        <button type="button" ref={toggleRef} className="icon list-toggle" aria-label={listLabel} aria-expanded={listShown} onClick={() => setListShown((v) => !v)} title={T.list.toggleTitle}>
+          {PANEL_ICON}
+          {anyMark && <span className="dot" aria-hidden="true" />}
+        </button>
+      )}
+      {!memory && !listShown && !narrow && <span className="chat-name">{rows.find((r) => r.chat === openPane?.chat)?.title ?? openPane?.opening ?? T.list.newChat}</span>}
+    </>
+  );
+
+  return (
+    // which top row is at the window's left edge, under the traffic lights (S9 overlay title bar): the list's while it
+    // is beside the chat, else the open chat's header (at ≤ 560 px the drawer covers the header while open)
+    <div className="shell" data-narrow={narrow || undefined} data-lights={listShown && !narrow ? "list" : "header"} ref={shellRef}>
+      {/* a click on the scrim closes the drawer as Esc does: focus goes to the list button, never the page (Tester, #60) */}
+      {listShown && narrow && <div className="scrim" aria-hidden="true" onClick={() => ((refocus.current = true), setListShown(false))} />}
+      {listShown && (
+        <nav className={narrow ? "chats drawer" : "chats"} aria-label={T.list.nav} ref={listRef}>
+          {/* the list's part of the window's top row (S9 overlay title bar): the traffic lights on its left, ◫ at its right
+              edge; pressing it moves the window */}
+          <div className="chats-top" {...DRAG}>
+            {archiveView && <button ref={archiveBack} className="back" type="button" onClick={() => {
+              archiveNav.current = true;
+              setArchiveView(false);
+            }}><Chevron to="right" />{T.manage.archived}</button>}
+            {/* hides the list as ⌘\ does, and closes the drawer as the scrim does */}
+            <button type="button" className="icon list-hide" aria-label={T.list.hide} title={T.list.hideTitle} onMouseDown={keepFocus} onClick={hideList}>
+              {PANEL_ICON}
+            </button>
+          </div>
+          {!archiveView && <>
+          {listState === "loading" && rows.length === 0 && <p className="list-note">{T.list.loading}</p>}
+          {typeof listState === "object" && (
+            <div className="list-note" role="alert">
+              <p>{T.list.failed}{listState.path && <> <code className="path">{listState.path}</code></>}</p>
+              <button type="button" className="act" onClick={() => loadList()}>{T.error.retry}</button>
+            </div>
+          )}
+          {/* not "No saved chats yet" while some folder chats couldn't be listed (Tester #80) */}
+          {listState === "ok" && rows.length === 0 && !found.on && !foldersShort && !foldersPending && <p className="list-note">{EMPTY_LIST}</p>}
+          {foldersShort && (
+            <div className="list-note folders-short">
+              <p>{T.list.foldersPartial}</p>
+              <button type="button" className="act" onClick={retryFolders}>{T.error.retry}</button>
+            </div>
+          )}
+          {found.note === "loading" && listState === "ok" && <p className="list-note">{LOADING_NOTE}</p>}
+          {found.note === "no_match" && <p className="list-note">{foldersShort ? T.search.noMatchShort(query) : noMatchNote(query)}</p>}
+          </>}
+          {archiveView && archiveState === "loading" && <p className="list-note">{T.manage.loading}</p>}
+          {archiveView && archiveState === "ready" && archives.length === 0 && <p className="list-note">{T.manage.empty}</p>}
+          {archiveView && archiveState === "partial" && <div className="list-note" role="alert">
+            <p>{T.manage.failed}</p><button type="button" className="act" onClick={loadArchives}>{T.error.retry}</button>
+          </div>}
+          {groups.map(([g, rs]) => (
+            <section key={g} aria-label={T.list.group[g]}>
+              <h3 className="group label">{T.list.group[g]}</h3>
+              <ul>
+                {rs.map((r) => {
+                  const pane = paneByChat.get(r.chat);
+                  const working = pane ? phases[pane.key] === "working" : false;
+                  const mark = markOf(r.chat);
+                  return (
+                    <ManagedChatRow key={`${archiveView}-${r.chat}`} row={r} archived={archiveView} selected={!memory && !archiveView && r.chat === openId}
+                      busy={working} open={() => show(r.chat, r.title)} edit={(action) => editChat(r, action, archiveView)}
+                      end={archiveView ? null : <RowEnd state={working ? (pane && halting[pane.key] ? "stopping" : "working") : mark} />} />
+                  );
+                })}
+              </ul>
+            </section>
+          ))}
+          {!archiveView && <button className="row archived-row" type="button" ref={archivesButton} onClick={() => {
+            if (!archiveStarted.current) loadArchives();
+            archiveNav.current = true;
+            closeSearch();
+            setArchiveView(true);
+          }}><span className="title">{T.manage.archived}</span>
+            {archiveState === "ready" && <span className="n"> · {archives.length}</span>}
+          </button>}
+          {!archiveView && found.note === "failed" && typeof listState !== "object" && (
+            <div className="list-note" role="alert">
+              <p>{FAILED_NOTE}</p>
+              <button type="button" className="act" onClick={() => setSearchFailed(false)}>{T.error.retry}</button>
+            </div>
+          )}
+          {!archiveView && next !== null && !found.on && (
+            // no page while the folder chats are asked for (T3, Tester #80): it waits for them, as the search does
+            <button type="button" className="act more" disabled={foldersPending} onClick={() => !foldersPending && loadList(next)}>
+              {T.list.more}
+            </button>
+          )}
+          {!archiveView && <p className="sr" role="status">{foldersShort && found.note === "no_match" ? T.search.noMatchShort(query) : found.status}</p>}
+          {/* S9 bottom bar (owner, round 4 direction 1). Working markup: its look is UX/UI's (story "Where it sits") */}
+          <div className="chats-bottom">
+            {searchOpen ? (
+              <label className="search">
+                <input ref={searchRef} type="search" placeholder={T.search.placeholder} aria-label={T.search.field} title={T.search.openTitle} value={query} onChange={(e) => (searchKey(e.target.value) === "" ? clearSearch(e.target.value) : setQuery(e.target.value))} onKeyDown={onFieldKey} />
+                {/* × turns the bar back, as Esc on the empty field does; focus goes to 🔍 */}
+                <button type="button" className="icon clear" aria-label={T.search.close} onMouseDown={keepFocus} onClick={() => ((wantFind.current = true), closeSearch())}>
+                  {CLEAR_ICON}
+                </button>
+              </label>
+            ) : (
+              <>
+                {/* new chat, and the new chat Codex has not saved yet (one at a time): its marks show here */}
+                <button type="button" className="row new-row" aria-current={!memory && fresh && fresh.key === open ? "true" : undefined} title={T.list.newChatTitle} onClick={() => { setArchiveView(false); show(null); }}>
+                  <span className="pen" aria-hidden="true">{PEN_ICON}</span>
+                  <span className="title">{NEW_ROW}</span>
+                  <span className="keys" aria-hidden="true">{T.list.newChatKeys}</span>
+                  {fresh && <RowEnd state={phases[fresh.key] === "working" ? (halting[fresh.key] ? "stopping" : "working") : freshMark} />}
+                </button>
+                <button type="button" ref={memoryButton} className="icon memory-entry" aria-label="Memory" title="Memory"
+                  aria-current={memory ? "page" : undefined} onClick={() => openMemory(openPane?.folder ?? null)}>
+                  <Glyph name="file" />
+                </button>
+                <button type="button" ref={findRef} className="icon find" aria-label={T.search.open} title={T.search.openTitle} onMouseDown={keepFocus} onClick={() => { setArchiveView(false); openSearch(); }}>
+                  {SEARCH_ICON}
+                </button>
+              </>
+            )}
+          </div>
+        </nav>
+      )}
+      {panes.map((p) => (
+        <PaneHost key={p.key} api={api} pane={p} active={!memory && p.key === open} behind={narrow && listShown} released={letGo(p)} toolbar={!memory && p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
+      ))}
+      {memory && <MemoryPage key={memory.folder ?? ""} api={memoryApi} folder={memory.folder}
+        toolbar={toolbar} behind={narrow && listShown} onClose={closeMemory} />}
+    </div>
+  );
+}
+
+/** `chat` changed now: its time updates and it moves to the top */
+function touch(rows: ChatRow[], chat: string): ChatRow[] {
+  const row = rows.find((r) => r.chat === chat);
+  return row ? [{ ...row, updatedAt: nowSec() }, ...rows.filter((r) => r !== row)] : rows;
+}

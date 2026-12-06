@@ -30,7 +30,10 @@ FAKE_MODE: usage | usage_nowindow | usage_early | usage_stale (as ok, and each t
 completes, as Codex 0.169.0 does: last.totalTokens 12000 + 500 per turn of the thread, modelContextWindow 475000 or null;
 early: once, before the first piece, none at the end; stale: a report of another turn comes first) |
 ok | unsafe_resume (resume answers approval "on-request") | list_fail (page 2 of thread/list fails) |
-list_slow (pages after the first answer after 8 s) | start_slow (initialize answers after 3 s).
+list_slow (pages after the first answer after 8 s) | start_slow (initialize answers after 3 s) |
+resume_wait (`thread/resume` makes FAKE_LOG + ".resume" and waits, up to 20 s, for FAKE_LOG + ".go" to exist: a chat that is being
+opened again, held; it blocks the fake, as everything here is one thread) |
+models_many (`model/list` has 100 models on its first page and an error on the second: nothing past the first page is needed).
 FAKE_STORE: the JSON file holding the saved threads; FAKE_SEED="<ours>,<cli>" fills an empty store with that many
 threads in this folder and in another folder; FAKE_MISSING="<i>,…" marks seeded threads whose file is gone. FAKE_LOG: every method received is appended, one per line.
 FAKE_PID_FILE: this process id and its folder are appended, as in fake-codex.py.
@@ -291,6 +294,12 @@ def handle(req):
         save()
         reply(req, {})
     elif method == "thread/resume":
+        if mode == "resume_wait" and LOG:
+            open(LOG + ".resume", "w").close()
+            for _ in range(2000):
+                if os.path.exists(LOG + ".go"):
+                    break
+                time.sleep(0.01)
         t = saved.get(p.get("threadId"))
         if t is None or t["missing"]:
             if t is not None:
@@ -326,6 +335,12 @@ def handle(req):
         if mode == "models_fail":
             return error(req, -32603, "model list failed")
         first = p.get("cursor") is None
+        if mode == "models_many":
+            if not first:
+                return error(req, -32603, "a page nobody needs")
+            many = [{"id": f"m{i}", "model": f"m{i}", "displayName": f"M{i}", "description": None, "hidden": False, "isDefault": i == 0,
+                     "defaultReasoningEffort": None, "supportedReasoningEfforts": [], "inputModalities": ["text"], "supportsPersonality": False} for i in range(100)]
+            return reply(req, {"data": many, "nextCursor": "p2"})
         ids = ["fake-alpha", "fake-hidden"] if first else ["fake-beta", "fake-plain"]
         reply(req, {"data": [model_entry(i) for i in ids], "nextCursor": "p2" if first else None})
     elif method == "turn/start":

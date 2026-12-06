@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::workspace::plain;
 
 /// The most models one list keeps
-const MAX_MODELS: usize = 100;
+pub(crate) const MAX_MODELS: usize = 100;
 /// The most efforts one model keeps
 const MAX_EFFORTS: usize = 16;
 /// Longest model id or effort word (characters)

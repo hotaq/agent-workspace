@@ -253,9 +253,9 @@ struct TurnState {
     /// Where the running turn was sent (its process and thread), set with `sent`: a Stop interrupts through it
     /// under this lock, whoever calls it, so a turn id that comes in just before the Stop is never missed
     route: Option<(Arc<Proc>, String)>,
-    /// S14: the model and effort the running turn's `turn/start` carries ([`TurnGuard::set_pick`]); none: Codex keeps
-    /// what the thread has
-    pick: Option<crate::models::Pick>,
+    /// S14: where the running turn's `turn/start` reads its model and effort, at the moment it goes out
+    /// ([`TurnGuard::set_pick`]); none: Codex keeps what the thread has
+    pick: Option<PickSource>,
 }
 
 impl TurnState {
@@ -414,6 +414,10 @@ impl Drop for ChatChange<'_> {
     }
 }
 
+/// What gives a turn its model and effort: asked once, right before `turn/start` goes out, so a list that changed while
+/// the chat was being opened again (resumed) is the list that decides (S14, Tester #105)
+pub type PickSource = Arc<dyn Fn() -> Option<crate::models::Pick> + Send + Sync>;
+
 /// The turn that has begun ([`Turns::begin`]); dropping it ends the turn (idle again), however it ended.
 pub struct TurnGuard {
     turns: Arc<Turns>,
@@ -421,12 +425,12 @@ pub struct TurnGuard {
 }
 
 impl TurnGuard {
-    /// S14: the model and effort this turn's `turn/start` carries. Set before the turn runs ([`Conversation::run`]); a
-    /// turn that already sent keeps what it started with.
-    pub fn set_pick(&self, pick: crate::models::Pick) {
+    /// S14: where this turn's `turn/start` reads its model and effort. Set before the turn runs ([`Conversation::run`]);
+    /// a turn that already sent keeps what it started with.
+    pub fn set_pick(&self, source: PickSource) {
         let mut t = self.turns.state.lock().unwrap();
         if t.running == self.number && !t.sent {
-            t.pick = Some(pick);
+            t.pick = Some(source);
         }
     }
 }
@@ -683,7 +687,9 @@ impl Conversation {
         }
         let until = || self.turns.until();
         let result = (|| {
-            let pick = self.turns.state.lock().unwrap().pick.clone();
+            // read now, after any resume and outside the lock (the source takes the chat's own locks)
+            let source = self.turns.state.lock().unwrap().pick.clone();
+            let pick = source.and_then(|read| read());
             let started = self.proc.request_until("turn/start", turn_start_params(&self.thread_id, text, pick.as_ref()), &until)?;
             let turn_id = started["turn"]["id"].as_str().ok_or(CodexError::Protocol("turn/start without turn.id"))?.to_owned();
             let mut t = self.turns.state.lock().unwrap();
@@ -1838,7 +1844,8 @@ impl Hub {
             let page = self.proc.request("model/list", params, deadline)?;
             crate::models::read_page(&page, &mut models);
             cursor = page["nextCursor"].as_str().filter(|c| !c.is_empty()).map(str::to_owned);
-            if cursor.is_none() {
+            // at the most models the app keeps, later pages are not asked: a page it would drop can't fail the list
+            if cursor.is_none() || models.len() >= crate::models::MAX_MODELS {
                 break;
             }
         }

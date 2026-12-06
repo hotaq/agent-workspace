@@ -28,6 +28,8 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod transcript_context;
+
 /// Most chats the index keeps
 pub const MAX_ENTRIES: usize = 20_000;
 

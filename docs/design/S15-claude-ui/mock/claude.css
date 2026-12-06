@@ -1,0 +1,9 @@
+/* S15 Claude chats, mock only. Tokens only; everything else is the real app.css. */
+#root { height: 100vh; }
+.box { position: relative; }
+/* B (list label): the engine word in the row's end slot, Claude chats only */
+.row .end.eng { color: var(--ink-2); }
+/* the sign-in card's second button sits beside the first */
+.err-acts { display: flex; flex-wrap: wrap; gap: var(--s2); }
+/* a step, not a failure (sign-in, idle close): the card without the red line */
+.err.calm { border-color: var(--edge); }

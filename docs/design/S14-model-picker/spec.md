@@ -1,0 +1,136 @@
+# S14 model + thinking picker: screen spec (direction C, in the text box)
+
+Owner, 2026-12-06: pick **C**, a quiet button in the text box before the context ring (Engineering Lead's question; directions in `README.md`).
+
+The owner also asked that the Thinking choice look like the Memory page's scope switch (`.mem .scope`, S11): quiet 28 px words, with the chosen one on `--sel` and no border.
+
+Engineering Lead's rules:
+- The choice is per chat and applies from the next turn.
+- A new chat starts with the last pick.
+- Show only the efforts the model supports.
+- S14 is Codex only; leave room for S15 providers.
+- `--accent` and the UI font, with 28 px box buttons.
+
+Codex 0.169.0 facts:
+- `model/list` gives each model and its supported efforts.
+- `turn/start` takes `model` and `effort` on every turn.
+
+Mock: `mock/pick.html?d=C` (on the real `tokens.css` and `app.css`; the new rules are in `mock/pick.css`). Sample model names only.
+
+| State | 1200 px | 420 px |
+|---|---|---|
+| Closed | `shots/C-closed-1200.png` | `shots/C-closed-420.png` |
+| Menu open | `shots/C-open-1200.png` | `shots/C-open-420.png` |
+| Working with text (Stop + Steer) | `shots/C-working-text-1200.png` | `shots/C-working-text-420.png` |
+| Long model name | `shots/C-long-1200.png` | (only the effort shows) |
+
+## Order in the box (every state)
+
+**text · picker · ring · buttons.**
+- Ready: text · picker · ring · Send
+- Working: text · picker · ring · Stop
+- Working with text: text · picker · ring · Stop (soft) · Steer
+- Asking with text: text · picker · ring · Stop (soft) · Send
+- Stopping: text · picker · ring · Stop (and Steer)
+
+The ring is left out while it has no number (context-ring spec). The picker is there in every phase once there is a model list.
+
+## The picker button (`.pick-in`)
+
+- **Size and look:** 28 px high (`--round`), 8 px sides, round ends (`--r-round`), no fill. Text is `--ink-2`, `--text-small`, the UI font, with a ▾ chevron.
+  - Hover and while open: `--hover-strong` fill and `--ink` text.
+  - Keyboard focus: the app's focus fill and the 1 px line inside (#90).
+- **Label:** "{model} · {Effort}", for example "gpt-5-codex · High".
+  - Use the model's `displayName` from `model/list` when it has one, else its id.
+  - If the model supports no efforts, show the model only.
+- **Long names:** the model part ends in "…" at **160 px** (`max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap`). The effort part never shrinks.
+- **At 560 px and less** (the app's narrow breakpoint), show **the effort only** ("High ▾"). If the model supports no efforts, show the model with the same 160 px "…".
+- **`title` and `aria-label`** always hold the full text: "Model: {model}, thinking: {Effort}. Change model".
+  - The button has `aria-haspopup="menu"` and `aria-expanded`.
+
+## The text keeps its room (the #97 lesson)
+
+- **Minimum width:** the text area keeps `min-width: 160px`.
+  - At 420 px in the fullest state (picker + ring + Stop + Steer), the mock measures 223 px of text. The picker is 57 px there because it shows the effort only.
+  - At 1200 px with a long name it measures 383 px.
+- **Height:** the box must **work out its height again whenever the text area's width changes**, not only when the text changes. Use the same `ResizeObserver` as #97's fix. The width changes when:
+  - the picker label changes (another model or effort)
+  - the ring appears
+  - the buttons change with the phase
+  - the window is resized
+- **If the picker can't fit,** for example with a very long effort word: the picker gives way and shows the effort only, before the text area would go under 160 px.
+
+## The menu (`.menu.wide.pick-menu`)
+
+- **Position:** it opens **upward** from the box, with its right edge at the box's right edge, 8 px above the box.
+  - Width 280 px, and never wider than the window minus 2 × `--side`.
+  - Max height `min(360px, 60vh)`, and it scrolls inside if there are many models.
+- **Top part:**
+  - Label: "Model · from the next message" (`.menu-label`).
+  - One `.mi.two` row per model (`role="menuitemradio"`, `aria-checked`), with ✓ at the right of the current one.
+  - Under each name, Codex's description from `model/list` in `--ink-2` small text. Leave it out if Codex gives none; never invent one.
+  - Long names wrap here; they're never cut.
+- **S15 room:** when another provider comes, add a `.menu-label` group heading per provider in the same list ("Codex", then others). There's no new control.
+- **Then** a line (`hr`) and the label "**Thinking**".
+- **Effort row:** a row of quiet words, `role="radiogroup"`, each `role="radio"`, with only the chosen model's efforts, in Codex's order. They look like the Memory page's scope switch:
+  ```css
+  .effort { display: flex; flex-wrap: wrap; gap: var(--s1); padding: 0 var(--s1) var(--s1); }
+  .effort button { height: var(--control-small); display: inline-flex; align-items: center; padding: 0 var(--s2); border-radius: var(--r-s); background: transparent; color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); }
+  .effort button:hover { background: var(--hover); color: var(--ink); }
+  .effort button[aria-checked="true"] { background: var(--sel); color: var(--ink); }
+  ```
+  - Word: Codex's effort value with a capital first letter (Low, Medium, High…). Put Codex's description of the effort, if any, in the `title`.
+  - If the model supports no efforts, hide the line, the label and the row.
+
+## Choosing
+
+- **Effort when you pick a model:**
+  - If the model supports the current effort, keep it.
+  - Otherwise use the model's default effort from `model/list`. If there's none, use its first effort.
+- **Picking a model** checks it at once and **keeps the menu open**, with focus on its effort row (the chosen effort), so model + effort is one trip.
+- **Picking an effort** closes the menu, and focus goes back to the **text area**: you were about to type.
+- **When it applies:** the next `turn/start` (and a steer's next turn) carries `model` + `effort`. A turn already running keeps what it started with; the label says "from the next message".
+- **Saving:** the pick is saved for this chat, and it is also "the last pick" that a new chat starts with.
+- **A model that's gone:** if the saved model isn't in `model/list` any more, use the list's default model (and its default effort). Don't show an error.
+
+## No list yet, or it failed
+
+- **Before `model/list` answers:** show no picker. The box looks as it does today, and `turn/start` sends no `model`/`effort`, so Codex uses its own default.
+  - When the list comes, the picker appears in place, and the box works out its height again (see above).
+- **`model/list` fails:** still no picker and nothing sent. Codex uses its default, and there's no error in the box.
+  - Ask again the next time a chat starts (or Codex restarts). Nothing needs a Try again button.
+- **Never** show a model the list didn't give, and never send a guessed model id.
+
+## Keyboard and focus
+
+- **In the tab order:** text area → picker → the buttons. The ring is not focusable.
+- **Opening:** Enter, Space or ArrowUp on the picker opens the menu, with focus on the checked model. A click opens it too.
+- **In the menu:**
+  - ArrowUp/Down moves through the model rows and then into the effort row. Left/Right moves inside the effort row.
+  - Home and End go to the first and last item.
+  - Enter or Space picks.
+- **Esc closes the menu only** (`preventDefault` and `stopPropagation` on the menu's keydown), and focus goes back to the picker. **It must never reach the box's Esc**, which stops a running turn or dismisses a card.
+  - This is the folder menu's rule (S10). Test it while a turn is running: Esc in the open menu → the turn keeps running.
+- **Tab or a click outside** closes the menu without choosing.
+- The picker is never disabled by the phase: you may pick while Codex works, and the pick applies from the next turn.
+
+## Tests (for Dev)
+
+- **Order:** in each phase, `.box` children are text · `.pick-in` · `.ctx`? · buttons.
+- **Width:**
+  - At 420 × 480, working with text, the text area is ≥ 160 px.
+  - Picking a model with a long name, or the ring appearing, reflows a typed two-line draft to its full height (the #97 case).
+- **Label:**
+  - At 1200 px it shows "{model} · {Effort}". A long name ends in "…" with the picker ≤ 160 px + the effort.
+  - At 420 px it shows the effort only.
+  - `aria-label` has the full name.
+- **Menu:**
+  - Only the model's efforts show.
+  - A model pick keeps the menu open and moves focus to the effort row.
+  - An effort pick closes it, and focus goes to the text area.
+  - Esc closes only: no `chat_stop` while a turn runs.
+- **List states:**
+  - Before `model/list` answers there's no picker and `turn/start` has no `model`.
+  - When it fails, the same.
+  - A saved model that isn't in the list falls back to the default.
+- **Sending:** the next `turn/start` sends the picked `model` + `effort`. The running turn is unchanged.

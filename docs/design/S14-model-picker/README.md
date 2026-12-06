@@ -1,4 +1,4 @@
-# S13 model + thinking picker: three directions (for the owner to pick)
+# S14 model + thinking picker: three directions (for the owner to pick)
 
 Sample data only. The model names and their one-line notes are placeholders; the real list, and each model's efforts, come from Codex `model/list`. Built on the app's real `tokens.css` and `app.css` with the 28 px box buttons. The new parts are in `mock/pick.css`.
 
@@ -11,7 +11,7 @@ Sample data only. The model names and their one-line notes are placeholders; the
 - **One menu:** the model (a radio list, ✓ on the current one, one line under each), then "Thinking" with only the efforts that model supports. The selected effort is `--sel` with an `--accent` line.
 - **Label:** "Model · from the next message". A change applies from the next turn, per chat. A new chat starts with the last pick.
 - **Keys:** the menu works like the folder menu (arrows, Esc, Tab closes it).
-- **Later providers (S14):** these can be a group label in the same list ("Codex", "Claude"); no new control is needed.
+- **Later providers (S15):** these can be a group label in the same list ("Codex", "Claude"); no new control is needed.
 
 ## A · a chip beside the folder chip (recommended)
 

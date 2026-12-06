@@ -1157,8 +1157,9 @@ impl Chats {
                 if let Some(hub) = &hub { hub.forget(&thread); }
                 let gone = self.chats.lock().unwrap().remove(&key);
                 match (&action, &gone) {
-                    (ChatCommand::Archive, Some(gone)) => self.park_pick(&key, gone),
-                    (ChatCommand::Delete { .. }, _) => drop(self.parked_picks.lock().unwrap().remove(&key)),
+                    // under Codex's own thread id: the screen's id may be one of a chat that a new thread stands in for
+                    (ChatCommand::Archive, Some(gone)) => self.park_pick(&thread, gone),
+                    (ChatCommand::Delete { .. }, _) => drop(self.parked_picks.lock().unwrap().remove(&thread)),
                     _ => {}
                 }
             }
@@ -1239,7 +1240,7 @@ impl Chats {
             None => {
                 let turn = conv.turns().clone();
                 let entry = Entry::new(&thread, Some((conv, since)), turn);
-                self.restore_pick(&key, &entry);
+                self.restore_pick(&thread, &entry);
                 map.insert(key.clone(), entry);
                 0
             }
@@ -1360,14 +1361,18 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
     // reserved here, before the worker: a Stop that comes after this finds the turn (one before it is kept by number)
     let reserved = Chats::reserve(&entry, turn, &text);
     let expiries = entry.expiries(); // S11: a Stop or release from here on drops this turn's suggestions
+    // S14: the pick this message goes with is the one saved now, when the command came in (a pick made while the chat
+    // is opened again, or while the turn waits, is for the next message); it is checked against the latest list again
+    // when `turn/start` goes out
+    let chosen = entry.pick.lock().unwrap().clone();
     work(move || {
         let mut gate = crate::suggest::Gate::default(); // S11: the suggestion block never shows while it streams
         let result = reserved.and_then(|guard| {
             // S14: this turn's model and effort: the chat's pick if the latest list still has it (else the list's default),
             // none without a pick or a list. Read when `turn/start` goes out, after the chat was opened again (resumed),
             // so a list that failed meanwhile sends nothing.
-            let (picker, chat_entry) = (chats.clone(), entry.clone());
-            guard.set_pick(Arc::new(move || picker.sendable_pick(&chat_entry)));
+            let picker = chats.clone();
+            guard.set_pick(Arc::new(move || picker.pick_for(chosen.as_ref())));
             chats.run_folder(
                 &entry,
                 since,
@@ -1466,12 +1471,21 @@ impl Chats {
     }
 
     /// Asks Codex for the list. A failure empties the latest list: from then on nothing that was not in a list is sent.
-    fn refresh_models(&self, since: u64) -> Result<Arc<Vec<ModelInfo>>, CodexError> {
-        let ticket = self.models_ticket.fetch_add(1, Ordering::SeqCst) + 1;
+    ///
+    /// `ticket` is [`Chats::next_models_ticket`], taken when the command came in (not when its worker ran), and `since` is
+    /// [`Chats::epoch`] then: an answer after a close since then is not kept, whatever its number (Tester, #105)
+    fn refresh_models(&self, ticket: u64, since: u64) -> Result<Arc<Vec<ModelInfo>>, CodexError> {
         let list = self.hub(since).and_then(|hub| hub.models(MODELS_TIMEOUT));
         let list = list.map(Arc::new);
-        self.keep_models(ticket, list.as_ref().ok().cloned());
+        if self.epoch() == since {
+            self.keep_models(ticket, list.as_ref().ok().cloned());
+        }
         list
+    }
+
+    /// The number of the next `model/list` ask: the later it came in, the higher
+    fn next_models_ticket(&self) -> u64 {
+        self.models_ticket.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     /// Keeps the answer of ask number `ticket` as the latest list (`None`: it failed), unless a newer ask's answer was
@@ -1510,9 +1524,13 @@ impl Chats {
 
     /// What `entry`'s next message sends ([`models::sendable`])
     fn sendable_pick(&self, entry: &Entry) -> Option<Pick> {
-        let list = self.latest_models();
         let saved = entry.pick.lock().unwrap().clone();
-        models::sendable(list.as_deref().map(Vec::as_slice), saved.as_ref())
+        self.pick_for(saved.as_ref())
+    }
+
+    /// What a message sent with the saved pick `saved` carries, checked against the latest list now
+    fn pick_for(&self, saved: Option<&Pick>) -> Option<Pick> {
+        models::sendable(self.latest_models().as_deref().map(Vec::as_slice), saved)
     }
 
     /// Saves a pick for `entry` and as the last pick, made from the latest list's own words (`bad_model` when the list
@@ -1531,7 +1549,8 @@ impl Chats {
 pub async fn models_list(state: State<'_, Arc<Chats>>) -> Result<ModelList, ErrorPayload> {
     let chats = chats(&state);
     let since = chats.epoch();
-    work(move || chats.refresh_models(since).map(|list| ModelList { models: list.as_ref().clone() }).map_err(|e| ErrorPayload::from(&e))).await
+    let ticket = chats.next_models_ticket();
+    work(move || chats.refresh_models(ticket, since).map(|list| ModelList { models: list.as_ref().clone() }).map_err(|e| ErrorPayload::from(&e))).await
 }
 
 /// A chat's pick and what its thread runs on (S14)
@@ -3514,6 +3533,118 @@ mod tests {
         let list = t.call("models_list", json!({})).unwrap();
         assert_eq!(list["models"].as_array().unwrap().len(), 100);
         assert_eq!(hub.methods().iter().filter(|m| *m == "model/list").count(), 1, "the page after the cap, which would fail, is never asked for");
+    }
+
+    // EL, #105 follow-up: the root fixes
+    #[test]
+    fn a_message_goes_with_the_pick_saved_when_its_send_came_in_not_one_made_while_the_chat_is_opened_again() {
+        let hub = HubFake::new("resume_wait", (0, 0), &[]);
+        let t = TestApp::new(&hub.program());
+        let chat = t.new_chat();
+        t.call("chat_send", json!({ "chat": chat, "text": "first" })).unwrap();
+        t.call("models_list", json!({})).unwrap();
+        set_model(&t, &chat, "fake-alpha", Some("high")).unwrap();
+        t.call("chat_release", json!({ "chat": chat })).unwrap();
+        hub.wait_for_method("thread/unsubscribe");
+        let send = t.send_in_background(&chat, "sent with Alpha, High");
+        hub.wait_for_held_resume(); // the send came in with Alpha/High and waits for the chat to open
+        set_model(&t, &chat, "fake-beta", Some("low")).unwrap(); // picked while it waits: for the next message
+        assert_eq!(t.call("chat_model", json!({ "chat": chat })).unwrap()["pick"], json!({ "model": "fake-beta", "effort": "low" }), "and shown as the pick");
+        hub.let_resume_go();
+        send.join().unwrap().unwrap();
+        assert_eq!(hub.turn_picks().last().unwrap(), &json!({ "model": "fake-alpha", "effort": "high" }));
+        t.call("chat_send", json!({ "chat": chat, "text": "next" })).unwrap();
+        assert_eq!(hub.turn_picks().last().unwrap(), &json!({ "model": "fake-beta", "effort": "low" }), "the next message takes the newer pick");
+    }
+
+    #[test]
+    fn the_pick_a_send_came_in_with_is_checked_again_against_the_list_when_turn_start_goes_out() {
+        let hub = HubFake::new("resume_wait", (0, 0), &[]);
+        let t = TestApp::new(&hub.program());
+        let chat = t.new_chat();
+        t.call("chat_send", json!({ "chat": chat, "text": "first" })).unwrap();
+        t.call("models_list", json!({})).unwrap();
+        set_model(&t, &chat, "fake-beta", Some("low")).unwrap();
+        t.call("chat_release", json!({ "chat": chat })).unwrap();
+        hub.wait_for_method("thread/unsubscribe");
+        let send = t.send_in_background(&chat, "held");
+        hub.wait_for_held_resume();
+        // the list answers again meanwhile, without Beta: what was picked is not sent, the list's default is
+        let chats = t.app.state::<Arc<Chats>>();
+        let alpha = ModelInfo { id: "fake-alpha".into(), name: "Alpha".into(), description: None, default_effort: Some("medium".into()), is_default: true, efforts: vec![models::EffortInfo { effort: "medium".into(), description: None }] };
+        let ticket = chats.next_models_ticket();
+        chats.keep_models(ticket, Some(Arc::new(vec![alpha])));
+        hub.let_resume_go();
+        send.join().unwrap().unwrap();
+        assert_eq!(hub.turn_picks().last().unwrap(), &json!({ "model": "fake-alpha", "effort": "medium" }));
+    }
+
+    #[test]
+    fn an_archived_chat_that_a_new_thread_stands_in_for_keeps_its_pick_under_codexs_own_thread_id() {
+        let fake = HubFake::new("ok", (2, 0), &[]);
+        let b = Bare::new(&fake);
+        let since = b.chats.epoch();
+        let (real, screen) = (hub_seed_id(1), hub_seed_id(7)); // the screen's id is a valid id of a thread Codex never had
+        // the screen knows the chat as `screen`; Codex's thread for it is `real` (see `Entry`)
+        let entry = Entry::new(&real, None, Arc::new(saved_turns()));
+        *entry.pick.lock().unwrap() = Some(Pick { model: "fake-beta".into(), effort: Some("low".into()) });
+        b.chats.chats.lock().unwrap().insert(screen.clone(), entry);
+        b.chats.manage(&screen, since, ChatCommand::Archive).unwrap();
+        assert!(b.chats.entry(&screen).is_none());
+        assert_eq!(b.chats.parked_picks.lock().unwrap().keys().collect::<Vec<_>>(), [&real], "parked under Codex's id, not the screen's");
+        b.chats.manage(&real, since, ChatCommand::Unarchive).unwrap();
+        b.chats.open(&real, since).unwrap(); // the list and the open use the real id
+        let back = b.chats.entry(&real).unwrap();
+        assert_eq!(*back.pick.lock().unwrap(), Some(Pick { model: "fake-beta".into(), effort: Some("low".into()) }));
+        assert!(b.chats.parked_picks.lock().unwrap().is_empty(), "taken back once");
+        // a delete of the real thread drops the pick parked under the real one
+        b.chats.manage(&real, since, ChatCommand::Archive).unwrap();
+        assert_eq!(b.chats.parked_picks.lock().unwrap().len(), 1);
+        b.chats.manage(&real, since, ChatCommand::Delete { archived: true }).unwrap();
+        assert!(b.chats.parked_picks.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_parked_picks_stop_at_the_cap_and_a_taken_back_one_makes_room() {
+        let b = Bare::new(&HubFake::new("ok", (0, 0), &[]));
+        let entry = Entry::new("t", None, Arc::new(Turns::default()));
+        *entry.pick.lock().unwrap() = Some(Pick { model: "m".into(), effort: None });
+        for i in 0..=PARKED_PICKS {
+            b.chats.park_pick(&format!("thread-{i}"), &entry);
+        }
+        let parked = b.chats.parked_picks.lock().unwrap().len();
+        assert_eq!(parked, PARKED_PICKS, "the 257th is not kept");
+        assert!(!b.chats.parked_picks.lock().unwrap().contains_key(&format!("thread-{PARKED_PICKS}")));
+        let fresh = Entry::new("t", None, Arc::new(Turns::default()));
+        b.chats.restore_pick("thread-0", &fresh);
+        assert_eq!(*fresh.pick.lock().unwrap(), Some(Pick { model: "m".into(), effort: None }));
+        b.chats.park_pick("one-more", &entry);
+        assert_eq!(b.chats.parked_picks.lock().unwrap().len(), PARKED_PICKS, "room again");
+        // a chat with no pick parks nothing
+        let none = Entry::new("t", None, Arc::new(Turns::default()));
+        b.chats.parked_picks.lock().unwrap().clear();
+        b.chats.park_pick("none", &none);
+        assert!(b.chats.parked_picks.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_model_list_ask_from_before_a_close_never_changes_the_list_asked_after_it() {
+        let hub = HubFake::new("ok", (0, 0), &[]);
+        let b = Bare::new(&hub);
+        // an ask came in, then the window closed before its worker ran
+        let (old, old_since) = (b.chats.next_models_ticket(), b.chats.epoch());
+        b.chats.close();
+        // after the close the list is asked again and answers
+        let (fresh, since) = (b.chats.next_models_ticket(), b.chats.epoch());
+        assert_eq!(b.chats.refresh_models(fresh, since).unwrap().len(), 3);
+        assert!(b.chats.latest_models().is_some());
+        // the old ask runs late: its hub is gone, it fails, and it must not empty the new list
+        assert!(matches!(b.chats.refresh_models(old, old_since), Err(CodexError::Closed)));
+        assert!(b.chats.latest_models().is_some());
+        // also when it took its number late (a worker that ran after the new ask): the close is what rules it out
+        let late = b.chats.next_models_ticket();
+        assert!(matches!(b.chats.refresh_models(late, old_since), Err(CodexError::Closed)));
+        assert_eq!(b.chats.latest_models().unwrap().len(), 3);
     }
 
     // ---- S11 PR 3: notes Codex proposes ----

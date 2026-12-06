@@ -37,7 +37,7 @@ The ring is left out while it has no number (context-ring spec). The picker is t
 
 ## The picker button (`.pick-in`)
 
-- **Size and look:** 28 px high (`--round`), 8 px sides, round ends (`--r-round`), no fill. Text is `--ink-2`, `--text-small`, the UI font, with a ▾ chevron.
+- **Size and look:** 28 px high (`--round`), 8 px sides, round ends (`calc(var(--round) / 2)`: `--r-round` is 50 % and draws an ellipse on a wide button), no fill. Text is `--ink-2`, `--text-small`, the UI font, with a ▾ chevron.
   - Hover and while open: `--hover-strong` fill and `--ink` text.
   - Keyboard focus: the app's focus fill and the 1 px line inside (#90).
 - **Label:** "{model} · {Effort}", for example "gpt-5-codex · High".
@@ -133,6 +133,8 @@ With a list, the picker shows the pick (as above). **Without a list (not answere
 - **An unsent pick** that differs from in use stays saved but isn't shown or sent. When the list comes and has it, the picker shows it again and the next message sends it; if the list doesn't have it, it falls back to the list default as above.
 - **A new chat** made while the list has failed carries no pick over: it can't be checked against a list that didn't come.
 - **Retrying:** ask again the next time a chat starts, Codex restarts, or the picker's chat gets focus after a minute. There's no Try again button. When the list comes, the picker appears or turns live in place, and the box works out its height again (see above).
+- **Until the chat has said what it has** (its pick and what its thread uses), there is no picker: a default shown before that could be taken for the chat's own value. A reply that says there is nothing counts as said.
+- **One list for the whole window:** Rust keeps one latest list for every chat, so a failed ask in one chat takes the picker's list away in all of them.
 - **Never** show a model the list didn't give for a new choice, and never send a model id that wasn't in the latest list.
 
 ## Keyboard and focus

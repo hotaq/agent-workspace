@@ -123,6 +123,31 @@ textarea:disabled { cursor: not-allowed; }
 .send:hover { background: var(--primary-hover); }
 .send:active { background: var(--primary-active); }
 .send:disabled { background: var(--soft); color: var(--ink-2); }
+/* S14: the model and thinking picker in the text box, before the context ring (docs/design/S14-model-picker/spec.md).
+   The text keeps 160 px; at 560 px and less only the effort shows (the full words are in title and aria-label) */
+.box { position: relative; }
+.box textarea { min-width: 160px; }
+.pick-in { flex: none; height: var(--round); display: inline-flex; align-items: center; gap: var(--s1); padding: 0 var(--s2); border-radius: calc(var(--round) / 2); background: transparent; color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); white-space: nowrap; }
+.pick-in:hover, .pick-in[aria-expanded="true"] { background: var(--hover-strong); color: var(--ink); }
+.pick-in[aria-disabled="true"] { cursor: default; }
+.pick-in[aria-disabled="true"]:hover { background: transparent; color: var(--ink-2); }
+.pick-in .pm { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-in .pe::before { content: "·"; margin-right: var(--s1); } /* outside the cut name, so the dot is never cut with it */
+@media (max-width: 560px) { .pick-in:not([data-solo]) .pm, .pick-in .pe::before { display: none; } }
+.box .pick-menu { top: auto; bottom: calc(100% + var(--s2)); left: auto; right: 0; width: 280px; max-width: calc(100vw - 2 * var(--side)); max-height: min(360px, 60vh); overflow-y: auto; }
+.pick-menu > * { flex: none; }
+.pick-menu .mi.two small { display: block; }
+.pick-menu .mi .txt { overflow-wrap: anywhere; } /* a long name with no spaces wraps, never cut or wider than the menu */
+/* Thinking: a stepped slider (owner's option A, 2026-12-06): a stone track, a dot per effort, the Thoth mark as the thumb */
+.gate-head { display: flex; justify-content: space-between; }
+.gate-v { color: var(--ink); }
+.gate { --x: calc(11px + (100% - 22px) * var(--v) / (var(--n) - 1)); position: relative; height: var(--control); margin: 0 var(--s1) var(--s1); border-radius: var(--r-s); cursor: pointer; touch-action: none; }
+.gate-tr { position: absolute; left: 11px; right: 11px; top: 50%; height: 4px; margin-top: -2px; border-radius: 2px; background: var(--soft); }
+.gate-tr::before { content: ""; display: block; width: calc(100% * var(--v) / (var(--n) - 1)); height: 100%; border-radius: inherit; background: var(--brand-stone); transition: width var(--t-move) var(--ease-out); }
+.gate-tk { position: absolute; top: 50%; left: calc(11px + (100% - 22px) * var(--i) / (var(--n) - 1)); width: 6px; height: 6px; translate: -50% -50%; border-radius: var(--r-round); background: var(--edge); }
+.gate-tk[data-on] { background: var(--brand-stone); }
+.gate-th { position: absolute; top: 50%; left: var(--x); width: 22px; height: 22px; translate: -50% -78%; transition: left var(--t-move) var(--ease-out); pointer-events: none; }
+.gate-th svg { display: block; width: 100%; height: 100%; }
 /* S13: how much of the model's context is used, in the text box before the buttons, whenever there is a number: a ring
    that fills clockwise from 12 (--used is the percent), red from 80 %. No disc and no motion (docs/design/context-ring) */
 .ctx { --ctx-fill: var(--accent); width: var(--round); height: var(--round); flex: none; display: inline-grid; place-items: center; }

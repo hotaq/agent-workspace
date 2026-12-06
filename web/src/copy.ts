@@ -190,6 +190,18 @@ export const T = {
     failedTitle: "Codex didn’t list its MCP servers",
   },
 
+  /** S14: the model and thinking picker in the text box (docs/design/S14-model-picker/spec.md) */
+  model: {
+    menu: "Model and thinking",
+    label: "Model · from the next message",
+    thinking: "Thinking",
+    /** The button's title and aria-label: the full text, even when the screen shows less */
+    button: (model: string, effort: string | null) => (effort === null ? `Model: ${model}. Change model` : `Model: ${model}, thinking: ${effort}. Change model`),
+    /** Only what the thread runs on is known: it can't be changed now */
+    keeps: (model: string, effort: string | null) => `${effort === null ? `Model: ${model}` : `Model: ${model}, thinking: ${effort}`}. Couldn’t load the models, so this chat keeps them.`,
+    loading: (model: string, effort: string | null) => `${effort === null ? `Model: ${model}` : `Model: ${model}, thinking: ${effort}`}. Loading the models.`,
+  },
+
   // S10: the work folder (UX/UI mock A, Shared/Transfers/s10-work-folder/, owner pick 2026-12-05)
   folder: {
     chip: (path: string | null) => `Work folder: ${path ?? "none"}`,

@@ -23,6 +23,7 @@ function fakeTauri() {
   let turns = 0;
   const api: Api = {
     invoke: <T,>(cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "models_list" || cmd === "chat_model") return Promise.reject({ kind: "internal" }); // S14: these tests have no model list (the picker has its own tests)
       calls.push([cmd, args]);
       const turn = cmd === "chat_send" ? ++turns : undefined;
       return new Promise<T>((resolve, reject) => (pending[cmd] ??= []).push({ resolve: resolve as (v: unknown) => void, reject, turn, args }));

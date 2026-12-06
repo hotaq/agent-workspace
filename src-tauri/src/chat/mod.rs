@@ -50,7 +50,7 @@ use crate::workspace::approvals::{Approvals, CARD_TIMEOUT, Card, Closed, Context
 use crate::codex::{self, ChatInfo, CodexError, ContextUse, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, Piece, STEER_TIMEOUT, StartHandle, TurnGuard, Turns};
 use crate::memory::{Memory, Note, Scope};
 use crate::codex::models::{self, InUse, ModelInfo, Pick};
-use crate::engine::{Engine, Session};
+use crate::engine::{Engine, Event, Session};
 use crate::workspace::{Activity, Workspace};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -444,11 +444,13 @@ impl Chats {
         let previous = entry.folder.as_ref().and_then(|_| entry.live());
         let conv = self.conversation(entry, since)?;
         let (Some(approvals), Some(ws)) = (entry.approvals(), self.workspace.as_ref()) else {
-            // S13: a text chat reports its turn's context use the moment Codex says it, while the turn is still ours
-            return conv.run_with(turn, text, on_piece, |msg| {
-                if let Some(c) = ContextUse::read(msg) {
-                    on_context(c);
-                }
+            // S13: a text chat reports its turn's context use the moment the engine says it, while the turn is still ours
+            let mut on_piece = on_piece;
+            return conv.run_dyn(turn, text, &mut |event| match event {
+                Event::Text(piece) => on_piece(piece),
+                Event::Usage(c) => on_context(c),
+                Event::Request { request, .. } => conv.decline_request(request),
+                Event::Activity(_) | Event::FileChange { .. } => {}
             });
         };
         if !previous.is_some_and(|old| Arc::ptr_eq(&old, &conv)) {
@@ -457,27 +459,16 @@ impl Chats {
         // the turn's file changes by item id: an apply_patch approval shows the real diff of its item (rule 4)
         let items: RefCell<HashMap<String, Value>> = RefCell::default();
         let on_activity = RefCell::new(on_activity);
-        let on_context = RefCell::new(on_context);
+        let mut on_piece = on_piece;
         let blocked = std::cell::Cell::new(0u32); // numbers the Blocked lines of this turn
-        let result = conv.run_full(
-            turn,
-            text,
-            on_piece,
-            |msg| {
-                let item = &msg["params"]["item"];
-                if item["type"] == "fileChange"
-                    && let Some(id) = item["id"].as_str()
-                {
-                    items.borrow_mut().insert(id.to_owned(), item.clone());
-                }
-                if let Some(activity) = Activity::read(msg) {
-                    (on_activity.borrow_mut())(activity);
-                }
-                if let Some(c) = ContextUse::read(msg) {
-                    (on_context.borrow_mut())(c); // S13: now, with this turn's number, not when the turn is over
-                }
-            },
-            |req, this_turn| {
+        let result = conv.run_dyn(turn, text, &mut |event| match event {
+            Event::Text(piece) => on_piece(piece),
+            Event::FileChange { id, item } => {
+                items.borrow_mut().insert(id, item);
+            }
+            Event::Activity(activity) => (on_activity.borrow_mut())(activity),
+            Event::Usage(c) => on_context(c), // S13: now, with this turn's number, not when the turn is over
+            Event::Request { request: req, this_turn } => {
                 if !this_turn || conv.turns().phase() == codex::Phase::Stopping {
                     return conv.decline_request(req); // a request of another turn (one that ended), or after a Stop
                 }
@@ -495,8 +486,8 @@ impl Chats {
                         (on_activity.borrow_mut())(r.activity(format!("blocked-{}", blocked.get())));
                     }
                 }
-            },
-        );
+            }
+        });
         approvals.end_turn(label);
         result
     }

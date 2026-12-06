@@ -279,6 +279,18 @@ impl Chats {
                 let deadline = Instant::now() + DEFAULT_TIMEOUT;
                 let ours = if action.archived() {
                     hub.lists(&codex::app_folder(&self.folder)?, &thread, true, deadline)?
+                } else if matches!(action, ChatCommand::Delete { .. }) {
+                    // A delete cannot be taken back, and Codex deletes an archived chat as readily as an active one
+                    // (and `thread/read` reads both): only its list of the app folder's active chats says this one
+                    // is active and ours. Not asked, not answered or not listed is "not ours", and nothing is sent.
+                    match hub.lists(&codex::app_folder(&self.folder)?, &thread, false, deadline) {
+                        Ok(true) => true,
+                        Ok(false) => {
+                            self.index.drop_stale(&thread); // Codex says it is not an active chat of the app: not believed again
+                            false
+                        }
+                        Err(_) => false,
+                    }
                 } else {
                     hub.owns(&thread, deadline)?
                 };

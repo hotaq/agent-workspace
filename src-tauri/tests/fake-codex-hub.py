@@ -269,6 +269,8 @@ def handle(req):
     elif method == "thread/list":
         cwds = p.get("cwd")
         cwds = [cwds] if isinstance(cwds, str) else cwds
+        if mode == "list_down":
+            return error(req, -32603, "list failed")
         if mode == "list_fail" and p.get("cursor"):
             return error(req, -32603, "list failed")
         if mode == "list_slow" and p.get("cursor"):

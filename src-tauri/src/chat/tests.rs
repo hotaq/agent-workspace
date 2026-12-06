@@ -2397,9 +2397,12 @@ fn the_index_learns_the_chats_the_app_makes_and_lists_and_then_needs_no_walk_thr
     assert_eq!(t.call("chat_open", json!({ "chat": seeds[0] })).unwrap()["loaded"], false);
     t.call("chat_archive", json!({ "chat": seeds[1] })).unwrap();
     assert!(index.get(&seeds[1]).unwrap().unwrap().archived, "archived in Codex, and in the index");
+    assert_eq!(walks(&fake), before, "no thread/list: the index knew these chats");
+    // a delete cannot be taken back, so it alone asks Codex's active list first (the index is never believed for it)
     t.call("chat_delete", json!({ "chat": seeds[2] })).unwrap();
     assert!(fake.store()[&seeds[2]].is_null() && index.get(&seeds[2]).unwrap().is_none(), "deleted in Codex, and forgotten by the index");
-    assert_eq!(walks(&fake), before, "no thread/list: the index knew these chats");
+    assert!(walks(&fake) > before, "after asking for the active list");
+    let before = walks(&fake);
     // and a chat that is not in it is still asked about in Codex's lists, and refused
     assert_eq!(t.call("chat_rename", json!({ "chat": hub_seed_id(3), "name": "x" })).unwrap_err()["kind"], "not_ours");
     assert!(walks(&fake) > before && index.get(&hub_seed_id(3)).unwrap().is_none());
@@ -2513,6 +2516,61 @@ fn the_index_never_overrules_codex_about_archived_moved_or_deleted_chats() {
     index.put(crate::store::Entry::codex_text(&again)).unwrap();
     assert_eq!(t.call("chat_open", json!({ "chat": again })).unwrap_err()["kind"], "not_ours");
     assert!(index.get(&again).unwrap().is_none());
+}
+
+fn deletes(fake: &HubFake) -> usize {
+    fake.methods().iter().filter(|m| *m == "thread/delete").count()
+}
+
+#[test]
+fn a_delete_from_the_active_list_is_never_sent_for_a_chat_codex_does_not_list_as_active_and_ours() {
+    let fake = HubFake::new("ok", (3, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let index = index_of(&t);
+    let seeds: Vec<String> = (0..3).map(hub_seed_id).collect();
+    t.call("chat_list", json!({})).unwrap(); // the index believes all three are active text chats
+    t.call("chat_close", json!({})).unwrap();
+    // archived outside the app: `thread/read` still reads it, with the app folder as its cwd, and Codex would delete it
+    let mut store = fake.store();
+    store[&seeds[0]]["archived"] = json!(true);
+    fake.set_store(&store);
+    assert!(index.trusts(&seeds[0]) && index.get(&seeds[0]).unwrap().is_some_and(|e| !e.archived));
+    assert_eq!(t.call("chat_delete", json!({ "chat": seeds[0] })).unwrap_err()["kind"], "not_ours");
+    assert_eq!(deletes(&fake), 0, "no delete was sent");
+    assert_eq!(fake.store()[&seeds[0]]["archived"], true, "the archived chat is still there, whole");
+    assert!(index.get(&seeds[0]).unwrap().is_none(), "and the stale entry went");
+    // moved to another folder
+    t.call("chat_close", json!({})).unwrap(); // the fake loads its store when a hub starts
+    let mut store = fake.store();
+    store[&seeds[1]]["cwd"] = json!("/tmp/somewhere-else");
+    fake.set_store(&store);
+    assert_eq!(t.call("chat_delete", json!({ "chat": seeds[1] })).unwrap_err()["kind"], "not_ours");
+    assert_eq!(deletes(&fake), 0);
+    assert_eq!(fake.store()[&seeds[1]]["cwd"], "/tmp/somewhere-else");
+    // an active chat of the app is deleted, as before
+    t.call("chat_delete", json!({ "chat": seeds[2] })).unwrap();
+    assert_eq!(deletes(&fake), 1);
+    assert!(fake.store()[&seeds[2]].is_null());
+    // the archived list's own delete still asks the archived list, and works
+    t.call("chat_close", json!({})).unwrap();
+    let mut store = fake.store();
+    store[&seeds[0]]["archived"] = json!(true);
+    fake.set_store(&store);
+    t.call("chat_delete", json!({ "chat": seeds[0], "archived": true })).unwrap();
+    assert_eq!(deletes(&fake), 2);
+}
+
+#[test]
+fn a_delete_when_codex_cannot_say_whether_the_chat_is_active_sends_nothing() {
+    let fake = HubFake::new("list_down", (1, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let index = index_of(&t);
+    let id = hub_seed_id(0);
+    index.put(crate::store::Entry::codex_text(&id)).unwrap(); // believed active, but Codex cannot be asked
+    assert_eq!(t.call("chat_delete", json!({ "chat": id })).unwrap_err()["kind"], "not_ours");
+    assert_eq!(deletes(&fake), 0, "nothing was sent without an answer");
+    assert!(fake.store()[&id].is_object(), "the chat is still there");
+    assert!(index.get(&id).unwrap().is_some(), "and the index did not lose it on a failed question");
 }
 
 #[test]

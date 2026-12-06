@@ -247,6 +247,11 @@ impl HubFake {
             .collect()
     }
 
+    /// The `model` and `effort` keys of every `turn/start`, in order (an empty object: neither was sent)
+    pub fn turn_picks(&self) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(self.dir.join("methods.turns")).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
     /// The `developerInstructions` of every `thread/start`, in order
     pub fn start_instructions(&self) -> Vec<serde_json::Value> {
         std::fs::read_to_string(self.dir.join("methods.starts")).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()

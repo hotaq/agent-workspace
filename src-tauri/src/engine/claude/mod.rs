@@ -158,7 +158,7 @@ impl Engine for ClaudeEngine {
     }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            streaming: false,
+            streaming: true,
             steer: Steer::Unavailable,
             interrupt: true,
             usage: false,
@@ -309,7 +309,6 @@ impl Session for ClaudeSession {
                 return Err(CodexError::Busy);
             }
         }
-        let mut pieces = Vec::new();
         let result = (|| {
             if self.stopped.swap(false, Ordering::SeqCst) {
                 return Err(CodexError::NotSent);
@@ -319,11 +318,26 @@ impl Session for ClaudeSession {
                 .ok_or(CodexError::Timeout)?;
             let mut live = self.live.lock().unwrap();
             let live = live.as_mut().ok_or(CodexError::ContextLost)?;
-            let result = live
-                .transport
-                .turn(text, timeout, |event| pieces.push(event));
+            let result = live.transport.turn(text, timeout, |event| {
+                if self.closed.load(Ordering::SeqCst) || self.stopped.load(Ordering::SeqCst) {
+                    return;
+                }
+                match event {
+                    protocol::Message::Text(text) => {
+                        let piece = Piece {
+                            item: self.id.clone(),
+                            text,
+                        };
+                        on_event(Event::Text(&piece));
+                    }
+                    protocol::Message::Usage(usage) => on_event(Event::Usage(usage)),
+                    _ => (),
+                }
+            });
             if self.stopped.swap(false, Ordering::SeqCst) {
                 Err(CodexError::Stopped)
+            } else if self.closed.load(Ordering::SeqCst) {
+                Err(CodexError::ContextLost)
             } else {
                 result.map(|s| vec![s])
             }
@@ -336,20 +350,8 @@ impl Session for ClaudeSession {
         if result.is_err() && !matches!(result, Err(CodexError::TextTooLong)) {
             self.close();
         }
-        if result.is_ok() {
-            for event in pieces {
-                match event {
-                    protocol::Message::Text(text) => {
-                        let piece = Piece {
-                            item: self.id.clone(),
-                            text,
-                        };
-                        on_event(Event::Text(&piece));
-                    }
-                    protocol::Message::Usage(usage) => on_event(Event::Usage(usage)),
-                    _ => (),
-                }
-            }
+        if self.closed.load(Ordering::SeqCst) {
+            self.live.lock().unwrap().take();
         }
         result
     }
@@ -379,6 +381,8 @@ impl Session for ClaudeSession {
     fn close(&self) {
         if !self.closed.swap(true, Ordering::SeqCst) {
             self.kill();
+        }
+        if !self.active.load(Ordering::SeqCst) {
             self.live.lock().unwrap().take();
         }
     }

@@ -68,6 +68,7 @@ pub(super) struct Decoder {
     cwd: PathBuf,
     session: String,
     input_tokens: Option<u64>,
+    content_seen: bool,
 }
 
 impl Decoder {
@@ -79,11 +80,13 @@ impl Decoder {
             cwd,
             session: session.to_owned(),
             input_tokens: None,
+            content_seen: false,
         }
     }
 
     pub(super) fn start_turn(&mut self) {
         self.input_tokens = None;
+        self.content_seen = false;
     }
 
     pub(super) fn read(&mut self, line: &str) -> Result<Message, CodexError> {
@@ -137,6 +140,9 @@ impl Decoder {
             });
         }
         if kind == "system" && value.get("subtype").and_then(Value::as_str) == Some("init") {
+            if self.content_seen {
+                return Err(CodexError::Protocol("Claude init after content"));
+            }
             let empty = |name: &str| {
                 value
                     .get(name)
@@ -181,6 +187,7 @@ impl Decoder {
         }
         match kind {
             "stream_event" => {
+                self.content_seen = true;
                 let event = &value["event"];
                 if event["type"] == "message_start" {
                     let usage = &event["message"]["usage"];
@@ -218,6 +225,7 @@ impl Decoder {
                 }
             }
             "assistant" => {
+                self.content_seen = true;
                 let content = value["message"]["content"]
                     .as_array()
                     .ok_or(CodexError::Protocol("invalid Claude assistant message"))?;

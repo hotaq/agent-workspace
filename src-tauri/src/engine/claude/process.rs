@@ -140,6 +140,7 @@ impl Transport {
         let outcome = (|| {
             if !self.initialized {
                 send(&mut self.stdin, &super::protocol::initialize(), deadline)?;
+                events += 1;
                 match self.receive(deadline)? {
                     Message::ControlResponse {
                         request_id,
@@ -155,10 +156,10 @@ impl Transport {
                 deadline,
             )?;
             let mut gate = self.initialized;
-            let mut pieces: Vec<Message> = Vec::new();
+            let mut events = 0usize;
             let mut total = 0usize;
             loop {
-                if pieces.len() > 4096 {
+                if events > 4096 {
                     return Err(CodexError::Protocol("too many Claude events"));
                 }
                 match self.receive(deadline)? {
@@ -173,15 +174,10 @@ impl Transport {
                         if total > 1_048_576 {
                             return Err(CodexError::Protocol("Claude output too large"));
                         }
-                        pieces.push(Message::Text(text));
+                        on_event(Message::Text(text));
                     }
-                    Message::Usage(usage) if gate => pieces.push(Message::Usage(usage)),
-                    Message::Result(text) if gate => {
-                        for piece in pieces {
-                            on_event(piece);
-                        }
-                        return Ok(text);
-                    }
+                    Message::Usage(usage) if gate => on_event(Message::Usage(usage)),
+                    Message::Result(text) if gate => return Ok(text),
                     Message::Ignore if gate => (),
                     _ => return Err(CodexError::Protocol("unexpected Claude message")),
                 }
@@ -392,6 +388,47 @@ int main(int argc, char **argv) {
                 .unwrap(),
             "ok-2"
         );
+    }
+
+    #[test]
+    fn late_init_or_tool_closes_session_after_streamed_text() {
+        for mode in ["late-init", "tool-middle"] {
+            let mut process = fixture(mode);
+            let mut pieces = Vec::new();
+            let error = process
+                .turn("prompt", Duration::from_secs(2), |event| {
+                    if let Message::Text(text) = event {
+                        pieces.push(text);
+                    }
+                })
+                .unwrap_err();
+            assert_eq!(pieces, ["hello-1"]);
+            match mode {
+                "late-init" => assert!(matches!(error, CodexError::Protocol(_))),
+                _ => assert!(matches!(error, CodexError::Unsafe(_))),
+            }
+            assert_eq!(
+                process
+                    .turn("again", Duration::from_secs(1), |_| {})
+                    .unwrap_err(),
+                CodexError::ContextLost
+            );
+        }
+    }
+    #[test]
+    fn text_is_delivered_before_result() {
+        let mut process = fixture("stream-delay");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            process.turn("prompt", Duration::from_secs(4), |event| {
+                if let Message::Text(text) = event {
+                    tx.send(text).unwrap();
+                }
+            })
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), "hello-1");
+        assert!(!worker.is_finished());
+        assert_eq!(worker.join().unwrap().unwrap(), "hello-1");
     }
 
     #[test]

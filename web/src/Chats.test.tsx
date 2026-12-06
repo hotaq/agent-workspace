@@ -561,7 +561,7 @@ describe("stopping until Codex confirms (Security, #53; copy UX/UI)", () => {
     expect(boxOf("a").placeholder).toBe(T.placeholder.stopping);
     const stopBtn = a.querySelector<HTMLButtonElement>("button.stop")!;
     expect([stopBtn.disabled, stopBtn.getAttribute("aria-label")]).toEqual([true, T.stopping]);
-    expect(a.querySelector(".spin")).not.toBeNull();
+    expect(a.querySelector(".spin")).toBeNull(); // no spinner in the box (S13); the ring comes with Codex's numbers
     // typed text waits in the box: Enter does not steer, Tab does not queue (and keeps focus)
     await type(boxOf("a"), "next one");
     const steerBtn = a.querySelector<HTMLButtonElement>("button.steer-btn")!;

@@ -11,6 +11,7 @@ import { Markdown, plainText } from "./markdown.tsx";
 import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Granted, type LogHow, type Row, type TurnEnd, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, grantedHow, logLine, refusedText } from "./folder.ts";
 import { Steps } from "./Steps.tsx";
 import { AskCard } from "./AskCard.tsx";
+import { CONTEXT, ContextRing, contextOf, type ContextUse } from "./ContextRing.tsx";
 import { SUGGESTION, SuggestCard, type Suggestion, type SuggestionEnd } from "./SuggestCard.tsx";
 import { FolderChip, type FolderPick } from "./FolderChip.tsx";
 import { McpChip, useMcpServers } from "./McpChip.tsx";
@@ -208,6 +209,11 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const sugsRef = useRef(sugs);
   sugsRef.current = sugs;
   const [sugLines, setSugLines] = useState<SugLine[]>([]);
+  /** S13: how much of the model's context the chat has used, once Codex has said (none: no ring) */
+  const [context, setContext] = useState<ContextUse | null>(null);
+  /** S13: the lowest turn whose report is still taken: an older turn's report that comes late, or one from before the
+   *  chat was let go, never replaces what a newer turn said (Tester, #97) */
+  const contextFrom = useRef(0);
   /** S11: suggestion ids answered or gone (one-shot: never shown again) */
   const sugsDone = useRef(new Set<string>());
   const releasedRef = useRef(released);
@@ -514,6 +520,14 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     endAllSuggestions("dismissed"); // S11: Rust drops them on Stop
   };
 
+  /** S13: Codex's report of the context a turn uses, when it comes (Rust sends it with the turn's number) */
+  const onContext = (p: unknown) => {
+    const turn = (p as { turn?: unknown } | null)?.turn;
+    if (typeof turn !== "number" || !Number.isSafeInteger(turn) || turn < contextFrom.current) return;
+    contextFrom.current = turn; // the same turn may report again; an older one never takes over
+    setContext(contextOf(p)); // numbers that are not counts, or no window: no ring
+  };
+
   /** S11: a note Codex suggested (after its turn's answer): a card once its turn has ended here */
   const onSuggestion = (p: Suggestion) => {
     if (typeof p?.suggestionId !== "string" || typeof p.text !== "string" || typeof p.turn !== "number") return;
@@ -547,6 +561,9 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   useEffect(() => {
     if (!released) return;
     staleUpTo.current = Math.max(staleUpTo.current, ...turnsRef.current.map((t) => t.rustTurn ?? 0));
+    // S13: the ring goes too; the chat shows none until a new turn of it reports, and reports of the turns so far are dropped
+    contextFrom.current = Math.max(contextFrom.current, staleUpTo.current + 1, rustTurns.current + 1); // the same on every release until a turn runs (Tester, #97 round 2)
+    setContext(null);
     endAllSuggestions("gone");
   }, [released]); // eslint-disable-line react-hooks/exhaustive-deps -- once each time it is let go
 
@@ -716,8 +733,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     !refoldingRef.current && !choosing.current && openingRef.current === undefined && turnsRef.current.length === 0 && (phaseRef.current === "ready" || phaseRef.current === "start_error");
 
   // The handlers above change with each render; the listeners below call the latest one
-  const latest = useRef({ onPiece, onActivity, onCard, onCardClosed, onSuggestion, endSuggestion, start, stop, escape, answer: answerCard, pin: () => {} });
-  latest.current = { onPiece, onActivity, onCard, onCardClosed, onSuggestion, endSuggestion, start, stop, escape, answer: answerCard, pin: () => {} };
+  const latest = useRef({ onPiece, onActivity, onCard, onCardClosed, onSuggestion, onContext, endSuggestion, start, stop, escape, answer: answerCard, pin: () => {} });
+  latest.current = { onPiece, onActivity, onCard, onCardClosed, onSuggestion, onContext, endSuggestion, start, stop, escape, answer: answerCard, pin: () => {} };
   const turnsRef = useRef(turns);
   turnsRef.current = turns;
 
@@ -739,6 +756,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     on<ClosedPayload>(APPROVAL_CLOSED, (p) => latest.current.onCardClosed(p));
     on<{ chat: string }>(FOLDER_RESTARTED, () => setMcpTick((n) => n + 1));
     on<Suggestion>(SUGGESTION, (p) => latest.current.onSuggestion(p)); // S11
+    on<unknown>(CONTEXT, (p) => latest.current.onContext(p)); // S13: as Codex reports it during a turn
     const keep = boxState;
     const onHide = () => {
       closing.current = true;
@@ -889,16 +907,31 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     m.scrollTop = m.scrollHeight;
   };
 
-  // The text box grows with its text up to its max height, then scrolls
-  useLayoutEffect(() => {
+  // The text box grows with its text up to its max height, then scrolls. It is fitted again when its width changes
+  // (the context ring comes or goes, a button changes, the window is resized): a draft that fitted on one line must
+  // not be cut off when the line gets shorter (Tester, #97)
+  const fit = useCallback(() => {
     const el = box.current;
     if (!el) return;
     el.style.height = "auto";
     const max = parseFloat(getComputedStyle(el).maxHeight) || Infinity;
     el.style.height = `${Math.min(el.scrollHeight, max)}px`;
     el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
-    pin();
-  }, [text]);
+    latest.current.pin();
+  }, []);
+  useLayoutEffect(fit, [text, fit]);
+  useEffect(() => {
+    const el = box.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let width = el.clientWidth;
+    const watch = new ResizeObserver(() => {
+      if (el.clientWidth === width) return; // its own height changing is not a reason to fit again
+      width = el.clientWidth;
+      fit();
+    });
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [fit]);
 
   // A checked link from an answer (markdown.tsx) opens in the browser; if that fails nothing else happens (no navigation)
   const openLink = useCallback((url: string) => void api.invoke("plugin:opener|open_url", { url }).catch(() => {}), [api]);
@@ -1070,9 +1103,9 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
             onChange={(e) => setBoxState(edited(boxState.current, e.target.value))}
             onKeyDown={onKeyDown}
           />
+          {context && <ContextRing use={context} />}
           {halting ? (
             <>
-              {!hasText && <span className="spin" aria-hidden="true" />}
               <button className={hasText ? "btn stop soft" : "btn stop"} type="button" aria-label={T.stopping} title={T.stopping} disabled>{STOP_ICON}</button>
               {hasText && <button className="btn steer-btn" type="button" aria-label={T.stopping} title={T.stopping} disabled>{STEER_ICON}</button>}
             </>
@@ -1087,10 +1120,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
               <button className="btn steer-btn" type="button" aria-label={STEER_LABEL} title={T.steerTitle} disabled={tooLong} onClick={steerFromBox}>{STEER_ICON}</button>
             </>
           ) : working ? (
-            <>
-              <span className="spin" aria-hidden="true" />
-              <button className="btn stop" type="button" aria-label={T.stop} title={T.stop} onClick={stop}>{STOP_ICON}</button>
-            </>
+            <button className="btn stop" type="button" aria-label={T.stop} title={T.stop} onClick={stop}>{STOP_ICON}</button>
           ) : (
             <button className="btn send" type="button" aria-label={T.send} title={T.sendTitle} disabled={!canSend} onClick={sendFromBox}>{SEND_ICON}</button>
           )}

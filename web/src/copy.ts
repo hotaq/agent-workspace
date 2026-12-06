@@ -297,6 +297,8 @@ export const T = {
     sendDecline: "Decline and send",
   },
   /** S11: the card for a note Codex suggests (docs/design/S11-memory/spec.md, Copy) */
+  /** The context ring's name and tooltip (S13): the share used, then the tokens as "108k of 258k" */
+  context: (percent: number, used: string, max: string) => `Context ${percent}% used · ${used} of ${max} tokens`,
   memo: {
     title: (folder: string) => `Remember this for ${folder}?`,
     titleAll: "Remember this for all chats?",

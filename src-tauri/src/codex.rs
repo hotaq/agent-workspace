@@ -462,6 +462,33 @@ pub struct Conversation {
     _dir: Option<WorkDir>,
 }
 
+/// How much of the model's context a thread uses (S13), from Codex's `thread/tokenUsage/updated`
+/// (probed on Codex 0.169.0, see PR #97). `used` is `tokenUsage.last.totalTokens`: the tokens of
+/// the latest model call, which is the context the next call starts from. `tokenUsage.total` is a running sum over
+/// every call of the thread and says nothing about the window. `window` is `modelContextWindow` of the same
+/// notification (`config/read` has none in 0.169.0); `None` when Codex sends no positive number: the screen then
+/// shows nothing, and this never guesses a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct ContextUse {
+    pub used: u64,
+    pub window: Option<u64>,
+}
+
+impl ContextUse {
+    /// The numbers of one `thread/tokenUsage/updated` notification; `None` for any other message, or when
+    /// `last.totalTokens` is not a count. [`Conversation::run_full`] passes on only this turn's messages (the lane
+    /// drops another turn's by its `turnId`), so a report is always the running turn's own.
+    pub(crate) fn read(msg: &Value) -> Option<Self> {
+        if msg["method"] != "thread/tokenUsage/updated" {
+            return None;
+        }
+        let usage = &msg["params"]["tokenUsage"];
+        let used = usage["last"]["totalTokens"].as_u64()?;
+        let window = usage["modelContextWindow"].as_u64().filter(|w| *w > 0);
+        Some(Self { used, window })
+    }
+}
+
 impl Conversation {
     /// Starts Codex with the safe settings (see the module docs) and opens one thread.
     pub fn start(program: &str, timeout: Duration) -> Result<Self, CodexError> {
@@ -1553,7 +1580,7 @@ impl Lane {
                 {
                     on_activity(&msg);
                 }
-                Some("item/commandExecution/outputDelta" | "turn/diff/updated") => on_activity(&msg),
+                Some("item/commandExecution/outputDelta" | "turn/diff/updated" | "thread/tokenUsage/updated") => on_activity(&msg),
                 Some("item/started") if params["item"]["type"] == "userMessage" => {
                     if let Some(client_id) = params["item"]["clientId"].as_str() {
                         on_shown(client_id, parts.iter().filter(|p| !p.1.is_empty()).count());
@@ -1994,6 +2021,30 @@ mod tests {
     use crate::testkit::Fake;
 
     const SHORT: Duration = crate::testkit::SHORT;
+
+    fn usage(last: Value, window: Value) -> Value {
+        json!({ "method": "thread/tokenUsage/updated", "params": { "threadId": "t", "turnId": "u", "tokenUsage": {
+            "last": last, "total": { "totalTokens": 999_999 }, "modelContextWindow": window } } })
+    }
+
+    #[test]
+    fn context_use_is_the_last_call_over_the_window_and_never_guesses() {
+        // `last.totalTokens`, not the running `total` (probe: 12,968 then 12,987, while total went 12,968 → 25,955)
+        let read = ContextUse::read(&usage(json!({ "totalTokens": 12_987 }), json!(475_000)));
+        assert_eq!(read, Some(ContextUse { used: 12_987, window: Some(475_000) }));
+        // no window, a zero, a negative or a fraction: the number of tokens stays, the window is absent (the screen hides it)
+        for window in [json!(null), json!(0), json!(-5), json!(1.5), json!("475000")] {
+            assert_eq!(ContextUse::read(&usage(json!({ "totalTokens": 7 }), window)), Some(ContextUse { used: 7, window: None }));
+        }
+        let mut no_window_key = usage(json!({ "totalTokens": 7 }), json!(1));
+        no_window_key["params"]["tokenUsage"].as_object_mut().unwrap().remove("modelContextWindow");
+        assert_eq!(ContextUse::read(&no_window_key), Some(ContextUse { used: 7, window: None }));
+        // `last.totalTokens` is not a count: nothing
+        for last in [json!({}), json!({ "totalTokens": -1 }), json!({ "totalTokens": "12" }), json!({ "totalTokens": null }), json!(null)] {
+            assert_eq!(ContextUse::read(&usage(last, json!(475_000))), None);
+        }
+        assert_eq!(ContextUse::read(&json!({ "method": "thread/tokenUsage/updated" })), None);
+    }
 
     #[test]
     fn answers_and_declines_every_approval() {

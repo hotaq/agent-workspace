@@ -71,30 +71,53 @@ The ring is left out while it has no number (context-ring spec). The picker is t
   - Under each name, Codex's description from `model/list` in `--ink-2` small text. Leave it out if Codex gives none; never invent one.
   - Long names wrap here; they're never cut.
 - **S15 room:** when another provider comes, add a `.menu-label` group heading per provider in the same list ("Codex", then others). There's no new control.
-- **Then** a line (`hr`) and the label "**Thinking**".
-- **Effort row:** a row of quiet words, `role="radiogroup"`, each `role="radio"`, with only the chosen model's efforts, in Codex's order, on one line. The owner's reference is memorabl.es' category bar (2026-12-06): the words sit on nothing, and **one round `--sel` pill sits behind the chosen word and slides to a new pick**. See `effort-row.png`: High chosen · mid-slide to Low · Low · hover on Medium (text only) · keyboard focus on High.
-  ```css
-  .effort { position: relative; display: flex; padding: 0 var(--s1) var(--s1); }
-  .effort-pill { position: absolute; left: 0; top: 0; width: var(--pill-w, 0); height: var(--control-small); translate: var(--pill-x, 0) 0; border-radius: calc(var(--control-small) / 2); background: var(--sel); pointer-events: none; transition: translate var(--t-move) var(--ease-out), width var(--t-move) var(--ease-out); }
-  .effort button { position: relative; height: var(--control-small); display: inline-flex; align-items: center; padding: 0 var(--s2); border-radius: calc(var(--control-small) / 2); background: transparent; color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); transition: color var(--t-fast) var(--ease-out); }
-  .effort button:hover, .effort button[aria-checked="true"] { color: var(--ink); }
+- **Then** a line (`hr`) and the head row: "**Thinking**" on the left (`--ink-2`), the chosen effort on the right (`--ink`), as `.menu-label.gate-head`.
+- **Effort slider ("gate"):** a stepped slider, one stop per effort the chosen model supports, in Codex's order. Owner, 2026-12-06: "like memorabl.es' Garden Slider, stepped, but in our logo". In Garden Slider, flowers grow along the bar as the value rises. Here, **one temple gate (the Thoth mark's pylon) stands at each stop, taller at each step**:
+  - The gates up to the pick stand in `--brand-stone`. The ones past it are low stubs in `--soft`.
+  - The **ibis** (the mark's bird, `--brand-ibis`) stands at the foot of the picked gate and walks to a new pick.
+  - The ground line is `--brand-stone` up to the pick and `--rule` after it.
+  - See `effort-gate.png` (top: 3 efforts, bottom: 5; picked · mid-move · lowest · highest) and `effort-gate.gif` (moving with the keys).
+  ```html
+  <div class="menu-label gate-head"><span id="gate-l">Thinking</span><span class="gate-v">High</span></div>
+  <div class="gate" role="slider" tabindex="0" aria-labelledby="gate-l" aria-valuemin="0" aria-valuemax="{n-1}" aria-valuenow="{v}" aria-valuetext="High" style="--n:{n};--v:{v}">
+    <span class="gate-line" aria-hidden="true"></span>
+    <!-- one per effort: --i is its index; data-up when i <= v; title = the effort word -->
+    <span class="py" title="Low" style="--i:0" data-up><svg viewBox="0 0 64 64" aria-hidden="true"><!-- Brand.tsx Mark: stone path + cap + door, no ibis --></svg></span>
+    <span class="gate-ibis" aria-hidden="true"><svg viewBox="12 14 48 44"><!-- Brand.tsx HEAD path (class ibis) + eye circle --></svg></span>
+  </div>
   ```
-  - **The pill:** one `<span class="effort-pill" aria-hidden="true">` first in the row. Set `--pill-x` and `--pill-w` from the checked button's `offsetLeft` and `offsetWidth` in a layout effect, on open and on every pick.
-  - **No slide on open:** the pill starts under the checked word. It only moves when the pick changes while the menu is open.
-  - **Hover** brightens the word only. A fill under a word means "chosen", so hover adds none.
-  - **Keyboard focus** keeps the app rule: `--sel` fill on the focused word plus the 1 px line inside it.
-  - **Reduced motion:** the app's rule turns transitions off, so the pill jumps.
-  - **Fit:** five words ("Minimal Low Medium High XHigh") fit the 280 px menu on one line (measured 272 px in WebKit). If a model has more, the menu widens to fit the row, since 280 px is its `min-width`; at 420 px it still fits inside the screen.
-  - Word: Codex's effort value with a capital first letter (Low, Medium, High…). Put Codex's description of the effort, if any, in the `title`.
-  - If the model supports no efforts, hide the line, the label and the row.
+  ```css
+  .gate-head { display: flex; justify-content: space-between; }
+  .gate-v { color: var(--ink); }
+  .gate { position: relative; display: grid; grid-template-columns: repeat(var(--n), 1fr); align-items: end; height: 48px; margin: 0 var(--s1) var(--s1); padding-bottom: var(--s1); border-radius: var(--r-s); cursor: pointer; touch-action: none; }
+  .gate-line { position: absolute; left: 0; right: 0; bottom: var(--s1); height: 1px; background: linear-gradient(to right, var(--brand-stone) calc((var(--v) + .5) / var(--n) * 100%), var(--rule) 0); transition: background var(--t-move) var(--ease-out); }
+  .py { justify-self: center; display: block; height: calc(16px + var(--i) * 14px / (var(--n) - 1)); aspect-ratio: 1; color: var(--soft); scale: 1 .4; transform-origin: 50% 100%; transition: scale var(--t-move) var(--ease-out) calc(var(--i) * 30ms), color var(--t-move) var(--ease-out) calc(var(--i) * 30ms); }
+  .py[data-up] { color: var(--brand-stone); scale: 1; }
+  .py svg { display: block; width: 100%; height: 100%; }
+  .py .stone { fill: currentColor; }
+  .py .door { fill: var(--bg); }
+  .gate-ibis { position: absolute; bottom: calc(var(--s1) - 1px); left: calc((var(--v) + .5) / var(--n) * 100%); width: 16px; height: 15px; translate: -50% 0; transition: left var(--t-move) var(--ease-out); pointer-events: none; }
+  .gate-ibis svg { display: block; width: 100%; height: 100%; }
+  .gate-ibis .ibis { fill: var(--brand-ibis); }
+  .gate-ibis .eye { fill: var(--bg); }
+  .gate:hover .py:not([data-up]) { color: var(--edge); }
+  ```
+  - **Pointer:** a press anywhere on the row jumps to the nearest stop (`round(x / width * n - .5)`). Dragging with the pointer captured snaps from stop to stop. Releasing picks it.
+  - **Keys** (on the focused slider): Left/Down one step lower, Right/Up one higher, Home lowest, End highest. Each step picks at once and updates `aria-valuenow` and `aria-valuetext`.
+  - **Motion:** gates rise or sink one after another (30 ms apart), and the ibis walks (`--t-move`). There's no motion on open. In reduced motion, the app's rule turns transitions off, so everything jumps.
+  - **Focus:** the app's 1 px line inside the slider's box (`--r-s`).
+  - **Brand colours:** this is the one place outside the header that uses `--brand-stone` and `--brand-ibis` (the owner asked for the logo here). They're existing tokens, so the token test passes. The gates are decoration; the head row's word and `aria-valuetext` carry the value.
+  - **Words:** Codex's effort value with a capital first letter (Low, Medium, High…). Codex's description of the effort, if any, goes in that gate's `title`.
+  - **One effort:** show the head row only (the word is the answer), with no slider. **No efforts:** hide the line, the head row and the slider.
+  - **Fit:** 3 to 5 stops fit the 280 px menu (5 stops: about 54 px each). With 6 or more, it still works; the gates get closer.
 
 ## Choosing
 
 - **Effort when you pick a model:**
   - If the model supports the current effort, keep it.
   - Otherwise use the model's default effort from `model/list`. If there's none, use its first effort.
-- **Picking a model** checks it at once and **keeps the menu open**, with focus on its effort row (the chosen effort), so model + effort is one trip.
-- **Picking an effort** closes the menu, and focus goes back to the **text area**: you were about to type.
+- **Picking a model** checks it at once and **keeps the menu open**, with focus on the effort slider, so model + effort is one trip.
+- **Picking an effort** doesn't close the menu, since you may step again. **Enter** on the slider, or releasing a drag, closes it, and focus goes back to the **text area**: you were about to type. Esc and a click outside close it too.
 - **When it applies:** the next `turn/start` (and a steer's next turn) carries `model` + `effort`. A turn already running keeps what it started with; the label says "from the next message".
 - **Saving:** the pick is saved for this chat, and it is also "the last pick" that a new chat starts with.
 - **A model that's gone:** if the saved model isn't in `model/list` any more, use the list's default model (and its default effort). Don't show an error.
@@ -120,7 +143,7 @@ With a list, the picker shows the pick (as above). **Without a list (not answere
 - **In the tab order:** text area → picker → the buttons. The ring is not focusable.
 - **Opening:** Enter, Space or ArrowUp on the picker opens the menu, with focus on the checked model. A click opens it too.
 - **In the menu:**
-  - ArrowUp/Down moves through the model rows and then into the effort row. Left/Right moves inside the effort row.
+  - ArrowUp/Down moves through the model rows; Tab moves to the effort slider, where the arrow keys step (see above).
   - Home and End go to the first and last item.
   - Enter or Space picks.
 - **Esc closes the menu only** (`preventDefault` and `stopPropagation` on the menu's keydown), and focus goes back to the picker. **It must never reach the box's Esc**, which stops a running turn or dismisses a card.
@@ -140,8 +163,8 @@ With a list, the picker shows the pick (as above). **Without a list (not answere
   - `aria-label` has the full name.
 - **Menu:**
   - Only the model's efforts show.
-  - A model pick keeps the menu open and moves focus to the effort row.
-  - An effort pick closes it, and focus goes to the text area.
+  - A model pick keeps the menu open and moves focus to the effort slider (`role="slider"`, `aria-valuetext` = the effort).
+  - Arrow keys step without closing; Enter or releasing a drag closes it, and focus goes to the text area.
   - Esc closes only: no `chat_stop` while a turn runs.
 - **List states:** with no list (not yet, or failed), the picker shows only the thread's in-use value from `thread/read`, with `aria-disabled`, and its menu won't open; with no in-use value, no picker. `turn/start` has no `model`. An unsent pick is never shown as in use.
   - A saved model that isn't in the list falls back to the default.

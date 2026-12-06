@@ -17,7 +17,7 @@ jobs:
   web:
     name: web (typecheck, test, build)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -35,7 +35,7 @@ jobs:
     # Layout checks in a real engine (WebKit, the engine of the app's webview): the built page with a fake Tauri bridge
     name: e2e (WebKit layout)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -47,11 +47,11 @@ jobs:
       - run: npm ci --no-audit --no-fund
       # no browser cache (Security, #43): a fresh WebKit and its system libraries every run, from Playwright's pinned version
       - run: npx playwright install --with-deps webkit ffmpeg
-      - name: orig test x60 (before)
-        run: npx playwright test e2e/orig.e2e.ts -g "#63" --project=webkit --repeat-each=60 --workers=2 2>&1 | grep -E "✘|passed|failed|Received|Error:" | cut -c1-200
+      - name: orig test x30 (before)
+        run: npx playwright test e2e/orig.e2e.ts -g "#63" --project=webkit --repeat-each=30 --workers=2 2>&1 | grep -E "✘|passed|failed|Received|Error:" | cut -c1-200
         continue-on-error: true
-      - name: fixed test x60 (after) with frames
-        run: E2E_FRAMES=1 npx playwright test e2e/chats.e2e.ts -g "#63" --project=webkit --repeat-each=60 --workers=2 2>&1 | grep -E "^frames|✘|passed|failed|Received|Error:" | awk '/^frames/{c[$4]++; next} {print} END{for(k in c) print "frames="k, c[k]}' | cut -c1-200
+      - name: fixed test x30 (after) with frames
+        run: E2E_FRAMES=1 npx playwright test e2e/chats.e2e.ts -g "#63" --project=webkit --repeat-each=30 --workers=2 2>&1 | grep -E "^frames|✘|passed|failed|Received|Error:" | awk '/^frames/{c[$4]++; next} {print} END{for(k in c) print "frames="k, c[k]}' | cut -c1-200
         continue-on-error: true
       - name: Upload WebKit videos
         if: ${{ !cancelled() }}

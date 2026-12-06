@@ -250,27 +250,53 @@ impl Hub {
         self.made.lock().unwrap().remove(id);
     }
 
-    /// True when `id` is one of the app's chats: one this hub made, or one in `thread/list` with the app folder as
-    /// its `cwd`. Pages through the whole list (never "not ours" from page 1); an error is an error, never `false`.
+    /// True when `id` is one of the app's chats: one this hub made, one the app's chat index has that Codex's own `cwd`
+    /// agrees with, or one in `thread/list` with the app folder as its `cwd`. Pages through the whole list (never "not
+    /// ours" from page 1); an error is an error, never `false`.
+    ///
+    /// The index is only a cache of "ours", never believed alone (S8: the `cwd` is checked before anything that could
+    /// change it): a chat the index has is asked about once, by `thread/read`, and if Codex does not say the app folder
+    /// the list decides and a stale entry is dropped. An entry whose last update failed is not believed at all.
     pub fn owns(&self, id: &str, deadline: Instant) -> Result<bool, CodexError> {
         if self.made.lock().unwrap().contains(id) {
             return Ok(true);
         }
-        // in the index as a text chat: the app's, with no walk through Codex's lists (a chat gets there only when this
-        // app made it or Codex listed it in the app's folder)
-        if let Some(index) = &self.index
-            && let Ok(Some(entry)) = index.get(id)
-            && entry.engine == crate::engine::EngineId::Codex
-            && entry.folder.is_none()
-            && !entry.archived // an archived chat is asked about in Codex's lists: Codex says what is active now
-        {
-            return Ok(true);
+        if self.cached_text_chat(id) {
+            let read = self.proc.request("thread/read", json!({ "threadId": id }), deadline);
+            if read.is_ok_and(|r| r["thread"]["cwd"].as_str().map(Path::new) == Some(self.folder.as_path())) {
+                return Ok(true);
+            }
+            // Codex does not agree (gone, or moved to another folder): its list says, and the entry follows it
+            let listed = self.lists(&self.folder, id, false, deadline)?;
+            if !listed {
+                self.forget_stale(id);
+            }
+            return Ok(listed);
         }
         let listed = self.lists(&self.folder, id, false, deadline)?;
         if listed {
             self.note(std::iter::once((id.to_owned(), false)));
         }
         Ok(listed)
+    }
+
+    /// The index has `id` as an active Codex text chat, and its entry is believed
+    fn cached_text_chat(&self, id: &str) -> bool {
+        let Some(index) = &self.index else { return false };
+        index.trusts(id)
+            && index
+                .get(id)
+                .ok()
+                .flatten()
+                // an archived chat is asked about in Codex's lists: Codex says what is active now
+                .is_some_and(|e| e.engine == crate::engine::EngineId::Codex && e.folder.is_none() && !e.archived)
+    }
+
+    /// `id` is not an active chat of the app any more (Codex says so): its entry goes
+    fn forget_stale(&self, id: &str) {
+        if let Some(index) = &self.index {
+            index.drop_stale(id);
+        }
     }
 
     pub(crate) fn lists(&self, folder: &Path, id: &str, archived: bool, deadline: Instant) -> Result<bool, CodexError> {
@@ -308,7 +334,15 @@ impl Hub {
         }
         let lane = self.proc.lane(id)?; // before resume: its events come here
         let resumed = match self.proc.request("thread/resume", thread_resume_params(id, &self.folder), deadline) {
-            Err(CodexError::Rpc { code: -32600, .. }) => return Err(CodexError::Missing),
+            Err(CodexError::Rpc { code: -32600, .. }) => {
+                // Codex refuses it: gone, or archived. A chat the index believed is looked up in the list once more: if
+                // it is not an active chat of the app, that is `NotOurs` (the index was stale), not a missing file.
+                if self.cached_text_chat(id) && !self.lists(&self.folder, id, false, deadline).unwrap_or(true) {
+                    self.forget_stale(id);
+                    return Err(CodexError::NotOurs);
+                }
+                return Err(CodexError::Missing);
+            }
             other => other?,
         };
         if let Err(e) = check_effective(&resumed, &self.folder) {

@@ -105,6 +105,7 @@ impl Workspace {
     pub fn new_chat(&self, folder: &Path, timeout: Duration, handle: &StartHandle, notes: impl FnOnce(&Path) -> String) -> Result<FolderChat, CodexError> {
         let deadline = Instant::now() + timeout;
         let folder = self.guard.folder(folder).map_err(CodexError::FolderRefused)?;
+        self.record.check_room(&folder)?; // no process is started for a chat the chat index could not keep
         let (proc, dir) = self.open(&folder, deadline, handle)?;
         let started = proc.request("thread/start", thread_start_params(&folder, &notes(&folder)), deadline)?;
         check_effective(&started, &folder)?;

@@ -239,7 +239,7 @@ fn nearly_full(texts: usize, long: &Path) -> Vec<Entry> {
     let mut all: Vec<Entry> = (0..texts).map(|n| Entry::codex_text(&id(n))).collect();
     let (mut size, per) = (doc(&all).len(), doc(&[Entry::codex_folder(&id(0), long), Entry::codex_folder(&id(1), long)]).len() - doc(&[Entry::codex_folder(&id(0), long)]).len());
     let mut n = texts;
-    while size + per < MAX_BYTES - 200 {
+    while size + per <= MAX_BYTES {
         all.push(Entry::codex_folder(&id(n), long));
         size += per;
         n += 1;
@@ -248,17 +248,13 @@ fn nearly_full(texts: usize, long: &Path) -> Vec<Entry> {
 }
 
 #[test]
-fn a_full_file_drops_what_a_list_can_bring_back_first_and_is_never_written_too_big() {
+fn a_full_file_drops_only_text_chats_a_list_can_bring_back_and_refuses_what_it_cannot_keep() {
     let t = Tmp::new();
     let i = t.index();
     let long = PathBuf::from(format!("/{}", "x".repeat(4000)));
     let all = nearly_full(300, &long);
     let folders = all.iter().filter(|e| e.folder.is_some()).count();
-    i.edit(|e| {
-        *e = all.clone();
-        true
-    })
-    .unwrap();
+    i.replace_all(all).unwrap();
     assert!(mode(&t.file()) == 0o600 && std::fs::metadata(t.file()).unwrap().len() < MAX_BYTES as u64);
     i.put(Entry::codex_folder(&id(500_000), &long)).unwrap();
     i.put(Entry::codex_folder(&id(500_001), &long)).unwrap();
@@ -267,21 +263,36 @@ fn a_full_file_drops_what_a_list_can_bring_back_first_and_is_never_written_too_b
     assert!(kept.iter().filter(|e| e.folder.is_none()).count() < 300, "the text chats made room");
     assert_eq!(kept.last().unwrap().chat, id(500_001), "the newest stays");
     assert!(std::fs::metadata(t.file()).unwrap().len() <= MAX_BYTES as u64);
-    // with nothing a list could bring back, the oldest chat goes, as the record always did
-    let all = nearly_full(0, &long);
-    let oldest = all[0].chat.clone();
-    i.edit(|e| {
-        *e = all.clone();
-        true
-    })
-    .unwrap();
-    i.put(Entry::codex_folder(&id(500_002), &long)).unwrap();
-    i.put(Entry::codex_folder(&id(500_003), &long)).unwrap();
-    assert!(i.get(&oldest).unwrap().is_none() && i.get(&id(500_003)).unwrap().is_some());
+
+    // only chats that cannot be dropped are left (folder chats, and one of another engine): nothing is dropped, ever
+    let claude = Entry { chat: id(900_000), engine: EngineId::Claude, native: "sess-1".into(), folder: None, archived: false };
+    let mut all = vec![claude.clone()];
+    all.extend(nearly_full(0, &long));
+    ChatIndex::fill_to_the_brim(&mut all); // not even a short one fits any more
+    i.replace_all(all).unwrap();
+    let all = i.all().unwrap();
+    let before = std::fs::read(t.file()).unwrap();
+    assert_eq!(i.put(Entry::codex_folder(&id(900_001), &long)), Err(CodexError::IndexFull), "a new folder chat is refused, plainly");
+    assert_eq!(i.put(Entry { chat: id(900_002), native: "s".repeat(128), ..claude.clone() }), Err(CodexError::IndexFull));
+    assert_eq!(i.check_room(&long), Err(CodexError::IndexFull), "also before its process is started");
+    assert_eq!(std::fs::read(t.file()).unwrap(), before, "not one byte of what is kept changed");
+    assert_eq!(i.all().unwrap(), all, "every old chat is still there, in its place");
+    // a text chat a list shows has no room either, and is simply not kept (Codex still lists it)
+    i.observe(&[Entry::codex_text(&id(900_003))]).unwrap();
+    assert_eq!(std::fs::read(t.file()).unwrap(), before);
+    // an archive or a change of an old chat still works; a delete makes room again
+    i.set_archived(&id(1), true).unwrap();
+    i.set_archived(&id(1), false).unwrap();
+    assert_eq!(i.all().unwrap(), all);
+    for n in 1..=3 {
+        i.remove(&id(n)).unwrap();
+    }
+    i.put(Entry::codex_folder(&id(900_001), &long)).unwrap();
+    assert_eq!(i.check_room(&long), Ok(()), "room again for one more");
     assert!(std::fs::metadata(t.file()).unwrap().len() <= MAX_BYTES as u64);
     // a file that could not be read back is never written at all
     let lock = i.lock().unwrap();
-    assert!(i.stage(&lock, &vec![Entry::codex_folder(&id(1), &long); 2_500]).is_err());
+    assert!(i.stage(&lock, &vec![Entry::codex_folder(&id(1), &long); 5_000]).is_err());
 }
 
 // ---- migration of the S10 record ----
@@ -466,24 +477,63 @@ fn an_entry_that_could_not_be_read_back_is_never_written() {
     assert!(Entry { engine: EngineId::Claude, native: "sess_01-AbC.x".into(), ..ok }.valid());
 }
 
+/// What Tester measured (QA #117): the record of 10,000 chats with a 742-byte path is 8,040,023 bytes, under the old
+/// 8 MiB limit; the index's longer entries made it 8,670,023, and the whole migration was refused
 #[test]
-fn a_record_near_the_limit_still_moves_in_with_the_oldest_chats_trimmed() {
+fn a_record_at_the_old_limit_moves_in_whole_and_is_left_as_it_was() {
     let t = Tmp::new();
-    let long = format!("/{}", "x".repeat(4000));
-    // as many chats as the OLD record could hold: the index's longer entries (engine, native) do not fit them all
-    let one = |n: usize| format!(r#"{{"thread": "{}", "folder": "{long}"}}"#, id(n));
-    let mut n = 0;
-    let mut size = 30;
-    while size + one(n).len() + 2 < MAX_BYTES {
-        size += one(n).len() + 2;
-        n += 1;
-    }
-    let record = format!(r#"{{"version": 1, "chats": [{}]}}"#, (0..n).map(one).collect::<Vec<_>>().join(", "));
-    assert!(record.len() <= MAX_BYTES);
+    let path = format!("/{}", "x".repeat(741));
+    let one = |n: usize| format!(r#"{{"thread": "{}", "folder": "{path}"}}"#, id(n));
+    let record = format!(r#"{{"version": 1, "chats": [{}]}}"#, (0..10_000).map(one).collect::<Vec<_>>().join(", "));
+    assert!(record.len() < 8 << 20, "a record the old app could have written: {}", record.len());
     let file = legacy(&t, &record);
     let got = t.index().all().unwrap();
-    assert!(!got.is_empty() && got.len() < n && got.len() + 40 > n, "a few of the oldest went: {} of {n}", got.len());
-    assert_eq!(got.last().unwrap().chat, id(n - 1), "the newest stays");
-    assert!(std::fs::metadata(t.file()).unwrap().len() <= MAX_BYTES as u64);
+    assert_eq!(got.len(), 10_000, "every chat, none dropped");
+    assert_eq!((got[0].chat.clone(), got[9_999].chat.clone()), (id(0), id(9_999)));
+    let size = std::fs::metadata(t.file()).unwrap().len();
+    assert!(size > 8 << 20 && size <= MAX_BYTES as u64, "more than the old limit, within the new: {size}");
+    assert_eq!(chats(&t.index()).len(), 10_000, "and it reads back");
     assert_eq!(std::fs::read_to_string(file).unwrap(), record, "the old record is as it was");
+}
+
+#[test]
+fn a_record_that_could_not_fit_is_refused_whole_and_the_old_file_stays() {
+    let t = Tmp::new();
+    // more chats than the index keeps (a record the app never wrote: it keeps at most 10,000)
+    let one = |n: usize| format!(r#"{{"thread": "{}", "folder": "/"}}"#, id(n));
+    let record = format!(r#"{{"version": 1, "chats": [{}]}}"#, (0..MAX_ENTRIES + 1).map(one).collect::<Vec<_>>().join(", "));
+    assert!(record.len() < 8 << 20);
+    let file = legacy(&t, &record);
+    assert!(matches!(t.index().all(), Err(CodexError::UnsafeFolder(p)) if p.ends_with("folder-chats/record.json")));
+    assert!(t.index().put(Entry::codex_text(&id(1))).is_err(), "nothing is written over it");
+    assert!(!t.file().exists(), "no index made from part of a record");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), record, "no chat lost: the old file is there");
+}
+
+#[test]
+fn an_entry_that_may_be_stale_is_not_believed_until_it_was_updated() {
+    let t = Tmp::new();
+    let i = t.index();
+    assert!(i.trusts(&id(1)));
+    i.distrust(&id(1));
+    i.distrust(&id(2));
+    i.distrust(&id(3));
+    assert!(!i.trusts(&id(1)));
+    i.put(Entry::codex_text(&id(1))).unwrap();
+    assert!(i.trusts(&id(1)), "an update of it worked");
+    i.observe(&[Entry::codex_text(&id(2))]).unwrap();
+    assert!(i.trusts(&id(2)));
+    assert!(!i.trusts(&id(3)));
+    i.remove(&id(3)).unwrap();
+    assert!(i.trusts(&id(3)));
+    // a failed update leaves it distrusted
+    let t2 = Tmp::new();
+    let broken = t2.index();
+    broken.put(Entry::codex_text(&id(1))).unwrap();
+    std::fs::set_permissions(t2.file(), std::fs::Permissions::from_mode(0o644)).unwrap();
+    broken.drop_stale(&id(1));
+    assert!(broken.remove(&id(1)).is_err());
+    assert!(broken.get(&id(1)).is_err());
+    broken.distrust(&id(1));
+    assert!(broken.put(Entry::codex_text(&id(1))).is_err() && !broken.trusts(&id(1)));
 }

@@ -2467,3 +2467,109 @@ fn a_broken_index_file_never_stops_text_chats_and_is_never_overwritten() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"version": 1, "chats": [{"chat"#, "left as it was");
     assert_eq!(std::fs::read_dir(&index).unwrap().count(), 1, "no temp file");
 }
+
+// ---- S15 PR 2, round 2: the index is a cache, never believed over Codex (QA/Security #117) ----
+
+fn resumes(fake: &HubFake) -> usize {
+    fake.methods().iter().filter(|m| *m == "thread/resume").count()
+}
+
+#[test]
+fn the_index_never_overrules_codex_about_archived_moved_or_deleted_chats() {
+    let fake = HubFake::new("ok", (3, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let index = index_of(&t);
+    let seeds: Vec<String> = (0..3).map(hub_seed_id).collect();
+    t.call("chat_list", json!({})).unwrap(); // the index now has all three as active text chats
+    t.call("chat_close", json!({})).unwrap();
+    for s in &seeds {
+        assert!(index.get(s).unwrap().is_some_and(|e| !e.archived));
+    }
+    // changed outside the app, while it was closed: one archived, one moved to another folder
+    let mut store = fake.store();
+    store[&seeds[0]]["archived"] = json!(true);
+    store[&seeds[1]]["cwd"] = json!("/tmp/somewhere-else");
+    fake.set_store(&store);
+    // archived: Codex refuses to resume it; the chat is "not ours" (as before the index), not "its file is missing"
+    assert_eq!(t.call("chat_open", json!({ "chat": seeds[0] })).unwrap_err()["kind"], "not_ours");
+    assert!(index.get(&seeds[0]).unwrap().is_none(), "the stale entry went");
+    // moved: Codex's own `cwd` is checked before anything that could change it, so nothing is resumed or renamed
+    let resumed = resumes(&fake);
+    assert_eq!(t.call("chat_rename", json!({ "chat": seeds[1], "name": "x" })).unwrap_err()["kind"], "not_ours");
+    assert_eq!(t.call("chat_open", json!({ "chat": seeds[1] })).unwrap_err()["kind"], "not_ours");
+    assert!(index.get(&seeds[1]).unwrap().is_none());
+    assert_eq!(resumes(&fake), resumed, "a thread of another folder was never resumed into the app's");
+    assert!(!fake.methods().iter().any(|m| m == "thread/name/set"), "nor renamed");
+    assert_eq!(fake.store()[&seeds[1]]["cwd"], "/tmp/somewhere-else");
+    // an app action on a chat archived outside: Codex refuses, and the answer is "not ours", not a Codex error
+    let mut store = fake.store();
+    store[&seeds[2]]["archived"] = json!(true);
+    fake.set_store(&store);
+    t.call("chat_close", json!({})).unwrap();
+    assert_eq!(t.call("chat_archive", json!({ "chat": seeds[2] })).unwrap_err()["kind"], "not_ours");
+    assert!(index.get(&seeds[2]).unwrap().is_none());
+    // a late `thread/list` result writes a chat back after the app deleted it: nothing opens it, and the entry goes again
+    let again = hub_seed_id(2);
+    index.put(crate::store::Entry::codex_text(&again)).unwrap();
+    assert_eq!(t.call("chat_open", json!({ "chat": again })).unwrap_err()["kind"], "not_ours");
+    assert!(index.get(&again).unwrap().is_none());
+}
+
+#[test]
+fn an_entry_the_index_could_not_update_is_not_believed_until_it_was() {
+    let fake = HubFake::new("ok", (2, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let index = index_of(&t);
+    let (a, b) = (hub_seed_id(0), hub_seed_id(1));
+    t.call("chat_list", json!({})).unwrap();
+    t.call("chat_close", json!({})).unwrap();
+    // writes fail from now on (a directory sits where the temp file goes), reads still work
+    let blocker = t.data.join(format!("chat-index/chats.json.{}.tmp", std::process::id()));
+    std::fs::create_dir(&blocker).unwrap();
+    t.call("chat_archive", json!({ "chat": a })).unwrap(); // Codex did it; the index could not follow
+    assert!(index.get(&a).unwrap().is_some_and(|e| !e.archived), "the file still says active");
+    assert!(!index.trusts(&a), "so it is not believed");
+    let (resumed, read) = (resumes(&fake), fake.methods().iter().filter(|m| *m == "thread/read").count());
+    assert_eq!(t.call("chat_open", json!({ "chat": a })).unwrap_err()["kind"], "not_ours", "Codex's list says it is archived");
+    assert_eq!(resumes(&fake), resumed, "no resume was tried on the strength of the stale entry");
+    assert_eq!(fake.methods().iter().filter(|m| *m == "thread/read").count(), read, "and it was not even believed enough to be read");
+    // a delete the index could not follow is the same
+    t.call("chat_delete", json!({ "chat": b })).unwrap();
+    assert!(index.get(&b).unwrap().is_some() && !index.trusts(&b));
+    assert_eq!(t.call("chat_open", json!({ "chat": b })).unwrap_err()["kind"], "not_ours");
+    // the way is clear again: the next update works and the entry is believed again
+    std::fs::remove_dir(&blocker).unwrap();
+    t.call("chat_unarchive", json!({ "chat": a })).unwrap();
+    assert!(index.trusts(&a) && index.get(&a).unwrap().is_some_and(|e| !e.archived));
+    assert_eq!(t.call("chat_open", json!({ "chat": a })).unwrap()["loaded"], false);
+}
+
+#[test]
+fn a_full_index_refuses_a_new_folder_chat_plainly_and_keeps_every_chat() {
+    use crate::store::Entry;
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let folder = crate::testkit::FolderFake::new("ok");
+    let t = TestApp::folder(&hub.program(), &folder.program(), SHORT);
+    let index = index_of(&t);
+    let long = PathBuf::from(format!("/{}", "x".repeat(4000)));
+    let id = |n: usize| format!("01a23c62-33c1-7d61-99f5-{n:012x}");
+    let mut all: Vec<Entry> = (0..(crate::store::MAX_BYTES - 6_000) / 4_140).map(|k| Entry::codex_folder(&id(k), &long)).collect();
+    crate::store::ChatIndex::fill_to_the_brim(&mut all); // short chats, until not even a real folder's fits
+    index.replace_all(all).unwrap();
+    let before = index.all().unwrap();
+    let made = t.call("chat_new", json!({ "folder": t.project() })).unwrap_err();
+    assert_eq!(made["kind"], "index_full");
+    assert!(made["message"].as_str().unwrap().contains("full"), "{made}");
+    assert!(folder.never_started(), "no folder process was started for a chat that could not be kept");
+    assert!(index.all().unwrap() == before, "every chat is still there, none was dropped or changed");
+    // a text chat still works: it is the one thing a Codex list can bring back
+    let chat = t.new_chat();
+    assert_eq!(t.call("chat_send", json!({ "chat": chat, "text": "hello" })).unwrap()["turn"], 1);
+    // (it is kept if it fits, and then it is last; if not it is not kept: either way no chat that was there changed)
+    assert!(index.all().unwrap().starts_with(&before));
+    // room again after a delete, and the folder chat is made
+    let gone = before[0].chat.clone();
+    index.remove(&gone).unwrap();
+    index.remove(&before[1].chat).unwrap();
+    assert!(t.call("chat_new", json!({ "folder": t.project() })).is_ok());
+}

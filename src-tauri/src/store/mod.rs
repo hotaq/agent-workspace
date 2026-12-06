@@ -8,8 +8,13 @@
 //! - A Codex chat's id on the screen is its Codex thread id (`chat == native`), so nothing the screen knows changes.
 //! - Who is the app's: a folder chat is the app's only if it is here (rule 2). A text chat is the app's if it is here, or
 //!   else if Codex lists it in the app's chats folder; then it is added here ([`ChatIndex::observe`]), so the next
-//!   question needs no walk through Codex's lists. Nothing is ever dropped on a guess: a chat leaves the index when the
-//!   engine deleted it, and, only when the file is full, the oldest chats a Codex list can bring back come first.
+//!   question needs no walk through Codex's lists. A chat leaves the index when the engine deleted it. When the file is
+//!   full, the oldest text chats a Codex list can bring back go first; a folder chat (the index is the only place that
+//!   says it is the app's) or a chat of another engine is **never** dropped: if the file is still full, the new chat is
+//!   refused ([`CodexError::IndexFull`]) and nothing that is kept changes.
+//! - The index is a cache of who is the app's, not the truth about a chat's state: [`Hub::owns`](crate::codex::Hub)
+//!   checks Codex's own `cwd` before it believes it, and an entry whose update failed is not believed at all
+//!   ([`ChatIndex::distrust`]) until it was updated.
 //! - Writes are atomic (a private temp file, `fsync`, rename) under an exclusive `flock` on the folder, so two app
 //!   instances, or two parts of one, never lose each other's change. A file that is not exactly what the app writes is
 //!   refused whole and never overwritten ([`CodexError::UnsafeFolder`]), as the folder record always was.
@@ -26,8 +31,9 @@ use std::path::{Path, PathBuf};
 /// Most chats the index keeps
 pub const MAX_ENTRIES: usize = 20_000;
 
-/// Largest index file read or written (bytes)
-pub const MAX_BYTES: usize = 8 << 20;
+/// Largest index file read or written (bytes). Twice the S10 record's largest (8 MiB), so every record the app could
+/// write (at most 10,000 chats) moves in whole with the keys the index adds (about 64 bytes a chat).
+pub const MAX_BYTES: usize = 16 << 20;
 
 /// One chat of the app
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,12 +122,40 @@ pub struct ChatIndex {
     file: PathBuf,
     /// The S10 record of folder chats, read once when there is no index yet
     legacy: PathBuf,
+    /// Chats whose entry may not be what Codex says (a change was made in Codex, and the index could not be updated):
+    /// they are never answered from the index until the index was updated for them. In memory only.
+    distrusted: std::sync::Mutex<HashSet<String>>,
 }
 
 impl ChatIndex {
     pub fn at(app_data: &Path) -> Self {
         let dir = app_data.join("chat-index");
-        Self { file: dir.join("chats.json"), dir, legacy: app_data.join("folder-chats").join("record.json") }
+        Self { file: dir.join("chats.json"), dir, legacy: app_data.join("folder-chats").join("record.json"), distrusted: Default::default() }
+    }
+
+    /// `chat`'s entry may be stale: the index is not asked about it until an update of it succeeds
+    pub fn distrust(&self, chat: &str) {
+        self.distrusted.lock().unwrap().insert(chat.to_owned());
+    }
+
+    /// False for a chat whose entry may be stale ([`ChatIndex::distrust`])
+    pub fn trusts(&self, chat: &str) -> bool {
+        !self.distrusted.lock().unwrap().contains(chat)
+    }
+
+    /// `chat` is not an active text chat of the app any more (the engine says so): its entry goes, if it is a text chat's.
+    /// If it cannot be removed, it is not believed again until an update of it works.
+    pub fn drop_stale(&self, chat: &str) {
+        if self.get(chat).ok().flatten().is_some_and(|e| e.folder.is_none()) && self.remove(chat).is_err() {
+            self.distrust(chat);
+        }
+    }
+
+    fn trust_again(&self, chats: impl IntoIterator<Item = String>) {
+        let mut set = self.distrusted.lock().unwrap();
+        for c in chats {
+            set.remove(&c);
+        }
     }
 
     fn unsafe_at(path: &Path) -> CodexError {
@@ -211,11 +245,11 @@ impl ChatIndex {
             Ok(_) => {}
         }
         let Some(text) = read_private(&self.legacy, 8 << 20).map_err(|_| bad())? else { return Ok(vec![]) };
-        let doc: Value = serde_json::from_str(&text).map_err(|_| bad())?;
-        if doc["version"] != 1 {
+        let record: Value = serde_json::from_str(&text).map_err(|_| bad())?;
+        if record["version"] != 1 {
             return Err(bad());
         }
-        let chats = doc["chats"].as_array().ok_or_else(bad)?;
+        let chats = record["chats"].as_array().ok_or_else(bad)?;
         let entry = |c: &Value| {
             let thread = c["thread"].as_str().filter(|t| valid_id(t))?;
             let folder = c["folder"].as_str().filter(|f| f.starts_with('/'))?;
@@ -228,26 +262,48 @@ impl ChatIndex {
         entries.reverse();
         entries.retain(|e| seen.insert(e.chat.clone()));
         entries.reverse();
-        Self::trim(&mut entries); // the new keys make an entry longer: a record near the limit still moves in
+        // every chat of the record moves in, or none does: a folder chat is never dropped to make it fit. A record the app
+        // wrote always fits (see [`MAX_BYTES`]); one that does not (written by hand) is refused, as one that is not as the
+        // app writes it, and the old file stays as it is.
+        if entries.len() > MAX_ENTRIES || doc(&entries).len() > MAX_BYTES {
+            return Err(bad());
+        }
         self.commit(lock, &self.stage(lock, &entries)?)?;
         Ok(entries)
     }
 
-    /// The most the file may hold: the oldest chats a Codex list brings back go first, then the oldest of all
-    fn trim(entries: &mut Vec<Entry>) {
-        while (entries.len() > MAX_ENTRIES || doc(entries).len() > MAX_BYTES) && entries.len() > 1 {
-            let n = (entries.len() / 10).max(entries.len().saturating_sub(MAX_ENTRIES)).max(1).min(entries.len() - 1);
-            let drop: Vec<usize> = entries.iter().enumerate().filter(|(_, e)| e.restorable()).map(|(i, _)| i).take(n).collect();
-            if drop.is_empty() {
-                entries.drain(..n); // nothing a list could bring back: the oldest, as the record always did
-            } else {
-                let mut at = 0;
-                entries.retain(|_| {
-                    at += 1;
-                    !drop.contains(&(at - 1))
-                });
-            }
+    /// Makes `entries` fit in the file: the oldest text chats a Codex list brings back go first, a tenth of the chats at a
+    /// time. A folder chat or a chat of another engine is never dropped: with none left to drop,
+    /// [`CodexError::IndexFull`] and `entries` is left as it was.
+    fn fit(entries: &mut Vec<Entry>) -> Result<(), CodexError> {
+        let full = |e: &[Entry]| e.len() > MAX_ENTRIES || doc(e).len() > MAX_BYTES;
+        if !full(entries) {
+            return Ok(());
         }
+        let mut kept = entries.clone();
+        while full(&kept) {
+            let restorable: Vec<usize> = kept.iter().enumerate().filter(|(_, e)| e.restorable()).map(|(i, _)| i).collect();
+            if restorable.is_empty() {
+                return Err(CodexError::IndexFull);
+            }
+            let n = (kept.len() / 10).max(kept.len().saturating_sub(MAX_ENTRIES)).max(1).min(restorable.len());
+            let gone: HashSet<usize> = restorable.into_iter().take(n).collect();
+            let mut at = 0;
+            kept.retain(|_| {
+                at += 1;
+                !gone.contains(&(at - 1))
+            });
+        }
+        *entries = kept;
+        Ok(())
+    }
+
+    /// Whether one more folder chat in `folder` fits now (checked before a folder process is started for it)
+    pub fn check_room(&self, folder: &Path) -> Result<(), CodexError> {
+        let lock = self.lock()?;
+        let mut entries = self.read(&lock)?;
+        entries.push(Entry::codex_folder("01a23c62-33c1-7d61-99f5-000000000000", folder));
+        Self::fit(&mut entries)
     }
 
     /// Writes `entries` to a private temp file, ready for [`ChatIndex::commit`]. Left-over temp files of an app that
@@ -298,10 +354,31 @@ impl ChatIndex {
         let lock = self.lock()?;
         let mut entries = self.read(&lock)?;
         if change(&mut entries) {
-            Self::trim(&mut entries);
+            Self::fit(&mut entries)?;
             self.commit(&lock, &self.stage(&lock, &entries)?)?;
         }
         Ok(())
+    }
+
+    /// Adds short folder chats to `entries` until not one more fits in the file, worked out (the file is 16 MiB: writing
+    /// it a chat at a time would take a minute)
+    #[cfg(test)]
+    pub(crate) fn fill_to_the_brim(entries: &mut Vec<Entry>) {
+        let short = |n: usize| Entry::codex_folder(&format!("01a23c62-33c1-7d61-99f5-{n:012x}"), Path::new("/w"));
+        let per = doc(&[short(0), short(1)]).len() - doc(&[short(0)]).len();
+        let room = MAX_BYTES - doc(entries).len();
+        let count = (room / per).min(MAX_ENTRIES - entries.len());
+        entries.extend((0..count).map(|n| short(7_000_000 + n)));
+        assert!(doc(entries).len() <= MAX_BYTES && (doc(entries).len() + per > MAX_BYTES || entries.len() == MAX_ENTRIES));
+    }
+
+    /// The chats become exactly `entries` (tests: a file that is nearly full)
+    #[cfg(test)]
+    pub(crate) fn replace_all(&self, entries: Vec<Entry>) -> Result<(), CodexError> {
+        self.edit(|all| {
+            *all = entries;
+            true
+        })
     }
 
     /// Every chat, oldest first
@@ -319,11 +396,14 @@ impl ChatIndex {
         if !entry.valid() {
             return Err(CodexError::Protocol("a chat that cannot be kept in the index"));
         }
+        let chat = entry.chat.clone();
         self.edit(|all| {
             all.retain(|e| e.chat != entry.chat);
             all.push(entry);
             true
-        })
+        })?;
+        self.trust_again([chat]);
+        Ok(())
     }
 
     /// Chats an engine says it has: each one not here is added (newest last), and a text chat's archived flag follows the
@@ -348,11 +428,15 @@ impl ChatIndex {
                 }
             }
             changed
-        })
+        })?;
+        self.trust_again(seen.iter().map(|e| e.chat.clone()));
+        Ok(())
     }
 
     pub fn set_archived(&self, chat: &str, archived: bool) -> Result<(), CodexError> {
-        self.edit(|all| all.iter_mut().find(|e| e.chat == chat && e.archived != archived).map(|e| e.archived = archived).is_some())
+        self.edit(|all| all.iter_mut().find(|e| e.chat == chat && e.archived != archived).map(|e| e.archived = archived).is_some())?;
+        self.trust_again([chat.to_owned()]);
+        Ok(())
     }
 
     pub fn remove(&self, chat: &str) -> Result<(), CodexError> {
@@ -360,7 +444,9 @@ impl ChatIndex {
             let before = all.len();
             all.retain(|e| e.chat != chat);
             all.len() != before
-        })
+        })?;
+        self.trust_again([chat.to_owned()]);
+        Ok(())
     }
 
     /// [`ChatIndex::remove`] for a folder chat only: a text chat of that id is left alone (`NotOurs`)
@@ -431,7 +517,8 @@ fn private_dir_ok(dir: &Path) -> bool {
 fn read_private(file: &Path, max: usize) -> Result<Option<String>, ()> {
     use std::io::Read;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-    let mut f = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(file) {
+    // O_NONBLOCK: a pipe left there must not make the open wait for a writer (it is no file: refused below)
+    let mut f = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(file) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         other => other.map_err(drop)?,
     };

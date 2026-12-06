@@ -113,6 +113,8 @@ pub enum CodexError {
     Missing,
     BadTitle,
     RecordUpdate,
+    /// The app's chat index has no room for one more chat that cannot be dropped (a folder chat), so it was not made
+    IndexFull,
     /// S10: the work folder may not be used (security rule 3)
     FolderRefused(crate::workspace::folder::FolderRefusal),
 }
@@ -145,6 +147,7 @@ impl std::fmt::Display for CodexError {
             Self::Missing => write!(f, "the saved chat could not be found"),
             Self::BadTitle => write!(f, "enter a single-line title of at most 512 bytes"),
             Self::RecordUpdate => write!(f, "Codex changed the chat, but the app could not update the folder record"),
+            Self::IndexFull => write!(f, "the app's chat list is full of work-folder chats: delete some before starting a new one"),
             Self::FolderRefused(why) => write!(f, "{why}"),
         }
     }
@@ -178,6 +181,7 @@ impl CodexError {
             Self::Missing => "missing",
             Self::BadTitle => "bad_title",
             Self::RecordUpdate => "record_update",
+            Self::IndexFull => "index_full",
             Self::FolderRefused(_) => "folder_refused",
         }
     }

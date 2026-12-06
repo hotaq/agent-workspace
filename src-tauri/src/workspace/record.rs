@@ -46,6 +46,11 @@ impl FolderRecord {
         Ok(self.folder_chats()?.into_iter().find(|(e, _)| e.chat == thread).map(|(e, f)| (f, e.archived)))
     }
 
+    /// Whether one more folder chat in `folder` fits (checked before its process starts): [`CodexError::IndexFull`] if not
+    pub fn check_room(&self, folder: &Path) -> Result<(), CodexError> {
+        self.index.check_room(folder)
+    }
+
     pub fn add(&self, thread: &str, folder: &Path) -> Result<(), CodexError> {
         self.index.put(Entry::codex_folder(thread, folder))
     }

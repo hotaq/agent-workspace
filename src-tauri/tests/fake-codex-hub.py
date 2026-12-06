@@ -20,11 +20,20 @@ saves the thread and its turn but never answers turn/start; a steer with "unseen
 (the process answers nothing more for that request), "crash" kills the process after
 two pieces; "say:<a>|<b>|…" answers exactly "<a><b>…", one piece each (no other word in it counts; a piece "<die>" kills the process there); anything else answers in 5 pieces. Several turns run at once and their pieces are sent round robin.
 
+S14: `model/list` answers in two pages (cursor "p2"): fake-alpha (default; low, medium (its default), high), a hidden
+model, then fake-beta (minimal, low) and fake-plain (no efforts); FAKE_MODE models_fail answers it with an error. A thread has the
+default model and effort until a `turn/start` carries `model` (and `effort`): then it keeps them, as Codex 0.169.0 does, and
+`thread/read` (saved threads only) says `model` and `reasoningEffort`. A `turn/start` with a model or effort the list does not
+have is refused; FAKE_LOG + ".turns" gets one JSON line of the `model`/`effort` keys of each `turn/start`.
+
 FAKE_MODE: usage | usage_nowindow | usage_early | usage_stale (as ok, and each turn reports `thread/tokenUsage/updated` before it
 completes, as Codex 0.169.0 does: last.totalTokens 12000 + 500 per turn of the thread, modelContextWindow 475000 or null;
 early: once, before the first piece, none at the end; stale: a report of another turn comes first) |
 ok | unsafe_resume (resume answers approval "on-request") | list_fail (page 2 of thread/list fails) |
-list_slow (pages after the first answer after 8 s) | start_slow (initialize answers after 3 s).
+list_slow (pages after the first answer after 8 s) | start_slow (initialize answers after 3 s) |
+resume_wait (`thread/resume` makes FAKE_LOG + ".resume" and waits, up to 20 s, for FAKE_LOG + ".go" to exist: a chat that is being
+opened again, held; it blocks the fake, as everything here is one thread) |
+models_many (`model/list` has 100 models on its first page and an error on the second: nothing past the first page is needed).
 FAKE_STORE: the JSON file holding the saved threads; FAKE_SEED="<ours>,<cli>" fills an empty store with that many
 threads in this folder and in another folder; FAKE_MISSING="<i>,…" marks seeded threads whose file is gone. FAKE_LOG: every method received is appended, one per line.
 FAKE_PID_FILE: this process id and its folder are appended, as in fake-codex.py.
@@ -117,7 +126,26 @@ def now():
 def meta(t):
     return {"id": t["id"], "cwd": t["cwd"], "createdAt": t["createdAt"], "updatedAt": t["updatedAt"],
             "preview": t["preview"], "name": t.get("name"), "ephemeral": False, "source": "vscode",
+            "model": t.get("model", "fake-alpha"), "reasoningEffort": t.get("effort", "medium"),
             "status": {"type": "idle" if t["id"] in loaded else "notLoaded"}, "turns": []}
+
+
+def effort_options(*words):
+    return [{"reasoningEffort": w, "description": f"{w} thinking"} for w in words]
+
+
+MODELS = {
+    "fake-alpha": ("Fake Alpha", "The default model", "medium", effort_options("low", "medium", "high")),
+    "fake-hidden": ("Fake Hidden", "Not for the picker", "low", effort_options("low")),
+    "fake-beta": ("Fake Beta", "A smaller model", "low", effort_options("minimal", "low")),
+    "fake-plain": ("Fake Plain", "Nothing to choose", "none", []),
+}
+
+
+def model_entry(mid):
+    name, desc, default, efforts = MODELS[mid]
+    return {"id": mid, "model": mid, "displayName": name, "description": desc, "hidden": mid == "fake-hidden", "isDefault": mid == "fake-alpha",
+            "defaultReasoningEffort": default, "supportedReasoningEfforts": efforts, "inputModalities": ["text"], "supportsPersonality": False}
 
 
 def wire_turn(tr):
@@ -266,6 +294,12 @@ def handle(req):
         save()
         reply(req, {})
     elif method == "thread/resume":
+        if mode == "resume_wait" and LOG:
+            open(LOG + ".resume", "w").close()
+            for _ in range(2000):
+                if os.path.exists(LOG + ".go"):
+                    break
+                time.sleep(0.01)
         t = saved.get(p.get("threadId"))
         if t is None or t["missing"]:
             if t is not None:
@@ -297,11 +331,35 @@ def handle(req):
         else:
             loaded.pop(tid, None)
         reply(req, {"status": status})
+    elif method == "model/list":
+        if mode == "models_fail":
+            return error(req, -32603, "model list failed")
+        first = p.get("cursor") is None
+        if mode == "models_many":
+            if not first:
+                return error(req, -32603, "a page nobody needs")
+            many = [{"id": f"m{i}", "model": f"m{i}", "displayName": f"M{i}", "description": None, "hidden": False, "isDefault": i == 0,
+                     "defaultReasoningEffort": None, "supportedReasoningEfforts": [], "inputModalities": ["text"], "supportsPersonality": False} for i in range(100)]
+            return reply(req, {"data": many, "nextCursor": "p2"})
+        ids = ["fake-alpha", "fake-hidden"] if first else ["fake-beta", "fake-plain"]
+        reply(req, {"data": [model_entry(i) for i in ids], "nextCursor": "p2" if first else None})
     elif method == "turn/start":
         tid = p.get("threadId")
         t = loaded.get(tid)
         if t is None:
             return error(req, -32600, f"thread not loaded: {tid}")
+        picked = {k: p[k] for k in ("model", "effort") if k in p}
+        if LOG:
+            with open(LOG + ".turns", "a") as f:
+                f.write(json.dumps(picked) + "\n")
+        if "model" in picked:
+            m = MODELS.get(picked["model"])
+            if m is None or ("effort" in picked and picked["effort"] not in [e["reasoningEffort"] for e in m[3]]) or ("effort" not in picked and m[3]):
+                return error(req, -32600, "unknown model or effort")
+            t["model"] = picked["model"]
+            t["effort"] = picked.get("effort")
+        elif "effort" in picked:
+            return error(req, -32600, "effort without a model")
         text = p["input"][0]["text"]
         if tid in running:  # upstream start_or_steer_turn: the text joins the active turn
             r = running[tid]

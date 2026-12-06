@@ -5,6 +5,7 @@ pub mod codex;
 mod codex_launch;
 pub mod folder;
 pub mod memory;
+pub mod models;
 pub mod suggest;
 pub mod workspace;
 #[cfg(test)]
@@ -61,6 +62,9 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             chat::chat_folders,
             chat::chat_approve,
             chat::chat_mcp_servers,
+            chat::models_list,
+            chat::chat_model,
+            chat::chat_model_set,
             chat::chat_choose_folder,
             memory::memory_list,
             memory::memory_add,

@@ -247,6 +247,25 @@ impl HubFake {
             .collect()
     }
 
+    /// With FAKE_MODE `resume_wait`: waits until a `thread/resume` is held
+    pub fn wait_for_held_resume(&self) {
+        let until = std::time::Instant::now() + SHORT;
+        while !self.dir.join("methods.resume").exists() {
+            assert!(std::time::Instant::now() < until, "the fake never got a thread/resume");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// With FAKE_MODE `resume_wait`: lets the held `thread/resume` (and every later one) answer
+    pub fn let_resume_go(&self) {
+        std::fs::write(self.dir.join("methods.go"), "").unwrap();
+    }
+
+    /// The `model` and `effort` keys of every `turn/start`, in order (an empty object: neither was sent)
+    pub fn turn_picks(&self) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(self.dir.join("methods.turns")).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
     /// The `developerInstructions` of every `thread/start`, in order
     pub fn start_instructions(&self) -> Vec<serde_json::Value> {
         std::fs::read_to_string(self.dir.join("methods.starts")).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()

@@ -253,6 +253,9 @@ struct TurnState {
     /// Where the running turn was sent (its process and thread), set with `sent`: a Stop interrupts through it
     /// under this lock, whoever calls it, so a turn id that comes in just before the Stop is never missed
     route: Option<(Arc<Proc>, String)>,
+    /// S14: where the running turn's `turn/start` reads its model and effort, at the moment it goes out
+    /// ([`TurnGuard::set_pick`]); none: Codex keeps what the thread has
+    pick: Option<PickSource>,
 }
 
 impl TurnState {
@@ -285,6 +288,7 @@ impl Turns {
         t.sent = false;
         t.id = None;
         t.route = None;
+        t.pick = None;
         // a Stop for this turn came in before it began: it begins stopped and nothing is sent
         t.stop_asked = label != 0 && label <= t.stop_upto;
         t.ending = false;
@@ -410,10 +414,25 @@ impl Drop for ChatChange<'_> {
     }
 }
 
+/// What gives a turn its model and effort: asked once, right before `turn/start` goes out, so a list that changed while
+/// the chat was being opened again (resumed) is the list that decides (S14, Tester #105)
+pub type PickSource = Arc<dyn Fn() -> Option<crate::models::Pick> + Send + Sync>;
+
 /// The turn that has begun ([`Turns::begin`]); dropping it ends the turn (idle again), however it ended.
 pub struct TurnGuard {
     turns: Arc<Turns>,
     number: u64,
+}
+
+impl TurnGuard {
+    /// S14: where this turn's `turn/start` reads its model and effort. Set before the turn runs ([`Conversation::run`]);
+    /// a turn that already sent keeps what it started with.
+    pub fn set_pick(&self, source: PickSource) {
+        let mut t = self.turns.state.lock().unwrap();
+        if t.running == self.number && !t.sent {
+            t.pick = Some(source);
+        }
+    }
 }
 
 impl Drop for TurnGuard {
@@ -431,6 +450,7 @@ impl Drop for TurnGuard {
             t.sent = false;
             t.id = None;
             t.route = None;
+            t.pick = None;
             t.stop_asked = false;
             t.ending = false;
             t.deadline = None;
@@ -556,6 +576,15 @@ impl Conversation {
         self.proc.request(method, params, Instant::now() + Duration::from_secs(10))
     }
 
+    /// S14: the model and effort this thread really runs on (`thread/read`, metadata only). `None` when Codex has none
+    /// to tell (a chat before its first turn, or one that is not saved yet) or the request fails: the screen shows
+    /// nothing then, never a guess.
+    pub fn in_use(&self, timeout: Duration) -> Option<crate::models::InUse> {
+        let deadline = Instant::now() + timeout;
+        let result = self.proc.request("thread/read", json!({ "threadId": self.thread_id, "includeTurns": false }), deadline).ok()?;
+        crate::models::InUse::read(&result)
+    }
+
     /// The MCP servers this chat's Codex can use: names and status only (S10 rule 5: no URLs, tools or errors reach
     /// the screen). A server the owner turned off isn't in the chat, so it isn't listed.
     pub fn mcp_servers(&self, timeout: Duration) -> Result<Vec<McpServer>, CodexError> {
@@ -658,7 +687,10 @@ impl Conversation {
         }
         let until = || self.turns.until();
         let result = (|| {
-            let started = self.proc.request_until("turn/start", turn_start_params(&self.thread_id, text), &until)?;
+            // read now, after any resume and outside the lock (the source takes the chat's own locks)
+            let source = self.turns.state.lock().unwrap().pick.clone();
+            let pick = source.and_then(|read| read());
+            let started = self.proc.request_until("turn/start", turn_start_params(&self.thread_id, text, pick.as_ref()), &until)?;
             let turn_id = started["turn"]["id"].as_str().ok_or(CodexError::Protocol("turn/start without turn.id"))?.to_owned();
             let mut t = self.turns.state.lock().unwrap();
             t.id = Some(turn_id.clone());
@@ -1009,8 +1041,16 @@ fn utc(secs: u64) -> String {
     format!("{year:04}-{month:02}-{day:02} {:02}:{:02}", rem / 3_600, rem % 3_600 / 60)
 }
 
-fn turn_start_params(thread_id: &str, text: &str) -> Value {
-    json!({ "threadId": thread_id, "input": [{ "type": "text", "text": text }] })
+fn turn_start_params(thread_id: &str, text: &str, pick: Option<&crate::models::Pick>) -> Value {
+    let mut p = json!({ "threadId": thread_id, "input": [{ "type": "text", "text": text }] });
+    // S14: the pick, checked against the latest model list before it got here; no pick: Codex keeps what the thread has
+    if let Some(pick) = pick {
+        p["model"] = json!(pick.model);
+        if let Some(effort) = &pick.effort {
+            p["effort"] = json!(effort);
+        }
+    }
+    p
 }
 
 fn turn_interrupt_params(thread_id: &str, turn_id: &str) -> Value {
@@ -1656,6 +1696,8 @@ pub struct HistoryTurn {
 
 /// Pages of MCP servers read at most (100 a page by default: far more than anyone sets up)
 const MCP_PAGES: usize = 10;
+/// The most `model/list` pages one list reads
+const MODEL_PAGES: usize = 5;
 
 /// One MCP server of a chat, as the screen shows it (S10 PR 4)
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -1787,6 +1829,27 @@ impl Hub {
         let chat = Conversation::new_thread(&self.proc, &self.folder, false, Instant::now() + timeout, turns, notes)?;
         self.made.lock().unwrap().insert(chat.thread_id.clone());
         Ok(chat)
+    }
+
+    /// S14: the models Codex lists, in its order (hidden ones left out; `crate::models` checks every word)
+    pub fn models(&self, timeout: Duration) -> Result<Vec<crate::models::ModelInfo>, CodexError> {
+        let deadline = Instant::now() + timeout;
+        let mut models = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MODEL_PAGES {
+            let mut params = json!({ "limit": 100 });
+            if let Some(cursor) = &cursor {
+                params["cursor"] = json!(cursor);
+            }
+            let page = self.proc.request("model/list", params, deadline)?;
+            crate::models::read_page(&page, &mut models);
+            cursor = page["nextCursor"].as_str().filter(|c| !c.is_empty()).map(str::to_owned);
+            // at the most models the app keeps, later pages are not asked: a page it would drop can't fail the list
+            if cursor.is_none() || models.len() >= crate::models::MAX_MODELS {
+                break;
+            }
+        }
+        Ok(models)
     }
 
     /// One page of the app's chats, newest first: only threads whose `cwd` is the app folder
@@ -2764,8 +2827,17 @@ mod tests {
         assert_fits(&thread_start_params(Path::new("/tmp/x"), false, ""), &schema("v2/ThreadStartParams.json"));
         assert_fits(&thread_start_params(Path::new("/tmp/x"), false, "# notes"), &schema("v2/ThreadStartParams.json"));
         assert_fits(&config_read_params(Path::new("/tmp/x")), &schema("v2/ConfigReadParams.json"));
-        let turn = turn_start_params("t1", "hi");
+        let turn = turn_start_params("t1", "hi", None);
         assert_fits(&turn, &schema("v2/TurnStartParams.json"));
+        // S14: the pick adds exactly `model` and `effort`, both in the schema; none sends neither
+        assert!(turn.get("model").is_none() && turn.get("effort").is_none());
+        let picked = turn_start_params("t1", "hi", Some(&crate::models::Pick { model: "m".into(), effort: Some("high".into()) }));
+        assert_fits(&picked, &schema("v2/TurnStartParams.json"));
+        assert_eq!((&picked["model"], &picked["effort"]), (&json!("m"), &json!("high")));
+        let no_effort = turn_start_params("t1", "hi", Some(&crate::models::Pick { model: "m".into(), effort: None }));
+        assert_eq!((&no_effort["model"], no_effort.get("effort")), (&json!("m"), None));
+        assert_fits(&json!({ "limit": 100, "cursor": "c" }), &schema("v2/ModelListParams.json"));
+        assert_fits(&json!({ "threadId": "t1", "includeTurns": false }), &schema("v2/ThreadReadParams.json"));
         let text_input = &schema("v2/TurnStartParams.json")["definitions"]["UserInput"]["oneOf"][0];
         assert_fits(&turn["input"][0], text_input);
         let start = schema("v2/ThreadStartParams.json");
@@ -2804,9 +2876,18 @@ mod tests {
             assert!(schema("v2/ThreadListResponse.json")["properties"].get(key).is_some());
             assert!(schema("v2/ThreadTurnsListResponse.json")["properties"].get(key).is_some());
         }
-        for m in ["initialize", "account/read", "config/read", "thread/start", "turn/start", "turn/interrupt", "turn/steer", "thread/list", "thread/resume", "thread/turns/list", "thread/unsubscribe"] {
+        for m in ["initialize", "account/read", "config/read", "thread/start", "turn/start", "turn/interrupt", "turn/steer", "thread/list", "thread/resume", "thread/turns/list", "thread/unsubscribe", "model/list", "thread/read"] {
             assert!(methods("ClientRequest.json").contains(&m.into()), "{m}");
         }
+        // S14: every key `crate::models` reads is in Codex's own schema
+        let model = &schema("v2/ModelListResponse.json")["definitions"]["Model"]["properties"];
+        for key in ["model", "id", "displayName", "description", "hidden", "isDefault", "defaultReasoningEffort", "supportedReasoningEfforts"] {
+            assert!(model.get(key).is_some(), "Model.{key}");
+        }
+        assert!(schema("v2/ModelListResponse.json")["definitions"]["ReasoningEffortOption"]["properties"].get("reasoningEffort").is_some());
+        assert!(schema("v2/ModelListResponse.json")["properties"].get("nextCursor").is_some());
+        let thread = &schema("v2/ThreadReadResponse.json")["definitions"]["Thread"]["properties"];
+        assert!(thread.get("model").is_some() && thread.get("reasoningEffort").is_some());
         assert!(methods("ClientNotification.json").contains(&"initialized".into()));
     }
 

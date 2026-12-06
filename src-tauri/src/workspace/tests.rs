@@ -324,6 +324,136 @@ fn the_deny_list_is_real_paths_even_where_nothing_exists_yet() {
     assert_eq!(twice.deny().len(), HOME_DENY.len(), "no entry twice");
 }
 
+/// S15 PR 1d: the filter's own answers, as they were before it took typed requests (it read Codex's JSON itself). Kept
+/// here so every test below proves the typed filter and the parsing give the same answer as the old one.
+mod legacy {
+    use super::*;
+
+    pub fn sort(g: &Guard, permissions: &Value) -> (Vec<Grant>, Vec<Refused>) {
+        let (mut out, mut refused): (Vec<Grant>, Vec<Refused>) = (vec![], vec![]);
+        for entry in permissions["fileSystem"]["entries"].as_array().into_iter().flatten() {
+            let access = match entry["access"].as_str() {
+                Some("read") => Access::Read,
+                Some("write") => Access::Write,
+                _ => continue,
+            };
+            if entry["path"]["type"] != "path" {
+                continue;
+            }
+            let Some(raw) = entry["path"]["path"].as_str() else { continue };
+            match g.check_path(raw, access) {
+                Ok(grant) if !out.contains(&grant) => out.push(grant),
+                Ok(_) => {}
+                Err(why) => Refused::add(&mut refused, raw, access, why),
+            }
+        }
+        (out, refused)
+    }
+
+    pub fn refused_patch(g: &Guard, changes: &Value) -> Vec<Refused> {
+        let mut refused = vec![];
+        for change in changes.as_array().into_iter().flatten() {
+            for raw in [&change["path"], &change["kind"]["move_path"]].into_iter().filter_map(Value::as_str) {
+                if let Err(why) = g.check_path(raw, Access::Write) {
+                    Refused::add(&mut refused, raw, Access::Write, why);
+                }
+            }
+        }
+        refused
+    }
+
+    pub fn patch(g: &Guard, changes: &Value) -> Option<Vec<PathBuf>> {
+        let changes = changes.as_array().filter(|c| !c.is_empty())?;
+        let mut out: Vec<PathBuf> = vec![];
+        let mut add = |raw: &Value| -> Option<()> {
+            let path = g.path(raw.as_str()?, Access::Write)?.path;
+            if !out.contains(&path) {
+                out.push(path);
+            }
+            Some(())
+        };
+        for change in changes {
+            add(&change["path"])?;
+            let kind = &change["kind"];
+            match kind["type"].as_str()? {
+                "add" | "delete" => {}
+                "update" => match &kind["move_path"] {
+                    Value::Null => {}
+                    target => add(target)?,
+                },
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+}
+
+/// The grants of Codex's `permissions`, through the typed filter, checked equal to the old one
+fn grants_json(g: &Guard, permissions: &Value) -> Vec<Grant> {
+    let (grants, refused) = g.sort(&crate::codex::permissions_of(permissions));
+    assert_eq!((grants.clone(), refused), legacy::sort(g, permissions), "{permissions}");
+    assert_eq!(grants, g.grants(&crate::codex::permissions_of(permissions)));
+    grants
+}
+
+/// The paths of Codex's `changes`, through the typed filter, checked equal to the old one (also the refused ones)
+fn patch_json(g: &Guard, changes: &Value) -> Option<Vec<PathBuf>> {
+    let typed = crate::codex::changes_of(changes);
+    assert_eq!(g.refused_patch(&typed), legacy::refused_patch(g, changes), "{changes}");
+    let paths = g.patch(&typed);
+    assert_eq!(paths, legacy::patch(g, changes), "{changes}");
+    paths
+}
+
+/// Odd shapes, one by one: every one answers as the old filter did (fail closed: no path is granted that was not)
+#[test]
+fn the_typed_filter_answers_as_the_json_one_did_on_odd_requests() {
+    let root = Root::new();
+    let g = root.guard();
+    let (a, env) = (root.project().join("a.txt"), root.project().join(".env"));
+    let (a, env) = (json!(a), json!(env));
+    let entry = |path: Value, access: Value| json!({ "path": { "type": "path", "path": path }, "access": access });
+    for permissions in [
+        json!(null),
+        json!([]),
+        json!({ "fileSystem": null }),
+        json!({ "fileSystem": { "entries": "x" } }),
+        json!({ "fileSystem": { "entries": [null, 7, "a", [], {}] } }),
+        json!({ "fileSystem": { "entries": [entry(a.clone(), json!("read")), entry(a.clone(), json!("write")), entry(a.clone(), json!("read"))] } }),
+        json!({ "fileSystem": { "entries": [entry(a.clone(), json!("READ")), entry(a.clone(), json!(null)), entry(a.clone(), json!(1)), entry(env.clone(), json!("write"))] } }),
+        json!({ "fileSystem": { "entries": [entry(json!(5), json!("read")), entry(json!(null), json!("read")), entry(json!({}), json!("read"))] } }),
+        json!({ "fileSystem": { "entries": [{ "path": { "type": "Path", "path": a }, "access": "read" }, { "path": { "path": a }, "access": "read" }, { "path": a, "access": "read" }] } }),
+        json!({ "fileSystem": { "entries": [entry(json!(""), json!("read")), entry(json!("/"), json!("write")), entry(json!("x\u{1b}[31m"), json!("write"))] } }),
+    ] {
+        grants_json(&g, &permissions);
+    }
+    let kind = |t: Value, to: Value| json!({ "type": t, "move_path": to });
+    for changes in [
+        json!(null),
+        json!({}),
+        json!("a"),
+        json!([]),
+        json!([null]),
+        json!([{}]),
+        json!([{ "path": a }]),
+        json!([{ "path": 3, "kind": { "type": "add" } }]),
+        json!([{ "path": a, "kind": kind(json!("add"), json!(env)) }]),
+        json!([{ "path": a, "kind": kind(json!("delete"), json!(7)) }]),
+        json!([{ "path": a, "kind": kind(json!("update"), json!(7)) }]),
+        json!([{ "path": a, "kind": kind(json!("update"), json!(null)) }]),
+        json!([{ "path": a, "kind": kind(json!("update"), json!(env)) }]),
+        json!([{ "path": a, "kind": kind(json!("update"), json!([])) }]),
+        json!([{ "path": a, "kind": kind(json!("update"), json!({})) }]),
+        json!([{ "path": a, "kind": kind(json!(5), json!(null)) }]),
+        json!([{ "path": a, "kind": kind(json!("Add"), json!(null)) }]),
+        json!([{ "path": a, "kind": { "type": "add" }, "diff": 4 }, { "path": a, "kind": { "type": "delete" } }]),
+        json!([{ "path": a, "kind": { "type": "add" } }, { "path": env, "kind": { "type": "add" } }]),
+        json!([{ "path": env, "kind": { "type": "add" } }, { "path": env, "kind": kind(json!("update"), json!("/etc/hosts")) }]),
+    ] {
+        patch_json(&g, &changes);
+    }
+}
+
 #[test]
 fn only_plain_path_entries_are_granted_and_the_answer_fits_the_schema() {
     let root = Root::new();
@@ -343,7 +473,7 @@ fn only_plain_path_entries_are_granted_and_the_answer_fits_the_schema() {
             ],
         },
     });
-    let grants = g.grants(&request);
+    let grants = grants_json(&g, &request);
     assert_eq!(grants, [Grant { path: file.clone(), access: Access::Write }]);
     let answer = grant_answer(&grants);
     assert_eq!(answer["scope"], "turn");
@@ -354,7 +484,7 @@ fn only_plain_path_entries_are_granted_and_the_answer_fits_the_schema() {
     assert_fits(&answer, &response);
     assert!(response["definitions"]["PermissionGrantScope"]["enum"].as_array().unwrap().contains(&json!("turn")), "{}", response["definitions"]);
     assert_eq!(grant_answer(&[]), json!({ "permissions": {}, "scope": "turn" }));
-    assert!(g.grants(&json!({ "fileSystem": { "write": [file] } })).is_empty(), "the legacy lists alone grant nothing");
+    assert!(grants_json(&g, &json!({ "fileSystem": { "write": [file] } })).is_empty(), "the legacy lists alone grant nothing");
 }
 
 #[test]
@@ -363,16 +493,16 @@ fn a_patch_passes_only_when_every_path_does() {
     let g = root.guard();
     let (a, b) = (root.project().join("a.rs"), root.project().join(".env"));
     let add = json!({ "type": "add" });
-    assert_eq!(g.patch(&json!([{ "path": a, "kind": add }])), Some(vec![a.clone()]));
-    assert_eq!(g.patch(&json!([{ "path": a, "kind": add }, { "path": b, "kind": add }])), None);
-    assert_eq!(g.patch(&json!([])), None);
-    assert_eq!(g.patch(&json!(null)), None);
+    assert_eq!(patch_json(&g, &json!([{ "path": a, "kind": add }])), Some(vec![a.clone()]));
+    assert_eq!(patch_json(&g, &json!([{ "path": a, "kind": add }, { "path": b, "kind": add }])), None);
+    assert_eq!(patch_json(&g, &json!([])), None);
+    assert_eq!(patch_json(&g, &json!(null)), None);
     // Security #75: an update that moves the file is checked (and shown) at its target too
     let moved = root.project().join("b.rs");
     let to = |target: &Value| json!([{ "path": a, "kind": { "type": "update", "move_path": target } }]);
-    assert_eq!(g.patch(&to(&json!(moved))), Some(vec![a.clone(), moved.clone()]));
-    assert_eq!(g.patch(&to(&json!(a))), Some(vec![a.clone()]), "the same path once");
-    assert_eq!(g.patch(&to(&Value::Null)), Some(vec![a.clone()]));
+    assert_eq!(patch_json(&g, &to(&json!(moved))), Some(vec![a.clone(), moved.clone()]));
+    assert_eq!(patch_json(&g, &to(&json!(a))), Some(vec![a.clone()]), "the same path once");
+    assert_eq!(patch_json(&g, &to(&Value::Null)), Some(vec![a.clone()]));
     for refused in [
         json!(b),
         json!(root.project().join(".git/hooks/pre-commit")),
@@ -381,11 +511,11 @@ fn a_patch_passes_only_when_every_path_does() {
         json!("relative.rs"),
         json!(7),
     ] {
-        assert_eq!(g.patch(&to(&refused)), None, "{refused}");
+        assert_eq!(patch_json(&g, &to(&refused)), None, "{refused}");
     }
     // only the kinds Codex 0.169.0 sends
     for kind in [json!(null), json!({}), json!({ "type": "rename", "move_path": moved }), json!("add")] {
-        assert_eq!(g.patch(&json!([{ "path": a, "kind": kind }])), None, "{kind}");
+        assert_eq!(patch_json(&g, &json!([{ "path": a, "kind": kind }])), None, "{kind}");
     }
     assert!(g.still_writable(&[a.clone(), moved.clone()]) && !g.still_writable(&[a.clone(), b.clone()]));
 }

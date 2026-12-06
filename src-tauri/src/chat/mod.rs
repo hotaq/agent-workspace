@@ -50,6 +50,7 @@ use crate::workspace::approvals::{Approvals, CARD_TIMEOUT, Card, Closed, Context
 use crate::codex::{self, ChatInfo, CodexError, ContextUse, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, Piece, STEER_TIMEOUT, StartHandle, TurnGuard, Turns};
 use crate::memory::{Memory, Note, Scope};
 use crate::codex::models::{self, InUse, ModelInfo, Pick};
+use crate::engine::approval::{self, Change};
 use crate::engine::{Engine, Event, Session};
 use crate::workspace::{Activity, Workspace};
 use serde::Serialize;
@@ -449,7 +450,7 @@ impl Chats {
             return conv.run_dyn(turn, text, &mut |event| match event {
                 Event::Text(piece) => on_piece(piece),
                 Event::Usage(c) => on_context(c),
-                Event::Request { request, .. } => conv.decline_request(request),
+                Event::Request { responder, .. } => responder.answer(approval::Answer::No),
                 Event::Activity(_) | Event::FileChange { .. } => {}
             });
         };
@@ -457,25 +458,25 @@ impl Chats {
             on_restart(); // the replacement can report its MCP state before this turn ends
         }
         // the turn's file changes by item id: an apply_patch approval shows the real diff of its item (rule 4)
-        let items: RefCell<HashMap<String, Value>> = RefCell::default();
+        let items: RefCell<HashMap<String, Vec<Change>>> = RefCell::default();
         let on_activity = RefCell::new(on_activity);
         let mut on_piece = on_piece;
         let blocked = std::cell::Cell::new(0u32); // numbers the Blocked lines of this turn
         let result = conv.run_dyn(turn, text, &mut |event| match event {
             Event::Text(piece) => on_piece(piece),
-            Event::FileChange { id, item } => {
-                items.borrow_mut().insert(id, item);
+            Event::FileChange { id, changes } => {
+                items.borrow_mut().insert(id, changes);
             }
             Event::Activity(activity) => (on_activity.borrow_mut())(activity),
             Event::Usage(c) => on_context(c), // S13: now, with this turn's number, not when the turn is over
-            Event::Request { request: req, this_turn } => {
+            Event::Request { request, responder, this_turn } => {
                 if !this_turn || conv.turns().phase() == codex::Phase::Stopping {
-                    return conv.decline_request(req); // a request of another turn (one that ended), or after a Stop
+                    return responder.answer(approval::Answer::No); // a request of another turn (one that ended), or after a Stop
                 }
                 let items = items.borrow();
-                let cx = Context { guard: ws.guard(), label, items: &items, reply: conv.replier() };
+                let cx = Context { guard: ws.guard(), label, items: &items };
                 // a Stop of this turn is decided under the cards' lock: after it, no card is made or shown
-                let outcome = approvals.request(req, cx, |card| {
+                let outcome = approvals.request(&request, responder, cx, |card| {
                     conv.turns().hold(Instant::now() + self.card_timeout + CARD_GRACE);
                     on_card(card.clone());
                 });

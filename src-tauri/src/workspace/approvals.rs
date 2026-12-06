@@ -15,10 +15,9 @@
 //! chat is released or the app quits. A card nobody answers is declined after [`CARD_TIMEOUT`], and on Stop, release,
 //! quit and the end of its turn.
 
-use crate::codex::Replier;
-use crate::workspace::{grant_answer, plain, Access, Grant, Guard, Refused};
+use crate::engine::approval::{Answer, Change, Request, Responder};
+use crate::workspace::{plain, Access, Grant, Guard, Refused};
 use serde::Serialize;
-use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -120,38 +119,19 @@ enum Asked {
     Mcp(String, String, String),
 }
 
-impl Asked {
-    fn decline(&self) -> Value {
-        match self {
-            Self::Files(_) => grant_answer(&[]),
-            Self::Patch(_) => json!({ "decision": "decline" }),
-            Self::Mcp(..) => json!({ "action": "decline" }),
-        }
-    }
-}
-
-fn accept_patch() -> Value {
-    json!({ "decision": "accept" })
-}
-
-fn accept_tool() -> Value {
-    json!({ "action": "accept", "content": {} })
-}
-
 struct Pending {
-    /// The JSON-RPC id of Codex's request
-    id: Value,
     /// The `chat_send` turn
     label: u64,
     asked: Asked,
-    reply: Replier,
+    /// Answers Codex's request, once
+    responder: Responder,
     /// Dropped with the card (answered or closed): its timer thread wakes at once and ends (Tester #75)
     _timer: std::sync::mpsc::Sender<()>,
 }
 
 impl Pending {
     fn decline(self) {
-        self.reply.reply(&self.id, self.asked.decline());
+        self.responder.answer(Answer::No);
     }
 }
 
@@ -167,22 +147,12 @@ struct State {
     stopped_upto: u64,
 }
 
-/// The "no" for a forwarded request that gets no card (a stopped turn's)
-fn refusal(method: Option<&str>) -> Value {
-    match method {
-        Some("item/permissions/requestApproval") => grant_answer(&[]),
-        Some("mcpServer/elicitation/request") => json!({ "action": "decline" }),
-        _ => json!({ "decision": "decline" }),
-    }
-}
-
 /// Where a request came from: the chat's filter, its running turn, and the `fileChange` items that turn has shown
 pub struct Context<'a> {
     pub guard: &'a Guard,
     /// The `chat_send` turn
     pub label: u64,
-    pub items: &'a HashMap<String, Value>,
-    pub reply: Replier,
+    pub items: &'a HashMap<String, Vec<Change>>,
 }
 
 type OnClosed = Box<dyn Fn(&str, u64, Closed) + Send + Sync>;
@@ -208,8 +178,8 @@ pub(crate) fn nonce() -> Option<String> {
     Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn text(v: &Value) -> Option<String> {
-    v.as_str().map(plain).filter(|s| !s.is_empty())
+fn text(v: &Option<String>) -> Option<String> {
+    v.as_deref().map(plain).filter(|s| !s.is_empty())
 }
 
 impl Approvals {
@@ -224,67 +194,62 @@ impl Approvals {
         })
     }
 
-    /// A forwarded request of the running turn: answered now, or a card (its timer starts now). `on_card` gets the
-    /// card while the lock is held, so a Stop or close that comes next closes it after the screen was told of it.
-    pub fn request(self: &Arc<Self>, msg: &Value, cx: Context<'_>, on_card: impl FnOnce(&Card)) -> Outcome {
-        let p = &msg["params"];
-        let id = msg["id"].clone();
+    /// A forwarded request of the running turn, and the way to answer it: answered now, or a card (its timer starts now).
+    /// `on_card` gets the card while the lock is held, so a Stop or close that comes next closes it after the screen was
+    /// told of it.
+    pub fn request(self: &Arc<Self>, request: &Request, responder: Responder, cx: Context<'_>, on_card: impl FnOnce(&Card)) -> Outcome {
         let mut st = self.state.lock().unwrap();
         if cx.label <= st.stopped_upto {
-            cx.reply.reply(&id, refusal(msg["method"].as_str())); // its turn was stopped: no card, no "Allow for this chat"
+            responder.answer(Answer::No); // its turn was stopped: no card, no "Allow for this chat"
             return Outcome::Answered;
         }
-        let (asked, ask) = match msg["method"].as_str() {
-            Some("item/permissions/requestApproval") => {
-                let (grants, refused) = cx.guard.sort(&p["permissions"]);
+        let (asked, ask) = match request {
+            Request::Permissions { reason, entries } => {
+                let (grants, refused) = cx.guard.sort(entries);
                 if grants.is_empty() || grants.iter().all(|g| st.files.contains(g)) {
-                    cx.reply.reply(&id, grant_answer(&grants)); // nothing left, or every path allowed for this chat
+                    responder.answer(Answer::Grant(grants.clone())); // nothing left, or every path allowed for this chat
                     return if grants.is_empty() && !refused.is_empty() { Outcome::Blocked(refused) } else { Outcome::Answered };
                 }
-                (Asked::Files(grants.clone()), Ask::Files { reason: text(&p["reason"]), paths: grants })
+                (Asked::Files(grants.clone()), Ask::Files { reason: text(reason), paths: grants })
             }
-            Some("item/fileChange/requestApproval") => {
-                let item = p["itemId"].as_str().and_then(|i| cx.items.get(i));
-                let paths = item.and_then(|i| cx.guard.patch(&i["changes"]));
-                let diff: String = item.map_or(String::new(), |i| {
-                    i["changes"].as_array().into_iter().flatten().filter_map(|c| c["diff"].as_str()).map(plain).collect::<Vec<_>>().join("\n")
-                });
+            Request::Patch { reason, item_id } => {
+                let changes = item_id.as_deref().and_then(|i| cx.items.get(i));
+                let paths = changes.and_then(|c| cx.guard.patch(c));
+                let diff: String = changes.map_or(String::new(), |c| c.iter().filter_map(|c| c.diff.as_deref()).map(plain).collect::<Vec<_>>().join("\n"));
                 let Some(paths) = paths.filter(|_| !diff.trim().is_empty()) else {
-                    cx.reply.reply(&id, json!({ "decision": "decline" })); // no item, no diff or a refused path: no blind Allow
-                    let refused = item.map_or(vec![], |i| cx.guard.refused_patch(&i["changes"]));
+                    responder.answer(Answer::No); // no item, no diff or a refused path: no blind Allow
+                    let refused = changes.map_or(vec![], |c| cx.guard.refused_patch(c));
                     return if refused.is_empty() { Outcome::Answered } else { Outcome::Blocked(refused) };
                 };
                 if paths.iter().all(|path| st.files.contains(&Grant { path: path.clone(), access: Access::Write })) {
-                    cx.reply.reply(&id, accept_patch());
+                    responder.answer(Answer::Yes);
                     return Outcome::Answered;
                 }
-                (Asked::Patch(paths.clone()), Ask::Patch { reason: text(&p["reason"]), paths, diff })
+                (Asked::Patch(paths.clone()), Ask::Patch { reason: text(reason), paths, diff })
             }
-            Some("mcpServer/elicitation/request") => {
-                let (server, tool) = (p["serverName"].as_str(), p["_meta"]["tool_name"].as_str());
+            Request::Tool { server, tool, arguments } => {
                 let (Some(server), Some(tool)) = (server, tool) else {
-                    cx.reply.reply(&id, json!({ "action": "decline" }));
+                    responder.answer(Answer::No);
                     return Outcome::Answered;
                 };
-                let arguments = p["_meta"]["tool_params"].to_string(); // the raw arguments, as Codex sent them
-                let key = (server.to_owned(), tool.to_owned(), arguments.clone());
+                let key = (server.clone(), tool.clone(), arguments.clone());
                 if st.tools.contains(&key) {
-                    cx.reply.reply(&id, accept_tool());
+                    responder.answer(Answer::Yes);
                     return Outcome::Answered;
                 }
-                (Asked::Mcp(key.0, key.1, key.2), Ask::Mcp { server: plain(server), tool: plain(tool), arguments: plain(&arguments) })
+                (Asked::Mcp(key.0, key.1, key.2), Ask::Mcp { server: plain(server), tool: plain(tool), arguments: plain(arguments) })
             }
-            _ => {
-                cx.reply.reply(&id, json!({ "decision": "decline" }));
+            Request::Other => {
+                responder.answer(Answer::No);
                 return Outcome::Answered;
             }
         };
         let Some(nonce) = nonce() else {
-            cx.reply.reply(&id, asked.decline());
+            responder.answer(Answer::No);
             return Outcome::Answered;
         };
         let (timer, ended) = std::sync::mpsc::channel::<()>();
-        st.pending.insert(nonce.clone(), Pending { id, label: cx.label, asked, reply: cx.reply, _timer: timer });
+        st.pending.insert(nonce.clone(), Pending { label: cx.label, asked, responder, _timer: timer });
         let expires_in_ms = u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX);
         let card = Card { chat: self.chat.clone(), turn: cx.label, nonce: nonce.clone(), ask, expires_in_ms };
         on_card(&card);
@@ -333,27 +298,27 @@ impl Approvals {
                     st.files.extend(still.iter().cloned());
                 }
                 let granted = if still.is_empty() { Granted::None } else if still.len() < grants.len() { Granted::Part } else { Granted::All };
-                (grant_answer(&still), granted)
+                (Answer::Grant(still), granted)
             }
             Asked::Patch(paths) => {
                 if !guard.still_writable(paths) {
-                    (pending.asked.decline(), Granted::None)
+                    (Answer::No, Granted::None)
                 } else {
                     if decision == Decision::Chat {
                         st.files.extend(paths.iter().map(|path| Grant { path: path.clone(), access: Access::Write }));
                     }
-                    (accept_patch(), Granted::All)
+                    (Answer::Yes, Granted::All)
                 }
             }
             Asked::Mcp(server, tool, arguments) => {
                 if decision == Decision::Chat {
                     st.tools.insert((server.clone(), tool.clone(), arguments.clone()));
                 }
-                (accept_tool(), Granted::All)
+                (Answer::Yes, Granted::All)
             }
         };
         drop(st);
-        pending.reply.reply(&pending.id, result);
+        pending.responder.answer(result);
         Some(Some(granted))
     }
 
@@ -417,7 +382,8 @@ impl Approvals {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::Workspace;
+    use crate::workspace::{grant_answer, Workspace};
+    use serde_json::{json, Value};
     use std::path::Path;
 
     /// A temp root with a work folder `project` (removed on drop), and its workspace's filter
@@ -460,8 +426,10 @@ mod tests {
 
     /// [`ask`] for the turn `label`
     fn ask_in(a: &Arc<Approvals>, root: &Root, msg: Value, items: &HashMap<String, Value>, label: u64) -> (Outcome, Kept) {
-        let (reply, kept) = Replier::kept();
-        (a.request(&msg, Context { guard: root.guard(), label, items, reply }, |_| {}), kept)
+        let (reply, kept) = crate::codex::Replier::kept();
+        let (request, responder) = crate::codex::server_request(&msg, reply);
+        let items: HashMap<String, Vec<Change>> = items.iter().map(|(id, item)| (id.clone(), crate::codex::changes_of(&item["changes"]))).collect();
+        (a.request(&request, responder, Context { guard: root.guard(), label, items: &items }, |_| {}), kept)
     }
 
     fn files(id: u64, paths: &[(&Path, &str)]) -> Value {
@@ -653,8 +621,9 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), [(newer.nonce.clone(), 2, Closed::Stopped)]);
         // every later request of turn 2 is declined, also one "Allow for this chat" would have answered
         let mut shown = 0;
-        let (reply, kept) = Replier::kept();
-        let after = a.request(&tool(3, json!({})), Context { guard: root.guard(), label: 2, items: &HashMap::new(), reply }, |_| shown += 1);
+        let (reply, kept) = crate::codex::Replier::kept();
+        let (request, responder) = crate::codex::server_request(&tool(3, json!({})), reply);
+        let after = a.request(&request, responder, Context { guard: root.guard(), label: 2, items: &HashMap::new() }, |_| shown += 1);
         assert_eq!((after, only(&kept), shown), (Outcome::Answered, json!({ "action": "decline" }), 0));
         assert!(!a.answer(&newer.nonce, 2, Decision::Once, root.guard()));
         // turn 3 asks as usual

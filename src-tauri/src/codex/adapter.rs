@@ -6,13 +6,16 @@ use crate::engine::{Capabilities, Engine, EngineId, Event, Session, Steer};
 use crate::workspace::Activity;
 use std::cell::RefCell;
 
+/// Folder chats run on macOS only: their sandbox is Seatbelt, and elsewhere `Workspace::new` refuses them
+pub(crate) const FOLDER_CHATS: bool = cfg!(target_os = "macos");
+
 impl Engine for Hub {
     fn id(&self) -> EngineId {
         EngineId::Codex
     }
 
     fn capabilities(&self) -> Capabilities {
-        Capabilities { streaming: true, steer: Steer::Midturn, interrupt: true, usage: true, resume: true, history: true, models: true, folders: true }
+        Capabilities { streaming: true, steer: Steer::Midturn, interrupt: true, usage: true, resume: true, history: true, models: true, folders: FOLDER_CHATS }
     }
 
     fn alive(&self) -> bool {
@@ -100,7 +103,7 @@ impl Session for Conversation {
                 if item["type"] == "fileChange"
                     && let Some(id) = item["id"].as_str()
                 {
-                    report(Event::FileChange { id: id.to_owned(), item: item.clone() });
+                    report(Event::FileChange { id: id.to_owned(), changes: changes_of(&item["changes"]) });
                 }
                 if let Some(activity) = Activity::read(msg) {
                     report(Event::Activity(activity));
@@ -109,7 +112,10 @@ impl Session for Conversation {
                     report(Event::Usage(usage));
                 }
             },
-            |request, this_turn| (events.borrow_mut())(Event::Request { request, this_turn }),
+            |msg, this_turn| {
+                let (request, responder) = server_request(msg, self.replier());
+                (events.borrow_mut())(Event::Request { request, responder, this_turn })
+            },
         )
     }
 
@@ -143,14 +149,6 @@ impl Session for Conversation {
 
     fn request(&self, method: &'static str, params: Value) -> Result<Value, CodexError> {
         Conversation::request(self, method, params)
-    }
-
-    fn decline_request(&self, req: &Value) {
-        Conversation::decline_request(self, req)
-    }
-
-    fn replier(&self) -> Replier {
-        Conversation::replier(self)
     }
 
     #[cfg(test)]

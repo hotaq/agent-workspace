@@ -19,6 +19,7 @@ pub mod approvals;
 pub mod folder;
 
 use crate::codex::{history_of, initialize_params, valid_id, CodexError, Conversation, HistoryTurn, Proc, StartHandle, Turns, WorkDir};
+use crate::engine::approval::{Change, Kind, MovePath, PathAsk};
 use crate::workspace::folder::{check_folder, FolderRefusal};
 use serde_json::{json, Value};
 use std::collections::HashSet;

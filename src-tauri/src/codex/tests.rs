@@ -877,3 +877,140 @@ fn responses_we_read_are_in_schema() {
     // `mcp_servers` is not a typed field: Config allows extra keys, and 0.169.0 puts the servers there
     assert_eq!(schema("v2/ConfigReadResponse.json")["definitions"]["Config"]["additionalProperties"], json!(true));
 }
+
+// ---- S15 PR 1d: typed approvals (what Codex sends, and what it is answered with) ----
+
+fn asked(msg: &Value) -> (crate::engine::approval::Request, crate::engine::approval::Responder, Arc<Mutex<Vec<(Value, Value)>>>) {
+    let (reply, kept) = Replier::kept();
+    let (request, responder) = server_request(msg, reply);
+    (request, responder, kept)
+}
+
+#[test]
+fn a_permission_request_keeps_only_path_entries_with_read_or_write_as_asked() {
+    use crate::engine::approval::{Answer, PathAsk, Request};
+    use crate::workspace::{Access, Grant};
+    let msg = json!({ "id": 7, "method": "item/permissions/requestApproval", "params": { "reason": "need it", "permissions": {
+        "network": { "enabled": true },
+        "fileSystem": { "read": ["/etc"], "globScanMaxDepth": 3, "entries": [
+            { "path": { "type": "path", "path": "/a/b.txt" }, "access": "write" },
+            { "path": { "type": "path", "path": "/a/c.txt" }, "access": "read" },
+            { "path": { "type": "path", "path": "/a/b.txt" }, "access": "write" },
+            { "path": { "type": "glob_pattern", "pattern": "**" }, "access": "write" },
+            { "path": { "type": "special", "value": { "kind": "root" } }, "access": "read" },
+            { "path": { "type": "path", "path": "/a/d.txt" }, "access": "deny" },
+            { "path": { "type": "path", "path": 5 }, "access": "read" },
+            "junk",
+        ] } } } });
+    let (request, responder, kept) = asked(&msg);
+    assert_eq!(
+        request,
+        Request::Permissions {
+            reason: Some("need it".into()),
+            // as asked: the same entry twice is two asks (the filter drops the second), anything else is not asked
+            entries: vec![
+                PathAsk { path: "/a/b.txt".into(), access: Access::Write },
+                PathAsk { path: "/a/c.txt".into(), access: Access::Read },
+                PathAsk { path: "/a/b.txt".into(), access: Access::Write },
+            ],
+        }
+    );
+    assert!(kept.lock().unwrap().is_empty(), "nothing is sent before an answer");
+    responder.answer(Answer::Grant(vec![Grant { path: "/a/b.txt".into(), access: Access::Write }]));
+    let sent = kept.lock().unwrap().clone();
+    assert_eq!(sent, [(json!(7), crate::workspace::grant_answer(&[Grant { path: "/a/b.txt".into(), access: Access::Write }]))]);
+    assert_eq!(sent[0].1["scope"], "turn");
+    // a permission request is never answered yes: that is no grant
+    for answer in [Answer::Yes, Answer::No, Answer::Grant(vec![])] {
+        let (_, responder, kept) = asked(&msg);
+        responder.answer(answer);
+        assert_eq!(kept.lock().unwrap().clone(), [(json!(7), json!({ "permissions": {}, "scope": "turn" }))]);
+    }
+}
+
+#[test]
+fn a_patch_request_and_a_tool_prompt_are_answered_as_the_schema_wants() {
+    use crate::engine::approval::{Answer, Request};
+    use crate::workspace::{Access, Grant};
+    let patch = json!({ "id": "p1", "method": "item/fileChange/requestApproval", "params": { "itemId": "it", "reason": "why" } });
+    let tool = json!({ "id": 9, "method": "mcpServer/elicitation/request", "params": { "serverName": "demo", "mode": "form",
+        "_meta": { "codex_approval_kind": "mcp_tool_call", "tool_name": "echo", "tool_params": { "b": 1, "a": [true] } } } });
+    let (request, ..) = asked(&patch);
+    assert_eq!(request, Request::Patch { reason: Some("why".into()), item_id: Some("it".into()) });
+    let (request, ..) = asked(&tool);
+    assert_eq!(request, Request::Tool { server: Some("demo".into()), tool: Some("echo".into()), arguments: json!({ "b": 1, "a": [true] }).to_string() });
+    let grant = Answer::Grant(vec![Grant { path: "/x".into(), access: Access::Read }]);
+    let sent = |msg: &Value, answer: Answer| {
+        let (_, responder, kept) = asked(msg);
+        responder.answer(answer);
+        let got = kept.lock().unwrap().clone();
+        assert_eq!(got.len(), 1, "one answer");
+        got[0].clone()
+    };
+    assert_eq!(sent(&patch, Answer::Yes), (json!("p1"), json!({ "decision": "accept" })));
+    assert_eq!(sent(&patch, Answer::No), (json!("p1"), json!({ "decision": "decline" })));
+    assert_eq!(sent(&patch, grant.clone()), (json!("p1"), json!({ "decision": "decline" })), "a grant answers no other request");
+    assert_eq!(sent(&tool, Answer::Yes), (json!(9), json!({ "action": "accept", "content": {} })));
+    assert_eq!(sent(&tool, Answer::No), (json!(9), json!({ "action": "decline" })));
+    assert_eq!(sent(&tool, grant), (json!(9), json!({ "action": "decline" })));
+    // what the old code answered for every request it declined, now from the typed no
+    for method in ["item/permissions/requestApproval", "item/fileChange/requestApproval", "mcpServer/elicitation/request"] {
+        let msg = json!({ "id": 1, "method": method, "params": {} });
+        assert_eq!(sent(&msg, Answer::No).1, decline(method).unwrap(), "{method}");
+    }
+    // a request that is none of the three is no card and no yes
+    let other = json!({ "id": 2, "method": "item/tool/call", "params": {} });
+    assert_eq!(asked(&other).0, Request::Other);
+    assert_eq!(sent(&other, Answer::Yes), (json!(2), json!({ "decision": "decline" })));
+}
+
+#[test]
+fn a_request_missing_what_it_needs_keeps_it_missing() {
+    use crate::engine::approval::Request;
+    let (request, ..) = asked(&json!({ "id": 1, "method": "mcpServer/elicitation/request", "params": { "serverName": 5, "_meta": {} } }));
+    assert_eq!(request, Request::Tool { server: None, tool: None, arguments: "null".into() });
+    let (request, ..) = asked(&json!({ "id": 1, "method": "item/fileChange/requestApproval", "params": { "itemId": 3, "reason": [] } }));
+    assert_eq!(request, Request::Patch { reason: None, item_id: None });
+    let (request, ..) = asked(&json!({ "id": 1, "method": "item/permissions/requestApproval", "params": {} }));
+    assert_eq!(request, Request::Permissions { reason: None, entries: vec![] });
+    let (request, ..) = asked(&json!({ "id": 1, "params": {} }));
+    assert_eq!(request, Request::Other);
+}
+
+#[test]
+fn file_changes_keep_what_codex_gave_as_it_gave_it() {
+    use crate::engine::approval::{Change, Kind, MovePath};
+    let changes = changes_of(&json!([
+        { "path": "/a", "kind": { "type": "add" }, "diff": "+x" },
+        { "path": "/b", "kind": { "type": "delete" } },
+        { "path": "/c", "kind": { "type": "update", "move_path": "/d" }, "diff": "@@" },
+        { "path": "/e", "kind": { "type": "update", "move_path": null } },
+        { "path": "/f", "kind": { "type": "update", "move_path": 7 } },
+        { "path": 3, "kind": { "type": "rename" }, "diff": 4 },
+        { "kind": "add" },
+        null,
+    ]));
+    let change = |path: Option<&str>, kind, move_path, diff: Option<&str>| Change { path: path.map(str::to_owned), kind, move_path, diff: diff.map(str::to_owned) };
+    assert_eq!(
+        changes,
+        vec![
+            change(Some("/a"), Kind::Add, MovePath::Absent, Some("+x")),
+            change(Some("/b"), Kind::Delete, MovePath::Absent, None),
+            change(Some("/c"), Kind::Update, MovePath::To("/d".into()), Some("@@")),
+            change(Some("/e"), Kind::Update, MovePath::Absent, None),
+            change(Some("/f"), Kind::Update, MovePath::Invalid, None),
+            change(None, Kind::Other, MovePath::Absent, None),
+            change(None, Kind::Other, MovePath::Absent, None),
+            change(None, Kind::Other, MovePath::Absent, None),
+        ]
+    );
+    for not_a_list in [json!(null), json!({}), json!("a"), json!(1)] {
+        assert!(changes_of(&not_a_list).is_empty(), "{not_a_list}");
+    }
+}
+
+#[test]
+fn only_macos_says_folder_chats_work() {
+    // the sandbox of a folder chat is Seatbelt: elsewhere `Workspace::new` refuses it, so the engine must not offer it
+    assert_eq!(adapter::FOLDER_CHATS, cfg!(target_os = "macos"));
+}

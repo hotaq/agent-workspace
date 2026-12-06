@@ -11,7 +11,10 @@
 //! change's item, which the approvals read (typed approvals are the next step and need their own Security review).
 
 use crate::codex::models::{InUse, ModelInfo};
-use crate::codex::{ChatInfo, CodexError, ContextUse, HistoryTurn, McpServer, Piece, Replier, Steered, TurnGuard, Turns};
+pub mod approval;
+
+use crate::codex::{ChatInfo, CodexError, ContextUse, HistoryTurn, McpServer, Piece, Steered, TurnGuard, Turns};
+use approval::{Answer, Change, Request, Responder};
 use crate::workspace::Activity;
 use serde_json::Value;
 use std::path::Path;
@@ -63,11 +66,10 @@ pub enum Event<'a> {
     Usage(ContextUse),
     /// What a folder chat's turn did (S10), as plain text
     Activity(Activity),
-    /// A file change of the turn by its item id: an approval of a patch shows the real diff of its item
-    FileChange { id: String, item: Value },
-    /// A server request of a folder chat, and whether it is this turn's; it must be answered, now or later
-    /// ([`Session::replier`]), or declined ([`Session::decline_request`])
-    Request { request: &'a Value, this_turn: bool },
+    /// The file changes of an item of the turn, by its id: an approval of a patch shows the real diff of its item
+    FileChange { id: String, changes: Vec<Change> },
+    /// A request of a folder chat, and whether it is this turn's; `responder` must answer it, now or later
+    Request { request: Request, responder: Responder, this_turn: bool },
 }
 
 /// An engine: the process that keeps the chats
@@ -122,10 +124,6 @@ pub trait Session: Send + Sync {
     fn mcp_servers(&self, timeout: Duration) -> Result<Vec<McpServer>, CodexError>;
     /// One metadata request on this session's process
     fn request(&self, method: &'static str, params: Value) -> Result<Value, CodexError>;
-    /// Answers a server request with no
-    fn decline_request(&self, req: &Value);
-    /// Answers server requests later, from any thread (S10 approvals)
-    fn replier(&self) -> Replier;
     #[cfg(test)]
     fn process_id(&self) -> u32;
     #[cfg(test)]
@@ -138,7 +136,7 @@ impl dyn Session {
     pub fn run(&self, turn: &TurnGuard, text: &str, mut on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
         self.run_dyn(turn, text, &mut |event| match event {
             Event::Text(piece) => on_piece(piece),
-            Event::Request { request, .. } => self.decline_request(request),
+            Event::Request { responder, .. } => responder.answer(Answer::No),
             _ => {}
         })
     }

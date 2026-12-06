@@ -197,9 +197,7 @@ impl Transport {
                             Some((Instant::now() + Duration::from_secs(5)).min(deadline));
                     }
                     let received = match self.receive(stop_deadline.unwrap_or(deadline)) {
-                        Err(CodexError::Timeout) if stop_deadline.is_some() => {
-                            return Err(CodexError::ContextLost);
-                        }
+                        Err(_) if stop_deadline.is_some() => return Err(CodexError::ContextLost),
                         result => result?,
                     };
                     match received {
@@ -211,6 +209,7 @@ impl Transport {
                             break;
                         }
                         None => (),
+                        _ if stop_deadline.is_some() => return Err(CodexError::ContextLost),
                         _ => return Err(CodexError::Protocol("Claude initialize failed")),
                     }
                 }
@@ -281,9 +280,7 @@ impl Transport {
                     return Err(CodexError::Protocol("too many Claude events"));
                 }
                 let message = match self.receive(active_deadline) {
-                    Err(CodexError::Timeout) if interrupt_deadline.is_some() => {
-                        return Err(CodexError::ContextLost);
-                    }
+                    Err(_) if interrupt_deadline.is_some() => return Err(CodexError::ContextLost),
                     other => other?,
                 };
                 let Some(message) = message else { continue };

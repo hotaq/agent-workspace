@@ -35,7 +35,7 @@ for turn, _ in enumerate(sys.stdin, start=1):
             time.sleep(30)
         else:
             request_id = "wrong" if mode == "interrupt-wrong-id" else request.get("request_id")
-            subtype = "error" if mode == "interrupt-rejected" else "success"
+            subtype = 42 if mode == "interrupt-malformed" else "error" if mode == "interrupt-rejected" else "success"
             result = {"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["discard"]}
             if mode == "interrupt-result-first":
                 emit(result)

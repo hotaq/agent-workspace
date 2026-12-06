@@ -602,6 +602,7 @@ mod tests {
             "interrupt-timeout",
             "interrupt-wrong-id",
             "interrupt-rejected",
+            "interrupt-malformed",
         ] {
             let (session, result) = stop_after_text(mode);
             assert_eq!(result.unwrap_err(), CodexError::ContextLost, "{mode}");

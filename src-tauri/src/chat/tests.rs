@@ -2281,3 +2281,37 @@ fn suggestions_expire_on_stop_release_archive_delete_and_close() {
     assert_eq!(t.call("memory_list", json!({})).unwrap()["notes"], json!([]), "nothing was saved");
 }
 
+
+// ---- S15 PR 1b: the chat works through the engine traits ----
+
+#[test]
+fn codex_is_an_engine_with_what_it_really_does_and_its_chats_are_sessions() {
+    use crate::engine::{Capabilities, EngineId, Steer};
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let b = Bare::new(&fake);
+    let since = b.chats.epoch();
+    let engine = b.chats.hub(since).unwrap();
+    assert_eq!(engine.id(), EngineId::Codex);
+    assert_eq!(
+        engine.capabilities(),
+        Capabilities { streaming: true, steer: Steer::Midturn, interrupt: true, usage: true, resume: true, history: true, models: true, folders: true }
+    );
+    assert!(engine.alive());
+    // a new chat is a session: it has its thread, answers through the generic wrappers of `dyn Session`, and ends
+    let chat = engine.new_chat_in(Arc::default(), SHORT, "").unwrap();
+    assert!(!chat.thread_id().is_empty() && chat.alive() && !chat.running());
+    let answers = chat.send_turn(1, "hello", SHORT, |_| {}).unwrap();
+    assert!(!answers.is_empty());
+    let turn = chat.turns().begin(2, SHORT).unwrap();
+    assert!(chat.run(&turn, "again", |_| {}).is_ok());
+    drop(turn);
+    let id = chat.thread_id().to_owned();
+    chat.close();
+    assert!(!chat.alive());
+    // the same chat is opened again through the engine, with the turns it had
+    let (again, turns) = engine.open_chat(&id, SHORT).unwrap();
+    assert_eq!(again.thread_id(), id);
+    assert!(!turns.is_empty());
+    b.chats.close();
+    assert!(!engine.alive(), "closing the window closes the engine");
+}

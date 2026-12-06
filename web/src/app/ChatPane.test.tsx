@@ -175,6 +175,7 @@ describe("start", () => {
     expect($(".err code")!.textContent).toBe("codex login");
     expect(box().value).toBe("unfinished draft");
     await click($(".err button"));
+    expect(tauri.calls.at(-1)).toEqual(["chat_start", { retrySignIn: true }]);
     await tauri.resolve("chat_start", { chat: "one", turns: [] });
     await tauri.resolve("chat_check_account");
     expect(box().disabled).toBe(false);
@@ -189,6 +190,19 @@ describe("start", () => {
     await tauri.reject("chat_send", "not_signed_in");
     expect($(".err code")!.textContent).toBe("codex login");
     expect(box().value).toBe("my first message");
+  });
+
+  test.each(["account first", "send first"])("Stop before sign-in keeps the login card and unsent text (%s)", async (order) => {
+    await mount();
+    await tauri.resolve("chat_start", { chat: "one", turns: [] });
+    await sendText("unsent question");
+    await click($("button.stop"));
+    if (order === "account first") await tauri.reject("chat_check_account", "not_signed_in");
+    await tauri.reject("chat_send", "not_sent");
+    if (order === "send first") await tauri.reject("chat_check_account", "not_signed_in");
+    expect(box().value).toBe("unsent question");
+    expect($(".err code")?.textContent).toBe("codex login");
+    expect(tauri.count("chat_send")).toBe(1);
   });
 
   test("not signed in shows the command as code", async () => {

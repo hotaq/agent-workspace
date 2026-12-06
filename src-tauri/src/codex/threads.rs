@@ -164,6 +164,10 @@ impl Hub {
         self.proc.alive()
     }
 
+    pub(crate) fn signed_out(&self) -> bool {
+        self.proc.signed_out()
+    }
+
     /// Stops the process now: every chat of this hub ends
     pub fn close(&self) {
         self.proc.kill();

@@ -2,7 +2,7 @@
 
 Status: review. Owner: Optimize. Reviewers: Tester and Security.
 
-The MCP discovery process only initializes and reads its configuration. The final text process must pass the version and config checks before starting a thread. The thread must pass the effective-policy check before the composer opens. The pane checks sign-in in the background. A send during that check waits for confirmation before any message goes to Codex. Signing in and retrying works on the same process. Folder sessions retain their existing sign-in check during startup, and standalone callers still get login errors directly from start.
+The MCP discovery process only initializes and reads its configuration. The final text process must pass the version and config checks before starting a thread. The thread must pass the effective-policy check before the composer opens. The pane checks sign-in in the background. A send during that check waits for confirmation before any message goes to Codex. Try again after sign-out starts a fresh Codex text process to read the external CLI login. The pane keeps its chat key and draft. Folder sessions retain their existing sign-in check during startup, and standalone callers still get login errors directly from start.
 
 ## Numbers
 
@@ -23,5 +23,8 @@ The one-second target is a median. A separate five-launch series took 5,132–5,
 - The Rust hub tests cover an early Send sharing a successful account check, a signed-out Send with zero turn requests, and Stop before the account reply.
 - The pane tests cover delayed sign-out with a draft, retry, and an immediate Send restoring the original text and the existing login card.
 - Real Codex with an isolated empty `CODEX_HOME` returned `not_signed_in` in 213 ms. The owner's login was never changed.
+
+- Round 2 reproduces the Stop race in both reply orders. The pane retains the login card and original text when Stop returns `not_sent`.
+- On Codex 0.169.0 a second CLI ran `login --with-api-key` with a placeholder in a temporary file-backed `CODEX_HOME`. The app's real `chat_new` and `chat_check_account` first reported sign-out. After the external login, `chat_open` with the retry flag kept the pane ID and the account check succeeded. Both CLI processes used the isolated home and loopback API endpoints. No model turn or owner credential was used. The Rust fixture also covers recovery of another pane's saved history and a late retry on an already-confirmed hub.
 
 2026-12-06 · Measured on main, implemented the text-chat change, submitted for review.

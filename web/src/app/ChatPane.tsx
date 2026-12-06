@@ -298,7 +298,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   };
 
   const accountCheck = useRef(0);
-  const showStartError = (e: ErrorPayload) => {
+  const signedOutDuringSend = useRef<number | null>(null);
+  const showStartError = (e: Pick<ErrorPayload, "kind" | "path" | "why">) => {
     if (closing.current || unmounted.current) return;
     setStartKind(e?.kind ?? "internal");
     setStartPath(e?.path);
@@ -310,8 +311,10 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const checkAccount = () => {
     const check = ++accountCheck.current;
     api.invoke("chat_check_account").catch((e: ErrorPayload) => {
-      // A send already in flight handles its own failure and restores its text.
-      if (check === accountCheck.current && !releasedRef.current && phaseRef.current === "ready") showStartError(e);
+      if (check !== accountCheck.current || releasedRef.current) return;
+      if (phaseRef.current === "ready") showStartError(e);
+      // Stop can return not_sent after this reply. Keep the sign-in result for that send.
+      else if (phaseRef.current === "working" && e?.kind === "not_signed_in") signedOutDuringSend.current = currentRef.current;
     });
   };
 
@@ -319,10 +322,11 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     if (starting.current) return;
     starting.current = true;
     ++accountCheck.current;
+    const retrySignIn = phaseRef.current === "start_error" && startKind === "not_signed_in";
     setPhase("starting");
     setStartedAt(Date.now());
     setNow(Date.now());
-    api.invoke<Opened | null>("chat_start").then(
+    api.invoke<Opened | null>("chat_start", retrySignIn ? { retrySignIn: true } : undefined).then(
       (opened) => {
         if (opened && Array.isArray(opened.turns) && opened.turns.length > 0) {
           const saved = fromHistory(opened.turns);
@@ -423,7 +427,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
           queueToBox(queuedFrom.current);
           setNotice("queue_back");
         } else backToBox(you, id, 0);
-        setPhase("ready");
+        if (signedOutDuringSend.current === id) showStartError({ kind: "not_signed_in" });
+        else setPhase("ready");
         return;
       }
       const queuedBack = fromQueue && kind !== "stopped" && kind !== "busy";

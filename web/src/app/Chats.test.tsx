@@ -855,6 +855,11 @@ describe("scopedApi", () => {
     await s.invoke("chat_close");
     await s.invoke("chat_start");
     expect(seen).toEqual([["chat_new", { last: true }], ["chat_send", { text: "x", chat: "n1" }], ["chat_open", { chat: "n1" }]]);
+    await s.invoke("chat_start", { retrySignIn: true });
+    expect(seen.at(-1)).toEqual(["chat_open", { chat: "n1", retrySignIn: true }]);
+    const unopened = scopedApi(api, { chat: null }, () => {});
+    await unopened.invoke("chat_start", { retrySignIn: true });
+    expect(seen.at(-1)).toEqual(["chat_new", { last: true, retrySignIn: true }]);
     expect(made).toEqual(["n1"]);
     h!({ payload: { chat: "n1", text: "mine" } });
     h!({ payload: { chat: "n2", text: "other" } });

@@ -108,6 +108,28 @@ impl Drop for TestApp {
 }
 
 #[test]
+fn retry_after_external_login_keeps_draft_chat_id_and_saved_history() {
+    let fake = HubFake::new("external_login", (1, 0), &[]);
+    let app = TestApp::new(&fake.program());
+    let draft = app.new_chat();
+    let saved = hub_seed_id(0);
+    app.call("chat_open", json!({ "chat": saved })).unwrap();
+    assert_eq!(app.call("chat_check_account", json!({ "chat": draft })).unwrap_err()["kind"], "not_signed_in");
+    std::fs::write(Path::new(&fake.program()).with_file_name("store.json.login"), "").unwrap();
+
+    let opened = app.call("chat_open", json!({ "chat": draft, "retrySignIn": true })).unwrap();
+    assert_eq!(opened["chat"], draft);
+    app.call("chat_check_account", json!({ "chat": draft })).unwrap();
+    let resumed = app.call("chat_open", json!({ "chat": saved })).unwrap();
+    assert!(!resumed["turns"].as_array().unwrap().is_empty());
+    assert_eq!(resumed["chat"], saved);
+    // A second pane retrying late must not restart the confirmed hub.
+    app.call("chat_open", json!({ "chat": saved, "retrySignIn": true })).unwrap();
+    assert_eq!(fake.methods().iter().filter(|m| *m == "initialize").count(), 2);
+    assert!(!fake.methods().iter().any(|m| m == "turn/start"));
+}
+
+#[test]
 fn manage_saved_text_chats_renames_archives_and_deletes() {
     let fake = HubFake::new("ok", (1, 0), &[]);
     let t = TestApp::new(&fake.program());

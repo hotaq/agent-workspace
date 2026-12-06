@@ -180,6 +180,7 @@ enum AccountState {
     #[default]
     Unknown,
     Reading,
+    SignedOut,
     Confirmed,
 }
 
@@ -477,12 +478,16 @@ impl Proc {
         Ok(())
     }
 
+    pub(super) fn signed_out(&self) -> bool {
+        *self.account.lock().unwrap() == AccountState::SignedOut
+    }
+
     pub(super) fn check_account(&self, deadline: Instant) -> Result<(), CodexError> {
         self.check_account_until(|| Ok(deadline))
     }
 
     /// The pane checks in the background. An immediate Send shares the successful check but can still stop
-    /// or time out independently. A failed check can be retried after the owner signs in.
+    /// or time out independently. Codex caches a missing login until it restarts.
     pub(super) fn check_account_until(&self, until: impl Fn() -> Result<Instant, CodexError>) -> Result<(), CodexError> {
         if self.folder.is_some() {
             return Ok(()); // the folder startup already checked, including when it restarted for MCP
@@ -492,15 +497,21 @@ impl Proc {
             let left = until()?.checked_duration_since(Instant::now()).ok_or(CodexError::Timeout)?;
             state = self.account_changed.wait_timeout(state, left.min(TICK)).unwrap().0;
         }
-        if *state == AccountState::Confirmed {
-            return Ok(());
-        }
         until()?;
+        match *state {
+            AccountState::Confirmed => return Ok(()),
+            AccountState::SignedOut => return Err(CodexError::NotSignedIn),
+            _ => {}
+        }
         *state = AccountState::Reading;
         drop(state);
         let result = self.request_until("account/read", json!({}), &|| until().ok().filter(|d| *d > Instant::now()))
             .and_then(Self::account_result);
-        *self.account.lock().unwrap() = if result.is_ok() { AccountState::Confirmed } else { AccountState::Unknown };
+        *self.account.lock().unwrap() = match result {
+            Ok(()) => AccountState::Confirmed,
+            Err(CodexError::NotSignedIn) => AccountState::SignedOut,
+            Err(_) => AccountState::Unknown,
+        };
         self.account_changed.notify_all();
         // request_until uses Timeout for a cancelled wait; return the turn's own Stop/close outcome.
         until()?;

@@ -81,8 +81,9 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
     invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
       if (cmd === "chat_close") return Promise.resolve(undefined as T);
       if (cmd === "chat_start") {
-        if (pane.chat !== null) return api.invoke<T>("chat_open", { chat: pane.chat });
-        return api.invoke<{ chat: string; folder?: string }>("chat_new", newArgs()).then((r) => {
+        const retry = args?.retrySignIn === true ? { retrySignIn: true } : undefined;
+        if (pane.chat !== null) return api.invoke<T>("chat_open", { chat: pane.chat, ...retry });
+        return api.invoke<{ chat: string; folder?: string }>("chat_new", retry ? { ...newArgs(), ...retry } : newArgs()).then((r) => {
           pane.chat = r.chat;
           made(r.chat);
           return { chat: r.chat, loaded: false, turns: [], lastTurn: 0, folder: r.folder } as T;

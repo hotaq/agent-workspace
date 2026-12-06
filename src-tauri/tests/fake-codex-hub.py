@@ -43,6 +43,8 @@ import json, os, queue, sys, threading, time, uuid
 mode = os.environ.get("FAKE_MODE", "ok")
 STORE = os.environ["FAKE_STORE"]
 LOG = os.environ.get("FAKE_LOG")
+# Codex 0.169.0 reads its stored login at process startup.
+signed_out = mode == "signed_out" or (mode == "external_login" and not os.path.exists(STORE + ".login"))
 if os.environ.get("FAKE_PID_FILE"):
     with open(os.environ["FAKE_PID_FILE"], "a") as f:
         f.write(f"{os.getpid()} {os.getcwd()}\n")
@@ -254,7 +256,7 @@ def handle(req):
     elif method == "account/read":
         if mode == "slow_account":
             time.sleep(2)
-        reply(req, {"account": None if mode == "signed_out" else {"type": "chatgpt", "email": None, "planType": "plus"}, "requiresOpenaiAuth": True})
+        reply(req, {"account": None if signed_out else {"type": "chatgpt", "email": None, "planType": "plus"}, "requiresOpenaiAuth": True})
     elif method == "config/read":
         off = {args[i + 1]: False for i, a in enumerate(args[:-1]) if a == "--disable"}
         reply(req, {"config": {"features": off, "mcp_servers": {}}, "origins": {}})

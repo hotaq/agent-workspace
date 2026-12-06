@@ -38,13 +38,14 @@ fn signed_out_hub_opens_a_checked_thread_but_never_starts_a_turn() {
 
 #[test]
 fn a_checked_thread_is_ready_before_the_account_reply_and_sends_share_the_success() {
-    let fake = HubFake::new("ok", (0, 0), &[]);
+    let fake = HubFake::new("slow_account", (0, 0), &[]);
     let data = Data::new();
     let hub = hub(&fake, &data);
     let chat = hub.new_chat(SHORT).unwrap();
     assert!(!fake.methods().contains(&"account/read".into()));
     std::thread::scope(|scope| {
         let background = scope.spawn(|| chat.proc.check_account(Instant::now() + SHORT));
+        fake.wait_for_method("account/read");
         chat.send("hello", SHORT, |_| {}).unwrap();
         background.join().unwrap().unwrap();
     });

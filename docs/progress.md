@@ -22,6 +22,12 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 | [S11](stories/S11-memory.md) | Memory and standing instructions | done | Engineering Lead, Dev 2, Dev, UX/UI | #86 (research and decisions), #87 (screen spec), #91, #92, #93, #94 (code), #95 (retro) | 2026-12-05 |
 | [S12](stories/S12-manage-chats.md) | Manage saved chats | done | Engineering Lead, Dev, UX/UI | #82, #83, #84, #85, #88 | 2026-12-05 |
 | [S13](design/context-ring/spec.md) | Context ring in the text box, in place of the spinner | review | Engineering Lead, UX/UI, Dev 2 | #96, #98 (spec), #97 (code) | 2026-12-06 |
+| S14 | Model and reasoning-effort picker | draft | Dev, UX/UI | – | 2026-12-06 |
+| S15 | More than one provider | draft | – | – | 2026-12-06 |
+
+## Backlog (เจ้าของสั่งทำทีหลัง 2026-12-06)
+1. A skill-suggestion card, like the memory card of S11: after a long piece of work Codex proposes a skill, and the owner confirms it.
+2. Do something when Codex compacts its context (it compacts at about 90 %, not yet confirmed): for example a line in the chat that says so, and the context ring drops.
 
 ## Waiting on the owner
 - Nothing.

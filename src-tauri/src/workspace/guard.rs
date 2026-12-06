@@ -1,4 +1,4 @@
-//! Rule 8: the path filter every grant goes through, and what a grant answer says.
+//! Rule 8: the path filter every grant goes through. (What a grant answer says to Codex is in `codex/protocol.rs`.)
 
 use super::*;
 
@@ -232,22 +232,4 @@ impl Guard {
     pub fn still_writable(&self, paths: &[PathBuf]) -> bool {
         paths.iter().all(|p| self.path(&p.to_string_lossy(), Access::Write).is_some_and(|g| g.path == *p))
     }
-}
-
-/// The answer to a scoped permission request: exactly `grants`, for this turn only (an empty list grants nothing)
-pub fn grant_answer(grants: &[Grant]) -> Value {
-    if grants.is_empty() {
-        return json!({ "permissions": {}, "scope": "turn" });
-    }
-    let paths = |a: Access| grants.iter().filter(|g| g.access == a).map(|g| json!(g.path)).collect::<Vec<_>>();
-    let mut fs = json!({
-        "entries": grants.iter().map(|g| json!({ "path": { "type": "path", "path": g.path }, "access": g.access })).collect::<Vec<_>>(),
-    });
-    for (key, access) in [("read", Access::Read), ("write", Access::Write)] {
-        let list = paths(access);
-        if !list.is_empty() {
-            fs[key] = json!(list);
-        }
-    }
-    json!({ "permissions": { "fileSystem": fs }, "scope": "turn" })
 }

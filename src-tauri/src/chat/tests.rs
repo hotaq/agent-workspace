@@ -1148,6 +1148,44 @@ fn a_folder_chat_shows_its_activity_and_asks_with_cards() {
     assert_eq!(start["cwd"], json!(t.project()));
 }
 
+/// The whole of one folder turn, in the order the screen sees it: the turn starts, Codex asks, the card shows, the owner
+/// answers, Codex goes on, the turn ends (S15 PR 1d follow-up: Tester #113/#114)
+#[test]
+fn a_folder_turn_is_seen_in_order_it_starts_asks_is_answered_and_ends() {
+    let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let out = t.project().join("out.txt");
+    let send = t.send_in_background(&chat, &format!("ask files {}", out.display()));
+    // the owner answers each card only after it was shown; "answered" marks that moment in the same list of events
+    let mut seen = vec![];
+    for n in 1..=2 {
+        let card = nth_card(&t, n);
+        seen.push(card["kind"].as_str().unwrap().to_owned());
+        t.events.lock().unwrap().push(("answered", json!({ "nonce": card["nonce"] })));
+        approve(&t, &chat, &card, "chat").unwrap(); // "for this chat": the repeats of the same ask need no card
+    }
+    let answer = send.join().unwrap().unwrap();
+    assert_eq!(seen, ["files", "mcp"], "the two cards of the turn, in the order Codex asked");
+    let events = t.events.lock().unwrap().clone();
+    let order: Vec<&str> = events.iter().map(|(name, _)| *name).collect();
+    // each card is shown before its answer; the file change item is reported while the turn runs; done is the last
+    assert_eq!(order, [APPROVAL, "answered", APPROVAL, "answered", ACTIVITY, DONE], "{order:?}");
+    for (name, payload) in &events {
+        if *name != "answered" {
+            assert_eq!((&payload["chat"], &payload["turn"]), (&json!(chat), &json!(1)), "{name}: every event names its chat and turn");
+        }
+    }
+    // Codex got the answers in the order it asked, and the done event carries the same text as the command's result
+    let got: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
+    let accept = json!({ "action": "accept", "content": {} });
+    assert_eq!(got, json!([grant(&out), grant(&out), accept, accept, no_card(), { "decision": "accept" }]));
+    assert_eq!(events.last().unwrap().1["text"], answer["text"]);
+    // nothing comes after the end of the turn (no card, no activity, no piece)
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(t.events.lock().unwrap().len(), events.len(), "nothing after done");
+    assert!(events_named(&t, APPROVAL_CLOSED).is_empty());
+}
+
 /// What the four requests that never get a card received (Security 2b): no, or an error for the unknown one
 fn no_card() -> Value {
     json!({ "command": { "decision": "decline" }, "unknown": null, "url": { "action": "decline" }, "plain": { "action": "decline" } })

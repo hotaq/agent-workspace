@@ -72,44 +72,41 @@ The ring is left out while it has no number (context-ring spec). The picker is t
   - Long names wrap here; they're never cut.
 - **S15 room:** when another provider comes, add a `.menu-label` group heading per provider in the same list ("Codex", then others). There's no new control.
 - **Then** a line (`hr`) and the head row: "**Thinking**" on the left (`--ink-2`), the chosen effort on the right (`--ink`), as `.menu-label.gate-head`.
-- **Effort slider ("gate"):** a stepped slider, one stop per effort the chosen model supports, in Codex's order. Owner, 2026-12-06: "like memorabl.es' Garden Slider, stepped, but in our logo". In Garden Slider, flowers grow along the bar as the value rises. Here, **one temple gate (the Thoth mark's pylon) stands at each stop, taller at each step**:
-  - The gates up to the pick stand in `--brand-stone`. The ones past it are low stubs in `--soft`.
-  - The **ibis** (the mark's bird, `--brand-ibis`) stands at the foot of the picked gate and walks to a new pick.
-  - The ground line is `--brand-stone` up to the pick and `--rule` after it.
-  - See `effort-gate.png` (top: 3 efforts, bottom: 5; picked · mid-move · lowest · highest) and `effort-gate.gif` (moving with the keys).
+- **Effort slider:** a stepped slider, one stop per effort the chosen model supports, in Codex's order.
+  - Owner, 2026-12-06: "like memorabl.es' Garden Slider, stepped, but in our logo". The owner picked option A over rising bars; a row of pylons was tried and dropped as odd.
+  - **Look:** a 4 px track, `--brand-stone` up to the pick and `--soft` after it, with a 6 px dot at each stop (stone up to the pick, `--edge` after it). **The thumb is the Thoth mark** (the pylon with the ibis, 22 px), standing on the track at the pick.
+  - See `effort-gate.png` (top: 3 efforts, bottom: 5; picked · mid-move · lowest · highest, with keyboard focus) and `effort-gate.gif`.
   ```html
   <div class="menu-label gate-head"><span id="gate-l">Thinking</span><span class="gate-v">High</span></div>
   <div class="gate" role="slider" tabindex="0" aria-labelledby="gate-l" aria-valuemin="0" aria-valuemax="{n-1}" aria-valuenow="{v}" aria-valuetext="High" style="--n:{n};--v:{v}">
-    <span class="gate-line" aria-hidden="true"></span>
-    <!-- one per effort: --i is its index; data-up when i <= v; title = the effort word -->
-    <span class="py" title="Low" style="--i:0" data-up><svg viewBox="0 0 64 64" aria-hidden="true"><!-- Brand.tsx Mark: stone path + cap + door, no ibis --></svg></span>
-    <span class="gate-ibis" aria-hidden="true"><svg viewBox="12 14 48 44"><!-- Brand.tsx HEAD path (class ibis) + eye circle --></svg></span>
+    <span class="gate-tr" aria-hidden="true"></span>
+    <!-- one per effort: --i is its index; data-on when i <= v; title = the effort word -->
+    <span class="gate-tk" title="Low" style="--i:0" data-on></span>
+    <span class="gate-th" aria-hidden="true"><svg viewBox="0 0 64 64"><!-- Brand.tsx Mark: stone path + cap + door + ibis --></svg></span>
   </div>
   ```
   ```css
   .gate-head { display: flex; justify-content: space-between; }
   .gate-v { color: var(--ink); }
-  .gate { position: relative; display: grid; grid-template-columns: repeat(var(--n), 1fr); align-items: end; height: 48px; margin: 0 var(--s1) var(--s1); padding-bottom: var(--s1); border-radius: var(--r-s); cursor: pointer; touch-action: none; }
-  .gate-line { position: absolute; left: 0; right: 0; bottom: var(--s1); height: 1px; background: linear-gradient(to right, var(--brand-stone) calc((var(--v) + .5) / var(--n) * 100%), var(--rule) 0); transition: background var(--t-move) var(--ease-out); }
-  .py { justify-self: center; display: block; height: calc(16px + var(--i) * 14px / (var(--n) - 1)); aspect-ratio: 1; color: var(--soft); scale: 1 .4; transform-origin: 50% 100%; transition: scale var(--t-move) var(--ease-out) calc(var(--i) * 30ms), color var(--t-move) var(--ease-out) calc(var(--i) * 30ms); }
-  .py[data-up] { color: var(--brand-stone); scale: 1; }
-  .py svg { display: block; width: 100%; height: 100%; }
-  .py .stone { fill: currentColor; }
-  .py .door { fill: var(--bg); }
-  .gate-ibis { position: absolute; bottom: calc(var(--s1) - 1px); left: calc((var(--v) + .5) / var(--n) * 100%); width: 16px; height: 15px; translate: -50% 0; transition: left var(--t-move) var(--ease-out); pointer-events: none; }
-  .gate-ibis svg { display: block; width: 100%; height: 100%; }
-  .gate-ibis .ibis { fill: var(--brand-ibis); }
-  .gate-ibis .eye { fill: var(--bg); }
-  .gate:hover .py:not([data-up]) { color: var(--edge); }
+  .gate { --x: calc(11px + (100% - 22px) * var(--v) / (var(--n) - 1)); position: relative; height: var(--control); margin: 0 var(--s1) var(--s1); border-radius: var(--r-s); cursor: pointer; touch-action: none; }
+  .gate-tr { position: absolute; left: 11px; right: 11px; top: 50%; height: 4px; margin-top: -2px; border-radius: 2px; background: var(--soft); }
+  .gate-tr::before { content: ""; display: block; width: calc(100% * var(--v) / (var(--n) - 1)); height: 100%; border-radius: inherit; background: var(--brand-stone); transition: width var(--t-move) var(--ease-out); }
+  .gate-tk { position: absolute; top: 50%; left: calc(11px + (100% - 22px) * var(--i) / (var(--n) - 1)); width: 6px; height: 6px; translate: -50% -50%; border-radius: var(--r-round); background: var(--edge); }
+  .gate-tk[data-on] { background: var(--brand-stone); }
+  .gate-th { position: absolute; top: 50%; left: var(--x); width: 22px; height: 22px; translate: -50% -78%; transition: left var(--t-move) var(--ease-out); pointer-events: none; }
+  .gate-th svg { display: block; width: 100%; height: 100%; }
+  .gate-th .stone { fill: var(--brand-stone); }
+  .gate-th .door { fill: var(--bg); }
+  .gate-th .ibis { fill: var(--brand-ibis); }
   ```
-  - **Pointer:** a press anywhere on the row jumps to the nearest stop (`round(x / width * n - .5)`). Dragging with the pointer captured snaps from stop to stop. Releasing picks it.
+  - **Pointer:** a press anywhere on the row jumps to the nearest stop (`round((x - 11) / (width - 22) * (n - 1))`). Dragging with the pointer captured snaps from stop to stop. Releasing picks it.
   - **Keys** (on the focused slider): Left/Down one step lower, Right/Up one higher, Home lowest, End highest. Each step picks at once and updates `aria-valuenow` and `aria-valuetext`.
-  - **Motion:** gates rise or sink one after another (30 ms apart), and the ibis walks (`--t-move`). There's no motion on open. In reduced motion, the app's rule turns transitions off, so everything jumps.
+  - **Motion:** the mark and the stone fill move together (`--t-move`). There's no motion on open. In reduced motion, the app's rule turns transitions off, so it jumps.
   - **Focus:** the app's 1 px line inside the slider's box (`--r-s`).
-  - **Brand colours:** this is the one place outside the header that uses `--brand-stone` and `--brand-ibis` (the owner asked for the logo here). They're existing tokens, so the token test passes. The gates are decoration; the head row's word and `aria-valuetext` carry the value.
-  - **Words:** Codex's effort value with a capital first letter (Low, Medium, High…). Codex's description of the effort, if any, goes in that gate's `title`.
+  - **Brand colours:** this is the one place outside the header that uses `--brand-stone` and `--brand-ibis` (the owner asked for the logo here). They're existing tokens, so the token test passes. The head row's word and `aria-valuetext` carry the value.
+  - **Words:** Codex's effort value with a capital first letter (Low, Medium, High…). Codex's description of the effort, if any, goes in that dot's `title`.
   - **One effort:** show the head row only (the word is the answer), with no slider. **No efforts:** hide the line, the head row and the slider.
-  - **Fit:** 3 to 5 stops fit the 280 px menu (5 stops: about 54 px each). With 6 or more, it still works; the gates get closer.
+  - **Fit:** any number of stops fits the 280 px menu; with 5, the stops are about 62 px apart.
 
 ## Choosing
 

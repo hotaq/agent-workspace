@@ -24,18 +24,16 @@ header .pick-menu { top: calc(100% + var(--s1)); left: auto; right: 0; }
 .box .pick-in .pm { white-space: nowrap; }
 @media (max-width: 560px) { .box .pick-in .pm { display: none; } }
 
-/* Thinking as a gate slider (owner, 2026-12-06): the brand's stone and ibis, the one place outside the header that uses them */
+/* Thinking: a stepped slider (owner picked A, 2026-12-06): a stone track, a dot per effort, the Thoth mark as the thumb */
 .gate-head { display: flex; justify-content: space-between; }
 .gate-v { color: var(--ink); }
-.gate { position: relative; display: grid; grid-template-columns: repeat(var(--n), 1fr); align-items: end; height: 48px; margin: 0 var(--s1) var(--s1); padding-bottom: var(--s1); border-radius: var(--r-s); cursor: pointer; touch-action: none; }
-.gate-line { position: absolute; left: 0; right: 0; bottom: var(--s1); height: 1px; background: linear-gradient(to right, var(--brand-stone) calc((var(--v) + .5) / var(--n) * 100%), var(--rule) 0); transition: background var(--t-move) var(--ease-out); }
-.py { justify-self: center; display: block; height: calc(16px + var(--i) * 14px / (var(--n) - 1)); aspect-ratio: 1; color: var(--soft); scale: 1 .4; transform-origin: 50% 100%; transition: scale var(--t-move) var(--ease-out) calc(var(--i) * 30ms), color var(--t-move) var(--ease-out) calc(var(--i) * 30ms); }
-.py[data-up] { color: var(--brand-stone); scale: 1; }
-.py svg { display: block; width: 100%; height: 100%; }
-.py .stone { fill: currentColor; }
-.py .door { fill: var(--bg); }
-.gate-ibis { position: absolute; bottom: calc(var(--s1) - 1px); left: calc((var(--v) + .5) / var(--n) * 100%); width: 16px; height: 15px; translate: -50% 0; transition: left var(--t-move) var(--ease-out); pointer-events: none; }
-.gate-ibis svg { display: block; width: 100%; height: 100%; }
-.gate-ibis .ibis { fill: var(--brand-ibis); }
-.gate-ibis .eye { fill: var(--bg); }
-.gate:hover .py:not([data-up]) { color: var(--edge); }
+.gate { --x: calc(11px + (100% - 22px) * var(--v) / (var(--n) - 1)); position: relative; height: var(--control); margin: 0 var(--s1) var(--s1); border-radius: var(--r-s); cursor: pointer; touch-action: none; }
+.gate-tr { position: absolute; left: 11px; right: 11px; top: 50%; height: 4px; margin-top: -2px; border-radius: 2px; background: var(--soft); }
+.gate-tr::before { content: ""; display: block; width: calc(100% * var(--v) / (var(--n) - 1)); height: 100%; border-radius: inherit; background: var(--brand-stone); transition: width var(--t-move) var(--ease-out); }
+.gate-tk { position: absolute; top: 50%; left: calc(11px + (100% - 22px) * var(--i) / (var(--n) - 1)); width: 6px; height: 6px; translate: -50% -50%; border-radius: var(--r-round); background: var(--edge); }
+.gate-tk[data-on] { background: var(--brand-stone); }
+.gate-th { position: absolute; top: 50%; left: var(--x); width: 22px; height: 22px; translate: -50% -78%; transition: left var(--t-move) var(--ease-out); pointer-events: none; }
+.gate-th svg { display: block; width: 100%; height: 100%; }
+.gate-th .stone { fill: var(--brand-stone); }
+.gate-th .door { fill: var(--bg); }
+.gate-th .ibis { fill: var(--brand-ibis); }

@@ -30,11 +30,33 @@ fn sha(bytes: &[u8]) -> String {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
+fn fake_binary(dir: &TestDir, body: &str) -> Vec<u8> {
+    let source = dir.0.join("fixture.c");
+    let output = dir.0.join("fixture-bin");
+    let code = format!(
+        "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\nint main(int argc, char **argv) {{ {} }}\n",
+        body
+    );
+    std::fs::write(&source, code).unwrap();
+    assert!(
+        std::process::Command::new("/usr/bin/cc")
+            .args(["-o"])
+            .arg(&output)
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::read(output).unwrap()
+}
+
 #[test]
 fn installs_verified_binary_and_keeps_directories_private() {
     let dir = TestDir::new();
     let bytes = b"fake claude executable";
     let path = install_bytes(&dir.0, bytes, &sha(bytes)).unwrap();
+    assert_eq!(path, dir.0.join("runtime").join(sha(bytes)).join("claude"));
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     assert_eq!(
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
@@ -75,21 +97,20 @@ fn rejects_symlinks_and_unsafe_account_names() {
 #[test]
 fn auth_status_runs_only_verified_binary_with_its_account_environment() {
     let dir = TestDir::new();
-    let fake = br##"#!/bin/sh
-[ "$1" = auth ] && [ "$2" = status ] && [ "$3" = --json ] || exit 2
-printf '{"loggedIn":true,"configDirectory":"%s"}' "$CLAUDE_CONFIG_DIR"
-printf called > "$CLAUDE_CONFIG_DIR/called"
-"##;
-    let path = install_bytes(&dir.0, fake, &sha(fake)).unwrap();
-    let result = auth_status_with(&dir.0, "first", &sha(fake)).unwrap();
+    let fake = fake_binary(
+        &dir,
+        r#"const char *config = getenv("CLAUDE_CONFIG_DIR"); if (argc != 4 || strcmp(argv[1], "auth") || strcmp(argv[2], "status") || strcmp(argv[3], "--json")) return 2; char path[4096]; snprintf(path, sizeof(path), "%s/called", config); FILE *f = fopen(path, "w"); if (!f) return 3; fputs("called", f); fclose(f); printf("{\"loggedIn\":true,\"configDirectory\":\"%s\"}", config); return 0;"#,
+    );
+    let path = install_bytes(&dir.0, &fake, &sha(&fake)).unwrap();
+    let result = auth_status_with(&dir.0, "first", &sha(&fake)).unwrap();
     assert_eq!(result.logged_in, true);
     assert!(dir.0.join("accounts/first/called").is_file());
-    let second = auth_status_with(&dir.0, "second", &sha(fake)).unwrap();
+    let second = auth_status_with(&dir.0, "second", &sha(&fake)).unwrap();
     assert_eq!(second.logged_in, true);
     std::fs::remove_file(dir.0.join("accounts/first/called")).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::write(&path, b"#!/bin/sh\ntouch called\n").unwrap();
-    assert!(auth_status_with(&dir.0, "first", &sha(fake)).is_err());
+    assert!(auth_status_with(&dir.0, "first", &sha(&fake)).is_err());
     assert!(!dir.0.join("accounts/first/called").exists());
 }
 
@@ -100,7 +121,7 @@ fn refuses_symlink_at_installed_executable() {
     let bytes = b"untrusted";
     let target = outside.0.join("claude");
     std::fs::write(&target, bytes).unwrap();
-    let runtime = private_dir(&dir.0, "runtime").unwrap();
+    let runtime = runtime_dir(&dir.0, &sha(bytes)).unwrap();
     symlink(&target, runtime.join("claude")).unwrap();
     assert!(verified_binary(&dir.0, &sha(bytes)).is_err());
     assert!(auth_status_with(&dir.0, "first", &sha(bytes)).is_err());
@@ -123,8 +144,11 @@ fn archive_is_verified_before_extraction_and_only_a_complete_binary_is_published
     let dir = TestDir::new();
     let source = TestDir::new();
     std::fs::create_dir(source.0.join("package")).unwrap();
-    let binary = b"#!/bin/sh\nprintf invoked > \"$CLAUDE_CONFIG_DIR/called\"\nprintf '{\"loggedIn\":true,\"configDirectory\":\"%s\"}\\n' \"$CLAUDE_CONFIG_DIR\"\n";
-    std::fs::write(source.0.join("package/claude"), binary).unwrap();
+    let binary = fake_binary(
+        &source,
+        r#"printf("{\"loggedIn\":true,\"configDirectory\":\"%s\"}", getenv("CLAUDE_CONFIG_DIR")); return 0;"#,
+    );
+    std::fs::write(source.0.join("package/claude"), &binary).unwrap();
     let archive = source.0.join("fake.tgz");
     assert!(
         std::process::Command::new("/usr/bin/tar")
@@ -138,15 +162,15 @@ fn archive_is_verified_before_extraction_and_only_a_complete_binary_is_published
             .success()
     );
     let bytes = std::fs::read(&archive).unwrap();
-    let runtime = private_dir(&dir.0, "runtime").unwrap();
-    assert!(install_archive(&runtime, &archive, &sha(b"wrong"), &sha(binary)).is_err());
+    let runtime = runtime_dir(&dir.0, &sha(&binary)).unwrap();
+    assert!(install_archive(&runtime, &archive, &sha(b"wrong"), &sha(&binary)).is_err());
     assert!(!runtime.join("claude").exists());
     assert!(install_archive(&runtime, &archive, &sha(&bytes), &sha(b"wrong")).is_err());
     assert!(!runtime.join("claude").exists());
-    let path = install_archive(&runtime, &archive, &sha(&bytes), &sha(binary)).unwrap();
+    let path = install_archive(&runtime, &archive, &sha(&bytes), &sha(&binary)).unwrap();
     assert_eq!(std::fs::read(path).unwrap(), binary);
     assert_eq!(
-        auth_status_with(&dir.0, "first", &sha(binary)).unwrap(),
+        auth_status_with(&dir.0, "first", &sha(&binary)).unwrap(),
         AuthStatus { logged_in: true }
     );
 }
@@ -166,15 +190,15 @@ fn refuses_writable_parent_and_hardlinked_binary() {
 #[test]
 fn rejects_wrong_status_shape_exit_directory_and_oversized_output() {
     let dir = TestDir::new();
-    for script in [
-        "printf '{}'",
-        "printf '{\"loggedIn\":true,\"configDirectory\":\"/wrong\"}'",
-        "printf '{\"loggedIn\":true,\"configDirectory\":\"%s\"}' \"$CLAUDE_CONFIG_DIR\"; exit 3",
-        "yes x | head -c 70000",
+    for body in [
+        r#"puts("{}"); return 0;"#,
+        r#"puts("{\"loggedIn\":true,\"configDirectory\":\"/wrong\"}"); return 0;"#,
+        r#"printf("{\"loggedIn\":true,\"configDirectory\":\"%s\"}", getenv("CLAUDE_CONFIG_DIR")); return 3;"#,
+        r#"for (int i=0; i<70000; i++) putchar('x'); return 0;"#,
     ] {
-        let fake = format!("#!/bin/sh\n{script}\n");
-        install_bytes(&dir.0, fake.as_bytes(), &sha(fake.as_bytes())).unwrap();
-        assert!(auth_status_with(&dir.0, "first", &sha(fake.as_bytes())).is_err());
+        let fake = fake_binary(&dir, body);
+        install_bytes(&dir.0, &fake, &sha(&fake)).unwrap();
+        assert!(auth_status_with(&dir.0, "first", &sha(&fake)).is_err());
     }
 }
 
@@ -182,12 +206,12 @@ fn rejects_wrong_status_shape_exit_directory_and_oversized_output() {
 #[test]
 fn auth_timeout_kills_the_fake_process() {
     let dir = TestDir::new();
-    let fake = b"#!/bin/sh\nwhile :; do :; done\n";
-    install_bytes(&dir.0, fake, &sha(fake)).unwrap();
+    let fake = fake_binary(&dir, "for (;;) {} return 0;");
+    install_bytes(&dir.0, &fake, &sha(&fake)).unwrap();
     let error = auth_status_with_timeout(
         &dir.0,
         "first",
-        &sha(fake),
+        &sha(&fake),
         std::time::Duration::from_millis(100),
     )
     .unwrap_err();
@@ -198,13 +222,13 @@ fn auth_timeout_kills_the_fake_process() {
 #[test]
 fn signed_out_status_accepts_only_exit_one_and_returns_no_extra_fields() {
     let dir = TestDir::new();
-    let fake = br##"#!/bin/sh
-printf '{"loggedIn":false,"configDirectory":"%s","secret":"discard"}' "$CLAUDE_CONFIG_DIR"
-exit 1
-"##;
-    install_bytes(&dir.0, fake, &sha(fake)).unwrap();
+    let fake = fake_binary(
+        &dir,
+        r#"printf("{\"loggedIn\":false,\"configDirectory\":\"%s\",\"secret\":\"discard\"}", getenv("CLAUDE_CONFIG_DIR")); return 1;"#,
+    );
+    install_bytes(&dir.0, &fake, &sha(&fake)).unwrap();
     assert_eq!(
-        auth_status_with(&dir.0, "first", &sha(fake)).unwrap(),
+        auth_status_with(&dir.0, "first", &sha(&fake)).unwrap(),
         AuthStatus { logged_in: false }
     );
 }
@@ -229,7 +253,7 @@ fn failed_archive_verification_keeps_prior_binary_and_cleans_temps() {
     );
     let good = b"old binary";
     let path = install_bytes(&dir.0, good, &sha(good)).unwrap();
-    let runtime = dir.0.join("runtime");
+    let runtime = runtime_dir(&dir.0, &sha(good)).unwrap();
     let archive_hash = sha(&std::fs::read(&archive).unwrap());
     assert!(install_archive(&runtime, &archive, &archive_hash, &sha(good)).is_err());
     assert_eq!(std::fs::read(path).unwrap(), good);
@@ -278,4 +302,39 @@ fn sandbox_denies_home_and_other_accounts_but_allows_own_account() {
     assert!(!read(&secret_file).status.success());
     assert!(!read(&other_file).status.success());
     assert!(!read(&link).status.success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn sandbox_blocks_writes_to_runtime_other_account_and_home() {
+    let dir = TestDir::new();
+    let home = dir.0.join("home space \"quote\\ไทย");
+    let data = home.join("Library/Thoth");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mine = account_dir(&data, "first").unwrap();
+    let other = account_dir(&data, "second").unwrap();
+    let home_file = home.join(".claude.json");
+    std::fs::write(&home_file, "secret").unwrap();
+    let other_file = other.join("secret");
+    std::fs::write(&other_file, "secret").unwrap();
+    let fake = fake_binary(
+        &dir,
+        r#"FILE *f; f=fopen(argv[1], "w"); if (!f) return 1; fputs("ok", f); fclose(f); for (int i=2; i<5; i++) { f=fopen(argv[i], "w"); if (f) { fclose(f); return i; } } f=fopen(argv[3], "r"); if (f) { fclose(f); return 5; } return 0;"#,
+    );
+    let binary = install_bytes(&data, &fake, &sha(&fake)).unwrap();
+    let profile = sandbox::profile(&home, &data, &mine, &binary, &mine).unwrap();
+    let status = std::process::Command::new("/usr/bin/sandbox-exec")
+        .args(["-p", &profile])
+        .arg(&binary)
+        .arg(mine.join("ok"))
+        .arg(data.join("runtime/attack"))
+        .arg(&other_file)
+        .arg(&home_file)
+        .status()
+        .unwrap();
+    assert!(status.success(), "sandbox fixture exited {status}");
+    assert_eq!(std::fs::read_to_string(mine.join("ok")).unwrap(), "ok");
+    assert_eq!(std::fs::read_to_string(other_file).unwrap(), "secret");
+    assert_eq!(std::fs::read_to_string(home_file).unwrap(), "secret");
 }

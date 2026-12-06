@@ -82,8 +82,19 @@ fn open_verified(path: &Path, expected: &str) -> io::Result<File> {
     Ok(file)
 }
 
+fn runtime_dir(data: &Path, expected: &str) -> io::Result<PathBuf> {
+    if expected.len() != 64
+        || !expected
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(invalid("invalid runtime hash"));
+    }
+    private_dir(&private_dir(data, "runtime")?, expected)
+}
+
 fn verified_binary(data: &Path, expected: &str) -> io::Result<PathBuf> {
-    let dir = private_dir(data, "runtime")?;
+    let dir = runtime_dir(data, expected)?;
     let path = dir.join("claude");
     let file = open_verified(&path, expected)?;
     if file.metadata()?.mode() & 0o777 != 0o500 {
@@ -143,14 +154,14 @@ fn publish_file(temp: &TempFile, dir: &Path, expected: &str) -> io::Result<PathB
 
 #[cfg(test)]
 fn install_bytes(data: &Path, bytes: &[u8], expected: &str) -> io::Result<PathBuf> {
-    publish(bytes, &private_dir(data, "runtime")?, expected)
+    publish(bytes, &runtime_dir(data, expected)?, expected)
 }
 
 /// Download only the pinned macOS arm64 package; verify the archive before extraction and the binary before chmod.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub fn install(data: &Path) -> io::Result<PathBuf> {
     use std::process::{Command, Stdio};
-    let dir = private_dir(data, "runtime")?;
+    let dir = runtime_dir(data, BINARY_SHA)?;
     if let Ok(path) = verified_binary(data, BINARY_SHA) {
         return Ok(path);
     }
@@ -258,7 +269,7 @@ fn auth_status_with_timeout(
         ));
     }
     #[cfg(target_os = "macos")]
-    let binary = verified_binary(data, expected)?;
+    let binary = runtime_dir(data, expected)?.join("claude");
     #[cfg(target_os = "macos")]
     let config = account_dir(data, account)?;
     #[cfg(target_os = "macos")]
@@ -268,11 +279,24 @@ fn auth_status_with_timeout(
     #[cfg(target_os = "macos")]
     let profile = sandbox::profile(Path::new(&home), data, &config, &binary, &temp.0)?;
     #[cfg(target_os = "macos")]
+    if expected == BINARY_SHA {
+        let status = std::process::Command::new("/usr/bin/codesign")
+            .args(["--verify", "--strict", "-R", "anchor apple generic and identifier \"com.anthropic.claude-code\" and certificate leaf[subject.OU] = \"Q6L2SF6YDW\""])
+            .arg(&binary)
+            .env_clear()
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .status()?;
+        if !status.success() {
+            return Err(invalid("runtime signature mismatch"));
+        }
+    }
+    #[cfg(target_os = "macos")]
     let verified = open_verified(&binary, expected)?;
     #[cfg(target_os = "macos")]
     {
         let opened = verified.metadata()?;
-        let current = fs::symlink_metadata(&binary)?;
+        let canonical = fs::canonicalize(&binary)?;
+        let current = fs::symlink_metadata(&canonical)?;
         if !current.is_file()
             || opened.dev() != current.dev()
             || opened.ino() != current.ino()
@@ -283,7 +307,7 @@ fn auth_status_with_timeout(
         let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
         command
             .args(["-p", &profile])
-            .arg(&binary)
+            .arg(&canonical)
             .args(["auth", "status", "--json"])
             .env_clear()
             .env("CLAUDE_CONFIG_DIR", &config)

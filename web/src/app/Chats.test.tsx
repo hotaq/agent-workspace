@@ -132,6 +132,50 @@ describe("S12 saved chat management", () => {
 });
 
 describe("the list", () => {
+  test.each(["selected Claude", "selecting Claude", "sign-in card", "sign-in waiting"] as const)(
+    "New chat starts a text-only draft from %s and releases the abandoned session",
+    async (stage) => {
+      const hub = fakeHub();
+      const host = await mountShell(hub, MAX_PANES, true);
+      const { $, boxOf, newRow, pane } = dom(host);
+      await hub.resolve("chat_list");
+      await hub.resolve("chat_new");
+      await hub.resolve("chat_folders", undefined, NO_FOLDERS);
+      await click($(".pick-in[aria-haspopup=menu]"));
+      if (stage === "selected Claude" || stage === "selecting Claude") {
+        await hub.resolve("claude_status", undefined, "ready");
+        await click([...host.querySelectorAll('[role="menuitemradio"]')].find((item) => item.textContent?.includes("Haiku")) ?? null);
+        if (stage === "selected Claude") await hub.resolve("chat_new", undefined, { chat: "claude-1" });
+      } else {
+        await hub.resolve("claude_status", undefined, "signed_out");
+        await click($('[data-claude="out"]'));
+        if (stage === "sign-in waiting") await click($('[data-sign-in] .act'));
+      }
+
+      const oldPane = pane();
+      if (stage === "sign-in card") await key(boxOf(), { key: "n", metaKey: true });
+      else await click(newRow());
+      expect(pane()).not.toBe(oldPane);
+      expect(hub.calls.at(-1)).toEqual(["chat_new", undefined]);
+
+      if (stage === "selecting Claude") await hub.resolve("chat_new", undefined, { chat: "claude-1" });
+      if (stage === "selected Claude" || stage === "selecting Claude") {
+        expect(hub.calls.filter(([cmd, args]) => cmd === "chat_release" && args?.chat === "claude-1")).toHaveLength(1);
+      } else if (stage === "sign-in waiting") {
+        expect(hub.count("claude_cancel_sign_in")).toBe(1);
+        await hub.resolve("claude_cancel_sign_in");
+        await hub.resolve("claude_sign_in", undefined, "signed_out");
+      }
+      await hub.resolve("chat_new");
+      expect(boxOf().placeholder).toBe("Ask Codex");
+      expect(boxOf().disabled).toBe(false);
+      expect($("[data-sign-in]")).toBeNull();
+      await click($(".pick-in[aria-haspopup=menu]"));
+      await hub.resolve("claude_status", undefined, "ready");
+      expect([...host.querySelectorAll('[role="menuitemradio"]')].some((item) => item.textContent?.includes("Haiku"))).toBe(true);
+    },
+  );
+
   test("a Claude chat keeps its composer and gets a named engine row on its first reply", async () => {
     const hub = fakeHub();
     const host = await mountShell(hub, MAX_PANES, true);

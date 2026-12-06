@@ -279,6 +279,18 @@ impl Chats {
                 let deadline = Instant::now() + DEFAULT_TIMEOUT;
                 let ours = if action.archived() {
                     hub.lists(&codex::app_folder(&self.folder)?, &thread, true, deadline)?
+                } else if matches!(action, ChatCommand::Delete { .. }) {
+                    // A delete cannot be taken back, and Codex deletes an archived chat as readily as an active one
+                    // (and `thread/read` reads both): only its list of the app folder's active chats says this one
+                    // is active and ours. Not asked, not answered or not listed is "not ours", and nothing is sent.
+                    match hub.lists(&codex::app_folder(&self.folder)?, &thread, false, deadline) {
+                        Ok(true) => true,
+                        Ok(false) => {
+                            self.index.drop_stale(&thread); // Codex says it is not an active chat of the app: not believed again
+                            false
+                        }
+                        Err(_) => false,
+                    }
                 } else {
                     hub.owns(&thread, deadline)?
                 };
@@ -305,12 +317,34 @@ impl Chats {
             attempted.set(true);
             request(method, params).map(drop)
         };
+        let text_chat = location.is_none(); // not a folder chat: its place in the index follows Codex's answer
         let result = match (record, location, &action) {
             (Some(record), Some(_), ChatCommand::Archive) => record.change_after(&thread, Some(true), mutate),
             (Some(record), Some(_), ChatCommand::Unarchive) => record.change_after(&thread, Some(false), mutate),
             (Some(record), Some(_), ChatCommand::Delete { .. }) => record.change_after(&thread, None, mutate),
             _ => mutate(),
         };
+        let mut result = result;
+        if text_chat && result.is_ok() {
+            // the index follows what Codex now says. If it cannot be updated, its entry is not believed again until an
+            // update of it works (it would answer "ours" and "active" from before this change)
+            let updated = match &action {
+                ChatCommand::Archive => self.index.set_archived(&thread, true),
+                ChatCommand::Unarchive => self.index.set_archived(&thread, false),
+                ChatCommand::Delete { .. } => self.index.remove(&thread),
+                ChatCommand::Rename(_) => Ok(()),
+            };
+            if updated.is_err() {
+                self.index.distrust(&thread);
+            }
+        } else if text_chat && matches!(&result, Err(CodexError::Rpc { .. } | CodexError::Missing)) && let Some(hub) = &hub {
+            // Codex refused: the chat may not be what the index believed (archived or moved outside the app). Codex's
+            // own list says, and the chat is `NotOurs` if it is not there.
+            if let Ok(false) = hub.lists(&codex::app_folder(&self.folder)?, &thread, action.archived(), Instant::now() + DEFAULT_TIMEOUT) {
+                self.index.drop_stale(&thread);
+                result = Err(CodexError::NotOurs);
+            }
+        }
         if attempted.get() && matches!(action, ChatCommand::Archive | ChatCommand::Delete { .. }) {
             let removed = result.is_ok() || result == Err(CodexError::RecordUpdate);
             if removed {

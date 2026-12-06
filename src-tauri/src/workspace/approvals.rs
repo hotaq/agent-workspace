@@ -382,7 +382,8 @@ impl Approvals {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::{grant_answer, Workspace};
+    use crate::codex::grant_answer;
+    use crate::workspace::Workspace;
     use serde_json::{json, Value};
     use std::path::Path;
 

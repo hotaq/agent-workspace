@@ -128,6 +128,9 @@ pub struct Hub {
     pub(super) folder: PathBuf,
     /// Threads this hub started (they are the app's even before their first message is saved)
     pub(super) made: Mutex<std::collections::HashSet<String>>,
+    /// S15 PR 2: the app's chat index. The chats this hub makes or sees are put in it, and a chat in it needs no walk
+    /// through Codex's lists to be known as the app's. `None` in tests of the hub alone.
+    index: Option<Arc<crate::store::ChatIndex>>,
 }
 
 impl Hub {
@@ -135,7 +138,25 @@ impl Hub {
     pub fn open(program: &str, folder: &Path, timeout: Duration, handle: &StartHandle) -> Result<Self, CodexError> {
         let deadline = Instant::now() + timeout;
         let proc = Proc::open(program, folder, deadline, handle).map_err(|e| if handle.cancelled() { CodexError::Closed } else { e })?;
-        Ok(Self { proc: Arc::new(proc), folder: folder.to_owned(), made: Mutex::default() })
+        Ok(Self { proc: Arc::new(proc), folder: folder.to_owned(), made: Mutex::default(), index: None })
+    }
+
+    /// This hub keeps the app's chat index up to date and asks it first (S15 PR 2)
+    pub fn with_index(mut self, index: Arc<crate::store::ChatIndex>) -> Self {
+        self.index = Some(index);
+        self
+    }
+
+    /// Chats of the app's folder that Codex listed: each is the app's, so each is put in the index. The index is a
+    /// cache of what Codex already said, so a failure here (an index file that is refused, a full disk) changes nothing
+    /// for the chat: it is asked about in Codex's lists as before.
+    fn note(&self, chats: impl Iterator<Item = (String, bool)>) {
+        if let Some(index) = &self.index {
+            let seen: Vec<_> = chats.map(|(chat, archived)| crate::store::Entry { archived, ..crate::store::Entry::codex_text(&chat) }).collect();
+            if !seen.is_empty() {
+                let _ = index.observe(&seen);
+            }
+        }
     }
 
     /// False once the process has gone
@@ -158,6 +179,7 @@ impl Hub {
     pub fn new_chat_in(&self, turns: Arc<Turns>, timeout: Duration, notes: &str) -> Result<Conversation, CodexError> {
         let chat = Conversation::new_thread(&self.proc, &self.folder, false, Instant::now() + timeout, turns, notes)?;
         self.made.lock().unwrap().insert(chat.thread_id.clone());
+        self.note(std::iter::once((chat.thread_id.clone(), false)));
         Ok(chat)
     }
 
@@ -213,7 +235,10 @@ impl Hub {
                     .flat_map(str::lines).map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_owned();
                 Some(ChatInfo { chat: id.into(), title, created_at: t["createdAt"].as_i64().unwrap_or(0), updated_at: t["updatedAt"].as_i64().unwrap_or(0) })
             })
-            .collect();
+            .collect::<Vec<ChatInfo>>();
+        if folder == self.folder {
+            self.note(chats.iter().map(|c| (c.chat.clone(), archived))); // the app's text chats, as Codex lists them
+        }
         Ok((chats, page["nextCursor"].as_str().map(str::to_owned)))
     }
 
@@ -225,13 +250,53 @@ impl Hub {
         self.made.lock().unwrap().remove(id);
     }
 
-    /// True when `id` is one of the app's chats: one this hub made, or one in `thread/list` with the app folder as
-    /// its `cwd`. Pages through the whole list (never "not ours" from page 1); an error is an error, never `false`.
+    /// True when `id` is one of the app's chats: one this hub made, one the app's chat index has that Codex's own `cwd`
+    /// agrees with, or one in `thread/list` with the app folder as its `cwd`. Pages through the whole list (never "not
+    /// ours" from page 1); an error is an error, never `false`.
+    ///
+    /// The index is only a cache of "ours", never believed alone (S8: the `cwd` is checked before anything that could
+    /// change it): a chat the index has is asked about once, by `thread/read`, and if Codex does not say the app folder
+    /// the list decides and a stale entry is dropped. An entry whose last update failed is not believed at all.
     pub fn owns(&self, id: &str, deadline: Instant) -> Result<bool, CodexError> {
         if self.made.lock().unwrap().contains(id) {
             return Ok(true);
         }
-        self.lists(&self.folder, id, false, deadline)
+        if self.cached_text_chat(id) {
+            let read = self.proc.request("thread/read", json!({ "threadId": id }), deadline);
+            if read.is_ok_and(|r| r["thread"]["cwd"].as_str().map(Path::new) == Some(self.folder.as_path())) {
+                return Ok(true);
+            }
+            // Codex does not agree (gone, or moved to another folder): its list says, and the entry follows it
+            let listed = self.lists(&self.folder, id, false, deadline)?;
+            if !listed {
+                self.forget_stale(id);
+            }
+            return Ok(listed);
+        }
+        let listed = self.lists(&self.folder, id, false, deadline)?;
+        if listed {
+            self.note(std::iter::once((id.to_owned(), false)));
+        }
+        Ok(listed)
+    }
+
+    /// The index has `id` as an active Codex text chat, and its entry is believed
+    fn cached_text_chat(&self, id: &str) -> bool {
+        let Some(index) = &self.index else { return false };
+        index.trusts(id)
+            && index
+                .get(id)
+                .ok()
+                .flatten()
+                // an archived chat is asked about in Codex's lists: Codex says what is active now
+                .is_some_and(|e| e.engine == crate::engine::EngineId::Codex && e.folder.is_none() && !e.archived)
+    }
+
+    /// `id` is not an active chat of the app any more (Codex says so): its entry goes
+    fn forget_stale(&self, id: &str) {
+        if let Some(index) = &self.index {
+            index.drop_stale(id);
+        }
     }
 
     pub(crate) fn lists(&self, folder: &Path, id: &str, archived: bool, deadline: Instant) -> Result<bool, CodexError> {
@@ -269,7 +334,15 @@ impl Hub {
         }
         let lane = self.proc.lane(id)?; // before resume: its events come here
         let resumed = match self.proc.request("thread/resume", thread_resume_params(id, &self.folder), deadline) {
-            Err(CodexError::Rpc { code: -32600, .. }) => return Err(CodexError::Missing),
+            Err(CodexError::Rpc { code: -32600, .. }) => {
+                // Codex refuses it: gone, or archived. A chat the index believed is looked up in the list once more: if
+                // it is not an active chat of the app, that is `NotOurs` (the index was stale), not a missing file.
+                if self.cached_text_chat(id) && !self.lists(&self.folder, id, false, deadline).unwrap_or(true) {
+                    self.forget_stale(id);
+                    return Err(CodexError::NotOurs);
+                }
+                return Err(CodexError::Missing);
+            }
             other => other?,
         };
         if let Err(e) = check_effective(&resumed, &self.folder) {

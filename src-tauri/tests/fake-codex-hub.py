@@ -269,6 +269,8 @@ def handle(req):
     elif method == "thread/list":
         cwds = p.get("cwd")
         cwds = [cwds] if isinstance(cwds, str) else cwds
+        if mode == "list_down":
+            return error(req, -32603, "list failed")
         if mode == "list_fail" and p.get("cursor"):
             return error(req, -32603, "list failed")
         if mode == "list_slow" and p.get("cursor"):
@@ -288,6 +290,8 @@ def handle(req):
         if method == "thread/name/set":
             t["name"] = p["name"]
         elif method in ("thread/archive", "thread/unarchive"):
+            if t.get("archived", False) == (method == "thread/archive"):  # as Codex: it looks the rollout up where it is not
+                return error(req, -32600, f"no rollout found for thread id {tid}")
             t["archived"] = method == "thread/archive"
         else:
             del saved[tid]
@@ -306,6 +310,8 @@ def handle(req):
                 del saved[t["id"]]  # like Codex: the state db drops it
                 save()
             return error(req, -32600, f"no rollout found for thread id {p.get('threadId')}")
+        if t.get("archived", False):
+            return error(req, -32600, f"thread {p.get('threadId')} is archived")  # as Codex 0.169.0: an archived thread is not resumed
         if not safe(p):
             return error(req, -32600, "unsafe settings")
         t["cwd"] = os.path.realpath(p["cwd"])  # resume rewrites the saved cwd, as on real Codex

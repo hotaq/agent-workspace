@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::engine::approval::{Answer, Change, Kind, MovePath, PathAsk, Request, Responder};
-use crate::workspace::{grant_answer, Access};
+use crate::workspace::{Access, Grant};
 
 // ---- requests (shapes from codex-schema/0.169.0) ----
 
@@ -267,6 +267,24 @@ pub(crate) fn server_request(msg: &Value, reply: Replier) -> (Request, Responder
     let wire = Wire::of(&request);
     let id = msg["id"].clone();
     (request, Responder::new(move |answer| reply.reply(&id, wire.encode(answer))))
+}
+
+/// The answer to a scoped permission request: exactly `grants`, for this turn only (an empty list grants nothing)
+pub fn grant_answer(grants: &[Grant]) -> Value {
+    if grants.is_empty() {
+        return json!({ "permissions": {}, "scope": "turn" });
+    }
+    let paths = |a: Access| grants.iter().filter(|g| g.access == a).map(|g| json!(g.path)).collect::<Vec<_>>();
+    let mut fs = json!({
+        "entries": grants.iter().map(|g| json!({ "path": { "type": "path", "path": g.path }, "access": g.access })).collect::<Vec<_>>(),
+    });
+    for (key, access) in [("read", Access::Read), ("write", Access::Write)] {
+        let list = paths(access);
+        if !list.is_empty() {
+            fs[key] = json!(list);
+        }
+    }
+    json!({ "permissions": { "fileSystem": fs }, "scope": "turn" })
 }
 
 /// Which of Codex's answer shapes a request takes

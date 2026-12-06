@@ -3,6 +3,7 @@ pub mod codex;
 pub mod engine;
 pub mod memory;
 pub mod runtime;
+pub mod store;
 pub mod workspace;
 #[cfg(test)]
 mod testkit;

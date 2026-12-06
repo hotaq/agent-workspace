@@ -27,22 +27,126 @@ impl LoginControl {
         self.cancelled.store(true, Ordering::SeqCst);
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         if let Some(pid) = self.group.lock().unwrap().take() {
-            unsafe { libc::kill(-pid, libc::SIGKILL); }
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
         }
     }
 }
 
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 fn browser_url(text: &str) -> Option<tauri::Url> {
-    text.split_whitespace().find_map(|word| {
-        let authority = word.strip_prefix("https://")?.split('/').next()?;
-        if !matches!(authority, "claude.ai" | "claude.com") {
-            return None;
-        }
-        let url = tauri::Url::parse(word).ok()?;
-        (url.path() == "/oauth/authorize" && url.query().is_some() && url.fragment().is_none())
-            .then_some(url)
-    })
+    if text
+        .bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return None;
+    }
+    let (authority, rest) = text.strip_prefix("https://")?.split_once('/')?;
+    let (path, _) = rest.split_once('?')?;
+    if !matches!(authority, "claude.ai" | "claude.com")
+        || !matches!(path, "oauth/authorize" | "cai/oauth/authorize")
+    {
+        return None;
+    }
+    let url = tauri::Url::parse(text).ok()?;
+    if url.fragment().is_some() {
+        return None;
+    }
+    let mut redirects = url.query_pairs().filter(|(key, _)| key == "redirect_uri");
+    let (_, redirect) = redirects.next()?;
+    if redirects.next().is_some() {
+        return None;
+    }
+    let (port, path) = redirect
+        .strip_prefix("http://localhost:")?
+        .split_once('/')?;
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port = port.parse::<u16>().ok()?;
+    (port >= 1024 && path == "callback").then_some(url)
+}
+
+// Only the process's account directory is writable in the sandbox. The exact helper file
+// and its interpreter are executable only in the login profile, never in the chat profile.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const BROWSER_HELPER: &str = r#"#!/bin/dash
+umask 077
+set -C
+[ "$#" -eq 1 ] || exit 2
+printf '%s\n' "$1" > "$THOTH_CLAUDE_BROWSER_URL"
+"#;
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn browser_helper(data: &Path) -> std::io::Result<super::TempFile> {
+    use super::*;
+    use std::io::Write;
+    let dir = private_dir(data, "helpers")?;
+    let (path, mut file) = temporary(&dir)?;
+    let helper = TempFile(path);
+    file.write_all(BROWSER_HELPER.as_bytes())?;
+    file.set_permissions(fs::Permissions::from_mode(0o500))?;
+    file.sync_all()?;
+    Ok(helper)
+}
+
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+fn private_file(path: &Path, mode_mask: u32, mode: u32) -> std::io::Result<Option<std::fs::File>> {
+    use std::fs::OpenOptions;
+    use std::io::ErrorKind;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let stat = file.metadata()?;
+    if !stat.is_file()
+        || stat.nlink() != 1
+        || stat.uid() != crate::codex::user_id()
+        || stat.mode() & mode_mask != mode
+    {
+        return Err(super::invalid("unsafe login output file"));
+    }
+    Ok(Some(file))
+}
+
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+fn read_browser_url(file: &Path) -> std::io::Result<Option<tauri::Url>> {
+    use std::io::Read;
+    let Some(file) = private_file(file, 0o7777, 0o600)? else {
+        return Ok(None);
+    };
+    const LIMIT: u64 = 4096;
+    if file.metadata()?.len() > LIMIT {
+        return Err(super::invalid("oversized login URL"));
+    }
+    let mut text = String::new();
+    file.take(LIMIT + 1).read_to_string(&mut text)?;
+    if text.len() > LIMIT as usize {
+        return Err(super::invalid("oversized login URL"));
+    }
+    // The helper uses one printf with a trailing newline. An incomplete write may be visible briefly.
+    let Some(text) = text.strip_suffix('\n') else {
+        return Ok(None);
+    };
+    browser_url(text)
+        .map(Some)
+        .ok_or_else(|| super::invalid("invalid login URL"))
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn login_profile(mut profile: String, helper: &Path) -> std::io::Result<String> {
+    let literal = super::sandbox::quote(helper)?;
+    profile.push_str(&format!(
+        "(allow file-read* (literal {literal}))(allow process-exec (literal {literal}) (literal \"/bin/dash\"))"
+    ));
+    Ok(profile)
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -63,16 +167,39 @@ pub fn login(
     let deadline = Instant::now() + Duration::from_secs(600);
     let config = account_dir(data, account).map_err(fail)?;
     let temp = process_temp(&config).map_err(fail)?;
-    let home = crate::workspace::folder::account_home(crate::codex::user_id()).ok_or(LoginError::Failed)?;
+    let home = crate::workspace::folder::account_home(crate::codex::user_id())
+        .ok_or(LoginError::Failed)?;
     let path = verified_binary(data, BINARY_SHA).map_err(fail)?;
     let binary = path.canonicalize().map_err(fail)?;
-    let verified = open_verified(&path, BINARY_SHA).map_err(fail)?.metadata().map_err(fail)?;
-    verify_signature(&binary, (Instant::now() + Duration::from_secs(10)).min(deadline)).map_err(fail)?;
+    let verified = open_verified(&path, BINARY_SHA)
+        .map_err(fail)?
+        .metadata()
+        .map_err(fail)?;
+    verify_signature(
+        &binary,
+        (Instant::now() + Duration::from_secs(10)).min(deadline),
+    )
+    .map_err(fail)?;
     let extra_home = std::env::var_os("HOME").map(PathBuf::from);
-    let profile = sandbox::profile(&home, data, &config, &binary, &temp.0, extra_home.as_deref()).map_err(fail)?;
+    let helper = browser_helper(data).map_err(fail)?;
+    let helper_path = helper.0.canonicalize().map_err(fail)?;
+    let url_file = temp.0.join("browser-url");
+    let profile = sandbox::profile(
+        &home,
+        data,
+        &config,
+        &binary,
+        &temp.0,
+        extra_home.as_deref(),
+    )
+    .and_then(|profile| login_profile(profile, &helper_path))
+    .map_err(fail)?;
     let current = fs::symlink_metadata(&binary).map_err(fail)?;
-    if !current.is_file() || current.ino() != verified.ino() || current.dev() != verified.dev()
-        || current.mode() & 0o777 != 0o500 || cancel.cancelled()
+    if !current.is_file()
+        || current.ino() != verified.ino()
+        || current.dev() != verified.dev()
+        || current.mode() & 0o777 != 0o500
+        || cancel.cancelled()
     {
         return Err(LoginError::Failed);
     }
@@ -80,10 +207,15 @@ pub fn login(
     let (reader, writer) = std::io::pipe().map_err(fail)?;
     let stderr = writer.try_clone().map_err(fail)?;
     let mut command = Command::new("/usr/bin/sandbox-exec");
-    command.args(["-p", &profile]).arg(&binary).args(["auth", "login", "--claudeai"])
+    command
+        .args(["-p", &profile])
+        .arg(&binary)
+        .args(["auth", "login", "--claudeai"])
         .env_clear()
         .env("CLAUDE_CONFIG_DIR", &config)
         .env("DISABLE_AUTOUPDATER", "1")
+        .env("BROWSER", &helper_path)
+        .env("THOTH_CLAUDE_BROWSER_URL", &url_file)
         .current_dir(&config)
         .stdin(Stdio::null())
         .stdout(writer)
@@ -97,14 +229,15 @@ pub fn login(
     command.env("TMPDIR", &temp.0).env("HOME", &home);
     let mut child = {
         let mut group = cancel.group.lock().unwrap();
-        if cancel.cancelled() { return Err(LoginError::Failed); }
+        if cancel.cancelled() {
+            return Err(LoginError::Failed);
+        }
         let child = command.spawn().map_err(fail)?;
         *group = Some(child.id() as libc::pid_t);
         child
     };
     drop(command); // close the parent's write ends
     enum Event {
-        Browser(tauri::Url),
         Keychain,
         Broken,
     }
@@ -112,21 +245,26 @@ pub fn login(
     let read = std::thread::spawn(move || {
         let mut reader = BufReader::new(reader);
         let mut bytes = Vec::new();
-        let mut seen_url = false;
         loop {
             bytes.clear();
             match reader.by_ref().take(16_385).read_until(b'\n', &mut bytes) {
                 Ok(0) => break,
                 Ok(n) if n <= 16_384 => {}
-                _ => { let _ = tx.send(Event::Broken); break; }
+                _ => {
+                    let _ = tx.send(Event::Broken);
+                    break;
+                }
             }
-            let Ok(line) = std::str::from_utf8(&bytes) else { continue };
-            let event = if line.to_ascii_lowercase().contains("couldn't save your login") {
-                Some(Event::Keychain)
-            } else if !seen_url {
-                browser_url(line).map(|url| { seen_url = true; Event::Browser(url) })
-            } else { None };
-            if let Some(event) = event && tx.send(event).is_err() { break; }
+            let Ok(line) = std::str::from_utf8(&bytes) else {
+                continue;
+            };
+            if line
+                .to_ascii_lowercase()
+                .contains("couldn't save your login")
+            {
+                let _ = tx.send(Event::Keychain);
+                break;
+            }
         }
     });
     let mut open = Some(open);
@@ -135,26 +273,41 @@ pub fn login(
         if cancel.cancelled() || Instant::now() >= deadline {
             break Err(LoginError::Failed);
         }
+        if open.is_some() {
+            match read_browser_url(&url_file) {
+                Ok(Some(url)) if !cancel.cancelled() => {
+                    // Keep the OAuth URL on disk only until it has been read and validated.
+                    if fs::remove_file(&url_file).is_err()
+                        || open.take().unwrap()(url.as_str()).is_err()
+                    {
+                        break Err(LoginError::Failed);
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => break Err(LoginError::Failed),
+            }
+        }
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(Event::Keychain) => break Err(LoginError::Keychain),
             Ok(Event::Broken) => break Err(LoginError::Failed),
-            Ok(Event::Browser(url)) => {
-                if let Some(open) = open.take() && open(url.as_str()).is_err() {
-                    break Err(LoginError::Failed);
-                }
-            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 let exited = {
                     let mut group = cancel.group.lock().unwrap();
                     let status = child.try_wait();
-                    if matches!(status, Ok(Some(_))) { *group = None; }
+                    if matches!(status, Ok(Some(_))) {
+                        *group = None;
+                    }
                     status
                 };
                 match exited {
                     Ok(Some(status)) => {
                         reaped = true;
-                        break if status.success() { Ok(()) } else { Err(LoginError::Failed) };
+                        break if status.success() {
+                            Ok(())
+                        } else {
+                            Err(LoginError::Failed)
+                        };
                     }
                     Ok(None) => std::thread::sleep(Duration::from_millis(20)),
                     Err(_) => break Err(LoginError::Failed),
@@ -165,32 +318,163 @@ pub fn login(
     drop(rx);
     if !reaped {
         if let Some(pid) = cancel.group.lock().unwrap().take() {
-            unsafe { libc::kill(-pid, libc::SIGKILL); }
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
         }
         let _ = child.wait();
     }
     let _ = read.join();
-    result
+    result?;
+    // Check permissions on the opened descriptor. The contents belong to Claude and are never read.
+    private_file(&config.join(".credentials.json"), 0o077, 0).map_err(fail)?;
+    Ok(())
 }
 
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-pub fn login(_: &Path, _: &str, _: &LoginControl, _: impl FnOnce(&str) -> Result<(), ()>) -> Result<(), LoginError> {
+pub fn login(
+    _: &Path,
+    _: &str,
+    _: &LoginControl,
+    _: impl FnOnce(&str) -> Result<(), ()>,
+) -> Result<(), LoginError> {
     Err(LoginError::Failed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn opens_only_official_oauth_authorize_urls() {
-        assert!(browser_url("Open: https://claude.ai/oauth/authorize?state=example").is_some());
-        for text in [
-            "http://claude.ai/oauth/authorize?state=x",
-            "https://claude.ai.evil.test/oauth/authorize?state=x",
-            "https://a@claude.ai/oauth/authorize?state=x",
-            "https://@claude.ai/oauth/authorize?state=x",
-            "https://claude.ai:443/oauth/authorize?state=x",
-            "https://claude.ai/redirect?url=example",
-        ] { assert!(browser_url(text).is_none()); }
+    fn opens_only_official_oauth_urls_with_one_loopback_callback() {
+        for endpoint in [
+            "https://claude.ai/oauth/authorize",
+            "https://claude.com/cai/oauth/authorize",
+        ] {
+            let url = format!(
+                "{endpoint}?redirect_uri=http%3A%2F%2Flocalhost%3A49152%2Fcallback&state=example"
+            );
+            assert!(browser_url(&url).is_some());
+        }
+        for endpoint in [
+            "http://claude.ai/oauth/authorize",
+            "https://claude.ai.evil.test/oauth/authorize",
+            "https://a@claude.ai/oauth/authorize",
+            "https://@claude.ai/oauth/authorize",
+            "https://claude.ai:443/oauth/authorize",
+            "https://claude.ai/redirect",
+        ] {
+            assert!(
+                browser_url(&format!(
+                    "{endpoint}?redirect_uri=http://localhost:1024/callback"
+                ))
+                .is_none()
+            );
+        }
+        for redirect in [
+            "https://localhost:49152/callback",
+            "http://127.0.0.1:49152/callback",
+            "http://user@localhost:49152/callback",
+            "http://localhost/callback",
+            "http://localhost:1023/callback",
+            "http://localhost:65536/callback",
+            "http://localhost:49152/callback?extra=x",
+            "http://localhost:49152/x/../callback",
+            "http://localhost:49152/callback%23fragment",
+            "http://localhost:49152/callback#fragment",
+            "http://localhost:49152/callback&redirect_uri=http://localhost:49153/callback",
+        ] {
+            assert!(
+                browser_url(&format!(
+                    "https://claude.ai/oauth/authorize?redirect_uri={redirect}"
+                ))
+                .is_none()
+            );
+        }
+        assert!(browser_url("https://claude.ai/oauth/authorize?state=example").is_none());
+    }
+
+    #[test]
+    fn login_files_reject_public_permissions_links_and_oversized_urls() {
+        use crate::runtime::{TempFile, temporary};
+        use std::io::Write;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let (path, mut file) = temporary(&std::env::temp_dir()).unwrap();
+        let source = TempFile(path);
+        let url =
+            b"https://claude.ai/oauth/authorize?redirect_uri=http://localhost:1024/callback\n";
+        file.write_all(url).unwrap();
+        assert!(read_browser_url(&source.0).unwrap().is_some());
+        file.set_permissions(std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        assert!(private_file(&source.0, 0o077, 0).is_err());
+        assert!(read_browser_url(&source.0).is_err());
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .unwrap();
+        let symbolic = TempFile(source.0.with_extension("symbolic"));
+        symlink(&source.0, &symbolic.0).unwrap();
+        assert!(private_file(&symbolic.0, 0o077, 0).is_err());
+        let hard = TempFile(source.0.with_extension("hard"));
+        std::fs::hard_link(&source.0, &hard.0).unwrap();
+        assert!(private_file(&source.0, 0o077, 0).is_err());
+        drop(hard);
+        file.set_len(4097).unwrap();
+        assert!(read_browser_url(&source.0).is_err());
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn browser_helper_runs_only_under_the_login_profile() {
+        use crate::runtime::{ProcessTemp, account_dir, process_temp, sandbox, temporary};
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        use std::process::{Command, Stdio};
+
+        let (seed, _) = temporary(&std::env::temp_dir()).unwrap();
+        let _seed = crate::runtime::TempFile(seed.clone());
+        let private = ProcessTemp(seed.with_extension("login"));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&private.0)
+            .unwrap();
+        let account = account_dir(&private.0, "fake").unwrap();
+        let temp = process_temp(&account).unwrap();
+        let url_file = temp.0.join("browser-url");
+        let helper = browser_helper(&private.0).unwrap();
+        let helper_path = helper.0.canonicalize().unwrap();
+        assert!(!helper_path.starts_with(account.canonicalize().unwrap()));
+        assert_eq!(
+            std::fs::metadata(&helper_path).unwrap().mode() & 0o7777,
+            0o500
+        );
+        let home = crate::workspace::folder::account_home(crate::codex::user_id()).unwrap();
+        let profile = sandbox::profile(
+            &home,
+            &private.0,
+            &account,
+            Path::new("/usr/bin/true"),
+            &temp.0,
+            None,
+        )
+        .unwrap();
+        let invoke = |profile: &str| {
+            Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", profile])
+                .arg(&helper_path)
+                .arg(
+                    "https://claude.ai/oauth/authorize?redirect_uri=http://localhost:1024/callback",
+                )
+                .env_clear()
+                .env("THOTH_CLAUDE_BROWSER_URL", &url_file)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .stdout(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(!invoke(&profile));
+        assert!(!url_file.exists());
+        assert!(invoke(&login_profile(profile, &helper_path).unwrap()));
+        assert!(read_browser_url(&url_file).unwrap().is_some());
     }
 }

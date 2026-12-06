@@ -34,6 +34,7 @@ export function fakeHub() {
       if (args?.archived === true && (cmd === "chat_list" || cmd === "chat_folders")) {
         return Promise.resolve({ chats: [], next: null, partial: false } as T);
       }
+      if (cmd === "models_list" || cmd === "chat_model") return Promise.reject({ kind: "internal" }); // S14: these tests have no model list (the picker has its own tests)
       calls.push([cmd, args]);
       if (cmd === "chat_release" || cmd === "chat_close") return Promise.resolve(undefined as T);
       let turn: number | undefined;

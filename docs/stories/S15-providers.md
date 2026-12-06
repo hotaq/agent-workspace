@@ -24,7 +24,7 @@ An `Engine` trait will expose start/resume, send/steer/interrupt, chat history, 
 
 ## Probe, 2026-12-06
 
-The owner approved using the machine's existing CLI login for **this probe**, because that login did not work in a fresh `CLAUDE_CONFIG_DIR`. This is not the app's account design. Claude Code 2.1.332, `claude-haiku-5-5`, low effort, an empty temporary cwd, empty user/project/local setting sources, `--safe-mode`, an empty strict MCP config, empty tools, permission prompts off and a $0.50 cap **per CLI process** were used. An OS sandbox denied writes to `~/.claude` and `~/.claude.json`, except the unique resume project's directory. The temporary resume project had not existed before; its one generated session file and directory were removed after the test. No credentials were read or copied. Seven short user inputs were sent across the exploratory and recorded runs, within the owner's limit of ten.
+The owner approved using the machine's existing CLI login for **this probe**, because that login did not work in a fresh `CLAUDE_CONFIG_DIR`. This is not the app's account design. Claude Code 2.1.332, `claude-haiku-5-5`, low effort, an empty temporary cwd, empty user/project/local setting sources, `--safe-mode`, an empty strict MCP config, empty tools, permission prompts off and a $0.50 cap **per CLI process** were used. An OS sandbox denied writes to `~/.claude` and `~/.claude.json`, except the unique resume project's directory. The temporary resume project had not existed before; its one generated session file and directory were removed after the test. No credentials were read or copied. Seven short user inputs were sent in the exploratory and recorded runs. During a later offline-test attempt, the old script was accidentally launched without a guard and timed out after five seconds; it may have sent up to four additional inputs, so the total may have exceeded the limit of ten. No further live prompts were sent. Its empty temporary directory was removed; no probe process remained.
 
 | Thoth capability | Evidence from this probe | Status |
 |---|---|---|
@@ -43,7 +43,7 @@ The initial `initialize` control request succeeded with `--setting-sources ''`; 
 
 - [ ] Verify real mid-turn steering or explicitly keep queue behavior and obtain an owner decision before release; do not claim feature parity.
 - [ ] Confirm usage fields, context limits, supported model/effort options and the pinned runtime's behavior using bounded probes.
-- [ ] Security reviews credential isolation, managed settings/hooks, tools and MCP, pinned downloads/hash verification, session cleanup, index permissions, atomic writes and process shutdown.
+- [ ] Security reviews credential isolation, managed settings/hooks, tools and MCP, session cleanup, index permissions, atomic writes and process shutdown. Before PR 3–4 ships, require HTTPS download and SHA-256 verification before chmod/exec, a minimal environment allowlist, and an OS sandbox protecting HOME_DENY, app data and other accounts.
 - [ ] Preserve existing Codex chats and approvals through the adapter/index changes. Unknown control requests fail closed; interrupted messages cannot be lost.
 - [ ] Folder access remains disabled for Claude until its sandbox and approval checks meet Security's rules; CLI Bash sandbox alone does not confine built-in file tools.
 - [ ] Review applicable Anthropic terms for the intended CLI-login integration before shipping; the probe is not a policy determination.

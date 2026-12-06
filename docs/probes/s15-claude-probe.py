@@ -5,6 +5,7 @@ Run only with the owner's permission. At most six short test prompts, each proce
 has a $0.50 cap. It never reads, prints or copies credentials. On macOS a sandbox
 refuses changes to ~/.claude except the unique, disposable resume project.
 """
+import argparse
 import json
 import os
 import queue
@@ -19,13 +20,40 @@ import time
 
 CLAUDE = os.path.expanduser('~/.local/bin/claude')
 
+CORE_ENV = ('HOME', 'USER', 'LOGNAME', 'PATH', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE')
+
+
+def safe_env():
+    return {key: os.environ[key] for key in CORE_ENV if key in os.environ}
+
+
+def sbpl_string(path):
+    path = os.path.realpath(path)
+    if any(ord(c) < 32 for c in path):
+        raise ValueError('control character in sandbox path')
+    return '"' + path.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def profile_for(config, config_file, project=None):
+    profile = (f'(version 1) (allow default) (deny file-write* (subpath {sbpl_string(config)}) '
+               f'(literal {sbpl_string(config_file)}))')
+    if project is not None:
+        profile += f' (allow file-write* (subpath {sbpl_string(project)}))'
+    return profile
+
+
+def parse_args(args=None):
+    parser = argparse.ArgumentParser(description='Run only after explicit owner approval; this sends live prompts.')
+    parser.add_argument('--run-with-owner-approval', action='store_true', required=True)
+    return parser.parse_args(args)
+
 
 def probe(mode):
     with tempfile.TemporaryDirectory(prefix='thoth-s15-') as cwd:
         config = os.path.expanduser('~/.claude')
         config_file = os.path.expanduser('~/.claude.json')
-        profile = f'(version 1) (allow default) (deny file-write* (subpath "{config}") (literal "{config_file}"))'
-        env = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE_', 'ANTHROPIC_', 'CODEX_')) and k != 'CLAUDECODE'}
+        profile = profile_for(config, config_file)
+        env = safe_env()
         args = ['/usr/bin/sandbox-exec', '-p', profile, CLAUDE, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--safe-mode', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--tools', '', '--permission-prompts', 'none', '--no-session-persistence', '--model', 'haiku', '--effort', 'low', '--max-budget-usd', '0.50']
         proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
         events = queue.Queue()
@@ -88,9 +116,8 @@ def resume_probe():
         if os.path.lexists(project):
             raise RuntimeError('refused: project directory already exists')
         config_file = os.path.expanduser('~/.claude.json')
-        profile = (f'(version 1) (allow default) (deny file-write* (subpath "{root}") '
-                   f'(literal "{config_file}")) (allow file-write* (subpath "{project}"))')
-        env = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE_', 'ANTHROPIC_', 'CODEX_')) and k != 'CLAUDECODE'}
+        profile = profile_for(root, config_file, project)
+        env = safe_env()
         base = ['/usr/bin/sandbox-exec', '-p', profile, CLAUDE, '-p', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--tools', '', '--permission-prompts', 'none', '--model', 'haiku', '--effort', 'low', '--max-budget-usd', '0.50']
         try:
             for label, args, prompt in [('start', ['--session-id', session], 'Remember the word ZEBRA. Reply OK.'), ('resume', ['--resume', session], 'Which word did I ask you to remember? Reply only the word.')]:
@@ -109,6 +136,7 @@ def resume_probe():
 
 
 if __name__ == '__main__':
+    parse_args()
     for name in ('baseline', 'interrupt', 'steer'):
         probe(name)
     resume_probe()

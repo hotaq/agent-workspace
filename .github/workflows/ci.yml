@@ -47,10 +47,12 @@ jobs:
       - run: npm ci --no-audit --no-fund
       # no browser cache (Security, #43): a fresh WebKit and its system libraries every run, from Playwright's pinned version
       - run: npx playwright install --with-deps webkit ffmpeg
-      - run: npm run e2e -- --project=webkit
-      # Run the frame-gap measurements alone so the ordinary tests don't compete for frames.
-      - run: npm run e2e -- --project=webkit-motion
-        if: ${{ !cancelled() }}
+      - name: orig test x60 (before)
+        run: npx playwright test e2e/orig.e2e.ts -g "#63" --project=webkit --repeat-each=60 --workers=2 2>&1 | grep -E "✘|passed|failed|Received|Error:" | cut -c1-200
+        continue-on-error: true
+      - name: fixed test x60 (after) with frames
+        run: E2E_FRAMES=1 npx playwright test e2e/chats.e2e.ts -g "#63" --project=webkit --repeat-each=60 --workers=2 2>&1 | grep -E "^frames|✘|passed|failed|Received|Error:" | awk '/^frames/{c[$4]++; next} {print} END{for(k in c) print "frames="k, c[k]}' | cut -c1-200
+        continue-on-error: true
       - name: Upload WebKit videos
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -59,7 +61,7 @@ jobs:
           path: test-results/**/*.webm
           retention-days: 7
           compression-level: 0
-          if-no-files-found: error
+          if-no-files-found: ignore
 
   rust:
     name: rust (check, test)

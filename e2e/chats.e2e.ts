@@ -370,6 +370,8 @@ test("1200 px: a row's mark is drawn (8 × 8) at the end of its one line: the ne
   await settle(page, "chat_send", true, { text: "answer", turn: 1 });
 });
 
+const WAIT_MS = 2000; // the longest a focused row may take to scroll into view before it counts as outside the band
+
 test("1200 and 420 px: a row focused from the keyboard, going down then up a long list, stays between the sticky top row and the bottom bar (Dev 2, #63)", async ({ page }) => {
   const many = Array.from({ length: 40 }, (_, i) => ({ chat: `m-${i}`, title: `ตัวอย่างแชต ${i + 1}`, createdAt: now - 60 * (i + 1), updatedAt: now - 60 * (i + 1) }));
   for (const width of [1200, 420]) {
@@ -393,13 +395,29 @@ test("1200 and 420 px: a row focused from the keyboard, going down then up a lon
     expect(Math.abs(pinnedTop.before)).toBeLessThanOrEqual(0.5);
     expect(Math.abs(pinnedTop.after)).toBeLessThanOrEqual(0.5);
     await nav.locator("button.row").first().focus();
-    // a focused row: its whole 32 px inside the band from the top row's bottom to the bottom bar's top
-    const band = () => nav.evaluate((n) => {
+    // a focused row: its whole 32 px inside the band from the top row's bottom to the bottom bar's top.
+    // The browser scrolls a focused row into view after the key event, not inside it (CI: WebKit on Linux measured
+    // row 31 before the scroll had moved, 32 px under the bottom bar), so the row is measured once its scroll has landed:
+    // frame by frame until it is inside the band, at most WAIT_MS. A row that never gets there is measured where it
+    // stopped and fails below with that number; nothing is slept or retried.
+    const band = () => nav.evaluate(async (n, waitMs) => {
       const a = document.activeElement as HTMLElement;
       if (!a.matches("button.row:not(.new-row)")) return null;
-      const r = a.getBoundingClientRect();
-      return { top: r.top - n.querySelector(".chats-top")!.getBoundingClientRect().bottom, bottom: n.querySelector(".chats-bottom")!.getBoundingClientRect().top - r.bottom, title: a.textContent };
-    });
+      const measure = () => {
+        const r = a.getBoundingClientRect();
+        return { top: r.top - n.querySelector(".chats-top")!.getBoundingClientRect().bottom, bottom: n.querySelector(".chats-bottom")!.getBoundingClientRect().top - r.bottom, title: a.textContent, frames: 0 };
+      };
+      const inside = (m: { top: number; bottom: number }) => m.top >= -0.5 && m.bottom >= -0.5;
+      const start = performance.now();
+      let m = measure();
+      let frames = 0;
+      while (!inside(m) && performance.now() - start < waitMs) {
+        await new Promise((done) => requestAnimationFrame(done));
+        frames++;
+        m = measure();
+      }
+      return { ...m, frames };
+    }, WAIT_MS);
     const seen = new Set<string>();
     // Each saved chat now has both a row and a keyboard-reachable options button.
     const steps = await nav.locator("section button").count() - 2;
@@ -409,6 +427,7 @@ test("1200 and 420 px: a row focused from the keyboard, going down then up a lon
         const b = await band();
         if (!b) continue;
         seen.add(`${key}${b.title}`);
+        if (process.env.E2E_FRAMES) console.log(`frames ${width} ${key} ${b.frames}`);
         expect(b.top, `${width} ${key} ${b.title}`).toBeGreaterThanOrEqual(-0.5);
         expect(b.bottom, `${width} ${key} ${b.title}`).toBeGreaterThanOrEqual(-0.5);
       }

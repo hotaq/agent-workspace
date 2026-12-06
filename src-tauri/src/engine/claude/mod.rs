@@ -387,12 +387,7 @@ impl Session for ClaudeSession {
         }
     }
     fn release(&self) -> bool {
-        if self.running() {
-            false
-        } else {
-            self.close();
-            true
-        }
+        self.turns.claude_release_idle(|| self.close())
     }
     fn in_use(&self, _: Duration) -> Option<InUse> {
         None
@@ -489,6 +484,22 @@ mod tests {
         );
     }
     #[test]
+    fn release_refuses_a_turn_that_has_begun() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        let session = fake_session("ok", Duration::from_secs(10));
+        let turn = session.turns.begin(1, Duration::from_secs(2)).unwrap();
+        assert!(!session.release());
+        drop(turn);
+        assert!(session.release());
+        assert_eq!(
+            session
+                .send_turn_dyn(2, "again", Duration::from_secs(1), &mut |_| {})
+                .unwrap_err(),
+            CodexError::ContextLost
+        );
+    }
+
+    #[test]
     fn stop_ends_the_session_without_respawn() {
         let _lock = TEST_LOCK.lock().unwrap();
         let session = fake_session("missing", Duration::from_secs(10));
@@ -506,6 +517,28 @@ mod tests {
         assert_eq!(
             session
                 .send_turn_dyn(2, "again", Duration::from_secs(1), &mut |_| {})
+                .unwrap_err(),
+            CodexError::ContextLost
+        );
+    }
+
+    #[test]
+    fn close_from_stream_callback_does_not_deadlock() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        let session = fake_session("stream-delay", Duration::from_secs(10));
+        let worker_session = Arc::clone(&session);
+        let callback_session = Arc::clone(&session);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result =
+                worker_session.send_turn_dyn(1, "first", Duration::from_secs(4), &mut |_| {
+                    callback_session.close()
+                });
+            tx.send(result).unwrap();
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5))
+                .unwrap()
                 .unwrap_err(),
             CodexError::ContextLost
         );

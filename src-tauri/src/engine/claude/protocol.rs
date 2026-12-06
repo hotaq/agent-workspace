@@ -110,6 +110,14 @@ impl Decoder {
             .get("type")
             .and_then(Value::as_str)
             .ok_or(CodexError::Protocol("missing Claude message type"))?;
+        if value
+            .get("parent_tool_use_id")
+            .is_some_and(|id| !id.is_null())
+        {
+            return Err(CodexError::Unsafe(
+                "Claude emitted a tool-associated message",
+            ));
+        }
         if kind == "control_request" {
             return Err(CodexError::Unsafe("Claude requested a control operation"));
         }
@@ -346,6 +354,7 @@ mod tests {
     fn rejects_tools_and_redacts_errors() {
         for line in [
             r#"{"type":"control_request"}"#,
+            r#"{"type":"stream_event","parent_tool_use_id":"unexpected","event":{}}"#,
             r#"{"type":"stream_event","event":{"content_block":{"type":"server_tool_use"}}}"#,
             r#"{"type":"stream_event","event":{"content_block":{"type":"mcp_tool_use"}}}"#,
             r#"{"type":"stream_event","event":{"delta":{"type":"input_json_delta"}}}"#,

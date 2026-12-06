@@ -483,10 +483,9 @@ impl Drop for TextProcess {
     fn drop(&mut self) {
         if let Some(child) = &mut self.child {
             let pid = child.id() as libc::pid_t;
-            if matches!(child.try_wait(), Ok(None)) {
-                unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                }
+            // Keep the child unreaped until the whole owned process group is killed.
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
             }
             let _ = child.kill();
             let _ = child.wait();

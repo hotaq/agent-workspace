@@ -94,6 +94,13 @@ impl TurnState {
 }
 
 impl Turns {
+    /// Runs Claude release while no turn can begin, preserving unsent messages.
+    pub(crate) fn claude_release_idle(&self, close: impl FnOnce()) -> bool {
+        let state = self.state.lock().unwrap();
+        if state.running != 0 || state.changing { return false; }
+        close();
+        true
+    }
     /// idle → starting: the turn `label` begins now (its deadline is `timeout` from now), or `Busy`
     pub fn begin(self: &Arc<Self>, label: u64, timeout: Duration) -> Result<TurnGuard, CodexError> {
         let mut t = self.state.lock().unwrap();

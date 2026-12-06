@@ -5,6 +5,10 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::process::{Child, ChildStdin};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 fn send(stdin: &mut ChildStdin, line: &str, deadline: Instant) -> Result<(), CodexError> {
@@ -31,6 +35,7 @@ pub(super) struct Transport {
     child: Child,
     stdin: ChildStdin,
     rx: Receiver<Result<String, ()>>,
+    reader_done: Arc<AtomicBool>,
     decoder: Decoder,
     session: String,
     initialized: bool,
@@ -68,6 +73,8 @@ impl Transport {
                 .take()
                 .ok_or(CodexError::Protocol("Claude stdout missing"))?;
             let (tx, rx) = mpsc::sync_channel(16);
+            let reader_done = Arc::new(AtomicBool::new(false));
+            let done = Arc::clone(&reader_done);
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(stdout);
                 loop {
@@ -89,14 +96,16 @@ impl Transport {
                         }
                     }
                 }
+                done.store(true, Ordering::SeqCst);
             });
-            Ok((stdin, rx))
+            Ok((stdin, rx, reader_done))
         })();
         match setup {
-            Ok((stdin, rx)) => Ok(Self {
+            Ok((stdin, rx, reader_done)) => Ok(Self {
                 child,
                 stdin,
                 rx,
+                reader_done,
                 decoder: Decoder::new(model, cwd, session),
                 session: session.to_owned(),
                 initialized: false,
@@ -195,12 +204,11 @@ impl Transport {
         if self.closed {
             return false;
         }
-        match self.child.try_wait() {
-            Ok(None) => true,
-            _ => {
-                self.close();
-                false
-            }
+        if self.reader_done.load(Ordering::SeqCst) {
+            self.close();
+            false
+        } else {
+            true
         }
     }
     pub(super) fn close(&mut self) {

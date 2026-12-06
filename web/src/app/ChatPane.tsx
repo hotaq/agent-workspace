@@ -1222,7 +1222,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
           <FolderChip folder={folder} known={knownFolder} fixed={opening !== undefined || turns.length > 0 || pending !== null} busy={refolding} error={folderErr} onPick={pickFolder} onMemory={onMemory} after={<McpChip list={mcp} />} />
         )}
         <div className={canType ? "box" : "box off"}>
-          <label className="sr" htmlFor={`box${uid}`}>{T.boxLabel}</label>
+          <label className="sr" htmlFor={`box${uid}`}>{claudeModel || signIn ? T.claude.boxLabel : T.boxLabel}</label>
           <textarea
             id={`box${uid}`}
             ref={box}
@@ -1230,7 +1230,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
             value={text}
             disabled={!canType}
             aria-describedby={`hint${uid}`}
-            placeholder={halting ? T.placeholder.stopping : asking ? T.ask.placeholder : phase === "start_error" ? (opening !== undefined ? T.placeholder.openFailed : T.placeholder.startFailed) : working ? T.placeholder.working : T.placeholder.ready}
+            placeholder={halting ? T.placeholder.stopping : signIn ? T.claude.signIn.placeholder : claudeModel ? T.claude.placeholder : asking ? T.ask.placeholder : phase === "start_error" ? (opening !== undefined ? T.placeholder.openFailed : T.placeholder.startFailed) : working ? T.placeholder.working : T.placeholder.ready}
             onChange={(e) => setBoxState(edited(boxState.current, e.target.value))}
             onKeyDown={onKeyDown}
           />
@@ -1259,19 +1259,6 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
             <button className="btn send" type="button" aria-label={T.send} title={T.sendTitle} disabled={!canSend} onClick={sendFromBox}>{SEND_ICON}</button>
           )}
         </div>
-        {claudeModel && !working && !claudeClosed && <button type="button" className="act quiet label" disabled={refolding} onClick={() => {
-          refoldingRef.current = true;
-          setRefolding(true);
-          void api.invoke("chat_release").then(() => {
-            setClaudeClosed(true);
-            hooksRef.current?.onSaved?.();
-          }, () => {}).finally(() => {
-            refoldingRef.current = false;
-            setRefolding(false);
-          });
-        }}>{T.claude.closeSession}</button>}
-        {claudeModel && claudeClosed && !turns.some((turn) => turn.kind === "context_lost" || turn.kind === "claude_answer_failed" || turn.kind === "claude_stop_failed") &&
-          <p className="hint" role="status">{T.claude.closedManually}</p>}
         <p className={tooLong || busy || notice || (steerHint && !claudeModel) || halting ? "hint" : "hint sr"} id={`hint${uid}`}>
           {tooLong ? T.hint.tooLong
             : halting ? (now - (stopAt ?? now) >= STOPPING_LONG_MS ? stoppingLongText(now - (stopAt ?? now)) : STOPPING_HINT)

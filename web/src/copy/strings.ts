@@ -348,8 +348,8 @@ export const T = {
     checking: "Checking Claude…",
     unsupported: "Claude requires a Mac with Apple silicon",
     startFailed: "Claude couldn’t start. Choose a model to try again.",
-    closeSession: "Close Claude session",
-    closedManually: "Claude session closed. You can read this chat until you quit Thoth.",
+    boxLabel: "Message Claude",
+    placeholder: "Ask Claude",
     answerFailed: { title: "Claude couldn’t answer", body: "Start a new chat to try again. You can read this chat until you quit Thoth." },
     /** The Claude group's one state row in the model picker (§1) */
     row: {

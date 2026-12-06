@@ -2311,7 +2311,7 @@ fn codex_is_an_engine_with_what_it_really_does_and_its_chats_are_sessions() {
     assert_eq!(engine.id(), EngineId::Codex);
     assert_eq!(
         engine.capabilities(),
-        Capabilities { streaming: true, steer: Steer::Midturn, interrupt: true, usage: true, resume: true, history: true, models: true, folders: true }
+        Capabilities { streaming: true, steer: Steer::Midturn, interrupt: true, usage: true, resume: true, history: true, models: true, folders: cfg!(target_os = "macos") }
     );
     assert!(engine.alive());
     // a new chat is a session: it has its thread, answers through the generic wrappers of `dyn Session`, and ends

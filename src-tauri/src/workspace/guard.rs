@@ -164,41 +164,35 @@ impl Guard {
         Ok(Grant { path: real, access })
     }
 
-    /// The grants of a permission request (`permissions` of `item/permissions/requestApproval`, or a command's
-    /// `additionalPermissions`): only `fileSystem.entries` of type `path` with access `read` or `write`, each through
-    /// [`Guard::path`]. Globs, special entries, `globScanMaxDepth`, the legacy `read`/`write` lists and network are
-    /// never granted.
-    pub fn grants(&self, permissions: &Value) -> Vec<Grant> {
-        self.sort(permissions).0
+    /// The grants of a permission request (what [`PathAsk`] holds: only paths with access read or write; globs, special
+    /// entries, `globScanMaxDepth`, the legacy `read`/`write` lists and network never reach here), each through
+    /// [`Guard::path`]
+    pub fn grants(&self, asks: &[PathAsk]) -> Vec<Grant> {
+        self.sort(asks).0
     }
 
     /// [`Guard::grants`], and the paths it refused with why (each once)
-    pub fn sort(&self, permissions: &Value) -> (Vec<Grant>, Vec<Refused>) {
+    pub fn sort(&self, asks: &[PathAsk]) -> (Vec<Grant>, Vec<Refused>) {
         let (mut out, mut refused): (Vec<Grant>, Vec<Refused>) = (vec![], vec![]);
-        for entry in permissions["fileSystem"]["entries"].as_array().into_iter().flatten() {
-            let access = match entry["access"].as_str() {
-                Some("read") => Access::Read,
-                Some("write") => Access::Write,
-                _ => continue,
-            };
-            if entry["path"]["type"] != "path" {
-                continue;
-            }
-            let Some(raw) = entry["path"]["path"].as_str() else { continue };
-            match self.check_path(raw, access) {
+        for ask in asks {
+            match self.check_path(&ask.path, ask.access) {
                 Ok(grant) if !out.contains(&grant) => out.push(grant),
                 Ok(_) => {}
-                Err(why) => Refused::add(&mut refused, raw, access, why),
+                Err(why) => Refused::add(&mut refused, &ask.path, ask.access, why),
             }
         }
         (out, refused)
     }
 
     /// The paths of an apply_patch request that [`Guard::path`] refuses for write, with why
-    pub fn refused_patch(&self, changes: &Value) -> Vec<Refused> {
+    pub fn refused_patch(&self, changes: &[Change]) -> Vec<Refused> {
         let mut refused = vec![];
-        for change in changes.as_array().into_iter().flatten() {
-            for raw in [&change["path"], &change["kind"]["move_path"]].into_iter().filter_map(Value::as_str) {
+        for change in changes {
+            let to = match &change.move_path {
+                MovePath::To(to) => Some(to),
+                _ => None,
+            };
+            for raw in change.path.iter().chain(to) {
                 if let Err(why) = self.check_path(raw, Access::Write) {
                     Refused::add(&mut refused, raw, Access::Write, why);
                 }
@@ -207,30 +201,28 @@ impl Guard {
         refused
     }
 
-    /// The paths of an apply_patch request, all through [`Guard::path`] for write: each `changes[].path` of the
-    /// matching `fileChange` item and, for an update that moves the file, its `kind.move_path` (Security #75: the
-    /// target is written too, and the card shows it). `None` when any fails or a change is not shaped as Codex
-    /// 0.169.0 sends it (then the request is declined). `grantRoot` is never used.
-    pub fn patch(&self, changes: &Value) -> Option<Vec<PathBuf>> {
-        let changes = changes.as_array().filter(|c| !c.is_empty())?;
+    /// The paths of an apply_patch request, all through [`Guard::path`] for write: each change's path and, for an update
+    /// that moves the file, its move path (Security #75: the target is written too, and the card shows it). `None` when
+    /// any fails or a change is not shaped as Codex 0.169.0 sends it (then the request is declined). `grantRoot` is
+    /// never used.
+    pub fn patch(&self, changes: &[Change]) -> Option<Vec<PathBuf>> {
+        if changes.is_empty() {
+            return None;
+        }
         let mut out: Vec<PathBuf> = vec![];
-        let mut add = |raw: &Value| -> Option<()> {
-            let path = self.path(raw.as_str()?, Access::Write)?.path;
+        let mut add = |raw: &str| -> Option<()> {
+            let path = self.path(raw, Access::Write)?.path;
             if !out.contains(&path) {
                 out.push(path);
             }
             Some(())
         };
         for change in changes {
-            add(&change["path"])?;
-            let kind = &change["kind"];
-            match kind["type"].as_str()? {
-                "add" | "delete" => {}
-                "update" => match &kind["move_path"] {
-                    Value::Null => {}
-                    target => add(target)?,
-                },
-                _ => return None,
+            add(change.path.as_deref()?)?;
+            match (change.kind, &change.move_path) {
+                (Kind::Add | Kind::Delete, _) | (Kind::Update, MovePath::Absent) => {}
+                (Kind::Update, MovePath::To(to)) => add(to)?,
+                _ => return None, // another kind, or a move path that is no text
             }
         }
         Some(out)

@@ -1,6 +1,8 @@
 //! The JSON-RPC requests we send and the checks we make on what comes back (codex-schema/0.169.0).
 
 use super::*;
+use crate::engine::approval::{Answer, Change, Kind, MovePath, PathAsk, Request, Responder};
+use crate::workspace::{grant_answer, Access};
 
 // ---- requests (shapes from codex-schema/0.169.0) ----
 
@@ -200,4 +202,102 @@ pub(super) fn turns_list_params(id: &str, cursor: Option<&str>) -> Value {
         p["cursor"] = json!(cursor);
     }
     p
+}
+
+// ---- what Codex sends and is answered with, as the app's own types (S15 PR 1d) ----
+
+/// The paths a permission request asks for: `fileSystem.entries` of type `path` with access `read` or `write`
+/// (anything else is not asked for: it is skipped, never granted)
+pub(crate) fn permissions_of(permissions: &Value) -> Vec<PathAsk> {
+    let mut out = Vec::new();
+    for entry in permissions["fileSystem"]["entries"].as_array().into_iter().flatten() {
+        let access = match entry["access"].as_str() {
+            Some("read") => Access::Read,
+            Some("write") => Access::Write,
+            _ => continue,
+        };
+        if entry["path"]["type"] != "path" {
+            continue;
+        }
+        let Some(raw) = entry["path"]["path"].as_str() else { continue };
+        out.push(PathAsk { path: raw.to_owned(), access });
+    }
+    out
+}
+
+/// The files of a `fileChange` item (`changes`), each as given: what is missing or odd stays missing or odd. Not an array:
+/// none.
+pub(crate) fn changes_of(changes: &Value) -> Vec<Change> {
+    changes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|change| Change {
+            path: change["path"].as_str().map(str::to_owned),
+            kind: match change["kind"]["type"].as_str() {
+                Some("add") => Kind::Add,
+                Some("delete") => Kind::Delete,
+                Some("update") => Kind::Update,
+                _ => Kind::Other,
+            },
+            move_path: match &change["kind"]["move_path"] {
+                Value::Null => MovePath::Absent,
+                Value::String(to) => MovePath::To(to.clone()),
+                _ => MovePath::Invalid,
+            },
+            diff: change["diff"].as_str().map(str::to_owned),
+        })
+        .collect()
+}
+
+/// A forwarded server request (`forwarded`), and the way to answer it: the answer goes to Codex as the schema wants it,
+/// once, by the request's JSON-RPC id
+pub(crate) fn server_request(msg: &Value, reply: Replier) -> (Request, Responder) {
+    let p = &msg["params"];
+    let request = match msg["method"].as_str() {
+        Some("item/permissions/requestApproval") => Request::Permissions { reason: p["reason"].as_str().map(str::to_owned), entries: permissions_of(&p["permissions"]) },
+        Some("item/fileChange/requestApproval") => Request::Patch { reason: p["reason"].as_str().map(str::to_owned), item_id: p["itemId"].as_str().map(str::to_owned) },
+        Some("mcpServer/elicitation/request") => Request::Tool {
+            server: p["serverName"].as_str().map(str::to_owned),
+            tool: p["_meta"]["tool_name"].as_str().map(str::to_owned),
+            arguments: p["_meta"]["tool_params"].to_string(), // the raw arguments, as Codex sent them
+        },
+        _ => Request::Other,
+    };
+    let wire = Wire::of(&request);
+    let id = msg["id"].clone();
+    (request, Responder::new(move |answer| reply.reply(&id, wire.encode(answer))))
+}
+
+/// Which of Codex's answer shapes a request takes
+#[derive(Clone, Copy)]
+enum Wire {
+    Permissions,
+    Patch,
+    Tool,
+    Other,
+}
+
+impl Wire {
+    fn of(request: &Request) -> Self {
+        match request {
+            Request::Permissions { .. } => Self::Permissions,
+            Request::Patch { .. } => Self::Patch,
+            Request::Tool { .. } => Self::Tool,
+            Request::Other => Self::Other,
+        }
+    }
+
+    /// A yes only where it means something (a patch, a tool call); a grant only for a permission request; every other
+    /// combination is a no
+    fn encode(self, answer: Answer) -> Value {
+        match (self, answer) {
+            (Self::Permissions, Answer::Grant(grants)) => grant_answer(&grants),
+            (Self::Permissions, _) => grant_answer(&[]),
+            (Self::Patch, Answer::Yes) => json!({ "decision": "accept" }),
+            (Self::Tool, Answer::Yes) => json!({ "action": "accept", "content": {} }),
+            (Self::Tool, _) => json!({ "action": "decline" }),
+            (Self::Patch | Self::Other, _) => json!({ "decision": "decline" }),
+        }
+    }
 }

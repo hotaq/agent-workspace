@@ -175,7 +175,7 @@ fn publish_file(temp: &TempFile, dir: &Path, expected: &str) -> io::Result<PathB
 }
 
 #[cfg(test)]
-fn install_bytes(data: &Path, bytes: &[u8], expected: &str) -> io::Result<PathBuf> {
+pub(crate) fn install_bytes(data: &Path, bytes: &[u8], expected: &str) -> io::Result<PathBuf> {
     publish(bytes, &runtime_dir(data, expected)?, expected)
 }
 
@@ -530,4 +530,130 @@ fn process_temp(account: &Path) -> io::Result<ProcessTemp> {
         }
     }
     Err(invalid("cannot create process temp"))
+}
+
+/// An isolated, verified runtime process and its private working directory.
+#[cfg(target_os = "macos")]
+pub(crate) struct TextProcess {
+    child: Option<std::process::Child>,
+    _temp: ProcessTemp,
+}
+
+#[cfg(target_os = "macos")]
+impl TextProcess {
+    pub(crate) fn cwd(&self) -> io::Result<PathBuf> {
+        fs::canonicalize(&self._temp.0)
+    }
+    pub(crate) fn take_child(&mut self) -> io::Result<std::process::Child> {
+        self.child
+            .take()
+            .ok_or_else(|| invalid("Claude process already taken"))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for TextProcess {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.child {
+            let pid = child.id() as libc::pid_t;
+            // Keep the child unreaped until the whole owned process group is killed.
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn spawn_text(
+    data: &Path,
+    account: &str,
+    model: &str,
+    session: &str,
+) -> io::Result<TextProcess> {
+    spawn_text_with(data, account, model, session, BINARY_SHA)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn spawn_test_text(
+    data: &Path,
+    account: &str,
+    model: &str,
+    session: &str,
+    expected: &str,
+) -> io::Result<TextProcess> {
+    spawn_text_with(data, account, model, session, expected)
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_text_with(
+    data: &Path,
+    account: &str,
+    model: &str,
+    session: &str,
+    expected: &str,
+) -> io::Result<TextProcess> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let args = crate::engine::claude::protocol::text_args(model, session)
+        .map_err(|_| invalid("invalid Claude model or session"))?;
+    let binary = runtime_dir(data, expected)?.join("claude");
+    let config = account_dir(data, account)?;
+    let temp = process_temp(&config)?;
+    let home = crate::workspace::folder::account_home(crate::codex::user_id())
+        .ok_or_else(|| invalid("account home missing"))?;
+    let verified = open_verified(&binary, expected)?;
+    let opened = verified.metadata()?;
+    let canonical = fs::canonicalize(&binary)?;
+    let matches = || -> io::Result<bool> {
+        let current = fs::symlink_metadata(&canonical)?;
+        Ok(current.is_file()
+            && opened.dev() == current.dev()
+            && opened.ino() == current.ino()
+            && opened.mode() & 0o777 == 0o500
+            && current.mode() & 0o777 == 0o500)
+    };
+    if !matches()? {
+        return Err(invalid("runtime changed before verification"));
+    }
+    if expected == BINARY_SHA {
+        verify_signature(&canonical, std::time::Instant::now() + std::time::Duration::from_secs(10))?;
+    }
+    let env_home = std::env::var_os("HOME").map(PathBuf::from);
+    let profile = sandbox::profile(
+        &home,
+        data,
+        &config,
+        &canonical,
+        &temp.0,
+        env_home.as_deref(),
+    )?;
+    if !matches()? {
+        return Err(invalid("runtime changed before spawn"));
+    }
+    let mut command = Command::new("/usr/bin/sandbox-exec");
+    command
+        .args(["-p", &profile])
+        .arg(&canonical)
+        .args(args)
+        .env_clear()
+        .env("CLAUDE_CONFIG_DIR", &config)
+        .current_dir(&temp.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0);
+    for key in CORE_ENV {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command.env("TMPDIR", &temp.0).env("HOME", &home);
+    let child = command.spawn()?;
+    Ok(TextProcess {
+        child: Some(child),
+        _temp: temp,
+    })
 }

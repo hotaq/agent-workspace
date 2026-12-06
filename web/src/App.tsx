@@ -562,7 +562,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     if (!released) return;
     staleUpTo.current = Math.max(staleUpTo.current, ...turnsRef.current.map((t) => t.rustTurn ?? 0));
     // S13: the ring goes too; the chat shows none until a new turn of it reports, and reports of the turns so far are dropped
-    contextFrom.current = Math.max(contextFrom.current, staleUpTo.current, rustTurns.current) + 1;
+    contextFrom.current = Math.max(contextFrom.current, staleUpTo.current + 1, rustTurns.current + 1); // the same on every release until a turn runs (Tester, #97 round 2)
     setContext(null);
     endAllSuggestions("gone");
   }, [released]); // eslint-disable-line react-hooks/exhaustive-deps -- once each time it is let go

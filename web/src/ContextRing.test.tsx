@@ -228,6 +228,35 @@ describe("the ring in the box", () => {
     expect($(".ctx")!.getAttribute("aria-label")).toBe("Context 55% used · 55k of 100k tokens");
   });
 
+  test("a chat let go twice with no turn between still takes the next turn's report (Tester, #97 round 2)", async () => {
+    tauri = fakeTauri();
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    mounted = true;
+    const render = (released: boolean) => act(async () => root.render(<App api={tauri.api} released={released} />));
+    await render(false);
+    await tauri.resolve("chat_start", { chat: "c", loaded: false, turns: [], lastTurn: 0 });
+    for (const text of ["one", "two"]) {
+      await setText(text);
+      await act(async () => box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+      await tauri.resolve("chat_send", "Done.");
+    }
+    await ctx(2, 81_000, 100_000);
+    expect($(".ctx")).not.toBeNull();
+    for (let i = 0; i < 3; i++) {
+      await render(true); // chat_release, again and again
+      await render(false);
+      expect($(".ctx")).toBeNull();
+    }
+    await setText("three");
+    await act(async () => box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    await ctx(3, 55_000, 100_000); // turn 3 reports while it runs
+    expect($(".ctx")!.getAttribute("aria-label")).toBe("Context 55% used · 55k of 100k tokens");
+    await ctx(2, 81_000, 100_000); // a late one of turn 2 is still dropped
+    expect($(".ctx")!.getAttribute("aria-label")).toBe("Context 55% used · 55k of 100k tokens");
+  });
+
   test("a later event without a window, or with bad numbers, takes the ring away: nothing is shown that is not known", async () => {
     await working();
     await ctx(1, 5000, 100_000);

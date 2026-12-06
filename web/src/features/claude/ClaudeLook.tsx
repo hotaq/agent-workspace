@@ -1,80 +1,56 @@
-// S15: how Claude chats and engine switching look (docs/design/S15-claude-ui/spec.md). Display only: every piece takes
+// S15: how Claude chats look (docs/design/S15-claude-ui/spec.md). Display only: every piece takes
 // props and calls back; no state, no invoke, no timers. Dev wires the logic; the look is app.css (tokens only).
 import { T } from "../../copy/strings.ts";
-import { type Engine, EngineIcon, ErrGlyph } from "../../ui/icons.tsx";
+import { type Engine, ErrGlyph } from "../../ui/icons.tsx";
 
 /** The engine's name as the screen says it */
 export const engineName = (e: Engine) => T.engine[e];
 
-/** §5a: where a chat changed engine, saved with the chat, just before the first message to the new engine */
-export const SwitchLine = ({ engine, model }: { engine: Engine; model: string }) => (
-  <div className="switch" role="separator">
-    <EngineIcon engine={engine} />
-    <span>{T.switch.line(engineName(engine), model)}</span>
-  </div>
-);
-
-/** §3: a closed Claude chat went on: Claude started again with the chat's text */
-export const RestartLine = () => (
-  <div className="switch" role="separator">
-    <EngineIcon engine="claude" />
-    <span>{T.switch.restarted}</span>
-  </div>
-);
-
-/** §5c: who answered, above each reply, only in a chat that has used both engines */
-export const ReplyBy = ({ engine, model }: { engine: Engine; model: string }) => (
-  <div className="by">
-    <EngineIcon engine={engine} />
-    <span>{T.switch.by(engineName(engine), model)}</span>
-  </div>
-);
-
-/** §5b: the one-time usage note under the box (the first switch or restart in this app, until that send) */
-export const UsageNote = ({ engine }: { engine: Engine }) => (
-  <p className="hint" aria-live="polite">{T.switch.usage(engineName(engine))}</p>
-);
-
 export type ClosedWhy = keyof typeof T.claude.closed;
-/** §3: why Claude closed, or why it can't open (3 already open). No button: the chat goes on with the next message */
-export const ClosedCard = ({ why }: { why: ClosedWhy }) => {
+/** §3: why Claude closed (New chat is the way on), or why it can't open (3 already open: no button) */
+export const ClosedCard = ({ why, onNewChat }: { why: ClosedWhy; onNewChat: () => void }) => {
   const c = T.claude.closed[why];
   const calm = why === "idle"; // nothing failed
   return (
     <div className={calm ? "err calm" : "err"} role={calm ? "status" : "alert"} data-closed={why}>
       <h2>{!calm && <ErrGlyph />}{c.title}</h2>
       <p>{c.body}</p>
+      {why !== "full" && <button className="act label" type="button" onClick={onNewChat}>{T.list.newChat}</button>}
     </div>
   );
 };
 
-export type SignInPhase = "ready" | "waiting" | "failed";
-/** §2: the sign-in card. In a new chat it replaces the empty text; in a chat with messages (`inChat`) it comes after
- *  the last reply, the chat stays on Codex and "Not now" removes it. */
-export const SignInCard = ({ phase, inChat, onSignIn, onCancel, onNotNow }: {
-  phase: SignInPhase;
-  inChat: boolean;
-  onSignIn: () => void;
-  onCancel: () => void;
-  onNotNow: () => void;
-}) => {
+export type SignInPhase = "ready" | "waiting" | "failed" | "notKept";
+/** §2: the sign-in card, in an empty Claude chat in place of `ClaudeEmpty`. "failed" and "notKept" can be tried again */
+export const SignInCard = ({ phase, onSignIn, onCancel }: { phase: SignInPhase; onSignIn: () => void; onCancel: () => void }) => {
   const S = T.claude.signIn;
   const waiting = phase === "waiting";
+  const bad = phase === "failed" || phase === "notKept";
   return (
     <div className="err calm" role="status" data-sign-in={phase}>
       <h2>{S.title}</h2>
-      <p>{waiting ? S.waitingBody : inChat ? `${S.body} ${S.bodyInChat}` : S.body}</p>
-      {phase === "failed" && <p className="sign-err">{S.failed}</p>}
+      <p>{waiting ? S.waitingBody : S.body}</p>
+      {bad && <p className="sign-err">{S[phase]}</p>}
       <div className="err-acts">
         {waiting
-          ? <button className="act label" type="button" aria-disabled="true">{S.waiting}</button>
-          : <button className="act label" type="button" onClick={onSignIn}>{S.button}</button>}
-        {waiting && <button className="act quiet label" type="button" onClick={onCancel}>{S.cancel}</button>}
-        {!waiting && inChat && <button className="act quiet label" type="button" onClick={onNotNow}>{S.notNow}</button>}
+          ? <>
+              <button className="act label" type="button" aria-disabled="true">{S.waiting}</button>
+              <button className="act quiet label" type="button" onClick={onCancel}>{S.cancel}</button>
+            </>
+          : <button className="act label" type="button" onClick={onSignIn}>{bad ? S.retry : S.button}</button>}
       </div>
     </div>
   );
 };
+
+/** An empty Claude chat's words, inside `.col.blank`: text only, and not saved */
+export const ClaudeEmpty = () => (
+  <>
+    <h2>{T.claude.emptyTitle}</h2>
+    <p>{T.claude.emptyTextOnly}</p>
+    <p>{T.claude.notSaved}</p>
+  </>
+);
 
 /** §1: a group heading in the model picker ("Codex", "Claude"); not focusable, the arrow keys skip it */
 export const GroupLabel = ({ engine }: { engine: Engine }) => (

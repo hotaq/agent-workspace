@@ -343,7 +343,7 @@ export const T = {
     gone: "Not saved: the suggestion closed",
   },
 
-  /** S15: Claude text chats and engine switching (docs/design/S15-claude-ui/spec.md) */
+  /** S15: Claude text chats (docs/design/S15-claude-ui/spec.md) */
   engine: { codex: "Codex", claude: "Claude" },
   claude: {
     /** The Claude group's one state row in the model picker (§1) */
@@ -353,36 +353,32 @@ export const T = {
       failed: { title: "Couldn’t download Claude", note: "Check the connection, then click to try again" },
       folder: { title: "Not in folder chats yet", note: "Claude chats are text only for now. Start a chat without a folder to use Claude." },
     },
-    /** The sign-in card (§2) */
+    /** The sign-in card (§2): a button, the browser, back to the app; nothing to paste */
     signIn: {
       title: "Sign in to Claude",
       body: "Thoth uses your own Claude account. Sign in once in your browser.",
-      bodyInChat: "Until then this chat stays on Codex.",
-      waitingBody: "Finish signing in in your browser. This page updates by itself.",
+      waitingBody: "Finish signing in in your browser, then come back to Thoth.",
       button: "Sign in with browser",
       waiting: "Waiting for the browser…",
       cancel: "Cancel",
-      notNow: "Not now",
-      failed: "Sign-in didn’t finish. Try again.",
+      retry: "Try again",
+      failed: "Sign-in didn’t finish.",
+      /** Claude can't keep the login on this computer */
+      notKept: "Claude couldn’t save your sign-in on this Mac, so you’re not signed in.",
       placeholder: "Sign in to Claude to send",
       status: "Not signed in",
     },
-    /** When Claude closes (§3): fixed text, never the raw error */
+    /** When Claude closes (§3): fixed text, never the raw error. First version: the chat can't go on, so start a new one */
     closed: {
-      lost: { title: "Claude closed this chat", body: "Your next message starts Claude again and sends this chat’s text, so you can keep going here." },
-      stopfail: { title: "Claude didn’t stop in time", body: "Thoth closed it. The partial reply is kept. Your next message starts Claude again and sends this chat’s text." },
-      idle: { title: "Closed after 15 minutes without use", body: "Your next message starts Claude again and sends this chat’s text." },
-      full: { title: "3 Claude chats are already open", body: "Claude runs up to 3 chats at a time. One frees up after 15 minutes without use. Your message is still in the box." },
+      lost: { title: "Claude closed this chat", body: "Claude no longer remembers it. You can read it until you quit Thoth. Start a new chat to keep going." },
+      stopfail: { title: "Claude didn’t stop in time", body: "Thoth closed it, so Claude no longer remembers this chat. The partial reply is kept until you quit Thoth. Start a new chat to keep going." },
+      idle: { title: "Closed after 60 minutes without use", body: "Claude no longer remembers this chat. You can read it until you quit Thoth. Start a new chat to keep going." },
+      full: { title: "3 Claude chats are already open", body: "Claude runs up to 3 chats at a time. One frees up after 60 minutes without use. Your message is still in the box." },
     },
     emptyTitle: "Ask Claude anything",
     emptyTextOnly: "Claude replies with text only. It can’t run commands or read files on this Mac.",
-  },
-  /** Switching engine within a chat (§5) */
-  switch: {
-    line: (engine: string, model: string) => `Switched to ${engine} · ${model}`,
-    restarted: "Claude restarted · history resent",
-    by: (engine: string, model: string) => `${engine} · ${model}`,
-    usage: (engine: string) => `Your next message also sends this chat’s text to ${engine}, so it uses more of your ${engine} usage.`,
+    /** In place of `emptySaved`: the first version keeps no Claude chats */
+    notSaved: "Claude chats aren’t saved. They’re gone when you quit Thoth.",
   },
 } as const;
 

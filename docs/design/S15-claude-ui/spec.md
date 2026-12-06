@@ -1,5 +1,7 @@
 # S15 PR 4b-2: Claude text chats, screen spec
 
+> **First version (Lead, 2026-12-06): less than this spec.** Switching engine in a chat (§5) and the "Claude restarted" line come later (branch `feat/s15-claude-look-later`). The sign-in card (§2) is only in a new chat, with a fourth state when Claude can't keep the login on this Mac; there's nothing to paste. Until then a closed Claude chat says to start a new chat (New chat button), idle is **60 minutes**, and Claude chats aren't saved after the app quits. The words are in `copy/strings.ts`.
+
 Engineering Lead, 2026-12-06. These rules are fixed:
 - v1 is Claude **text chats only**: no folder, no tools, no permission cards.
 - Replies **stream**. There is no context data, so a Claude chat has **no context ring** and shows no context number.

@@ -1,11 +1,11 @@
 // S15: the display pieces of Claude chats (ClaudeLook.tsx, docs/design/S15-claude-ui/spec.md): words, roles, names and
-// buttons for each state. Sample model names only.
+// buttons for each state.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { T } from "../../copy/strings.ts";
 import { EngineIcon } from "../../ui/icons.tsx";
-import { ClaudeStateRow, ClosedCard, GroupLabel, ReplyBy, RestartLine, SignInCard, SwitchLine, UsageNote } from "./ClaudeLook.tsx";
+import { ClaudeEmpty, ClaudeStateRow, ClosedCard, GroupLabel, SignInCard } from "./ClaudeLook.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -41,79 +41,51 @@ describe("engine icon", () => {
   });
 });
 
-describe("lines in the chat", () => {
-  test("the switch line, the restart line and who answered say engine and model", async () => {
-    await show(<><SwitchLine engine="claude" model="sample-claude" /><RestartLine /><ReplyBy engine="codex" model="sample-codex" /></>);
-    const [sw, re] = $$("[role=separator]");
-    expect(sw.textContent).toBe("Switched to Claude · sample-claude");
-    expect(re.textContent).toBe("Claude restarted · history resent");
-    expect($(".by")!.textContent).toBe("Codex · sample-codex");
-    expect($(".by svg")!.getAttribute("aria-hidden")).toBe("true"); // the words say it
+describe("closed cards", () => {
+  test.each(["lost", "stopfail", "idle", "full"] as const)("%s: its fixed words, its role, and New chat unless 3 are open", async (why) => {
+    let news = 0;
+    await show(<ClosedCard why={why} onNewChat={() => news++} />);
+    const calm = why === "idle"; // nothing failed: no red line, no icon
+    expect($(".err")!.getAttribute("role")).toBe(calm ? "status" : "alert");
+    expect($(".err")!.classList.contains("calm")).toBe(calm);
+    expect($("h2 svg") === null).toBe(calm);
+    expect($("h2")!.textContent).toBe(T.claude.closed[why].title);
+    expect($("p")!.textContent).toBe(T.claude.closed[why].body);
+    expect($$("button").map((b) => b.textContent)).toEqual(why === "full" ? [] : [T.list.newChat]);
+    for (const b of $$("button")) await click(b);
+    expect(news).toBe(why === "full" ? 0 : 1);
   });
 
-  test("the usage note names the engine and is said once, politely", async () => {
-    await show(<UsageNote engine="claude" />);
-    expect($(".hint")!.textContent).toBe(T.switch.usage("Claude"));
-    expect($(".hint")!.getAttribute("aria-live")).toBe("polite");
+  test("the words say 60 minutes, and that a closed chat needs a new one (no promise to send the history)", () => {
+    const { lost, stopfail, idle, full } = T.claude.closed;
+    for (const c of [lost, stopfail, idle]) expect(c.body).toContain("Start a new chat");
+    expect(idle.title).toContain("60 minutes");
+    expect(full.body).toContain("60 minutes");
   });
 });
 
-describe("closed cards", () => {
-  test.each(["lost", "stopfail", "full"] as const)("%s is an alert with its fixed words and no button", async (why) => {
-    await show(<ClosedCard why={why} />);
-    expect($(".err")!.getAttribute("role")).toBe("alert");
-    expect($(".err")!.classList.contains("calm")).toBe(false);
-    expect($("h2")!.textContent).toBe(T.claude.closed[why].title);
-    expect($("p")!.textContent).toBe(T.claude.closed[why].body);
-    expect($("h2 svg")).not.toBeNull();
-    expect($("button")).toBeNull();
-  });
-
-  test("idle is calm: a status with no icon and no red line", async () => {
-    await show(<ClosedCard why="idle" />);
-    expect($(".err")!.getAttribute("role")).toBe("status");
-    expect($(".err")!.classList.contains("calm")).toBe(true);
-    expect($("h2 svg")).toBeNull();
-  });
+test("an empty Claude chat says text only, and not saved", async () => {
+  await show(<ClaudeEmpty />);
+  expect($$("p").map((p) => p.textContent)).toEqual([T.claude.emptyTextOnly, T.claude.notSaved]);
 });
 
 describe("sign-in card", () => {
-  const calls: string[] = [];
-  const card = (phase: "ready" | "waiting" | "failed", inChat: boolean) =>
-    <SignInCard phase={phase} inChat={inChat} onSignIn={() => calls.push("in")} onCancel={() => calls.push("cancel")} onNotNow={() => calls.push("not now")} />;
-  beforeEach(() => void calls.splice(0));
-  const buttons = () => $$("button").map((b) => b.textContent);
-
-  test("new chat, ready: one button that signs in", async () => {
-    await show(card("ready", false));
-    expect($("p")!.textContent).toBe(T.claude.signIn.body);
-    expect(buttons()).toEqual(["Sign in with browser"]);
-    await click($("button")!);
-    expect(calls).toEqual(["in"]);
-  });
-
-  test("in a chat with messages: it says the chat stays on Codex, and Not now calls back", async () => {
-    await show(card("ready", true));
-    expect($("p")!.textContent).toContain(T.claude.signIn.bodyInChat);
-    expect(buttons()).toEqual(["Sign in with browser", "Not now"]);
-    await click($$("button")[1]);
-    expect(calls).toEqual(["not now"]);
-  });
-
-  test("waiting: the sign-in button waits (aria-disabled, does nothing) and Cancel calls back", async () => {
-    await show(card("waiting", true));
-    expect($("p")!.textContent).toBe(T.claude.signIn.waitingBody);
-    expect(buttons()).toEqual(["Waiting for the browser…", "Cancel"]);
-    expect($$("button")[0].getAttribute("aria-disabled")).toBe("true");
-    await click($$("button")[0]);
-    await click($$("button")[1]);
-    expect(calls).toEqual(["cancel"]);
-  });
-
-  test("failed: the fixed line, never the CLI's own text, and the button again", async () => {
-    await show(card("failed", false));
-    expect($(".sign-err")!.textContent).toBe(T.claude.signIn.failed);
-    expect(buttons()).toEqual(["Sign in with browser"]);
+  const S = T.claude.signIn;
+  test.each([
+    ["ready", S.body, null, [S.button], ["in"]],
+    ["waiting", S.waitingBody, null, [S.waiting, S.cancel], ["cancel"]], // the waiting button does nothing
+    ["failed", S.body, S.failed, [S.retry], ["in"]],
+    ["notKept", S.body, S.notKept, [S.retry], ["in"]],
+  ] as const)("%s: its words and buttons, and nothing to paste into", async (phase, body, bad, names, does) => {
+    const calls: string[] = [];
+    await show(<SignInCard phase={phase} onSignIn={() => calls.push("in")} onCancel={() => calls.push("cancel")} />);
+    expect($("p")!.textContent).toBe(body);
+    expect($(".sign-err")?.textContent ?? null).toBe(bad);
+    expect($$("button").map((b) => b.textContent)).toEqual(names);
+    expect($("button")!.getAttribute("aria-disabled")).toBe(phase === "waiting" ? "true" : null);
+    for (const b of $$("button")) await click(b);
+    expect(calls).toEqual(does);
+    expect($("input, textarea")).toBeNull();
   });
 });
 

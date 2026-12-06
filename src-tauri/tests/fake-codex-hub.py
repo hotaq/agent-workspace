@@ -386,6 +386,8 @@ def handle(req):
         save()
         if "hush" in text_flags:
             return  # saved (with its turn, as Codex does before it answers), then no reply and no events
+        if mode == "slow_brief_ack" and "brief" in text_flags:
+            time.sleep(0.45)
         reply(req, {"turn": {"id": tr["id"], "status": "inProgress", "items": []}})
         send({"method": "turn/started", "params": {"threadId": tid, "turn": {"id": tr["id"], "status": "inProgress", "items": []}}})
         send({"method": "item/started", "params": {"threadId": tid, "turnId": tr["id"], "startedAtMs": 0, "item": {

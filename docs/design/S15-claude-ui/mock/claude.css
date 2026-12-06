@@ -1,9 +1,14 @@
 /* S15 Claude chats, mock only. Tokens only; everything else is the real app.css. */
 #root { height: 100vh; }
 .box { position: relative; }
-/* B (list label): the engine word in the row's end slot, Claude chats only */
-.row .end.eng { color: var(--ink-2); }
-/* the sign-in card's second button sits beside the first */
+/* the engine icon: list rows, reply labels, switch lines (own shapes, not company logos) */
+.eng { color: var(--ink-2); }
+/* the card's buttons side by side (not .acts: that class is the reply's hover row) */
 .err-acts { display: flex; flex-wrap: wrap; gap: var(--s2); }
 /* a step, not a failure (sign-in, idle close): the card without the red line */
 .err.calm { border-color: var(--edge); }
+/* the line where the chat changed engine */
+.switch { display: flex; align-items: center; gap: var(--s2); margin: 0 0 var(--gap-you); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.switch::before, .switch::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
+/* who answered: above each reply, only in a chat that has used both engines */
+.by { display: flex; align-items: center; gap: var(--s1); margin: 0 0 var(--s1); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }

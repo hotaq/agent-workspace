@@ -1,46 +1,37 @@
 # S15 PR 4b-2: Claude text chats, design
 
-Engineering Lead asked for this on 2026-12-06. The full rules for Dev are in `spec.md`. The mock is `mock/claude.html?s=<state>` and the screenshots are in `shots/`, at 1200 and 420 px. All names and text in them are samples.
+Engineering Lead asked for this on 2026-12-06. Round 2 adds the owner's three choices:
+- signing in with a browser button
+- an engine icon on every chat row
+- switching engine inside one chat
 
-What the design covers:
-1. The Claude group in the model picker: signed in, not signed in, downloading, and download failed.
-2. The sign-in card, with the login steps cut to one click.
-3. Four ways a chat can end, each with fixed words and never the raw error: context lost, Stop not confirmed, 3 chats already open, closed after 15 minutes idle.
-4. A label in the chat list saying which chats are Claude.
+The rules for Dev are in `spec.md`. The mock is `mock/claude.html?s=<state>`, and the shots are in `shots/` at 1200 and 420 px. All data in them is sample data.
 
-Some parts needed no new design:
-- Claude chats use the existing box, header, error card and menu.
-- Claude chats show no context ring and no folder row.
-- `mock/claude.css` adds only 3 small rules, and they use existing tokens.
+## What it covers
 
-## Choices for the owner (the recommended one is listed first)
+1. **The Claude group in the model picker:** signed in, not signed in, downloading, download failed, and not available in a Codex folder chat.
+   - Shots: `shots/menu-*.png`
+2. **Signing in:** one click on "Sign in with browser", from a new chat or from inside a Codex chat. The account lives in the app's own `CLAUDE_CONFIG_DIR`. This part needs Security review.
+   - Shots: `shots/signin-*.png`
+3. **Four chat endings,** each with fixed words and never the raw error: context lost, Stop not confirmed, 3 chats already open, and closed after 15 minutes idle.
+   - Shots: `lost`, `stopfail`, `full`, `idle`
+4. **An engine icon on every chat row:** code brackets for Codex, a speech bubble for Claude. Rows stay 32 px, and the screen reader says the engine.
+   - Shot: `shots/list-*.png`
+5. **Switching engine within a chat:**
+   - picking the other model works like any other pick
+   - a one-time note that sending the chat's text uses more usage (`switch-pick`)
+   - a "Switched to Claude · model" line in the chat
+   - an engine and model label on every reply once a chat has used both engines (`switched`)
 
-### 1. How to sign in
+Claude chats have no context ring and no folder row. The new CSS is a few small rules in `mock/claude.css`, using existing tokens only.
 
-| | A. A "Sign in with browser" button (recommended) | B. A command to paste into Terminal |
-|---|---|---|
-| Shot | `shots/signin-a-1200.png`, `shots/signin-wait-1200.png` | `shots/signin-b-1200.png` |
-| For the owner | One click. The browser opens, and the app updates by itself when sign-in is done. | They copy a long command into Terminal, then come back and click Try again. |
-| Why | Decisions row 91 and the S15 story say the app has its own config folder for each account and runs the CLI's own login. That folder isn't the `claude` in the owner's Terminal, so a plain `claude login` there wouldn't sign the app in. | The command has to carry the app's private folder and the path to its program. It's long and easy to get wrong (see the shot). |
-| Needs from Rust | Run the pinned CLI's `auth login` for the account, report done, failed or cancelled, and allow Cancel. | Nothing beyond today's "signed in or not" check. |
+## Choices made here (tell me if the owner wants otherwise)
 
-The brief from the Lead says "the machine's CLI login". The story and decisions row 91 say "the app's own config folder". These don't agree. The owner allowed the machine login for the probe only. **If the app has to use the machine's login, the steps are different, so please confirm this first.**
+- **Icon shapes are our own, not company logos.** Codex's mark and Claude's sunburst are trademarks, and on a 16 px row they would compete with our own brand. If the owner wants the real logos, that would need each company's brand rules checked first. **Recommendation: keep our own shapes.**
+- **The usage note shows once per install**, with no button, and goes away after the next send. Showing it on every switch would turn into noise.
+- **Reply labels show only in chats that used both engines.** Chats that use one engine look the same as today.
 
-### 2. Showing Claude chats in the chat list
+## For the Lead to decide (not done in this round)
 
-| | B. The word "Claude" at the end of Claude rows only (recommended) | A. No label |
-|---|---|---|
-| Shot | `shots/list-b-1200.png` | `shots/list-a-1200.png` |
-| Why | A Claude chat that has ended can't be continued, so it helps to see which chats are Claude before opening one. Codex rows stay clean because Codex is the default. It uses the existing end slot, where Working, Done and Failed already show. | Less on screen. The header status still says "Claude · Ready" once a chat is open. |
-
-### 3. Choosing a model from the other engine in a chat that already has messages
-
-A chat can't move from Codex to Claude, or the other way, partway through.
-- **A (recommended):** the other engine's models still show, each marked "New chat" on the right (`shots/menu-chat-1200.png`). Picking one opens a new chat on that model and brings along what's typed in the box.
-- **B:** the other engine's models are greyed out. It's simpler, but the owner can't tell why, and has to open a new chat first.
-
-## Later work (not v1)
-
-- The "3 already open" message has no button yet. A button to end the oldest Claude chat would end that chat's context, so it would need a confirm step and a way for Rust to close a session.
-- Reopening a chat that has ended doesn't resume it. When resume is proven, the "New chat" button can become "Continue".
-- The context ring stays hidden until there is real usage data.
+- **A Claude chat that ended:** now that switching works, could it go on instead of starting a new chat? The next message would send the chat's text again, the same way a switch does. Your brief says it should start a new chat, so the spec follows the brief, but this would be smoother if the owner agrees.
+- **"3 already open" has no button.** A button to end the oldest Claude chat would wipe that chat's context. It would need a confirmation and a way for Rust to close a session.

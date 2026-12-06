@@ -631,7 +631,7 @@ fn spawn_suspended_sandbox_exec() -> libc::pid_t {
     pid
 }
 
-// ---- the record ----
+// ---- the record (a view of the chat index: the file's own tests are in `store/tests.rs`) ----
 
 #[test]
 fn the_record_keeps_folder_chats_privately() {
@@ -645,88 +645,33 @@ fn the_record_keeps_folder_chats_privately() {
     assert_eq!(r.chats().unwrap().iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), [a, b]);
     assert_eq!(r.folder_of(b).unwrap(), Some(PathBuf::from("/elsewhere")));
     let mode = |p: &str| std::fs::metadata(root.0.join(p)).unwrap().permissions().mode() & 0o777;
-    assert_eq!((mode("data/folder-chats"), mode("data/folder-chats/record.json")), (0o700, 0o600));
+    assert_eq!((mode("data/chat-index"), mode("data/chat-index/chats.json")), (0o700, 0o600));
     r.remove(b).unwrap();
     assert_eq!(r.folder_of(b).unwrap(), None);
-    assert!(std::fs::read_dir(root.0.join("data/folder-chats")).unwrap().count() == 1, "no temp file left");
+    assert!(std::fs::read_dir(root.0.join("data/chat-index")).unwrap().count() == 1, "no temp file left");
     // the app data folder may not exist yet
     let fresh = FolderRecord::at(&root.0.join("new/data"));
     fresh.add(a, &root.project()).unwrap();
     assert_eq!(fresh.chats().unwrap().len(), 1);
 }
 
+/// A text chat is in the index too, but it is no folder chat: the record never lists it, finds it, or changes it
 #[test]
-fn an_unsafe_record_file_is_refused() {
-    let root = Root::new();
-    let file = root.0.join("data/folder-chats/record.json");
-    let r = FolderRecord::at(&root.0.join("data"));
-    assert!(r.chats().unwrap().is_empty()); // makes the private folder
-    std::fs::write(&file, "{\"version\": 1, \"chats\": []}").unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(matches!(r.chats(), Err(CodexError::UnsafeFolder(_))), "readable by others");
-    std::fs::remove_file(&file).unwrap();
-    std::fs::write(root.0.join("elsewhere.json"), "{\"version\": 1, \"chats\": []}").unwrap();
-    symlink(root.0.join("elsewhere.json"), &file).unwrap();
-    assert!(matches!(r.chats(), Err(CodexError::UnsafeFolder(_))), "a link");
-    std::fs::remove_file(&file).unwrap();
-    std::fs::write(&file, "not json").unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    assert!(r.chats().is_err() && r.add("01a23c62-33c1-7d61-99f5-20e3981d2012", Path::new("/x")).is_err(), "never overwritten");
-    // well-formed JSON that is not exactly what the app writes: refused whole, never rewritten without an entry
-    let good = r#"{"thread": "01a23c62-33c1-7d61-99f5-20e3981d2012", "folder": "/p"}"#;
-    for doc in [
-        format!(r#"{{"chats": [{good}]}}"#),
-        format!(r#"{{"version": 2, "chats": [{good}]}}"#),
-        format!(r#"{{"version": 1, "chats": [{good}, {{"thread": "not-an-id", "folder": "/p"}}]}}"#),
-        format!(r#"{{"version": 1, "chats": [{good}, {{"thread": "01a23c62-33c1-7d61-99f5-20e3981d2013", "folder": "relative"}}]}}"#),
-        format!(r#"{{"version": 1, "chats": [{good}, {{"thread": "01a23c62-33c1-7d61-99f5-20e3981d2013"}}]}}"#),
-    ] {
-        std::fs::write(&file, &doc).unwrap();
-        assert!(r.chats().is_err() && r.add("01a23c62-33c1-7d61-99f5-20e3981d2014", Path::new("/x")).is_err(), "{doc}");
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), doc, "left as it was");
-    }
-}
-
-#[test]
-fn the_record_stays_small_enough_to_read_back() {
+fn the_record_sees_only_folder_chats_of_the_index() {
     let root = Root::new();
     let r = FolderRecord::at(&root.0.join("data"));
-    let long = PathBuf::from(format!("/{}", "x".repeat(4000)));
-    let id = |n: usize| format!("01a23c62-33c1-7d61-99f5-{n:012x}");
-    let many: Vec<_> = (0..2_500).map(|n| RecordedChat { thread: id(n), folder: long.clone(), archived: false }).collect();
-    assert!(FolderRecord::doc(&many).len() > MAX_RECORD_BYTES);
-    assert!(r.chats().unwrap().is_empty()); // makes the private folder
-    r.write(&many[..1]).unwrap();
-    assert!(r.write(&many).is_err(), "a file that could not be read back is never written");
-    // adding trims the oldest instead
-    let file = root.0.join("data/folder-chats/record.json");
-    // the most entries that fit (every entry is the same size), so one more is too many
-    let per = FolderRecord::doc(&many[..2]).len() - FolderRecord::doc(&many[..1]).len();
-    let full = (MAX_RECORD_BYTES - (FolderRecord::doc(&many[..1]).len() - per)) / per;
-    assert!(FolderRecord::doc(&many[..full]).len() <= MAX_RECORD_BYTES && FolderRecord::doc(&many[..=full]).len() > MAX_RECORD_BYTES);
-    std::fs::write(&file, FolderRecord::doc(&many[..full])).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    r.add(&id(2_499), &long).unwrap();
-    let kept = r.chats().unwrap();
-    assert!(kept.len() < full && kept[0].0 == id(2_499), "the newest stays, the oldest went");
-    assert!(std::fs::metadata(root.0.join("data/folder-chats/record.json")).unwrap().len() <= MAX_RECORD_BYTES as u64);
-}
-
-#[test]
-fn the_record_folder_must_be_private() {
-    let root = Root::new();
-    let dir = root.0.join("data/folder-chats");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let r = FolderRecord::at(&root.0.join("data"));
-    assert!(matches!(r.chats(), Err(CodexError::UnsafeFolder(_))), "open to others");
-    std::fs::remove_dir(&dir).unwrap();
-    std::fs::create_dir_all(root.0.join("other")).unwrap();
-    std::fs::set_permissions(root.0.join("other"), std::fs::Permissions::from_mode(0o700)).unwrap();
-    symlink(root.0.join("other"), &dir).unwrap();
-    assert!(matches!(r.chats(), Err(CodexError::UnsafeFolder(_))), "a link");
-    assert!(r.add("01a23c62-33c1-7d61-99f5-20e3981d2012", Path::new("/x")).is_err());
-    assert_eq!(std::fs::read_dir(root.0.join("other")).unwrap().count(), 0, "nothing written through the link");
+    let (text, folder) = ("01a23c62-33c1-7d61-99f5-20e3981d2012", "01a23c62-33c1-7d61-99f5-20e3981d2013");
+    r.index().put(crate::store::Entry::codex_text(text)).unwrap();
+    r.add(folder, &root.project()).unwrap();
+    assert_eq!(r.chats().unwrap().len(), 1);
+    assert_eq!(r.owned().unwrap().len(), 1);
+    assert_eq!(r.location(text).unwrap(), None);
+    assert_eq!(r.folder_of(text).unwrap(), None);
+    assert_eq!(r.location(folder).unwrap(), Some((root.project(), false)));
+    r.change_after(folder, Some(true), || Ok(())).unwrap();
+    assert_eq!(r.chats().unwrap(), vec![]);
+    assert_eq!(r.location(folder).unwrap(), Some((root.project(), true)));
+    assert_eq!(r.index().all().unwrap().len(), 2, "the text chat stayed");
 }
 
 // ---- with the fake folder app-server (tests/fake-codex-folder.py) ----

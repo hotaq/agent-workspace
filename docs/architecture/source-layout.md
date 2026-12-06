@@ -70,6 +70,7 @@ codex/      mod.rs (errors, constants, ask) · turns · conversation · proc · 
 chat/       mod.rs (Chats, Entry, run/send/close) · payload · commands · library · pick · suggestions · tests
 workspace/  mod.rs (Workspace) · config · guard · activity · groups · record · folder · approvals · tests
 memory/     mod.rs · suggest
+store/      mod.rs (S15 PR 2: `ChatIndex`, the app's own index of its chats: engine + native session id; `workspace/record.rs` is a view of its folder chats) · tests
 testkit/    mod.rs
 engine/     mod.rs (S15 PR 1b: `Engine`, `Session`, `Capabilities`; Codex implements them in `codex/adapter.rs`), approval.rs (S15 PR 1d: typed `Request`, `Answer`, `Responder`; Codex's request JSON is read and answered in `codex/protocol.rs` only)
 ```

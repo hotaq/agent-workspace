@@ -128,6 +128,9 @@ pub struct Hub {
     pub(super) folder: PathBuf,
     /// Threads this hub started (they are the app's even before their first message is saved)
     pub(super) made: Mutex<std::collections::HashSet<String>>,
+    /// S15 PR 2: the app's chat index. The chats this hub makes or sees are put in it, and a chat in it needs no walk
+    /// through Codex's lists to be known as the app's. `None` in tests of the hub alone.
+    index: Option<Arc<crate::store::ChatIndex>>,
 }
 
 impl Hub {
@@ -135,7 +138,25 @@ impl Hub {
     pub fn open(program: &str, folder: &Path, timeout: Duration, handle: &StartHandle) -> Result<Self, CodexError> {
         let deadline = Instant::now() + timeout;
         let proc = Proc::open(program, folder, deadline, handle).map_err(|e| if handle.cancelled() { CodexError::Closed } else { e })?;
-        Ok(Self { proc: Arc::new(proc), folder: folder.to_owned(), made: Mutex::default() })
+        Ok(Self { proc: Arc::new(proc), folder: folder.to_owned(), made: Mutex::default(), index: None })
+    }
+
+    /// This hub keeps the app's chat index up to date and asks it first (S15 PR 2)
+    pub fn with_index(mut self, index: Arc<crate::store::ChatIndex>) -> Self {
+        self.index = Some(index);
+        self
+    }
+
+    /// Chats of the app's folder that Codex listed: each is the app's, so each is put in the index. The index is a
+    /// cache of what Codex already said, so a failure here (an index file that is refused, a full disk) changes nothing
+    /// for the chat: it is asked about in Codex's lists as before.
+    fn note(&self, chats: impl Iterator<Item = (String, bool)>) {
+        if let Some(index) = &self.index {
+            let seen: Vec<_> = chats.map(|(chat, archived)| crate::store::Entry { archived, ..crate::store::Entry::codex_text(&chat) }).collect();
+            if !seen.is_empty() {
+                let _ = index.observe(&seen);
+            }
+        }
     }
 
     /// False once the process has gone
@@ -158,6 +179,7 @@ impl Hub {
     pub fn new_chat_in(&self, turns: Arc<Turns>, timeout: Duration, notes: &str) -> Result<Conversation, CodexError> {
         let chat = Conversation::new_thread(&self.proc, &self.folder, false, Instant::now() + timeout, turns, notes)?;
         self.made.lock().unwrap().insert(chat.thread_id.clone());
+        self.note(std::iter::once((chat.thread_id.clone(), false)));
         Ok(chat)
     }
 
@@ -213,7 +235,10 @@ impl Hub {
                     .flat_map(str::lines).map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_owned();
                 Some(ChatInfo { chat: id.into(), title, created_at: t["createdAt"].as_i64().unwrap_or(0), updated_at: t["updatedAt"].as_i64().unwrap_or(0) })
             })
-            .collect();
+            .collect::<Vec<ChatInfo>>();
+        if folder == self.folder {
+            self.note(chats.iter().map(|c| (c.chat.clone(), archived))); // the app's text chats, as Codex lists them
+        }
         Ok((chats, page["nextCursor"].as_str().map(str::to_owned)))
     }
 
@@ -231,7 +256,21 @@ impl Hub {
         if self.made.lock().unwrap().contains(id) {
             return Ok(true);
         }
-        self.lists(&self.folder, id, false, deadline)
+        // in the index as a text chat: the app's, with no walk through Codex's lists (a chat gets there only when this
+        // app made it or Codex listed it in the app's folder)
+        if let Some(index) = &self.index
+            && let Ok(Some(entry)) = index.get(id)
+            && entry.engine == crate::engine::EngineId::Codex
+            && entry.folder.is_none()
+            && !entry.archived // an archived chat is asked about in Codex's lists: Codex says what is active now
+        {
+            return Ok(true);
+        }
+        let listed = self.lists(&self.folder, id, false, deadline)?;
+        if listed {
+            self.note(std::iter::once((id.to_owned(), false)));
+        }
+        Ok(listed)
     }
 
     pub(crate) fn lists(&self, folder: &Path, id: &str, archived: bool, deadline: Instant) -> Result<bool, CodexError> {

@@ -162,8 +162,8 @@ fn manage_folder_uses_its_open_process_and_keeps_record_on_rpc_failure() {
     let new = t.call("chat_new", json!({ "folder": t.project() })).unwrap();
     let chat = new["chat"].as_str().unwrap();
     t.call("chat_send", json!({ "chat": chat, "text": "hello" })).unwrap();
-    let data = t.data.join("data/folder-chats");
-    let record = data.join("record.json");
+    let data = t.data.join("data/chat-index");
+    let record = data.join("chats.json");
     let original = std::fs::read(&record).unwrap();
     assert_eq!(t.call("chat_archive", json!({ "chat": chat })).unwrap_err()["kind"], "rpc");
     assert_eq!(std::fs::read(&record).unwrap(), original);
@@ -233,7 +233,7 @@ fn manage_text_chats_even_with_a_corrupt_folder_record() {
     let t = TestApp::folder(&hub.program(), &folder.program(), SHORT);
     let state = t.app.state::<Arc<Chats>>();
     state.workspace().unwrap().record().chats().unwrap();
-    let record = t.data.join("data/folder-chats/record.json");
+    let record = t.data.join("data/chat-index/chats.json");
     std::fs::write(&record, "broken").unwrap();
     std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o600)).unwrap();
     t.call("chat_rename", json!({ "chat": hub_seed_id(0), "name": "Still ours" })).unwrap();
@@ -2360,4 +2360,110 @@ fn a_turn_reports_typed_events_text_pieces_then_the_context_it_used_and_nothing_
     assert_eq!(usage, [crate::codex::ContextUse { used: 12_500, window: Some(475_000) }], "the turn's own context, once");
     assert_eq!(other, 0, "a text chat has no activity, file change or request");
     assert_eq!(order.first(), Some(&"text"), "the answer starts before the context is known: {order:?}");
+}
+
+// ---- S15 PR 2: the app's chat index ----
+
+fn index_of(t: &TestApp) -> Arc<crate::store::ChatIndex> {
+    t.app.state::<Arc<Chats>>().index.clone()
+}
+
+fn walks(fake: &HubFake) -> usize {
+    fake.methods().iter().filter(|m| *m == "thread/list").count()
+}
+
+#[test]
+fn the_index_learns_the_chats_the_app_makes_and_lists_and_then_needs_no_walk_through_codex() {
+    use crate::engine::EngineId;
+    use crate::store::Entry;
+    let fake = HubFake::new("ok", (3, 1), &[]); // 3 chats of the app, 1 of a CLI project elsewhere
+    let t = TestApp::new(&fake.program());
+    let index = index_of(&t);
+    let created = t.new_chat();
+    assert_eq!(index.get(&created).unwrap(), Some(Entry::codex_text(&created)), "a new chat is in the index before its first message");
+    assert_eq!(index.get(&created).unwrap().unwrap().engine, EngineId::Codex);
+    let seeds: Vec<String> = (0..3).map(hub_seed_id).collect();
+    assert!(index.get(&seeds[0]).unwrap().is_none(), "not seen yet");
+    let listed: Vec<_> = t.call("chat_list", json!({})).unwrap()["chats"].as_array().unwrap().iter().map(|c| c["chat"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(listed.len(), 3, "the screen's list is the same as before");
+    for s in &seeds {
+        assert_eq!(index.get(s).unwrap(), Some(Entry::codex_text(s)), "every chat the list showed");
+    }
+    assert!(index.get(&hub_seed_id(3)).unwrap().is_none(), "a thread of a CLI project is not the app's");
+    // the next run of the app (a new hub; nothing in memory): who is the app's is answered by the index
+    t.call("chat_close", json!({})).unwrap();
+    let before = walks(&fake);
+    t.call("chat_rename", json!({ "chat": seeds[1], "name": "Kept" })).unwrap();
+    assert_eq!(t.call("chat_open", json!({ "chat": seeds[0] })).unwrap()["loaded"], false);
+    t.call("chat_archive", json!({ "chat": seeds[1] })).unwrap();
+    assert!(index.get(&seeds[1]).unwrap().unwrap().archived, "archived in Codex, and in the index");
+    t.call("chat_delete", json!({ "chat": seeds[2] })).unwrap();
+    assert!(fake.store()[&seeds[2]].is_null() && index.get(&seeds[2]).unwrap().is_none(), "deleted in Codex, and forgotten by the index");
+    assert_eq!(walks(&fake), before, "no thread/list: the index knew these chats");
+    // and a chat that is not in it is still asked about in Codex's lists, and refused
+    assert_eq!(t.call("chat_rename", json!({ "chat": hub_seed_id(3), "name": "x" })).unwrap_err()["kind"], "not_ours");
+    assert!(walks(&fake) > before && index.get(&hub_seed_id(3)).unwrap().is_none());
+    // an archived chat is not "open-able" because the index knows it: Codex's active list decides
+    assert_eq!(t.call("chat_open", json!({ "chat": seeds[1] })).unwrap_err()["kind"], "not_ours");
+    t.call("chat_unarchive", json!({ "chat": seeds[1] })).unwrap();
+    assert!(!index.get(&seeds[1]).unwrap().unwrap().archived);
+}
+
+#[test]
+fn chats_that_existed_before_the_index_move_in_without_losing_any() {
+    use crate::store::Entry;
+    let hub = HubFake::new("ok", (2, 0), &[]);
+    let folder = crate::testkit::FolderFake::new("ok");
+    let t = TestApp::folder(&hub.program(), &folder.program(), SHORT);
+    let (work, text) = (hub_seed_id(0), hub_seed_id(1));
+    t.call("chat_list", json!({})).unwrap(); // seeds the fake's store ...
+    t.call("chat_close", json!({})).unwrap(); // ... which the next hub loads
+    let index = index_of(&t);
+    std::fs::remove_dir_all(t.data.join("data/chat-index")).unwrap(); // what the list taught the index is not "before the index"
+    let mut store = hub.store();
+    store[&work]["cwd"] = json!(t.project());
+    hub.set_store(&store);
+    // what the last version left: the S10 record, and no index
+    let old = t.data.join("data/folder-chats");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::set_permissions(&old, <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700)).unwrap();
+    let record = format!(r#"{{"version": 1, "chats": [{{"thread": "{work}", "folder": "{}"}}]}}"#, t.project().display());
+    std::fs::write(old.join("record.json"), &record).unwrap();
+    std::fs::set_permissions(old.join("record.json"), <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o600)).unwrap();
+    assert!(!t.data.join("data/chat-index").exists());
+    // the folder chat is still listed and owned, now through the index
+    let rows = t.call("chat_folders", json!({})).unwrap()["chats"].as_array().unwrap().clone();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0]["chat"].as_str().unwrap(), rows[0]["folder"].as_str().unwrap()), (work.as_str(), t.project().to_str().unwrap()));
+    assert_eq!(index.get(&work).unwrap(), Some(Entry::codex_folder(&work, &t.project())));
+    // the text chats come in as the list shows them: none is lost, none is made up
+    let titles = t.call("chat_list", json!({})).unwrap()["chats"].as_array().unwrap().len();
+    assert_eq!(titles, 1, "the work chat is a folder chat, not in the text list");
+    assert_eq!(index.get(&text).unwrap(), Some(Entry::codex_text(&text)));
+    assert_eq!(index.all().unwrap().len(), 2);
+    assert_eq!(std::fs::read_to_string(old.join("record.json")).unwrap(), record, "the old record is never changed");
+    // a second run of the app (a new index over the same folder) finds both without Codex
+    let again = crate::store::ChatIndex::at(&t.data.join("data"));
+    assert_eq!(again.all().unwrap(), index.all().unwrap());
+}
+
+#[test]
+fn a_broken_index_file_never_stops_text_chats_and_is_never_overwritten() {
+    use std::os::unix::fs::PermissionsExt;
+    let fake = HubFake::new("ok", (2, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let index = t.data.join("chat-index");
+    std::fs::create_dir_all(&index).unwrap();
+    std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let file = index.join("chats.json");
+    std::fs::write(&file, r#"{"version": 1, "chats": [{"chat"#).unwrap(); // cut short, as a half-written file would be
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let chat = t.new_chat();
+    assert_eq!(t.call("chat_send", json!({ "chat": chat, "text": "hi" })).unwrap()["turn"], 1);
+    assert_eq!(t.call("chat_list", json!({})).unwrap()["chats"].as_array().unwrap().len(), 3);
+    t.call("chat_rename", json!({ "chat": hub_seed_id(0), "name": "Still ours" })).unwrap();
+    t.call("chat_archive", json!({ "chat": hub_seed_id(0) })).unwrap();
+    t.call("chat_delete", json!({ "chat": hub_seed_id(1) })).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"version": 1, "chats": [{"chat"#, "left as it was");
+    assert_eq!(std::fs::read_dir(&index).unwrap().count(), 1, "no temp file");
 }

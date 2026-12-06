@@ -25,6 +25,26 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineId {
     Codex,
+    /// Not an engine yet: the chat index (S15 PR 2) can already say a chat belongs to it
+    Claude,
+}
+
+impl EngineId {
+    /// The name the chat index writes
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "codex" => Some(Self::Codex),
+            "claude" => Some(Self::Claude),
+            _ => None,
+        }
+    }
 }
 
 /// What a message that arrives in a running turn does

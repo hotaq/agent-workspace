@@ -305,12 +305,22 @@ impl Chats {
             attempted.set(true);
             request(method, params).map(drop)
         };
+        let text_chat = location.is_none(); // not a folder chat: its place in the index follows Codex's answer
         let result = match (record, location, &action) {
             (Some(record), Some(_), ChatCommand::Archive) => record.change_after(&thread, Some(true), mutate),
             (Some(record), Some(_), ChatCommand::Unarchive) => record.change_after(&thread, Some(false), mutate),
             (Some(record), Some(_), ChatCommand::Delete { .. }) => record.change_after(&thread, None, mutate),
             _ => mutate(),
         };
+        if text_chat && result.is_ok() {
+            // the index is a cache of what Codex now says: a failure here changes nothing for the chat
+            let _ = match &action {
+                ChatCommand::Archive => self.index.set_archived(&thread, true),
+                ChatCommand::Unarchive => self.index.set_archived(&thread, false),
+                ChatCommand::Delete { .. } => self.index.remove(&thread),
+                ChatCommand::Rename(_) => Ok(()),
+            };
+        }
         if attempted.get() && matches!(action, ChatCommand::Archive | ChatCommand::Delete { .. }) {
             let removed = result.is_ok() || result == Err(CodexError::RecordUpdate);
             if removed {

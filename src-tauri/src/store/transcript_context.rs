@@ -9,31 +9,36 @@ pub struct Message {
 }
 
 pub fn context(messages: &[Message], max_bytes: usize) -> Result<String, ()> {
-    const NOTICE: &str = "[Earlier messages truncated]\n";
     let render = |m: &Message| format!("{}: {}\n", match m.role { Role::User => "User", Role::Assistant => "Assistant" }, m.text);
-    let mut selected = Vec::new();
-    let mut size = 0;
-    for m in messages.iter().rev() {
-        let item = render(m);
-        if size + item.len() > max_bytes { break; }
-        size += item.len();
-        selected.push(item);
+    let rendered: Vec<String> = messages.iter().map(render).collect();
+    if rendered.iter().map(String::len).sum::<usize>() <= max_bytes {
+        return Ok(rendered.concat());
     }
-    let truncated = selected.len() < messages.len();
-    if truncated {
-        if NOTICE.len() > max_bytes { return Err(()); }
-        while size + NOTICE.len() > max_bytes {
-            size -= selected.pop().ok_or(())?.len();
+    let notice = |count| format!("[{count} message omitted]\n");
+    let reserve = notice(messages.len()).len();
+    if reserve > max_bytes { return Err(()); }
+    let mut order = Vec::new();
+    for index in [messages.iter().rposition(|m| m.role == Role::User), messages.iter().rposition(|m| m.role == Role::Assistant), messages.iter().position(|m| m.role == Role::User)].into_iter().flatten().chain((0..messages.len()).rev()) {
+        if !order.contains(&index) { order.push(index); }
+    }
+    let mut selected = Vec::new();
+    let mut size = reserve;
+    for index in order {
+        if rendered[index].len() <= max_bytes - size {
+            size += rendered[index].len();
+            selected.push(index);
         }
     }
-    let mut result = String::new();
-    if truncated { result.push_str(NOTICE); }
-    for item in selected.iter().rev() { result.push_str(item); }
-    Ok(result)
+    selected.sort_unstable();
+    let mut text = notice(messages.len() - selected.len());
+    for index in selected { text.push_str(&rendered[index]); }
+    Ok(text)
 }
 
-pub fn history_budget(window_tokens: Option<usize>) -> usize {
-    (window_tokens.unwrap_or(32_000) / 2).saturating_mul(2).min(1 << 20)
+pub fn history_budget(configured: usize, window: Option<usize>, used: usize, prompt: usize, reserve: usize) -> usize {
+    let cap = configured.clamp(1_000, 64_000).saturating_mul(4).min(65_536);
+    let remaining = window.unwrap_or(128_000).saturating_sub(used).saturating_sub(prompt).saturating_sub(reserve);
+    cap.min(remaining)
 }
 
 pub fn unseen(messages: &[Message], live_cursor: Option<usize>, max_bytes: usize) -> Result<String, ()> {
@@ -44,22 +49,21 @@ pub fn unseen(messages: &[Message], live_cursor: Option<usize>, max_bytes: usize
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn msg(role: Role, text: &str) -> Message { Message { role, text: text.into() } }
 
     #[test]
-    fn retains_newest_complete_messages_and_marks_truncation() {
-        let messages = [Message { role: Role::User, text: "old ".repeat(40) }, Message { role: Role::Assistant, text: "ใหม่ /tmp/a".into() }];
-        let full = context(&messages, 1024).unwrap();
-        assert!(full.contains("old") && full.contains("ใหม่ /tmp/a"));
-        let limited = context(&messages, full.len() - 1).unwrap();
-        assert!(!limited.contains("old"));
-        assert!(limited.contains("ใหม่ /tmp/a"));
-        assert!(limited.contains("truncated"));
-        assert!(limited.len() < full.len());
+    fn priority_keeps_first_user_and_latest_user_and_assistant() {
+        let messages = [msg(Role::User, "first question"), msg(Role::Assistant, &"older ".repeat(30)), msg(Role::User, "recent question"), msg(Role::Assistant, "recent answer")];
+        let text = context(&messages, 110).unwrap();
+        assert!(text.contains("first question") && text.contains("recent question") && text.contains("recent answer"));
+        assert!(!text.contains("older older"));
+        assert!(text.contains("1 message omitted"));
+        assert!(text.len() <= 110);
     }
 
     #[test]
     fn live_session_gets_only_unseen_messages_and_dead_session_gets_all() {
-        let messages = [Message { role: Role::User, text: "first".into() }, Message { role: Role::Assistant, text: "second".into() }];
+        let messages = [msg(Role::User, "first"), msg(Role::Assistant, "second")];
         let live = unseen(&messages, Some(1), 1024).unwrap();
         assert!(!live.contains("first") && live.contains("second"));
         assert!(unseen(&messages, None, 1024).unwrap().contains("first"));
@@ -67,13 +71,12 @@ mod tests {
     }
 
     #[test]
-    fn budget_reserves_half_and_caps_size() {
-        assert_eq!(history_budget(None), 32_000);
-        assert_eq!(history_budget(Some(200_000)), 200_000);
-        assert_eq!(history_budget(Some(1)), 0);
-        assert_eq!(history_budget(Some(32_001)), 32_000);
-        assert_eq!(history_budget(Some(1 << 20)), 1 << 20);
-        assert_eq!(history_budget(Some(2_000_000)), 1 << 20);
-        assert_eq!(history_budget(Some(usize::MAX)), 1 << 20);
+    fn budget_reserves_remaining_window_and_caps_preferences() {
+        assert_eq!(history_budget(16_000, None, 0, 0, 0), 64_000);
+        assert_eq!(history_budget(1_000, Some(10_000), 2_000, 1_000, 500), 4_000);
+        assert_eq!(history_budget(64_000, Some(10_000), 2_000, 1_000, 500), 6_500);
+        assert_eq!(history_budget(16_000, Some(2_000), 2_000, 1, 1), 0);
+        assert_eq!(history_budget(999, None, 0, 0, 0), 4_000);
+        assert_eq!(history_budget(usize::MAX, None, 0, 0, 0), 65_536);
     }
 }

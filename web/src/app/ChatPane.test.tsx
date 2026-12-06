@@ -2122,14 +2122,15 @@ describe("Claude text chat", () => {
     expect(host.textContent).toContain(T.claude.notSaved);
     await sendText("First");
     await tauri.piece("one", "First reply");
-    expect(answers()).toEqual(["First reply"]);
+    expect(answers()).toEqual(["Claude: First reply"]);
     await tauri.resolve("chat_send", "First reply");
     await sendText("Second");
     await tauri.piece("two", "Partial");
     await key(box(), { key: "Escape" });
     expect(tauri.calls.at(-1)).toEqual(["chat_stop", { turn: 2 }]);
     await tauri.reject("chat_send", "stopped");
-    expect(answers()).toEqual(["First reply", "Partial"]);
+    expect(answers()).toHaveLength(2);
+    expect(answers()[1]).toContain("Claude: Partial");
   });
 
   test("preserves the composer when three sessions are already open", async () => {

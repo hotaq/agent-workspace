@@ -1163,7 +1163,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
         ) : (
           <div className="col">
             {turns.map((t, i) => (
-              <TurnView key={t.id} turn={t} latest={i === turns.length - 1} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} folder={folderName} folderPath={folder} focusCard={focusCard} onAnswer={onAnswer}
+              <TurnView key={t.id} claude={claudeModel !== null} turn={t} latest={i === turns.length - 1} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} folder={folderName} folderPath={folder} focusCard={focusCard} onAnswer={onAnswer}
                 sug={top !== undefined && t.rustTurn === top.turn ? top : undefined} sugMore={top !== undefined && t.rustTurn === top.turn ? sugs.length - 1 : 0}
                 sugFocus={top !== undefined && t.rustTurn === top.turn && focusCard && follow}
                 sugLines={t.rustTurn === undefined ? NONE : linesOf.get(t.rustTurn) ?? NONE} onSaveSuggestion={onSaveSuggestion} onEndSuggestion={onEndSuggestion} />
@@ -1265,7 +1265,7 @@ const NONE: never[] = [];
 
 /** One turn. Memoized: a piece re-renders only the running turn, not the whole list. */
 
-const TurnView = memo(function TurnView({ turn: t, latest, now, canAct, onAct, onOpen, folder = "", folderPath = null, focusCard = false, onAnswer, sug, sugMore = 0, sugFocus = false, sugLines = NONE, onSaveSuggestion, onEndSuggestion }: { turn: Turn; latest: boolean; now: number; canAct: boolean; onAct: (t: Turn) => void; onOpen: (url: string) => void; folder?: string; folderPath?: string | null; focusCard?: boolean; onAnswer?: (id: number, c: Card, how: CardAnswerHow) => void; sug?: Suggestion; sugMore?: number; sugFocus?: boolean; sugLines?: SugLine[]; onSaveSuggestion?: (p: Suggestion, text?: string) => Promise<unknown>; onEndSuggestion?: (p: Suggestion, how: SuggestionEnd) => void }) {
+const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, canAct, onAct, onOpen, folder = "", folderPath = null, focusCard = false, onAnswer, sug, sugMore = 0, sugFocus = false, sugLines = NONE, onSaveSuggestion, onEndSuggestion }: { turn: Turn; claude?: boolean; latest: boolean; now: number; canAct: boolean; onAct: (t: Turn) => void; onOpen: (url: string) => void; folder?: string; folderPath?: string | null; focusCard?: boolean; onAnswer?: (id: number, c: Card, how: CardAnswerHow) => void; sug?: Suggestion; sugMore?: number; sugFocus?: boolean; sugLines?: SugLine[]; onSaveSuggestion?: (p: Suggestion, text?: string) => Promise<unknown>; onEndSuggestion?: (p: Suggestion, how: SuggestionEnd) => void }) {
   const streaming = t.state === "stream";
   const text = answerText(t.segs); // the reply actions copy Codex's text only, not your steers
   const actions = (t.state === "done" || t.state === "stopped") && text !== "";
@@ -1304,7 +1304,7 @@ const TurnView = memo(function TurnView({ turn: t, latest, now, canAct, onAct, o
       {/* a reply: the answer, then its icons once it is finished (S9; .latest keeps them shown on the last one) */}
       <div className={latest ? "reply latest" : "reply"}>
         <div className="codex">
-          <span className="sr">Codex: </span>
+          <span className="sr">{claude ? T.engine.claude : T.engine.codex}: </span>
           {/* S10: the steps and the card come before the text (mock A) */}
           {t.rows && <Steps rows={t.rows} folder={folderPath} />}
           {card && <AskCard key={card.nonce} view={cardView(card, folder)} more={t.cards!.length - 1} focus={focusCard} onAnswer={(how) => onAnswer?.(t.id, card, how)} />}

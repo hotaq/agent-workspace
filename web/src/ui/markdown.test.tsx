@@ -358,8 +358,9 @@ describe("style and source rules", () => {
   });
 
   test("no file in web/src builds HTML from a string; the mono font is a token", () => {
-    const files = readdirSync("web/src", { recursive: true, encoding: "utf8" }).filter((f) => /\.tsx?$/.test(f) && !f.includes(".test.") && !f.startsWith("lib/test/"));
+    const files = readdirSync("web/src", { recursive: true, encoding: "utf8" }).filter((f) => /\.tsx?$/.test(f) && !f.includes(".test.") && f !== "lib/test/chat-harness.tsx" && f !== "lib/test/chat-search-seeded-kit.tsx");
     expect(files).toContain("ui/markdown.tsx");
+    expect(files).toContain("lib/test/chat-schedule.ts");
     expect(files.length).toBeGreaterThan(10);
     for (const f of files) {
       expect(readFileSync(`web/src/${f}`, "utf8"), f).not.toMatch(/dangerouslySetInnerHTML|innerHTML|outerHTML|insertAdjacentHTML|document\.write|marked\.parse|\bparse\(/);

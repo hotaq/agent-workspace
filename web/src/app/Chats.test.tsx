@@ -1,5 +1,5 @@
 // S8 and S9 web tests: the chat list, the drawer, marks, the cap, search. The seeded tests are in chats.s8seeded and
-// chats.s9seeded-a / -b (run side by side); the harness is chats.test.kit.tsx (test code: the source checks skip it).
+// chat-search-seeded-a / -b run side by side; their test harness is lib/test/chat-harness.tsx.
 // A fake Tauri stands in for Rust; never real Codex.
 import { readFileSync } from "node:fs";
 import { act } from "react";

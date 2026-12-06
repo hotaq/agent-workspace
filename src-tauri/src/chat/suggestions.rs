@@ -1,0 +1,78 @@
+//! Notes Codex proposes (S11): offering a card, saving it, dismissing it.
+
+use super::*;
+
+impl Chats {
+    /// The turn's answer as shown and the notes it proposes. A complete block that ends any part is hidden, as live
+    /// and in history (Engineering Lead's ruling, #93); only the last part's notes are offered (Tester #93).
+    pub(super) fn split_answer(parts: Vec<String>) -> (Vec<String>, Vec<String>) {
+        let last = parts.len().saturating_sub(1);
+        let mut notes = vec![];
+        let parts = parts
+            .into_iter()
+            .enumerate()
+            .map(|(i, part)| {
+                let (shown, proposed) = crate::memory::suggest::split(&part);
+                if i == last {
+                    notes = proposed;
+                }
+                shown
+            })
+            .collect();
+        (parts, notes)
+    }
+
+    /// Opens `notes` in `entry`, each under a new one-use id, and emits each through `emit`, all under the chat's
+    /// suggestions lock: none if an expiry came since the turn began (`since`, from [`Entry::expiries`]), and an
+    /// expiry never falls between a note being opened and its event. Without a store none is offered.
+    pub(super) fn offer(&self, entry: &Entry, since: u64, chat: &str, turn: u64, notes: Vec<String>, mut emit: impl FnMut(SuggestionPayload)) {
+        if self.memory.is_none() || notes.is_empty() {
+            return;
+        }
+        let folder = entry.folder.as_ref().map(|(path, _)| crate::memory::folder_name(path));
+        let mut open = entry.suggestions.lock().unwrap();
+        if open.expiries != since {
+            return; // stopped, released, archived, deleted or closed while it ran
+        }
+        for text in notes.into_iter().take(crate::memory::suggest::MAX_PER_TURN) {
+            let Some(id) = crate::workspace::approvals::nonce() else { continue }; // no random bits from the system: no card
+            open.list.push(Suggested { id: id.clone(), text: text.clone() });
+            emit(SuggestionPayload { chat: chat.to_owned(), turn, suggestion_id: id, text, folder: folder.clone() });
+        }
+        let extra = open.list.len().saturating_sub(MAX_OPEN_SUGGESTIONS);
+        open.list.drain(..extra);
+    }
+
+    /// Accept (`text`: none) or Edit → Save note of open suggestion `id` in `chat`, into the chat's own scope
+    pub(super) fn save_suggestion(&self, chat: &str, id: &str, text: Option<&str>) -> Result<Note, ErrorPayload> {
+        let memory = self.memory().ok_or_else(crate::memory::unavailable)?;
+        let entry = self.entry(chat).ok_or_else(suggestion_gone)?;
+        // held while it saves: the same id saved twice at once saves once
+        let mut open = entry.suggestions.lock().unwrap();
+        let at = open.list.iter().position(|s| s.id == id).ok_or_else(suggestion_gone)?;
+        // (b) the scope lock: from the chat's own record; a folder chat's folder must still pass rule 3
+        let scope = match &entry.folder {
+            None => Scope::All,
+            Some((path, _)) => {
+                let refused = |why| ErrorPayload::from(&CodexError::FolderRefused(why));
+                let real = self.workspace().map_err(|e| ErrorPayload::from(&e))?.guard().folder(path).map_err(refused)?;
+                if real != *path {
+                    return Err(refused(crate::workspace::folder::FolderRefusal::CannotCheck)); // moved or replaced since the chat began
+                }
+                Scope::Folder(real)
+            }
+        };
+        // (c) M2 + M3 again, on the text as it will be saved
+        let note = memory.add(&scope, text.unwrap_or(&open.list[at].text)).map_err(|e| crate::memory::payload(&e))?;
+        open.list.remove(at);
+        Ok(note)
+    }
+
+    pub(super) fn dismiss_suggestion(&self, chat: &str, id: &str) -> Result<(), ErrorPayload> {
+        let entry = self.entry(chat).ok_or_else(suggestion_gone)?;
+        let mut open = entry.suggestions.lock().unwrap();
+        let at = open.list.iter().position(|s| s.id == id).ok_or_else(suggestion_gone)?;
+        open.list.remove(at);
+        Ok(())
+    }
+}

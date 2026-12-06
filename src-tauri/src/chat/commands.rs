@@ -1,0 +1,287 @@
+//! The Tauri commands the screen calls (`chat_*`, `models_list`, `memory_suggestion_*`) and the event emitters they use.
+
+use super::*;
+
+pub(super) enum ChatCommand {
+    Rename(String),
+    Archive,
+    Unarchive,
+    Delete { archived: bool },
+}
+
+impl ChatCommand {
+    pub(super) fn archived(&self) -> bool {
+        matches!(self, Self::Unarchive | Self::Delete { archived: true })
+    }
+
+    pub(super) fn rpc(&self, thread: &str) -> (&'static str, Value) {
+        let key = json!({ "threadId": thread });
+        match self {
+            Self::Rename(name) => ("thread/name/set", json!({ "threadId": thread, "name": name })),
+            Self::Archive => ("thread/archive", key),
+            Self::Unarchive => ("thread/unarchive", key),
+            Self::Delete { .. } => ("thread/delete", key),
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn memory_suggestion_save(state: State<'_, Arc<Chats>>, chat: String, suggestion_id: String, text: Option<String>) -> Result<Note, ErrorPayload> {
+    let chats = chats(&state);
+    work(move || chats.save_suggestion(&chat, &suggestion_id, text.as_deref())).await
+}
+
+#[tauri::command]
+pub fn memory_suggestion_dismiss(state: State<'_, Arc<Chats>>, chat: String, suggestion_id: String) -> Result<(), ErrorPayload> {
+    chats(&state).dismiss_suggestion(&chat, &suggestion_id)
+}
+
+/// Runs blocking work on a worker thread
+pub(super) async fn work<T: Send + 'static>(f: impl FnOnce() -> Result<T, ErrorPayload> + Send + 'static) -> Result<T, ErrorPayload> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|_| worker_failed())?
+}
+
+pub(super) fn chats(state: &State<'_, Arc<Chats>>) -> Arc<Chats> {
+    state.inner().clone()
+}
+
+/// Emits a card that closed without an answer (`chat://approval-closed`)
+pub(super) fn closed_emitter<R: Runtime>(app: &AppHandle<R>) -> impl Fn(ClosedPayload) + Send + Sync + 'static {
+    let app = app.clone();
+    move |payload| drop(app.emit(APPROVAL_CLOSED, payload))
+}
+
+#[tauri::command]
+pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>) -> Result<NewChat, ErrorPayload> {
+    let chats = chats(&state);
+    let since = chats.epoch();
+    work(move || {
+        // `last`: the folder of the newest folder chat, if it still passes rule 3; else a text-only chat (S10 default)
+        let folder = folder.map(PathBuf::from).or_else(|| last.unwrap_or(false).then(|| chats.last_folder()).flatten());
+        match folder {
+            Some(folder) => chats.new_folder_chat(&folder, since, closed_emitter(&app)),
+            None => chats.new_chat(since),
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn chat_folders(state: State<'_, Arc<Chats>>, archived: Option<bool>) -> Result<FolderList, ErrorPayload> {
+    let chats = chats(&state);
+    let since = chats.epoch();
+    work(move || {
+        if archived == Some(true) { chats.folder_list_filtered(since, FOLDER_LIST_BUDGET, true) }
+        else { chats.folder_list(since) }
+    }).await
+}
+
+/// "Choose folder…" (S10, owner: tauri-plugin-dialog from Rust only): the native folder dialog, then rule 3 on the
+/// pick before the screen gets it. `None`: cancelled. A refused folder fails `folder_refused` with its `why` and path.
+#[tauri::command]
+pub async fn chat_choose_folder<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>) -> Result<Option<String>, ErrorPayload> {
+    use tauri_plugin_dialog::DialogExt;
+    let chats = chats(&state);
+    work(move || {
+        let picked = app.dialog().file().blocking_pick_folder();
+        // a pick that is not a local path (not on macOS) can't be checked
+        let path = picked.map(|p| p.into_path().map_err(|_| ErrorPayload::from(&CodexError::FolderRefused(crate::workspace::folder::FolderRefusal::CannotCheck)))).transpose()?;
+        chats.chosen_folder(path)
+    })
+    .await
+}
+
+/// The owner's answer to one card of folder chat `chat`'s turn `turn`, taken once
+#[tauri::command]
+pub fn chat_approve(state: State<'_, Arc<Chats>>, chat: String, turn: u64, nonce: String, decision: Decision) -> Result<Approved, ErrorPayload> {
+    let chats = chats(&state);
+    let entry = chats.entry(&chat).ok_or_else(not_open)?;
+    let (Some(approvals), Some(ws)) = (entry.approvals(), chats.workspace.as_ref()) else { return Err(not_waiting()) };
+    // what was really granted after the filter ran again (`granted` is null for a decline)
+    approvals.answer_granted(&nonce, turn, decision, ws.guard()).map(|granted| Approved { granted }).ok_or_else(not_waiting)
+}
+
+#[tauri::command]
+pub async fn chat_list(state: State<'_, Arc<Chats>>, cursor: Option<String>, archived: Option<bool>) -> Result<ChatPage, ErrorPayload> {
+    let chats = chats(&state);
+    let since = chats.epoch();
+    work(move || if archived == Some(true) { chats.list_filtered(cursor.as_deref(), since, true) } else { chats.list(cursor.as_deref(), since) }).await
+}
+
+pub(super) async fn manage(state: State<'_, Arc<Chats>>, chat: String, action: ChatCommand) -> Result<(), ErrorPayload> {
+    let chats = chats(&state);
+    let since = chats.epoch();
+    work(move || chats.manage(&chat, since, action).map_err(|e| ErrorPayload::from(&e).in_chat(&chat))).await
+}
+
+#[tauri::command]
+pub async fn chat_rename(state: State<'_, Arc<Chats>>, chat: String, name: String) -> Result<String, ErrorPayload> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 512 || name.chars().any(|c| {
+        c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }) {
+        return Err(ErrorPayload::from(&CodexError::BadTitle).in_chat(&chat));
+    }
+    manage(state, chat, ChatCommand::Rename(name.to_owned())).await?;
+    Ok(name.to_owned())
+}
+
+#[tauri::command]
+pub async fn chat_archive(state: State<'_, Arc<Chats>>, chat: String) -> Result<(), ErrorPayload> {
+    manage(state, chat, ChatCommand::Archive).await
+}
+
+#[tauri::command]
+pub async fn chat_unarchive(state: State<'_, Arc<Chats>>, chat: String) -> Result<(), ErrorPayload> {
+    manage(state, chat, ChatCommand::Unarchive).await
+}
+
+#[tauri::command]
+pub async fn chat_delete(state: State<'_, Arc<Chats>>, chat: String, archived: Option<bool>) -> Result<(), ErrorPayload> {
+    manage(state, chat, ChatCommand::Delete { archived: archived == Some(true) }).await
+}
+
+#[tauri::command]
+pub async fn chat_open<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, chat: String) -> Result<Opened, ErrorPayload> {
+    let chats = chats(&state);
+    let since = chats.epoch();
+    work(move || if chats.is_folder_chat(&chat) { chats.open_folder(&chat, since, closed_emitter(&app)) } else { chats.open(&chat, since) }).await
+}
+
+#[tauri::command]
+pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, chat: String, text: String) -> Result<Answer, ErrorPayload> {
+    let chats = chats(&state);
+    let since = chats.epoch();
+    let entry = chats.entry(&chat).ok_or_else(|| not_open().in_chat(&chat))?;
+    let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+    // reserved here, before the worker: a Stop that comes after this finds the turn (one before it is kept by number)
+    let reserved = Chats::reserve(&entry, turn, &text);
+    let expiries = entry.expiries(); // S11: a Stop or release from here on drops this turn's suggestions
+    // S14: the pick this message goes with is the one saved now, when the command came in (a pick made while the chat
+    // is opened again, or while the turn waits, is for the next message); it is checked against the latest list again
+    // when `turn/start` goes out
+    let chosen = entry.pick.lock().unwrap().clone();
+    work(move || {
+        let mut gate = crate::memory::suggest::Gate::default(); // S11: the suggestion block never shows while it streams
+        let result = reserved.and_then(|guard| {
+            // S14: this turn's model and effort: the chat's pick if the latest list still has it (else the list's default),
+            // none without a pick or a list. Read when `turn/start` goes out, after the chat was opened again (resumed),
+            // so a list that failed meanwhile sends nothing.
+            let picker = chats.clone();
+            guard.set_pick(Arc::new(move || picker.pick_for(chosen.as_ref())));
+            chats.run_folder(
+                &entry,
+                since,
+                &guard,
+                turn,
+                &text,
+                |p| {
+                    let text = gate.pass(&p.item, &p.text);
+                    if !text.is_empty() {
+                        drop(app.emit(PIECE, PiecePayload { chat: chat.clone(), turn, item: p.item.clone(), text }));
+                    }
+                },
+                |activity| drop(app.emit(ACTIVITY, ActivityPayload { chat: chat.clone(), turn, activity })),
+                // S13: tied to this turn when Codex reports it (the lane takes only the running turn's own reports);
+                // nothing is kept for a later request to pick up, and a send that never ran a turn reports nothing
+                |c| drop(app.emit(CONTEXT, ContextPayload { chat: chat.clone(), turn, used: c.used, window: c.window })),
+                |card| drop(app.emit(APPROVAL, card)),
+                || drop(app.emit(FOLDER_RESTARTED, serde_json::json!({ "chat": chat }))),
+            )
+        });
+        let result = result.map(|parts| {
+            let (parts, notes) = Chats::split_answer(parts);
+            (Answer::new(turn, parts), notes)
+        });
+        match result {
+            Ok((ref a, ref notes)) => {
+                drop(app.emit(DONE, DonePayload { chat: chat.clone(), turn, text: a.text.clone(), parts: a.parts.clone() }));
+                chats.offer(&entry, expiries, &chat, turn, notes.clone(), |s| drop(app.emit(SUGGESTION, s)));
+            }
+            Err(CodexError::Busy) => {}
+            Err(ref e) => {
+                // no answer replaces the live text: what the gate still held comes out first (Tester #93)
+                for (item, text) in gate.rest() {
+                    drop(app.emit(PIECE, PiecePayload { chat: chat.clone(), turn, item, text }));
+                }
+                drop(app.emit(ERROR, ErrorPayload::from(e).in_turn(turn).in_chat(&chat)));
+            }
+        }
+        result.map(|(a, _)| a).map_err(|e| ErrorPayload::from(&e).in_turn(turn).in_chat(&chat))
+    })
+    .await
+    .map_err(|e| if e.kind == "internal" { e.in_turn(turn) } else { e })
+}
+
+/// Adds `text` to `turn`, the `chat_send` turn the screen means, if it is the one running now in that chat (Codex
+/// `turn/steer`); any other turn is `not_running`, so a steer that started late never joins the next turn. Resolves
+/// once Codex shows it in the turn. Emits no event: the turn's own `chat_send` still decides how the turn ends.
+#[tauri::command]
+pub async fn chat_steer(state: State<'_, Arc<Chats>>, chat: String, text: String, turn: u64) -> Result<Steered, ErrorPayload> {
+    let entry = chats(&state).entry(&chat).ok_or_else(not_open)?;
+    let Some(conv) = entry.live() else { return Err(ErrorPayload::from(&CodexError::NotRunning)) };
+    work(move || conv.steer(turn, &text, STEER_TIMEOUT).map(|s| Steered { turn: s.turn, after: s.after }).map_err(|e| ErrorPayload::from(&e))).await
+}
+
+/// How long listing a chat's MCP servers may take (31 ms on the real Codex; it never waits for a server to start)
+pub(super) const MCP_LIST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The MCP servers folder chat `chat`'s Codex can use, names and status only (S10 PR 4, rule 5). A text-only chat
+/// has none the screen shows: `not_open`.
+#[tauri::command]
+pub async fn chat_mcp_servers(state: State<'_, Arc<Chats>>, chat: String) -> Result<Vec<codex::McpServer>, ErrorPayload> {
+    let entry = chats(&state).entry(&chat).filter(|e| e.folder.is_some()).ok_or_else(not_open)?;
+    let Some(conv) = entry.live() else { return Err(ErrorPayload::from(&CodexError::NotRunning)) };
+    work(move || conv.mcp_servers(MCP_LIST_TIMEOUT).map_err(|e| ErrorPayload::from(&e))).await
+}
+
+/// The models Codex lists (S14): asks Codex now and keeps the answer as the latest list
+#[tauri::command]
+pub async fn models_list(state: State<'_, Arc<Chats>>) -> Result<ModelList, ErrorPayload> {
+    let chats = chats(&state);
+    let since = chats.epoch();
+    let ticket = chats.next_models_ticket();
+    work(move || chats.refresh_models(ticket, since).map(|list| ModelList { models: list.as_ref().clone() }).map_err(|e| ErrorPayload::from(&e))).await
+}
+
+/// A chat's pick and what its thread runs on (S14)
+#[tauri::command]
+pub async fn chat_model(state: State<'_, Arc<Chats>>, chat: String) -> Result<ChatModel, ErrorPayload> {
+    let chats = chats(&state);
+    let entry = chats.entry(&chat).ok_or_else(|| not_open().in_chat(&chat))?;
+    work(move || {
+        let pick = chats.sendable_pick(&entry);
+        let in_use = entry.live().and_then(|conv| conv.in_use(MODELS_TIMEOUT));
+        Ok(ChatModel { pick, in_use })
+    })
+    .await
+}
+
+/// Picks `model` and `effort` for chat `chat`'s next messages, and as the pick a new chat starts with (S14). Allowed
+/// while a turn runs: it applies from the next one. Only a pair in the latest list is taken (`bad_model`).
+#[tauri::command]
+pub fn chat_model_set(state: State<'_, Arc<Chats>>, chat: String, model: String, effort: Option<String>) -> Result<Pick, ErrorPayload> {
+    let chats = chats(&state);
+    let entry = chats.entry(&chat).ok_or_else(|| not_open().in_chat(&chat))?;
+    chats.set_pick(&entry, &model, effort.as_deref())
+}
+
+#[tauri::command]
+pub fn chat_stop(state: State<'_, Arc<Chats>>, chat: String, turn: Option<u64>) -> Result<(), ErrorPayload> {
+    let chats = chats(&state);
+    let entry = chats.entry(&chat).ok_or_else(not_open)?;
+    chats.stop(&entry, turn);
+    Ok(())
+}
+
+/// The screen dropped this chat's turns (it keeps a few chats only): Codex need not keep it loaded. A chat that is
+/// answering stays open.
+#[tauri::command]
+pub fn chat_release(state: State<'_, Arc<Chats>>, chat: String) {
+    chats(&state).release(&chat);
+}
+
+#[tauri::command]
+pub fn chat_close(state: State<'_, Arc<Chats>>) {
+    state.close();
+}

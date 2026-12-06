@@ -50,6 +50,7 @@ use crate::workspace::approvals::{Approvals, CARD_TIMEOUT, Card, Closed, Context
 use crate::codex::{self, ChatInfo, CodexError, ContextUse, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, Piece, STEER_TIMEOUT, StartHandle, TurnGuard, Turns};
 use crate::memory::{Memory, Note, Scope};
 use crate::codex::models::{self, InUse, ModelInfo, Pick};
+use crate::engine::{Engine, Session};
 use crate::workspace::{Activity, Workspace};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -134,7 +135,7 @@ pub struct Chats {
 enum Slot {
     Empty,
     Starting(Arc<StartHandle>),
-    Ready(Arc<Hub>),
+    Ready(Arc<dyn Engine>),
 }
 
 /// One chat the app has used in this run. `key` is the id the screen knows; `thread` is Codex's thread for it (the
@@ -142,7 +143,7 @@ enum Slot {
 struct Entry {
     thread: Mutex<String>,
     /// Its conversation and the epoch ([`Chats::epoch`]) of the hub it lives in
-    conv: Mutex<Option<(Arc<Conversation>, u64)>>,
+    conv: Mutex<Option<(Arc<dyn Session>, u64)>>,
     /// Its turn, for every conversation it has: send, Stop, release and resume all move it under its one lock
     /// ([`Turns`]); it also knows whether Codex has saved the chat
     turn: Arc<Turns>,
@@ -157,7 +158,7 @@ struct Entry {
 }
 
 impl Entry {
-    fn new(thread: &str, conv: Option<(Arc<Conversation>, u64)>, turn: Arc<Turns>) -> Arc<Self> {
+    fn new(thread: &str, conv: Option<(Arc<dyn Session>, u64)>, turn: Arc<Turns>) -> Arc<Self> {
         Arc::new(Self { thread: Mutex::new(thread.into()), conv: Mutex::new(conv), turn, turns: AtomicU64::new(0), folder: None, suggestions: Mutex::default(), pick: Mutex::default() })
     }
 
@@ -178,13 +179,13 @@ impl Entry {
     }
 
     /// Its conversation, if it is open in a running Codex
-    fn live(&self) -> Option<Arc<Conversation>> {
+    fn live(&self) -> Option<Arc<dyn Session>> {
         self.conv.lock().unwrap().clone().map(|(c, _)| c).filter(|c| c.alive())
     }
 
     /// [`Entry::live`] for a command that came in at `since`: a conversation of a hub opened after a close since
     /// then is not this command's (a send from before the close never goes out in the new hub): `Closed`.
-    fn live_since(&self, since: u64) -> Result<Option<Arc<Conversation>>, CodexError> {
+    fn live_since(&self, since: u64) -> Result<Option<Arc<dyn Session>>, CodexError> {
         match self.conv.lock().unwrap().clone() {
             Some((c, epoch)) if c.alive() => if epoch == since { Ok(Some(c)) } else { Err(CodexError::Closed) },
             _ => Ok(None),
@@ -279,7 +280,7 @@ impl Chats {
     /// The running hub, or a new one (the folder is checked first; nothing starts if it is not safe). `since` is
     /// [`Chats::epoch`] when the command came in: after a close since then, it fails with `Closed` and starts nothing,
     /// also when it waited for another start. Blocking: call it from a worker.
-    fn hub(&self, since: u64) -> Result<Arc<Hub>, CodexError> {
+    fn hub(&self, since: u64) -> Result<Arc<dyn Engine>, CodexError> {
         let _one = self.opening.lock().unwrap();
         {
             let slot = self.hub.lock().unwrap();
@@ -336,7 +337,7 @@ impl Chats {
     /// The chat's conversation, opened again (Codex resumed) if Codex stopped since. Only one of the hub of the
     /// command's epoch (`since`): after a close since then it is `Closed`, even when a new hub has the chat open.
     /// Blocking.
-    fn conversation(&self, entry: &Entry, since: u64) -> Result<Arc<Conversation>, CodexError> {
+    fn conversation(&self, entry: &Entry, since: u64) -> Result<Arc<dyn Session>, CodexError> {
         if let Some(conv) = entry.live_since(since)? {
             return Ok(conv);
         }
@@ -370,7 +371,6 @@ impl Chats {
             }
             Err(e) => return Err(e),
         };
-        let conv = Arc::new(conv);
         *entry.conv.lock().unwrap() = Some((conv.clone(), since));
         Ok(conv)
     }

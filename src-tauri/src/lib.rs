@@ -1,5 +1,6 @@
 pub mod chat;
 pub mod codex;
+pub mod engine;
 pub mod memory;
 pub mod workspace;
 #[cfg(test)]

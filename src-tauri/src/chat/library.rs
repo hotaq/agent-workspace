@@ -8,7 +8,7 @@ impl Chats {
         let conv = hub.new_chat_in(Arc::default(), DEFAULT_TIMEOUT, &self.notes(None)).map_err(|e| ErrorPayload::from(&e))?;
         let chat = conv.thread_id().to_owned();
         let turn = conv.turns().clone();
-        let entry = Entry::new(&chat, Some((Arc::new(conv), since)), turn);
+        let entry = Entry::new(&chat, Some((conv, since)), turn);
         self.inherit_pick(&entry);
         self.chats.lock().unwrap().insert(chat.clone(), entry);
         Ok(NewChat { chat, folder: None })
@@ -20,7 +20,7 @@ impl Chats {
         &self,
         since: u64,
         start: impl FnOnce(&Workspace, &StartHandle) -> Result<(crate::workspace::FolderChat, T), CodexError>,
-    ) -> Result<(Arc<Conversation>, T), CodexError> {
+    ) -> Result<(Arc<dyn Session>, T), CodexError> {
         let ws = self.workspace()?;
         let handle = Arc::new(StartHandle::default());
         {
@@ -36,7 +36,7 @@ impl Chats {
             chat.conversation.close(); // closed while it started
             return Err(CodexError::Closed);
         }
-        Ok((chat.conversation, more))
+        Ok((chat.conversation as Arc<dyn Session>, more))
     }
 
     /// The cards of folder chat `chat`, emitting `chat://approval-closed` through `emit`
@@ -391,7 +391,6 @@ impl Chats {
             None => hub.open_chat(&thread, DEFAULT_TIMEOUT), // in the list: saved
         };
         let (conv, turns) = opened.map_err(|e| ErrorPayload::from(&e).in_chat(&key))?;
-        let conv = Arc::new(conv);
         let mut map = self.chats.lock().unwrap();
         let last_turn = match map.get(&key) {
             Some(entry) => {

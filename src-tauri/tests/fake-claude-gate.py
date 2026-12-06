@@ -25,6 +25,26 @@ for turn, _ in enumerate(sys.stdin, start=1):
     if mode == "early":
         emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "private"}}})
         continue
+    if mode.startswith("interrupt-") and turn == 1:
+        init()
+        emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "started"}}})
+        request = json.loads(sys.stdin.readline())
+        if request.get("type") != "control_request" or request.get("request", {}).get("subtype") != "interrupt":
+            sys.exit(2)
+        if mode == "interrupt-timeout":
+            time.sleep(30)
+        else:
+            request_id = "wrong" if mode == "interrupt-wrong-id" else request.get("request_id")
+            subtype = "error" if mode == "interrupt-rejected" else "success"
+            result = {"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["discard"]}
+            if mode == "interrupt-result-first":
+                emit(result)
+            emit({"type": "control_response", "response": {"request_id": request_id, "subtype": subtype}})
+            if mode == "interrupt-delayed-result":
+                time.sleep(5.3)
+            if subtype == "success" and mode not in ("interrupt-wrong-id", "interrupt-result-first"):
+                emit(result)
+        continue
     if mode == "descendant" and turn == 1:
         if os.fork() == 0:
             time.sleep(1)

@@ -9,7 +9,7 @@ use crate::codex::{
 use crate::engine::{Capabilities, Engine, EngineId, Event, Session, Steer};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -83,10 +83,10 @@ struct ClaudeSession {
     id: String,
     turns: Arc<Turns>,
     live: Mutex<Option<Live>>,
-    pid: AtomicI32,
+    group: process::Group,
     closed: AtomicBool,
     active: AtomicBool,
-    stopped: AtomicBool,
+    stopped: Arc<AtomicBool>,
     last: Mutex<Instant>,
 }
 impl ClaudeSession {
@@ -108,7 +108,8 @@ impl ClaudeSession {
             .take_child()
             .map_err(|_| CodexError::Unsafe("Claude process unavailable"))?;
         let transport = process::Transport::new(child, model, cwd, &id)?;
-        let pid = transport.pid();
+        let group = transport.group();
+        let stopped = transport.stop_handle();
         let session = Arc::new(Self {
             id,
             turns,
@@ -117,10 +118,10 @@ impl ClaudeSession {
                 _runtime: Some(runtime),
                 _permit: permit,
             })),
-            pid: AtomicI32::new(pid),
+            group,
             closed: AtomicBool::new(false),
             active: AtomicBool::new(false),
-            stopped: AtomicBool::new(false),
+            stopped,
             last: Mutex::new(Instant::now()),
         });
         Self::watch_idle(&session, IDLE);
@@ -136,20 +137,17 @@ impl ClaudeSession {
                     break;
                 }
                 let last = session.last.lock().unwrap();
-                if !session.active.load(Ordering::SeqCst) && last.elapsed() >= idle {
-                    session.close();
+                if !session.active.load(Ordering::SeqCst)
+                    && last.elapsed() >= idle
+                    && session.turns.claude_release_idle(|| session.close())
+                {
                     break;
                 }
             }
         });
     }
     fn kill(&self) {
-        let pid = self.pid.swap(0, Ordering::SeqCst);
-        if pid > 1 {
-            unsafe {
-                libc::kill(-pid, libc::SIGKILL);
-            }
-        }
+        process::signal(&self.group);
     }
 }
 impl Engine for ClaudeEngine {
@@ -334,9 +332,8 @@ impl Session for ClaudeSession {
                     _ => (),
                 }
             });
-            if self.stopped.swap(false, Ordering::SeqCst) {
-                Err(CodexError::Stopped)
-            } else if self.closed.load(Ordering::SeqCst) {
+            self.stopped.store(false, Ordering::SeqCst);
+            if self.closed.load(Ordering::SeqCst) {
                 Err(CodexError::ContextLost)
             } else {
                 result.map(|s| vec![s])
@@ -347,7 +344,12 @@ impl Session for ClaudeSession {
             *last = Instant::now();
             self.active.store(false, Ordering::SeqCst);
         }
-        if result.is_err() && !matches!(result, Err(CodexError::TextTooLong)) {
+        if result.is_err()
+            && !matches!(
+                result,
+                Err(CodexError::TextTooLong | CodexError::NotSent | CodexError::Stopped)
+            )
+        {
             self.close();
         }
         if self.closed.load(Ordering::SeqCst) {
@@ -375,7 +377,6 @@ impl Session for ClaudeSession {
     fn stop(&self) {
         if self.running() || self.turns.phase() != crate::codex::Phase::Idle {
             self.stopped.store(true, Ordering::SeqCst);
-            self.kill();
         }
     }
     fn close(&self) {
@@ -400,7 +401,7 @@ impl Session for ClaudeSession {
     }
     #[cfg(test)]
     fn process_id(&self) -> u32 {
-        self.pid.load(Ordering::SeqCst) as u32
+        self.group.lock().unwrap().unwrap_or(0) as u32
     }
     #[cfg(test)]
     fn command_groups(&self) -> Vec<libc::pid_t> {
@@ -435,7 +436,8 @@ mod tests {
             .unwrap();
         let id = "01234567-89ab-cdef-0123-456789abcdef".to_owned();
         let transport = process::Transport::new(child, "model-a", cwd, &id).unwrap();
-        let pid = transport.pid();
+        let group = transport.group();
+        let stopped = transport.stop_handle();
         let session = Arc::new(ClaudeSession {
             id,
             turns: Arc::default(),
@@ -445,10 +447,10 @@ mod tests {
                 _runtime: None,
                 _permit: Permit::take().unwrap(),
             })),
-            pid: AtomicI32::new(pid),
+            group,
             closed: AtomicBool::new(false),
             active: AtomicBool::new(false),
-            stopped: AtomicBool::new(false),
+            stopped,
             last: Mutex::new(Instant::now()),
         });
         ClaudeSession::watch_idle(&session, idle);
@@ -500,26 +502,114 @@ mod tests {
     }
 
     #[test]
-    fn stop_ends_the_session_without_respawn() {
+    fn idle_cannot_close_a_reserved_turn() {
         let _lock = TEST_LOCK.lock().unwrap();
-        let session = fake_session("missing", Duration::from_secs(10));
-        let running = Arc::clone(&session);
-        let worker = std::thread::spawn(move || {
-            running.send_turn_dyn(1, "first", Duration::from_secs(5), &mut |_| {})
-        });
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !session.running() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
+        let session = fake_session("ok", Duration::from_millis(100));
+        let guard = session.turns.begin(1, Duration::from_secs(3)).unwrap();
+        std::thread::sleep(Duration::from_millis(350));
+        assert!(session.alive());
+        drop(guard);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while session.alive() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(session.running());
+        assert!(!session.alive());
+    }
+
+    #[test]
+    fn stop_before_send_keeps_session() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        let session = fake_session("ok", Duration::from_secs(10));
+        let guard = session.turns.begin(1, Duration::from_secs(2)).unwrap();
         session.stop();
-        assert_eq!(worker.join().unwrap().unwrap_err(), CodexError::Stopped);
+        assert_eq!(
+            session.run_dyn(&guard, "first", &mut |_| {}).unwrap_err(),
+            CodexError::NotSent
+        );
+        drop(guard);
         assert_eq!(
             session
-                .send_turn_dyn(2, "again", Duration::from_secs(1), &mut |_| {})
-                .unwrap_err(),
-            CodexError::ContextLost
+                .send_turn_dyn(2, "again", Duration::from_secs(2), &mut |_| {})
+                .unwrap(),
+            ["hello-1"]
         );
+        session.close();
+    }
+
+    fn stop_after_text(mode: &str) -> (Arc<ClaudeSession>, Result<Vec<String>, CodexError>) {
+        let session = fake_session(mode, Duration::from_secs(20));
+        let worker_session = Arc::clone(&session);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            worker_session.send_turn_dyn(1, "first", Duration::from_secs(8), &mut |_| {
+                let _ = tx.send(());
+            })
+        });
+        rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        session.stop();
+        (session, worker.join().unwrap())
+    }
+
+    #[test]
+    fn acknowledged_interrupt_keeps_the_session_and_context() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        for mode in ["interrupt-ok", "interrupt-result-first"] {
+            let (session, result) = stop_after_text(mode);
+            assert_eq!(result.unwrap_err(), CodexError::Stopped);
+            assert!(session.alive());
+            assert_eq!(
+                session
+                    .send_turn_dyn(2, "again", Duration::from_secs(2), &mut |_| {})
+                    .unwrap(),
+                ["hello-2"]
+            );
+            session.close();
+        }
+    }
+
+    #[test]
+    fn acknowledged_interrupt_returns_before_delayed_terminal_record() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        let started = Instant::now();
+        let (session, result) = stop_after_text("interrupt-delayed-result");
+        assert_eq!(result.unwrap_err(), CodexError::Stopped);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            session
+                .send_turn_dyn(2, "again", Duration::from_secs(8), &mut |_| {})
+                .unwrap(),
+            ["hello-2"]
+        );
+        session.close();
+    }
+
+    #[test]
+    fn missing_or_invalid_interrupt_response_loses_context() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        for mode in [
+            "interrupt-timeout",
+            "interrupt-wrong-id",
+            "interrupt-rejected",
+        ] {
+            let (session, result) = stop_after_text(mode);
+            assert_eq!(result.unwrap_err(), CodexError::ContextLost, "{mode}");
+            assert_eq!(
+                session
+                    .send_turn_dyn(2, "again", Duration::from_secs(1), &mut |_| {})
+                    .unwrap_err(),
+                CodexError::ContextLost
+            );
+        }
+    }
+
+    #[test]
+    fn group_cannot_be_signalled_after_reap() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        let session = fake_session("ok", Duration::from_secs(10));
+        let group = Arc::clone(&session.group);
+        session.close();
+        assert!(!process::signal(&group));
+        assert!(group.lock().unwrap().is_none());
     }
 
     #[test]

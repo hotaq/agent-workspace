@@ -539,7 +539,8 @@ fn spawn_text_with(
         Ok(current.is_file()
             && opened.dev() == current.dev()
             && opened.ino() == current.ino()
-            && opened.mode() & 0o777 == 0o500)
+            && opened.mode() & 0o777 == 0o500
+            && current.mode() & 0o777 == 0o500)
     };
     if !matches()? {
         return Err(invalid("runtime changed before verification"));

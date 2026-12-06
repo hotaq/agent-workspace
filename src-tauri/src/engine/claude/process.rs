@@ -6,15 +6,42 @@ use std::os::fd::AsRawFd;
 use std::process::{Child, ChildStdin};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
 
-fn send(stdin: &mut ChildStdin, line: &str, deadline: Instant) -> Result<(), CodexError> {
+pub(super) type Group = Arc<Mutex<Option<libc::pid_t>>>;
+
+/// The group id is consumed while locked before any waiter may reap the child.
+pub(super) fn signal(group: &Group) -> bool {
+    let mut slot = group.lock().unwrap();
+    if let Some(pid) = slot.take() {
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+        true
+    } else {
+        false
+    }
+}
+
+fn send(
+    stdin: &mut ChildStdin,
+    line: &str,
+    deadline: Instant,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), CodexError> {
     let bytes = format!("{line}\n");
     let mut pending = bytes.as_bytes();
     while !pending.is_empty() {
+        if cancel.is_some_and(|s| s.load(Ordering::SeqCst)) {
+            return Err(if pending.len() == bytes.len() {
+                CodexError::NotSent
+            } else {
+                CodexError::ContextLost
+            });
+        }
         if Instant::now() >= deadline {
             return Err(CodexError::Timeout);
         }
@@ -33,12 +60,16 @@ fn send(stdin: &mut ChildStdin, line: &str, deadline: Instant) -> Result<(), Cod
 
 pub(super) struct Transport {
     child: Child,
+    group: Group,
     stdin: ChildStdin,
     rx: Receiver<Result<String, ()>>,
     reader_done: Arc<AtomicBool>,
     decoder: Decoder,
     session: String,
     initialized: bool,
+    control_ready: bool,
+    draining: bool,
+    stop: Arc<AtomicBool>,
     closed: bool,
 }
 impl Transport {
@@ -103,35 +134,40 @@ impl Transport {
         match setup {
             Ok((stdin, rx, reader_done)) => Ok(Self {
                 child,
+                group: Arc::new(Mutex::new(Some(pid))),
                 stdin,
                 rx,
                 reader_done,
                 decoder: Decoder::new(model, cwd, session),
                 session: session.to_owned(),
                 initialized: false,
+                control_ready: false,
+                draining: false,
+                stop: Arc::new(AtomicBool::new(false)),
                 closed: false,
             }),
             Err(e) => {
                 unsafe {
                     libc::kill(-pid, libc::SIGKILL);
                 }
-                let _ = child.kill();
                 let _ = child.wait();
                 Err(e)
             }
         }
     }
-    fn receive(&mut self, deadline: Instant) -> Result<Message, CodexError> {
+    fn receive(&mut self, deadline: Instant) -> Result<Option<Message>, CodexError> {
         let remain = deadline
             .checked_duration_since(Instant::now())
             .ok_or(CodexError::Timeout)?;
-        let line = match self.rx.recv_timeout(remain) {
-            Ok(Ok(line)) => line,
-            Ok(Err(())) => return Err(CodexError::Protocol("invalid Claude output")),
-            Err(mpsc::RecvTimeoutError::Timeout) => return Err(CodexError::Timeout),
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(CodexError::ContextLost),
-        };
-        self.decoder.read(&line)
+        match self.rx.recv_timeout(remain.min(Duration::from_millis(25))) {
+            Ok(Ok(line)) => self.decoder.read(&line).map(Some),
+            Ok(Err(())) => Err(CodexError::Protocol("invalid Claude output")),
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(CodexError::ContextLost),
+        }
+    }
+    pub(super) fn stop_handle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop)
     }
     pub(super) fn turn(
         &mut self,
@@ -147,31 +183,103 @@ impl Transport {
         }
         let deadline = Instant::now() + timeout;
         let outcome = (|| {
-            if !self.initialized {
-                send(&mut self.stdin, &super::protocol::initialize(), deadline)?;
+            if !self.control_ready {
+                send(
+                    &mut self.stdin,
+                    &super::protocol::initialize(),
+                    deadline,
+                    None,
+                )?;
+                let mut stop_deadline = None;
+                loop {
+                    if self.stop.load(Ordering::SeqCst) && stop_deadline.is_none() {
+                        stop_deadline =
+                            Some((Instant::now() + Duration::from_secs(5)).min(deadline));
+                    }
+                    let received = match self.receive(stop_deadline.unwrap_or(deadline)) {
+                        Err(CodexError::Timeout) if stop_deadline.is_some() => {
+                            return Err(CodexError::ContextLost);
+                        }
+                        result => result?,
+                    };
+                    match received {
+                        Some(Message::ControlResponse {
+                            request_id,
+                            ok: true,
+                        }) if request_id == "init" => {
+                            self.control_ready = true;
+                            break;
+                        }
+                        None => (),
+                        _ => return Err(CodexError::Protocol("Claude initialize failed")),
+                    }
+                }
+            }
+            if self.stop.swap(false, Ordering::SeqCst) {
+                return Err(CodexError::NotSent);
+            }
+            // An acknowledged interruption may finish asynchronously. Drain its terminal
+            // record before sending another prompt so results cannot cross turns.
+            while self.draining {
+                if self.stop.swap(false, Ordering::SeqCst) {
+                    return Err(CodexError::NotSent);
+                }
                 match self.receive(deadline)? {
-                    Message::ControlResponse {
-                        request_id,
-                        ok: true,
-                    } if request_id == "init" => (),
-                    _ => return Err(CodexError::Protocol("Claude initialize failed")),
+                    Some(Message::Result(_) | Message::Failure(_)) => self.draining = false,
+                    Some(Message::Init) => self.initialized = true,
+                    Some(Message::Text(_) | Message::Usage(_) | Message::Ignore) | None => (),
+                    _ => return Err(CodexError::Protocol("unexpected message while stopping")),
                 }
             }
             self.decoder.start_turn();
-            send(
+            let sent = send(
                 &mut self.stdin,
                 &super::protocol::user(prompt, &self.session),
                 deadline,
-            )?;
+                Some(&self.stop),
+            );
+            if matches!(sent, Err(CodexError::NotSent)) {
+                self.stop.store(false, Ordering::SeqCst);
+            }
+            sent?;
             let mut gate = self.initialized;
             let mut events = 0usize;
             let mut total = 0usize;
+            let mut interrupt_deadline = None;
+            let mut interrupt_ack = false;
+            let mut interrupted_result = false;
             loop {
+                if self.stop.load(Ordering::SeqCst) && interrupt_deadline.is_none() {
+                    let stop_deadline = (Instant::now() + Duration::from_secs(5)).min(deadline);
+                    send(
+                        &mut self.stdin,
+                        &super::protocol::interrupt(),
+                        stop_deadline,
+                        None,
+                    )
+                    .map_err(|_| CodexError::ContextLost)?;
+                    interrupt_deadline = Some(stop_deadline);
+                }
+                let active_deadline = interrupt_deadline.unwrap_or(deadline);
                 if events >= 4096 {
                     return Err(CodexError::Protocol("too many Claude events"));
                 }
+                let message = match self.receive(active_deadline) {
+                    Err(CodexError::Timeout) if interrupt_deadline.is_some() => {
+                        return Err(CodexError::ContextLost);
+                    }
+                    other => other?,
+                };
+                let Some(message) = message else { continue };
                 events += 1;
-                match self.receive(deadline)? {
+                match message {
+                    Message::ControlResponse {
+                        request_id,
+                        ok: true,
+                    } if interrupt_deadline.is_some() && request_id == "interrupt" => {
+                        interrupt_ack = true
+                    }
+                    Message::ControlResponse { .. } => return Err(CodexError::ContextLost),
                     Message::Init => {
                         gate = true;
                         self.initialized = true;
@@ -183,22 +291,48 @@ impl Transport {
                         if total > 1_048_576 {
                             return Err(CodexError::Protocol("Claude output too large"));
                         }
-                        on_event(Message::Text(text));
+                        if interrupt_deadline.is_none() && !self.stop.load(Ordering::SeqCst) {
+                            on_event(Message::Text(text));
+                        }
                     }
-                    Message::Usage(usage) if gate => on_event(Message::Usage(usage)),
+                    Message::Usage(usage) if gate => {
+                        if interrupt_deadline.is_none() && !self.stop.load(Ordering::SeqCst) {
+                            on_event(Message::Usage(usage));
+                        }
+                    }
+                    Message::Result(_) | Message::Failure(_)
+                        if gate && interrupt_deadline.is_some() =>
+                    {
+                        interrupted_result = true
+                    }
                     Message::Result(text) if gate => return Ok(text),
+                    Message::Failure(reason) if gate => {
+                        return Err(CodexError::TurnFailed {
+                            reason: reason.into(),
+                        });
+                    }
                     Message::Ignore if gate => (),
                     _ => return Err(CodexError::Protocol("unexpected Claude message")),
                 }
+                if interrupt_ack {
+                    self.draining = !interrupted_result;
+                    self.stop.store(false, Ordering::SeqCst);
+                    return Err(CodexError::Stopped);
+                }
             }
         })();
-        if outcome.is_err() {
+        if outcome.is_err()
+            && !matches!(
+                outcome,
+                Err(CodexError::Stopped | CodexError::NotSent | CodexError::TextTooLong)
+            )
+        {
             self.close();
         }
         outcome
     }
-    pub(super) fn pid(&self) -> libc::pid_t {
-        self.child.id() as libc::pid_t
+    pub(super) fn group(&self) -> Group {
+        Arc::clone(&self.group)
     }
     pub(super) fn alive(&mut self) -> bool {
         if self.closed {
@@ -214,11 +348,7 @@ impl Transport {
     pub(super) fn close(&mut self) {
         if !self.closed {
             self.closed = true;
-            let pid = self.child.id() as libc::pid_t;
-            unsafe {
-                libc::kill(-pid, libc::SIGKILL);
-            }
-            let _ = self.child.kill();
+            signal(&self.group);
             let _ = self.child.wait();
         }
     }

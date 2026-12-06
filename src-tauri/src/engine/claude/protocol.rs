@@ -47,6 +47,9 @@ pub(crate) fn text_args(model: &str, session: &str) -> Result<Vec<String>, Codex
 pub(super) fn initialize() -> String {
     serde_json::json!({"type":"control_request", "request_id":"init", "request":{"subtype":"initialize"}}).to_string()
 }
+pub(super) fn interrupt() -> String {
+    serde_json::json!({"type":"control_request", "request_id":"interrupt", "request":{"subtype":"interrupt"}}).to_string()
+}
 pub(super) fn user(text: &str, session: &str) -> String {
     serde_json::json!({"type":"user", "message":{"role":"user", "content":text}, "parent_tool_use_id":null, "session_id":session}).to_string()
 }
@@ -58,6 +61,7 @@ pub(super) enum Message {
     Text(String),
     Usage(ContextUse),
     Result(String),
+    Failure(&'static str),
     Ignore,
 }
 
@@ -117,6 +121,17 @@ impl Decoder {
             return Err(CodexError::Unsafe(
                 "Claude emitted a tool-associated message",
             ));
+        }
+        if matches!(
+            kind,
+            "user" | "tool_result" | "tool_progress" | "tool_use_summary"
+        ) || (kind == "system"
+            && value
+                .get("subtype")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.starts_with("hook_")))
+        {
+            return Err(CodexError::Unsafe("Claude emitted a tool or hook event"));
         }
         if kind == "control_request" {
             return Err(CodexError::Unsafe("Claude requested a control operation"));
@@ -180,7 +195,7 @@ impl Decoder {
                 || cwd.as_deref() != Some(self.cwd.as_path())
                 || !empty("tools")
                 || !empty("mcp_servers")
-                || !optional_empty("plugins")
+                || !empty("plugins")
                 || !optional_empty("agents")
             {
                 return Err(CodexError::Unsafe(
@@ -238,10 +253,12 @@ impl Decoder {
                     .as_array()
                     .ok_or(CodexError::Protocol("invalid Claude assistant message"))?;
                 if content.iter().any(|block| {
-                    matches!(
-                        block["type"].as_str(),
-                        Some("tool_use" | "server_tool_use" | "mcp_tool_use")
-                    )
+                    block["type"].as_str().is_some_and(|kind| {
+                        matches!(
+                            kind,
+                            "tool_use" | "server_tool_use" | "mcp_tool_use" | "tool_result"
+                        ) || kind.ends_with("_tool_result")
+                    })
                 }) {
                     return Err(CodexError::Unsafe("Claude attempted tool use"));
                 }
@@ -258,9 +275,7 @@ impl Decoder {
                         Some("error_max_budget_usd") => "budget_limit",
                         _ => "claude_error",
                     };
-                    return Err(CodexError::TurnFailed {
-                        reason: reason.into(),
-                    });
+                    return Ok(Message::Failure(reason));
                 }
                 let text = value["result"]
                     .as_str()
@@ -346,6 +361,13 @@ mod tests {
         assert_eq!(d.read(r#"{"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":3}}}"#).unwrap(), Message::Usage(ContextUse {used:38, window:None}));
     }
     #[test]
+    fn missing_plugins_fail_closed_but_empty_is_allowed() {
+        let mut value: Value = serde_json::from_str(&init()).unwrap();
+        value.as_object_mut().unwrap().remove("plugins");
+        assert!(decoder().read(&value.to_string()).is_err());
+        assert_eq!(decoder().read(&init()).unwrap(), Message::Init);
+    }
+    #[test]
     fn control_responses_are_typed() {
         assert_eq!(decoder().read(r#"{"type":"control_response","response":{"subtype":"success","request_id":"init"}}"#).unwrap(), Message::ControlResponse {request_id:"init".into(), ok:true});
         assert!(decoder().read(r#"{"type":"control_response","response":{"subtype":"other","request_id":"init"}}"#).is_err());
@@ -354,8 +376,15 @@ mod tests {
     fn rejects_tools_and_redacts_errors() {
         for line in [
             r#"{"type":"control_request"}"#,
+            r#"{"type":"user"}"#,
+            r#"{"type":"tool_result"}"#,
+            r#"{"type":"tool_progress"}"#,
+            r#"{"type":"tool_use_summary"}"#,
+            r#"{"type":"system","subtype":"hook_started"}"#,
             r#"{"type":"stream_event","parent_tool_use_id":"unexpected","event":{}}"#,
             r#"{"type":"stream_event","event":{"content_block":{"type":"server_tool_use"}}}"#,
+            r#"{"type":"stream_event","event":{"content_block":{"type":"web_search_tool_result"}}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"mcp_tool_result"}]}}"#,
             r#"{"type":"stream_event","event":{"content_block":{"type":"mcp_tool_use"}}}"#,
             r#"{"type":"stream_event","event":{"delta":{"type":"input_json_delta"}}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use"}]}}"#,
@@ -368,11 +397,8 @@ mod tests {
         let mut d = decoder();
         d.read(&init()).unwrap();
         assert_eq!(
-            d.read(r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["private path"]}"#)
-                .unwrap_err(),
-            CodexError::TurnFailed {
-                reason: "execution".into()
-            }
+            d.read(r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["private path"]}"#).unwrap(),
+            Message::Failure("execution")
         );
     }
 }

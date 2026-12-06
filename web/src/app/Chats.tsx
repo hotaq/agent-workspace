@@ -127,11 +127,11 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
 /** One pane: its scoped Api lives as long as it does */
 /** `behind`: the drawer is open over this pane: it is inert (no focus, no clicks, hidden from screen readers) until the
  *  drawer closes (Engineering Lead, S9) */
-function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, onMemory }: { api: Api; pane: Pane; active: boolean; behind: boolean; released: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null, claude?: boolean) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string) => void }) {
+function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, onMemory, allowClaude }: { allowClaude: boolean; api: Api; pane: Pane; active: boolean; behind: boolean; released: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null, claude?: boolean) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string) => void }) {
   const [scoped] = useState(() => scopedApi(api, { chat: pane.chat }, (chat, old, claude) => made(pane.key, chat, old ?? null, claude)));
   return (
     <section className="pane" hidden={!active} inert={behind || undefined} data-chat={pane.chat ?? undefined}>
-      <ChatPane api={scoped} allowClaude active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} onMemory={onMemory} keepListFocus={pane.keepListFocus} released={released} />
+      <ChatPane api={scoped} allowClaude={allowClaude} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} onMemory={onMemory} keepListFocus={pane.keepListFocus} released={released} />
     </section>
   );
 }
@@ -139,7 +139,7 @@ function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, o
 const nowSec = () => Math.floor(Date.now() / 1000);
 
 /** `maxPanes`: the cap (tests use a smaller one) */
-export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number }) {
+export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: Api; maxPanes?: number; allowClaude?: boolean }) {
   const [rows, setRows] = useState<ChatRow[]>([]);
   const [archives, setArchives] = useState<ChatRow[]>([]);
   const [archiveView, setArchiveView] = useState(false);
@@ -916,7 +916,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
         </nav>
       )}
       {panes.map((p) => (
-        <PaneHost key={p.key} api={api} pane={p} active={!memory && p.key === open} behind={narrow && listShown} released={letGo(p)} toolbar={!memory && p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
+        <PaneHost allowClaude={allowClaude} key={p.key} api={api} pane={p} active={!memory && p.key === open} behind={narrow && listShown} released={letGo(p)} toolbar={!memory && p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
       ))}
       {memory && <MemoryPage key={memory.folder ?? ""} api={memoryApi} folder={memory.folder}
         toolbar={toolbar} behind={narrow && listShown} onClose={closeMemory} />}

@@ -7,7 +7,6 @@
 //! what it saw before, so a request that was refused is still refused (fail closed).
 
 use crate::workspace::{Access, Grant};
-use std::sync::Arc;
 
 /// One path a permission request asks for, unchecked: only `fileSystem.entries` of type `path` with access `read` or
 /// `write` become one (globs, special entries, the legacy lists and network are not asked for at all)
@@ -72,16 +71,58 @@ pub enum Answer {
     Grant(Vec<Grant>),
 }
 
-/// Answers one request, now or later and from any thread
-#[derive(Clone)]
-pub struct Responder(Arc<dyn Fn(Answer) + Send + Sync>);
+/// Answers one request, once. It cannot be copied and `answer` takes it, so a request is answered at most once; one that
+/// is dropped with no answer (a handler that ignored it, a card that was never closed) is answered [`Answer::No`], so
+/// Codex is never left waiting and nothing is ever allowed by silence (fail closed).
+pub struct Responder(Option<Box<dyn FnOnce(Answer) + Send>>);
 
 impl Responder {
-    pub fn new(send: impl Fn(Answer) + Send + Sync + 'static) -> Self {
-        Self(Arc::new(send))
+    pub fn new(send: impl FnOnce(Answer) + Send + 'static) -> Self {
+        Self(Some(Box::new(send)))
     }
 
-    pub fn answer(&self, answer: Answer) {
-        (self.0)(answer);
+    pub fn answer(mut self, answer: Answer) {
+        if let Some(send) = self.0.take() {
+            send(answer);
+        }
+    }
+}
+
+impl Drop for Responder {
+    fn drop(&mut self) {
+        if let Some(send) = self.0.take() {
+            send(Answer::No);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    fn responder() -> (Responder, Arc<Mutex<Vec<Answer>>>) {
+        let sent: Arc<Mutex<Vec<Answer>>> = Arc::default();
+        let log = sent.clone();
+        (Responder::new(move |a| log.lock().unwrap().push(a)), sent)
+    }
+
+    #[test]
+    fn a_request_is_answered_once_with_the_answer_given() {
+        let (r, sent) = responder();
+        r.answer(Answer::Yes);
+        assert_eq!(*sent.lock().unwrap(), [Answer::Yes], "answering consumes it: no second answer, not even from its drop");
+    }
+
+    #[test]
+    fn a_request_dropped_unanswered_is_answered_no() {
+        let (r, sent) = responder();
+        drop(r);
+        assert_eq!(*sent.lock().unwrap(), [Answer::No]);
+        // also when it travels inside an event that nobody handles
+        let (r, sent) = responder();
+        let held = Some(r);
+        drop(held);
+        assert_eq!(*sent.lock().unwrap(), [Answer::No]);
     }
 }

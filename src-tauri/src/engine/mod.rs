@@ -5,10 +5,10 @@
 //! [`Session`] is one chat in it (send, steer, stop, release, close, what the thread uses). [`Capabilities`] says what
 //! an engine really does, so the screen shows a feature only where it is there and never simulates one that is not.
 //!
-//! A turn reports itself to the app as typed [`Event`]s (S15 PR 1c): text, usage, activity, a file change's item and
-//! a server request. The engine reads its own wire format into them; the app never looks into a JSON-RPC message of
-//! Codex for these. What is still Codex's own: `CodexError`, `Piece`, and the body of a server request and of a file
-//! change's item, which the approvals read (typed approvals are the next step and need their own Security review).
+//! A turn reports itself to the app as typed [`Event`]s (S15 PR 1c, 1d): text, usage, activity, a file change's
+//! [`approval::Change`]s and a server request ([`approval::Request`], answered once through its
+//! [`approval::Responder`]). The engine reads its own wire format into them and writes the answer back; the app never
+//! looks into a JSON-RPC message of Codex. What is still Codex's own: `CodexError` and `Piece`.
 
 use crate::codex::models::{InUse, ModelInfo};
 pub mod approval;

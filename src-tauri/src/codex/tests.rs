@@ -1014,3 +1014,17 @@ fn only_macos_says_folder_chats_work() {
     // the sandbox of a folder chat is Seatbelt: elsewhere `Workspace::new` refuses it, so the engine must not offer it
     assert_eq!(adapter::FOLDER_CHATS, cfg!(target_os = "macos"));
 }
+
+#[test]
+fn a_request_nobody_answers_is_declined_on_the_wire_when_it_is_dropped() {
+    for method in ["item/permissions/requestApproval", "item/fileChange/requestApproval", "mcpServer/elicitation/request", "item/tool/call"] {
+        let msg = json!({ "id": 4, "method": method, "params": {} });
+        let (_, responder, kept) = asked(&msg);
+        assert!(kept.lock().unwrap().is_empty());
+        drop(responder);
+        let sent = kept.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1, "{method}: answered once");
+        assert_eq!(sent[0].0, json!(4));
+        assert_eq!(sent[0].1, decline(method).unwrap_or_else(|_| json!({ "decision": "decline" })), "{method}");
+    }
+}

@@ -1476,10 +1476,18 @@ impl Chats {
     /// [`Chats::epoch`] then: an answer after a close since then is not kept, whatever its number (Tester, #105)
     fn refresh_models(&self, ticket: u64, since: u64) -> Result<Arc<Vec<ModelInfo>>, CodexError> {
         let list = self.hub(since).and_then(|hub| hub.models(MODELS_TIMEOUT));
-        let list = list.map(Arc::new);
-        if self.epoch() == since {
-            self.keep_models(ticket, list.as_ref().ok().cloned());
+        self.finish_models(ticket, since, list.map(Arc::new))
+    }
+
+    /// The end of an ask: the check that no close came since `since` and the keeping of the answer are one step under the
+    /// lock [`Chats::close`] counts its close under, so a close is either before the check (the answer is not kept and
+    /// the ask is `Closed`, not an old list as a success) or after the keeping (and any ask after the close has a higher ticket, so it replaces it). (Tester, #108)
+    fn finish_models(&self, ticket: u64, since: u64, list: Result<Arc<Vec<ModelInfo>>, CodexError>) -> Result<Arc<Vec<ModelInfo>>, CodexError> {
+        let _slot = self.hub.lock().unwrap(); // `close` counts under this lock
+        if self.epoch() != since {
+            return Err(CodexError::Closed);
         }
+        self.keep_models(ticket, list.as_ref().ok().cloned());
         list
     }
 
@@ -3625,6 +3633,38 @@ mod tests {
         b.chats.parked_picks.lock().unwrap().clear();
         b.chats.park_pick("none", &none);
         assert!(b.chats.parked_picks.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_model_list_answer_that_comes_in_while_a_close_counts_is_not_kept_and_is_closed() {
+        let hub = HubFake::new("ok", (0, 0), &[]);
+        let b = Bare::new(&hub);
+        let list = Arc::new(vec![]);
+        let (ticket, since) = (b.chats.next_models_ticket(), b.chats.epoch());
+        let chats = b.chats.clone();
+        // the close is counting (it holds the lock it counts under) when the answer comes: the answer waits for it
+        let slot = b.chats.hub.lock().unwrap();
+        let late = std::thread::spawn(move || chats.finish_models(ticket, since, Ok(list)));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        b.chats.closes.fetch_add(1, Ordering::SeqCst);
+        drop(slot);
+        assert!(matches!(late.join().unwrap(), Err(CodexError::Closed)));
+        assert!(b.chats.latest_models().is_none(), "nothing of a closed window's ask is kept");
+    }
+
+    #[test]
+    fn a_model_list_answer_that_comes_after_a_close_is_closed_even_when_it_answered_well() {
+        let hub = HubFake::new("ok", (0, 0), &[]);
+        let b = Bare::new(&hub);
+        let (old, old_since) = (b.chats.next_models_ticket(), b.chats.epoch());
+        let answer = b.chats.refresh_models(old, old_since).unwrap(); // the old ask has its answer, but is held before the check
+        b.chats.close();
+        let (fresh, since) = (b.chats.next_models_ticket(), b.chats.epoch());
+        assert_eq!(b.chats.refresh_models(fresh, since).unwrap().len(), 3);
+        let kept = b.chats.latest_models().unwrap();
+        // released late: not a success with an old list, and the new one stays
+        assert!(matches!(b.chats.finish_models(old, old_since, Ok(answer)), Err(CodexError::Closed)));
+        assert!(Arc::ptr_eq(&kept, &b.chats.latest_models().unwrap()));
     }
 
     #[test]

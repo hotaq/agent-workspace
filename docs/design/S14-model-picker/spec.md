@@ -95,11 +95,20 @@ The ring is left out while it has no number (context-ring spec). The picker is t
 
 ## No list yet, or it failed
 
-- **Before `model/list` answers:** show no picker. The box looks as it does today, and `turn/start` sends no `model`/`effort`, so Codex uses its own default.
-  - When the list comes, the picker appears in place, and the box works out its height again (see above).
-- **`model/list` fails:** still no picker and nothing sent. Codex uses its default, and there's no error in the box.
-  - Ask again the next time a chat starts (or Codex restarts). Nothing needs a Try again button.
-- **Never** show a model the list didn't give, and never send a guessed model id.
+Codex keeps the last `model`/`effort` a thread was given: a later `turn/start` without them keeps them; it does not go back to Codex's default (Dev's probe on 0.169.0, PR #101). So the screen says what Codex will really use, and it never guesses an id.
+
+- **Before `model/list` answers:**
+  - **A chat that has never had a pick** (a new chat, or one made before S14): no picker. The box looks as it does today, and `turn/start` sends no `model`/`effort`, so Codex uses its default.
+  - **A chat that has had a pick:** the picker shows that chat's saved pick, for example "gpt-5-codex · High". It opens only once the list has come.
+  - When the list comes, the picker appears or turns live in place, and the box works out its height again (see above).
+- **`model/list` fails:**
+  - **A chat with no pick:** still no picker. Nothing is sent, Codex uses its default, and there's no error in the box.
+  - **A chat with a pick:** the picker stays, showing the saved pick, but **it can't be opened** (`aria-disabled="true"`, the quiet disabled look: `--ink-2` text and no hover fill).
+    - Its `title` and `aria-label`: "Model: {model}, thinking: {Effort}. Couldn't load the models, so this chat keeps them."
+    - `turn/start` sends nothing new, and Codex keeps that thread's values, which are the ones shown.
+  - **A new chat** (which would start "with the last pick") while the list has failed: it gets **no** pick. It shows no picker, sends nothing and uses Codex's default. A pick can't be checked against a list that didn't come, so it isn't carried over.
+  - **Retrying:** ask again the next time a chat starts, Codex restarts, or the picker's chat gets focus after a minute. There's no Try again button.
+- **Never** show a model the list didn't give for a new choice, and never send a model id that wasn't in the latest list.
 
 ## Keyboard and focus
 
@@ -130,7 +139,8 @@ The ring is left out while it has no number (context-ring spec). The picker is t
   - An effort pick closes it, and focus goes to the text area.
   - Esc closes only: no `chat_stop` while a turn runs.
 - **List states:**
-  - Before `model/list` answers there's no picker and `turn/start` has no `model`.
-  - When it fails, the same.
+  - Before `model/list` answers, a chat with no pick shows no picker and `turn/start` has no `model`.
+  - When it fails, a chat with a pick shows it with `aria-disabled` and its menu won't open, and `turn/start` has no `model`.
+  - A new chat made while it has failed shows no picker.
   - A saved model that isn't in the list falls back to the default.
 - **Sending:** the next `turn/start` sends the picked `model` + `effort`. The running turn is unchanged.

@@ -42,6 +42,10 @@ for turn, _ in enumerate(sys.stdin, start=1):
             emit({"type": "control_response", "response": {"request_id": request_id, "subtype": subtype}})
             if mode == "interrupt-delayed-result":
                 time.sleep(5.3)
+            if mode == "interrupt-flood":
+                for _ in range(4097):
+                    emit({"type": "stream_event", "event": {"type": "message_delta"}})
+                time.sleep(30)
             if subtype == "success" and mode not in ("interrupt-wrong-id", "interrupt-result-first"):
                 emit(result)
         continue

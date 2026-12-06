@@ -220,15 +220,31 @@ impl Transport {
             }
             // An acknowledged interruption may finish asynchronously. Drain its terminal
             // record before sending another prompt so results cannot cross turns.
+            let mut drained_events = 0usize;
             while self.draining {
+                if drained_events >= 4096 {
+                    return Err(CodexError::Protocol(
+                        "too many Claude events while draining",
+                    ));
+                }
                 if self.stop.swap(false, Ordering::SeqCst) {
                     return Err(CodexError::NotSent);
                 }
                 match self.receive(deadline)? {
-                    Some(Message::Result(_) | Message::Failure(_)) => self.draining = false,
-                    Some(Message::Init) => self.initialized = true,
-                    Some(Message::Text(_) | Message::Usage(_) | Message::Ignore) | None => (),
-                    _ => return Err(CodexError::Protocol("unexpected message while stopping")),
+                    Some(message) => {
+                        drained_events += 1;
+                        match message {
+                            Message::Result(_) | Message::Failure(_) => self.draining = false,
+                            Message::Init => self.initialized = true,
+                            Message::Text(_) | Message::Usage(_) | Message::Ignore => (),
+                            _ => {
+                                return Err(CodexError::Protocol(
+                                    "unexpected message while stopping",
+                                ));
+                            }
+                        }
+                    }
+                    None => (),
                 }
             }
             self.decoder.start_turn();

@@ -584,6 +584,18 @@ mod tests {
     }
 
     #[test]
+    fn draining_rejects_an_unbounded_event_flood() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        let (session, result) = stop_after_text("interrupt-flood");
+        assert_eq!(result.unwrap_err(), CodexError::Stopped);
+        assert!(matches!(
+            session.send_turn_dyn(2, "again", Duration::from_secs(8), &mut |_| {}),
+            Err(CodexError::Protocol(_))
+        ));
+        assert!(!session.alive());
+    }
+
+    #[test]
     fn missing_or_invalid_interrupt_response_loses_context() {
         let _lock = TEST_LOCK.lock().unwrap();
         for mode in [

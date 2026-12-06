@@ -233,8 +233,12 @@ impl Decoder {
                 }
                 let block = event["content_block"]["type"].as_str();
                 let delta = event["delta"]["type"].as_str();
-                if matches!(block, Some("tool_use" | "server_tool_use" | "mcp_tool_use"))
-                    || delta == Some("input_json_delta")
+                if block.is_some_and(|kind| {
+                    matches!(
+                        kind,
+                        "tool_use" | "server_tool_use" | "mcp_tool_use" | "tool_result"
+                    ) || kind.ends_with("_tool_result")
+                }) || delta == Some("input_json_delta")
                 {
                     return Err(CodexError::Unsafe("Claude attempted tool use"));
                 }

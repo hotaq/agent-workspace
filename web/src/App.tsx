@@ -148,7 +148,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   /** Changes when the folder process restarts, a turn ends, or an MCP card closes. */
   const [mcpTick, setMcpTick] = useState(0);
   const refoldingRef = useRef(false);
-  const mcp = useMcpServers(api, folder !== null && (phase === "ready" || phase === "working") && !refolding ? folder : null, mcpTick);
+  // while Codex starts again for this chat (Send again after a timeout) the chip stays as it was until the new status comes
+  const mcp = useMcpServers(api, folder !== null && (phase === "ready" || phase === "working") && !refolding ? folder : null, mcpTick, folder !== null && phase === "starting" && !refolding);
   /** S10: the folder dialog is open (Rust's; one at a time) */
   const choosing = useRef(false);
   const openingRef = useRef(opening);

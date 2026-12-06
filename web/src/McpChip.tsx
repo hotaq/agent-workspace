@@ -21,12 +21,13 @@ const known = (s: unknown): s is McpStatus => typeof s === "string" && Object.ha
 
 /** The chat's servers, asked when `folder` is set (a folder chat that started: its folder) or changes, and each time
  *  `tick` changes (an MCP card closed); again while one is starting. A reply after the chat changed or went away is
- *  dropped. */
-export function useMcpServers(api: Api, folder: string | null, tick: number): McpList {
+ *  dropped. With `hold`, no folder keeps the last list instead of clearing it: Codex is starting again for the same
+ *  chat ("Send again" after a timeout), and the chip stays until the new status comes (S12 follow-up). */
+export function useMcpServers(api: Api, folder: string | null, tick: number, hold = false): McpList {
   const [list, setList] = useState<McpList>(null);
   useEffect(() => {
     if (folder === null) {
-      setList(null);
+      if (!hold) setList(null);
       return;
     }
     let live = true;
@@ -54,7 +55,7 @@ export function useMcpServers(api: Api, folder: string | null, tick: number): Mc
       live = false;
       clearTimeout(timer);
     };
-  }, [api, folder, tick]);
+  }, [api, folder, tick, hold]);
   return list;
 }
 

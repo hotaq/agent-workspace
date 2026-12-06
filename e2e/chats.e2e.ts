@@ -92,12 +92,16 @@ for (const width of [420, 1200]) {
     await heading.click();
     await expect(more).toBeFocused();
     await expect(more).toHaveCSS("outline-style", "none");
+    await page.keyboard.press("Shift"); // the first key after the click on the heading shows the ring (S12 follow-up, #88 QA)
+    await expect(more).toHaveCSS("outline-style", "solid");
 
     await page.keyboard.press("Meta+Backspace");
     await expect(cancel).toBeFocused();
     await heading.click();
     await expect(row).toBeFocused();
     await expect(row).toHaveCSS("outline-style", "none");
+    await page.keyboard.press("Shift");
+    await expect(row).toHaveCSS("outline-style", "solid");
 
     await more.click();
     await page.getByRole("button", { name: /search chats/i }).click();

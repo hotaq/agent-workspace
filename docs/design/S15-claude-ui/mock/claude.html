@@ -33,27 +33,26 @@ const claudeGroup = {
 const MENU = S.startsWith("menu");
 const folderChat = S === "menu-folder";
 // the engine the next message uses
-const claude = ["menu-in", "switch-pick", "switched", "signin-a", "signin-wait", "lost", "stopfail", "full", "idle"].includes(S);
+const claude = ["menu-in", "switch-pick", "switched", "signin-a", "signin-wait", "lost", "stopfail", "full", "idle", "restarted"].includes(S);
 const eng = claude ? "Claude" : "Codex", model = claude ? "sample-claude-large" : "gpt-5-codex";
-const ended = ["lost", "stopfail", "idle"].includes(S), signinNew = S === "signin-a" || S === "signin-wait";
+const closed = ["lost", "stopfail", "idle"].includes(S), signinNew = S === "signin-a" || S === "signin-wait";
 const blank = S === "menu-in" || S === "menu-out" || S === "menu-dl" || S === "menu-dlfail" || signinNew;
 const menu = MENU ? `<div class="menu wide pick-menu" role="menu"><div class="menu-label">Model · from the next message</div><div class="menu-label">Codex</div>${rows(CODEX, claude ? "" : "gpt-5-codex")}<div class="menu-label">Claude</div>${claudeGroup[S]}${gate(2)}</div>` : "";
-const status = ended ? "Ended" : signinNew ? "Not signed in" : "Ready";
+const status = signinNew ? "Not signed in" : "Ready";
 const title = folderChat ? "Tidy the test folder" : S === "list" ? "Seed the demo table" : "Plan a reading list";
-const head = `<header>${narrow ? `<button class="icon">${panel}</button>` : ""}<h1>Thoth</h1>${narrow || blank ? "" : `<span class="chat-name">${title}</span>`}<span class="status"${ended ? ' data-phase="start_error"' : ""}>${eng} · ${status}</span></header>`;
-const off = ended || signinNew;
-const ph = ended ? "Start a new chat to keep going" : signinNew ? "Sign in to Claude to send" : `Ask ${eng}`;
+const head = `<header>${narrow ? `<button class="icon">${panel}</button>` : ""}<h1>Thoth</h1>${narrow || blank ? "" : `<span class="chat-name">${title}</span>`}<span class="status">${eng} · ${status}</span></header>`;
+const off = signinNew;
+const ph = signinNew ? "Sign in to Claude to send" : `Ask ${eng}`;
 const draft = S === "full" ? "Can you add three more books on design?" : "";
-const hint = S === "switch-pick" ? `<p class="hint">Your next message also sends this chat’s text to Claude, so it uses more of your Claude usage.</p>` : "";
+const hint = S === "switch-pick" || S === "lost" ? `<p class="hint">Your next message also sends this chat’s text to Claude, so it uses more of your Claude usage.</p>` : "";
 const frow = folderChat ? `<div class="folder-row"><button class="folder">${folderI}<span class="name">test-folder</span>${down}</button></div>` : "";
 const box = `${frow}<div class="box"><textarea rows="1" placeholder="${ph}"${off ? " disabled" : ""}>${draft}</textarea>${off ? "" : `<button class="pick-in" aria-expanded="${MENU}"><span class="pm">${model}</span><span class="pe">High</span>${down}</button>${menu}`}${claude ? "" : '<span class="ctx" style="--used:12"></span>'}${off ? "" : `<button class="btn send"${draft ? "" : " disabled"}>${send}</button>`}</div>${hint}`;
 const card = (icon, t, b, acts) => `<div class="err${icon ? "" : " calm"}" role="${icon ? "alert" : "status"}"><h2>${icon ? bang : ""}${t}</h2><p>${b}</p>${acts ? `<div class="err-acts">${acts}</div>` : ""}</div>`;
-const NEW = '<button class="act label">New chat</button>';
 const CARD = {
-  lost: card(1, "Claude closed this chat", "Claude no longer remembers it. Everything here stays for you to read. Start a new chat to keep going.", NEW),
-  stopfail: card(1, "Claude didn’t stop in time", "Thoth closed it, so Claude no longer remembers this chat. The partial reply is kept. Start a new chat to keep going.", NEW),
+  lost: card(1, "Claude closed this chat", "Your next message starts Claude again and sends this chat’s text, so you can keep going here."),
+  stopfail: card(1, "Claude didn’t stop in time", "Thoth closed it. The partial reply is kept. Your next message starts Claude again and sends this chat’s text."),
   full: card(1, "3 Claude chats are already open", "Claude runs up to 3 chats at a time. One frees up after 15 minutes without use. Your message is still in the box."),
-  idle: card(0, "Closed after 15 minutes without use", "Claude no longer remembers this chat. Everything here stays for you to read. Start a new chat to keep going.", NEW),
+  idle: card(0, "Closed after 15 minutes without use", "Your next message starts Claude again and sends this chat’s text."),
   "signin-chat": card(0, "Sign in to Claude", "Thoth uses your own Claude account. Sign in once in your browser. Until then this chat stays on Codex.", '<button class="act label">Sign in with browser</button><button class="act quiet label">Not now</button>'),
 };
 const SIGN = {
@@ -69,6 +68,7 @@ if (signinNew) body = `<div class="col blank">${SIGN[S]}</div>`;
 else if (blank) body = claude ? `<div class="col blank"><h2>Ask Claude anything</h2><p>Claude replies with text only. It can’t run commands or read files on this Mac.</p></div>` : `<div class="col blank"><h2>Ask Codex anything</h2><p>Codex replies with text only. It can’t run commands or edit files on this Mac.</p></div>`;
 else if (folderChat) body = `<div class="col">${you("List the test files in this folder")}${reply("There are 4 test files: (sample reply)")}</div>`;
 else if (S === "switched") body = `<div class="col">${you("Suggest five books to start learning about UX")}${reply("Here are five good places to start (sample reply): a book on everyday design, one on usability testing, one on interaction patterns…", by("Codex", "gpt-5-codex"))}<div class="switch" role="separator">${eico("Claude", false)}<span>Switched to Claude · sample-claude-large</span></div>${you("Which one should I read first?")}${reply("Start with the one on everyday design: it gives you the words the others use. (sample reply)", by("Claude", "sample-claude-large"))}</div>`;
+else if (S === "restarted") body = `<div class="col">${you("Suggest five books to start learning about UX")}${reply("Here are five good places to start (sample reply): a book on everyday design, one on usability testing, one on interaction patterns…")}<div class="switch" role="separator">${eico("Claude", false)}<span>Claude restarted · history resent</span></div>${you("Which one should I read first?")}${reply("Start with the one on everyday design: it gives you the words the others use. (sample reply)")}</div>`;
 else if (claude && S !== "switch-pick") {
   const stop = S === "stopfail";
   body = `<div class="col">${you("Suggest five books to start learning about UX")}<div class="codex"><p>Here are five good places to start (sample reply): a book on everyday design, one on usability testing${stop ? "" : ", one on interaction patterns, one on research and one on writing for screens"}.</p>${stop ? '<p class="after">Stopped. The partial reply is kept.</p>' : ""}</div>${CARD[S]}</div>`;

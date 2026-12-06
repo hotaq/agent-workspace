@@ -3,7 +3,7 @@
 Engineering Lead, 2026-12-06. These rules are fixed:
 - v1 is Claude **text chats only**: no folder, no tools, no permission cards.
 - Replies **stream**. There is no context data, so a Claude chat has **no context ring** and shows no context number.
-- If the Claude process ends, its context is gone, and the chat must say so.
+- If the Claude process ends, its context is gone, and the chat must say so. (Round 3, the Lead: the chat goes on in place; see §3.)
   - **Stop** keeps the context. If Stop isn't confirmed within **5 s**, the process is ended and the context is gone.
 - A chat idle for **15 minutes** is closed. At most **3** Claude chats run at once.
 - The model picker (S14) has a **"Codex" group and a "Claude" group** in the same list. There's no new control.
@@ -13,6 +13,8 @@ The owner decided, round 2 (2026-12-06, through the Lead):
 1. **Login: a "Sign in with browser" button.** Claude's config lives in the **app's own `CLAUDE_CONFIG_DIR`, one per account**, not in `~/.claude`. The owner signs in once, in the app. Rust runs the pinned CLI's `auth login`. This part needs Security review.
 2. **The chat list shows an engine icon on every row**, for Codex and Claude alike. It must not make the row taller, and it must have an accessible name. It's our own simple shape, not a company logo.
 3. **A chat can switch engine back and forth.** In a chat that has messages, the owner can pick the other engine's model. The next message goes to that engine, with the chat's history sent as text for context.
+
+The Lead decided, round 3 (2026-12-06): **a closed Claude chat goes on in the same chat.** The app keeps its own transcript, so the next message starts Claude again with the history, the same way a switch does. Only "3 already open" still blocks a send.
 
 **Mock:** `mock/claude.html?s=<state>`, built on the real `tokens.css` and `app.css`.
 - `mock/claude.css` adds a few rules, using tokens only.
@@ -30,7 +32,8 @@ The owner decided, round 2 (2026-12-06, through the Lead):
 | Codex folder chat: Claude not available (`menu-folder`) | `shots/menu-folder-1200.png` | `shots/menu-folder-420.png` |
 | Sign in from a Codex chat (`signin-chat`) | `shots/signin-chat-1200.png` | `shots/signin-chat-420.png` |
 | Sign in from a new chat (`signin-a`), waiting (`signin-wait`) | `shots/signin-a-1200.png`, `shots/signin-wait-1200.png` | `shots/signin-a-420.png`, `shots/signin-wait-420.png` |
-| Context lost (`lost`) | `shots/lost-1200.png` | `shots/lost-420.png` |
+| Context lost, with the first-time usage note (`lost`) | `shots/lost-1200.png` | `shots/lost-420.png` |
+| After the next message: the restart line (`restarted`) | `shots/restarted-1200.png` | `shots/restarted-420.png` |
 | Stop not confirmed (`stopfail`) | `shots/stopfail-1200.png` | `shots/stopfail-420.png` |
 | 3 open (`full`) | `shots/full-1200.png` | `shots/full-420.png` |
 | Closed after 15 min (`idle`) | `shots/idle-1200.png` | `shots/idle-420.png` |
@@ -71,8 +74,7 @@ Notes on these states:
 
 - **Box order:** text · picker · buttons. **No ring**, because there's no context data. Don't keep a gap for it.
   - When the chat switches engine, the ring appears or goes with the engine of the **next** message.
-- **Header status:** "{engine} · Starting / Ready / Working / Stopping", where the engine is that of the next message.
-  - An ended chat reads "Claude · Ended" with the error mark (`data-phase="start_error"`).
+- **Header status:** "{engine} · Starting / Ready / Working / Stopping", where the engine is that of the next message. A closed Claude chat reads "Claude · Ready": you can send, and the send starts Claude again.
 - **Placeholder:** "Ask Claude" ("Ask Claude · Enter to add" while working), as Codex's.
 - **Empty chat:** "Ask Claude anything" / "Claude replies with text only. It can’t run commands or read files on this Mac."
 - **No folder row** while Claude is the engine.
@@ -98,31 +100,37 @@ Rust runs the pinned CLI's `auth login` with the account's own `CLAUDE_CONFIG_DI
 - **Failed or cancelled:** the card goes back to Ready, with one line under the body in `--err`: "Sign-in didn’t finish. Try again." Never the CLI's own text.
 - **Focus:** on the card's button when the card appears.
 
-## 3. The four chat endings
+## 3. When Claude closes
 
-All four use fixed text from `copy/strings.ts`. **Never show the raw error.**
+All of these use fixed text from `copy/strings.ts`. **Never show the raw error.**
 - Each one comes after the last reply, in the existing `.err` card: a red icon and line for an error, or no icon and an `--edge` line (`.err.calm`) when it isn't one.
 - Everything already on screen stays.
 
-| Case | Title | Body | Button |
-|---|---|---|---|
-| **Context lost** (the Claude process ended for any reason other than the two below) | Claude closed this chat | Claude no longer remembers it. Everything here stays for you to read. Start a new chat to keep going. | New chat |
-| **Stop not confirmed in 5 s** | Claude didn’t stop in time | Thoth closed it, so Claude no longer remembers this chat. The partial reply is kept. Start a new chat to keep going. | New chat |
-| **3 already open** (a send that would start a 4th) | 3 Claude chats are already open | Claude runs up to 3 chats at a time. One frees up after 15 minutes without use. Your message is still in the box. | — |
-| **Closed after 15 min idle** (no icon, `role="status"`) | Closed after 15 minutes without use | Claude no longer remembers this chat. Everything here stays for you to read. Start a new chat to keep going. | New chat |
+| Case | Title | Body |
+|---|---|---|
+| **Context lost** (the Claude process ended for any reason other than the ones below) | Claude closed this chat | Your next message starts Claude again and sends this chat’s text, so you can keep going here. |
+| **Stop not confirmed in 5 s** | Claude didn’t stop in time | Thoth closed it. The partial reply is kept. Your next message starts Claude again and sends this chat’s text. |
+| **Closed after 15 min idle** (no icon, `role="status"`) | Closed after 15 minutes without use | Your next message starts Claude again and sends this chat’s text. |
+| **3 already open** (a send that would start a 4th) | 3 Claude chats are already open | Claude runs up to 3 chats at a time. One frees up after 15 minutes without use. Your message is still in the box. |
 
-**An ended chat** (lost, stop, idle):
-- The box is disabled, with the placeholder "Start a new chat to keep going". It has no picker and no Send.
-- **New chat** opens a new chat on the **same model and effort**.
-  - Any text left in the old box moves to the new one, so nothing typed is lost.
-  - Focus goes to the new box.
+None of the cards has a button.
 
-**The other cases:**
-- **Stop, the normal case:** while Stop waits (up to 5 s), the chat shows the existing "Stopping…" phase. If Stop is confirmed, it shows the usual "Stopped. The partial reply is kept." and the chat goes on.
-- **3 open:** the message goes back into the box, unsent, and the chat stays usable. The card goes away the next time a send works. v1 has no button to close another chat (see the README).
+**A closed chat (lost, Stop, idle) goes on in place:**
+- The box, the picker and Send stay as they are, and the placeholder is "Ask Claude". You can also switch to Codex (§5).
+- **The next message** starts Claude again and sends the chat's text first, the same way a switch does (§5, "What gets sent").
+  - When it's sent, the card goes away. A quiet line goes in its place, just before your message: Claude icon · **"Claude restarted · history resent"** (the `.switch` line). The line is saved with the chat.
+  - If that start fails, the matching card shows again, and your message goes back into the box.
+- **The usage note** (§5b) is the same one, with the same "first time only" flag. Whichever comes first, a switch or a restart, shows it once (`lost`).
+- **Stop, the normal case:** while Stop waits (up to 5 s), the chat shows the existing "Stopping…" phase. If Stop is confirmed, the usual "Stopped. The partial reply is kept." shows, and the same Claude goes on.
 - **Idle close** happens in the background, and the card is there when you come back. The list shows no error mark, because nothing failed.
-- **Reopening an ended chat from the list:** it opens read-only, with the same card and the disabled box.
-- **Screen reader:** the error cards are `role="alert"`. The idle card is `role="status"`, so coming back to a chat doesn't interrupt.
+- **Reopening a closed chat from the list:** it opens with the same card, ready to type.
+
+**3 open:**
+- The message goes back into the box, unsent, and the chat stays usable.
+- The card goes away the next time a send works.
+- v1 has no button to close another chat (see the README).
+
+**Screen reader:** the error cards are `role="alert"`. The idle card is `role="status"`, so coming back to a chat doesn't interrupt.
 
 ## 4. The engine icon in the chat list
 
@@ -180,7 +188,7 @@ Every chat row starts with a 16 px icon (`.ico`, `--ink-2`) showing the chat's *
 - `"Sign in to Claude"`, `"Thoth uses your own Claude account. Sign in once in your browser."`, `"Until then this chat stays on Codex."`, `"Sign in with browser"`, `"Not now"`, `"Finish signing in in your browser. This page updates by itself."`, `"Waiting for the browser…"`, `"Cancel"`, `"Sign-in didn’t finish. Try again."`, `"Sign in to Claude to send"`
 - `(engine, model) => "Switched to ${engine} · ${model}"`, `(engine, model) => "${engine} · ${model}"`
 - `(engine) => "Your next message also sends this chat’s text to ${engine}, so it uses more of your ${engine} usage."`
-- The four endings in the §3 table, plus `"Start a new chat to keep going"` and the status `"Ended"`
+- The four cards in the §3 table, and `"Claude restarted · history resent"`
 
 ## Tests (for Dev)
 
@@ -195,7 +203,6 @@ Every chat row starts with a 16 px icon (`.ico`, `--ink-2`) showing the chat's *
   - In a Codex chat with a message, a Claude row picks in place, and the chat doesn't change until you send.
   - Sending adds one "Switched to Claude · {model}" line before your message and labels every reply in the chat with its engine and model.
   - Picking back before sending adds nothing.
-- **Usage note:** it shows on the first switch only, until that send, and never again after.
 - **Claude box:** no `.ctx` element and no folder row. Steer is hidden unless the capability says otherwise.
 - **Sign-in:**
   - The button starts the login once; a second click while waiting does nothing.
@@ -203,12 +210,14 @@ Every chat row starts with a 16 px icon (`.ico`, `--ink-2`) showing the chat's *
   - In a chat with messages, the chat stays on Codex until sign-in is done, and "Not now" removes the card.
   - When sign-in is done, the card goes and focus is in the box.
   - A failure shows the fixed line.
-- **Endings:**
-  - Each of the four cases shows its fixed title and body, never the raw error text.
-  - Ended chats have a disabled box.
-  - New chat keeps the model, the effort and the box text.
+- **When Claude closes:**
+  - Each of the four cases shows its fixed title and body, never the raw error text. No card has a button.
+  - In a lost, Stop-failed or idle chat, the box stays usable.
+  - The next send starts Claude with the chat's text, replaces the card with one "Claude restarted · history resent" line before the message, and saves that line.
+  - A failed restart shows the card again and puts the message back in the box.
   - The 3-open case puts the message back in the box.
-- **Stop:** a confirmed Stop keeps the chat usable. With no confirmation at 5 s, the "didn’t stop in time" card shows.
+- **Usage note:** one flag shared by switch and restart, so the note shows once in total.
+- **Stop:** a confirmed Stop keeps the same Claude going. With no confirmation at 5 s, the "didn’t stop in time" card shows, and the box stays usable.
 - **List icon:**
   - Every chat row has one engine icon with `aria-label` Codex or Claude.
   - Rows stay 32 px tall.

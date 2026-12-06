@@ -1,10 +1,31 @@
-//! Offline-tested transport under development. It is not yet used by the app.
+//! Transport under development. It is not yet used by the app.
 use super::protocol::{Decoder, Message};
 use crate::codex::CodexError;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::Child;
+use std::os::fd::AsRawFd;
+use std::process::{Child, ChildStdin};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+fn send(stdin: &mut ChildStdin, line: &str, deadline: Instant) -> Result<(), CodexError> {
+    let bytes = format!("{line}\n");
+    let mut pending = bytes.as_bytes();
+    while !pending.is_empty() {
+        if Instant::now() >= deadline {
+            return Err(CodexError::Timeout);
+        }
+        match stdin.write(pending) {
+            Ok(0) => return Err(CodexError::ProcessDied),
+            Ok(n) => pending = &pending[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => (),
+            Err(_) => return Err(CodexError::ProcessDied),
+        }
+    }
+    Ok(())
+}
 
 /// `child` must have its own process group, with stdin and stdout piped.
 pub(super) fn turn(
@@ -27,6 +48,17 @@ pub(super) fn turn(
             .stdin
             .take()
             .ok_or(CodexError::Protocol("Claude stdin missing"))?;
+        if prompt.len() > crate::codex::MAX_TEXT_BYTES {
+            return Err(CodexError::TextTooLong);
+        }
+        let flags = unsafe { libc::fcntl(stdin.as_raw_fd(), libc::F_GETFL) };
+        if flags < 0
+            || unsafe { libc::fcntl(stdin.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) }
+                < 0
+        {
+            return Err(CodexError::Protocol("Claude stdin unavailable"));
+        }
+        let deadline = Instant::now() + timeout;
         let stdout = child
             .stdout
             .take()
@@ -54,10 +86,7 @@ pub(super) fn turn(
                 }
             }
         });
-        writeln!(stdin, "{}", super::protocol::initialize())
-            .map_err(|_| CodexError::ProcessDied)?;
-        stdin.flush().map_err(|_| CodexError::ProcessDied)?;
-        let deadline = Instant::now() + timeout;
+        send(&mut stdin, &super::protocol::initialize(), deadline)?;
         let mut decoder = Decoder::new(model, cwd, session);
         let mut sent = false;
         loop {
@@ -74,9 +103,11 @@ pub(super) fn turn(
                 Message::ControlResponse { request_id, ok }
                     if !sent && request_id == "init" && ok =>
                 {
-                    writeln!(stdin, "{}", super::protocol::user(prompt, session))
-                        .map_err(|_| CodexError::ProcessDied)?;
-                    stdin.flush().map_err(|_| CodexError::ProcessDied)?;
+                    send(
+                        &mut stdin,
+                        &super::protocol::user(prompt, session),
+                        deadline,
+                    )?;
                     sent = true;
                 }
                 Message::ControlResponse { .. } => {
@@ -130,6 +161,37 @@ mod tests {
     use super::*;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
+
+    #[test]
+    fn blocked_prompt_write_times_out() {
+        let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-gate.py");
+        let mut child = Command::new("/usr/bin/python3")
+            .arg(&fixture)
+            .arg("stuck")
+            .env("FAKE_CWD", &cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let prompt = "\"".repeat(crate::codex::MAX_TEXT_BYTES);
+        assert_eq!(
+            turn(
+                &mut child,
+                "model-a",
+                cwd,
+                "01234567-89ab-cdef-0123-456789abcdef",
+                &prompt,
+                Duration::from_millis(500),
+                |_| {}
+            )
+            .unwrap_err(),
+            CodexError::Timeout
+        );
+    }
 
     #[test]
     fn fake_process_enforces_init_gate_and_shutdown() {

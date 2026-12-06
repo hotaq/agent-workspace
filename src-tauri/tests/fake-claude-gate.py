@@ -12,6 +12,8 @@ def emit(value):
 if not sys.stdin.readline():
     sys.exit(1)
 emit({"type": "control_response", "response": {"request_id": "init", "subtype": "success"}})
+if mode == "stuck":
+    time.sleep(30)
 if not sys.stdin.readline():
     sys.exit(1)
 if mode == "missing":

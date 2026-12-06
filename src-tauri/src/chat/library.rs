@@ -57,6 +57,7 @@ impl Chats {
         let turn = conv.turns().clone();
         let approvals = self.approvals_for(&chat, emit);
         let entry = Arc::new(Entry {
+            engine: EngineId::Codex,
             thread: Mutex::new(chat.clone()),
             conv: Mutex::new(Some((conv.clone(), since))),
             turn,
@@ -201,7 +202,7 @@ impl Chats {
             }
             None => {
                 let approvals = self.approvals_for(chat, emit);
-                let entry = Entry { thread: Mutex::new(chat.to_owned()), conv: Mutex::new(Some((conv, since))), turn, turns: AtomicU64::new(0), folder: Some((folder, approvals)), suggestions: Mutex::default(), pick: Mutex::default() };
+                let entry = Entry { engine: EngineId::Codex, thread: Mutex::new(chat.to_owned()), conv: Mutex::new(Some((conv, since))), turn, turns: AtomicU64::new(0), folder: Some((folder, approvals)), suggestions: Mutex::default(), pick: Mutex::default() };
                 self.restore_pick(chat, &entry);
                 map.insert(chat.to_owned(), Arc::new(entry));
                 0
@@ -258,6 +259,9 @@ impl Chats {
             return Err(CodexError::Closed);
         }
         let entry = self.entry(&key);
+        if entry.as_ref().is_some_and(|e| e.engine == EngineId::Claude) {
+            return Err(CodexError::NotOurs);
+        }
         let change = entry.as_ref().map(|e| e.turn.change()).transpose()?;
         if entry.as_ref().is_some_and(|e| *e.thread.lock().unwrap() != thread) {
             return Err(CodexError::Busy); // a stand-in changed while this was waiting
@@ -417,6 +421,9 @@ impl Chats {
             && open_in(&entry)?
         {
             return Ok(loaded(&entry)); // opened while this waited
+        }
+        if self.entry(&key).is_some_and(|entry| entry.engine == EngineId::Claude) {
+            return Err(ErrorPayload::from(&CodexError::ContextLost).in_chat(&key));
         }
         let hub = self.hub(since).map_err(|e| ErrorPayload::from(&e))?;
         let known = self.entry(&key).map(|e| e.turn.clone());

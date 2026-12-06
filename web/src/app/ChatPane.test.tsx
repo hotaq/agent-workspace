@@ -73,16 +73,16 @@ const answers = () =>
   });
 const alerts = () => [...host.querySelectorAll('[role="alert"]')];
 
-async function mount() {
+async function mount(allowClaude = false) {
   tauri = fakeTauri();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
   mounted = true;
-  await act(async () => root.render(<App api={tauri.api} />));
+  await act(async () => root.render(<App api={tauri.api} allowClaude={allowClaude} />));
 }
-async function ready() {
-  await mount();
+async function ready(allowClaude = false) {
+  await mount(allowClaude);
   await tauri.resolve("chat_start");
 }
 async function type(value: string) {
@@ -2101,5 +2101,62 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     expect(s7).toContain(".q-act:disabled { color: var(--ink-2); }");
     expect(s7.lastIndexOf("@media (max-width: 560px) { .steer { max-width: var(--you-width-narrow); } }")).toBeGreaterThan(s7.indexOf(".steer {"));
     expect(s7).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(/i);
+  });
+});
+
+describe("Claude text chat", () => {
+  const modelButton = () => $(".pick-in[aria-haspopup=menu]");
+  const chooseHaiku = () => [...host.querySelectorAll('[role="menuitemradio"]')].find((row) => row.textContent?.includes("Haiku")) ?? null;
+  async function choose() {
+    await click(modelButton());
+    await tauri.resolve("claude_status", "ready");
+    await click(chooseHaiku());
+    expect(tauri.calls.at(-1)).toEqual(["chat_new_claude", { model: "claude-haiku-5-5" }]);
+  }
+
+  test("selects Claude, streams a reply, and stops the same session's next turn", async () => {
+    await ready(true);
+    await choose();
+    await tauri.resolve("chat_new_claude", { chat: "claude-1" });
+    expect(status()).toContain("Claude ·");
+    expect(host.textContent).toContain(T.claude.notSaved);
+    await sendText("First");
+    await tauri.piece("one", "First reply");
+    expect(answers()).toEqual(["First reply"]);
+    await tauri.resolve("chat_send", "First reply");
+    await sendText("Second");
+    await tauri.piece("two", "Partial");
+    await key(box(), { key: "Escape" });
+    expect(tauri.calls.at(-1)).toEqual(["chat_stop", { turn: 2 }]);
+    await tauri.reject("chat_send", "stopped");
+    expect(answers()).toEqual(["First reply", "Partial"]);
+  });
+
+  test("preserves the composer when three sessions are already open", async () => {
+    await ready(true);
+    await type("Keep this");
+    await choose();
+    await tauri.reject("chat_new_claude", "claude_max_chats");
+    expect(box().value).toBe("Keep this");
+    expect(alerts().map((x) => x.textContent).join()).toContain(T.claude.closed.full.title);
+    expect(tauri.count("chat_send")).toBe(0);
+  });
+
+  test("opens the browser only after an explicit click on the sign-in card", async () => {
+    await ready(true);
+    await click(modelButton());
+    await tauri.resolve("claude_status", "signed_out");
+    await key($('.pick-in')!, { key: "ArrowDown" });
+    await key($('[role="menuitem"]')!, { key: "Home" });
+    expect(document.activeElement).toBe($('[role="menuitem"]'));
+    await click($('[role="menuitem"]'));
+    expect(tauri.count("claude_sign_in")).toBe(0);
+    await click($('[data-sign-in] .act'));
+    expect(tauri.count("claude_sign_in")).toBe(1);
+    await click($('[data-sign-in] .act.quiet'));
+    expect(tauri.count("claude_cancel_sign_in")).toBe(1);
+    await tauri.resolve("claude_cancel_sign_in");
+    await tauri.resolve("claude_sign_in", "signed_out");
+    expect($('[data-sign-in]')).toBeNull();
   });
 });

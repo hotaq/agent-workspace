@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(any(target_os = "macos", test))]
 mod sandbox;
+mod login;
+pub use login::{LoginControl, LoginError, login};
 #[cfg(test)]
 mod tests;
 
@@ -412,6 +414,7 @@ fn auth_status_with_verifier(
             .args(["auth", "status", "--json"])
             .env_clear()
             .env("CLAUDE_CONFIG_DIR", &config)
+            .env("DISABLE_AUTOUPDATER", "1")
             .current_dir(&config)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -640,6 +643,7 @@ fn spawn_text_with(
         .args(args)
         .env_clear()
         .env("CLAUDE_CONFIG_DIR", &config)
+            .env("DISABLE_AUTOUPDATER", "1")
         .current_dir(&temp.0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -52,10 +52,20 @@ pub(super) fn closed_emitter<R: Runtime>(app: &AppHandle<R>) -> impl Fn(ClosedPa
 }
 
 #[tauri::command]
-pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>) -> Result<NewChat, ErrorPayload> {
+pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>, engine: Option<String>, model: Option<String>) -> Result<NewChat, ErrorPayload> {
     let chats = chats(&state);
     let since = chats.epoch();
     work(move || {
+        match engine.as_deref() {
+            Some("claude") => {
+                if folder.is_some() || last == Some(true) {
+                    return Err(claude::error("claude_text_only", "Claude is only available in text chats"));
+                }
+                return chats.new_claude_chat(since, model.as_deref());
+            }
+            None | Some("codex") => {}
+            _ => return Err(claude::error("bad_model", "Unknown chat engine")),
+        }
         // `last`: the folder of the newest folder chat, if it still passes rule 3; else a text-only chat (S10 default)
         let folder = folder.map(PathBuf::from).or_else(|| last.unwrap_or(false).then(|| chats.last_folder()).flatten());
         match folder {
@@ -162,6 +172,9 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
     // when `turn/start` goes out
     let chosen = entry.pick.lock().unwrap().clone();
     work(move || {
+        if entry.engine == EngineId::Claude {
+            return chats.send_claude(&chat, &entry, since, turn, reserved, &text, &app);
+        }
         let mut gate = crate::memory::suggest::Gate::default(); // S11: the suggestion block never shows while it streams
         let result = reserved.and_then(|guard| {
             // S14: this turn's model and effort: the chat's pick if the latest list still has it (else the list's default),
@@ -219,6 +232,7 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
 #[tauri::command]
 pub async fn chat_steer(state: State<'_, Arc<Chats>>, chat: String, text: String, turn: u64) -> Result<Steered, ErrorPayload> {
     let entry = chats(&state).entry(&chat).ok_or_else(not_open)?;
+    if entry.engine == EngineId::Claude { return Err(claude::error("claude_unsupported", "Claude cannot steer an active answer")); }
     let Some(conv) = entry.live() else { return Err(ErrorPayload::from(&CodexError::NotRunning)) };
     work(move || conv.steer(turn, &text, STEER_TIMEOUT).map(|s| Steered { turn: s.turn, after: s.after }).map_err(|e| ErrorPayload::from(&e))).await
 }
@@ -263,6 +277,7 @@ pub async fn chat_model(state: State<'_, Arc<Chats>>, chat: String) -> Result<Ch
 pub fn chat_model_set(state: State<'_, Arc<Chats>>, chat: String, model: String, effort: Option<String>) -> Result<Pick, ErrorPayload> {
     let chats = chats(&state);
     let entry = chats.entry(&chat).ok_or_else(|| not_open().in_chat(&chat))?;
+    if entry.engine == EngineId::Claude { return Err(claude::error("claude_unsupported", "Start a new chat to change the Claude model")); }
     chats.set_pick(&entry, &model, effort.as_deref())
 }
 

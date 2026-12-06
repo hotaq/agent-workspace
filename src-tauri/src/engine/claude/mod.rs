@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 static PROCESSES: AtomicUsize = AtomicUsize::new(0);
-const IDLE: Duration = Duration::from_secs(15 * 60);
+const IDLE: Duration = Duration::from_secs(60 * 60);
 
 struct Permit;
 impl Permit {
@@ -297,7 +297,7 @@ impl Session for ClaudeSession {
         text: &str,
         on_event: &mut dyn FnMut(Event),
     ) -> Result<Vec<String>, CodexError> {
-        let deadline = turn.claude_deadline(&self.turns)?;
+        let deadline = turn.claude_deadline(&self.turns, || self.stopped.store(false, Ordering::SeqCst))?;
         {
             let _last = self.last.lock().unwrap();
             if self.closed.load(Ordering::SeqCst) {
@@ -375,9 +375,10 @@ impl Session for ClaudeSession {
         Err(unsupported())
     }
     fn stop(&self) {
-        if self.running() || self.turns.phase() != crate::codex::Phase::Idle {
-            self.stopped.store(true, Ordering::SeqCst);
-        }
+        self.stop_at(None);
+    }
+    fn stop_at(&self, label: Option<u64>) {
+        self.turns.claude_stop(label, || self.stopped.store(true, Ordering::SeqCst));
     }
     fn close(&self) {
         if !self.closed.swap(true, Ordering::SeqCst) {

@@ -2,11 +2,11 @@
 #root { height: 100vh; }
 .pick-menu { min-width: 280px; }
 .pick-menu .mi.two small { display: block; color: var(--ink-2); font-size: var(--text-small); line-height: var(--lh-small); }
-/* Thinking: the Memory page's scope switch (.mem .scope, S11): 28 px quiet buttons, the chosen one --sel, no border */
-.effort { display: flex; flex-wrap: wrap; gap: var(--s1); padding: 0 var(--s1) var(--s1); }
-.effort button { height: var(--control-small); display: inline-flex; align-items: center; padding: 0 var(--s2); border-radius: var(--r-s); background: transparent; color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); }
-.effort button:hover { background: var(--hover); color: var(--ink); }
-.effort button[aria-checked="true"] { background: var(--sel); color: var(--ink); }
+/* Thinking: after memorabl.es' category bar (owner, 2026-12-06): words on nothing, one round --sel pill behind the chosen word that slides to the new pick */
+.effort { position: relative; display: flex; padding: 0 var(--s1) var(--s1); }
+.effort-pill { position: absolute; left: 0; top: 0; width: var(--pill-w, 0); height: var(--control-small); translate: var(--pill-x, 0) 0; border-radius: calc(var(--control-small) / 2); background: var(--sel); pointer-events: none; transition: translate var(--t-move) var(--ease-out), width var(--t-move) var(--ease-out); }
+.effort button { position: relative; height: var(--control-small); display: inline-flex; align-items: center; padding: 0 var(--s2); border-radius: calc(var(--control-small) / 2); background: transparent; color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); transition: color var(--t-fast) var(--ease-out); }
+.effort button:hover, .effort button[aria-checked="true"] { color: var(--ink); }
 .pick-chip .name { color: var(--ink); }
 .pick-chip .eff { color: var(--ink-2); }
 header .pick-wrap { order: 3; margin-left: auto; position: relative; }

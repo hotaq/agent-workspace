@@ -72,13 +72,19 @@ The ring is left out while it has no number (context-ring spec). The picker is t
   - Long names wrap here; they're never cut.
 - **S15 room:** when another provider comes, add a `.menu-label` group heading per provider in the same list ("Codex", then others). There's no new control.
 - **Then** a line (`hr`) and the label "**Thinking**".
-- **Effort row:** a row of quiet words, `role="radiogroup"`, each `role="radio"`, with only the chosen model's efforts, in Codex's order. They look like the Memory page's scope switch:
+- **Effort row:** a row of quiet words, `role="radiogroup"`, each `role="radio"`, with only the chosen model's efforts, in Codex's order, on one line. The owner's reference is memorabl.es' category bar (2026-12-06): the words sit on nothing, and **one round `--sel` pill sits behind the chosen word and slides to a new pick**. See `effort-row.png`: High chosen · mid-slide to Low · Low · hover on Medium (text only) · keyboard focus on High.
   ```css
-  .effort { display: flex; flex-wrap: wrap; gap: var(--s1); padding: 0 var(--s1) var(--s1); }
-  .effort button { height: var(--control-small); display: inline-flex; align-items: center; padding: 0 var(--s2); border-radius: var(--r-s); background: transparent; color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); }
-  .effort button:hover { background: var(--hover); color: var(--ink); }
-  .effort button[aria-checked="true"] { background: var(--sel); color: var(--ink); }
+  .effort { position: relative; display: flex; padding: 0 var(--s1) var(--s1); }
+  .effort-pill { position: absolute; left: 0; top: 0; width: var(--pill-w, 0); height: var(--control-small); translate: var(--pill-x, 0) 0; border-radius: calc(var(--control-small) / 2); background: var(--sel); pointer-events: none; transition: translate var(--t-move) var(--ease-out), width var(--t-move) var(--ease-out); }
+  .effort button { position: relative; height: var(--control-small); display: inline-flex; align-items: center; padding: 0 var(--s2); border-radius: calc(var(--control-small) / 2); background: transparent; color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); transition: color var(--t-fast) var(--ease-out); }
+  .effort button:hover, .effort button[aria-checked="true"] { color: var(--ink); }
   ```
+  - **The pill:** one `<span class="effort-pill" aria-hidden="true">` first in the row. Set `--pill-x` and `--pill-w` from the checked button's `offsetLeft` and `offsetWidth` in a layout effect, on open and on every pick.
+  - **No slide on open:** the pill starts under the checked word. It only moves when the pick changes while the menu is open.
+  - **Hover** brightens the word only. A fill under a word means "chosen", so hover adds none.
+  - **Keyboard focus** keeps the app rule: `--sel` fill on the focused word plus the 1 px line inside it.
+  - **Reduced motion:** the app's rule turns transitions off, so the pill jumps.
+  - **Fit:** five words ("Minimal Low Medium High XHigh") fit the 280 px menu on one line (measured 272 px in WebKit). If a model has more, the menu widens to fit the row, since 280 px is its `min-width`; at 420 px it still fits inside the screen.
   - Word: Codex's effort value with a capital first letter (Low, Medium, High…). Put Codex's description of the effort, if any, in the `title`.
   - If the model supports no efforts, hide the line, the label and the row.
 

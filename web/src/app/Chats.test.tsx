@@ -10,7 +10,7 @@ import { NOT_SAVED, PIECE, type Api, type HistoryTurn } from "../features/chat/c
 import { round } from "../lib/test/chat-schedule.ts";
 import { FAILED_NOTE } from "../features/chats/search.ts";
 import { T } from "../copy/strings.ts";
-import { NO_MATCH, at, click, dom, fakeHub, field, fieldOf, key, many, mountShell, notes, pageOf, pagedShell, pending, row, sameBatch, savedShown, send, setNarrow, shell, statusOf, type, typeIn, useHarness } from "../lib/test/chat-harness.tsx";
+import { NO_FOLDERS, NO_MATCH, at, click, dom, fakeHub, field, fieldOf, key, many, mountShell, notes, pageOf, pagedShell, pending, row, sameBatch, savedShown, send, setNarrow, shell, statusOf, type, typeIn, useHarness } from "../lib/test/chat-harness.tsx";
 
 useHarness();
 
@@ -132,6 +132,30 @@ describe("S12 saved chat management", () => {
 });
 
 describe("the list", () => {
+  test("a Claude chat keeps its composer and gets a named engine row on its first reply", async () => {
+    const hub = fakeHub();
+    const host = await mountShell(hub, MAX_PANES, true);
+    const { $, boxOf, rowsShown, rowOf } = dom(host);
+    await hub.resolve("chat_list");
+    await hub.resolve("chat_new");
+    await hub.resolve("chat_folders", undefined, NO_FOLDERS);
+    await click($(".pick-in[aria-haspopup=menu]"));
+    await hub.resolve("claude_status", undefined, "ready");
+    await click([...host.querySelectorAll('[role="menuitemradio"]')].find((item) => item.textContent?.includes("Haiku")) ?? null);
+    await hub.resolve("chat_new", undefined, { chat: "claude-1" });
+
+    expect(boxOf().placeholder).toBe("Ask Claude");
+    expect(host.querySelector(`label[for="${boxOf().id}"]`)?.textContent).toBe("Message Claude");
+    expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Close Claude session")).toBe(false);
+    expect(rowsShown()).toHaveLength(0);
+    await send(boxOf(), "First Claude question");
+    expect(rowsShown()).toHaveLength(0);
+    await hub.piece({ chat: "claude-1", turn: 1, item: "first", text: "First answer" });
+    const row = rowOf("First Claude question");
+    expect(row?.querySelector('svg[role="img"][data-engine="claude"]')?.getAttribute("aria-label")).toBe("Claude");
+    expect(row?.getAttribute("aria-current")).toBe("true");
+  });
+
   test("launch: the list and a new empty chat; nothing is resumed; the new chat is the ✎ row, current", async () => {
     const hub = fakeHub();
     const host = await mountShell(hub);

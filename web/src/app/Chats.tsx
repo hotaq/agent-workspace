@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { flushSync } from "react-dom";
 import { ChatPane, type Phase } from "./ChatPane.tsx";
 import { ManagedChatRow, archivedChats, type EditChat } from "../features/chats/ManageChat.tsx";
-import { Chevron, Glyph } from "../ui/icons.tsx";
+import { Chevron, EngineIcon, Glyph } from "../ui/icons.tsx";
 import { MemoryPage, orderedMemoryApi } from "../features/memory/MemoryPage.tsx";
 import { DRAG } from "./titlebar.ts";
 import { focusWithDeferredRing } from "../ui/focus.ts";
@@ -675,6 +675,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
       if (!pane || pane.chat === null || pane.saved) return;
       const chat = pane.chat;
       const title = titleOf(sentText.current.get(key) ?? "");
+      if (pane.claude && !title) return;
       sentText.current.delete(key);
       setPane(key, { saved: true });
       setRows((rs) => (rs.some((r) => r.chat === chat) ? touch(rs, chat) : [{ chat, title, createdAt: nowSec(), updatedAt: nowSec() }, ...rs]));
@@ -850,6 +851,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
                   if (pane?.claude) return (
                     <li key={r.chat}>
                       <button className="row" type="button" aria-current={!memory && r.chat === openId ? "true" : undefined} onClick={() => show(r.chat, r.title)}>
+                        <EngineIcon engine="claude" name={T.engine.claude} />
                         <span className="title">{r.title}</span><RowEnd state={working ? (halting[pane.key] ? "stopping" : "working") : mark} />
                       </button>
                     </li>

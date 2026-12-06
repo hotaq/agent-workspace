@@ -84,7 +84,7 @@ impl Chats {
         };
         let turn = Arc::new(Turns::default());
         let conv = engine.new_chat_in(turn.clone(), DEFAULT_TIMEOUT, "").map_err(|e| match e {
-            CodexError::Busy => error("claude_max_chats", "Three Claude sessions are open. Close one and try again."),
+            CodexError::Busy => error("claude_max_chats", "Three Claude sessions are open. Try again after one goes idle."),
             CodexError::Closed => fail(e),
             _ => error("claude_start_failed", "Claude couldn't start"),
         })?;

@@ -93,12 +93,12 @@ export function fakeHub() {
 export type Hub = ReturnType<typeof fakeHub>;
 
 export const roots: { root: Root; host: HTMLElement }[] = [];
-export async function mountShell(hub: Hub, maxPanes = MAX_PANES) {
+export async function mountShell(hub: Hub, maxPanes = MAX_PANES, allowClaude = false) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   roots.push({ root, host });
-  await act(async () => root.render(<App api={hub.api} maxPanes={maxPanes} />));
+  await act(async () => root.render(<App api={hub.api} maxPanes={maxPanes} allowClaude={allowClaude} />));
   return host;
 }
 export const at = (x: number, h = 12) => Math.floor(new Date(2026, 11, 3, h, 0).getTime() / 1000) - x * 86_400; // x days before 3 Dec 2026

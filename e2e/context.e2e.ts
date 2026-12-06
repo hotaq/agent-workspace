@@ -48,7 +48,7 @@ async function measure(page: Page) {
 }
 
 for (const width of [1200, 420]) {
-  test(`the context ring at ${width}: no data, no ring; with data a 32 px slot and a 20 px ring in the spinner's place; no motion`, async ({ page }) => {
+  test(`the context ring at ${width}: no data, no ring; with data a 28 px slot and a 24 px ring in the spinner's place; no motion`, async ({ page }) => {
     await open(page, width);
     // no data: no ring and no empty slot: the box is as it was without the spinner
     await expect(ring(page)).toHaveCount(0);
@@ -66,9 +66,23 @@ for (const width of [1200, 420]) {
     await expect(ring(page)).toHaveAttribute("aria-label", "Context 42% used · 108k of 258k tokens");
     await expect(ring(page)).toHaveAttribute("title", "Context 42% used · 108k of 258k tokens");
     const m = await measure(page);
-    expect(m.slot.w).toBe(32);
-    expect(m.slot.h).toBe(32);
-    expect([m.ringW, m.ringH]).toEqual(["20px", "20px"]);
+    expect(m.slot.w).toBe(28);
+    expect(m.slot.h).toBe(28);
+    expect([m.ringW, m.ringH]).toEqual(["24px", "24px"]);
+    // the box is 36 px high (4 + 28 + 4) and the one line of text is centred in it
+    const geo = await page.locator(`${pane} .box`).evaluate((b) => {
+      const t = b.querySelector("textarea")!.getBoundingClientRect();
+      const o = b.getBoundingClientRect();
+      return { h: o.height, top: t.top - o.top, bottom: o.bottom - t.bottom, th: t.height };
+    });
+    expect(geo.h).toBe(36);
+    expect(geo.th).toBe(28);
+    expect(Math.abs(geo.top - geo.bottom)).toBeLessThanOrEqual(0.5);
+    // no number or word in or beside the ring: nothing inside it, and the box shows no digits, % or "tokens"
+    const words = await ring(page).evaluate((e) => ({ kids: e.childNodes.length, text: e.textContent, content: getComputedStyle(e, "::before").content, box: e.closest(".box")!.textContent }));
+    expect([words.kids, words.text]).toEqual([0, ""]);
+    expect(["\"\"", "none", "normal"]).toContain(words.content === "" ? "\"\"" : words.content);
+    expect(words.box).not.toMatch(/\d|%|token|context/i);
     expect(m.ringBg).toContain("conic-gradient");
     expect(m.mask).toContain("radial-gradient");
     expect(m.discBg).toBe("rgba(0, 0, 0, 0)");

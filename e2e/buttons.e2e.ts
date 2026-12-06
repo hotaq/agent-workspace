@@ -6,7 +6,8 @@ import { expect, type Page, test } from "@playwright/test";
 import { fakeTauri, settle } from "./fake-tauri.ts";
 
 const WIDTHS = [800, 420];
-const SIZE = 32; // --round (S9 system B: 32 px targets, the text box 40)
+const SIZE = 32; // --control: the queue strip's buttons (S9 system B: 32 px targets)
+const ROUND = 28; // --round: the text box's Send, Stop and Steer (owner 2026-12-06: 28 px, so the box is 36)
 const NEAR = 0.5; // px: rounding of a 32 px box
 
 type State = "normal" | "hover" | "focus-visible" | "active";
@@ -62,7 +63,7 @@ async function inState(page: Page, sel: string, state: State, check: () => Promi
   }
 }
 
-/** A round button: exactly 32×32, a circle, and the circle is what takes clicks (not its corners, not past its edge) */
+/** A round button: exactly 28×28, a circle, and the circle is what takes clicks (not its corners, not past its edge) */
 async function checkRound(page: Page, sel: string, what: string) {
   const m = await page.locator(sel).evaluate((el) => {
     const r = el.getBoundingClientRect();
@@ -87,8 +88,8 @@ async function checkRound(page: Page, sel: string, what: string) {
     const past = [[cx, r.top - 1], [cx, r.bottom + 1], [r.left - 1, cy], [r.right + 1, cy]].map(([x, y]) => hits(x, y));
     return { w: r.width, h: r.height, center: hits(cx, cy), inside, outside, past, radii };
   });
-  expect(Math.abs(m.w - SIZE), `${what}: width ${m.w}`).toBeLessThanOrEqual(NEAR);
-  expect(Math.abs(m.h - SIZE), `${what}: height ${m.h}`).toBeLessThanOrEqual(NEAR);
+  expect(Math.abs(m.w - ROUND), `${what}: width ${m.w}`).toBeLessThanOrEqual(NEAR);
+  expect(Math.abs(m.h - ROUND), `${what}: height ${m.h}`).toBeLessThanOrEqual(NEAR);
   expect(m.center, `${what}: the center takes the click`).toBe(true);
   expect(m.inside, `${what}: all of the circle takes clicks, right to its edge`).toEqual(Array(24).fill(true));
   expect(m.outside, `${what}: nothing just outside the circle does (it is a circle, not a rounded square)`).toEqual(Array(24).fill(false));
@@ -99,7 +100,7 @@ async function checkRound(page: Page, sel: string, what: string) {
 type Rect = { left: number; right: number; top: number; bottom: number; width: number; height: number };
 const overlap = (a: Rect, b: Rect) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > NEAR && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > NEAR;
 
-/** The queue strip: ↳ and ✕ take clicks on all of a 32×32 square (--round), the three never cover each other, one line, and the
+/** The queue strip: ↳ and ✕ take clicks on all of a 32×32 square (--control), the three never cover each other, one line, and the
  *  buttons reach past the strip by no more than the text box's padding, never onto Send or Stop */
 async function checkStrip(page: Page, what: string) {
   const m = await page.evaluate(() => {
@@ -151,7 +152,7 @@ async function checkStrip(page: Page, what: string) {
 
 for (const width of WIDTHS) {
   test.describe(`${width} px wide`, () => {
-    test("Send: 32×32 circle when disabled (empty box) and in every state with text", async ({ page }) => {
+    test("Send: 28×28 circle when disabled (empty box) and in every state with text", async ({ page }) => {
       await open(page, width);
       await expect(page.locator(".btn.send")).toBeDisabled();
       await checkRound(page, ".btn.send", "Send disabled");
@@ -161,14 +162,14 @@ for (const width of WIDTHS) {
       await expect(page.locator(".btn.stop")).toHaveCount(0); // nothing was sent while pressing
     });
 
-    test("Stop while Codex answers: a 32×32 circle in every state (the context ring is in context.e2e.ts)", async ({ page }) => {
+    test("Stop while Codex answers: a 28×28 circle in every state (the context ring is in context.e2e.ts)", async ({ page }) => {
       await open(page, width);
       await working(page);
       await expect(page.locator(".spin")).toHaveCount(0); // no spinner any more (S13)
       for (const s of STATES) await inState(page, ".btn.stop", s, () => checkRound(page, ".btn.stop", `Stop ${s}`));
     });
 
-    test("soft Stop and steer with text while Codex answers: 32×32 circles in every state, steer also disabled", async ({ page }) => {
+    test("soft Stop and steer with text while Codex answers: 28×28 circles in every state, steer also disabled", async ({ page }) => {
       await open(page, width);
       await working(page);
       await box(page).fill("more");

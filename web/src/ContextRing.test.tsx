@@ -157,6 +157,9 @@ describe("the ring in the box", () => {
     expect(ring.getAttribute("role")).toBe("img");
     expect(ring.getAttribute("aria-label")).toBe("Context 42% used · 108k of 258k tokens");
     expect(ring.style.getPropertyValue("--used")).toBe("42");
+    // owner 2026-12-06: no number or word in or beside the ring; the numbers live in title and aria-label only
+    expect([ring.childNodes.length, ring.textContent]).toEqual([0, ""]);
+    expect(ring.closest(".box")!.textContent).not.toMatch(/\d|%|token|context/i);
     expect([ring.hasAttribute("tabindex"), ring.hasAttribute("aria-live"), ring.hasAttribute("data-high"), ring.closest("[role=status],[aria-live]")]).toEqual([false, false, false, null]);
     await ctx(1, 206_400, 258_000);
     expect(ring.hasAttribute("data-high")).toBe(true);
@@ -182,17 +185,20 @@ describe("the ring in the box", () => {
 });
 
 describe("the style", () => {
-  test("a 32 px slot, a 20 px ring with a 3 px line, filled clockwise from 12, no disc, no animation, tokens only", () => {
+  test("a 28 px slot, a 24 px ring with a 3 px line, filled clockwise from 12, no disc, no animation, tokens only", () => {
     const css = readFileSync("web/src/app.css", "utf8");
     const tokensCss = readFileSync("web/src/tokens.css", "utf8");
     const rule = (sel: string) => css.match(new RegExp(`\\n${sel.replaceAll(".", "\\.").replaceAll("[", "\\[").replaceAll("]", "\\]")} \\{([^}]*)\\}`))?.[1] ?? "";
     expect(rule(".ctx")).toMatch(/width: var\(--round\); height: var\(--round\);.*flex: none;.*display: inline-grid; place-items: center;/);
     expect(rule(".ctx")).toMatch(/--ctx-fill: var\(--accent\)/);
+    expect(rule(".ctx::before")).toMatch(/content: "";/); // generated content is empty: no text drawn by the style either
     expect(rule(".ctx::before")).toMatch(/width: var\(--ctx-size\); height: var\(--ctx-size\); border-radius: var\(--r-round\);/);
     expect(rule(".ctx::before")).toMatch(/conic-gradient\(var\(--ctx-fill\) calc\(var\(--used, 0\) \* 1%\), var\(--soft\) 0\)/);
     expect(rule('.ctx[data-high]')).toMatch(/--ctx-fill: var\(--err\)/);
-    expect(tokensCss).toMatch(/--ctx-size: 20px;/);
+    expect(tokensCss).toMatch(/--ctx-size: 24px;/);
+    expect(tokensCss).toMatch(/--round: 28px;/);
     expect(tokensCss).toMatch(/--ctx-line: 3px;/);
+    expect(css).toMatch(/textarea \{[^}]*padding: 4px var\(--s1\) 4px var\(--s2\);/); // the box is 4 + 28 + 4 = 36
     // no disc behind it, no motion, and the old spinner is gone (the steps' small `.spin-s` stays)
     expect(rule(".ctx") + rule(".ctx::before")).not.toMatch(/animation|transition|background: var\(--soft\);/);
     expect(css).not.toMatch(/\.spin(?![-\w])|@keyframes spin\b/);

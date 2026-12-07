@@ -50,6 +50,14 @@ describe("saved Claude chats after a restart", () => {
     expect(titles(w)).toEqual(["Claude yesterday"]);
   });
 
+  test("every chat row starts with its engine's icon, Archived rows too; New chat and the Archived entry have none", async () => {
+    const w = await restart([row("a", 0, "Codex chat"), claude("c", 1, "Claude chat")]);
+    const icons = () => w.rowsShown().map((b) => [b.firstElementChild!.getAttribute("data-engine"), b.firstElementChild!.getAttribute("aria-label"), b.querySelectorAll("svg.eng").length]);
+    expect(icons()).toEqual([["codex", "Codex", 1], ["claude", "Claude", 1]]);
+    expect(w.newRow()!.querySelector("svg.eng")).toBeNull();
+    expect(w.$("button.archived-row")!.querySelector("svg")).toBeNull();
+  });
+
   test("a Claude chat older than the loaded page waits for its page, keeps time order, and is one row", async () => {
     // Rust sends every Claude chat with the first page, in no order with Codex's
     const w = await restart([claude("old", 9, "Claude old"), row("a", 0, "A"), row("b", 4, "B"), claude("new", 2, "Claude new")], { next: "p2" });

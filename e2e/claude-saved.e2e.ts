@@ -29,7 +29,16 @@ for (const width of [1200, 420]) {
     if (width === 420) await page.locator("button.list-toggle:visible").click();
     const item = page.locator('li[data-managed-chat="c"]');
     await expect(item.locator('svg[data-engine="claude"]')).toBeVisible();
+    await expect(page.locator('li[data-managed-chat="x"] svg[data-engine="codex"]')).toBeVisible();
+    // spec section 4: a 16 px icon, the row stays 32 px; none on New chat or the Archived entry
+    for (const id of ["x", "c"]) {
+      const row = (await page.locator(`li[data-managed-chat="${id}"] button.row`).boundingBox())!;
+      const icon = (await page.locator(`li[data-managed-chat="${id}"] button.row svg.eng`).boundingBox())!;
+      expect([row.height, icon.width, icon.height]).toEqual([32, 16, 16]);
+    }
+    await expect(page.locator("nav button.new-row svg.eng, nav button.archived-row svg")).toHaveCount(0);
     await expect(page.locator("nav section button.row").first()).toContainText("A saved Claude chat"); // newest first
+    await shot("0-list");
     await item.locator("button.row").hover();
     await item.locator("button.row-more").click();
     await expect(item.getByRole("menuitem")).toHaveCount(1);

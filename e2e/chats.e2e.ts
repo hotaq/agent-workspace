@@ -160,7 +160,7 @@ for (const { name, title, height } of [
       await settle(page, "chat_new", true, { chat: "new-1" });
       if (width === 420) await page.getByRole("button", { name: /show sidebar/i }).click();
       const nav = page.locator("nav.chats");
-      const row = nav.getByRole("button", { name: title, exact: true });
+      const row = nav.getByRole("button", { name: `Codex ${title}`, exact: true }); // the row reads its engine first (S15 spec 4)
       await nav.evaluate((el) => { el.scrollTop = el.scrollHeight; });
       await row.focus();
       await page.keyboard.press("Meta+Backspace");
@@ -289,15 +289,16 @@ test("1200 px: the list beside the chat; rows ≥ 32 px; the column stays ≤ 68
   // only a name that does not fit fades (Tester, #63): the fade is 24 px on the long one, 0 on one that fits
   await expect.poll(() => title.evaluate((e) => getComputedStyle(e).getPropertyValue("--fade"))).toBe("24px");
   expect(await rows.nth(1).locator(".title").evaluate((e) => [e.scrollWidth <= e.clientWidth, getComputedStyle(e).getPropertyValue("--fade")])).toEqual([true, "0px"]);
-  // rows are one 32 px line, groups 16 px apart, text 16 px in from the list's edge
+  // rows are one 32 px line, groups 16 px apart; the engine icon 16 px in from the list's edge, then 8 px and the name (S15 spec 4)
   const geo = await page.locator("nav").evaluate((nav) => {
     const n = nav.getBoundingClientRect(), r = (e: Element) => e.getBoundingClientRect();
     const rows = [...nav.querySelectorAll("section button.row")], heads = [...nav.querySelectorAll("section .group")];
-    return { h: rows.map((e) => r(e).height), x: rows.map((e) => r(e.querySelector(".title")!).left - n.left), inset: rows.map((e) => [r(e).left - n.left, n.right - r(e).right]),
+    return { h: rows.map((e) => r(e).height), x: rows.map((e) => r(e.querySelector(".title")!).left - n.left), icon: rows.map((e) => r(e.querySelector("svg.eng")!).left - n.left), inset: rows.map((e) => [r(e).left - n.left, n.right - r(e).right]),
       gaps: heads.slice(1).map((h) => r(h).top - r(h.closest("section")!.previousElementSibling!.querySelector("li:last-child")!).bottom) };
   });
   expect(geo.h.every((h) => Math.abs(h - 32) <= 0.5)).toBe(true);
-  expect(geo.x.every((x) => Math.abs(x - 16) <= 0.5)).toBe(true);
+  expect(geo.icon.every((x) => Math.abs(x - 16) <= 0.5)).toBe(true);
+  expect(geo.x.every((x) => Math.abs(x - 40) <= 0.5)).toBe(true);
   expect(geo.inset.every(([l, r]) => Math.abs(l - 4) <= 0.5 && Math.abs(r - 5) <= 0.5)).toBe(true); // 4 px, and the 1 px line on the right
   expect(geo.gaps.every((g) => g >= 12 && g <= 16.5)).toBe(true);
   // open a saved chat: the open row has the surface background

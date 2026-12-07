@@ -221,7 +221,7 @@ describe("the list", () => {
     const { rowsShown, host } = await shell([row("a", 0, "วันนี้ถาม"), row("b", 1, "เมื่อวานถาม"), row("c", 5, "เก่า")]);
     expect([...host.querySelectorAll("nav h3")].map((h) => h.textContent)).toEqual([T.list.group.today, T.list.group.yesterday, T.list.group.earlier]);
     expect(rowsShown().map((b) => b.textContent)).toEqual(["วันนี้ถาม", "เมื่อวานถาม", "เก่า"]);
-    expect(rowsShown().map((b) => [...b.children].map((c) => c.className))).toEqual([["title"], ["title"], ["title"]]); // no mark, no end
+    expect(rowsShown().map((b) => [...b.children].map((c) => c.className))).toEqual([["ico eng", "title"], ["ico eng", "title"], ["ico eng", "title"]]); // the engine icon (S15 spec 4); no mark, no end
     expect(rowsShown().every((b) => b.type === "button" && b.tabIndex === 0)).toBe(true);
   });
 

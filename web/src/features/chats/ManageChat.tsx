@@ -200,7 +200,7 @@ export function ManagedChatRow({ row, claude = false, archived, selected, busy, 
               else open();
             }
           }}>
-          {claude && <EngineIcon engine="claude" name={T.engine.claude} />}
+          <EngineIcon engine={claude ? "claude" : "codex"} name={claude ? T.engine.claude : T.engine.codex} />
           <span className="title">{title}</span>{end}
         </button>
         <button type="button" ref={more} className="ib row-more" aria-label={words.more(title)} aria-haspopup="menu"

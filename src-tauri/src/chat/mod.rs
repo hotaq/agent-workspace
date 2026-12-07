@@ -141,7 +141,7 @@ pub struct Chats {
 enum Slot {
     Empty,
     Starting(Arc<StartHandle>),
-    Ready(Arc<dyn Engine>),
+    Ready(Arc<Hub>),
 }
 
 /// One chat the app has used in this run. `key` is the id the screen knows; `thread` is Codex's thread for it (the
@@ -338,6 +338,15 @@ impl Chats {
                 }
                 Err(e)
             }
+        }
+    }
+
+    /// Codex 0.169.0 caches a missing login in the process. Only a hub which has never
+    /// authorized a turn can be retired here. Concurrent retries cannot close a confirmed replacement.
+    fn retry_sign_in(&self, since: u64) {
+        let slot = self.hub.lock().unwrap();
+        if self.epoch() == since && let Slot::Ready(hub) = &*slot && hub.signed_out() {
+            hub.close();
         }
     }
 

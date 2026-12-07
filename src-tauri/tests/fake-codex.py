@@ -194,6 +194,8 @@ while True:
         version = "0.150.0" if mode == "old_version" else "0.169.0"
         reply(req, {"userAgent": f"agent-workspace/{version} (fake)", "codexHome": "/nonexistent", "platformFamily": "unix", "platformOs": "fake"})
     elif method == "account/read":
+        if mode == "probe_no_account" and "mcp_servers.demo.enabled=false" not in args:
+            sys.exit(3)  # an MCP-discovery process must never fetch the account
         account = None if mode == "not_signed_in" else {"type": "chatgpt", "email": None, "planType": "plus"}
         reply(req, {"account": account, "requiresOpenaiAuth": True})
     elif method == "config/read":

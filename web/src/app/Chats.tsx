@@ -84,8 +84,9 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
     invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
       if (cmd === "chat_close") return Promise.resolve(undefined as T);
       if (cmd === "chat_start") {
-        if (pane.chat !== null) return api.invoke<T>("chat_open", { chat: pane.chat });
-        return api.invoke<{ chat: string; folder?: string }>("chat_new", newArgs()).then((r) => {
+        const retry = args?.retrySignIn === true ? { retrySignIn: true } : undefined;
+        if (pane.chat !== null) return api.invoke<T>("chat_open", { chat: pane.chat, ...retry });
+        return api.invoke<{ chat: string; folder?: string }>("chat_new", retry ? { ...newArgs(), ...retry } : newArgs()).then((r) => {
           pane.chat = r.chat;
           made(r.chat);
           return { chat: r.chat, loaded: false, turns: [], lastTurn: 0, folder: r.folder } as T;
@@ -112,6 +113,13 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
           pane.folder = want;
           made(r.chat, old);
           return { folder: r.folder ?? null } as T;
+        });
+      }
+      if (cmd === "chat_check_account") {
+        const chat = pane.chat;
+        return api.invoke<T>(cmd, { chat }).catch((error) => {
+          if (pane.chat === chat) throw error;
+          return undefined as T; // the replacement chat handles its own sign-in
         });
       }
       if (cmd === "chat_choose_folder") return api.invoke<T>(cmd);

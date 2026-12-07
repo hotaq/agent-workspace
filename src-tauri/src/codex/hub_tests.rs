@@ -27,6 +27,53 @@ fn hub(fake: &HubFake, data: &Data) -> Hub {
 }
 
 #[test]
+fn signed_out_hub_opens_a_checked_thread_but_never_starts_a_turn() {
+    let fake = HubFake::new("signed_out", (0, 0), &[]);
+    let data = Data::new();
+    let hub = hub(&fake, &data);
+    let chat = hub.new_chat(SHORT).unwrap();
+    assert_eq!(chat.send("unsent", SHORT, |_| {}), Err(CodexError::NotSignedIn));
+    assert!(!fake.methods().contains(&"turn/start".into()));
+}
+
+#[test]
+fn a_checked_thread_is_ready_before_the_account_reply_and_sends_share_the_success() {
+    let fake = HubFake::new("slow_account", (0, 0), &[]);
+    let data = Data::new();
+    let hub = hub(&fake, &data);
+    let chat = hub.new_chat(SHORT).unwrap();
+    assert!(!fake.methods().contains(&"account/read".into()));
+    std::thread::scope(|scope| {
+        let background = scope.spawn(|| chat.proc.check_account(Instant::now() + SHORT));
+        fake.wait_for_method("account/read");
+        chat.send("hello", SHORT, |_| {}).unwrap();
+        background.join().unwrap().unwrap();
+    });
+    let methods = fake.methods();
+    assert_eq!(methods.iter().filter(|m| *m == "account/read").count(), 1);
+    assert!(methods.iter().position(|m| m == "account/read") < methods.iter().position(|m| m == "turn/start"));
+}
+
+#[test]
+fn stop_during_the_first_account_check_returns_the_unsent_message() {
+    let fake = HubFake::new("slow_account", (0, 0), &[]);
+    let data = Data::new();
+    let hub = hub(&fake, &data);
+    let chat = hub.new_chat(SHORT).unwrap();
+    std::thread::scope(|scope| {
+        let send = scope.spawn(|| chat.send("unsent", SHORT, |_| {}));
+        let until = Instant::now() + SHORT;
+        while !fake.methods().contains(&"account/read".into()) {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        chat.stop();
+        assert_eq!(send.join().unwrap(), Err(CodexError::NotSent));
+    });
+    assert!(!fake.methods().contains(&"turn/start".into()));
+}
+
+#[test]
 fn the_app_folder_is_made_private_and_must_stay_empty_and_private() {
     use std::os::unix::fs::PermissionsExt;
     let data = Data::new();

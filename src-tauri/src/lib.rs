@@ -45,6 +45,7 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             chat::chat_new,
+            chat::chat_check_account,
             chat::claude_status,
             chat::claude_download,
             chat::claude_sign_in,

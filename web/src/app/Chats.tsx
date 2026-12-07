@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { flushSync } from "react-dom";
 import { ChatPane, type Phase } from "./ChatPane.tsx";
 import { ManagedChatRow, archivedChats, type EditChat } from "../features/chats/ManageChat.tsx";
-import { Chevron, EngineIcon, Glyph } from "../ui/icons.tsx";
+import { Chevron, Glyph } from "../ui/icons.tsx";
 import { MemoryPage, orderedMemoryApi } from "../features/memory/MemoryPage.tsx";
 import { DRAG } from "./titlebar.ts";
 import { focusWithDeferredRing } from "../ui/focus.ts";
@@ -143,7 +143,7 @@ function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, o
   const [scoped] = useState(() => scopedApi(api, { chat: pane.chat, folder: pane.folder }, (chat, old, claude) => made(pane.key, chat, old ?? null, claude)));
   return (
     <section className="pane" hidden={!active} inert={behind || undefined} data-chat={pane.chat ?? undefined}>
-      <ChatPane api={scoped} allowClaude={allowClaude} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} onMemory={onMemory} keepListFocus={pane.keepListFocus} released={released} />
+      <ChatPane api={scoped} claude={pane.claude} allowClaude={allowClaude} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} onMemory={onMemory} keepListFocus={pane.keepListFocus} released={released} />
     </section>
   );
 }
@@ -248,9 +248,9 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
   const searchGen = useRef(0);
   /** A page after the first settled: the search asks for its next page again (pageBusy is a ref, not state) */
   const [, setPageDone] = useState(0);
-  /** S10: saved folder chats not placed in the list yet (older than the last loaded page), and whether the text-only
-   *  list has every page; `foldersShort`: listing them ran out of time or failed */
-  const foldersLeft = useRef<FolderRow[]>([]);
+  /** S10: saved folder chats (and saved Claude chats) not placed in the list yet (older than the last loaded page), and
+   *  whether the Codex text-only list has every page; `foldersShort`: listing them ran out of time or failed */
+  const foldersLeft = useRef<ChatRow[]>([]);
   const listComplete = useRef(false);
   const foldersAsked = useRef<"no" | "asked" | "done">("no");
   const [foldersShort, setFoldersShort] = useState(false);
@@ -322,9 +322,14 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
         (page) => {
           settled();
           if (gen !== listGen.current) return;
+          const got = page.chats.filter((r) => !hiddenActive.current.has(r.chat));
+          // the first page also holds every saved Claude chat, whatever its age: each waits for its place by time
+          const claude = got.filter((r) => r.engine === "claude");
+          const seenNow = new Set(claude.map((r) => r.chat));
+          foldersLeft.current = [...foldersLeft.current.filter((r) => !seenNow.has(r.chat)), ...claude];
           setRows((rs) => {
             const have = new Set(rs.map((r) => r.chat));
-            return [...rs, ...page.chats.filter((r) => !have.has(r.chat) && !hiddenActive.current.has(r.chat))
+            return [...rs, ...got.filter((r) => r.engine !== "claude" && !have.has(r.chat))
               .map((r) => ({ ...r, title: renamed.current.get(r.chat) ?? r.title }))];
           });
           setNext(page.next ?? null);
@@ -384,7 +389,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
       list = list.map((p) => (p === target ? { ...p, used: now, keepListFocus: keepDrawer } : p));
     } else {
       key = chat ?? `new-${++newCount.current}`;
-      const pane: Pane = { key, chat, opening: chat === null ? undefined : (title ?? ""), folder: resetClaude ? null : undefined, draft: chat === null ? "" : (drafts.current.get(chat) ?? ""), sent: false, saved: chat !== null, used: now, keepListFocus: keepDrawer };
+      const pane: Pane = { key, chat, claude: rows.some((r) => r.chat === chat && r.engine === "claude"), opening: chat === null ? undefined : (title ?? ""), folder: resetClaude ? null : undefined, draft: chat === null ? "" : (drafts.current.get(chat) ?? ""), sent: false, saved: chat !== null, used: now, keepListFocus: keepDrawer };
       list = [...list, pane];
       if (chat !== null) chatOfKey.current.set(key, chat);
       list = trim(list, key);
@@ -512,7 +517,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
   /** The cap: while more than MAX_PANES, drop the least recently opened quiet chat that is not `keep` */
   const trim = (list: Pane[], keep: string | null) => {
     while (list.length > maxPanes) {
-      const old = list.filter((p) => p.key !== keep && p.saved && !p.claude && quiet[p.key] === true).sort((a, b) => a.used - b.used)[0];
+      const old = list.filter((p) => p.key !== keep && p.saved && quiet[p.key] === true).sort((a, b) => a.used - b.used)[0];
       if (!old) break; // every other chat still has work or text in flight: it goes once one is quiet
       list = list.filter((p) => p !== old);
       drop(old);
@@ -528,7 +533,8 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
   // Unloading (story: "a chat is closed in Codex when it is idle and not open"): a hidden chat that is idle is
   // released once; the screen keeps its turns and box text, and its next send opens it in Codex again. Its pane is told
   // (`released`): its suggestion cards close, as Rust drops them (S11)
-  const letGo = (p: Pane) => !p.claude && p.key !== open && idle[p.key] === true && p.chat !== null;
+  // a Claude chat only once it is saved: before that it could not be opened again
+  const letGo = (p: Pane) => (!p.claude || p.saved) && p.key !== open && idle[p.key] === true && p.chat !== null;
   useEffect(() => {
     for (const p of panes) {
       const off = letGo(p);
@@ -693,7 +699,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
       if (pane.claude && !title) return;
       sentText.current.delete(key);
       setPane(key, { saved: true });
-      setRows((rs) => (rs.some((r) => r.chat === chat) ? touch(rs, chat) : [{ chat, title, createdAt: nowSec(), updatedAt: nowSec() }, ...rs]));
+      setRows((rs) => (rs.some((r) => r.chat === chat) ? touch(rs, chat) : [{ chat, title, createdAt: nowSec(), updatedAt: nowSec(), ...(pane.claude && { engine: "claude" as const }) }, ...rs]));
     },
     onKeep: (draft: string) => {
       const chat = chatOfKey.current.get(key);
@@ -863,17 +869,9 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
                   const pane = paneByChat.get(r.chat);
                   const working = pane ? phases[pane.key] === "working" : false;
                   const mark = markOf(r.chat);
-                  if (pane?.claude) return (
-                    <li key={r.chat}>
-                      <button className="row" type="button" aria-current={!memory && r.chat === openId ? "true" : undefined} onClick={() => show(r.chat, r.title)}>
-                        <EngineIcon engine="claude" name={T.engine.claude} />
-                        <span className="title">{r.title}</span><RowEnd state={working ? (halting[pane.key] ? "stopping" : "working") : mark} />
-                      </button>
-                    </li>
-                  );
                   return (
                     <ManagedChatRow key={`${archiveView}-${r.chat}`} row={r} archived={archiveView} selected={!memory && !archiveView && r.chat === openId}
-                      busy={working} open={() => show(r.chat, r.title)} edit={(action) => editChat(r, action, archiveView)}
+                      claude={r.engine === "claude"} busy={working} open={() => show(r.chat, r.title)} edit={(action) => editChat(r, action, archiveView)}
                       end={archiveView ? null : <RowEnd state={working ? (pane && halting[pane.key] ? "stopping" : "working") : mark} />} />
                   );
                 })}

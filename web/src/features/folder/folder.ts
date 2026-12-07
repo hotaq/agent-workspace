@@ -361,16 +361,16 @@ export type FolderRow = ChatRow & { folder: string };
 export type FolderList = { chats: FolderRow[]; partial: boolean };
 
 /**
- * The list with the folder chats placed among its rows by `updatedAt` (newest first). The text-only rows come a page
- * at a time, so a folder chat older than the last loaded row waits (`left`) until the page it belongs in has loaded,
+ * The list with the folder chats (and saved Claude chats) placed among its rows by `updatedAt` (newest first). The
+ * Codex text-only rows come a page at a time, so a folder chat older than the last loaded row waits (`left`) until the page it belongs in has loaded,
  * or every page has (`complete`). A chat already in the list is not added again.
  */
-export function placeFolderChats(rows: ChatRow[], folders: FolderRow[], complete: boolean): { rows: ChatRow[]; left: FolderRow[] } {
+export function placeFolderChats<R extends ChatRow>(rows: ChatRow[], folders: R[], complete: boolean): { rows: ChatRow[]; left: R[] } {
   if (folders.length === 0) return { rows, left: folders };
   const have = new Set(rows.map((r) => r.chat));
   const floor = rows.length > 0 ? rows[rows.length - 1].updatedAt : complete ? -Infinity : Infinity;
   const out = [...rows];
-  const left: FolderRow[] = [];
+  const left: R[] = [];
   for (const f of [...folders].sort((a, b) => b.updatedAt - a.updatedAt)) {
     if (have.has(f.chat)) continue;
     if (!complete && f.updatedAt < floor) {

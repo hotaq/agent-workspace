@@ -130,10 +130,14 @@ const CLAUDE_MODELS = [
 ] as const;
 type ClaudeStatus = "not_downloaded" | "downloading" | "signed_out" | "signing_in" | "ready" | "failed" | "unsupported";
 type ClaudeStartError = "full" | "failed" | null;
+/** `chat_send` errors after which a saved Claude chat can't go on (any other error: send again in the same chat) */
+const CLAUDE_OVER = ["context_lost", "closed", "missing", "not_ours", "bad_model", "unsafe"];
 type ClaudeSetupCommand = "claude_download" | "claude_sign_in";
 
-export function ChatPane({ api, active = true, opening, draft = "", toolbar, hooks, onMemory, keepListFocus = false, released = false, allowClaude = false }: { allowClaude?: boolean; api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks; onMemory?: (folder: string) => void; keepListFocus?: boolean; released?: boolean }) {
+export function ChatPane({ api, claude: claudePane = false, active = true, opening, draft = "", toolbar, hooks, onMemory, keepListFocus = false, released = false, allowClaude = false }: { allowClaude?: boolean; claude?: boolean; api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks; onMemory?: (folder: string) => void; keepListFocus?: boolean; released?: boolean }) {
   const [claudeModel, setClaudeModel] = useState<string | null>(null);
+  /** A Claude chat. The list says so (`claudePane`) before `chat_open` names a saved one's model */
+  const claude = claudePane || claudeModel !== null;
   const [claudeClosed, setClaudeClosed] = useState(false);
   const [claudeStatus, setClaudeStatus] = useState<ClaudeStatus | null>(null);
   const [claudeStartError, setClaudeStartError] = useState<ClaudeStartError>(null);
@@ -254,7 +258,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
    *  chat was let go, never replaces what a newer turn said (Tester, #97) */
   const contextFrom = useRef(0);
   /** S14: the model and thinking effort: the list Codex gave, this chat's pick, and what its thread runs on */
-  const modelPick = useModelPick(api, !claudeModel && pending === null && (phase === "ready" || phase === "working"), phase === "working", active, folder);
+  const modelPick = useModelPick(api, !claude && pending === null && (phase === "ready" || phase === "working"), phase === "working", active, folder);
   /** S11: suggestion ids answered or gone (one-shot: never shown again) */
   const sugsDone = useRef(new Set<string>());
   const releasedRef = useRef(released);
@@ -373,8 +377,10 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
           rustTurns.current = lastEnded.current = opened.lastTurn; // Rust numbers this chat's sends on from here
         }
         showFolder(typeof opened?.folder === "string" ? opened.folder : null); // S10: a folder chat's folder
+        const isClaude = opened?.engine === "claude";
+        if (isClaude) setClaudeModel(CLAUDE_MODELS.find(([id]) => id === opened.model)?.[1] ?? opened.model ?? T.engine.claude);
         setPhase("ready");
-        if (opened?.chat && !opened.folder) checkAccount();
+        if (opened?.chat && !opened.folder && !isClaude) checkAccount(); // Claude checks its sign-in at the first send
         const again = resendAfterStart.current;
         resendAfterStart.current = null;
         if (again !== null) send(again, false, true);
@@ -436,11 +442,22 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
         back.current.set(id, { texts: heldTexts, queue: [] }); // held steers go back; the queue keeps waiting
         flushBack();
       }
-      if (claudeModel && ["context_lost", "claude_answer_failed", "closed"].includes(kind)) {
-        const fixed = stopAsked ? "claude_stop_failed" : kind === "claude_answer_failed" ? kind : "context_lost";
-        setClaudeClosed(true);
+      if (claude && (kind === "claude_not_ready" || kind === "claude_max_chats")) {
+        // not sent: the message is back in the box, and the card says what to do first
+        update(() => null);
+        backToBox(you, id, 0);
+        if (kind === "claude_max_chats") setClaudeStartError("full");
+        else showSignIn("ready");
+        setPhase("ready");
+        return;
+      }
+      // Claude had the message (it is in the saved chat). A failure after Stop: Claude was too slow, so Thoth closed it.
+      // Any other error is Claude's too, never shown in Codex's words
+      if (claude && !["stopped", "not_sent", "busy", "text_too_long"].includes(kind)) {
+        const over = CLAUDE_OVER.includes(kind);
+        if (over) setClaudeClosed(true);
         hooksRef.current?.onSaved?.();
-        update((t) => ({ ...t, state: "error", kind: fixed, used: false }));
+        update((t) => ({ ...t, state: "error", kind: over ? "context_lost" : stopAsked ? "claude_stop_failed" : "claude_answer_failed", used: false }));
         setPhase("ready");
         return;
       }
@@ -515,6 +532,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     setBusy(false);
     setNotice(null);
     setSaid("");
+    setClaudeStartError(null);
     gotPiece.current = false;
     tookTurn.current = false;
     retryText.current = retry ? message : null;
@@ -888,7 +906,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const stoppingSaid = useRef(false);
   useEffect(() => {
     // `pending` of this render: a message that waited is still unsent in the render that turns ready
-    const idle = (phase === "ready" && pending === null) || phase === "start_error";
+    // a Claude chat is also kept while its box holds a draft or its sign-in card is up
+    const idle = ((phase === "ready" && pending === null) || phase === "start_error") && !(claude && (boxState.current.text !== "" || signIn !== null));
     const quiet = idle && queueRef.current === null && steers.current.size === 0 && back.current.size === 0 && held.current === null && turns.at(-1)?.state !== "error";
     if (quiet !== quietSaid.current) {
       quietSaid.current = quiet;
@@ -963,7 +982,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     findReading();
   };
   latest.current.pin = pin;
-  useLayoutEffect(pin, [turns, sugs, sugLines, pending]); // S11: a card or its line came under the last answer
+  useLayoutEffect(pin, [turns, sugs, sugLines, pending, signIn, claudeStartError]); // S11: a card or its line came under the last answer
   // S10: you answered a card while focus was in it: focus goes to the next card's Decline, or to the box
   useEffect(() => {
     if (!refocus.current) return;
@@ -1056,6 +1075,10 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     if (login) showSignIn("waiting");
     else setClaudeStatus("downloading");
     try {
+      // a saved chat's `claude_not_ready` can also mean Claude isn't downloaded (a new app version pins a new one);
+      // downloading it again is a no-op when it is there
+      if (login && opening !== undefined) await api.invoke("claude_download");
+      if (unmounted.current) return;
       const status = await api.invoke<ClaudeStatus>(command);
       if (unmounted.current) return;
       setClaudeStatus(status);
@@ -1147,7 +1170,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   };
   /** Tab while Codex answers and the box has text: the text joins the one queued message on a new line */
   const queueFromBox = () => {
-    if (claudeModel || !working || halting || !hasText) return false;
+    if (claude || !working || halting || !hasText) return false;
     const q = joinBack(queueRef.current ?? "", text, "\n");
     if (byteLength(q) > MAX_TEXT_BYTES) return false;
     addToQueue([{ turn: currentRef.current ?? nextId.current, text }]); // you queued it in the turn that runs
@@ -1167,7 +1190,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     if (e.key !== "Enter" || e.shiftKey || composing) return;
     e.preventDefault();
     if (asking) replyFromBox();
-    else if (working) { if (!claudeModel) steerFromBox(); }
+    else if (working) { if (!claude) steerFromBox(); }
     else sendFromBox();
   };
   const editQueue = () => {
@@ -1212,7 +1235,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
       <header {...DRAG}>
         {toolbar}
         <h1><Mark />{T.app}</h1>
-        <p className="status label" role="status" data-phase={asking ? "needs" : phase}>{claudeModel ? "Claude" : "Codex"} · {halting ? T.status.stopping : asking ? T.ask.status : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
+        <p className="status label" role="status" data-phase={asking ? "needs" : phase}>{claude ? "Claude" : "Codex"} · {halting ? T.status.stopping : asking ? T.ask.status : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
         {asked && <div className="ask" aria-hidden="true" {...NO_DRAG}><p>{asked.you}</p></div>}
       </header>
       <main ref={main} onScroll={onScroll}>
@@ -1228,8 +1251,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
             {signIn && <SignInCard phase={signIn} onSignIn={() => void setupClaude("claude_sign_in")} onCancel={cancelClaudeSignIn} />}
             {claudeStartError === "full" && <ClosedCard why="full" />}
             {claudeStartError === "failed" && <p role="alert">{T.claude.startFailed}</p>}
-            {!signIn && claudeModel && <ClaudeEmpty />}
-            {!signIn && !claudeModel && (phase === "ready" || working) && (
+            {!signIn && claude && (opening === undefined || phase === "ready") && <ClaudeEmpty />}
+            {!signIn && !claude && (phase === "ready" || working) && (
               <>
                 <h2>{T.emptyTitle}</h2>
                 <p>{folder !== null ? T.folder.emptyFolder(baseName(folder)) : T.emptyTextOnly}</p>
@@ -1241,13 +1264,15 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
         ) : (
           <div className="col">
             {shown.map((t, i) => (
-              <TurnView key={t.id} claude={claudeModel !== null} turn={t} latest={i === shown.length - 1} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} folder={folderName} folderPath={folder} focusCard={focusCard} onAnswer={onAnswer}
+              <TurnView key={t.id} claude={claude} turn={t} latest={i === shown.length - 1} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} folder={folderName} folderPath={folder} focusCard={focusCard} onAnswer={onAnswer}
                 sug={top !== undefined && t.rustTurn === top.turn ? top : undefined} sugMore={top !== undefined && t.rustTurn === top.turn ? sugs.length - 1 : 0}
                 sugFocus={top !== undefined && t.rustTurn === top.turn && focusCard && follow}
                 sugLines={t.rustTurn === undefined ? NONE : linesOf.get(t.rustTurn) ?? NONE} onSaveSuggestion={onSaveSuggestion} onEndSuggestion={onEndSuggestion} />
             ))}
             {phase === "starting" && turns.length > 0 && <p className="after starting">{restartingText(now - startedAt)}</p>}
             {startError}
+            {signIn && <SignInCard phase={signIn} onSignIn={() => void setupClaude("claude_sign_in")} onCancel={cancelClaudeSignIn} />}
+            {claudeStartError === "full" && <ClosedCard why="full" />}
           </div>
         )}
       </main>
@@ -1268,11 +1293,11 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
             </button>
           </div>
         )}
-        {!claudeModel && (folderKnown || (phase === "start_error" && opening === undefined)) && (
+        {!claude && (folderKnown || (phase === "start_error" && opening === undefined)) && (
           <FolderChip folder={folder} known={knownFolder} fixed={opening !== undefined || turns.length > 0 || pending !== null} busy={refolding} error={folderErr} onPick={pickFolder} onMemory={onMemory} after={<McpChip list={mcp} />} />
         )}
         <div className={canType ? "box" : "box off"}>
-          <label className="sr" htmlFor={`box${uid}`}>{claudeModel || signIn ? T.claude.boxLabel : T.boxLabel}</label>
+          <label className="sr" htmlFor={`box${uid}`}>{claude || signIn ? T.claude.boxLabel : T.boxLabel}</label>
           <textarea
             id={`box${uid}`}
             ref={box}
@@ -1280,25 +1305,25 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
             value={text}
             disabled={!canType}
             aria-describedby={`hint${uid}`}
-            placeholder={halting ? T.placeholder.stopping : signIn ? T.claude.signIn.placeholder : claudeModel ? T.claude.placeholder : asking ? T.ask.placeholder : phase === "start_error" ? (opening !== undefined ? T.placeholder.openFailed : T.placeholder.startFailed) : working ? T.placeholder.working : T.placeholder.ready}
+            placeholder={halting ? T.placeholder.stopping : signIn ? T.claude.signIn.placeholder : claude ? T.claude.placeholder : asking ? T.ask.placeholder : phase === "start_error" ? (opening !== undefined ? T.placeholder.openFailed : T.placeholder.startFailed) : working ? T.placeholder.working : T.placeholder.ready}
             onChange={(e) => setBoxState(edited(boxState.current, e.target.value))}
             onKeyDown={onKeyDown}
           />
-          {claudeModel
-            ? <span className="pick-in" data-locked="">{claudeModel}</span>
+          {claude
+            ? claudeModel && <span className="pick-in" data-locked="">{claudeModel}</span>
             : <ModelPicker view={modelPick.view} onChoose={modelPick.choose} onDone={() => box.current?.focus()} claude={claudeGroup} />}
-          {!claudeModel && context && <ContextRing use={context} />}
+          {!claude && context && <ContextRing use={context} />}
           {halting ? (
             <>
               <button className={hasText ? "btn stop soft" : "btn stop"} type="button" aria-label={T.stopping} title={T.stopping} disabled>{STOP_ICON}</button>
-              {hasText && !claudeModel && <button className="btn steer-btn" type="button" aria-label={T.stopping} title={T.stopping} disabled>{STEER_ICON}</button>}
+              {hasText && !claude && <button className="btn steer-btn" type="button" aria-label={T.stopping} title={T.stopping} disabled>{STEER_ICON}</button>}
             </>
           ) : asking && hasText ? (
             <>
               <button className="btn stop soft" type="button" aria-label={T.stop} title={T.stop} onClick={stop}>{STOP_ICON}</button>
               <button className="btn send" type="button" aria-label={T.ask.sendDecline} title={T.ask.sendDecline} disabled={tooLong} onClick={replyFromBox}>{SEND_ICON}</button>
             </>
-          ) : working && hasText && !claudeModel ? (
+          ) : working && hasText && !claude ? (
             <>
               <button className="btn stop soft" type="button" aria-label={T.stop} title={T.stop} onClick={stop}>{STOP_ICON}</button>
               <button className="btn steer-btn" type="button" aria-label={STEER_LABEL} title={T.steerTitle} disabled={tooLong} onClick={steerFromBox}>{STEER_ICON}</button>
@@ -1309,12 +1334,12 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
             <button className="btn send" type="button" aria-label={T.send} title={T.sendTitle} disabled={!canSend} onClick={sendFromBox}>{SEND_ICON}</button>
           )}
         </div>
-        <p className={tooLong || busy || notice || (steerHint && !claudeModel) || halting ? "hint" : "hint sr"} id={`hint${uid}`}>
+        <p className={tooLong || busy || notice || (steerHint && !claude) || halting ? "hint" : "hint sr"} id={`hint${uid}`}>
           {tooLong ? T.hint.tooLong
             : halting ? (now - (stopAt ?? now) >= STOPPING_LONG_MS ? stoppingLongText(now - (stopAt ?? now)) : STOPPING_HINT)
             : busy ? T.hint.busy
             : notice ? NOTICE[notice]
-            : steerHint && !claudeModel ? <>{T.hint.steer[0]}<span className="key">{T.hint.steer[1]}</span>{T.hint.steer[2]}</>
+            : steerHint && !claude ? <>{T.hint.steer[0]}<span className="key">{T.hint.steer[1]}</span>{T.hint.steer[2]}</>
             : working ? <>{T.hint.working[0]}<span>{T.hint.working[1]}</span></>
             : <>{T.hint.ready[0]}<span>{T.hint.ready[1]}</span></>}
         </p>

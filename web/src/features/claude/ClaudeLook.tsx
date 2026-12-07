@@ -7,15 +7,15 @@ import { type Engine, ErrGlyph } from "../../ui/icons.tsx";
 export const engineName = (e: Engine) => T.engine[e];
 
 export type ClosedWhy = keyof typeof T.claude.closed;
-/** §3: why Claude closed (New chat is the way on), or why it can't open (3 already open: no button) */
+/** §3: why Claude closed (`lost`: New chat is the way on; `stopfail`: the chat goes on, no button), or why it can't
+ *  answer now (3 answering: no button) */
 export const ClosedCard = ({ why, onNewChat }: { why: ClosedWhy; onNewChat?: () => void }) => {
   const c = T.claude.closed[why];
-  const calm = why === "idle"; // nothing failed
   return (
-    <div className={calm ? "err calm" : "err"} role={calm ? "status" : "alert"} data-closed={why}>
-      <h2>{!calm && <ErrGlyph />}{c.title}</h2>
+    <div className="err" role="alert" data-closed={why}>
+      <h2><ErrGlyph />{c.title}</h2>
       <p>{c.body}</p>
-      {why !== "full" && onNewChat && <button className="act label" type="button" onClick={onNewChat}>{T.list.newChat}</button>}
+      {why === "lost" && onNewChat && <button className="act label" type="button" onClick={onNewChat}>{T.list.newChat}</button>}
     </div>
   );
 };
@@ -43,12 +43,12 @@ export const SignInCard = ({ phase, onSignIn, onCancel }: { phase: SignInPhase; 
   );
 };
 
-/** An empty Claude chat's words, inside `.col.blank`: text only, and not saved */
+/** An empty Claude chat's words, inside `.col.blank`: text only, saved on this Mac */
 export const ClaudeEmpty = () => (
   <>
     <h2>{T.claude.emptyTitle}</h2>
     <p>{T.claude.emptyTextOnly}</p>
-    <p>{T.claude.notSaved}</p>
+    <p>{T.emptySaved}</p>
   </>
 );
 

@@ -350,7 +350,7 @@ export const T = {
     startFailed: "Claude couldn’t start. Choose a model to try again.",
     boxLabel: "Message Claude",
     placeholder: "Ask Claude",
-    answerFailed: { title: "Claude couldn’t answer", body: "Start a new chat to try again. You can read this chat until you quit Thoth." },
+    answerFailed: { title: "Claude couldn’t answer", body: "Send again to try once more." },
     /** The Claude group's one state row in the model picker (§1) */
     row: {
       out: { title: "Sign in to use Claude…", note: "Uses your own Claude account" },
@@ -373,17 +373,15 @@ export const T = {
       placeholder: "Sign in to Claude to send",
       status: "Not signed in",
     },
-    /** When Claude closes (§3): fixed text, never the raw error. First version: the chat can't go on, so start a new one */
+    /** When Claude closes (§3): fixed text, never the raw error. `lost`: the chat really can't go on; `stopfail`: it
+     *  goes on with the next message */
     closed: {
-      lost: { title: "Claude closed this chat", body: "Claude no longer remembers it. You can read it until you quit Thoth. Start a new chat to keep going." },
-      stopfail: { title: "Claude didn’t stop in time", body: "Thoth closed it, so Claude no longer remembers this chat. The partial reply is kept until you quit Thoth. Start a new chat to keep going." },
-      idle: { title: "Closed after 60 minutes without use", body: "Claude no longer remembers this chat. You can read it until you quit Thoth. Start a new chat to keep going." },
-      full: { title: "3 Claude chats are already open", body: "Claude runs up to 3 chats at a time. One frees up after 60 minutes without use. Your message is still in the box." },
+      lost: { title: "Claude closed this chat", body: "Claude can’t continue this chat. Start a new chat to keep going." },
+      stopfail: { title: "Claude didn’t stop in time", body: "Thoth closed it. Send a message to keep going." },
+      full: { title: "3 Claude chats are answering", body: "Claude answers up to 3 chats at a time. Send again when one finishes. Your message is still in the box." },
     },
     emptyTitle: "Ask Claude anything",
     emptyTextOnly: "Claude replies with text only. It can’t run commands or read files on this Mac.",
-    /** In place of `emptySaved`: the first version keeps no Claude chats */
-    notSaved: "Claude chats aren’t saved. They’re gone when you quit Thoth.",
   },
 } as const;
 

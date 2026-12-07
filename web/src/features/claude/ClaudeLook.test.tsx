@@ -42,31 +42,30 @@ describe("engine icon", () => {
 });
 
 describe("closed cards", () => {
-  test.each(["lost", "stopfail", "idle", "full"] as const)("%s: its fixed words, its role, and New chat unless 3 are open", async (why) => {
+  test.each(["lost", "stopfail", "full"] as const)("%s: its fixed words, an alert, and New chat only when the chat can't go on", async (why) => {
     let news = 0;
     await show(<ClosedCard why={why} onNewChat={() => news++} />);
-    const calm = why === "idle"; // nothing failed: no red line, no icon
-    expect($(".err")!.getAttribute("role")).toBe(calm ? "status" : "alert");
-    expect($(".err")!.classList.contains("calm")).toBe(calm);
-    expect($("h2 svg") === null).toBe(calm);
+    expect($(".err")!.getAttribute("role")).toBe("alert");
+    expect($("h2 svg")).not.toBeNull();
     expect($("h2")!.textContent).toBe(T.claude.closed[why].title);
     expect($("p")!.textContent).toBe(T.claude.closed[why].body);
-    expect($$("button").map((b) => b.textContent)).toEqual(why === "full" ? [] : [T.list.newChat]);
+    expect($$("button").map((b) => b.textContent)).toEqual(why === "lost" ? [T.list.newChat] : []);
     for (const b of $$("button")) await click(b);
-    expect(news).toBe(why === "full" ? 0 : 1);
+    expect(news).toBe(why === "lost" ? 1 : 0);
   });
 
-  test("the words say 60 minutes, and that a closed chat needs a new one (no promise to send the history)", () => {
-    const { lost, stopfail, idle, full } = T.claude.closed;
-    for (const c of [lost, stopfail, idle]) expect(c.body).toContain("Start a new chat");
-    expect(idle.title).toContain("60 minutes");
-    expect(full.body).toContain("60 minutes");
+  test("the words promise only what happens: a new chat when it can't go on, else send again; nothing is lost at quit", () => {
+    const { lost, stopfail, full } = T.claude.closed;
+    expect(lost.body).toContain("Start a new chat");
+    expect(stopfail.body).toContain("Send a message");
+    expect(full.body).toContain("Send again");
+    expect(JSON.stringify(T.claude)).not.toContain("until you quit");
   });
 });
 
-test("an empty Claude chat says text only, and not saved", async () => {
+test("an empty Claude chat says text only, and saved on this Mac", async () => {
   await show(<ClaudeEmpty />);
-  expect($$("p").map((p) => p.textContent)).toEqual([T.claude.emptyTextOnly, T.claude.notSaved]);
+  expect($$("p").map((p) => p.textContent)).toEqual([T.claude.emptyTextOnly, T.emptySaved]);
 });
 
 describe("sign-in card", () => {

@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { MORE_ICON } from "../../ui/Copy.tsx";
+import { EngineIcon } from "../../ui/icons.tsx";
 import { type Api, type ChatRow, type ErrorPayload } from "../chat/chat.ts";
 import { T } from "../../copy/strings.ts";
 import { type FolderList } from "../folder/folder.ts";
@@ -38,8 +39,10 @@ export async function archivedChats(api: Api): Promise<{ rows: ChatRow[]; partia
 type Mode = "menu" | "rename" | "confirm" | null;
 type Failure = { action: EditChat; reason: string };
 
-export function ManagedChatRow({ row, archived, selected, busy, end, open, edit }: {
+export function ManagedChatRow({ row, claude = false, archived, selected, busy, end, open, edit }: {
   row: ChatRow;
+  /** A Claude chat: Delete only, no Rename or Archive in this version */
+  claude?: boolean;
   archived: boolean;
   selected: boolean;
   busy: boolean;
@@ -135,7 +138,7 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
     if (e.nativeEvent.isComposing || pending) return;
     const context = e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
     const remove = e.key === "Backspace" && e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey;
-    const change = !archived && e.key === "F2" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey;
+    const change = !archived && !claude && e.key === "F2" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey;
     if (!context && !remove && !change) return;
     e.preventDefault();
     e.stopPropagation();
@@ -197,6 +200,7 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
               else open();
             }
           }}>
+          <EngineIcon engine={claude ? "claude" : "codex"} name={claude ? T.engine.claude : T.engine.codex} />
           <span className="title">{title}</span>{end}
         </button>
         <button type="button" ref={more} className="ib row-more" aria-label={words.more(title)} aria-haspopup="menu"
@@ -207,10 +211,12 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
       {mode === "menu" && (
         <div ref={menu} className="menu row-menu" data-chat-action role="menu" onKeyDown={menuKey}
           onBlur={(e) => { if (e.relatedTarget && !root.current?.contains(e.relatedTarget)) close(null); }}>
-          {!archived && <button type="button" className="mi" role="menuitem" onClick={() => rename()}>{words.rename}<span className="key">F2</span></button>}
-          <button type="button" className="mi" role="menuitem" disabled={busy} title={busy ? words.busy : undefined}
-            onClick={(e) => finish(archived ? "unarchive" : "archive", e.detail === 0)}>{archived ? words.unarchive : words.archive}</button>
-          <hr role="separator" />
+          {!claude && <>
+            {!archived && <button type="button" className="mi" role="menuitem" onClick={() => rename()}>{words.rename}<span className="key">F2</span></button>}
+            <button type="button" className="mi" role="menuitem" disabled={busy} title={busy ? words.busy : undefined}
+              onClick={(e) => finish(archived ? "unarchive" : "archive", e.detail === 0)}>{archived ? words.unarchive : words.archive}</button>
+            <hr role="separator" />
+          </>}
           <button type="button" className="mi bad" role="menuitem" disabled={busy} title={busy ? words.busy : undefined}
             onClick={() => setMode("confirm")}>{words.deleteMenu}<span className="key">⌘⌫</span></button>
         </div>
@@ -219,7 +225,7 @@ export function ManagedChatRow({ row, archived, selected, busy, end, open, edit 
         <div ref={dialog} className="menu row-menu confirm" data-chat-action role="alertdialog" aria-modal="true"
           aria-labelledby={id} aria-describedby={`${id}-delete-note`} onKeyDown={confirmKey}>
           <h4 id={id}>{words.confirm(title)}</h4>
-          <p id={`${id}-delete-note`}>{busy ? words.busy : <>{words.permanent}{!archived && ` ${words.archiveInstead}`}</>}</p>
+          <p id={`${id}-delete-note`}>{busy ? words.busy : <>{words.permanent}{!archived && !claude && ` ${words.archiveInstead}`}</>}</p>
           <div className="btns">
             <button type="button" className="act quiet" ref={cancel} onClick={(e) => close("row", e.detail === 0)}>{words.cancel}</button>
             <button type="button" className="act danger" ref={confirm} disabled={busy} onClick={(e) => finish("delete", e.detail === 0)}>{words.delete}</button>

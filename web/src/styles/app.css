@@ -93,7 +93,7 @@ main { flex: 1; position: relative; overflow-y: auto; padding: var(--s5) var(--s
 .err h2 svg { display: inline-block; width: var(--icon); height: var(--icon); margin-right: var(--s2); vertical-align: -3px; }
 .err p { margin: 0 0 var(--s3); line-height: var(--lh-1); color: var(--ink-2); }
 .err p:last-child { margin: 0; }
-/* S15 (docs/design/S15-claude-ui/spec.md): nothing failed (sign-in, idle close): no red line */
+/* S15 (docs/design/S15-claude-ui/spec.md): nothing failed (sign-in): no red line */
 .err.calm { border-color: var(--edge); }
 .err-acts { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .err p.sign-err { color: var(--err); }

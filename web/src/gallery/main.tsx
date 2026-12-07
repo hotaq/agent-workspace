@@ -51,7 +51,7 @@ function Gallery() {
           {(["ready", "waiting", "failed", "notKept"] as const).map((p) => <SignInCard key={p} phase={p} onSignIn={no} onCancel={no} />)}
         </Section>
         <Section title="When Claude closes">
-          {(["lost", "stopfail", "idle", "full"] as const).map((w) => <ClosedCard key={w} why={w} onNewChat={no} />)}
+          {(["lost", "stopfail", "full"] as const).map((w) => <ClosedCard key={w} why={w} onNewChat={no} />)}
         </Section>
         <Section title="Model picker: the Claude group">
           <div className="g-menus">

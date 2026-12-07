@@ -1,0 +1,300 @@
+// Saved Claude chats on screen: in the list after a restart, opened with their messages, continued, deleted. A fake
+// Tauri stands in for Rust (the contract of feat/claude-saved-chats); never real Claude.
+import { describe, expect, test } from "vitest";
+import { MAX_PANES } from "./Chats.tsx";
+import { T } from "../copy/strings.ts";
+import type { ChatRow } from "../features/chat/chat.ts";
+import { at, click, dom, fakeHub, type Hub, key, mountShell, NO_FOLDERS, row, send, type, useHarness } from "../lib/test/chat-harness.tsx";
+
+useHarness();
+
+const claude = (chat: string, days: number, title: string): ChatRow => ({ ...row(chat, days, title), engine: "claude" });
+const saved = (chat: string, q = "old question", a = "old answer") => ({
+  chat, engine: "claude", model: "claude-haiku-5-5", loaded: false, lastTurn: 1,
+  turns: [{ status: "completed", items: [{ kind: "user", text: q }, { kind: "answer", text: a }] }],
+});
+
+/** The window just after a restart: `rows` in the first page */
+async function restart(rows: ChatRow[], { next = null as string | null, maxPanes = MAX_PANES } = {}) {
+  const hub = fakeHub();
+  const host = await mountShell(hub, maxPanes, true);
+  await hub.resolve("chat_list", undefined, { chats: rows, next });
+  await hub.resolve("chat_new");
+  await hub.resolve("chat_folders", undefined, NO_FOLDERS);
+  return { hub, host, ...dom(host) };
+}
+/** Opens the saved Claude chat `chat` by its row */
+async function open(w: Awaited<ReturnType<typeof restart>>, chat: string, title: string) {
+  await click(w.rowOf(title));
+  await w.hub.resolve("chat_open", chat, saved(chat));
+}
+const titles = (w: { rowsShown: () => HTMLButtonElement[] }) => w.rowsShown().map((b) => b.querySelector(".title")!.textContent);
+const youOf = (pane: Element | null) => [...pane!.querySelectorAll(".you")].map((e) => e.textContent);
+const sends = (hub: Hub) => hub.calls.filter(([c]) => c === "chat_send").map(([, a]) => a);
+const released = (hub: Hub, chat: string) => hub.calls.filter(([c, a]) => c === "chat_release" && a?.chat === chat).length;
+const you = (text: string) => `${T.you}${text}`;
+
+describe("saved Claude chats after a restart", () => {
+  test("their rows: Claude icon, title, date group, found by search; rows with no engine are Codex", async () => {
+    const w = await restart([row("a", 0, "Codex today"), row("b", 3, "Codex older"), claude("c", 1, "Claude yesterday")]);
+    expect(titles(w)).toEqual(["Codex today", "Claude yesterday", "Codex older"]); // time order across engines
+    const icon = (t: string) => w.rowOf(t)!.querySelector('svg[data-engine="claude"]');
+    expect(icon("Claude yesterday")!.getAttribute("aria-label")).toBe("Claude");
+    expect(icon("Codex today")).toBeNull();
+    expect(w.rowOf("Claude yesterday")!.closest("section")!.getAttribute("aria-label")).toBe(T.list.group.yesterday);
+    await click(w.$("button.find"));
+    const field = w.$<HTMLInputElement>('input[type="search"]')!;
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    const { act } = await import("react");
+    await act(async () => { set.call(field, "claude"); field.dispatchEvent(new Event("input", { bubbles: true })); });
+    expect(titles(w)).toEqual(["Claude yesterday"]);
+  });
+
+  test("every chat row starts with its engine's icon, Archived rows too; New chat and the Archived entry have none", async () => {
+    const w = await restart([row("a", 0, "Codex chat"), claude("c", 1, "Claude chat")]);
+    const icons = () => w.rowsShown().map((b) => [b.firstElementChild!.getAttribute("data-engine"), b.firstElementChild!.getAttribute("aria-label"), b.querySelectorAll("svg.eng").length]);
+    expect(icons()).toEqual([["codex", "Codex", 1], ["claude", "Claude", 1]]);
+    expect(w.newRow()!.querySelector("svg.eng")).toBeNull();
+    expect(w.$("button.archived-row")!.querySelector("svg")).toBeNull();
+  });
+
+  test("a Claude chat older than the loaded page waits for its page, keeps time order, and is one row", async () => {
+    // Rust sends every Claude chat with the first page, in no order with Codex's
+    const w = await restart([claude("old", 9, "Claude old"), row("a", 0, "A"), row("b", 4, "B"), claude("new", 2, "Claude new")], { next: "p2" });
+    expect(titles(w)).toEqual(["A", "Claude new", "B"]);
+    await click(w.$("button.more"));
+    await w.hub.resolve("chat_list", undefined, { chats: [row("c", 6, "C"), row("d", 12, "D")], next: null });
+    expect(titles(w)).toEqual(["A", "Claude new", "B", "C", "Claude old", "D"]);
+  });
+
+  test("with no Codex chat at all, the Claude chats show, newest first", async () => {
+    const w = await restart([claude("x", 5, "Older"), claude("y", 1, "Newer")]);
+    expect(titles(w)).toEqual(["Newer", "Older"]);
+    expect(w.$("nav")!.textContent).not.toContain(T.list.empty);
+  });
+
+  test("a live Claude chat that the list also holds is one row", async () => {
+    const hub = fakeHub();
+    const host = await mountShell(hub, MAX_PANES, true);
+    const { $, boxOf, rowsShown } = dom(host);
+    await hub.resolve("chat_new");
+    await click($(".pick-in[aria-haspopup=menu]"));
+    await hub.resolve("claude_status", undefined, "ready");
+    await click([...host.querySelectorAll('[role="menuitemradio"]')].find((i) => i.textContent?.includes("Haiku")) ?? null);
+    await hub.resolve("chat_new", undefined, { chat: "claude-1" });
+    await send(boxOf(), "Live question");
+    await hub.piece({ chat: "claude-1", turn: 1, item: "i", text: "hi" });
+    await hub.resolve("chat_list", undefined, { chats: [claude("claude-1", 0, "Live question"), row("a", 1, "A")], next: null });
+    await hub.resolve("chat_folders", undefined, NO_FOLDERS);
+    expect(rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual(["Live question", "A"]);
+    await click(rowsShown()[0]);
+    expect(hub.count("chat_open")).toBe(0); // its own pane, not opened again
+  });
+});
+
+describe("open and continue", () => {
+  test("its messages, Ask Claude, its model as fixed text; no Codex checks; then it sends to that chat", async () => {
+    const w = await restart([claude("c", 1, "Claude chat")]);
+    const before = w.hub.calls.length;
+    await click(w.rowOf("Claude chat"));
+    // before it has opened it already reads as Claude's
+    expect(w.boxOf("c").placeholder).toBe(T.claude.placeholder);
+    expect(w.pane("c")!.querySelector(".pick-in")).toBeNull();
+    expect(w.pane("c")!.querySelector("header .status")!.textContent).toContain("Claude ·");
+    expect(w.pane("c")!.textContent).not.toContain(T.claude.emptyTitle);
+    await w.hub.resolve("chat_open", "c", saved("c"));
+    const pane = w.pane("c")!;
+    expect(youOf(pane)).toEqual([you("old question")]);
+    expect(pane.textContent).toContain("old answer");
+    const model = pane.querySelector(".pick-in")!;
+    expect(model.textContent).toBe("Claude Haiku 5.5");
+    expect(model.hasAttribute("data-locked")).toBe(true);
+    expect(w.hub.calls.slice(before).map(([c]) => c).filter((c) => c !== "chat_release")).toEqual(["chat_open"]);
+    await send(w.boxOf("c"), "next");
+    expect(sends(w.hub)).toEqual([{ text: "next", chat: "c" }]);
+    await w.hub.resolve("chat_send", "c", "new answer");
+    expect(pane.textContent).toContain("new answer");
+    expect(titles(w)).toEqual(["Claude chat"]);
+    expect(w.rowOf("Claude chat")!.closest("section")!.getAttribute("aria-label")).toBe(T.list.group.today);
+  });
+
+  test("sent while it still opens, then you switch away: it goes to the Claude chat only, once, after its history", async () => {
+    const w = await restart([claude("c", 1, "Claude chat"), row("a", 2, "Codex chat")]);
+    await click(w.rowOf("Claude chat"));
+    await send(w.boxOf("c"), "wait for me");
+    await click(w.rowOf("Codex chat"));
+    await w.hub.resolve("chat_open", "a");
+    expect(sends(w.hub)).toEqual([]);
+    await w.hub.resolve("chat_open", "c", saved("c"));
+    expect(sends(w.hub)).toEqual([{ text: "wait for me", chat: "c" }]);
+    expect(released(w.hub, "c")).toBe(0);
+    expect(youOf(w.pane("c"))).toEqual([you("old question"), you("wait for me")]);
+    expect(youOf(w.pane("a"))).toEqual([]);
+  });
+
+  test("switch chats while Claude resumes: the answer stays in its chat, which is never let go meanwhile", async () => {
+    const w = await restart([claude("c", 1, "Claude chat"), row("a", 2, "Codex chat")]);
+    await open(w, "c", "Claude chat");
+    await send(w.boxOf("c"), "slow one");
+    await click(w.rowOf("Codex chat"));
+    await w.hub.resolve("chat_open", "a");
+    expect(released(w.hub, "c")).toBe(0);
+    await w.hub.piece({ chat: "c", turn: 2, item: "i", text: "claude says" });
+    await w.hub.resolve("chat_send", "c", "claude says");
+    expect(w.pane("c")!.textContent).toContain("claude says");
+    expect(w.pane("a")!.textContent).not.toContain("claude says");
+    expect(released(w.hub, "c")).toBe(1); // done and hidden: let go as a Codex chat is
+    await click(w.rowOf("Claude chat"));
+    await send(w.boxOf("c"), "after release");
+    expect(w.hub.count("chat_open")).toBe(2); // not opened again: chat_send resumes it
+    expect(sends(w.hub).at(-1)).toEqual({ text: "after release", chat: "c" });
+  });
+
+  test("a hidden Claude chat that holds a draft is not let go; without one it is, and the cap may drop it", async () => {
+    const w = await restart([claude("c", 1, "C1"), claude("d", 2, "C2"), row("a", 3, "A")], { maxPanes: 2 });
+    await open(w, "c", "C1");
+    await type(w.boxOf("c"), "half typed");
+    await open(w, "d", "C2");
+    expect(released(w.hub, "c")).toBe(0);
+    await click(w.rowOf("A"));
+    await w.hub.resolve("chat_open", "a");
+    expect(released(w.hub, "c")).toBe(0);
+    expect(w.pane("c")).not.toBeNull(); // the cap passes over it
+    expect(w.pane("d")).toBeNull(); // the quiet one went
+    expect(released(w.hub, "d")).toBe(1);
+    await click(w.rowOf("C2"));
+    expect(w.hub.has("chat_open", "d")).toBe(true); // dropped: opened again
+    expect(w.boxOf("c").value).toBe("half typed");
+  });
+});
+
+describe("delete", () => {
+  test("the menu has Delete only; F2 renames nothing; the confirmation promises no Archive; the open chat goes", async () => {
+    const w = await restart([claude("c", 1, "Claude chat"), row("a", 2, "Codex chat")]);
+    await open(w, "c", "Claude chat");
+    const item = () => w.$('li[data-managed-chat="c"]');
+    await key(w.rowOf("Claude chat")!, { key: "F2" });
+    expect(w.$("input.rename")).toBeNull();
+    await click(item()!.querySelector("button.row-more"));
+    expect([...item()!.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)).toEqual([`${T.manage.deleteMenu}⌘⌫`]);
+    await click(item()!.querySelector('[role="menuitem"]'));
+    const dialog = item()!.querySelector('[role="alertdialog"]')!;
+    expect(dialog.querySelector("p")!.textContent).toBe(T.manage.permanent);
+    await click(dialog.querySelector("button.danger"));
+    expect(w.hub.calls.at(-1)).toEqual(["chat_delete", { chat: "c", archived: false }]);
+    await w.hub.resolve("chat_delete");
+    expect(titles(w)).toEqual(["Codex chat"]);
+    expect(w.pane("c")).toBeNull();
+    expect(released(w.hub, "c")).toBe(0); // Rust let it go itself
+    expect(w.newRow()!.getAttribute("aria-current")).toBe("true");
+  });
+
+  test("while Claude answers, Delete waits", async () => {
+    const w = await restart([claude("c", 1, "Claude chat")]);
+    await open(w, "c", "Claude chat");
+    await send(w.boxOf("c"), "q");
+    await click(w.$('li[data-managed-chat="c"] button.row-more'));
+    expect(w.$<HTMLButtonElement>('li[data-managed-chat="c"] [role="menuitem"]')!.disabled).toBe(true);
+  });
+});
+
+describe("when a send does not work", () => {
+  async function sent() {
+    const w = await restart([claude("c", 1, "Claude chat")]);
+    await open(w, "c", "Claude chat");
+    await send(w.boxOf("c"), "my question");
+    return w;
+  }
+
+  test("Claude couldn't answer: Send again goes to the same chat, which stays usable", async () => {
+    const w = await sent();
+    await w.hub.reject("chat_send", "c", "claude_answer_failed");
+    const pane = w.pane("c")!;
+    expect(pane.textContent).toContain(T.claude.answerFailed.title);
+    expect(pane.textContent).toContain(T.claude.answerFailed.body);
+    expect(w.boxOf("c").disabled).toBe(false);
+    await click([...pane.querySelectorAll("button")].find((b) => b.textContent === T.error.resend) ?? null);
+    expect(sends(w.hub)).toEqual([{ text: "my question", chat: "c" }, { text: "my question", chat: "c" }]);
+    await w.hub.resolve("chat_send", "c", "now it works");
+    expect(pane.textContent).toContain("now it works");
+  });
+
+  test("an error with no words of its own is still Claude's, never Codex's", async () => {
+    const w = await sent();
+    await w.hub.reject("chat_send", "c", "internal");
+    expect(w.pane("c")!.textContent).toContain(T.claude.answerFailed.title);
+    expect(w.pane("c")!.querySelector("[role=alert]")!.textContent).not.toContain("Codex");
+  });
+
+  test("Claude too slow to stop: said so, and the next message goes", async () => {
+    const w = await sent();
+    await click(w.pane("c")!.querySelector("button.stop"));
+    await w.hub.reject("chat_send", "c", "claude_answer_failed");
+    expect(w.pane("c")!.textContent).toContain(T.claude.closed.stopfail.body);
+    await send(w.boxOf("c"), "again");
+    expect(sends(w.hub)).toHaveLength(2);
+  });
+
+  test("the chat can't go on: the closed card and the box off", async () => {
+    const w = await sent();
+    await w.hub.reject("chat_send", "c", "unsafe");
+    expect(w.pane("c")!.textContent).toContain(T.claude.closed.lost.title);
+    expect(w.boxOf("c").disabled).toBe(true);
+  });
+
+  test("three Claude chats answering: the message is back in the box with the card; sending again clears it", async () => {
+    const w = await sent();
+    await w.hub.reject("chat_send", "c", "claude_max_chats");
+    expect(youOf(w.pane("c"))).toEqual([you("old question")]);
+    expect(w.boxOf("c").value).toBe("my question");
+    expect(w.pane("c")!.querySelector('[data-closed="full"]')).not.toBeNull();
+    await key(w.boxOf("c"), { key: "Enter" });
+    expect(w.pane("c")!.querySelector('[data-closed="full"]')).toBeNull();
+    expect(sends(w.hub)).toHaveLength(2);
+  });
+
+  test("not signed in: the sign-in card, the message kept; after signing in it sends", async () => {
+    const w = await sent();
+    await w.hub.reject("chat_send", "c", "claude_not_ready");
+    const pane = w.pane("c")!;
+    expect(pane.querySelector("[data-sign-in]")).not.toBeNull();
+    expect(youOf(pane)).toEqual([you("old question")]);
+    expect(w.boxOf("c").value).toBe("my question");
+    expect(w.boxOf("c").disabled).toBe(true);
+    expect(w.hub.count("claude_sign_in")).toBe(0); // the browser opens only on a click
+    await click(pane.querySelector("[data-sign-in] .act"));
+    await w.hub.resolve("claude_download", undefined, "signed_out"); // a no-op unless a new app version needs it
+    await w.hub.resolve("claude_sign_in", undefined, "ready");
+    expect(pane.querySelector("[data-sign-in]")).toBeNull();
+    expect(w.boxOf("c").value).toBe("my question");
+    await key(w.boxOf("c"), { key: "Enter" });
+    expect(sends(w.hub)).toEqual([{ text: "my question", chat: "c" }, { text: "my question", chat: "c" }]);
+  });
+
+  test("Cancel while the sign-in is still getting Claude ready opens no browser; the message stays", async () => {
+    const w = await sent();
+    await w.hub.reject("chat_send", "c", "claude_not_ready");
+    const pane = w.pane("c")!;
+    await click(pane.querySelector("[data-sign-in] .act"));
+    await click(pane.querySelector("[data-sign-in] .act.quiet"));
+    await w.hub.resolve("claude_download", undefined, "signed_out");
+    expect(w.hub.count("claude_sign_in")).toBe(0);
+    expect(pane.querySelector("[data-sign-in]")).toBeNull();
+    expect(w.boxOf("c").value).toBe("my question");
+    expect(w.boxOf("c").disabled).toBe(false);
+  });
+
+  test("a chat with its sign-in card up is not let go, and keeps the message while you are elsewhere", async () => {
+    const w = await restart([claude("c", 1, "Claude chat"), row("a", 2, "A")]);
+    await open(w, "c", "Claude chat");
+    await send(w.boxOf("c"), "keep");
+    await click(w.rowOf("A"));
+    await w.hub.resolve("chat_open", "a");
+    await w.hub.reject("chat_send", "c", "claude_not_ready");
+    expect(released(w.hub, "c")).toBe(0);
+    await click(w.rowOf("Claude chat"));
+    expect(w.boxOf("c").value).toBe("keep");
+    expect(w.pane("c")!.querySelector("[data-sign-in]")).not.toBeNull();
+    expect(w.pane("a")!.querySelector("[data-sign-in]")).toBeNull();
+  });
+});

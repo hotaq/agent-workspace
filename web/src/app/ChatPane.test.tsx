@@ -2160,7 +2160,7 @@ describe("Claude text chat", () => {
     await choose();
     await tauri.resolve("chat_new_claude", { chat: "claude-1" });
     expect(status()).toContain("Claude ·");
-    expect(host.textContent).toContain(T.claude.notSaved);
+    expect(host.textContent).toContain(T.emptySaved);
     await sendText("First");
     await tauri.piece("one", "First reply");
     expect(answers()).toEqual(["Claude: First reply"]);

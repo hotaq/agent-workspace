@@ -579,3 +579,58 @@ fn benchmark_list_and_open_with_100_saved_claude_chats() {
     assert_eq!(log.count(), 0);
     eprintln!("PERF 100 saved Claude chats: list={list_ms:.2} ms, open={open_ms:.2} ms");
 }
+
+#[test]
+fn stop_in_spawn_publish_gap_sends_nothing_writes_no_index_leaves_no_process_and_next_send_works() {
+    let data = new_data_dir("stopgap");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+
+    // Brand-new Claude chat: release its initial idle process so turn 1 must spawn inside run_with_hooks.
+    let made = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap();
+    chats.release(&made.chat);
+    assert_eq!(chats.claude_live_processes(), 0);
+    assert!(chats.index.get(&made.chat).unwrap().is_none());
+
+    // Fire Stop deterministically in the gap between spawn_transport() and publishing Live + group.
+    let stopper = Arc::clone(&chats);
+    let entry = chats.entry(&made.chat).unwrap();
+    chats.set_claude_after_spawn_hook(move || stopper.stop(&entry, Some(1)));
+
+    let err = send_claude_sync(&chats, &made.chat, "must-not-send").unwrap_err();
+    assert_eq!(err.kind, "not_sent");
+    assert_eq!(chats.claude_live_processes(), 0, "Stop in gap must leave no live process");
+    assert!(chats.index.get(&made.chat).unwrap().is_none(), "Stop in gap must write no index entry");
+    assert!(!storage::test_session_path(&data, "default", &made.chat).exists(), "nothing sent to Claude");
+
+    // Next send on the same chat works cleanly and persists it.
+    let ans = send_claude_sync(&chats, &made.chat, "hello-after-gap").unwrap();
+    assert_eq!(ans.text, "new:hello-after-gap");
+    assert!(chats.index.get(&made.chat).unwrap().is_some());
+    assert_eq!(chats.claude_live_processes(), 1);
+    chats.close();
+}
+
+#[test]
+fn close_in_spawn_publish_gap_cleans_up_process_and_writes_no_index() {
+    let data = new_data_dir("closegap");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+
+    let made = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap();
+    chats.release(&made.chat);
+    assert_eq!(chats.claude_live_processes(), 0);
+
+    let closer = Arc::clone(&chats);
+    chats.set_claude_after_spawn_hook(move || closer.close());
+
+    let err = send_claude_sync(&chats, &made.chat, "must-not-send").unwrap_err();
+    assert_eq!(err.kind, "closed");
+    assert_eq!(chats.claude_live_processes(), 0, "close in gap must free permit and kill process");
+    assert!(chats.index.get(&made.chat).unwrap().is_none(), "close in gap must write no index entry");
+    assert!(!storage::test_session_path(&data, "default", &made.chat).exists());
+}

@@ -473,18 +473,33 @@ fn first_title_line(text: &str) -> Option<String> {
     None
 }
 
-/// Parses an RFC3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SS(.frac)?Z`) into Unix seconds.
+/// Parses an RFC3339 timestamp (`YYYY-MM-DDTHH:MM:SS(.frac)?(Z|±HH:MM)`) into Unix seconds.
 pub(crate) fn parse_rfc3339_secs(s: &str) -> Option<i64> {
-    let b = s.as_bytes();
-    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || (b[10] != b'T' && b[10] != b't') || b[13] != b':' || b[16] != b':' {
+    if !s.is_ascii() {
         return None;
     }
-    let year: i64 = s[0..4].parse().ok()?;
-    let month: i64 = s[5..7].parse().ok()?;
-    let day: i64 = s[8..10].parse().ok()?;
-    let hour: i64 = s[11..13].parse().ok()?;
-    let min: i64 = s[14..16].parse().ok()?;
-    let sec: i64 = s[17..19].parse().ok()?;
+    let b = s.as_bytes();
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || (b[10] != b'T' && b[10] != b't')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let digits = |slice: &str| -> Option<i64> {
+        if slice.is_empty() || !slice.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        slice.parse().ok()
+    };
+    let year = digits(&s[0..4])?;
+    let month = digits(&s[5..7])?;
+    let day = digits(&s[8..10])?;
+    let hour = digits(&s[11..13])?;
+    let min = digits(&s[14..16])?;
+    let sec = digits(&s[17..19])?;
     if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 {
         return None;
     }
@@ -492,15 +507,19 @@ pub(crate) fn parse_rfc3339_secs(s: &str) -> Option<i64> {
     let mut i = 19;
     if b.get(i) == Some(&b'.') {
         i += 1;
+        let frac_start = i;
         while b.get(i).is_some_and(u8::is_ascii_digit) {
             i += 1;
+        }
+        if i == frac_start {
+            return None;
         }
     }
     let offset_secs: i64 = match b.get(i) {
         Some(b'Z' | b'z') if i + 1 == b.len() => 0,
         Some(&sign @ (b'+' | b'-')) if i + 6 == b.len() && b[i + 3] == b':' => {
-            let oh: i64 = s[i + 1..i + 3].parse().ok()?;
-            let om: i64 = s[i + 4..i + 6].parse().ok()?;
+            let oh = digits(&s[i + 1..i + 3])?;
+            let om = digits(&s[i + 4..i + 6])?;
             if oh > 23 || om > 59 {
                 return None;
             }
@@ -759,5 +778,24 @@ mod tests {
 
         // Missing file does not error
         delete_session(&root, "default", id1).unwrap();
+    }
+
+    #[test]
+    fn parse_rfc3339_rejects_non_ascii_and_signed_digits_without_panicking() {
+        for bad in [
+            "2026-12-07T10:00:1éZ", // multi-byte UTF-8 straddling byte index 19
+            "2026-12-07T10:00:00é",
+            "2026-12-07T-9:00:00Z",
+            "2026-12-07T10:-5:00Z",
+            "2026-12-07T10:00:+5Z",
+            "2026-12-07T10:00:00+-1:00",
+            "2026-12-07T10:00:00+00:-1",
+            "2026-12-07T10:00:00.Z",
+            "-026-12-07T10:00:00Z",
+        ] {
+            assert_eq!(parse_rfc3339_secs(bad), None, "{bad}");
+        }
+        assert!(parse_rfc3339_secs("2026-12-07T10:00:01.250Z").is_some());
+        assert!(parse_rfc3339_secs("2026-12-07T10:00:01+07:00").is_some());
     }
 }

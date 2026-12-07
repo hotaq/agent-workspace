@@ -83,6 +83,17 @@ impl Chats {
             .map_or(0, |e| e.live_process_count())
     }
 
+    #[cfg(test)]
+    pub(super) fn set_claude_after_spawn_hook(&self, hook: impl FnOnce() + Send + 'static) {
+        self.claude
+            .engine
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("claude engine initialized")
+            .set_after_spawn_hook(hook);
+    }
+
     fn claude_engine(&self, since: u64) -> Result<Arc<ClaudeEngine>, CodexError> {
         let mut slot = self.claude.engine.lock().unwrap();
         if self.epoch() != since {

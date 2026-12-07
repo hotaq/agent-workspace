@@ -30,6 +30,8 @@ struct Pool {
     idle: Duration,
     #[cfg(test)]
     spawner: Option<TestSpawnFn>,
+    #[cfg(test)]
+    after_spawn: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Pool {
@@ -40,6 +42,8 @@ impl Pool {
             idle,
             #[cfg(test)]
             spawner: None,
+            #[cfg(test)]
+            after_spawn: Mutex::new(None),
         })
     }
 
@@ -50,6 +54,7 @@ impl Pool {
             sessions: Mutex::new(Vec::new()),
             idle,
             spawner: Some(spawner),
+            after_spawn: Mutex::new(None),
         })
     }
 
@@ -209,6 +214,11 @@ impl ClaudeEngine {
     pub(crate) fn live_process_count(&self) -> usize {
         self.pool.active.load(Ordering::SeqCst)
     }
+
+    #[cfg(test)]
+    pub(crate) fn set_after_spawn_hook(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.pool.after_spawn.lock().unwrap() = Some(Box::new(hook));
+    }
 }
 
 fn unsupported() -> CodexError {
@@ -316,6 +326,10 @@ impl ClaudeSession {
             drop((transport, runtime, permit));
             return Err(CodexError::Closed);
         }
+        #[cfg(test)]
+        if let Some(hook) = self.pool.after_spawn.lock().unwrap().take() {
+            hook();
+        }
         let epoch = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         {
             let mut slot = self.live.lock().unwrap();
@@ -325,8 +339,15 @@ impl ClaudeSession {
                 _runtime: runtime,
                 _permit: permit,
             });
-            *self.group.lock().unwrap() = Some(group);
-            *self.last.lock().unwrap() = Instant::now();
+        }
+        *self.group.lock().unwrap() = Some(group);
+        *self.last.lock().unwrap() = Instant::now();
+        // Re-check after publishing Live + group so a close() in the gap cannot leak the child or permit.
+        if self.closed.load(Ordering::SeqCst) {
+            self.kill_group();
+            self.live.lock().unwrap().take();
+            self.group.lock().unwrap().take();
+            return Err(CodexError::Closed);
         }
         Self::watch_idle(self, epoch, self.pool.idle);
         Ok(())
@@ -481,6 +502,10 @@ impl ClaudeSession {
                     drop((transport, runtime, permit));
                     return Err(CodexError::NotSent);
                 }
+                #[cfg(test)]
+                if let Some(hook) = self.pool.after_spawn.lock().unwrap().take() {
+                    hook();
+                }
                 let epoch = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
                 {
                     let mut slot = self.live.lock().unwrap();
@@ -490,7 +515,20 @@ impl ClaudeSession {
                         _runtime: runtime,
                         _permit: permit,
                     });
-                    *self.group.lock().unwrap() = Some(group);
+                }
+                *self.group.lock().unwrap() = Some(group);
+                // Re-check after publishing Live + group so a close() or stop() in the gap cleans up and sends nothing.
+                if self.closed.load(Ordering::SeqCst) {
+                    self.kill_group();
+                    self.live.lock().unwrap().take();
+                    self.group.lock().unwrap().take();
+                    return Err(CodexError::Closed);
+                }
+                if self.stopped.swap(false, Ordering::SeqCst) {
+                    self.kill_group();
+                    self.live.lock().unwrap().take();
+                    self.group.lock().unwrap().take();
+                    return Err(CodexError::NotSent);
                 }
                 Self::watch_idle(self, epoch, self.pool.idle);
             }
@@ -1264,6 +1302,23 @@ mod tests {
         ));
         drop((_g2, _g3, _g4));
         engine.close();
+        assert_eq!(engine.live_process_count(), 0);
+    }
+
+    #[test]
+    fn close_in_spawn_now_gap_kills_process_and_frees_permit() {
+        let engine = Arc::new(ClaudeEngine::with_test_spawner(
+            PathBuf::new(),
+            "test".into(),
+            Duration::from_secs(60),
+            fake_spawner("ok"),
+        ));
+        let closer = Arc::clone(&engine);
+        engine.set_after_spawn_hook(move || closer.close());
+        assert_eq!(
+            engine.new_session("model-a", Arc::default()).err(),
+            Some(CodexError::Closed)
+        );
         assert_eq!(engine.live_process_count(), 0);
     }
 }

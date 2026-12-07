@@ -64,6 +64,8 @@ type Pane = {
    *  (Security, #53 final round) */
   saved: boolean;
   claude?: boolean;
+  /** An empty pane is choosing Claude or showing the Claude sign-in card. */
+  claudeSetup?: boolean;
   /** A replacement opened by a list action must leave focus in the list. */
   keepListFocus?: boolean;
   /** When it was last opened, for the cap */
@@ -128,7 +130,7 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
 /** `behind`: the drawer is open over this pane: it is inert (no focus, no clicks, hidden from screen readers) until the
  *  drawer closes (Engineering Lead, S9) */
 function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, onMemory, allowClaude }: { allowClaude: boolean; api: Api; pane: Pane; active: boolean; behind: boolean; released: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null, claude?: boolean) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string) => void }) {
-  const [scoped] = useState(() => scopedApi(api, { chat: pane.chat }, (chat, old, claude) => made(pane.key, chat, old ?? null, claude)));
+  const [scoped] = useState(() => scopedApi(api, { chat: pane.chat, folder: pane.folder }, (chat, old, claude) => made(pane.key, chat, old ?? null, claude)));
   return (
     <section className="pane" hidden={!active} inert={behind || undefined} data-chat={pane.chat ?? undefined}>
       <ChatPane api={scoped} allowClaude={allowClaude} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} onMemory={onMemory} keepListFocus={pane.keepListFocus} released={released} />
@@ -350,7 +352,9 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
     let list = panesRef.current;
     // one new chat Codex has not saved at a time (S9, Engineering Lead): ✎ or ⌘N goes back to it, as its row does
     const unsaved = list.find((p) => !p.saved && p.opening === undefined);
-    if (chat === null && unsaved && unsaved.key === open) {
+    const resetClaude = chat === null && unsaved && !unsaved.sent && (unsaved.claude || unsaved.claudeSetup);
+    const target = chat === null ? (resetClaude ? undefined : unsaved) : list.find((p) => p.chat === chat);
+    if (chat === null && target?.key === open) {
       // picking the open chat's row closes the drawer and changes nothing else; focus goes to its box, never to the
       // page (a mouse press on a row moves focus off the box in WebKit; Tester, #61)
       closeDrawerNow();
@@ -360,7 +364,6 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
     const now = performance.now() + list.length; // strictly later than any earlier use
     // an unsent new chat goes away when you leave it (Codex never saved it)
     const leaving = list.find((p) => p.key === open);
-    const target = chat === null ? unsaved : list.find((p) => p.chat === chat);
     if (leaving && leaving !== target && !leaving.sent && leaving.opening === undefined && phases[leaving.key] !== "working") {
       list = list.filter((p) => p !== leaving);
       drop(leaving);
@@ -371,7 +374,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
       list = list.map((p) => (p === target ? { ...p, used: now, keepListFocus: keepDrawer } : p));
     } else {
       key = chat ?? `new-${++newCount.current}`;
-      const pane: Pane = { key, chat, opening: chat === null ? undefined : (title ?? ""), draft: chat === null ? "" : (drafts.current.get(chat) ?? ""), sent: false, saved: chat !== null, used: now, keepListFocus: keepDrawer };
+      const pane: Pane = { key, chat, opening: chat === null ? undefined : (title ?? ""), folder: resetClaude ? null : undefined, draft: chat === null ? "" : (drafts.current.get(chat) ?? ""), sent: false, saved: chat !== null, used: now, keepListFocus: keepDrawer };
       list = [...list, pane];
       if (chat !== null) chatOfKey.current.set(key, chat);
       list = trim(list, key);
@@ -652,6 +655,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
   const hooksFor = (key: string) => ({
     onPhase: (p: Phase) => setPhases((ps) => ({ ...ps, [key]: p })),
     onFolder: (folder: string | null) => setPane(key, { folder }),
+    onClaudeSetup: (claudeSetup: boolean) => setPane(key, { claudeSetup }),
     onQuiet: (q: boolean) => setQuiet((qs) => ({ ...qs, [key]: q })),
     onIdle: (q: boolean) => setIdle((qs) => ({ ...qs, [key]: q })),
     onStopping: (q: boolean) => setHalting((qs) => ({ ...qs, [key]: q })),

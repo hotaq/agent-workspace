@@ -273,6 +273,7 @@ impl Transport {
                         None,
                     )
                     .map_err(|_| CodexError::ContextLost)?;
+                    self.decoder.interrupt_sent();
                     interrupt_deadline = Some(stop_deadline);
                 }
                 let active_deadline = interrupt_deadline.unwrap_or(deadline);

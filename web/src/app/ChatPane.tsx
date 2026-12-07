@@ -76,6 +76,8 @@ export type PaneHooks = {
   onFolder?: (folder: string | null) => void;
   /** Its phase changed (the list shows ■ Working while `working`) */
   onPhase?: (p: Phase) => void;
+  /** New chat may replace this draft while it is setting up Claude. */
+  onClaudeSetup?: (inProgress: boolean) => void;
   /** Stop was asked and Codex has not confirmed the turn ended yet (the list shows ■ Stopping) */
   onStopping?: (stopping: boolean) => void;
   /** Idle with nothing about to send (no queue, no steer in flight): Codex may unload it while it is not open */
@@ -126,14 +128,20 @@ const CLAUDE_MODELS = [
 ] as const;
 type ClaudeStatus = "not_downloaded" | "downloading" | "signed_out" | "signing_in" | "ready" | "failed" | "unsupported";
 type ClaudeStartError = "full" | "failed" | null;
+type ClaudeSetupCommand = "claude_download" | "claude_sign_in";
 
 export function ChatPane({ api, active = true, opening, draft = "", toolbar, hooks, onMemory, keepListFocus = false, released = false, allowClaude = false }: { allowClaude?: boolean; api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks; onMemory?: (folder: string) => void; keepListFocus?: boolean; released?: boolean }) {
   const [claudeModel, setClaudeModel] = useState<string | null>(null);
   const [claudeClosed, setClaudeClosed] = useState(false);
   const [claudeStatus, setClaudeStatus] = useState<ClaudeStatus | null>(null);
   const [claudeStartError, setClaudeStartError] = useState<ClaudeStartError>(null);
-  const [signIn, setSignIn] = useState<SignInPhase | null>(null);
-  const claudeSetup = useRef(false);
+  const [signIn, setSignInPhase] = useState<SignInPhase | null>(null);
+  const claudeSetup = useRef<ClaudeSetupCommand | "canceling" | null>(null);
+  const cancelClaudeSignIn = () => {
+    if (claudeSetup.current !== "claude_sign_in") return;
+    claudeSetup.current = "canceling";
+    void api.invoke("claude_cancel_sign_in").catch(() => {});
+  };
   const [phase, setPhaseState] = useState<Phase>("starting");
   const [startKind, setStartKind] = useState("internal");
   const [startPath, setStartPath] = useState<string | undefined>();
@@ -813,6 +821,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     return () => {
       gone = true;
       unmounted.current = true;
+      cancelClaudeSignIn();
       unlisten?.();
       offs.forEach((off) => off());
       hooksRef.current?.onKeep?.(joinBack(pendingRef.current?.text ?? "", keep.current.text, "\n")); // a message still waiting is kept too
@@ -1002,22 +1011,29 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     api.invoke<ClaudeStatus>("claude_status").then(setClaudeStatus, () => setClaudeStatus("failed"));
   };
 
-  const setupClaude = async (command: "claude_download" | "claude_sign_in") => {
+  const showSignIn = (state: SignInPhase | null) => {
+    setSignInPhase(state);
+    hooksRef.current?.onClaudeSetup?.(state !== null);
+  };
+
+  const setupClaude = async (command: ClaudeSetupCommand) => {
     if (claudeSetup.current) return;
-    claudeSetup.current = true;
+    claudeSetup.current = command;
     const login = command === "claude_sign_in";
-    if (login) setSignIn("waiting");
+    if (login) showSignIn("waiting");
     else setClaudeStatus("downloading");
     try {
       const status = await api.invoke<ClaudeStatus>(command);
+      if (unmounted.current) return;
       setClaudeStatus(status);
-      if (login) setSignIn(status === "ready" || status === "signed_out" ? null : "failed");
-      else if (status === "signed_out") setSignIn("ready");
+      if (login) showSignIn(status === "ready" || status === "signed_out" ? null : "failed");
+      else if (status === "signed_out") showSignIn("ready");
     } catch (e) {
-      if (login) setSignIn((e as ErrorPayload)?.kind === "claude_keychain" ? "notKept" : "failed");
+      if (unmounted.current) return;
+      if (login) showSignIn((e as ErrorPayload)?.kind === "claude_keychain" ? "notKept" : "failed");
       else setClaudeStatus("failed");
     } finally {
-      claudeSetup.current = false;
+      claudeSetup.current = null;
     }
   };
 
@@ -1025,6 +1041,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     if (refoldingRef.current || currentRef.current !== null || starting.current || turns.length || folder !== null) return;
     refoldingRef.current = true;
     setRefolding(true);
+    hooksRef.current?.onClaudeSetup?.(true);
     setClaudeStartError(null);
     try {
       await api.invoke("chat_new_claude", { model: id });
@@ -1039,6 +1056,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
     } finally {
       refoldingRef.current = false;
       setRefolding(false);
+      if (!unmounted.current) hooksRef.current?.onClaudeSetup?.(false);
     }
   };
 
@@ -1053,7 +1071,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
         : claudeStatus === "not_downloaded"
           ? <button className="mi two" type="button" role="menuitem" tabIndex={-1} onClick={() => void setupClaude("claude_download")}>{T.claude.download}</button>
           : claudeStatus === "signed_out"
-            ? <ClaudeStateRow state="out" onAct={() => setSignIn("ready")} />
+            ? <ClaudeStateRow state="out" onAct={() => showSignIn("ready")} />
             : claudeStatus === "failed"
               ? <ClaudeStateRow state="failed" onAct={() => void setupClaude("claude_download")} />
               : claudeStatus === "downloading"
@@ -1173,9 +1191,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
               </>
             )}
             {phase === "starting" && opening !== undefined && slowOpen && <h2 className="opening" role="status">{T.openingChat(opening)}</h2>}
-            {signIn && <SignInCard phase={signIn} onSignIn={() => void setupClaude("claude_sign_in")} onCancel={() => {
-              void api.invoke("claude_cancel_sign_in").catch(() => {});
-            }} />}
+            {signIn && <SignInCard phase={signIn} onSignIn={() => void setupClaude("claude_sign_in")} onCancel={cancelClaudeSignIn} />}
             {claudeStartError === "full" && <ClosedCard why="full" />}
             {claudeStartError === "failed" && <p role="alert">{T.claude.startFailed}</p>}
             {!signIn && claudeModel && <ClaudeEmpty />}

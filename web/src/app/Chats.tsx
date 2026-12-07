@@ -66,6 +66,8 @@ type Pane = {
   claude?: boolean;
   /** An empty pane is choosing Claude or showing the Claude sign-in card. */
   claudeSetup?: boolean;
+  /** A sent message waits for it to be ready */
+  waiting?: boolean;
   /** A replacement opened by a list action must leave focus in the list. */
   keepListFocus?: boolean;
   /** When it was last opened, for the cap */
@@ -372,7 +374,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
     const now = performance.now() + list.length; // strictly later than any earlier use
     // an unsent new chat goes away when you leave it (Codex never saved it)
     const leaving = list.find((p) => p.key === open);
-    if (leaving && leaving !== target && !leaving.sent && leaving.opening === undefined && phases[leaving.key] !== "working") {
+    if (leaving && leaving !== target && !leaving.sent && !leaving.waiting && leaving.opening === undefined && phases[leaving.key] !== "working") {
       list = list.filter((p) => p !== leaving);
       drop(leaving);
     }
@@ -663,6 +665,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
   const hooksFor = (key: string) => ({
     onPhase: (p: Phase) => setPhases((ps) => ({ ...ps, [key]: p })),
     onFolder: (folder: string | null) => setPane(key, { folder }),
+    onWaiting: (waiting: boolean) => setPane(key, { waiting }),
     onClaudeSetup: (claudeSetup: boolean) => setPane(key, { claudeSetup }),
     onQuiet: (q: boolean) => setQuiet((qs) => ({ ...qs, [key]: q })),
     onIdle: (q: boolean) => setIdle((qs) => ({ ...qs, [key]: q })),

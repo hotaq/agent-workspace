@@ -296,8 +296,8 @@ describe("the list", () => {
     await click(rowOf("เรื่อง A"));
     expect(hub.calls.at(-1)).toEqual(["chat_open", { chat: "a" }]);
     expect(pane("a")!.querySelector(".opening")).toBeNull();
-    expect(boxOf("a").disabled).toBe(true);
-    expect(boxOf("a").placeholder).toBe(T.placeholder.opening);
+    expect(boxOf("a").disabled).toBe(false); // you can type while it opens; a message waits for the history
+    expect(boxOf("a").placeholder).toBe(T.placeholder.ready);
     await act(async () => vi.advanceTimersByTime(300));
     expect(pane("a")!.querySelector(".opening")!.textContent).toBe(T.openingChat("เรื่อง A"));
     const turns: HistoryTurn[] = [
@@ -1328,16 +1328,16 @@ describe("picking the open saved chat again (Engineering Lead, #61 follow-up)", 
 });
 
 describe("picking the open chat while its box is off, and the scrim (Tester, #60)", () => {
-  test("420 px: ⌘F + Enter on the chat that is still opening focuses the list button, then its box once it opens", async () => {
+  test("420 px: ⌘F + Enter on the chat that is still opening focuses its box (you can type while it opens), and keeps it once it opens", async () => {
     setNarrow(true);
     const { hub, host, $, boxOf, rowOf, pane } = await shell([row("a", 0, "alpha")]);
     await click($("header .list-toggle"));
-    await click(rowOf("alpha")!); // chat_open is not answered yet: the box is off
+    await click(rowOf("alpha")!); // chat_open is not answered yet: the box takes text, and sends it once the chat opens
     await key(window, { key: "f", metaKey: true });
     expect(document.activeElement).toBe(fieldOf(host));
     await key(await field(host), { key: "Enter" });
     expect($("nav")).toBeNull();
-    expect(document.activeElement).toBe(pane("a")!.querySelector("header .list-toggle"));
+    expect(document.activeElement).toBe(boxOf("a"));
     await hub.resolve("chat_open", "a");
     expect(document.activeElement).toBe(boxOf("a"));
   });

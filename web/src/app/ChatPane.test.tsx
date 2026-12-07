@@ -118,15 +118,17 @@ afterEach(async () => {
 });
 
 describe("start", () => {
-  test("starting: listens for pieces first, then chat_start; the box waits", async () => {
+  test("starting: listens for pieces first, then chat_start; you can type while it starts", async () => {
     await mount();
     expect(tauri.listened).toEqual([PIECE, "chat://activity", "chat://approval", "chat://approval-closed", "chat://folder-restarted", "chat://suggestion", "chat://context"]);
     expect(tauri.calls).toEqual([["chat_start", undefined]]);
     expect(status()).toBe(`Codex · ${T.status.starting}`);
     expect($("main h2")!.textContent).toBe(T.startingTitle);
-    expect(box().disabled).toBe(true);
-    expect(box().placeholder).toBe(T.placeholder.starting);
-    expect($<HTMLButtonElement>("button.send")!.disabled).toBe(true);
+    expect(box().disabled).toBe(false);
+    expect(box().placeholder).toBe(T.placeholder.ready);
+    expect($<HTMLButtonElement>("button.send")!.disabled).toBe(true); // nothing to send yet
+    await type("hi");
+    expect($<HTMLButtonElement>("button.send")!.disabled).toBe(false);
   });
 
   test("ready and empty: the empty screen, focus in the box", async () => {
@@ -882,9 +884,9 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
     ]);
   });
 
-  test("7: a text box you cannot type in looks it (starting, start error), not while ready or working", async () => {
+  test("7: a text box you cannot type in looks it (start error), not while starting, ready or working", async () => {
     await mount();
-    expect($(".box")!.className).toBe("box off");
+    expect($(".box")!.className).toBe("box");
     await tauri.reject("chat_start", "not_installed");
     expect($(".box")!.className).toBe("box off");
     await click(alerts()[0].querySelector("button"));

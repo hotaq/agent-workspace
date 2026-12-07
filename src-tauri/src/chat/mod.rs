@@ -51,7 +51,7 @@ use crate::codex::{self, ChatInfo, CodexError, ContextUse, Conversation, DEFAULT
 use crate::memory::{Memory, Note, Scope};
 use crate::codex::models::{self, InUse, ModelInfo, Pick};
 use crate::engine::approval::{self, Change};
-use crate::engine::{Engine, Event, Session};
+use crate::engine::{Engine, EngineId, Event, Session};
 use crate::workspace::{Activity, Workspace};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -68,9 +68,11 @@ mod suggestions;
 mod library;
 mod pick;
 mod commands;
+mod claude;
 pub use payload::*;
 pub use pick::*;
 pub use commands::*;
+pub use claude::*;
 
 pub const PIECE: &str = "chat://piece";
 pub const DONE: &str = "chat://done";
@@ -98,6 +100,7 @@ pub struct Chats {
     /// The chats folder (checked by [`codex::app_folder`] before every Codex start)
     folder: PathBuf,
     hub: Mutex<Slot>,
+    claude: claude::Claude,
     /// How many times the hub was closed. Changed only with `hub` locked. A command notes it when it comes in
     /// ([`Chats::epoch`]); if a close came since, the command never starts Codex (it would outlive the close).
     closes: AtomicU64,
@@ -144,6 +147,7 @@ enum Slot {
 /// One chat the app has used in this run. `key` is the id the screen knows; `thread` is Codex's thread for it (the
 /// same, except for a new chat Codex never saved before it stopped: a new thread stands in for it).
 struct Entry {
+    engine: EngineId,
     thread: Mutex<String>,
     /// Its conversation and the epoch ([`Chats::epoch`]) of the hub it lives in
     conv: Mutex<Option<(Arc<dyn Session>, u64)>>,
@@ -162,7 +166,7 @@ struct Entry {
 
 impl Entry {
     fn new(thread: &str, conv: Option<(Arc<dyn Session>, u64)>, turn: Arc<Turns>) -> Arc<Self> {
-        Arc::new(Self { thread: Mutex::new(thread.into()), conv: Mutex::new(conv), turn, turns: AtomicU64::new(0), folder: None, suggestions: Mutex::default(), pick: Mutex::default() })
+        Arc::new(Self { engine: EngineId::Codex, thread: Mutex::new(thread.into()), conv: Mutex::new(conv), turn, turns: AtomicU64::new(0), folder: None, suggestions: Mutex::default(), pick: Mutex::default() })
     }
 
     /// Every open suggestion expires (Stop, release, archive, delete, close)
@@ -210,6 +214,7 @@ impl Chats {
             program: program.into(),
             folder,
             hub: Mutex::new(Slot::Empty),
+            claude: claude::Claude::default(),
             closes: AtomicU64::new(0),
             opening: Mutex::new(()),
             chats: Mutex::default(),
@@ -318,7 +323,7 @@ impl Chats {
                 drop(slot);
                 // chats of the hub that stopped are not open any more: each is resumed when used. A folder chat runs in
                 // its own process, which this hub never had: it stays open (Tester #76)
-                for entry in self.chats.lock().unwrap().values().filter(|e| e.folder.is_none()) {
+                for entry in self.chats.lock().unwrap().values().filter(|e| e.engine == EngineId::Codex && e.folder.is_none()) {
                     entry.conv.lock().unwrap().take();
                 }
                 Ok(hub)
@@ -355,6 +360,9 @@ impl Chats {
     fn conversation(&self, entry: &Entry, since: u64) -> Result<Arc<dyn Session>, CodexError> {
         if let Some(conv) = entry.live_since(since)? {
             return Ok(conv);
+        }
+        if entry.engine == EngineId::Claude {
+            return Err(CodexError::ContextLost);
         }
         let thread = entry.thread.lock().unwrap().clone();
         let lock = self.open_lock(&thread);
@@ -398,6 +406,7 @@ impl Chats {
             self.closes.fetch_add(1, Ordering::SeqCst);
             std::mem::replace(&mut *slot, Slot::Empty)
         };
+        self.claude.close();
         for start in self.folder_starts.lock().unwrap().drain(..) {
             if let Some(start) = start.upgrade() {
                 start.cancel(); // a folder process still starting
@@ -517,6 +526,10 @@ impl Chats {
     /// Stop in `entry` for the turn `label` (`None`: whichever runs): also before its conversation is open for the
     /// turn, and before the turn is reserved (see [`Turns`])
     fn stop(&self, entry: &Entry, label: Option<u64>) {
+        if entry.engine == EngineId::Claude {
+            if let Some(conv) = entry.live() { conv.stop_at(label); }
+            return;
+        }
         entry.expire_suggestions(); // S11: Stop dismisses the notes Codex proposed
         // then the cards of the turn it really stopped, and only those (Lead/Security/Tester #75): a late Stop of an
         // older turn, or one for a turn that has not begun yet, closes no card

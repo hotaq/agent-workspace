@@ -106,6 +106,9 @@ export function errorCopy(kind: string, opening = false, why?: string, path?: st
   }
   // other kinds (timeout, Codex stopped, …) while opening: the chat is still on this Mac; try again
   if (opening) return { title: E.openTitle, body: OPEN_AGAIN, action: "start", label: E.retry };
+  if (kind === "context_lost") return { ...T.claude.closed.lost, action: "none" };
+  if (kind === "claude_stop_failed") return { ...T.claude.closed.stopfail, action: "none" };
+  if (kind === "claude_answer_failed") return { ...T.claude.answerFailed, action: "none" };
   if (kind === "closed") return COPY.process_died;
   return Object.hasOwn(COPY, kind) ? COPY[kind] : OTHER;
 }

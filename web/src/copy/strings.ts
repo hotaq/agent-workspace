@@ -346,6 +346,13 @@ export const T = {
   /** S15: Claude text chats (docs/design/S15-claude-ui/spec.md) */
   engine: { codex: "Codex", claude: "Claude" },
   claude: {
+    download: "Download Claude",
+    checking: "Checking Claude…",
+    unsupported: "Claude requires a Mac with Apple silicon",
+    startFailed: "Claude couldn’t start. Choose a model to try again.",
+    boxLabel: "Message Claude",
+    placeholder: "Ask Claude",
+    answerFailed: { title: "Claude couldn’t answer", body: "Start a new chat to try again. You can read this chat until you quit Thoth." },
     /** The Claude group's one state row in the model picker (§1) */
     row: {
       out: { title: "Sign in to use Claude…", note: "Uses your own Claude account" },

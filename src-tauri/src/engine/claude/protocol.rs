@@ -3,6 +3,18 @@ use crate::codex::{CodexError, ContextUse};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
+// The pinned CLI also loads optional product plugins without user settings.
+// Managed policy may still load plugins, in which case the init gate refuses the session.
+const TEXT_SETTINGS: &str = r#"{
+    "disableClaudeAiConnectors": true,
+    "syncClaudeAiPlugins": false,
+    "syncClaudeAiSkills": false,
+    "enabledPlugins": {
+        "cc-plugin-agents-md@builtin": false,
+        "cc-plugin-plugin-authoring@builtin": false
+    }
+}"#;
+
 /// Fixed text-only command arguments. The cwd comes from the private sandbox temp directory.
 pub(crate) fn text_args(model: &str, session: &str) -> Result<Vec<String>, CodexError> {
     if !crate::codex::valid_id(session)
@@ -26,6 +38,8 @@ pub(crate) fn text_args(model: &str, session: &str) -> Result<Vec<String>, Codex
         "--safe-mode",
         "--setting-sources",
         "",
+        "--settings",
+        TEXT_SETTINGS,
         "--strict-mcp-config",
         "--mcp-config",
         r#"{"mcpServers":{}}"#,
@@ -73,6 +87,7 @@ pub(super) struct Decoder {
     session: String,
     input_tokens: Option<u64>,
     content_seen: bool,
+    interrupt_marker_pending: bool,
 }
 
 impl Decoder {
@@ -85,12 +100,18 @@ impl Decoder {
             session: session.to_owned(),
             input_tokens: None,
             content_seen: false,
+            interrupt_marker_pending: false,
         }
     }
 
     pub(super) fn start_turn(&mut self) {
         self.input_tokens = None;
         self.content_seen = false;
+        self.interrupt_marker_pending = false;
+    }
+
+    pub(super) fn interrupt_sent(&mut self) {
+        self.interrupt_marker_pending = true;
     }
 
     pub(super) fn read(&mut self, line: &str) -> Result<Message, CodexError> {
@@ -122,6 +143,22 @@ impl Decoder {
                 "Claude emitted a tool-associated message",
             ));
         }
+        if kind == "user" && self.initialized && self.interrupt_marker_pending
+            && value["session_id"] == self.session
+            && value.get("parent_tool_use_id").is_some_and(Value::is_null)
+            && value["message"] == serde_json::json!({
+                "role": "user",
+                "content": [{"type": "text", "text": "[Request interrupted by user]"}],
+            })
+            && value.as_object().is_some_and(|record| record.keys().all(|key| {
+                matches!(key.as_str(), "type" | "message" | "session_id"
+                    | "parent_tool_use_id" | "uuid" | "timestamp" | "isSynthetic")
+            }))
+        {
+            // The SDK can emit its own interruption message while Stop drains the result.
+            self.interrupt_marker_pending = false;
+            return Ok(Message::Ignore);
+        }
         if matches!(
             kind,
             "user" | "tool_result" | "tool_progress" | "tool_use_summary"
@@ -131,6 +168,18 @@ impl Decoder {
                 .and_then(Value::as_str)
                 .is_some_and(|s| s.starts_with("hook_")))
         {
+            #[cfg(test)]
+            if std::env::var_os("THOTH_CLAUDE_SMOKE_DATA").is_some() {
+                let category = match kind {
+                    "user" if value["message"]["content"].as_array().is_some_and(|parts| {
+                        parts.iter().any(|part| part["text"] == "[Request interrupted by user]")
+                    }) => "interrupt marker",
+                    "user" => "other user record",
+                    "system" => "hook event",
+                    _ => "tool event",
+                };
+                eprintln!("Claude refused {category}; expecting interrupt marker: {}", self.interrupt_marker_pending);
+            }
             return Err(CodexError::Unsafe("Claude emitted a tool or hook event"));
         }
         if kind == "control_request" {
@@ -198,6 +247,35 @@ impl Decoder {
                 || !empty("plugins")
                 || !optional_empty("agents")
             {
+                #[cfg(test)]
+                if std::env::var_os("THOTH_CLAUDE_SMOKE_DATA").is_some() {
+                    for kind in ["tools", "mcp_servers", "plugins", "agents"] {
+                        let count = value.get(kind).and_then(Value::as_array).map(Vec::len);
+                        eprintln!("Claude init {kind}: {count:?}");
+                    }
+                    let mut plugin_counts = [0; 5];
+                    if let Some(plugins) = value["plugins"].as_array() {
+                        for plugin in plugins {
+                            let source = plugin["source"].as_str().unwrap_or_default();
+                            let kind = match source {
+                                "cc-plugin-sec-default@builtin" | "sec-default@builtin" => 0,
+                                "cc-plugin-telemetry@builtin" => 1,
+                                s if s.ends_with("@builtin") => 2,
+                                s if s.ends_with("@synced") => 3,
+                                _ => 4,
+                            };
+                            plugin_counts[kind] += 1;
+                        }
+                    }
+                    eprintln!("Claude plugin categories (policy, telemetry, other built-in, synced, other): {plugin_counts:?}");
+                    eprintln!(
+                        "Claude init matches: model={}, session={}, cwd={}",
+                        value.get("model").and_then(Value::as_str) == Some(self.model.as_str()),
+                        value.get("session_id").and_then(Value::as_str)
+                            == Some(self.session.as_str()),
+                        cwd.as_deref() == Some(self.cwd.as_path()),
+                    );
+                }
                 return Err(CodexError::Unsafe(
                     "Claude init does not match safe configuration",
                 ));
@@ -329,6 +407,15 @@ mod tests {
             let i = args.iter().position(|a| a == flag).unwrap();
             assert_eq!(args[i + 1], value);
         }
+        let settings = args.iter().position(|arg| arg == "--settings").unwrap();
+        let settings: Value = serde_json::from_str(&args[settings + 1]).unwrap();
+        assert_eq!(settings["disableClaudeAiConnectors"], true);
+        assert_eq!(settings["syncClaudeAiPlugins"], false);
+        assert_eq!(settings["syncClaudeAiSkills"], false);
+        let disabled = settings["enabledPlugins"].as_object().unwrap();
+        assert!(!disabled.contains_key("sec-default@builtin"));
+        assert!(!disabled.contains_key("cc-plugin-sec-default@builtin"));
+        assert!(disabled.values().all(|value| value == false));
         assert!(text_args("--bad", "01234567-89ab-cdef-0123-456789abcdef").is_err());
         assert!(text_args("model-a", "../bad").is_err());
     }
@@ -376,6 +463,45 @@ mod tests {
         assert_eq!(decoder().read(r#"{"type":"control_response","response":{"subtype":"success","request_id":"init"}}"#).unwrap(), Message::ControlResponse {request_id:"init".into(), ok:true});
         assert!(decoder().read(r#"{"type":"control_response","response":{"subtype":"other","request_id":"init"}}"#).is_err());
     }
+    #[test]
+    fn only_one_text_only_interrupt_marker_is_ignored_while_draining_stop() {
+        let marker = serde_json::json!({
+            "type": "user",
+            "session_id": "01234567-89ab-cdef-0123-456789abcdef",
+            "parent_tool_use_id": null,
+            "message": {
+                "role": "user",
+                "content": [{"type": "text", "text": "[Request interrupted by user]"}],
+            },
+        });
+        let mut d = decoder();
+        d.read(&init()).unwrap();
+        assert!(d.read(&marker.to_string()).is_err());
+
+        let mut d = decoder();
+        d.read(&init()).unwrap();
+        d.interrupt_sent();
+        assert_eq!(d.read(&marker.to_string()).unwrap(), Message::Ignore);
+        assert!(d.read(&marker.to_string()).is_err());
+
+        for (field, value) in [
+            ("parent_tool_use_id", serde_json::json!("tool")),
+            ("session_id", serde_json::json!("other")),
+            ("tool_use_result", serde_json::json!({})),
+            ("message", serde_json::json!({"role":"user", "content":[
+                {"type":"text", "text":"[Request interrupted by user]"},
+                {"type":"tool_result"},
+            ]})),
+        ] {
+            let mut invalid = marker.clone();
+            invalid[field] = value;
+            let mut d = decoder();
+            d.read(&init()).unwrap();
+            d.interrupt_sent();
+            assert!(d.read(&invalid.to_string()).is_err(), "{field}");
+        }
+    }
+
     #[test]
     fn rejects_tools_and_redacts_errors() {
         for line in [

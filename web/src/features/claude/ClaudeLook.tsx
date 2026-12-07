@@ -8,14 +8,14 @@ export const engineName = (e: Engine) => T.engine[e];
 
 export type ClosedWhy = keyof typeof T.claude.closed;
 /** §3: why Claude closed (New chat is the way on), or why it can't open (3 already open: no button) */
-export const ClosedCard = ({ why, onNewChat }: { why: ClosedWhy; onNewChat: () => void }) => {
+export const ClosedCard = ({ why, onNewChat }: { why: ClosedWhy; onNewChat?: () => void }) => {
   const c = T.claude.closed[why];
   const calm = why === "idle"; // nothing failed
   return (
     <div className={calm ? "err calm" : "err"} role={calm ? "status" : "alert"} data-closed={why}>
       <h2>{!calm && <ErrGlyph />}{c.title}</h2>
       <p>{c.body}</p>
-      {why !== "full" && <button className="act label" type="button" onClick={onNewChat}>{T.list.newChat}</button>}
+      {why !== "full" && onNewChat && <button className="act label" type="button" onClick={onNewChat}>{T.list.newChat}</button>}
     </div>
   );
 };

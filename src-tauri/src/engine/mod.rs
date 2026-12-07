@@ -137,6 +137,10 @@ pub trait Session: Send + Sync {
     fn steer(&self, turn_label: u64, text: &str, timeout: Duration) -> Result<Steered, CodexError>;
     /// Ends the running turn soon
     fn stop(&self);
+    fn stop_at(&self, label: Option<u64>) {
+        let _ = label;
+        self.stop();
+    }
     /// Ends this session now, also in the middle of a turn
     fn close(&self);
     /// Idle → released; false when a turn has begun

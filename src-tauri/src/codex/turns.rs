@@ -101,6 +101,16 @@ impl Turns {
         close();
         true
     }
+    pub(crate) fn claude_stop(&self, label: Option<u64>, interrupt: impl FnOnce()) {
+        let mut turn = self.state.lock().unwrap();
+        if let Some(label) = label.filter(|label| *label > turn.last_label) {
+            turn.stop_upto = turn.stop_upto.max(label);
+        } else if turn.running != 0 && label.is_none_or(|label| label == turn.label) && !turn.stop_asked {
+            turn.stop_asked = true;
+            interrupt();
+        }
+    }
+
     /// idle → starting: the turn `label` begins now (its deadline is `timeout` from now), or `Busy`
     pub fn begin(self: &Arc<Self>, label: u64, timeout: Duration) -> Result<TurnGuard, CodexError> {
         let mut t = self.state.lock().unwrap();
@@ -256,12 +266,14 @@ pub struct TurnGuard {
 }
 
 impl TurnGuard {
-    pub(crate) fn claude_deadline(&self, expected: &Arc<Turns>) -> Result<Instant, CodexError> {
+    pub(crate) fn claude_deadline(&self, expected: &Arc<Turns>, ready: impl FnOnce()) -> Result<Instant, CodexError> {
         if !Arc::ptr_eq(&self.turns, expected) { return Err(CodexError::Protocol("wrong turn")); }
         let state = self.turns.state.lock().unwrap();
         if state.running != self.number { return Err(CodexError::NotRunning); }
         if state.stop_asked { return Err(CodexError::NotSent); }
-        state.deadline.ok_or(CodexError::NotRunning)
+        let deadline = state.deadline.ok_or(CodexError::NotRunning)?;
+        ready();
+        Ok(deadline)
     }
     /// S14: where this turn's `turn/start` reads its model and effort. Set before the turn runs ([`Conversation::run`]);
     /// a turn that already sent keeps what it started with.

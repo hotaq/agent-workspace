@@ -270,6 +270,68 @@ fn sandbox_profile_escapes_paths_and_rejects_controls() {
     assert!(sandbox::quote(&dir.0.join("bad\npath")).is_err());
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn credential_helper_returns_status_without_reading_stdin_in_each_profile() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let data = TestDir::new();
+    let account = account_dir(&data.0, "test").unwrap();
+    let temp = process_temp(&account).unwrap();
+    let home = crate::workspace::folder::account_home(crate::codex::user_id()).unwrap();
+    let helper = CredentialHelper::new(&data.0).unwrap();
+    let browser = login::browser_helper(&data.0).unwrap();
+    let browser_path = browser.0.canonicalize().unwrap();
+
+    // Status and chat share the base profile. Only login adds the browser relay.
+    for is_login in [false, true] {
+        let mut profile = sandbox::profile(
+            &home,
+            &data.0,
+            &account,
+            Path::new("/usr/bin/true"),
+            &temp.0,
+            None,
+        )
+        .unwrap();
+        helper.allow_in(&mut profile).unwrap();
+        if is_login {
+            sandbox::allow_shell_helper(&mut profile, &browser_path).unwrap();
+        }
+        let command = |program: &str, arg: &str| {
+            let mut child = Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", &profile, program, arg])
+                .env_clear()
+                .env("PATH", &helper.dir.0)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            // Keep the pipe open and empty. Reading it would block the helper.
+            let _stdin = child.stdin.take().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("helper did not exit with its stdin still open");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        assert_eq!(command("security", "find-generic-password").code(), Some(44));
+        assert_eq!(command("security", "add-generic-password").code(), Some(1));
+        assert_eq!(command("security", "-i").code(), Some(1));
+        assert!(!command("/usr/bin/security", "-h").success());
+        assert!(!command("/bin/sh", "-c").success());
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn sandbox_denies_home_and_other_accounts_but_allows_own_account() {

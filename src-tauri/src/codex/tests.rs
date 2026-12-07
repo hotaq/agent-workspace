@@ -60,6 +60,14 @@ fn not_installed() {
 }
 
 #[test]
+fn the_process_discarded_after_mcp_discovery_never_reads_the_account() {
+    let fake = Fake::new("probe_no_account");
+    fake.ask(SHORT).unwrap();
+    assert_eq!(fake.start_count(), 2);
+    fake.assert_none_running();
+}
+
+#[test]
 fn not_signed_in() {
     let fake = Fake::new("not_signed_in");
     assert_eq!(fake.ask(SHORT), Err(CodexError::NotSignedIn));

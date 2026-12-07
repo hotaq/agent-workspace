@@ -165,11 +165,23 @@ pub(crate) struct Proc {
     pub(super) signals: AtomicU64,
     /// Lines for the writer thread; taking it out closes Codex's stdin (no other copy exists)
     pub(super) writer: Arc<Mutex<Option<Sender<String>>>>,
+    /// Successful sign-in is valid for the lifetime of this text-only process. Failed reads can be retried.
+    account: Mutex<AccountState>,
+    account_changed: Condvar,
     pub(super) ids: AtomicU64,
     pub(super) replies: Replies,
     pub(super) lanes: Lanes,
     /// Set by the reader thread when the process's output ends, before it clears `replies` and `lanes`
     pub(super) dead: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[derive(Default, PartialEq)]
+enum AccountState {
+    #[default]
+    Unknown,
+    Reading,
+    SignedOut,
+    Confirmed,
 }
 
 impl Proc {
@@ -260,7 +272,7 @@ impl Proc {
             std::thread::spawn(move || crate::workspace::track_children(pid, &seen, &gone));
         }
         let child = Arc::new(std::sync::Mutex::new(child));
-        Ok(Self { child, folder: folder.map(|(f, _)| f.to_owned()), groups, pause: Mutex::new(false), #[cfg(test)] signals: AtomicU64::new(0), writer, ids: AtomicU64::new(0), replies, lanes, dead })
+        Ok(Self { child, folder: folder.map(|(f, _)| f.to_owned()), groups, pause: Mutex::new(false), #[cfg(test)] signals: AtomicU64::new(0), writer, account: Mutex::default(), account_changed: Condvar::new(), ids: AtomicU64::new(0), replies, lanes, dead })
     }
 
     /// The process id (for an S10 folder process: the parent of its commands)
@@ -336,7 +348,7 @@ impl Proc {
         let _ = self.send(&json!({ "id": id, "result": result }));
     }
 
-    /// Starts an app-server in `cwd` and checks it: version, sign-in, and the effective config. If the user's Codex
+    /// Starts an app-server in `cwd` and checks its version and effective config. If the user's Codex
     /// config would start MCP servers, it starts again with each one turned off (an empty `mcp_servers` override does
     /// not remove them; MCP servers only start with a turn, so none ran).
     pub(super) fn open(program: &str, cwd: &Path, deadline: Instant, handle: &StartHandle) -> Result<Self, CodexError> {
@@ -437,9 +449,9 @@ impl Proc {
         msg.get("result").cloned().ok_or(CodexError::Protocol("response without a result"))
     }
 
-    /// initialize + version check + initialized + sign-in check
+    /// initialize + version check + initialized. The config probe never needs an account.
     pub(crate) fn handshake(&self, deadline: Instant) -> Result<(), CodexError> {
-        self.handshake_with(initialize_params(), deadline, true)
+        self.handshake_with(initialize_params(), deadline, false)
     }
 
     /// [`Proc::handshake`] with other `initialize` params (an S10 folder process opts into the experimental API: its
@@ -456,11 +468,62 @@ impl Proc {
         if !account {
             return Ok(());
         }
-        let account = self.request("account/read", json!({}), deadline)?;
+        Self::account_result(self.request("account/read", json!({}), deadline)?)
+    }
+
+    fn account_result(account: Value) -> Result<(), CodexError> {
         if account["account"].is_null() && account["requiresOpenaiAuth"] != json!(false) {
             return Err(CodexError::NotSignedIn);
         }
         Ok(())
+    }
+
+    pub(super) fn signed_out(&self) -> bool {
+        *self.account.lock().unwrap() == AccountState::SignedOut
+    }
+
+    pub(super) fn check_account(&self, deadline: Instant) -> Result<(), CodexError> {
+        self.check_account_until(|| Ok(deadline))
+    }
+
+    /// The pane checks in the background. An immediate Send shares the successful check but can still stop
+    /// or time out independently. Codex caches a missing login until it restarts.
+    pub(super) fn check_account_until(&self, until: impl Fn() -> Result<Instant, CodexError>) -> Result<(), CodexError> {
+        if self.folder.is_some() {
+            return Ok(()); // the folder startup already checked, including when it restarted for MCP
+        }
+        let mut state = self.account.lock().unwrap();
+        while *state == AccountState::Reading {
+            let left = until()?.checked_duration_since(Instant::now()).ok_or(CodexError::Timeout)?;
+            state = self.account_changed.wait_timeout(state, left.min(TICK)).unwrap().0;
+        }
+        until()?;
+        match *state {
+            AccountState::Confirmed => return Ok(()),
+            AccountState::SignedOut => return Err(CodexError::NotSignedIn),
+            _ => {}
+        }
+        *state = AccountState::Reading;
+        drop(state);
+        let result = self.request_until("account/read", json!({}), &|| until().ok().filter(|d| *d > Instant::now()))
+            .and_then(Self::account_result);
+        *self.account.lock().unwrap() = match result {
+            Ok(()) => AccountState::Confirmed,
+            Err(CodexError::NotSignedIn) => AccountState::SignedOut,
+            Err(_) => AccountState::Unknown,
+        };
+        self.account_changed.notify_all();
+        // request_until uses Timeout for a cancelled wait; return the turn's own Stop/close outcome.
+        until()?;
+        result
+    }
+
+    /// When a server rejects opening a thread before the pane can check its account, preserve the login error.
+    pub(super) fn open_error(&self, error: CodexError, deadline: Instant) -> CodexError {
+        if matches!(error, CodexError::Rpc { .. } | CodexError::NotOurs) && self.check_account(deadline) == Err(CodexError::NotSignedIn) {
+            return CodexError::NotSignedIn;
+        }
+        error
     }
 
     /// The effective config as seen from `cwd`, checked; returns the MCP servers that are still on.

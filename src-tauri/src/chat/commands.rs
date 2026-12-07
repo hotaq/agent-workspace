@@ -52,7 +52,7 @@ pub(super) fn closed_emitter<R: Runtime>(app: &AppHandle<R>) -> impl Fn(ClosedPa
 }
 
 #[tauri::command]
-pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>, engine: Option<String>, model: Option<String>) -> Result<NewChat, ErrorPayload> {
+pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>, engine: Option<String>, model: Option<String>, retry_sign_in: Option<bool>) -> Result<NewChat, ErrorPayload> {
     let chats = chats(&state);
     let since = chats.epoch();
     work(move || {
@@ -70,10 +70,20 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
         let folder = folder.map(PathBuf::from).or_else(|| last.unwrap_or(false).then(|| chats.last_folder()).flatten());
         match folder {
             Some(folder) => chats.new_folder_chat(&folder, since, closed_emitter(&app)),
-            None => chats.new_chat(since),
+            None => {
+                if retry_sign_in == Some(true) { chats.retry_sign_in(since); }
+                chats.new_chat(since)
+            }
         }
     })
     .await
+}
+
+/// Resolves the startup sign-in check for this exact live session without opening or resuming a chat.
+#[tauri::command]
+pub async fn chat_check_account(state: State<'_, Arc<Chats>>, chat: String) -> Result<(), ErrorPayload> {
+    let session = chats(&state).entry(&chat).and_then(|entry| entry.live()).ok_or_else(not_open)?;
+    work(move || session.check_account(Instant::now() + DEFAULT_TIMEOUT).map_err(|e| ErrorPayload::from(&e))).await
 }
 
 #[tauri::command]
@@ -152,10 +162,20 @@ pub async fn chat_delete(state: State<'_, Arc<Chats>>, chat: String, archived: O
 }
 
 #[tauri::command]
-pub async fn chat_open<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, chat: String) -> Result<Opened, ErrorPayload> {
+pub async fn chat_open<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, chat: String, retry_sign_in: Option<bool>) -> Result<Opened, ErrorPayload> {
     let chats = chats(&state);
     let since = chats.epoch();
-    work(move || if chats.is_folder_chat(&chat) { chats.open_folder(&chat, since, closed_emitter(&app)) } else { chats.open(&chat, since) }).await
+    work(move || {
+        if chats.is_folder_chat(&chat) { return chats.open_folder(&chat, since, closed_emitter(&app)); }
+        if retry_sign_in == Some(true) && !chats.entry(&chat).is_some_and(|e| e.engine == EngineId::Claude) {
+            chats.retry_sign_in(since);
+            // Codex never persisted an empty thread. Reuse the send path's stand-in and stable pane ID.
+            if let Some(entry) = chats.entry(&chat) && !entry.turn.saved() {
+                chats.conversation(&entry, since).map_err(|e| ErrorPayload::from(&e).in_chat(&chat))?;
+            }
+        }
+        chats.open(&chat, since)
+    }).await
 }
 
 #[tauri::command]

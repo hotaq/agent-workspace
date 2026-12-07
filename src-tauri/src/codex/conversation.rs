@@ -68,6 +68,7 @@ impl Conversation {
         let deadline = Instant::now() + timeout;
         let dir = WorkDir::new()?;
         let proc = Arc::new(Proc::open(program, &dir.0, deadline, handle)?);
+        proc.check_account(deadline)?; // standalone callers receive startup errors directly
         let mut chat = Self::new_thread(&proc, &dir.0, true, deadline, Arc::default(), "")?;
         chat._dir = Some(dir);
         Ok(chat)
@@ -76,7 +77,7 @@ impl Conversation {
     /// `thread/start` in `cwd` with the safe settings; the effective settings Codex reports are checked.
     /// `notes`: the owner's saved notes for this chat (S11, [`crate::memory::section`]; empty for none)
     pub(super) fn new_thread(proc: &Arc<Proc>, cwd: &Path, ephemeral: bool, deadline: Instant, turns: Arc<Turns>, notes: &str) -> Result<Self, CodexError> {
-        let started = proc.request("thread/start", thread_start_params(cwd, ephemeral, notes), deadline)?;
+        let started = proc.request("thread/start", thread_start_params(cwd, ephemeral, notes), deadline).map_err(|e| proc.open_error(e, deadline))?;
         check_effective(&started, cwd)?;
         let thread_id = started["thread"]["id"].as_str().ok_or(CodexError::Protocol("thread/start without thread.id"))?.to_owned();
         let lane = proc.lane(&thread_id)?;
@@ -205,6 +206,12 @@ impl Conversation {
         if text.len() > MAX_TEXT_BYTES {
             return Err(CodexError::TextTooLong);
         }
+        self.proc.check_account_until(|| {
+            let state = self.turns.state.lock().unwrap();
+            if state.open != self.serial { return Err(CodexError::Closed); }
+            if state.stop_asked { return Err(CodexError::NotSent); }
+            state.deadline.ok_or(CodexError::Timeout)
+        })?;
         let mut lane = self.lane.lock().map_err(|_| CodexError::Closed)?;
         // starting → running, or never sent: the one check, under the lock a Stop and a release take
         {

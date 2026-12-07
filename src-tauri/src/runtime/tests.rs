@@ -585,3 +585,318 @@ fn signature_and_auth_share_the_same_deadline() {
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     assert!(!dir.0.join("accounts/first/called").exists());
 }
+
+#[test]
+fn binary_cache_reuses_successful_verification_and_rechecks_on_change() {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    let dir = TestDir::new();
+    let bytes = b"cached fake claude binary";
+    let expected = sha(bytes);
+    let path = install_bytes(&dir.0, bytes, &expected).unwrap();
+    let cache = BinaryCache::default();
+    let hashes = Cell::new(0usize);
+    let sigs = Cell::new(0usize);
+    let deadline = || Instant::now() + Duration::from_secs(10);
+
+    let first = prepare_binary_with(
+        &dir.0,
+        &expected,
+        deadline(),
+        Some(&cache),
+        true,
+        || hashes.set(hashes.get() + 1),
+        |_, _| {
+            sigs.set(sigs.get() + 1);
+            Ok(())
+        },
+    )
+    .unwrap();
+    first.check_unchanged().unwrap();
+    assert_eq!(first.canonical(), fs::canonicalize(&path).unwrap());
+    assert_eq!((hashes.get(), sigs.get()), (1, 1));
+
+    let second = prepare_binary_with(
+        &dir.0,
+        &expected,
+        deadline(),
+        Some(&cache),
+        true,
+        || hashes.set(hashes.get() + 1),
+        |_, _| {
+            sigs.set(sigs.get() + 1);
+            Ok(())
+        },
+    )
+    .unwrap();
+    second.check_unchanged().unwrap();
+    assert_eq!((hashes.get(), sigs.get()), (1, 1));
+
+    // Any metadata change (chmod updates ctime) invalidates the cached fingerprint.
+    std::thread::sleep(Duration::from_millis(5));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let third = prepare_binary_with(
+        &dir.0,
+        &expected,
+        deadline(),
+        Some(&cache),
+        true,
+        || hashes.set(hashes.get() + 1),
+        |_, _| {
+            sigs.set(sigs.get() + 1);
+            Ok(())
+        },
+    )
+    .unwrap();
+    third.check_unchanged().unwrap();
+    assert_eq!((hashes.get(), sigs.get()), (2, 2));
+
+    // Replacing the file with a fresh inode also forces full verification.
+    install_bytes(&dir.0, bytes, &expected).unwrap();
+    let fourth = prepare_binary_with(
+        &dir.0,
+        &expected,
+        deadline(),
+        Some(&cache),
+        true,
+        || hashes.set(hashes.get() + 1),
+        |_, _| {
+            sigs.set(sigs.get() + 1);
+            Ok(())
+        },
+    )
+    .unwrap();
+    fourth.check_unchanged().unwrap();
+    assert_eq!((hashes.get(), sigs.get()), (3, 3));
+
+    // Tampered contents fail even if mode is restored to 0500.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(&path, b"tampered fake binary data").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o500)).unwrap();
+    assert!(
+        prepare_binary_with(
+            &dir.0,
+            &expected,
+            deadline(),
+            Some(&cache),
+            true,
+            || hashes.set(hashes.get() + 1),
+            |_, _| {
+                sigs.set(sigs.get() + 1);
+                Ok(())
+            },
+        )
+        .is_err()
+    );
+    assert_eq!((hashes.get(), sigs.get()), (4, 3));
+}
+
+#[test]
+fn binary_cache_never_caches_failures_and_enforces_signature_requirement() {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    let dir = TestDir::new();
+    let bytes = b"signature check binary";
+    let expected = sha(bytes);
+    install_bytes(&dir.0, bytes, &expected).unwrap();
+    let cache = BinaryCache::default();
+    let hashes = Cell::new(0usize);
+    let sigs = Cell::new(0usize);
+    let deadline = || Instant::now() + Duration::from_secs(10);
+
+    // Failed signature verification is not cached.
+    assert!(
+        prepare_binary_with(
+            &dir.0,
+            &expected,
+            deadline(),
+            Some(&cache),
+            true,
+            || hashes.set(hashes.get() + 1),
+            |_, _| {
+                sigs.set(sigs.get() + 1);
+                Err(invalid("bad signature"))
+            },
+        )
+        .is_err()
+    );
+    assert_eq!((hashes.get(), sigs.get()), (1, 1));
+
+    // Unsigned cache entry cannot satisfy a signature-required call.
+    prepare_binary_with(
+        &dir.0,
+        &expected,
+        deadline(),
+        Some(&cache),
+        false,
+        || hashes.set(hashes.get() + 1),
+        |_, _| {
+            sigs.set(sigs.get() + 1);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!((hashes.get(), sigs.get()), (2, 1));
+
+    prepare_binary_with(
+        &dir.0,
+        &expected,
+        deadline(),
+        Some(&cache),
+        true,
+        || hashes.set(hashes.get() + 1),
+        |_, _| {
+            sigs.set(sigs.get() + 1);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!((hashes.get(), sigs.get()), (3, 2));
+
+    // Now that signature is verified, subsequent calls hit the cache.
+    prepare_binary_with(
+        &dir.0,
+        &expected,
+        deadline(),
+        Some(&cache),
+        true,
+        || hashes.set(hashes.get() + 1),
+        |_, _| {
+            sigs.set(sigs.get() + 1);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!((hashes.get(), sigs.get()), (3, 2));
+}
+
+#[test]
+fn binary_cache_rejects_unsafe_permissions_links_and_pre_spawn_swap() {
+    use std::time::{Duration, Instant};
+
+    let dir = TestDir::new();
+    let bytes = b"strict metadata binary";
+    let expected = sha(bytes);
+    let path = install_bytes(&dir.0, bytes, &expected).unwrap();
+    let cache = BinaryCache::default();
+    let deadline = || Instant::now() + Duration::from_secs(10);
+
+    let prepared = prepare_binary_with(
+        &dir.0,
+        &expected,
+        deadline(),
+        Some(&cache),
+        true,
+        || {},
+        |_, _| Ok(()),
+    )
+    .unwrap();
+
+    // Adding a hardlink after prepare fails the pre-spawn check and cached lookups.
+    let hard = dir.0.join("extra-link");
+    std::fs::hard_link(&path, &hard).unwrap();
+    assert!(prepared.check_unchanged().is_err());
+    assert!(
+        prepare_binary_with(
+            &dir.0,
+            &expected,
+            deadline(),
+            Some(&cache),
+            true,
+            || {},
+            |_, _| Ok(()),
+        )
+        .is_err()
+    );
+    std::fs::remove_file(&hard).unwrap();
+
+    // Re-populate cache, then test writable mode and unsafe parent dir.
+    let prepared = prepare_binary_with(
+        &dir.0,
+        &expected,
+        deadline(),
+        Some(&cache),
+        true,
+        || {},
+        |_, _| Ok(()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(prepared.check_unchanged().is_err());
+    assert!(
+        prepare_binary_with(
+            &dir.0,
+            &expected,
+            deadline(),
+            Some(&cache),
+            true,
+            || {},
+            |_, _| Ok(()),
+        )
+        .is_err()
+    );
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    // Replacing the binary at the path after prepare fails check_unchanged.
+    let prepared = prepare_binary_with(
+        &dir.0,
+        &expected,
+        deadline(),
+        Some(&cache),
+        true,
+        || {},
+        |_, _| Ok(()),
+    )
+    .unwrap();
+    let other = dir.0.join("other-bin");
+    std::fs::write(&other, bytes).unwrap();
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o500)).unwrap();
+    std::fs::rename(&other, &path).unwrap();
+    assert!(prepared.check_unchanged().is_err());
+
+    // Unsafe parent directory is rejected even when the binary itself is valid.
+    let rt_dir = dir.0.join("runtime");
+    std::fs::set_permissions(&rt_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        prepare_binary_with(
+            &dir.0,
+            &expected,
+            deadline(),
+            Some(&cache),
+            true,
+            || {},
+            |_, _| Ok(()),
+        )
+        .is_err()
+    );
+    std::fs::set_permissions(&rt_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn auth_status_still_queries_cli_every_time_when_binary_is_cached() {
+    let dir = TestDir::new();
+    let fake = fake_binary(
+        &dir,
+        r#"const char *config = getenv("CLAUDE_CONFIG_DIR"); char marker[4096]; snprintf(marker, sizeof(marker), "%s/signed-in", config); FILE *f = fopen(marker, "r"); if (f) { fclose(f); printf("{\"loggedIn\":true,\"configDirectory\":\"%s\"}", config); return 0; } printf("{\"loggedIn\":false,\"configDirectory\":\"%s\"}", config); return 1;"#,
+    );
+    let expected = sha(&fake);
+    install_bytes(&dir.0, &fake, &expected).unwrap();
+    assert_eq!(
+        auth_status_with(&dir.0, "first", &expected).unwrap(),
+        AuthStatus { logged_in: false }
+    );
+    std::fs::write(dir.0.join("accounts/first/signed-in"), b"1").unwrap();
+    assert_eq!(
+        auth_status_with(&dir.0, "first", &expected).unwrap(),
+        AuthStatus { logged_in: true }
+    );
+    std::fs::remove_file(dir.0.join("accounts/first/signed-in")).unwrap();
+    assert_eq!(
+        auth_status_with(&dir.0, "first", &expected).unwrap(),
+        AuthStatus { logged_in: false }
+    );
+}

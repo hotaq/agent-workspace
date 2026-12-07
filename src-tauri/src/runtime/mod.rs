@@ -2,6 +2,8 @@
 #[cfg(any(target_os = "macos", test))]
 use sha2::{Digest, Sha256};
 #[cfg(any(target_os = "macos", test))]
+use std::collections::HashMap;
+#[cfg(any(target_os = "macos", test))]
 use std::fs::{self, File, OpenOptions};
 use std::io;
 #[cfg(any(target_os = "macos", test))]
@@ -13,6 +15,8 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "macos", test))]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(any(target_os = "macos", test))]
+use std::sync::{LazyLock, Mutex};
 
 #[cfg(any(target_os = "macos", test))]
 mod sandbox;
@@ -27,6 +31,239 @@ pub const ARCHIVE_SHA: &str = "f9617f96503f735c5d6172648d0829aff391bf8d6b6fe3ad4
 pub const BINARY_SHA: &str = "5eadc0009cdcdbc0d06e58110d7b2baf88ced6088b1c33a60a21217fe410619c";
 #[cfg(any(target_os = "macos", test))]
 static TEMP: AtomicU64 = AtomicU64::new(0);
+#[cfg(any(target_os = "macos", test))]
+static VERIFIED: LazyLock<BinaryCache> = LazyLock::new(BinaryCache::default);
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BinaryIdentity {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    ctime: i64,
+    ctime_nsec: i64,
+    uid: u32,
+    gid: u32,
+    mode: u32,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl BinaryIdentity {
+    fn from_meta(meta: &fs::Metadata) -> io::Result<Self> {
+        if !meta.is_file()
+            || meta.uid() != unsafe { libc::geteuid() }
+            || meta.nlink() != 1
+            || meta.mode() & 0o7777 != 0o500
+        {
+            return Err(invalid("unsafe executable metadata"));
+        }
+        Ok(Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            size: meta.size(),
+            mtime: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+            uid: meta.uid(),
+            gid: meta.gid(),
+            mode: meta.mode() & 0o7777,
+        })
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Debug)]
+struct CachedBinary {
+    identity: BinaryIdentity,
+    signature_checked: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct BinaryCache {
+    entries: Mutex<HashMap<(PathBuf, String), CachedBinary>>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl BinaryCache {
+    const MAX_ENTRIES: usize = 16;
+
+    fn matches(
+        &self,
+        canonical: &Path,
+        expected: &str,
+        identity: &BinaryIdentity,
+        require_signature: bool,
+    ) -> bool {
+        let entries = self.entries.lock().unwrap();
+        entries
+            .get(&(canonical.to_path_buf(), expected.to_owned()))
+            .is_some_and(|cached| {
+                cached.identity == *identity && (!require_signature || cached.signature_checked)
+            })
+    }
+
+    fn record(
+        &self,
+        canonical: PathBuf,
+        expected: &str,
+        identity: BinaryIdentity,
+        signature_checked: bool,
+    ) {
+        let mut entries = self.entries.lock().unwrap();
+        let key = (canonical, expected.to_owned());
+        if entries.len() >= Self::MAX_ENTRIES && !entries.contains_key(&key) {
+            entries.clear();
+        }
+        let signature_checked = entries
+            .get(&key)
+            .filter(|existing| existing.identity == identity)
+            .is_some_and(|existing| existing.signature_checked)
+            || signature_checked;
+        entries.insert(
+            key,
+            CachedBinary {
+                identity,
+                signature_checked,
+            },
+        );
+    }
+
+    fn invalidate(&self, canonical: &Path, expected: &str) {
+        self.entries
+            .lock()
+            .unwrap()
+            .remove(&(canonical.to_path_buf(), expected.to_owned()));
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(super) struct PreparedBinary {
+    canonical: PathBuf,
+    expected: String,
+    file: File,
+    identity: BinaryIdentity,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl PreparedBinary {
+    pub(super) fn canonical(&self) -> &Path {
+        &self.canonical
+    }
+
+    pub(super) fn check_unchanged(&self) -> io::Result<()> {
+        let fd_identity = BinaryIdentity::from_meta(&self.file.metadata()?)?;
+        let path_identity = BinaryIdentity::from_meta(&fs::symlink_metadata(&self.canonical)?)?;
+        if fd_identity != self.identity || path_identity != self.identity {
+            VERIFIED.invalidate(&self.canonical, &self.expected);
+            return Err(invalid("runtime changed before spawn"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn prepare_binary_with(
+    data: &Path,
+    expected: &str,
+    deadline: std::time::Instant,
+    cache: Option<&BinaryCache>,
+    require_signature: bool,
+    mut on_hash: impl FnMut(),
+    verifier: impl FnOnce(&Path, std::time::Instant) -> io::Result<()>,
+) -> io::Result<PreparedBinary> {
+    if std::time::Instant::now() >= deadline {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "auth status timeout",
+        ));
+    }
+    let binary = runtime_dir(data, expected)?.join("claude");
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&binary)?;
+    let identity = BinaryIdentity::from_meta(&file.metadata()?)?;
+    let canonical = fs::canonicalize(&binary)?;
+    if BinaryIdentity::from_meta(&fs::symlink_metadata(&canonical)?)? != identity {
+        if let Some(cache) = cache {
+            cache.invalidate(&canonical, expected);
+        }
+        return Err(invalid("runtime changed before verification"));
+    }
+    let prepared = PreparedBinary {
+        canonical,
+        expected: expected.to_owned(),
+        file,
+        identity,
+    };
+    if cache.is_some_and(|c| {
+        c.matches(
+            &prepared.canonical,
+            expected,
+            &prepared.identity,
+            require_signature,
+        )
+    }) {
+        return Ok(prepared);
+    }
+    on_hash();
+    if digest(&prepared.file)? != expected {
+        if let Some(cache) = cache {
+            cache.invalidate(&prepared.canonical, expected);
+        }
+        return Err(invalid("SHA-256 mismatch"));
+    }
+    if prepared.check_unchanged().is_err() {
+        if let Some(cache) = cache {
+            cache.invalidate(&prepared.canonical, expected);
+        }
+        return Err(invalid("runtime changed before verification"));
+    }
+    if require_signature {
+        if let Err(e) = verifier(&prepared.canonical, deadline) {
+            if let Some(cache) = cache {
+                cache.invalidate(&prepared.canonical, expected);
+            }
+            return Err(e);
+        }
+    }
+    if prepared.check_unchanged().is_err() {
+        if let Some(cache) = cache {
+            cache.invalidate(&prepared.canonical, expected);
+        }
+        return Err(invalid("runtime changed during verification"));
+    }
+    if let Some(cache) = cache {
+        cache.record(
+            prepared.canonical.clone(),
+            expected,
+            prepared.identity.clone(),
+            require_signature,
+        );
+    }
+    Ok(prepared)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn prepare_binary(
+    data: &Path,
+    expected: &str,
+    deadline: std::time::Instant,
+) -> io::Result<PreparedBinary> {
+    prepare_binary_with(
+        data,
+        expected,
+        deadline,
+        Some(&VERIFIED),
+        expected == BINARY_SHA,
+        || {},
+        verify_signature,
+    )
+}
 
 #[cfg(any(target_os = "macos", test))]
 fn invalid(message: &str) -> io::Error {
@@ -173,6 +410,9 @@ fn publish_file(temp: &TempFile, dir: &Path, expected: &str) -> io::Result<PathB
     let destination = dir.join("claude");
     fs::rename(&temp.0, &destination)?;
     File::open(dir)?.sync_all()?;
+    if let Ok(canonical) = fs::canonicalize(&destination) {
+        VERIFIED.invalidate(&canonical, expected);
+    }
     Ok(destination)
 }
 
@@ -339,22 +579,37 @@ fn auth_status_with_timeout(
     }
     #[cfg(target_os = "macos")]
     {
-        auth_status_with_verifier(data, account, expected, timeout, |path, deadline| {
-            if expected == BINARY_SHA {
-                verify_signature(path, deadline)
-            } else {
-                Ok(())
-            }
-        })
+        auth_status_with_cache(
+            data,
+            account,
+            expected,
+            timeout,
+            Some(&VERIFIED),
+            expected == BINARY_SHA,
+            verify_signature,
+        )
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 fn auth_status_with_verifier(
     data: &Path,
     account: &str,
     expected: &str,
     timeout: std::time::Duration,
+    verifier: impl FnOnce(&Path, std::time::Instant) -> io::Result<()>,
+) -> io::Result<AuthStatus> {
+    auth_status_with_cache(data, account, expected, timeout, None, true, verifier)
+}
+
+#[cfg(target_os = "macos")]
+fn auth_status_with_cache(
+    data: &Path,
+    account: &str,
+    expected: &str,
+    timeout: std::time::Duration,
+    cache: Option<&BinaryCache>,
+    require_signature: bool,
     verifier: impl FnOnce(&Path, std::time::Instant) -> io::Result<()>,
 ) -> io::Result<AuthStatus> {
     use std::os::fd::AsRawFd;
@@ -363,32 +618,21 @@ fn auth_status_with_verifier(
     // One budget covers preparation, signature verification and the child status check.
     // Filesystem calls are synchronous and cannot be interrupted mid-call.
     let deadline = Instant::now() + timeout;
-    #[cfg(target_os = "macos")]
-    let binary = runtime_dir(data, expected)?.join("claude");
-    #[cfg(target_os = "macos")]
+    let prepared = prepare_binary_with(
+        data,
+        expected,
+        deadline,
+        cache,
+        require_signature,
+        || {},
+        verifier,
+    )?;
+    let canonical = prepared.canonical().to_path_buf();
     let config = account_dir(data, account)?;
-    #[cfg(target_os = "macos")]
     let temp = process_temp(&config)?;
-    #[cfg(target_os = "macos")]
     let home = crate::workspace::folder::account_home(crate::codex::user_id())
         .ok_or_else(|| invalid("account home missing"))?;
-    #[cfg(target_os = "macos")]
-    let verified = open_verified(&binary, expected)?;
-    #[cfg(target_os = "macos")]
     {
-        let opened = verified.metadata()?;
-        let canonical = fs::canonicalize(&binary)?;
-        let matches = || -> io::Result<bool> {
-            let current = fs::symlink_metadata(&canonical)?;
-            Ok(current.is_file()
-                && opened.dev() == current.dev()
-                && opened.ino() == current.ino()
-                && current.mode() & 0o777 == 0o500)
-        };
-        if !matches()? {
-            return Err(invalid("runtime changed before verification"));
-        }
-        verifier(&canonical, deadline)?;
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -406,9 +650,7 @@ fn auth_status_with_verifier(
         )?;
         let helper = CredentialHelper::new(data)?;
         helper.allow_in(&mut profile)?;
-        if !matches()? {
-            return Err(invalid("runtime changed before spawn"));
-        }
+        prepared.check_unchanged()?;
         let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
         command
             .args(["-p", &profile])
@@ -437,6 +679,7 @@ fn auth_status_with_verifier(
             ));
         }
         let mut child = command.spawn()?;
+        drop(prepared);
         let result = (|| {
             let mut stdout = child
                 .stdout
@@ -651,28 +894,16 @@ fn spawn_text_with(
     use std::process::{Command, Stdio};
     let args = crate::engine::claude::protocol::text_args(model, session)
         .map_err(|_| invalid("invalid Claude model or session"))?;
-    let binary = runtime_dir(data, expected)?.join("claude");
+    let prepared = prepare_binary(
+        data,
+        expected,
+        std::time::Instant::now() + std::time::Duration::from_secs(10),
+    )?;
+    let canonical = prepared.canonical().to_path_buf();
     let config = account_dir(data, account)?;
     let temp = process_temp(&config)?;
     let home = crate::workspace::folder::account_home(crate::codex::user_id())
         .ok_or_else(|| invalid("account home missing"))?;
-    let verified = open_verified(&binary, expected)?;
-    let opened = verified.metadata()?;
-    let canonical = fs::canonicalize(&binary)?;
-    let matches = || -> io::Result<bool> {
-        let current = fs::symlink_metadata(&canonical)?;
-        Ok(current.is_file()
-            && opened.dev() == current.dev()
-            && opened.ino() == current.ino()
-            && opened.mode() & 0o777 == 0o500
-            && current.mode() & 0o777 == 0o500)
-    };
-    if !matches()? {
-        return Err(invalid("runtime changed before verification"));
-    }
-    if expected == BINARY_SHA {
-        verify_signature(&canonical, std::time::Instant::now() + std::time::Duration::from_secs(10))?;
-    }
     let env_home = std::env::var_os("HOME").map(PathBuf::from);
     let mut profile = sandbox::profile(
         &home,
@@ -684,9 +915,7 @@ fn spawn_text_with(
     )?;
     let helper = CredentialHelper::new(data)?;
     helper.allow_in(&mut profile)?;
-    if !matches()? {
-        return Err(invalid("runtime changed before spawn"));
-    }
+    prepared.check_unchanged()?;
     let mut command = Command::new("/usr/bin/sandbox-exec");
     command
         .args(["-p", &profile])
@@ -712,6 +941,7 @@ fn spawn_text_with(
         .env("HOME", &home)
         .env("PATH", &helper.dir.0);
     let child = command.spawn()?;
+    drop(prepared);
     Ok(TextProcess {
         child: Some(child),
         _temp: temp,

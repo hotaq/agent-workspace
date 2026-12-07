@@ -4,7 +4,8 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 
 | Story | Title | Status | Owner | PR | Updated |
 |---|---|---|---|---|---|
-| [P4](stories/P4-codex-start.md) | Codex text-chat startup | review | Optimize | – | 2026-12-06 |
+| [P5](stories/P5-claude-start.md) | Claude binary verification cache | review | Optimize | – | 2026-12-07 |
+| [P4](stories/P4-codex-start.md) | Codex text-chat startup | done | Optimize | #129 | 2026-12-07 |
 | [P2](stories/P2-webcontent.md) | Streaming WebContent footprint | done | Optimize | #17 | 2026-12-02 |
 | S0 | Planning docs and workflow | done | Engineering Lead | #1, #2, #3 | 2026-12-02 |
 | [S1](stories/S1-empty-app.md) | An empty Tauri 2 app that builds, with CI | done | Dev 2 | #4, #5 | 2026-12-02 |

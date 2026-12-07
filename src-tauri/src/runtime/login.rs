@@ -170,17 +170,13 @@ pub fn login(
     let temp = process_temp(&config).map_err(fail)?;
     let home = crate::workspace::folder::account_home(crate::codex::user_id())
         .ok_or(LoginError::Failed)?;
-    let path = verified_binary(data, BINARY_SHA).map_err(fail)?;
-    let binary = path.canonicalize().map_err(fail)?;
-    let verified = open_verified(&path, BINARY_SHA)
-        .map_err(fail)?
-        .metadata()
-        .map_err(fail)?;
-    verify_signature(
-        &binary,
+    let prepared = prepare_binary(
+        data,
+        BINARY_SHA,
         (Instant::now() + Duration::from_secs(10)).min(deadline),
     )
     .map_err(fail)?;
+    let binary = prepared.canonical().to_path_buf();
     let extra_home = std::env::var_os("HOME").map(PathBuf::from);
     let helper = browser_helper(data).map_err(fail)?;
     let helper_path = helper.0.canonicalize().map_err(fail)?;
@@ -197,13 +193,7 @@ pub fn login(
     let credential_helper = CredentialHelper::new(data).map_err(fail)?;
     credential_helper.allow_in(&mut profile).map_err(fail)?;
     sandbox::allow_shell_helper(&mut profile, &helper_path).map_err(fail)?;
-    let current = fs::symlink_metadata(&binary).map_err(fail)?;
-    if !current.is_file()
-        || current.ino() != verified.ino()
-        || current.dev() != verified.dev()
-        || current.mode() & 0o777 != 0o500
-        || cancel.cancelled()
-    {
+    if prepared.check_unchanged().is_err() || cancel.cancelled() {
         return Err(LoginError::Failed);
     }
 
@@ -239,6 +229,7 @@ pub fn login(
             return Err(LoginError::Failed);
         }
         let child = command.spawn().map_err(fail)?;
+        drop(prepared);
         *group = Some(child.id() as libc::pid_t);
         child
     };

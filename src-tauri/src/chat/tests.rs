@@ -2703,3 +2703,6 @@ fn claude_new_chat_rejects_unknown_models_and_folders_before_starting_a_provider
         assert_eq!(error["kind"], expected);
     }
 }
+
+#[path = "claude_tests.rs"]
+mod claude_tests;

@@ -94,6 +94,11 @@ impl TurnState {
 }
 
 impl Turns {
+    /// True while a turn has begun or a chat-management change owns the chat.
+    pub(crate) fn is_busy(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state.running != 0 || state.changing
+    }
     /// Runs Claude release while no turn can begin, preserving unsent messages.
     pub(crate) fn claude_release_idle(&self, close: impl FnOnce()) -> bool {
         let state = self.state.lock().unwrap();

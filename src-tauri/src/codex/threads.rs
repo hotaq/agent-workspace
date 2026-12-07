@@ -14,6 +14,7 @@ pub struct ChatInfo {
     pub created_at: i64,
     #[serde(rename = "updatedAt")]
     pub updated_at: i64,
+    pub engine: crate::engine::EngineId,
 }
 
 /// One saved turn of a chat that was opened again
@@ -237,7 +238,7 @@ impl Hub {
                 let id = t["id"].as_str().filter(|id| valid_id(id))?;
                 let title = ["name", "preview"].into_iter().filter_map(|field| t[field].as_str())
                     .flat_map(str::lines).map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_owned();
-                Some(ChatInfo { chat: id.into(), title, created_at: t["createdAt"].as_i64().unwrap_or(0), updated_at: t["updatedAt"].as_i64().unwrap_or(0) })
+                Some(ChatInfo { chat: id.into(), title, created_at: t["createdAt"].as_i64().unwrap_or(0), updated_at: t["updatedAt"].as_i64().unwrap_or(0), engine: crate::engine::EngineId::Codex })
             })
             .collect::<Vec<ChatInfo>>();
         if folder == self.folder {

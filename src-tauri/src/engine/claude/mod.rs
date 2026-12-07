@@ -1,6 +1,7 @@
-//! Claude text-only adapter under development; not connected to the application.
+//! Claude text-only adapter with saved sessions, lazy `--resume`, and a 3-process LRU pool.
 mod process;
 pub(crate) mod protocol;
+pub(crate) mod storage;
 
 use crate::codex::{
     ChatInfo, CodexError, HistoryTurn, McpServer, Piece, Steered, TurnGuard, Turns,
@@ -9,52 +10,221 @@ use crate::codex::{
 use crate::engine::{Capabilities, Engine, EngineId, Event, Session, Steer};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-static PROCESSES: AtomicUsize = AtomicUsize::new(0);
+const MAX_PROCESSES: usize = 3;
 const IDLE: Duration = Duration::from_secs(60 * 60);
 
-struct Permit;
-impl Permit {
-    fn take() -> Result<Self, CodexError> {
-        PROCESSES
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                (n < 3).then_some(n + 1)
-            })
-            .map_err(|_| CodexError::Busy)?;
-        Ok(Self)
-    }
-}
-impl Drop for Permit {
-    fn drop(&mut self) {
-        PROCESSES.fetch_sub(1, Ordering::SeqCst);
-    }
+#[cfg(test)]
+pub(crate) type TestSpawnFn = Arc<
+    dyn Fn(&Path, &str, &str, &str, bool) -> Result<(std::process::Child, PathBuf), CodexError>
+        + Send
+        + Sync,
+>;
+
+struct Pool {
+    active: AtomicUsize,
+    sessions: Mutex<Vec<Weak<ClaudeSession>>>,
+    idle: Duration,
+    #[cfg(test)]
+    spawner: Option<TestSpawnFn>,
+    #[cfg(test)]
+    after_spawn: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
-/// Manages only live, in-memory sessions; it cannot reopen saved chats.
-pub(crate) struct ClaudeEngine {
-    data: PathBuf,
-    account: String,
-    model: String,
-    closed: AtomicBool,
-    sessions: Mutex<Vec<Weak<ClaudeSession>>>,
-}
-impl ClaudeEngine {
-    pub(crate) fn new(data: PathBuf, account: String, model: String) -> Self {
-        Self {
-            data,
-            account,
-            model,
-            closed: AtomicBool::new(false),
+impl Pool {
+    fn new(idle: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            active: AtomicUsize::new(0),
             sessions: Mutex::new(Vec::new()),
+            idle,
+            #[cfg(test)]
+            spawner: None,
+            #[cfg(test)]
+            after_spawn: Mutex::new(None),
+        })
+    }
+
+    #[cfg(test)]
+    fn with_spawner(idle: Duration, spawner: TestSpawnFn) -> Arc<Self> {
+        Arc::new(Self {
+            active: AtomicUsize::new(0),
+            sessions: Mutex::new(Vec::new()),
+            idle,
+            spawner: Some(spawner),
+            after_spawn: Mutex::new(None),
+        })
+    }
+
+    fn register(&self, session: &Arc<ClaudeSession>) {
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.retain(|s| s.strong_count() > 0);
+        sessions.push(Arc::downgrade(session));
+    }
+
+    /// Takes a process permit, evicting the longest-idle non-answering session if 3 are running.
+    /// Returns `Busy` only when all 3 live sessions are actively answering or starting a turn.
+    fn acquire(self: &Arc<Self>, requester_id: &str) -> Result<Permit, CodexError> {
+        let mut skipped: Vec<String> = Vec::new();
+        loop {
+            if let Ok(permit) = Permit::try_take(self) {
+                return Ok(permit);
+            }
+            let candidate = {
+                let mut sessions = self.sessions.lock().unwrap();
+                sessions.retain(|w| w.strong_count() > 0);
+                sessions
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .filter(|s| {
+                        s.id != requester_id
+                            && !skipped.iter().any(|id| id == &s.id)
+                            && s.has_process()
+                            && !s.turns.is_busy()
+                    })
+                    .min_by_key(|s| *s.last.lock().unwrap())
+            };
+            let Some(victim) = candidate else {
+                return Err(CodexError::Busy);
+            };
+            if !victim.evict_if_idle() {
+                skipped.push(victim.id.clone());
+            }
         }
     }
 }
+
+struct Permit {
+    pool: Arc<Pool>,
+}
+
+impl Permit {
+    fn try_take(pool: &Arc<Pool>) -> Result<Self, CodexError> {
+        pool.active
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < MAX_PROCESSES).then_some(n + 1)
+            })
+            .map_err(|_| CodexError::Busy)?;
+        Ok(Self {
+            pool: Arc::clone(pool),
+        })
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.pool.active.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Manages Claude sessions for one account with a shared 3-process cap and LRU idle eviction.
+pub(crate) struct ClaudeEngine {
+    data: PathBuf,
+    account: String,
+    default_model: String,
+    closed: AtomicBool,
+    pool: Arc<Pool>,
+}
+
+impl ClaudeEngine {
+    pub(crate) fn new(data: PathBuf, account: String, default_model: String) -> Self {
+        Self {
+            data,
+            account,
+            default_model,
+            closed: AtomicBool::new(false),
+            pool: Pool::new(IDLE),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_spawner(
+        data: PathBuf,
+        account: String,
+        idle: Duration,
+        spawner: TestSpawnFn,
+    ) -> Self {
+        Self {
+            data,
+            account,
+            default_model: protocol::MODELS[2].into(),
+            closed: AtomicBool::new(false),
+            pool: Pool::with_spawner(idle, spawner),
+        }
+    }
+
+    /// Starts a brand-new Claude session with `model`, spawning its process immediately.
+    pub(crate) fn new_session(
+        &self,
+        model: &str,
+        turns: Arc<Turns>,
+    ) -> Result<Arc<ClaudeSession>, CodexError> {
+        if !self.alive() {
+            return Err(CodexError::Closed);
+        }
+        let id = new_id()?;
+        let session = ClaudeSession::create(
+            self.data.clone(),
+            self.account.clone(),
+            id,
+            model.to_owned(),
+            turns,
+            Arc::clone(&self.pool),
+            false,
+        );
+        self.pool.register(&session);
+        session.spawn_now(false)?;
+        if !self.alive() {
+            session.close();
+            return Err(CodexError::Closed);
+        }
+        Ok(session)
+    }
+
+    /// Creates a handle for an already-saved Claude chat WITHOUT starting a process.
+    /// The process starts with `--resume <id>` on its first send.
+    pub(crate) fn open_lazy_session(
+        &self,
+        id: &str,
+        model: &str,
+        turns: Arc<Turns>,
+    ) -> Result<Arc<ClaudeSession>, CodexError> {
+        if !self.alive() {
+            return Err(CodexError::Closed);
+        }
+        if !crate::codex::valid_id(id) {
+            return Err(CodexError::BadId);
+        }
+        let session = ClaudeSession::create(
+            self.data.clone(),
+            self.account.clone(),
+            id.to_owned(),
+            model.to_owned(),
+            turns,
+            Arc::clone(&self.pool),
+            true,
+        );
+        self.pool.register(&session);
+        Ok(session)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn live_process_count(&self) -> usize {
+        self.pool.active.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_after_spawn_hook(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.pool.after_spawn.lock().unwrap() = Some(Box::new(hook));
+    }
+}
+
 fn unsupported() -> CodexError {
     CodexError::Unsafe("Claude capability unavailable")
 }
+
 fn new_id() -> Result<String, CodexError> {
     use std::io::Read;
     let mut b = [0u8; 16];
@@ -73,83 +243,357 @@ fn new_id() -> Result<String, CodexError> {
         &h[20..]
     ))
 }
+
 struct Live {
     transport: process::Transport,
     #[cfg(target_os = "macos")]
     _runtime: Option<crate::runtime::TextProcess>,
     _permit: Permit,
 }
-struct ClaudeSession {
+
+pub(crate) struct ClaudeSession {
+    data: PathBuf,
+    account: String,
     id: String,
+    model: String,
     turns: Arc<Turns>,
+    pool: Arc<Pool>,
+    saved: AtomicBool,
     live: Mutex<Option<Live>>,
-    group: process::Group,
+    group: Mutex<Option<process::Group>>,
+    generation: AtomicU64,
     closed: AtomicBool,
     active: AtomicBool,
     stopped: Arc<AtomicBool>,
     last: Mutex<Instant>,
 }
+
 impl ClaudeSession {
-    #[cfg(target_os = "macos")]
-    fn start(
-        data: &Path,
-        account: &str,
-        model: &str,
+    fn create(
+        data: PathBuf,
+        account: String,
+        id: String,
+        model: String,
         turns: Arc<Turns>,
-    ) -> Result<Arc<Self>, CodexError> {
-        let permit = Permit::take()?;
-        let id = new_id()?;
-        let mut runtime = crate::runtime::spawn_text(data, account, model, &id)
-            .map_err(|_| CodexError::Unsafe("Claude sandbox could not start"))?;
-        let cwd = runtime
-            .cwd()
-            .map_err(|_| CodexError::Unsafe("Claude working directory unavailable"))?;
-        let child = runtime
-            .take_child()
-            .map_err(|_| CodexError::Unsafe("Claude process unavailable"))?;
-        let transport = process::Transport::new(child, model, cwd, &id)?;
-        let group = transport.group();
-        let stopped = transport.stop_handle();
-        let session = Arc::new(Self {
+        pool: Arc<Pool>,
+        saved: bool,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            data,
+            account,
             id,
+            model,
             turns,
-            live: Mutex::new(Some(Live {
-                transport,
-                _runtime: Some(runtime),
-                _permit: permit,
-            })),
-            group,
+            pool,
+            saved: AtomicBool::new(saved),
+            live: Mutex::new(None),
+            group: Mutex::new(None),
+            generation: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             active: AtomicBool::new(false),
-            stopped,
+            stopped: Arc::new(AtomicBool::new(false)),
             last: Mutex::new(Instant::now()),
-        });
-        Self::watch_idle(&session, IDLE);
-        Ok(session)
+        })
     }
-    fn watch_idle(session: &Arc<Self>, idle: Duration) {
+
+    pub(crate) fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub(crate) fn mark_saved(&self) {
+        self.saved.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn has_process(&self) -> bool {
+        if self.closed.load(Ordering::SeqCst) {
+            return false;
+        }
+        match self.live.try_lock() {
+            Ok(live) => live.is_some(),
+            Err(std::sync::TryLockError::WouldBlock) => true,
+            Err(std::sync::TryLockError::Poisoned(_)) => false,
+        }
+    }
+
+    fn spawn_now(self: &Arc<Self>, resume: bool) -> Result<(), CodexError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(CodexError::Closed);
+        }
+        let permit = self.pool.acquire(&self.id)?;
+        let (transport, runtime) = self.spawn_transport(resume)?;
+        let group = transport.group();
+        if self.closed.load(Ordering::SeqCst) {
+            drop((transport, runtime, permit));
+            return Err(CodexError::Closed);
+        }
+        #[cfg(test)]
+        if let Some(hook) = self.pool.after_spawn.lock().unwrap().take() {
+            hook();
+        }
+        let epoch = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        {
+            let mut slot = self.live.lock().unwrap();
+            *slot = Some(Live {
+                transport,
+                #[cfg(target_os = "macos")]
+                _runtime: runtime,
+                _permit: permit,
+            });
+        }
+        *self.group.lock().unwrap() = Some(group);
+        *self.last.lock().unwrap() = Instant::now();
+        // Re-check after publishing Live + group so a close() in the gap cannot leak the child or permit.
+        if self.closed.load(Ordering::SeqCst) {
+            self.kill_group();
+            self.live.lock().unwrap().take();
+            self.group.lock().unwrap().take();
+            return Err(CodexError::Closed);
+        }
+        Self::watch_idle(self, epoch, self.pool.idle);
+        Ok(())
+    }
+
+    fn spawn_transport(
+        &self,
+        resume: bool,
+    ) -> Result<(process::Transport, Option<RuntimeHandle>), CodexError> {
+        #[cfg(test)]
+        if let Some(spawner) = &self.pool.spawner {
+            let (child, cwd) = spawner(&self.data, &self.account, &self.model, &self.id, resume)?;
+            let transport = process::Transport::new_with_stop(
+                child,
+                &self.model,
+                cwd,
+                &self.id,
+                Arc::clone(&self.stopped),
+            )?;
+            return Ok((transport, None));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut runtime = crate::runtime::spawn_text(
+                &self.data,
+                &self.account,
+                &self.model,
+                &self.id,
+                resume,
+            )
+            .map_err(|_| CodexError::Unsafe("Claude sandbox could not start"))?;
+            let cwd = runtime
+                .cwd()
+                .map_err(|_| CodexError::Unsafe("Claude working directory unavailable"))?;
+            let child = runtime
+                .take_child()
+                .map_err(|_| CodexError::Unsafe("Claude process unavailable"))?;
+            let transport = process::Transport::new_with_stop(
+                child,
+                &self.model,
+                cwd,
+                &self.id,
+                Arc::clone(&self.stopped),
+            )?;
+            Ok((transport, Some(runtime)))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = resume;
+            Err(unsupported())
+        }
+    }
+
+    fn watch_idle(session: &Arc<Self>, generation: u64, idle: Duration) {
         let weak = Arc::downgrade(session);
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(idle.min(Duration::from_secs(1)));
-                let Some(session) = weak.upgrade() else { break };
-                if !session.alive() {
+                let Some(session) = weak.upgrade() else {
+                    break;
+                };
+                if session.closed.load(Ordering::SeqCst)
+                    || session.generation.load(Ordering::SeqCst) != generation
+                    || !session.has_process()
+                {
                     break;
                 }
-                let last = session.last.lock().unwrap();
+                let elapsed = session.last.lock().unwrap().elapsed();
                 if !session.active.load(Ordering::SeqCst)
-                    && last.elapsed() >= idle
-                    && session.turns.claude_release_idle(|| session.close())
+                    && elapsed >= idle
+                    && session.evict_if_idle()
                 {
                     break;
                 }
             }
         });
     }
-    fn kill(&self) {
-        process::signal(&self.group);
+
+    fn kill_group(&self) {
+        if let Some(group) = self.group.lock().unwrap().as_ref() {
+            process::signal(group);
+        }
+    }
+
+    /// Stops and reaps the live OS process (freeing its permit) without permanently closing the chat.
+    fn stop_process(&self) {
+        self.kill_group();
+        if !self.active.load(Ordering::SeqCst) {
+            self.live.lock().unwrap().take();
+            self.group.lock().unwrap().take();
+        }
+    }
+
+    fn evict_if_idle(&self) -> bool {
+        self.turns.claude_release_idle(|| self.stop_process())
+    }
+
+    /// Runs a turn on this session, lazily starting (`--session-id` or `--resume`) if no process is live.
+    /// `before_spawn(resume)` runs only when a new process must be started (e.g. auth & index checks).
+    /// `before_send()` runs right after `initialize` succeeds and immediately before writing the prompt.
+    pub(crate) fn run_with_hooks(
+        self: &Arc<Self>,
+        turn: &TurnGuard,
+        text: &str,
+        before_spawn: impl FnOnce(bool) -> Result<(), CodexError>,
+        before_send: impl FnOnce() -> Result<(), CodexError>,
+        on_event: &mut dyn FnMut(Event),
+    ) -> Result<Vec<String>, CodexError> {
+        let deadline =
+            turn.claude_deadline(&self.turns, || self.stopped.store(false, Ordering::SeqCst))?;
+        {
+            let _last = self.last.lock().unwrap();
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(CodexError::Closed);
+            }
+            if self.active.swap(true, Ordering::SeqCst) {
+                return Err(CodexError::Busy);
+            }
+        }
+        let result = (|| {
+            if self.stopped.swap(false, Ordering::SeqCst) {
+                return Err(CodexError::NotSent);
+            }
+            // Drop dead transport if the child exited while idle.
+            let need_spawn = {
+                let mut slot = self.live.lock().unwrap();
+                if let Some(live) = slot.as_mut()
+                    && !live.transport.alive()
+                {
+                    slot.take();
+                    self.group.lock().unwrap().take();
+                }
+                slot.is_none()
+            };
+            if need_spawn {
+                let resume = self.saved.load(Ordering::SeqCst);
+                before_spawn(resume)?;
+                if self.closed.load(Ordering::SeqCst) {
+                    return Err(CodexError::Closed);
+                }
+                if self.stopped.swap(false, Ordering::SeqCst) {
+                    return Err(CodexError::NotSent);
+                }
+                let permit = self.pool.acquire(&self.id)?;
+                let (transport, runtime) = self.spawn_transport(resume)?;
+                let group = transport.group();
+                if self.closed.load(Ordering::SeqCst) {
+                    drop((transport, runtime, permit));
+                    return Err(CodexError::Closed);
+                }
+                if self.stopped.swap(false, Ordering::SeqCst) {
+                    drop((transport, runtime, permit));
+                    return Err(CodexError::NotSent);
+                }
+                #[cfg(test)]
+                if let Some(hook) = self.pool.after_spawn.lock().unwrap().take() {
+                    hook();
+                }
+                let epoch = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+                {
+                    let mut slot = self.live.lock().unwrap();
+                    *slot = Some(Live {
+                        transport,
+                        #[cfg(target_os = "macos")]
+                        _runtime: runtime,
+                        _permit: permit,
+                    });
+                }
+                *self.group.lock().unwrap() = Some(group);
+                // Re-check after publishing Live + group so a close() or stop() in the gap cleans up and sends nothing.
+                if self.closed.load(Ordering::SeqCst) {
+                    self.kill_group();
+                    self.live.lock().unwrap().take();
+                    self.group.lock().unwrap().take();
+                    return Err(CodexError::Closed);
+                }
+                if self.stopped.swap(false, Ordering::SeqCst) {
+                    self.kill_group();
+                    self.live.lock().unwrap().take();
+                    self.group.lock().unwrap().take();
+                    return Err(CodexError::NotSent);
+                }
+                Self::watch_idle(self, epoch, self.pool.idle);
+            }
+            let timeout = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or(CodexError::Timeout)?;
+            let mut slot = self.live.lock().unwrap();
+            let live = slot.as_mut().ok_or(CodexError::Closed)?;
+            let result = live
+                .transport
+                .turn_with_hook(text, timeout, before_send, |event| {
+                    if self.closed.load(Ordering::SeqCst) || self.stopped.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    match event {
+                        protocol::Message::Text(text) => {
+                            let piece = Piece {
+                                item: self.id.clone(),
+                                text,
+                            };
+                            on_event(Event::Text(&piece));
+                        }
+                        protocol::Message::Usage(usage) => on_event(Event::Usage(usage)),
+                        _ => (),
+                    }
+                });
+            let transport_dead = !live.transport.alive();
+            if transport_dead {
+                slot.take();
+                self.group.lock().unwrap().take();
+            }
+            drop(slot);
+            self.stopped.store(false, Ordering::SeqCst);
+            if self.closed.load(Ordering::SeqCst) {
+                Err(CodexError::Closed)
+            } else {
+                result.map(|s| vec![s])
+            }
+        })();
+        {
+            let mut last = self.last.lock().unwrap();
+            *last = Instant::now();
+            self.active.store(false, Ordering::SeqCst);
+        }
+        if result.is_err()
+            && !matches!(
+                result,
+                Err(CodexError::TextTooLong | CodexError::NotSent | CodexError::Stopped)
+            )
+        {
+            self.stop_process();
+        }
+        if self.closed.load(Ordering::SeqCst) {
+            self.live.lock().unwrap().take();
+            self.group.lock().unwrap().take();
+        }
+        result
     }
 }
+
+#[cfg(target_os = "macos")]
+type RuntimeHandle = crate::runtime::TextProcess;
+#[cfg(not(target_os = "macos"))]
+type RuntimeHandle = ();
+
 impl Engine for ClaudeEngine {
     fn id(&self) -> EngineId {
         EngineId::Claude
@@ -160,8 +604,8 @@ impl Engine for ClaudeEngine {
             steer: Steer::Unavailable,
             interrupt: true,
             usage: false,
-            resume: false,
-            history: false,
+            resume: true,
+            history: true,
             models: false,
             folders: false,
         }
@@ -172,6 +616,7 @@ impl Engine for ClaudeEngine {
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         for session in self
+            .pool
             .sessions
             .lock()
             .unwrap()
@@ -187,28 +632,11 @@ impl Engine for ClaudeEngine {
         _timeout: Duration,
         notes: &str,
     ) -> Result<Arc<dyn Session>, CodexError> {
-        if !self.alive() {
-            return Err(CodexError::Closed);
-        }
         if !notes.is_empty() {
             return Err(unsupported());
         }
-        #[cfg(target_os = "macos")]
-        {
-            let mut sessions = self.sessions.lock().unwrap();
-            if !self.alive() {
-                return Err(CodexError::Closed);
-            }
-            let session = ClaudeSession::start(&self.data, &self.account, &self.model, turns)?;
-            sessions.retain(|s| s.strong_count() > 0);
-            sessions.push(Arc::downgrade(&session));
-            Ok(session)
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = turns;
-            Err(unsupported())
-        }
+        self.new_session(&self.default_model, turns)
+            .map(|s| s as Arc<dyn Session>)
     }
     fn open_chat(
         &self,
@@ -262,11 +690,13 @@ impl Engine for ClaudeEngine {
         Ok(false)
     }
 }
+
 impl Drop for ClaudeEngine {
     fn drop(&mut self) {
         self.close();
     }
 }
+
 impl Session for ClaudeSession {
     fn thread_id(&self) -> &str {
         &self.id
@@ -287,7 +717,7 @@ impl Session for ClaudeSession {
             Err(std::sync::TryLockError::Poisoned(_)) => false,
         };
         if !alive {
-            self.close();
+            self.stop_process();
         }
         alive
     }
@@ -297,11 +727,12 @@ impl Session for ClaudeSession {
         text: &str,
         on_event: &mut dyn FnMut(Event),
     ) -> Result<Vec<String>, CodexError> {
-        let deadline = turn.claude_deadline(&self.turns, || self.stopped.store(false, Ordering::SeqCst))?;
+        let deadline =
+            turn.claude_deadline(&self.turns, || self.stopped.store(false, Ordering::SeqCst))?;
         {
             let _last = self.last.lock().unwrap();
             if self.closed.load(Ordering::SeqCst) {
-                return Err(CodexError::ContextLost);
+                return Err(CodexError::Closed);
             }
             if self.active.swap(true, Ordering::SeqCst) {
                 return Err(CodexError::Busy);
@@ -316,22 +747,24 @@ impl Session for ClaudeSession {
                 .ok_or(CodexError::Timeout)?;
             let mut live = self.live.lock().unwrap();
             let live = live.as_mut().ok_or(CodexError::ContextLost)?;
-            let result = live.transport.turn(text, timeout, |event| {
-                if self.closed.load(Ordering::SeqCst) || self.stopped.load(Ordering::SeqCst) {
-                    return;
-                }
-                match event {
-                    protocol::Message::Text(text) => {
-                        let piece = Piece {
-                            item: self.id.clone(),
-                            text,
-                        };
-                        on_event(Event::Text(&piece));
+            let result = live
+                .transport
+                .turn_with_hook(text, timeout, || Ok(()), |event| {
+                    if self.closed.load(Ordering::SeqCst) || self.stopped.load(Ordering::SeqCst) {
+                        return;
                     }
-                    protocol::Message::Usage(usage) => on_event(Event::Usage(usage)),
-                    _ => (),
-                }
-            });
+                    match event {
+                        protocol::Message::Text(text) => {
+                            let piece = Piece {
+                                item: self.id.clone(),
+                                text,
+                            };
+                            on_event(Event::Text(&piece));
+                        }
+                        protocol::Message::Usage(usage) => on_event(Event::Usage(usage)),
+                        _ => (),
+                    }
+                });
             self.stopped.store(false, Ordering::SeqCst);
             if self.closed.load(Ordering::SeqCst) {
                 Err(CodexError::ContextLost)
@@ -350,10 +783,11 @@ impl Session for ClaudeSession {
                 Err(CodexError::TextTooLong | CodexError::NotSent | CodexError::Stopped)
             )
         {
-            self.close();
+            self.stop_process();
         }
         if self.closed.load(Ordering::SeqCst) {
             self.live.lock().unwrap().take();
+            self.group.lock().unwrap().take();
         }
         result
     }
@@ -378,18 +812,20 @@ impl Session for ClaudeSession {
         self.stop_at(None);
     }
     fn stop_at(&self, label: Option<u64>) {
-        self.turns.claude_stop(label, || self.stopped.store(true, Ordering::SeqCst));
+        self.turns
+            .claude_stop(label, || self.stopped.store(true, Ordering::SeqCst));
     }
     fn close(&self) {
         if !self.closed.swap(true, Ordering::SeqCst) {
-            self.kill();
+            self.kill_group();
         }
         if !self.active.load(Ordering::SeqCst) {
             self.live.lock().unwrap().take();
+            self.group.lock().unwrap().take();
         }
     }
     fn release(&self) -> bool {
-        self.turns.claude_release_idle(|| self.close())
+        self.evict_if_idle()
     }
     fn in_use(&self, _: Duration) -> Option<InUse> {
         None
@@ -402,13 +838,19 @@ impl Session for ClaudeSession {
     }
     #[cfg(test)]
     fn process_id(&self) -> u32 {
-        self.group.lock().unwrap().unwrap_or(0) as u32
+        self.group
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|g| *g.lock().unwrap())
+            .unwrap_or(0) as u32
     }
     #[cfg(test)]
     fn command_groups(&self) -> Vec<libc::pid_t> {
         Vec::new()
     }
 }
+
 impl Drop for ClaudeSession {
     fn drop(&mut self) {
         self.close();
@@ -420,7 +862,6 @@ mod tests {
     use super::*;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
@@ -474,89 +915,217 @@ mod tests {
         session.close();
     }
 
-    fn fake_session(mode: &str, idle: Duration) -> Arc<ClaudeSession> {
-        let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-gate.py");
-        let child = Command::new("/usr/bin/python3")
-            .arg(fixture)
-            .arg(mode)
-            .env("FAKE_CWD", &cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn()
-            .unwrap();
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    #[ignore = "opt-in live resume + retention proof (sends 4 short Haiku messages to smoke account)"]
+    fn live_haiku_resume_after_kill_and_mid_answer_and_retention() {
+        assert_eq!(
+            std::env::var("THOTH_CLAUDE_LIVE_RESUME").as_deref(),
+            Ok("1"),
+            "set THOTH_CLAUDE_LIVE_RESUME=1 to run the live resume proof"
+        );
+        let data = std::env::var_os("THOTH_CLAUDE_SMOKE_DATA")
+            .map(PathBuf::from)
+            .expect("set THOTH_CLAUDE_SMOKE_DATA to the signed-in smoke app data");
+        assert_eq!(
+            data.file_name().and_then(|name| name.to_str()),
+            Some("dev.hotaq.agentworkspace.claudesmoke")
+        );
+        assert!(crate::runtime::auth_status(&data, "default").unwrap().logged_in);
+
+        let timeout = Duration::from_secs(45);
+        let model = "claude-haiku-5-5";
+        let account = "default";
+        let spawn = |id: &str, resume: bool| -> (process::Transport, crate::runtime::TextProcess) {
+            let mut rt = crate::runtime::spawn_text(&data, account, model, id, resume)
+                .unwrap_or_else(|e| panic!("spawn_text(resume={resume}): {e}"));
+            let cwd = rt.cwd().unwrap();
+            let child = rt.take_child().unwrap();
+            let tr = process::Transport::new(child, model, cwd, id).unwrap();
+            (tr, rt)
+        };
+
+        let id1 = new_id().unwrap();
+        let (mut tr1, _rt1) = spawn(&id1, false);
+        assert!(
+            tr1.turn("Remember the word lantern-93. Reply only OK.", timeout, |_| {})
+                .unwrap()
+                .contains("OK")
+        );
+        tr1.close();
+        drop((tr1, _rt1));
+
+        let saved1 = storage::read_session(&data, account, &id1).unwrap();
+        assert_eq!(saved1.model, model);
+        assert_eq!(saved1.turns.len(), 1);
+        assert_eq!(saved1.turns[0].status, "completed");
+
+        let old_id = new_id().unwrap();
+        let old_file = storage::test_session_path(&data, account, &old_id);
+        std::fs::write(
+            &old_file,
+            "{\"type\":\"user\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"old\"}}\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&old_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let sixty_days_ago = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            .saturating_sub(60 * 86400) as libc::time_t;
+        let times = [
+            libc::timeval { tv_sec: sixty_days_ago, tv_usec: 0 },
+            libc::timeval { tv_sec: sixty_days_ago, tv_usec: 0 },
+        ];
+        let c_path = std::ffi::CString::new(old_file.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::utimes(c_path.as_ptr(), times.as_ptr()) }, 0);
+
+        let (mut tr2, _rt2) = spawn(&id1, true);
+        assert!(
+            tr2.turn(
+                "What word did I ask you to remember? Reply only with that word.",
+                timeout,
+                |_| {}
+            )
+            .unwrap()
+            .contains("lantern-93")
+        );
+        tr2.close();
+        drop((tr2, _rt2));
+        assert!(old_file.exists(), "60-day-old file swept during chat resume");
+
+        let id2 = new_id().unwrap();
+        let (mut tr3, _rt3) = spawn(&id2, false);
+        let group3 = tr3.group();
+        let mut killed = false;
+        let r3 = tr3.turn(
+            "Remember the word harbor-42, then write the numbers 1 to 2000, one number per line, without commentary.",
+            timeout,
+            |ev| {
+                if matches!(ev, protocol::Message::Text(_)) && !killed {
+                    killed = true;
+                    process::signal(&group3);
+                }
+            },
+        );
+        assert!(killed && r3.is_err());
+        tr3.close();
+        drop((tr3, _rt3));
+
+        let saved2 = storage::read_session(&data, account, &id2).unwrap();
+        assert_eq!(saved2.model, model);
+        assert_eq!(saved2.turns.len(), 1);
+        assert_eq!(saved2.turns[0].status, "interrupted");
+
+        let (mut tr4, _rt4) = spawn(&id2, true);
+        assert!(
+            tr4.turn(
+                "What word did I ask you to remember? Reply only with that word.",
+                timeout,
+                |_| {}
+            )
+            .unwrap()
+            .contains("harbor-42")
+        );
+        tr4.close();
+        drop((tr4, _rt4));
+
+        assert!(crate::runtime::auth_status(&data, account).unwrap().logged_in);
+        assert!(old_file.exists(), "60-day-old file swept by auth_status");
+
+        storage::delete_session(&data, account, &id1).unwrap();
+        storage::delete_session(&data, account, &id2).unwrap();
+        storage::delete_session(&data, account, &old_id).unwrap();
+    }
+
+    fn fake_spawner(mode: &'static str) -> TestSpawnFn {
+        Arc::new(move |_data, _account, _model, _id, _resume| {
+            let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-gate.py");
+            let child = Command::new("/usr/bin/python3")
+                .arg(fixture)
+                .arg(mode)
+                .env("FAKE_CWD", &cwd)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            Ok((child, cwd))
+        })
+    }
+
+    fn fake_session(mode: &'static str, idle: Duration) -> Arc<ClaudeSession> {
+        let pool = Pool::with_spawner(idle, fake_spawner(mode));
         let id = "01234567-89ab-cdef-0123-456789abcdef".to_owned();
-        let transport = process::Transport::new(child, "model-a", cwd, &id).unwrap();
-        let group = transport.group();
-        let stopped = transport.stop_handle();
-        let session = Arc::new(ClaudeSession {
+        let session = ClaudeSession::create(
+            PathBuf::new(),
+            "test".into(),
             id,
-            turns: Arc::default(),
-            live: Mutex::new(Some(Live {
-                transport,
-                #[cfg(target_os = "macos")]
-                _runtime: None,
-                _permit: Permit::take().unwrap(),
-            })),
-            group,
-            closed: AtomicBool::new(false),
-            active: AtomicBool::new(false),
-            stopped,
-            last: Mutex::new(Instant::now()),
-        });
-        ClaudeSession::watch_idle(&session, idle);
+            "model-a".into(),
+            Arc::default(),
+            Arc::clone(&pool),
+            false,
+        );
+        pool.register(&session);
+        session.spawn_now(false).unwrap();
         session
     }
+
     #[test]
-    fn session_keeps_context_until_idle_close() {
-        let _lock = TEST_LOCK.lock().unwrap();
-        let session = fake_session("repeat-ok", Duration::from_millis(300));
+    fn session_stops_process_on_idle_and_resumes_on_next_send() {
+        let session = fake_session("repeat-ok", Duration::from_millis(250));
+        session.mark_saved();
+        let turn1 = session.turns.begin(1, Duration::from_secs(2)).unwrap();
         assert_eq!(
             session
-                .send_turn_dyn(1, "first", Duration::from_secs(2), &mut |_| {})
+                .run_with_hooks(&turn1, "first", |_| Ok(()), || Ok(()), &mut |_| {})
                 .unwrap(),
             ["hello-1"]
         );
-        assert_eq!(
-            session
-                .send_turn_dyn(2, "second", Duration::from_secs(2), &mut |_| {})
-                .unwrap(),
-            ["hello-2"]
-        );
+        drop(turn1);
         let deadline = Instant::now() + Duration::from_secs(3);
-        while !session.closed.load(Ordering::SeqCst) && Instant::now() < deadline {
+        while session.has_process() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(session.closed.load(Ordering::SeqCst));
-        assert!(session.live.lock().unwrap().is_none());
+        assert!(!session.has_process(), "idle watcher did not stop process");
+        assert!(!session.closed.load(Ordering::SeqCst));
+        let mut resumed = false;
+        let turn2 = session.turns.begin(2, Duration::from_secs(2)).unwrap();
         assert_eq!(
             session
-                .send_turn_dyn(3, "again", Duration::from_secs(1), &mut |_| {})
-                .unwrap_err(),
-            CodexError::ContextLost
+                .run_with_hooks(
+                    &turn2,
+                    "again",
+                    |is_resume| {
+                        resumed = is_resume;
+                        Ok(())
+                    },
+                    || Ok(()),
+                    &mut |_| {}
+                )
+                .unwrap(),
+            ["hello-1"]
         );
+        drop(turn2);
+        assert!(resumed, "idle-closed session must resume with --resume");
+        session.close();
     }
+
     #[test]
     fn release_refuses_a_turn_that_has_begun() {
-        let _lock = TEST_LOCK.lock().unwrap();
         let session = fake_session("ok", Duration::from_secs(10));
         let turn = session.turns.begin(1, Duration::from_secs(2)).unwrap();
         assert!(!session.release());
         drop(turn);
         assert!(session.release());
-        assert_eq!(
-            session
-                .send_turn_dyn(2, "again", Duration::from_secs(1), &mut |_| {})
-                .unwrap_err(),
-            CodexError::ContextLost
-        );
+        assert!(!session.has_process());
     }
 
     #[test]
     fn idle_cannot_close_a_reserved_turn() {
-        let _lock = TEST_LOCK.lock().unwrap();
         let session = fake_session("ok", Duration::from_millis(100));
         let guard = session.turns.begin(1, Duration::from_secs(3)).unwrap();
         std::thread::sleep(Duration::from_millis(350));
@@ -571,7 +1140,6 @@ mod tests {
 
     #[test]
     fn stop_before_send_keeps_session() {
-        let _lock = TEST_LOCK.lock().unwrap();
         let session = fake_session("ok", Duration::from_secs(10));
         let guard = session.turns.begin(1, Duration::from_secs(2)).unwrap();
         session.stop();
@@ -589,7 +1157,7 @@ mod tests {
         session.close();
     }
 
-    fn stop_after_text(mode: &str) -> (Arc<ClaudeSession>, Result<Vec<String>, CodexError>) {
+    fn stop_after_text(mode: &'static str) -> (Arc<ClaudeSession>, Result<Vec<String>, CodexError>) {
         let session = fake_session(mode, Duration::from_secs(20));
         let worker_session = Arc::clone(&session);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -605,7 +1173,6 @@ mod tests {
 
     #[test]
     fn acknowledged_interrupt_keeps_the_session_and_context() {
-        let _lock = TEST_LOCK.lock().unwrap();
         for mode in ["interrupt-ok", "interrupt-result-first"] {
             let (session, result) = stop_after_text(mode);
             assert_eq!(result.unwrap_err(), CodexError::Stopped);
@@ -622,7 +1189,6 @@ mod tests {
 
     #[test]
     fn acknowledged_interrupt_returns_before_delayed_terminal_record() {
-        let _lock = TEST_LOCK.lock().unwrap();
         let started = Instant::now();
         let (session, result) = stop_after_text("interrupt-delayed-result");
         assert_eq!(result.unwrap_err(), CodexError::Stopped);
@@ -638,7 +1204,6 @@ mod tests {
 
     #[test]
     fn draining_rejects_an_unbounded_event_flood() {
-        let _lock = TEST_LOCK.lock().unwrap();
         let (session, result) = stop_after_text("interrupt-flood");
         assert_eq!(result.unwrap_err(), CodexError::Stopped);
         assert!(matches!(
@@ -649,8 +1214,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_invalid_interrupt_response_loses_context() {
-        let _lock = TEST_LOCK.lock().unwrap();
+    fn missing_or_invalid_interrupt_response_drops_process() {
         for mode in [
             "interrupt-timeout",
             "interrupt-wrong-id",
@@ -659,20 +1223,14 @@ mod tests {
         ] {
             let (session, result) = stop_after_text(mode);
             assert_eq!(result.unwrap_err(), CodexError::ContextLost, "{mode}");
-            assert_eq!(
-                session
-                    .send_turn_dyn(2, "again", Duration::from_secs(1), &mut |_| {})
-                    .unwrap_err(),
-                CodexError::ContextLost
-            );
+            assert!(!session.alive());
         }
     }
 
     #[test]
     fn group_cannot_be_signalled_after_reap() {
-        let _lock = TEST_LOCK.lock().unwrap();
         let session = fake_session("ok", Duration::from_secs(10));
-        let group = Arc::clone(&session.group);
+        let group = session.group.lock().unwrap().clone().unwrap();
         session.close();
         assert!(!process::signal(&group));
         assert!(group.lock().unwrap().is_none());
@@ -680,7 +1238,6 @@ mod tests {
 
     #[test]
     fn close_from_stream_callback_does_not_deadlock() {
-        let _lock = TEST_LOCK.lock().unwrap();
         let session = fake_session("stream-delay", Duration::from_secs(10));
         let worker_session = Arc::clone(&session);
         let callback_session = Arc::clone(&session);
@@ -702,27 +1259,66 @@ mod tests {
 
     #[test]
     fn engine_close_ends_every_session() {
-        let _lock = TEST_LOCK.lock().unwrap();
-        let one = fake_session("ok", Duration::from_secs(10));
-        let two = fake_session("ok", Duration::from_secs(10));
-        let engine = ClaudeEngine::new(PathBuf::new(), "test".into(), "model-a".into());
-        engine
-            .sessions
-            .lock()
-            .unwrap()
-            .extend([Arc::downgrade(&one), Arc::downgrade(&two)]);
+        let engine = ClaudeEngine::with_test_spawner(
+            PathBuf::new(),
+            "test".into(),
+            Duration::from_secs(10),
+            fake_spawner("ok"),
+        );
+        let one = engine.new_session("model-a", Arc::default()).unwrap();
+        let two = engine.new_session("model-a", Arc::default()).unwrap();
         engine.close();
         assert!(!one.alive() && !two.alive());
     }
 
     #[test]
-    fn process_cap_is_three() {
-        let _lock = TEST_LOCK.lock().unwrap();
-        let a = Permit::take().unwrap();
-        let b = Permit::take().unwrap();
-        let c = Permit::take().unwrap();
-        assert!(matches!(Permit::take(), Err(CodexError::Busy)));
-        drop((a, b, c));
-        assert!(Permit::take().is_ok());
+    fn pool_evicts_longest_idle_on_fourth_chat_and_refuses_when_all_three_busy() {
+        let engine = ClaudeEngine::with_test_spawner(
+            PathBuf::new(),
+            "test".into(),
+            Duration::from_secs(60),
+            fake_spawner("ok"),
+        );
+        let s1 = engine.new_session("model-a", Arc::default()).unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+        let s2 = engine.new_session("model-a", Arc::default()).unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+        let s3 = engine.new_session("model-a", Arc::default()).unwrap();
+        assert_eq!(engine.live_process_count(), 3);
+
+        // 4th chat evicts s1 (longest idle)
+        let s4 = engine.new_session("model-a", Arc::default()).unwrap();
+        assert!(!s1.has_process(), "longest-idle s1 should be evicted");
+        assert!(s2.has_process() && s3.has_process() && s4.has_process());
+        assert_eq!(engine.live_process_count(), 3);
+
+        // Hold active turns on all 3 live sessions -> 5th chat is refused with Busy
+        let _g2 = s2.turns.begin(1, Duration::from_secs(10)).unwrap();
+        let _g3 = s3.turns.begin(1, Duration::from_secs(10)).unwrap();
+        let _g4 = s4.turns.begin(1, Duration::from_secs(10)).unwrap();
+        assert!(matches!(
+            engine.new_session("model-a", Arc::default()),
+            Err(CodexError::Busy)
+        ));
+        drop((_g2, _g3, _g4));
+        engine.close();
+        assert_eq!(engine.live_process_count(), 0);
+    }
+
+    #[test]
+    fn close_in_spawn_now_gap_kills_process_and_frees_permit() {
+        let engine = Arc::new(ClaudeEngine::with_test_spawner(
+            PathBuf::new(),
+            "test".into(),
+            Duration::from_secs(60),
+            fake_spawner("ok"),
+        ));
+        let closer = Arc::clone(&engine);
+        engine.set_after_spawn_hook(move || closer.close());
+        assert_eq!(
+            engine.new_session("model-a", Arc::default()).err(),
+            Some(CodexError::Closed)
+        );
+        assert_eq!(engine.live_process_count(), 0);
     }
 }

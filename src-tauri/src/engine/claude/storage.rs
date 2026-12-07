@@ -1,0 +1,801 @@
+//! FD-bound reader and safe deleter for Claude CLI session JSONL files.
+use crate::codex::{ChatInfo, CodexError, HISTORY_TURNS, HistoryItem, HistoryTurn};
+use crate::engine::EngineId;
+use serde_json::Value;
+use std::ffi::{CStr, CString};
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+/// Largest session JSONL file read (16 MiB).
+pub(crate) const MAX_SESSION_BYTES: u64 = 16 * 1024 * 1024;
+/// Largest single JSONL line parsed (1 MiB).
+const MAX_LINE_BYTES: usize = 1024 * 1024;
+/// Maximum lines scanned in one session file.
+const MAX_LINES: usize = 50_000;
+/// Maximum title characters (matches Codex preview limit).
+const MAX_TITLE_CHARS: usize = 200;
+
+/// Full data read from a saved Claude session file.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SavedSession {
+    pub(crate) info: ChatInfo,
+    pub(crate) model: String,
+    pub(crate) turns: Vec<HistoryTurn>,
+}
+
+/// Encodes `cwd` using the pinned Claude CLI 2.1.309 project directory naming rule.
+pub(crate) fn encode_cwd(cwd: &Path) -> Result<String, CodexError> {
+    let raw = cwd
+        .to_str()
+        .ok_or(CodexError::Unsafe("non-UTF-8 Claude working directory"))?;
+    let encoded: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    if encoded.len() <= 200 {
+        return Ok(encoded);
+    }
+    let mut hash: i32 = 0;
+    for unit in raw.encode_utf16() {
+        hash = hash
+            .wrapping_shl(5)
+            .wrapping_sub(hash)
+            .wrapping_add(i32::from(unit));
+    }
+    Ok(format!("{}-{}", &encoded[..200], base36(hash.unsigned_abs())))
+}
+
+fn base36(mut n: u32) -> String {
+    if n == 0 {
+        return "0".into();
+    }
+    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut out = Vec::new();
+    while n > 0 {
+        out.push(DIGITS[(n % 36) as usize]);
+        n /= 36;
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap()
+}
+
+fn open_dir_nofollow(path: &Path, exact_mode: Option<u32>) -> Result<Option<File>, CodexError> {
+    let c_path = CString::new(path.as_os_str().as_encoded_bytes())
+        .map_err(|_| CodexError::Unsafe("invalid Claude directory path"))?;
+    // SAFETY: c_path is a valid NUL-terminated path and open flags are constants.
+    let fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        let err = io::Error::last_os_error();
+        return match err.raw_os_error() {
+            Some(libc::ENOENT) => Ok(None),
+            _ => Err(CodexError::Unsafe("unsafe Claude directory")),
+        };
+    }
+    // SAFETY: fd was just opened by libc::open.
+    let file = unsafe { File::from_raw_fd(fd) };
+    check_dir_meta(&file, exact_mode)?;
+    Ok(Some(file))
+}
+
+fn open_subdir(parent: &File, name: &str, exact_mode: Option<u32>) -> Result<Option<File>, CodexError> {
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\0') {
+        return Err(CodexError::Unsafe("invalid Claude directory name"));
+    }
+    let c_name =
+        CString::new(name).map_err(|_| CodexError::Unsafe("invalid Claude directory name"))?;
+    // SAFETY: parent is a valid open directory fd and c_name is NUL-terminated.
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            c_name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        let err = io::Error::last_os_error();
+        return match err.raw_os_error() {
+            Some(libc::ENOENT) => Ok(None),
+            _ => Err(CodexError::Unsafe("unsafe Claude directory")),
+        };
+    }
+    // SAFETY: fd was just opened by libc::openat.
+    let file = unsafe { File::from_raw_fd(fd) };
+    check_dir_meta(&file, exact_mode)?;
+    Ok(Some(file))
+}
+
+fn check_dir_meta(dir: &File, exact_mode: Option<u32>) -> Result<(), CodexError> {
+    let meta = dir
+        .metadata()
+        .map_err(|_| CodexError::Unsafe("Claude directory unreadable"))?;
+    let mode = meta.permissions().mode() & 0o777;
+    let mode_ok = match exact_mode {
+        Some(expected) => mode == expected,
+        None => mode & 0o022 == 0,
+    };
+    if !meta.file_type().is_dir() || meta.uid() != crate::codex::user_id() || !mode_ok {
+        return Err(CodexError::Unsafe("unsafe Claude directory permissions"));
+    }
+    Ok(())
+}
+
+/// Opens `<data>/accounts/<account>/projects/<encoded-cwd>` without creating directories or following symlinks.
+pub(crate) fn open_project_dir(data: &Path, account: &str) -> Result<Option<File>, CodexError> {
+    if account.is_empty()
+        || account.len() > 64
+        || !account
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    {
+        return Err(CodexError::Unsafe("invalid Claude account"));
+    }
+    let Some(accounts) = open_dir_nofollow(&data.join("accounts"), Some(0o700))? else {
+        return Ok(None);
+    };
+    let Some(acct_dir) = open_subdir(&accounts, account, Some(0o700))? else {
+        return Ok(None);
+    };
+    // Verify cwd exists as a private 0700 directory (no symlinks) before computing its encoded name.
+    let Some(_cwd_fd) = open_subdir(&acct_dir, "cwd", Some(0o700))? else {
+        return Ok(None);
+    };
+    let canonical_cwd = fs::canonicalize(data.join("accounts").join(account).join("cwd"))
+        .map_err(|_| CodexError::Unsafe("Claude working directory unavailable"))?;
+    let encoded = encode_cwd(&canonical_cwd)?;
+    let Some(projects) = open_subdir(&acct_dir, "projects", None)? else {
+        return Ok(None);
+    };
+    open_subdir(&projects, &encoded, None)
+}
+
+/// Opens a session JSONL file safely via `openat` + `fstat` on the open FD.
+fn open_session_file(proj_dir: &File, id: &str) -> Result<File, CodexError> {
+    if !crate::codex::valid_id(id) {
+        return Err(CodexError::BadId);
+    }
+    let name = format!("{id}.jsonl");
+    let c_name = CString::new(name).map_err(|_| CodexError::BadId)?;
+    // SAFETY: proj_dir is a verified open directory fd and c_name is NUL-terminated.
+    let fd = unsafe {
+        libc::openat(
+            proj_dir.as_raw_fd(),
+            c_name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        let err = io::Error::last_os_error();
+        return match err.raw_os_error() {
+            Some(libc::ENOENT) => Err(CodexError::Missing),
+            Some(libc::ELOOP) => Err(CodexError::Unsafe("Claude session file is a symlink")),
+            _ => Err(CodexError::Unsafe("Claude session file unreadable")),
+        };
+    }
+    // SAFETY: fd was just opened by libc::openat.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let meta = file
+        .metadata()
+        .map_err(|_| CodexError::Unsafe("Claude session file metadata unreadable"))?;
+    if !meta.file_type().is_file()
+        || meta.uid() != crate::codex::user_id()
+        || meta.nlink() != 1
+        || meta.permissions().mode() & 0o077 != 0
+        || meta.len() > MAX_SESSION_BYTES
+    {
+        return Err(CodexError::Unsafe("Claude session file failed safety checks"));
+    }
+    Ok(file)
+}
+
+/// Reads summary metadata (`ChatInfo`) from a session file inside an already-opened project dir.
+pub(crate) fn read_summary_in(proj_dir: &File, id: &str) -> Result<ChatInfo, CodexError> {
+    let file = open_session_file(proj_dir, id)?;
+    let parsed = parse_session_file(file, id, false)?;
+    Ok(parsed.info)
+}
+
+/// Reads full session metadata, allowed model, and history turns from disk without starting a process.
+pub(crate) fn read_session(data: &Path, account: &str, id: &str) -> Result<SavedSession, CodexError> {
+    if !crate::codex::valid_id(id) {
+        return Err(CodexError::BadId);
+    }
+    let Some(proj_dir) = open_project_dir(data, account)? else {
+        return Err(CodexError::Missing);
+    };
+    let file = open_session_file(&proj_dir, id)?;
+    parse_session_file(file, id, true)
+}
+
+fn parse_session_file(file: File, id: &str, full: bool) -> Result<SavedSession, CodexError> {
+    let mtime = file
+        .metadata()
+        .map_err(|_| CodexError::Unsafe("Claude session file metadata unreadable"))?
+        .mtime();
+    let mut reader = BufReader::new(file.take(MAX_SESSION_BYTES + 1));
+    let mut total_bytes: u64 = 0;
+    let mut lines_read: usize = 0;
+    let mut buf = Vec::new();
+
+    let mut title: Option<String> = None;
+    let mut created_at: Option<i64> = None;
+    let mut updated_at: Option<i64> = None;
+    let mut assistant_model: Option<String> = None;
+    let mut request_model: Option<String> = None;
+    let mut turns: Vec<HistoryTurn> = Vec::new();
+
+    loop {
+        buf.clear();
+        let n = read_bounded_line(&mut reader, &mut buf, MAX_LINE_BYTES)
+            .map_err(|_| CodexError::Unsafe("Claude session file read failed"))?;
+        if n == 0 {
+            break;
+        }
+        total_bytes = total_bytes.saturating_add(n as u64);
+        if total_bytes > MAX_SESSION_BYTES {
+            return Err(CodexError::Unsafe("Claude session file too large"));
+        }
+        lines_read += 1;
+        if lines_read > MAX_LINES {
+            return Err(CodexError::Unsafe("Claude session file has too many lines"));
+        }
+        if buf.len() > MAX_LINE_BYTES {
+            continue; // oversized line truncated and skipped safely
+        }
+        let Ok(line) = std::str::from_utf8(&buf) else {
+            continue;
+        };
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        // Fast path for list summary: only user/assistant lines affect title and timestamps.
+        if !full && !line.contains("\"user\"") && !line.contains("\"assistant\"") {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue; // bad lines skipped
+        };
+        let Some(obj) = value.as_object() else {
+            continue;
+        };
+        if obj
+            .get("parent_tool_use_id")
+            .is_some_and(|v| !v.is_null())
+            || obj.get("isSidechain").and_then(Value::as_bool) == Some(true)
+        {
+            continue;
+        }
+        let Some(kind) = obj.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+        let ts = obj
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(parse_rfc3339_secs);
+        match kind {
+            "api-request" if full => {
+                if let Some(m) = value["params"]["model"].as_str() {
+                    request_model = Some(m.to_owned());
+                }
+            }
+            "user" => {
+                let Some(message) = obj.get("message").and_then(Value::as_object) else {
+                    continue;
+                };
+                if message.get("role").and_then(Value::as_str) != Some("user") {
+                    continue;
+                }
+                let text = message.get("content").and_then(extract_user_text);
+                if text.as_deref() == Some("[Request interrupted by user]") {
+                    if let Some(last) = turns.last_mut() {
+                        last.status = "interrupted".into();
+                    }
+                    continue;
+                }
+                if obj.get("isSynthetic").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                let Some(text) = text.filter(|t| !t.is_empty()) else {
+                    continue;
+                };
+                if let Some(t) = ts {
+                    if created_at.is_none() {
+                        created_at = Some(t);
+                    }
+                    updated_at = Some(updated_at.map_or(t, |u| u.max(t)));
+                }
+                if title.is_none() {
+                    title = first_title_line(&text);
+                }
+                if full {
+                    turns.push(HistoryTurn {
+                        status: "interrupted".into(),
+                        items: vec![HistoryItem {
+                            kind: "user",
+                            text,
+                            step: None,
+                        }],
+                    });
+                }
+            }
+            "assistant" => {
+                if obj.get("isSynthetic").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                let Some(message) = obj.get("message").and_then(Value::as_object) else {
+                    continue;
+                };
+                if let Some(t) = ts {
+                    updated_at = Some(updated_at.map_or(t, |u| u.max(t)));
+                }
+                if !full {
+                    continue;
+                }
+                if let Some(m) = message
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .or_else(|| obj.get("requestedModel").and_then(Value::as_str))
+                {
+                    assistant_model = Some(m.to_owned());
+                }
+                let Some(text) = message
+                    .get("content")
+                    .and_then(extract_assistant_text)
+                    .filter(|t| !t.is_empty())
+                else {
+                    continue;
+                };
+                if let Some(last) = turns.last_mut() {
+                    last.items.push(HistoryItem {
+                        kind: "answer",
+                        text,
+                        step: None,
+                    });
+                    last.status = "completed".into();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let title = title.ok_or(CodexError::Protocol("Claude session has no user message"))?;
+    let created = created_at.unwrap_or(mtime);
+    let updated = updated_at.unwrap_or(mtime).max(created);
+    let model = if full {
+        let found = assistant_model
+            .or(request_model)
+            .ok_or(CodexError::Protocol("Claude session model missing"))?;
+        if !super::protocol::is_allowed_model(&found) {
+            return Err(CodexError::Protocol("unsupported Claude model"));
+        }
+        found
+    } else {
+        String::new()
+    };
+    if turns.len() > HISTORY_TURNS {
+        let drop_n = turns.len() - HISTORY_TURNS;
+        turns.drain(..drop_n);
+    }
+    Ok(SavedSession {
+        info: ChatInfo {
+            chat: id.to_owned(),
+            title,
+            created_at: created,
+            updated_at: updated,
+            engine: EngineId::Claude,
+        },
+        model,
+        turns,
+    })
+}
+
+/// Reads one line into `out` up to `limit` bytes, discarding the rest of an oversized line cleanly.
+/// Returns total bytes consumed from `reader` (0 at EOF).
+fn read_bounded_line(reader: &mut impl BufRead, out: &mut Vec<u8>, limit: usize) -> io::Result<usize> {
+    let mut consumed = 0usize;
+    loop {
+        let avail = reader.fill_buf()?;
+        if avail.is_empty() {
+            return Ok(consumed);
+        }
+        let (take, done) = match avail.iter().position(|&b| b == b'\n') {
+            Some(pos) => (pos + 1, true),
+            None => (avail.len(), false),
+        };
+        if out.len() <= limit {
+            let room = (limit + 1).saturating_sub(out.len());
+            out.extend_from_slice(&avail[..take.min(room)]);
+        }
+        reader.consume(take);
+        consumed += take;
+        if done {
+            return Ok(consumed);
+        }
+    }
+}
+
+fn extract_user_text(content: &Value) -> Option<String> {
+    if let Some(s) = content.as_str() {
+        return Some(s.to_owned());
+    }
+    extract_text_blocks(content)
+}
+
+fn extract_assistant_text(content: &Value) -> Option<String> {
+    extract_text_blocks(content)
+}
+
+fn extract_text_blocks(content: &Value) -> Option<String> {
+    let arr = content.as_array()?;
+    let mut parts = Vec::new();
+    for block in arr {
+        if block.get("type").and_then(Value::as_str) == Some("text")
+            && let Some(text) = block.get("text").and_then(Value::as_str)
+            && !text.is_empty()
+        {
+            parts.push(text);
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n"))
+    }
+}
+
+fn is_unsafe_title_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
+fn first_title_line(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let cleaned: String = line
+            .chars()
+            .filter(|&c| !is_unsafe_title_char(c))
+            .collect();
+        let trimmed = cleaned.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.chars().take(MAX_TITLE_CHARS).collect());
+        }
+    }
+    None
+}
+
+/// Parses an RFC3339 timestamp (`YYYY-MM-DDTHH:MM:SS(.frac)?(Z|±HH:MM)`) into Unix seconds.
+pub(crate) fn parse_rfc3339_secs(s: &str) -> Option<i64> {
+    if !s.is_ascii() {
+        return None;
+    }
+    let b = s.as_bytes();
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || (b[10] != b'T' && b[10] != b't')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let digits = |slice: &str| -> Option<i64> {
+        if slice.is_empty() || !slice.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        slice.parse().ok()
+    };
+    let year = digits(&s[0..4])?;
+    let month = digits(&s[5..7])?;
+    let day = digits(&s[8..10])?;
+    let hour = digits(&s[11..13])?;
+    let min = digits(&s[14..16])?;
+    let sec = digits(&s[17..19])?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 {
+        return None;
+    }
+    // Check timezone suffix: Z or ±HH:MM (skip optional fractional seconds)
+    let mut i = 19;
+    if b.get(i) == Some(&b'.') {
+        i += 1;
+        let frac_start = i;
+        while b.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+        if i == frac_start {
+            return None;
+        }
+    }
+    let offset_secs: i64 = match b.get(i) {
+        Some(b'Z' | b'z') if i + 1 == b.len() => 0,
+        Some(&sign @ (b'+' | b'-')) if i + 6 == b.len() && b[i + 3] == b':' => {
+            let oh = digits(&s[i + 1..i + 3])?;
+            let om = digits(&s[i + 4..i + 6])?;
+            if oh > 23 || om > 59 {
+                return None;
+            }
+            let total = oh * 3600 + om * 60;
+            if sign == b'+' { total } else { -total }
+        }
+        _ => return None,
+    };
+    // Howard Hinnant's days_from_civil
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3600 + min * 60 + sec - offset_secs)
+}
+
+/// Deletes only `<id>.jsonl` and exact `<id>.*` regular sidecar files via verified dirfd + `unlinkat`.
+/// Missing directories or files are not an error. Refuses symlinks, directories, or wrong-owner files.
+pub(crate) fn delete_session(data: &Path, account: &str, id: &str) -> Result<(), CodexError> {
+    if !crate::codex::valid_id(id) {
+        return Err(CodexError::BadId);
+    }
+    let Some(proj_dir) = open_project_dir(data, account)? else {
+        return Ok(());
+    };
+    let prefix = format!("{id}.");
+    let names = matching_entries(&proj_dir, &prefix)?;
+    for name in names {
+        let c_name =
+            CString::new(name).map_err(|_| CodexError::Unsafe("invalid session file name"))?;
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: proj_dir is a valid directory fd, c_name is NUL-terminated, st is valid memory.
+        let rc = unsafe {
+            libc::fstatat(
+                proj_dir.as_raw_fd(),
+                c_name.as_ptr(),
+                &mut st,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if rc != 0 {
+            if io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+                continue;
+            }
+            return Err(CodexError::Unsafe("cannot inspect Claude session file"));
+        }
+        let ftype = st.st_mode & libc::S_IFMT;
+        if ftype != libc::S_IFREG || st.st_uid != crate::codex::user_id() {
+            return Err(CodexError::Unsafe("unsafe Claude session file"));
+        }
+        // SAFETY: verified regular file owned by current user inside verified directory fd.
+        let urc = unsafe { libc::unlinkat(proj_dir.as_raw_fd(), c_name.as_ptr(), 0) };
+        if urc != 0 && io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT) {
+            return Err(CodexError::Unsafe("could not delete Claude session file"));
+        }
+    }
+    Ok(())
+}
+
+/// Lists entry names in `dir` starting with `prefix` via `dup` + `fdopendir` (bound to the verified FD).
+fn matching_entries(dir: &File, prefix: &str) -> Result<Vec<String>, CodexError> {
+    // SAFETY: dir is a valid open directory fd.
+    let dup_fd = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    if dup_fd < 0 {
+        return Err(CodexError::Unsafe("cannot read Claude project directory"));
+    }
+    // SAFETY: dup_fd is an owned directory fd; fdopendir takes ownership on success.
+    let dp = unsafe { libc::fdopendir(dup_fd) };
+    if dp.is_null() {
+        unsafe { libc::close(dup_fd) };
+        return Err(CodexError::Unsafe("cannot read Claude project directory"));
+    }
+    struct DirGuard(*mut libc::DIR);
+    impl Drop for DirGuard {
+        fn drop(&mut self) {
+            unsafe { libc::closedir(self.0) };
+        }
+    }
+    let _guard = DirGuard(dp);
+    let mut out = Vec::new();
+    loop {
+        // SAFETY: dp is an open DIR* owned by _guard.
+        let entry = unsafe { libc::readdir(dp) };
+        if entry.is_null() {
+            break;
+        }
+        // SAFETY: d_name is NUL-terminated in dirent.
+        let raw = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        if let Ok(name) = raw.to_str()
+            && name.starts_with(prefix)
+            && !name.contains('/')
+        {
+            out.push(name.to_owned());
+        }
+    }
+    Ok(out)
+}
+
+/// Returns the expected path to `<account>/projects/<encoded-cwd>/<id>.jsonl` for tests.
+#[cfg(test)]
+pub(crate) fn test_session_path(data: &Path, account: &str, id: &str) -> PathBuf {
+    let cwd = crate::runtime::chat_cwd(data, account).unwrap();
+    let encoded = encode_cwd(&cwd).unwrap();
+    data.join("accounts")
+        .join(account)
+        .join("projects")
+        .join(encoded)
+        .join(format!("{id}.jsonl"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let p = std::env::temp_dir().join(format!(
+            "thoth-claude-storage-{tag}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&p).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
+        p
+    }
+
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_private(path: &Path, body: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    #[test]
+    fn encode_cwd_matches_pinned_cli_short_and_long() {
+        let short = Path::new("/Users/a/Library/Application Support/dev.hotaq/accounts/default/cwd");
+        assert_eq!(
+            encode_cwd(short).unwrap(),
+            "-Users-a-Library-Application-Support-dev-hotaq-accounts-default-cwd"
+        );
+        let long = format!("/{}", "a/".repeat(120));
+        let enc = encode_cwd(Path::new(&long)).unwrap();
+        assert!(enc.len() > 201);
+        assert_eq!(&enc[..200], &long.replace('/', "-")[..200]);
+        assert_eq!(enc.as_bytes()[200], b'-');
+    }
+
+    #[test]
+    fn parses_valid_session_skips_bad_and_non_text_lines() {
+        let root = tmp_dir("parse");
+        let _clean = Cleanup(root.clone());
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        let path = test_session_path(&root, "default", id);
+        let body = [
+            "not json at all",
+            r#"{"type":"system","subtype":"init","timestamp":"2026-12-07T10:00:00Z"}"#,
+            r#"{"type":"user","timestamp":"2026-12-07T10:00:01Z","message":{"role":"user","content":"  \u0007Hello\u202e world \nsecond line"}}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-07T10:00:05Z","message":{"role":"assistant","model":"claude-haiku-5-5","content":[{"type":"thinking","thinking":"secret"},{"type":"tool_use","name":"Bash"},{"type":"text","text":"Hi there!"}]}}"#,
+            r#"{"type":"user","timestamp":"2026-12-07T10:01:00Z","isSynthetic":true,"message":{"role":"user","content":[{"type":"text","text":"synthetic ignored"}]}}"#,
+            r#"{"type":"user","timestamp":"2026-12-07T10:02:00Z","message":{"role":"user","content":[{"type":"text","text":"Count to 1000"}]}}"#,
+            r#"{"type":"user","timestamp":"2026-12-07T10:02:01Z","isSynthetic":true,"message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
+            r#"{"type":"user","timestamp":"2026-12-07T10:03:00Z","parent_tool_use_id":"tool_1","message":{"role":"user","content":"subagent ignored"}}"#,
+        ]
+        .join("\n");
+        write_private(&path, &body);
+
+        let saved = read_session(&root, "default", id).unwrap();
+        assert_eq!(saved.info.chat, id);
+        assert_eq!(saved.info.engine, EngineId::Claude);
+        assert_eq!(saved.info.title, "Hello world");
+        assert_eq!(saved.model, "claude-haiku-5-5");
+        assert_eq!(saved.info.created_at, parse_rfc3339_secs("2026-12-07T10:00:01Z").unwrap());
+        assert_eq!(saved.info.updated_at, parse_rfc3339_secs("2026-12-07T10:02:00Z").unwrap());
+        assert_eq!(saved.turns.len(), 2);
+        assert_eq!(saved.turns[0].status, "completed");
+        assert_eq!(saved.turns[0].items.len(), 2);
+        assert_eq!(saved.turns[0].items[1].text, "Hi there!");
+        assert_eq!(saved.turns[1].status, "interrupted");
+        assert_eq!(saved.turns[1].items.len(), 1);
+        assert_eq!(saved.turns[1].items[0].text, "Count to 1000");
+    }
+
+    #[test]
+    fn refuses_missing_corrupt_huge_symlink_and_bad_model() {
+        let root = tmp_dir("bad");
+        let _clean = Cleanup(root.clone());
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        let path = test_session_path(&root, "default", id);
+
+        // Missing
+        assert_eq!(read_session(&root, "default", id).unwrap_err(), CodexError::Missing);
+
+        // Corrupt (no valid user message)
+        write_private(&path, "{broken\n{}\n");
+        assert!(matches!(read_session(&root, "default", id), Err(CodexError::Protocol(_))));
+
+        // Unsupported model
+        write_private(
+            &path,
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n\
+             {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"model\":\"gpt-99\",\"content\":[{\"type\":\"text\",\"text\":\"no\"}]}}\n",
+        );
+        assert!(matches!(read_session(&root, "default", id), Err(CodexError::Protocol(_))));
+
+        // World-readable file (0644)
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(read_session(&root, "default", id), Err(CodexError::Unsafe(_))));
+        fs::remove_file(&path).unwrap();
+
+        // Huge file (> 16 MiB)
+        let f = fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        f.set_len(MAX_SESSION_BYTES + 1).unwrap();
+        drop(f);
+        assert!(matches!(read_session(&root, "default", id), Err(CodexError::Unsafe(_))));
+        fs::remove_file(&path).unwrap();
+
+        // Symlinked session file
+        let target = root.join("secret.txt");
+        fs::write(&target, "secret").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(matches!(read_session(&root, "default", id), Err(CodexError::Unsafe(_))));
+        // Delete refuses symlink without following or removing target
+        assert!(matches!(delete_session(&root, "default", id), Err(CodexError::Unsafe(_))));
+        assert!(target.exists());
+    }
+
+    #[test]
+    fn delete_removes_only_matching_session_and_allows_missing() {
+        let root = tmp_dir("del");
+        let _clean = Cleanup(root.clone());
+        let id1 = "01234567-89ab-cdef-0123-456789abcdef";
+        let id2 = "11234567-89ab-cdef-0123-456789abcdef";
+        let p1 = test_session_path(&root, "default", id1);
+        let p1_sidecar = p1.with_extension("jsonl.lock");
+        let p2 = test_session_path(&root, "default", id2);
+        write_private(&p1, "a");
+        write_private(&p1_sidecar, "b");
+        write_private(&p2, "c");
+
+        delete_session(&root, "default", id1).unwrap();
+        assert!(!p1.exists());
+        assert!(!p1_sidecar.exists());
+        assert!(p2.exists());
+
+        // Missing file does not error
+        delete_session(&root, "default", id1).unwrap();
+    }
+
+    #[test]
+    fn parse_rfc3339_rejects_non_ascii_and_signed_digits_without_panicking() {
+        for bad in [
+            "2026-12-07T10:00:1éZ", // multi-byte UTF-8 straddling byte index 19
+            "2026-12-07T10:00:00é",
+            "2026-12-07T-9:00:00Z",
+            "2026-12-07T10:-5:00Z",
+            "2026-12-07T10:00:+5Z",
+            "2026-12-07T10:00:00+-1:00",
+            "2026-12-07T10:00:00+00:-1",
+            "2026-12-07T10:00:00.Z",
+            "-026-12-07T10:00:00Z",
+        ] {
+            assert_eq!(parse_rfc3339_secs(bad), None, "{bad}");
+        }
+        assert!(parse_rfc3339_secs("2026-12-07T10:00:01.250Z").is_some());
+        assert!(parse_rfc3339_secs("2026-12-07T10:00:01+07:00").is_some());
+    }
+}

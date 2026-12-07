@@ -59,6 +59,11 @@ impl Entry {
         Self { folder: Some(folder.to_owned()), ..Self::codex_text(thread) }
     }
 
+    /// A Claude text chat
+    pub fn claude_text(session: &str) -> Self {
+        Self { chat: session.to_owned(), engine: EngineId::Claude, native: session.to_owned(), folder: None, archived: false }
+    }
+
     /// The invariants every entry in the file has (the same ones [`Entry::read`] checks), so one bad caller can never
     /// make the whole file unreadable
     pub fn valid(&self) -> bool {
@@ -303,6 +308,14 @@ impl ChatIndex {
         let lock = self.lock()?;
         let mut entries = self.read(&lock)?;
         entries.push(Entry::codex_folder("01a23c62-33c1-7d61-99f5-000000000000", folder));
+        Self::fit(&mut entries)
+    }
+
+    /// Whether one more Claude chat fits now (checked before a new Claude chat starts)
+    pub fn check_room_claude(&self) -> Result<(), CodexError> {
+        let lock = self.lock()?;
+        let mut entries = self.read(&lock)?;
+        entries.push(Entry::claude_text("01a23c62-33c1-7d61-99f5-000000000000"));
         Self::fit(&mut entries)
     }
 

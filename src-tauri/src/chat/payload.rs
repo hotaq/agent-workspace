@@ -146,6 +146,12 @@ pub struct Opened {
     /// A folder chat's folder (its real path)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// Present on Claude chats (`"claude"`)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<EngineId>,
+    /// Present on Claude chats (one of the 3 allowed Claude models)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// `kind` is stable (see [`CodexError::kind`], plus `not_started`, `not_open`); `message` is for people and never

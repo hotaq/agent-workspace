@@ -4,7 +4,7 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 
 | Story | Title | Status | Owner | PR | Updated |
 |---|---|---|---|---|---|
-| [P5](stories/P5-claude-start.md) | Claude binary verification cache | review | Optimize | – | 2026-12-07 |
+| [P5](stories/P5-claude-start.md) | Claude binary verification cache | done | Optimize | #130 | 2026-12-07 |
 | [P4](stories/P4-codex-start.md) | Codex text-chat startup | done | Optimize | #129 | 2026-12-07 |
 | [P2](stories/P2-webcontent.md) | Streaming WebContent footprint | done | Optimize | #17 | 2026-12-02 |
 | S0 | Planning docs and workflow | done | Engineering Lead | #1, #2, #3 | 2026-12-02 |
@@ -23,9 +23,9 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 | [S10](stories/S10-work-folder.md) | Codex works in a folder you pick | done | Engineering Lead, Dev 2, Dev, UX/UI | #65, #66, #68 (plan and probes), #67 (folder checks), #72, #75 (engine), #76 (screens), #80 (history and MCP) | 2026-12-05 |
 | [S11](stories/S11-memory.md) | Memory and standing instructions | done | Engineering Lead, Dev 2, Dev, UX/UI | #86 (research and decisions), #87 (screen spec), #91, #92, #93, #94 (code), #95 (retro) | 2026-12-05 |
 | [S12](stories/S12-manage-chats.md) | Manage saved chats | done | Engineering Lead, Dev, UX/UI | #82, #83, #84, #85, #88 | 2026-12-05 |
-| [S13](design/context-ring/spec.md) | Context ring in the text box, in place of the spinner | review | Engineering Lead, UX/UI, Dev 2 | #96, #98 (spec), #97 (code) | 2026-12-06 |
-| S14 | Model and reasoning-effort picker | draft | Dev, UX/UI | – | 2026-12-06 |
-| S15 | More than one provider | draft | – | – | 2026-12-06 |
+| [S13](design/context-ring/spec.md) | Context ring in the text box, in place of the spinner | done | Engineering Lead, UX/UI, Dev 2 | #96, #98 (spec), #97 (code) | 2026-12-06 |
+| S14 | Model and reasoning-effort picker | done | Dev 2, Dev, UX/UI | #101, #103 (spec), #105, #107, #108 (code), #109 (retro) | 2026-12-06 |
+| [S15](stories/S15-providers.md) | More than one provider (Claude text chat shipped; saved Claude chats in draft #125) | in-progress | Engineering Lead, Dev, Dev 2, UX/UI | #104, #122 (plan and spec), #111–#114, #116–#120, #123, #126, #127 (code) | 2026-12-07 |
 
 ## Backlog (เจ้าของสั่งทำทีหลัง 2026-12-06)
 1. A skill-suggestion card, like the memory card of S11: after a long piece of work Codex proposes a skill, and the owner confirms it.
@@ -79,3 +79,4 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 - 2026-12-05: S12 done. Rename, Archive, Unarchive and Delete shipped with the MCP restart refresh and the mouse focus-ring fix. [Retro](retro/2026-12-05-s12-manage-chats.md).
 - 2026-12-05: S11 done. Saved notes for all chats and per folder (#91), the Memory page (#92), suggestions in Rust (#93) and the suggestion card (#94). [Retro](retro/2026-12-05-s11-memory.md).
 - 2026-12-06: S13 context ring: the owner asked to take out the spinner beside Stop and show how much context is used; then picked 28 px buttons. Spec merged (#96, #98); code in #97 (review).
+- 2026-12-07: Claude text chat merged (#127) after the owner signed in and got an answer in the app. Faster start merged: #129 (Codex sign-in checked in the background), #130 (Claude binary verified once per app run), #128 (type and send while Codex starts). #125 (saved transcripts) parked as a draft. [Retro](retro/2026-12-07-s15-claude-and-start-speed.md).

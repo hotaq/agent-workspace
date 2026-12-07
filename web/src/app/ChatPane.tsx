@@ -76,6 +76,8 @@ export type PaneHooks = {
   onFolder?: (folder: string | null) => void;
   /** Its phase changed (the list shows ■ Working while `working`) */
   onPhase?: (p: Phase) => void;
+  /** A message waits for the chat to be ready (or no longer does): leaving the chat must not drop it */
+  onWaiting?: (waiting: boolean) => void;
   /** New chat may replace this draft while it is setting up Claude. */
   onClaudeSetup?: (inProgress: boolean) => void;
   /** Stop was asked and Codex has not confirmed the turn ended yet (the list shows ■ Stopping) */
@@ -158,6 +160,7 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const setPending = (p: { text: string; at: number } | null) => {
     pendingRef.current = p;
     setPendingState(p);
+    hooksRef.current?.onWaiting?.(p !== null);
   };
   const uid = useId(); // the window keeps several chats: ids must differ
   const [busy, setBusy] = useState(false);
@@ -884,7 +887,8 @@ export function ChatPane({ api, active = true, opening, draft = "", toolbar, hoo
   const idleSaid = useRef<boolean | null>(null);
   const stoppingSaid = useRef(false);
   useEffect(() => {
-    const idle = phase === "ready" || phase === "start_error";
+    // `pending` of this render: a message that waited is still unsent in the render that turns ready
+    const idle = (phase === "ready" && pending === null) || phase === "start_error";
     const quiet = idle && queueRef.current === null && steers.current.size === 0 && back.current.size === 0 && held.current === null && turns.at(-1)?.state !== "error";
     if (quiet !== quietSaid.current) {
       quietSaid.current = quiet;

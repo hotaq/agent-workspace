@@ -79,8 +79,33 @@ describe("type while Codex starts", () => {
     const turns: HistoryTurn[] = [{ status: "completed", items: [{ kind: "user", text: "q1" }, { kind: "answer", text: "a1" }] }];
     await hub.resolve("chat_open", "a", { chat: "a", loaded: false, turns, lastTurn: 1 });
     expect(sends(hub)).toEqual([{ text: "next question", chat: "a" }]);
+    expect(hub.calls.filter(([c, a]) => c === "chat_release" && a?.chat === "a")).toEqual([]); // hidden, yet never let go with a message to send
     expect(youOf(pane("a"))).toEqual([`${T.you}q1`, `${T.you}next question`]); // the history first, your message after it
     expect(youOf(pane("b"))).toEqual([]);
+  });
+
+  test("leaving a new chat that still starts keeps its waiting message: it goes to that chat once, when ready", async () => {
+    const { hub, pane, boxOf, rowOf, newRow } = await starting();
+    await send(boxOf(), "do not lose me");
+    await click(rowOf("Old A"));
+    expect(youOf(pane("a"))).toEqual([]);
+    await hub.resolve("chat_new"); // ready while hidden
+    expect(sends(hub)).toEqual([{ text: "do not lose me", chat: "made-1" }]);
+    expect(hub.count("chat_release")).toBe(0);
+    await click(newRow());
+    expect(youOf(pane("made-1"))).toEqual([`${T.you}do not lose me`]);
+    expect(sends(hub)).toHaveLength(1);
+  });
+
+  test("leaving a new chat whose start then fails keeps the text: New chat goes back to it", async () => {
+    const { hub, pane, boxOf, rowOf, newRow } = await starting();
+    await send(boxOf(), "still here");
+    await click(rowOf("Old A"));
+    await hub.reject("chat_new", undefined, "not_installed");
+    await click(newRow());
+    expect(boxOf().value).toBe("still here");
+    expect(youOf(pane())).toEqual([]);
+    expect(sends(hub)).toEqual([]);
   });
 
   test("a chat that could not open gives the message back and sends nothing", async () => {
@@ -127,5 +152,82 @@ describe("type while Codex starts", () => {
     expect(onQuiet).not.toHaveBeenCalledWith(true); // a waiting message is never dropped with an idle chat
     await hub.resolve("chat_start", undefined, { chat: "c", loaded: false, turns: [], lastTurn: 0 });
     expect(sends(hub)).toEqual([{ text: "x", chat: undefined }]);
+    expect(onQuiet).not.toHaveBeenCalledWith(true); // nor in the moment between ready and the send
+  });
+});
+
+// #129: the chat is ready before the sign-in check ends
+async function sentWhileStarting() {
+  const hub = fakeHub();
+  const host = await mountShell(hub);
+  await hub.resolve("chat_list", undefined, { chats: [], next: null });
+  const d = dom(host);
+  await send(d.boxOf(), "hello");
+  expect(hub.count("chat_send")).toBe(0);
+  await hub.resolve("chat_new"); // ready; the account check is still running
+  expect(hub.has("chat_check_account")).toBe(true);
+  expect(hub.count("chat_send")).toBe(1);
+  return { hub, ...d };
+}
+
+describe("send while starting, ready before the sign-in check", () => {
+  test("signed in: the message goes once and shows once", async () => {
+    const { hub, pane } = await sentWhileStarting();
+    await hub.resolve("chat_check_account");
+    await hub.resolve("chat_send", "made-1");
+    expect(youOf(pane())).toEqual([`${T.you}hello`]);
+    expect(hub.count("chat_send")).toBe(1);
+  });
+
+  test.each(["account first", "send first"])("signed out (%s): login card, text back in the box, not sent again after Try again", async (order) => {
+    const { hub, pane, boxOf } = await sentWhileStarting();
+    if (order === "account first") await hub.reject("chat_check_account", undefined, "not_signed_in");
+    await hub.reject("chat_send", "made-1", "not_signed_in");
+    if (order === "send first") await hub.reject("chat_check_account", undefined, "not_signed_in");
+    expect(pane()!.querySelector(".err code")!.textContent).toBe("codex login");
+    expect(youOf(pane())).toEqual([]);
+    expect(boxOf().value).toBe("hello");
+    await click(pane()!.querySelector(".err button"));
+    await hub.resolve("chat_open", "made-1");
+    await hub.resolve("chat_check_account");
+    expect(hub.count("chat_send")).toBe(1);
+    expect(boxOf().value).toBe("hello");
+  });
+
+  test.each(["account first", "send first"])("Stop before the check ends (%s): login card, text back once", async (order) => {
+    const { hub, pane, boxOf } = await sentWhileStarting();
+    await click(pane()!.querySelector("button.stop"));
+    if (order === "account first") await hub.reject("chat_check_account", undefined, "not_signed_in");
+    await hub.reject("chat_send", "made-1", "not_sent");
+    if (order === "send first") await hub.reject("chat_check_account", undefined, "not_signed_in");
+    expect(pane()!.querySelector(".err code")!.textContent).toBe("codex login");
+    expect(boxOf().value).toBe("hello");
+    expect(hub.count("chat_send")).toBe(1);
+  });
+
+  test("a saved chat that was opening: same path, signed out gives the text back after its history", async () => {
+    const { hub, pane, boxOf, rowOf } = await shell([row("a", 0, "Old A")]);
+    await hub.resolve("chat_check_account");
+    await click(rowOf("Old A"));
+    await send(boxOf("a"), "next");
+    await hub.resolve("chat_open", "a", { chat: "a", loaded: false, turns: [{ status: "completed", items: [{ kind: "user", text: "q1" }] }], lastTurn: 1 });
+    expect(hub.count("chat_send")).toBe(1);
+    await hub.reject("chat_check_account", "a", "not_signed_in");
+    await hub.reject("chat_send", "a", "not_signed_in");
+    expect(youOf(pane("a"))).toEqual([`${T.you}q1`]);
+    expect(boxOf("a").value).toBe("next");
+  });
+
+  test("signed out while you are in another chat: the text waits in the new chat, sent only once", async () => {
+    const { hub, pane, boxOf, rowOf, newRow } = await starting();
+    await send(boxOf(), "hello");
+    await click(rowOf("Old A"));
+    await hub.resolve("chat_new");
+    await hub.reject("chat_check_account", "made-1", "not_signed_in");
+    await hub.reject("chat_send", "made-1", "not_signed_in");
+    await click(newRow());
+    expect(boxOf().value).toBe("hello");
+    expect(youOf(pane())).toEqual([]);
+    expect(hub.count("chat_send")).toBe(1);
   });
 });

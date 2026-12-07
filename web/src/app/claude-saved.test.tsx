@@ -263,6 +263,19 @@ describe("when a send does not work", () => {
     expect(sends(w.hub)).toEqual([{ text: "my question", chat: "c" }, { text: "my question", chat: "c" }]);
   });
 
+  test("Cancel while the sign-in is still getting Claude ready opens no browser; the message stays", async () => {
+    const w = await sent();
+    await w.hub.reject("chat_send", "c", "claude_not_ready");
+    const pane = w.pane("c")!;
+    await click(pane.querySelector("[data-sign-in] .act"));
+    await click(pane.querySelector("[data-sign-in] .act.quiet"));
+    await w.hub.resolve("claude_download", undefined, "signed_out");
+    expect(w.hub.count("claude_sign_in")).toBe(0);
+    expect(pane.querySelector("[data-sign-in]")).toBeNull();
+    expect(w.boxOf("c").value).toBe("my question");
+    expect(w.boxOf("c").disabled).toBe(false);
+  });
+
   test("a chat with its sign-in card up is not let go, and keeps the message while you are elsewhere", async () => {
     const w = await restart([claude("c", 1, "Claude chat"), row("a", 2, "A")]);
     await open(w, "c", "Claude chat");

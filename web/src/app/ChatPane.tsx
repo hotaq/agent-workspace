@@ -1079,6 +1079,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       // downloading it again is a no-op when it is there
       if (login && opening !== undefined) await api.invoke("claude_download");
       if (unmounted.current) return;
+      // Cancel pressed while it downloaded (Rust had no sign-in to cancel yet): no browser
+      if ((claudeSetup.current as string) === "canceling") return showSignIn(null);
       const status = await api.invoke<ClaudeStatus>(command);
       if (unmounted.current) return;
       setClaudeStatus(status);

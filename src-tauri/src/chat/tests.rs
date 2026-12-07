@@ -2669,3 +2669,15 @@ fn a_full_index_refuses_a_new_folder_chat_plainly_and_keeps_every_chat() {
     index.remove(&before[1].chat).unwrap();
     assert!(t.call("chat_new", json!({ "folder": t.project() })).is_ok());
 }
+
+#[test]
+fn claude_new_chat_rejects_unknown_models_and_folders_before_starting_a_provider() {
+    let app = TestApp::new("/nonexistent-codex");
+    for (body, expected) in [
+        (json!({"engine":"claude","model":"unsupported"}), "bad_model"),
+        (json!({"engine":"claude","model":"claude-haiku-5-5","folder":"/tmp"}), "claude_text_only"),
+    ] {
+        let error = invoke(&app.webview, "chat_new", body).unwrap_err();
+        assert_eq!(error["kind"], expected);
+    }
+}

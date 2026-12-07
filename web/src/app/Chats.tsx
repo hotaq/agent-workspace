@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { flushSync } from "react-dom";
 import { ChatPane, type Phase } from "./ChatPane.tsx";
 import { ManagedChatRow, archivedChats, type EditChat } from "../features/chats/ManageChat.tsx";
-import { Chevron, Glyph } from "../ui/icons.tsx";
+import { Chevron, EngineIcon, Glyph } from "../ui/icons.tsx";
 import { MemoryPage, orderedMemoryApi } from "../features/memory/MemoryPage.tsx";
 import { DRAG } from "./titlebar.ts";
 import { focusWithDeferredRing } from "../ui/focus.ts";
@@ -63,6 +63,9 @@ type Pane = {
    *  it. Before that it shows as a temporary row, and the cap never drops it: Codex could not open it again
    *  (Security, #53 final round) */
   saved: boolean;
+  claude?: boolean;
+  /** An empty pane is choosing Claude or showing the Claude sign-in card. */
+  claudeSetup?: boolean;
   /** A replacement opened by a list action must leave focus in the list. */
   keepListFocus?: boolean;
   /** When it was last opened, for the cap */
@@ -74,7 +77,7 @@ type Ending = { kind: "done" | "error"; seq: number };
  * The Api one pane sees. `chat_start` makes the chat (`chat_new`) or opens it (`chat_open`); every other command
  * gets `chat`; pieces of other chats are dropped. `chat_close` is the window's, not a pane's (see App).
  */
-export function scopedApi(api: Api, pane: { chat: string | null; folder?: string | null }, made: (chat: string, old?: string | null) => void): Api {
+export function scopedApi(api: Api, pane: { chat: string | null; folder?: string | null }, made: (chat: string, old?: string | null, claude?: boolean) => void): Api {
   /** S10 `pane.folder`: unset: the last folder (Rust picks it, if it still passes); null: text only; else that folder */
   const newArgs = () => (pane.folder === undefined ? { last: true } : pane.folder === null ? undefined : { folder: pane.folder });
   return {
@@ -86,6 +89,16 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
           pane.chat = r.chat;
           made(r.chat);
           return { chat: r.chat, loaded: false, turns: [], lastTurn: 0, folder: r.folder } as T;
+        });
+      }
+      if (cmd.startsWith("claude_")) return api.invoke<T>(cmd, args);
+      if (cmd === "chat_new_claude") {
+        return api.invoke<{ chat: string }>("chat_new", { engine: "claude", model: args?.model }).then((r) => {
+          const old = pane.chat;
+          pane.chat = r.chat;
+          pane.folder = null;
+          made(r.chat, old, true);
+          return r as T;
         });
       }
       if (cmd === "chat_refolder") {
@@ -116,11 +129,11 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
 /** One pane: its scoped Api lives as long as it does */
 /** `behind`: the drawer is open over this pane: it is inert (no focus, no clicks, hidden from screen readers) until the
  *  drawer closes (Engineering Lead, S9) */
-function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, onMemory }: { api: Api; pane: Pane; active: boolean; behind: boolean; released: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string) => void }) {
-  const [scoped] = useState(() => scopedApi(api, { chat: pane.chat }, (chat, old) => made(pane.key, chat, old ?? null)));
+function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, onMemory, allowClaude }: { allowClaude: boolean; api: Api; pane: Pane; active: boolean; behind: boolean; released: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null, claude?: boolean) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string) => void }) {
+  const [scoped] = useState(() => scopedApi(api, { chat: pane.chat, folder: pane.folder }, (chat, old, claude) => made(pane.key, chat, old ?? null, claude)));
   return (
     <section className="pane" hidden={!active} inert={behind || undefined} data-chat={pane.chat ?? undefined}>
-      <ChatPane api={scoped} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} onMemory={onMemory} keepListFocus={pane.keepListFocus} released={released} />
+      <ChatPane api={scoped} allowClaude={allowClaude} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} onMemory={onMemory} keepListFocus={pane.keepListFocus} released={released} />
     </section>
   );
 }
@@ -128,7 +141,7 @@ function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, o
 const nowSec = () => Math.floor(Date.now() / 1000);
 
 /** `maxPanes`: the cap (tests use a smaller one) */
-export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number }) {
+export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: Api; maxPanes?: number; allowClaude?: boolean }) {
   const [rows, setRows] = useState<ChatRow[]>([]);
   const [archives, setArchives] = useState<ChatRow[]>([]);
   const [archiveView, setArchiveView] = useState(false);
@@ -339,7 +352,9 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     let list = panesRef.current;
     // one new chat Codex has not saved at a time (S9, Engineering Lead): ✎ or ⌘N goes back to it, as its row does
     const unsaved = list.find((p) => !p.saved && p.opening === undefined);
-    if (chat === null && unsaved && unsaved.key === open) {
+    const resetClaude = chat === null && unsaved && !unsaved.sent && (unsaved.claude || unsaved.claudeSetup);
+    const target = chat === null ? (resetClaude ? undefined : unsaved) : list.find((p) => p.chat === chat);
+    if (chat === null && target?.key === open) {
       // picking the open chat's row closes the drawer and changes nothing else; focus goes to its box, never to the
       // page (a mouse press on a row moves focus off the box in WebKit; Tester, #61)
       closeDrawerNow();
@@ -349,7 +364,6 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     const now = performance.now() + list.length; // strictly later than any earlier use
     // an unsent new chat goes away when you leave it (Codex never saved it)
     const leaving = list.find((p) => p.key === open);
-    const target = chat === null ? unsaved : list.find((p) => p.chat === chat);
     if (leaving && leaving !== target && !leaving.sent && leaving.opening === undefined && phases[leaving.key] !== "working") {
       list = list.filter((p) => p !== leaving);
       drop(leaving);
@@ -360,7 +374,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
       list = list.map((p) => (p === target ? { ...p, used: now, keepListFocus: keepDrawer } : p));
     } else {
       key = chat ?? `new-${++newCount.current}`;
-      const pane: Pane = { key, chat, opening: chat === null ? undefined : (title ?? ""), draft: chat === null ? "" : (drafts.current.get(chat) ?? ""), sent: false, saved: chat !== null, used: now, keepListFocus: keepDrawer };
+      const pane: Pane = { key, chat, opening: chat === null ? undefined : (title ?? ""), folder: resetClaude ? null : undefined, draft: chat === null ? "" : (drafts.current.get(chat) ?? ""), sent: false, saved: chat !== null, used: now, keepListFocus: keepDrawer };
       list = [...list, pane];
       if (chat !== null) chatOfKey.current.set(key, chat);
       list = trim(list, key);
@@ -488,7 +502,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   /** The cap: while more than MAX_PANES, drop the least recently opened quiet chat that is not `keep` */
   const trim = (list: Pane[], keep: string | null) => {
     while (list.length > maxPanes) {
-      const old = list.filter((p) => p.key !== keep && p.saved && quiet[p.key] === true).sort((a, b) => a.used - b.used)[0];
+      const old = list.filter((p) => p.key !== keep && p.saved && !p.claude && quiet[p.key] === true).sort((a, b) => a.used - b.used)[0];
       if (!old) break; // every other chat still has work or text in flight: it goes once one is quiet
       list = list.filter((p) => p !== old);
       drop(old);
@@ -504,7 +518,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   // Unloading (story: "a chat is closed in Codex when it is idle and not open"): a hidden chat that is idle is
   // released once; the screen keeps its turns and box text, and its next send opens it in Codex again. Its pane is told
   // (`released`): its suggestion cards close, as Rust drops them (S11)
-  const letGo = (p: Pane) => p.key !== open && idle[p.key] === true && p.chat !== null;
+  const letGo = (p: Pane) => !p.claude && p.key !== open && idle[p.key] === true && p.chat !== null;
   useEffect(() => {
     for (const p of panes) {
       const off = letGo(p);
@@ -641,6 +655,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
   const hooksFor = (key: string) => ({
     onPhase: (p: Phase) => setPhases((ps) => ({ ...ps, [key]: p })),
     onFolder: (folder: string | null) => setPane(key, { folder }),
+    onClaudeSetup: (claudeSetup: boolean) => setPane(key, { claudeSetup }),
     onQuiet: (q: boolean) => setQuiet((qs) => ({ ...qs, [key]: q })),
     onIdle: (q: boolean) => setIdle((qs) => ({ ...qs, [key]: q })),
     onStopping: (q: boolean) => setHalting((qs) => ({ ...qs, [key]: q })),
@@ -664,6 +679,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
       if (!pane || pane.chat === null || pane.saved) return;
       const chat = pane.chat;
       const title = titleOf(sentText.current.get(key) ?? "");
+      if (pane.claude && !title) return;
       sentText.current.delete(key);
       setPane(key, { saved: true });
       setRows((rs) => (rs.some((r) => r.chat === chat) ? touch(rs, chat) : [{ chat, title, createdAt: nowSec(), updatedAt: nowSec() }, ...rs]));
@@ -686,7 +702,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     setPanes((ps) => ps.map((p) => (p.key === key ? { ...p, ...change } : p)));
   };
   /** Codex made the pane's chat. `old`: the chat it replaces (S10, a new chat moved to another folder) */
-  const made = (key: string, chat: string, old: string | null = null) => {
+  const made = (key: string, chat: string, old: string | null = null, claude?: boolean) => {
     const prev = chatOfKey.current.get(key);
     chatOfKey.current.set(key, chat);
     if (gone.current.has(key)) {
@@ -698,7 +714,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
     }
     // the old chat goes (only a new chat with nothing sent moves, while open: leaving it drops it, so it is gone above)
     if (old !== null && old !== chat) api.invoke("chat_release", { chat: old }).catch(() => {});
-    setPane(key, { chat });
+    setPane(key, { chat, claude });
   };
 
   // Drawing
@@ -836,6 +852,14 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
                   const pane = paneByChat.get(r.chat);
                   const working = pane ? phases[pane.key] === "working" : false;
                   const mark = markOf(r.chat);
+                  if (pane?.claude) return (
+                    <li key={r.chat}>
+                      <button className="row" type="button" aria-current={!memory && r.chat === openId ? "true" : undefined} onClick={() => show(r.chat, r.title)}>
+                        <EngineIcon engine="claude" name={T.engine.claude} />
+                        <span className="title">{r.title}</span><RowEnd state={working ? (halting[pane.key] ? "stopping" : "working") : mark} />
+                      </button>
+                    </li>
+                  );
                   return (
                     <ManagedChatRow key={`${archiveView}-${r.chat}`} row={r} archived={archiveView} selected={!memory && !archiveView && r.chat === openId}
                       busy={working} open={() => show(r.chat, r.title)} edit={(action) => editChat(r, action, archiveView)}
@@ -898,7 +922,7 @@ export function App({ api, maxPanes = MAX_PANES }: { api: Api; maxPanes?: number
         </nav>
       )}
       {panes.map((p) => (
-        <PaneHost key={p.key} api={api} pane={p} active={!memory && p.key === open} behind={narrow && listShown} released={letGo(p)} toolbar={!memory && p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
+        <PaneHost allowClaude={allowClaude} key={p.key} api={api} pane={p} active={!memory && p.key === open} behind={narrow && listShown} released={letGo(p)} toolbar={!memory && p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
       ))}
       {memory && <MemoryPage key={memory.folder ?? ""} api={memoryApi} folder={memory.folder}
         toolbar={toolbar} behind={narrow && listShown} onClose={closeMemory} />}

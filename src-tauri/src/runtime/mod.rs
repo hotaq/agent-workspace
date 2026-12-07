@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(any(target_os = "macos", test))]
 mod sandbox;
+mod login;
+pub use login::{LoginControl, LoginError, login};
 #[cfg(test)]
 mod tests;
 
@@ -394,7 +396,7 @@ fn auth_status_with_verifier(
             ));
         }
         let env_home = std::env::var_os("HOME").map(PathBuf::from);
-        let profile = sandbox::profile(
+        let mut profile = sandbox::profile(
             &home,
             data,
             &config,
@@ -402,6 +404,8 @@ fn auth_status_with_verifier(
             &temp.0,
             env_home.as_deref(),
         )?;
+        let helper = CredentialHelper::new(data)?;
+        helper.allow_in(&mut profile)?;
         if !matches()? {
             return Err(invalid("runtime changed before spawn"));
         }
@@ -412,6 +416,7 @@ fn auth_status_with_verifier(
             .args(["auth", "status", "--json"])
             .env_clear()
             .env("CLAUDE_CONFIG_DIR", &config)
+            .env("DISABLE_AUTOUPDATER", "1")
             .current_dir(&config)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -421,7 +426,10 @@ fn auth_status_with_verifier(
                 command.env(key, value);
             }
         }
-        command.env("TMPDIR", &temp.0).env("HOME", &home);
+        command
+            .env("TMPDIR", &temp.0)
+            .env("HOME", &home)
+            .env("PATH", &helper.dir.0);
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -532,11 +540,55 @@ fn process_temp(account: &Path) -> io::Result<ProcessTemp> {
     Err(invalid("cannot create process temp"))
 }
 
+#[cfg(target_os = "macos")]
+struct CredentialHelper {
+    dir: ProcessTemp,
+}
+
+#[cfg(target_os = "macos")]
+impl CredentialHelper {
+    // Claude falls back to its account-local credentials file only after a Keychain miss.
+    const SCRIPT: &[u8] = b"#!/bin/dash\ncase \"$1\" in find-generic-password) exit 44 ;; *) exit 1 ;; esac\n";
+
+    fn new(data: &Path) -> io::Result<Self> {
+        use std::io::Write;
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = private_dir(data, "helpers")?.canonicalize()?;
+        if root.as_os_str().as_bytes().contains(&b':') {
+            return Err(invalid("unsafe credential helper PATH"));
+        }
+        let dir = process_temp(&root)?;
+        let mut script = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o500)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(dir.0.join("security"))?;
+        script.write_all(Self::SCRIPT)?;
+        Ok(Self { dir })
+    }
+
+    fn allow_in(&self, profile: &mut String) -> io::Result<()> {
+        let path = self.dir.0.join("security");
+        let file = login::private_file(&path, 0o7777, 0o500)?
+            .ok_or_else(|| invalid("missing credential helper"))?;
+        let mut script = Vec::new();
+        file.take(Self::SCRIPT.len() as u64 + 1)
+            .read_to_end(&mut script)?;
+        if script != Self::SCRIPT {
+            return Err(invalid("unexpected credential helper contents"));
+        }
+        sandbox::allow_shell_helper(profile, &path)
+    }
+}
+
 /// An isolated, verified runtime process and its private working directory.
 #[cfg(target_os = "macos")]
 pub(crate) struct TextProcess {
     child: Option<std::process::Child>,
     _temp: ProcessTemp,
+    _helper: CredentialHelper,
 }
 
 #[cfg(target_os = "macos")]
@@ -622,7 +674,7 @@ fn spawn_text_with(
         verify_signature(&canonical, std::time::Instant::now() + std::time::Duration::from_secs(10))?;
     }
     let env_home = std::env::var_os("HOME").map(PathBuf::from);
-    let profile = sandbox::profile(
+    let mut profile = sandbox::profile(
         &home,
         data,
         &config,
@@ -630,6 +682,8 @@ fn spawn_text_with(
         &temp.0,
         env_home.as_deref(),
     )?;
+    let helper = CredentialHelper::new(data)?;
+    helper.allow_in(&mut profile)?;
     if !matches()? {
         return Err(invalid("runtime changed before spawn"));
     }
@@ -640,6 +694,9 @@ fn spawn_text_with(
         .args(args)
         .env_clear()
         .env("CLAUDE_CONFIG_DIR", &config)
+        .env("DISABLE_AUTOUPDATER", "1")
+        .env("CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS", "1")
+        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
         .current_dir(&temp.0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -650,10 +707,14 @@ fn spawn_text_with(
             command.env(key, value);
         }
     }
-    command.env("TMPDIR", &temp.0).env("HOME", &home);
+    command
+        .env("TMPDIR", &temp.0)
+        .env("HOME", &home)
+        .env("PATH", &helper.dir.0);
     let child = command.spawn()?;
     Ok(TextProcess {
         child: Some(child),
         _temp: temp,
+        _helper: helper,
     })
 }

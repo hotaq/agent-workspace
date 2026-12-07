@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 static PROCESSES: AtomicUsize = AtomicUsize::new(0);
-const IDLE: Duration = Duration::from_secs(15 * 60);
+const IDLE: Duration = Duration::from_secs(60 * 60);
 
 struct Permit;
 impl Permit {
@@ -297,7 +297,7 @@ impl Session for ClaudeSession {
         text: &str,
         on_event: &mut dyn FnMut(Event),
     ) -> Result<Vec<String>, CodexError> {
-        let deadline = turn.claude_deadline(&self.turns)?;
+        let deadline = turn.claude_deadline(&self.turns, || self.stopped.store(false, Ordering::SeqCst))?;
         {
             let _last = self.last.lock().unwrap();
             if self.closed.load(Ordering::SeqCst) {
@@ -375,9 +375,10 @@ impl Session for ClaudeSession {
         Err(unsupported())
     }
     fn stop(&self) {
-        if self.running() || self.turns.phase() != crate::codex::Phase::Idle {
-            self.stopped.store(true, Ordering::SeqCst);
-        }
+        self.stop_at(None);
+    }
+    fn stop_at(&self, label: Option<u64>) {
+        self.turns.claude_stop(label, || self.stopped.store(true, Ordering::SeqCst));
     }
     fn close(&self) {
         if !self.closed.swap(true, Ordering::SeqCst) {
@@ -420,6 +421,58 @@ mod tests {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    #[ignore = "uses the owner-authorized Thoth smoke account and sends four messages to Claude"]
+    fn live_haiku_remembers_context_and_keeps_the_session_after_stop() {
+        let data = std::env::var_os("THOTH_CLAUDE_SMOKE_DATA")
+            .map(PathBuf::from)
+            .expect("set THOTH_CLAUDE_SMOKE_DATA to the signed-in smoke app data");
+        assert_eq!(
+            data.file_name().and_then(|name| name.to_str()),
+            Some("dev.hotaq.agentworkspace.claudesmoke")
+        );
+        assert!(crate::runtime::auth_status(&data, "default").unwrap().logged_in);
+        let timeout = Duration::from_secs(35);
+        let engine = ClaudeEngine::new(data, "default".into(), "claude-haiku-5-5".into());
+        let session = engine.new_chat_in(Arc::default(), timeout, "").unwrap();
+        let ask = |turn, text| {
+            session
+                .send_turn_dyn(turn, text, timeout, &mut |_| {})
+                .unwrap_or_else(|error| panic!("turn {turn}: {error:?}"))
+        };
+
+        let stop_turn = if std::env::var_os("THOTH_CLAUDE_SMOKE_STOP_ONLY").is_some() {
+            1
+        } else {
+            assert!(ask(1, "Remember the word windmill-47 for this chat. Reply only OK.")
+                .join("")
+                .contains("OK"));
+            assert!(ask(2, "What word did I ask you to remember? Reply only with that word.")
+                .join("")
+                .contains("windmill-47"));
+            3
+        };
+
+        let mut streamed = false;
+        let stopped = session.send_turn_dyn(
+            stop_turn,
+            "Write the numbers from 1 to 2000, one number per line, without commentary.",
+            timeout,
+            &mut |_| {
+                if !streamed {
+                    streamed = true;
+                    session.stop_at(Some(stop_turn));
+                }
+            },
+        );
+        assert!(streamed, "no response arrived before Stop");
+        assert_eq!(stopped.unwrap_err(), CodexError::Stopped);
+        assert!(session.alive());
+        assert!(ask(stop_turn + 1, "Reply only with PONG.").join("").contains("PONG"));
+        session.close();
+    }
 
     fn fake_session(mode: &str, idle: Duration) -> Arc<ClaudeSession> {
         let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();

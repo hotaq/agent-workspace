@@ -10,7 +10,60 @@ def emit(value):
     print(json.dumps(value), flush=True)
 
 def init(tools=()):
-    emit({"type": "system", "subtype": "init", "session_id": "01234567-89ab-cdef-0123-456789abcdef", "model": "model-a", "cwd": os.environ["FAKE_CWD"], "tools": list(tools), "mcp_servers": [], "plugins": [], "agents": []})
+    emit({
+        "type": "system",
+        "subtype": "init",
+        "session_id": os.environ.get("FAKE_SESSION_ID", "01234567-89ab-cdef-0123-456789abcdef"),
+        "model": os.environ.get("FAKE_MODEL", "model-a"),
+        "cwd": os.environ["FAKE_CWD"],
+        "tools": list(tools),
+        "mcp_servers": [],
+        "plugins": [],
+        "agents": [],
+    })
+
+def append_session(record):
+    path = os.environ.get("FAKE_SESSION_FILE")
+    if not path:
+        return
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
+        f.write(json.dumps(record) + "\n")
+        f.flush()
+
+if mode == "saved-session":
+    os.umask(0o077)
+    init_delay = float(os.environ.get("FAKE_INIT_DELAY_SECS", "0"))
+    if init_delay > 0:
+        time.sleep(init_delay)
+    if not sys.stdin.readline():
+        sys.exit(1)
+    emit({"type": "control_response", "response": {"request_id": "init", "subtype": "success"}})
+    model = os.environ.get("FAKE_MODEL", "claude-haiku-5-5")
+    resumed = os.environ.get("FAKE_RESUME") == "1"
+    for turn, raw in enumerate(sys.stdin, start=1):
+        msg = json.loads(raw)
+        text = msg.get("message", {}).get("content", "")
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        append_session({"type": "user", "timestamp": ts, "message": {"role": "user", "content": text}})
+        append_session({"type": "api-request", "timestamp": ts, "params": {"model": model}})
+        if turn == 1:
+            init()
+        reply = f"{'resumed' if resumed else 'new'}:{text}"
+        emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": reply}}})
+        hold = os.environ.get("FAKE_HOLD_FILE")
+        if hold:
+            deadline = time.time() + 10
+            while os.path.exists(hold) and time.time() < deadline:
+                time.sleep(0.02)
+        append_session({
+            "type": "assistant",
+            "timestamp": ts,
+            "message": {"role": "assistant", "model": model, "content": [{"type": "text", "text": reply}]},
+        })
+        emit({"type": "result", "is_error": False, "result": reply})
+    sys.exit(0)
 
 if not sys.stdin.readline():
     sys.exit(1)

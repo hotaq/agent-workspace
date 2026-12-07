@@ -60,6 +60,8 @@ impl Chats {
             engine: EngineId::Codex,
             thread: Mutex::new(chat.clone()),
             conv: Mutex::new(Some((conv.clone(), since))),
+            claude: None,
+            claude_loaded: std::sync::atomic::AtomicBool::new(false),
             turn,
             turns: AtomicU64::new(0),
             folder: Some((real.clone(), approvals)),
@@ -170,6 +172,8 @@ impl Chats {
             turns: vec![],
             last_turn: entry.turns.load(Ordering::SeqCst),
             folder: entry.folder.as_ref().map(|(f, _)| f.to_string_lossy().into_owned()),
+            engine: None,
+            model: None,
         };
         let lock = self.open_lock(chat);
         let _one = lock.lock().unwrap();
@@ -202,13 +206,13 @@ impl Chats {
             }
             None => {
                 let approvals = self.approvals_for(chat, emit);
-                let entry = Entry { engine: EngineId::Codex, thread: Mutex::new(chat.to_owned()), conv: Mutex::new(Some((conv, since))), turn, turns: AtomicU64::new(0), folder: Some((folder, approvals)), suggestions: Mutex::default(), pick: Mutex::default() };
+                let entry = Entry { engine: EngineId::Codex, thread: Mutex::new(chat.to_owned()), conv: Mutex::new(Some((conv, since))), claude: None, claude_loaded: std::sync::atomic::AtomicBool::new(false), turn, turns: AtomicU64::new(0), folder: Some((folder, approvals)), suggestions: Mutex::default(), pick: Mutex::default() };
                 self.restore_pick(chat, &entry);
                 map.insert(chat.to_owned(), Arc::new(entry));
                 0
             }
         };
-        Ok(Opened { chat: chat.to_owned(), loaded: false, turns, last_turn, folder: Some(shown) })
+        Ok(Opened { chat: chat.to_owned(), loaded: false, turns, last_turn, folder: Some(shown), engine: None, model: None })
     }
 
     /// The folder picked in the dialog, if it passes rule 3: its real path (`None`: nothing picked)
@@ -259,8 +263,14 @@ impl Chats {
             return Err(CodexError::Closed);
         }
         let entry = self.entry(&key);
-        if entry.as_ref().is_some_and(|e| e.engine == EngineId::Claude) {
-            return Err(CodexError::NotOurs);
+        let indexed_claude = self
+            .index
+            .get(&key)
+            .ok()
+            .flatten()
+            .filter(|e| e.engine == EngineId::Claude && e.folder.is_none());
+        if entry.as_ref().is_some_and(|e| e.engine == EngineId::Claude) || indexed_claude.is_some() {
+            return self.manage_claude(&key, entry, indexed_claude, action);
         }
         let change = entry.as_ref().map(|e| e.turn.change()).transpose()?;
         if entry.as_ref().is_some_and(|e| *e.thread.lock().unwrap() != thread) {
@@ -405,6 +415,13 @@ impl Chats {
                 c.chat = key.clone();
             }
         }
+        if !archived && cursor.is_none() {
+            let claude = self.claude_list_rows();
+            if !claude.is_empty() {
+                list.extend(claude);
+                list.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
+            }
+        }
         Ok(ChatPage { chats: list, next })
     }
 
@@ -412,7 +429,10 @@ impl Chats {
     /// in for); a second one waits and then finds it open.
     pub(super) fn open(&self, chat: &str, since: u64) -> Result<Opened, ErrorPayload> {
         let key = self.key_of(chat);
-        let loaded = |entry: &Entry| Opened { chat: key.clone(), loaded: true, turns: vec![], last_turn: entry.turns.load(Ordering::SeqCst), folder: None };
+        if self.is_claude_chat(&key) {
+            return self.open_claude(&key, since);
+        }
+        let loaded = |entry: &Entry| Opened { chat: key.clone(), loaded: true, turns: vec![], last_turn: entry.turns.load(Ordering::SeqCst), folder: None, engine: None, model: None };
         let open_in = |entry: &Entry| entry.live_since(since).map_err(|e| ErrorPayload::from(&e).in_chat(&key)).map(|c| c.is_some());
         let thread = self.entry(&key).map_or_else(|| key.clone(), |e| e.thread.lock().unwrap().clone());
         let lock = self.open_lock(&thread);
@@ -421,9 +441,6 @@ impl Chats {
             && open_in(&entry)?
         {
             return Ok(loaded(&entry)); // opened while this waited
-        }
-        if self.entry(&key).is_some_and(|entry| entry.engine == EngineId::Claude) {
-            return Err(ErrorPayload::from(&CodexError::ContextLost).in_chat(&key));
         }
         let hub = self.hub(since).map_err(|e| ErrorPayload::from(&e))?;
         let known = self.entry(&key).map(|e| e.turn.clone());
@@ -446,6 +463,6 @@ impl Chats {
                 0
             }
         };
-        Ok(Opened { chat: key, loaded: false, turns, last_turn, folder: None })
+        Ok(Opened { chat: key, loaded: false, turns, last_turn, folder: None, engine: None, model: None })
     }
 }

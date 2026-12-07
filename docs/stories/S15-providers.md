@@ -49,3 +49,10 @@ The initial `initialize` control request succeeded with `--setting-sources ''`; 
 - [ ] Preserve existing Codex chats and approvals through the adapter/index changes. Unknown control requests fail closed; interrupted messages cannot be lost.
 - [ ] Folder access remains disabled for Claude until its sandbox and approval checks meet Security's rules; CLI Bash sandbox alone does not confine built-in file tools.
 - [ ] Review applicable Anthropic terms for the intended CLI-login integration before shipping; the probe is not a policy determination.
+
+## Saved Claude chats & current limits (2026-12-07)
+
+- **Persistence & resume:** Saved Claude text chats rely on the pinned CLI's session JSONL (`--session-id` on new chats, `--resume` on saved chats, never `--fork-session`) stored under a fixed, private (`0700`), empty, Seatbelt write-denied `cwd` (`<account>/cwd`) with child-only `umask(0o077)` and `cleanupPeriodDays: 36500` in `TEXT_SETTINGS`. The chat is added to `ChatIndex` (identity metadata only) immediately before its first message is sent.
+- **Lazy open & pool:** `chat_open` reads bounded user/assistant text history directly from the FD-verified JSONL without starting a process (works signed out) and accepts only the 3 pinned models (`claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`). The first `chat_send` (and sends after 60-minute idle close, `chat_release`, or LRU eviction) resumes via `--resume`. Up to 3 processes run concurrently; a 4th chat evicts the longest-idle non-answering session and refuses (`claude_max_chats`) only when all 3 are answering.
+- **Delete:** Stops/reaps any running session, unlinks only `<session_id>.jsonl` and exact `<session_id>.*` regular sidecars via verified dirfd (`unlinkat`, no symlinks, no `remove_dir_all`), and removes the index entry (missing files do not block deleting; non-`NotFound` failures keep the index entry).
+- **Current limits:** Rename, archive/unarchive, archived listing, folder chats, mid-turn steering, context ring/usage parity, and changing models mid-chat remain unavailable for Claude in this version. Non-macOS hosts remain unsupported for spawning the pinned Claude runtime.

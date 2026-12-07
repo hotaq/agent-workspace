@@ -1,14 +1,19 @@
 use super::*;
-use crate::engine::claude::ClaudeEngine;
+use crate::engine::claude::{self, ClaudeEngine, protocol, storage};
 use crate::runtime::LoginControl;
 
 const ACCOUNT: &str = "default";
-const MODELS: [&str; 3] = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
 
 #[derive(Default)]
 pub(super) struct Claude {
-    engines: Mutex<HashMap<&'static str, Arc<ClaudeEngine>>>,
+    engine: Mutex<Option<Arc<ClaudeEngine>>>,
     setup: Mutex<Setup>,
+    #[cfg(test)]
+    test_status: Mutex<Option<ClaudeStatus>>,
+    #[cfg(test)]
+    test_spawner: Mutex<Option<claude::TestSpawnFn>>,
+    #[cfg(test)]
+    test_idle: Mutex<Option<Duration>>,
 }
 
 #[derive(Default)]
@@ -18,7 +23,7 @@ struct Setup {
     signing_in: Option<Arc<LoginControl>>,
 }
 
-#[derive(Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ClaudeStatus {
     NotDownloaded,
@@ -39,7 +44,7 @@ impl Claude {
         if let Some(cancel) = self.setup.lock().unwrap().signing_in.as_ref() {
             cancel.cancel();
         }
-        for (_, engine) in self.engines.lock().unwrap().drain() {
+        if let Some(engine) = self.engine.lock().unwrap().take() {
             engine.close();
         }
     }
@@ -50,7 +55,80 @@ impl Chats {
         self.folder.parent().expect("app data directory")
     }
 
+    #[cfg(test)]
+    pub(super) fn set_claude_test(
+        &self,
+        status: ClaudeStatus,
+        idle: Duration,
+        spawner: claude::TestSpawnFn,
+    ) {
+        *self.claude.test_status.lock().unwrap() = Some(status);
+        *self.claude.test_idle.lock().unwrap() = Some(idle);
+        *self.claude.test_spawner.lock().unwrap() = Some(spawner);
+        self.claude.engine.lock().unwrap().take();
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_claude_test_status(&self, status: ClaudeStatus) {
+        *self.claude.test_status.lock().unwrap() = Some(status);
+    }
+
+    #[cfg(test)]
+    pub(super) fn claude_live_processes(&self) -> usize {
+        self.claude
+            .engine
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or(0, |e| e.live_process_count())
+    }
+
+    fn claude_engine(&self, since: u64) -> Result<Arc<ClaudeEngine>, CodexError> {
+        let mut slot = self.claude.engine.lock().unwrap();
+        if self.epoch() != since {
+            return Err(CodexError::Closed);
+        }
+        if let Some(engine) = slot.as_ref()
+            && engine.alive()
+        {
+            return Ok(Arc::clone(engine));
+        }
+        #[cfg(test)]
+        let engine = if let Some(spawner) = self.claude.test_spawner.lock().unwrap().clone() {
+            let idle = self
+                .claude
+                .test_idle
+                .lock()
+                .unwrap()
+                .unwrap_or(Duration::from_secs(60 * 60));
+            Arc::new(ClaudeEngine::with_test_spawner(
+                self.claude_data().to_owned(),
+                ACCOUNT.into(),
+                idle,
+                spawner,
+            ))
+        } else {
+            Arc::new(ClaudeEngine::new(
+                self.claude_data().to_owned(),
+                ACCOUNT.into(),
+                protocol::MODELS[2].into(),
+            ))
+        };
+        #[cfg(not(test))]
+        let engine = Arc::new(ClaudeEngine::new(
+            self.claude_data().to_owned(),
+            ACCOUNT.into(),
+            protocol::MODELS[2].into(),
+        ));
+        *slot = Some(Arc::clone(&engine));
+        Ok(engine)
+    }
+
     fn claude_status(&self) -> ClaudeStatus {
+        #[cfg(test)]
+        if let Some(status) = *self.claude.test_status.lock().unwrap() {
+            return status;
+        }
         if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             return ClaudeStatus::Unsupported;
         }
@@ -68,64 +146,323 @@ impl Chats {
         }
     }
 
+    /// True if `chat` is a live or indexed Claude text chat.
+    pub(super) fn is_claude_chat(&self, chat: &str) -> bool {
+        if self.entry(chat).is_some_and(|e| e.engine == EngineId::Claude) {
+            return true;
+        }
+        codex::valid_id(chat)
+            && self
+                .index
+                .get(chat)
+                .ok()
+                .flatten()
+                .is_some_and(|e| e.engine == EngineId::Claude && e.folder.is_none())
+    }
+
+    /// Reads summaries of all saved, active Claude chats in the index (skipped if unreadable/missing).
+    pub(super) fn claude_list_rows(&self) -> Vec<ChatInfo> {
+        let Ok(entries) = self.index.all() else {
+            return Vec::new();
+        };
+        let ids: Vec<String> = entries
+            .into_iter()
+            .filter(|e| e.engine == EngineId::Claude && e.folder.is_none() && !e.archived)
+            .map(|e| e.chat)
+            .collect();
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let Ok(Some(proj_dir)) = storage::open_project_dir(self.claude_data(), ACCOUNT) else {
+            return Vec::new();
+        };
+        ids.iter()
+            .filter_map(|id| storage::read_summary_in(&proj_dir, id).ok())
+            .collect()
+    }
+
     pub(super) fn new_claude_chat(&self, since: u64, model: Option<&str>) -> Result<NewChat, ErrorPayload> {
-        let model = MODELS.into_iter().find(|name| Some(*name) == model)
+        let model = protocol::MODELS
+            .into_iter()
+            .find(|name| Some(*name) == model)
             .ok_or_else(|| error("bad_model", "Choose a supported Claude model"))?;
         let fail = |e: CodexError| ErrorPayload::from(&e);
         if self.claude_status() != ClaudeStatus::Ready {
             return Err(error("claude_not_ready", "Set up and sign in to Claude first"));
         }
-        let engine = {
-            let mut engines = self.claude.engines.lock().unwrap();
-            if self.epoch() != since { return Err(fail(CodexError::Closed)); }
-            engines.entry(model).or_insert_with(|| {
-                Arc::new(ClaudeEngine::new(self.claude_data().to_owned(), ACCOUNT.into(), model.into()))
-            }).clone()
-        };
+        // Check index room before spawning so a full index never creates an untracked chat.
+        self.index.check_room_claude().map_err(fail)?;
+        let engine = self.claude_engine(since).map_err(fail)?;
         let turn = Arc::new(Turns::default());
-        let conv = engine.new_chat_in(turn.clone(), DEFAULT_TIMEOUT, "").map_err(|e| match e {
-            CodexError::Busy => error("claude_max_chats", "Three Claude sessions are open. Try again after one goes idle."),
+        let session = engine.new_session(model, turn.clone()).map_err(|e| match e {
+            CodexError::Busy => error(
+                "claude_max_chats",
+                "Three Claude sessions are answering right now. Try again when one finishes.",
+            ),
             CodexError::Closed => fail(e),
             _ => error("claude_start_failed", "Claude couldn't start"),
         })?;
-        let chat = conv.thread_id().to_owned();
+        let chat = session.thread_id().to_owned();
         let mut entries = self.chats.lock().unwrap();
         if self.epoch() != since {
-            conv.close();
+            session.close();
             return Err(fail(CodexError::Closed));
         }
-        let mut entry = Entry::new(&chat, Some((conv, since)), turn);
-        Arc::get_mut(&mut entry).unwrap().engine = EngineId::Claude;
-        entries.insert(chat.clone(), entry);
+        entries.insert(chat.clone(), Entry::new_claude(&chat, session, turn));
         Ok(NewChat { chat, folder: None })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn send_claude<R: Runtime>(&self, chat: &str, entry: &Entry, since: u64, turn: u64,
-        reserved: Result<TurnGuard, CodexError>, text: &str, app: &AppHandle<R>) -> Result<Answer, ErrorPayload>
-    {
-        let outcome = reserved.and_then(|guard| {
-            if self.epoch() != since { return Err(CodexError::Closed); }
-            self.conversation(entry, since)?.run(&guard, text, |p| {
-                drop(app.emit(PIECE, PiecePayload { chat: chat.into(), turn, item: p.item.clone(), text: p.text.clone() }));
-            })
-        }).map(|parts| Answer::new(turn, parts));
-        match outcome {
+    /// Opens a saved Claude chat without starting a process (works signed out).
+    pub(super) fn open_claude(&self, chat: &str, since: u64) -> Result<Opened, ErrorPayload> {
+        let in_chat = |e: CodexError| ErrorPayload::from(&e).in_chat(chat);
+        if !codex::valid_id(chat) {
+            return Err(in_chat(CodexError::BadId));
+        }
+        let lock = self.open_lock(chat);
+        let _one = lock.lock().unwrap();
+        if self.epoch() != since {
+            return Err(in_chat(CodexError::Closed));
+        }
+        if let Some(entry) = self.entry(chat)
+            && let Some(session) = &entry.claude
+        {
+            if entry.claude_loaded.load(Ordering::SeqCst) {
+                return Ok(Opened {
+                    chat: chat.to_owned(),
+                    loaded: true,
+                    turns: vec![],
+                    last_turn: entry.turns.load(Ordering::SeqCst),
+                    folder: None,
+                    engine: Some(EngineId::Claude),
+                    model: Some(session.model().to_owned()),
+                });
+            }
+            if !entry.turn.saved() {
+                entry.claude_loaded.store(true, Ordering::SeqCst);
+                return Ok(Opened {
+                    chat: chat.to_owned(),
+                    loaded: false,
+                    turns: vec![],
+                    last_turn: entry.turns.load(Ordering::SeqCst),
+                    folder: None,
+                    engine: Some(EngineId::Claude),
+                    model: Some(session.model().to_owned()),
+                });
+            }
+        }
+        let indexed = self.index.get(chat).map_err(in_chat)?;
+        if !indexed
+            .is_some_and(|e| e.engine == EngineId::Claude && e.folder.is_none() && !e.archived)
+        {
+            return Err(in_chat(CodexError::NotOurs));
+        }
+        let saved = storage::read_session(self.claude_data(), ACCOUNT, chat).map_err(|e| match e {
+            CodexError::Protocol("unsupported Claude model") => {
+                error("bad_model", "Unsupported Claude model").in_chat(chat)
+            }
+            other => in_chat(other),
+        })?;
+        let engine = self.claude_engine(since).map_err(in_chat)?;
+        let mut map = self.chats.lock().unwrap();
+        if self.epoch() != since {
+            return Err(in_chat(CodexError::Closed));
+        }
+        let last_turn = match map.get(chat) {
+            Some(entry) => {
+                entry.turn.mark_saved();
+                entry.claude_loaded.store(true, Ordering::SeqCst);
+                entry.turns.load(Ordering::SeqCst)
+            }
+            None => {
+                let turn = Arc::new(Turns::default());
+                turn.mark_saved();
+                let session = engine
+                    .open_lazy_session(chat, &saved.model, turn.clone())
+                    .map_err(in_chat)?;
+                map.insert(chat.to_owned(), Entry::new_claude(chat, session, turn));
+                0
+            }
+        };
+        Ok(Opened {
+            chat: chat.to_owned(),
+            loaded: false,
+            turns: saved.turns,
+            last_turn,
+            folder: None,
+            engine: Some(EngineId::Claude),
+            model: Some(saved.model),
+        })
+    }
+
+    pub(super) fn send_claude<R: Runtime>(
+        &self,
+        chat: &str,
+        entry: &Entry,
+        since: u64,
+        turn: u64,
+        reserved: Result<TurnGuard, CodexError>,
+        text: &str,
+        app: &AppHandle<R>,
+    ) -> Result<Answer, ErrorPayload> {
+        let on_piece = |p: &Piece| {
+            drop(app.emit(
+                PIECE,
+                PiecePayload {
+                    chat: chat.into(),
+                    turn,
+                    item: p.item.clone(),
+                    text: p.text.clone(),
+                },
+            ));
+        };
+        let answer = self.send_claude_with(chat, entry, since, turn, reserved, text, on_piece);
+        match answer {
             Ok(a) => {
-                drop(app.emit(DONE, DonePayload { chat: chat.into(), turn, text: a.text.clone(), parts: a.parts.clone() }));
+                drop(app.emit(
+                    DONE,
+                    DonePayload {
+                        chat: chat.into(),
+                        turn,
+                        text: a.text.clone(),
+                        parts: a.parts.clone(),
+                    },
+                ));
                 Ok(a)
             }
-            Err(e) => {
-                let payload = match e {
-                    CodexError::Busy => error("busy", "Claude is still answering"),
-                    CodexError::NotSent | CodexError::Stopped | CodexError::Closed
-                    | CodexError::TextTooLong | CodexError::ContextLost => ErrorPayload::from(&e),
-                    _ => error("claude_answer_failed", "Claude couldn't answer. Start a new chat."),
-                }.in_turn(turn).in_chat(chat);
-                if e != CodexError::Busy { drop(app.emit(ERROR, &payload)); }
+            Err(payload) => {
+                if payload.kind != "busy" {
+                    drop(app.emit(ERROR, &payload));
+                }
                 Err(payload)
             }
         }
+    }
+
+    /// Core Claude send logic (separated from `AppHandle` emission for direct unit tests).
+    pub(super) fn send_claude_with(
+        &self,
+        chat: &str,
+        entry: &Entry,
+        since: u64,
+        turn: u64,
+        reserved: Result<TurnGuard, CodexError>,
+        text: &str,
+        mut on_piece: impl FnMut(&Piece),
+    ) -> Result<Answer, ErrorPayload> {
+        let guard = match reserved {
+            Ok(g) => g,
+            Err(CodexError::Busy) => {
+                return Err(error("busy", "Claude is still answering").in_turn(turn).in_chat(chat));
+            }
+            Err(e) => return Err(ErrorPayload::from(&e).in_turn(turn).in_chat(chat)),
+        };
+        let outcome = (|| {
+            if self.epoch() != since {
+                return Err(CodexError::Closed);
+            }
+            let session = entry.claude.as_ref().ok_or(CodexError::ContextLost)?;
+            let before_spawn = |resume: bool| -> Result<(), CodexError> {
+                if self.epoch() != since {
+                    return Err(CodexError::Closed);
+                }
+                if self.claude_status() != ClaudeStatus::Ready {
+                    return Err(CodexError::NotSignedIn);
+                }
+                if resume {
+                    if !codex::valid_id(chat) || !protocol::is_allowed_model(session.model()) {
+                        return Err(CodexError::NotOurs);
+                    }
+                    let owned = self
+                        .index
+                        .get(chat)?
+                        .is_some_and(|e| e.engine == EngineId::Claude && e.folder.is_none() && !e.archived);
+                    if !owned {
+                        return Err(CodexError::NotOurs);
+                    }
+                } else {
+                    self.index.check_room_claude()?;
+                }
+                Ok(())
+            };
+            let before_send = || -> Result<(), CodexError> {
+                if self.epoch() != since {
+                    return Err(CodexError::Closed);
+                }
+                if !entry.turn.saved() {
+                    self.index.put(crate::store::Entry::claude_text(chat))?;
+                    entry.turn.mark_saved();
+                    session.mark_saved();
+                }
+                Ok(())
+            };
+            session.run_with_hooks(&guard, text, before_spawn, before_send, &mut |event| {
+                if let Event::Text(piece) = event {
+                    on_piece(piece);
+                }
+            })
+        })();
+        match outcome {
+            Ok(parts) => Ok(Answer::new(turn, parts)),
+            Err(e) => {
+                let payload = match e {
+                    CodexError::NotSignedIn => {
+                        error("claude_not_ready", "Set up and sign in to Claude first")
+                    }
+                    CodexError::Busy => error(
+                        "claude_max_chats",
+                        "Three Claude sessions are answering right now. Try again when one finishes.",
+                    ),
+                    CodexError::NotSent
+                    | CodexError::Stopped
+                    | CodexError::Closed
+                    | CodexError::TextTooLong
+                    | CodexError::NotOurs
+                    | CodexError::Missing
+                    | CodexError::Unsafe(_)
+                    | CodexError::IndexFull
+                    | CodexError::UnsafeFolder(_) => ErrorPayload::from(&e),
+                    _ => error(
+                        "claude_answer_failed",
+                        "Claude couldn't answer. Try sending again.",
+                    ),
+                }
+                .in_turn(turn)
+                .in_chat(chat);
+                Err(payload)
+            }
+        }
+    }
+
+    /// Handles delete (and refuses rename/archive) for a Claude chat under `open_lock`.
+    pub(super) fn manage_claude(
+        &self,
+        key: &str,
+        entry: Option<Arc<Entry>>,
+        indexed: Option<crate::store::Entry>,
+        action: ChatCommand,
+    ) -> Result<(), CodexError> {
+        let ChatCommand::Delete { archived: false } = action else {
+            return Err(CodexError::NotOurs);
+        };
+        let owned = indexed
+            .is_some_and(|e| e.engine == EngineId::Claude && e.folder.is_none() && !e.archived);
+        if !owned {
+            return Err(CodexError::NotOurs);
+        }
+        let change = entry.as_ref().map(|e| e.turn.change()).transpose()?;
+        if let Some(entry) = &entry
+            && let Some(session) = &entry.claude
+        {
+            session.close();
+        }
+        // Delete only this chat's session file(s); refuse to drop the index if unlink fails.
+        storage::delete_session(self.claude_data(), ACCOUNT, key)?;
+        self.index.remove(key)?;
+        if let Some(change) = &change {
+            change.retire();
+        }
+        self.chats.lock().unwrap().remove(key);
+        Ok(())
     }
 }
 

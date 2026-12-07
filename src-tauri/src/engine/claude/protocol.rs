@@ -1,11 +1,23 @@
-//! Claude's stream-json boundary. This module is not connected to a process yet.
+//! Claude's stream-json boundary.
 use crate::codex::{CodexError, ContextUse};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
+/// The fixed set of Claude models accepted by Thoth.
+pub(crate) const MODELS: [&str; 3] = [
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+];
+
+pub(crate) fn is_allowed_model(model: &str) -> bool {
+    MODELS.contains(&model)
+}
+
 // The pinned CLI also loads optional product plugins without user settings.
 // Managed policy may still load plugins, in which case the init gate refuses the session.
 const TEXT_SETTINGS: &str = r#"{
+    "cleanupPeriodDays": 36500,
     "disableClaudeAiConnectors": true,
     "syncClaudeAiPlugins": false,
     "syncClaudeAiSkills": false,
@@ -15,8 +27,8 @@ const TEXT_SETTINGS: &str = r#"{
     }
 }"#;
 
-/// Fixed text-only command arguments. The cwd comes from the private sandbox temp directory.
-pub(crate) fn text_args(model: &str, session: &str) -> Result<Vec<String>, CodexError> {
+/// Fixed text-only command arguments. The cwd is a fixed, private, empty read-only directory.
+pub(crate) fn text_args(model: &str, session: &str, resume: bool) -> Result<Vec<String>, CodexError> {
     if !crate::codex::valid_id(session)
         || model.starts_with('-')
         || model.is_empty()
@@ -27,6 +39,7 @@ pub(crate) fn text_args(model: &str, session: &str) -> Result<Vec<String>, Codex
     {
         return Err(CodexError::Protocol("invalid Claude model or session"));
     }
+    let session_flag = if resume { "--resume" } else { "--session-id" };
     Ok([
         "-p",
         "--input-format",
@@ -47,10 +60,9 @@ pub(crate) fn text_args(model: &str, session: &str) -> Result<Vec<String>, Codex
         "",
         "--permission-prompts",
         "none",
-        "--no-session-persistence",
         "--model",
         model,
-        "--session-id",
+        session_flag,
         session,
     ]
     .into_iter()
@@ -385,15 +397,27 @@ mod tests {
 
     #[test]
     fn text_arguments_are_fixed_and_forbid_tools() {
-        let args = text_args("model-a", "01234567-89ab-cdef-0123-456789abcdef").unwrap();
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        let args = text_args("model-a", id, false).unwrap();
         for flag in [
             "--safe-mode",
             "--strict-mcp-config",
-            "--no-session-persistence",
             "--include-partial-messages",
         ] {
             assert!(args.iter().any(|arg| arg == flag));
         }
+        assert!(!args.iter().any(|arg| arg == "--no-session-persistence"));
+        assert!(!args.iter().any(|arg| arg == "--fork-session"));
+        let i = args.iter().position(|a| a == "--session-id").unwrap();
+        assert_eq!(args[i + 1], id);
+
+        let resume = text_args("model-a", id, true).unwrap();
+        assert!(!resume.iter().any(|arg| arg == "--no-session-persistence"));
+        assert!(!resume.iter().any(|arg| arg == "--fork-session"));
+        assert!(!resume.iter().any(|arg| arg == "--session-id"));
+        let r = resume.iter().position(|a| a == "--resume").unwrap();
+        assert_eq!(resume[r + 1], id);
+
         for flag in ["--setting-sources", "--tools"] {
             let i = args.iter().position(|a| a == flag).unwrap();
             assert_eq!(args[i + 1], "");
@@ -409,6 +433,7 @@ mod tests {
         }
         let settings = args.iter().position(|arg| arg == "--settings").unwrap();
         let settings: Value = serde_json::from_str(&args[settings + 1]).unwrap();
+        assert_eq!(settings["cleanupPeriodDays"], 36500);
         assert_eq!(settings["disableClaudeAiConnectors"], true);
         assert_eq!(settings["syncClaudeAiPlugins"], false);
         assert_eq!(settings["syncClaudeAiSkills"], false);
@@ -416,8 +441,9 @@ mod tests {
         assert!(!disabled.contains_key("sec-default@builtin"));
         assert!(!disabled.contains_key("cc-plugin-sec-default@builtin"));
         assert!(disabled.values().all(|value| value == false));
-        assert!(text_args("--bad", "01234567-89ab-cdef-0123-456789abcdef").is_err());
-        assert!(text_args("model-a", "../bad").is_err());
+        assert!(text_args("--bad", id, false).is_err());
+        assert!(text_args("model-a", "../bad", false).is_err());
+        assert!(text_args("model-a", "../bad", true).is_err());
     }
     #[test]
     fn checks_init_and_latches_on_failure() {

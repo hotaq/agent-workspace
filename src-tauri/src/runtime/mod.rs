@@ -4,14 +4,16 @@ use sha2::{Digest, Sha256};
 #[cfg(any(target_os = "macos", test))]
 use std::collections::HashMap;
 #[cfg(any(target_os = "macos", test))]
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
+use std::fs;
 use std::io;
 #[cfg(any(target_os = "macos", test))]
 use std::io::Read;
 #[cfg(test)]
 use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 #[cfg(any(target_os = "macos", test))]
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "macos", test))]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -265,12 +267,10 @@ pub(super) fn prepare_binary(
     )
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn private_dir(parent: &Path, name: &str) -> io::Result<PathBuf> {
     let parent_meta = fs::symlink_metadata(parent)?;
     if !parent_meta.is_dir()
@@ -292,8 +292,7 @@ fn private_dir(parent: &Path, name: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn account_dir(data: &Path, id: &str) -> io::Result<PathBuf> {
+pub(crate) fn account_dir(data: &Path, id: &str) -> io::Result<PathBuf> {
     if id.is_empty()
         || id.len() > 64
         || !id
@@ -303,6 +302,15 @@ fn account_dir(data: &Path, id: &str) -> io::Result<PathBuf> {
         return Err(invalid("invalid account id"));
     }
     private_dir(&private_dir(data, "accounts")?, id)
+}
+
+pub(crate) fn chat_cwd(data: &Path, account: &str) -> io::Result<PathBuf> {
+    let config = account_dir(data, account)?;
+    let cwd = private_dir(&config, "cwd")?;
+    if fs::read_dir(&cwd)?.next().is_some() {
+        return Err(invalid("Claude working directory is not empty"));
+    }
+    fs::canonicalize(&cwd)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -830,6 +838,7 @@ impl CredentialHelper {
 #[cfg(target_os = "macos")]
 pub(crate) struct TextProcess {
     child: Option<std::process::Child>,
+    cwd: PathBuf,
     _temp: ProcessTemp,
     _helper: CredentialHelper,
 }
@@ -837,7 +846,7 @@ pub(crate) struct TextProcess {
 #[cfg(target_os = "macos")]
 impl TextProcess {
     pub(crate) fn cwd(&self) -> io::Result<PathBuf> {
-        fs::canonicalize(&self._temp.0)
+        Ok(self.cwd.clone())
     }
     pub(crate) fn take_child(&mut self) -> io::Result<std::process::Child> {
         self.child
@@ -867,8 +876,9 @@ pub(crate) fn spawn_text(
     account: &str,
     model: &str,
     session: &str,
+    resume: bool,
 ) -> io::Result<TextProcess> {
-    spawn_text_with(data, account, model, session, BINARY_SHA)
+    spawn_text_with(data, account, model, session, resume, BINARY_SHA)
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -877,9 +887,10 @@ pub(crate) fn spawn_test_text(
     account: &str,
     model: &str,
     session: &str,
+    resume: bool,
     expected: &str,
 ) -> io::Result<TextProcess> {
-    spawn_text_with(data, account, model, session, expected)
+    spawn_text_with(data, account, model, session, resume, expected)
 }
 
 #[cfg(target_os = "macos")]
@@ -888,11 +899,12 @@ fn spawn_text_with(
     account: &str,
     model: &str,
     session: &str,
+    resume: bool,
     expected: &str,
 ) -> io::Result<TextProcess> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
-    let args = crate::engine::claude::protocol::text_args(model, session)
+    let args = crate::engine::claude::protocol::text_args(model, session, resume)
         .map_err(|_| invalid("invalid Claude model or session"))?;
     let prepared = prepare_binary(
         data,
@@ -901,6 +913,7 @@ fn spawn_text_with(
     )?;
     let canonical = prepared.canonical().to_path_buf();
     let config = account_dir(data, account)?;
+    let cwd = chat_cwd(data, account)?;
     let temp = process_temp(&config)?;
     let home = crate::workspace::folder::account_home(crate::codex::user_id())
         .ok_or_else(|| invalid("account home missing"))?;
@@ -913,6 +926,7 @@ fn spawn_text_with(
         &temp.0,
         env_home.as_deref(),
     )?;
+    sandbox::deny_write_dir(&mut profile, &cwd)?;
     let helper = CredentialHelper::new(data)?;
     helper.allow_in(&mut profile)?;
     prepared.check_unchanged()?;
@@ -926,11 +940,18 @@ fn spawn_text_with(
         .env("DISABLE_AUTOUPDATER", "1")
         .env("CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS", "1")
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
-        .current_dir(&temp.0)
+        .current_dir(&cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0);
+    // Child-only umask keeps CLI-created transcripts and directories private (0600/0700).
+    unsafe {
+        command.pre_exec(|| {
+            libc::umask(0o077);
+            Ok(())
+        });
+    }
     for key in CORE_ENV {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
@@ -944,6 +965,7 @@ fn spawn_text_with(
     drop(prepared);
     Ok(TextProcess {
         child: Some(child),
+        cwd,
         _temp: temp,
         _helper: helper,
     })

@@ -151,6 +151,10 @@ struct Entry {
     thread: Mutex<String>,
     /// Its conversation and the epoch ([`Chats::epoch`]) of the hub it lives in
     conv: Mutex<Option<(Arc<dyn Session>, u64)>>,
+    /// For Claude chats: its lazy/resumable session handle (persists across idle-close and release)
+    claude: Option<Arc<crate::engine::claude::ClaudeSession>>,
+    /// For Claude chats: true while the screen keeps this chat's turns in memory (cleared by `chat_release`)
+    claude_loaded: std::sync::atomic::AtomicBool,
     /// Its turn, for every conversation it has: send, Stop, release and resume all move it under its one lock
     /// ([`Turns`]); it also knows whether Codex has saved the chat
     turn: Arc<Turns>,
@@ -166,7 +170,33 @@ struct Entry {
 
 impl Entry {
     fn new(thread: &str, conv: Option<(Arc<dyn Session>, u64)>, turn: Arc<Turns>) -> Arc<Self> {
-        Arc::new(Self { engine: EngineId::Codex, thread: Mutex::new(thread.into()), conv: Mutex::new(conv), turn, turns: AtomicU64::new(0), folder: None, suggestions: Mutex::default(), pick: Mutex::default() })
+        Arc::new(Self {
+            engine: EngineId::Codex,
+            thread: Mutex::new(thread.into()),
+            conv: Mutex::new(conv),
+            claude: None,
+            claude_loaded: std::sync::atomic::AtomicBool::new(false),
+            turn,
+            turns: AtomicU64::new(0),
+            folder: None,
+            suggestions: Mutex::default(),
+            pick: Mutex::default(),
+        })
+    }
+
+    fn new_claude(chat: &str, session: Arc<crate::engine::claude::ClaudeSession>, turn: Arc<Turns>) -> Arc<Self> {
+        Arc::new(Self {
+            engine: EngineId::Claude,
+            thread: Mutex::new(chat.into()),
+            conv: Mutex::new(None),
+            claude: Some(session),
+            claude_loaded: std::sync::atomic::AtomicBool::new(true),
+            turn,
+            turns: AtomicU64::new(0),
+            folder: None,
+            suggestions: Mutex::default(),
+            pick: Mutex::default(),
+        })
     }
 
     /// Every open suggestion expires (Stop, release, archive, delete, close)
@@ -412,16 +442,23 @@ impl Chats {
                 start.cancel(); // a folder process still starting
             }
         }
-        for entry in self.chats.lock().unwrap().values() {
-            entry.expire_suggestions();
-            if let Some(approvals) = entry.approvals() {
-                approvals.close_all(Closed::Quit);
-                approvals.forget();
+        {
+            let mut chats = self.chats.lock().unwrap();
+            for entry in chats.values() {
+                entry.expire_suggestions();
+                if let Some(approvals) = entry.approvals() {
+                    approvals.close_all(Closed::Quit);
+                    approvals.forget();
+                }
+                // a folder chat's process: its commands end first (`Proc::kill`)
+                if let Some((conv, _)) = entry.conv.lock().unwrap().take() {
+                    conv.close();
+                }
+                if let Some(claude) = &entry.claude {
+                    claude.close();
+                }
             }
-            // a folder chat's process: its commands end first (`Proc::kill`)
-            if let Some((conv, _)) = entry.conv.lock().unwrap().take() {
-                conv.close();
-            }
+            chats.retain(|_, e| e.engine != EngineId::Claude);
         }
         match slot {
             Slot::Ready(hub) => hub.close(),
@@ -526,8 +563,8 @@ impl Chats {
     /// Stop in `entry` for the turn `label` (`None`: whichever runs): also before its conversation is open for the
     /// turn, and before the turn is reserved (see [`Turns`])
     fn stop(&self, entry: &Entry, label: Option<u64>) {
-        if entry.engine == EngineId::Claude {
-            if let Some(conv) = entry.live() { conv.stop_at(label); }
+        if let Some(claude) = &entry.claude {
+            claude.stop_at(label);
             return;
         }
         entry.expire_suggestions(); // S11: Stop dismisses the notes Codex proposed
@@ -542,6 +579,12 @@ impl Chats {
 impl Chats {
     fn release(&self, chat: &str) {
         let Some(entry) = self.entry(chat) else { return };
+        if let Some(claude) = &entry.claude {
+            if claude.release() {
+                entry.claude_loaded.store(false, Ordering::SeqCst);
+            }
+            return;
+        }
         let mut conv = entry.conv.lock().unwrap();
         // idle → released, decided under the turn's lock (never while a turn has begun, also one still opening). A
         // folder chat's process stops (its commands first); "Allow for this chat" ends with it.

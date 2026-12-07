@@ -74,11 +74,12 @@ pub(super) struct Transport {
 }
 impl Transport {
     /// Child is owned by this transport and must lead a private process group.
-    pub(super) fn new(
+    pub(super) fn new_with_stop(
         mut child: Child,
         model: &str,
         cwd: std::path::PathBuf,
         session: &str,
+        stop: Arc<AtomicBool>,
     ) -> Result<Self, CodexError> {
         let pid = child.id() as libc::pid_t;
         if unsafe { libc::getpgid(pid) } != pid {
@@ -143,7 +144,7 @@ impl Transport {
                 initialized: false,
                 control_ready: false,
                 draining: false,
-                stop: Arc::new(AtomicBool::new(false)),
+                stop,
                 closed: false,
             }),
             Err(e) => {
@@ -154,6 +155,14 @@ impl Transport {
                 Err(e)
             }
         }
+    }
+    pub(super) fn new(
+        child: Child,
+        model: &str,
+        cwd: std::path::PathBuf,
+        session: &str,
+    ) -> Result<Self, CodexError> {
+        Self::new_with_stop(child, model, cwd, session, Arc::new(AtomicBool::new(false)))
     }
     fn receive(&mut self, deadline: Instant) -> Result<Option<Message>, CodexError> {
         let remain = deadline
@@ -166,13 +175,20 @@ impl Transport {
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(CodexError::ContextLost),
         }
     }
-    pub(super) fn stop_handle(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.stop)
-    }
+    #[cfg(test)]
     pub(super) fn turn(
         &mut self,
         prompt: &str,
         timeout: Duration,
+        on_event: impl FnMut(Message),
+    ) -> Result<String, CodexError> {
+        self.turn_with_hook(prompt, timeout, || Ok(()), on_event)
+    }
+    pub(super) fn turn_with_hook(
+        &mut self,
+        prompt: &str,
+        timeout: Duration,
+        before_send: impl FnOnce() -> Result<(), CodexError>,
         mut on_event: impl FnMut(Message),
     ) -> Result<String, CodexError> {
         if self.closed {
@@ -197,7 +213,11 @@ impl Transport {
                             Some((Instant::now() + Duration::from_secs(5)).min(deadline));
                     }
                     let received = match self.receive(stop_deadline.unwrap_or(deadline)) {
-                        Err(_) if stop_deadline.is_some() => return Err(CodexError::ContextLost),
+                        Err(_) if stop_deadline.is_some() => {
+                            self.stop.store(false, Ordering::SeqCst);
+                            self.close();
+                            return Err(CodexError::NotSent);
+                        }
                         result => result?,
                     };
                     match received {
@@ -209,7 +229,11 @@ impl Transport {
                             break;
                         }
                         None => (),
-                        _ if stop_deadline.is_some() => return Err(CodexError::ContextLost),
+                        _ if stop_deadline.is_some() => {
+                            self.stop.store(false, Ordering::SeqCst);
+                            self.close();
+                            return Err(CodexError::NotSent);
+                        }
                         _ => return Err(CodexError::Protocol("Claude initialize failed")),
                     }
                 }
@@ -246,6 +270,7 @@ impl Transport {
                     None => (),
                 }
             }
+            before_send()?;
             self.decoder.start_turn();
             let sent = send(
                 &mut self.stdin,
@@ -525,7 +550,7 @@ int main(int argc, char **argv) {
         crate::runtime::install_bytes(&root, &bytes, &hash).unwrap();
         let id = "01234567-89ab-cdef-0123-456789abcdef";
         let mut runtime =
-            crate::runtime::spawn_test_text(&root, "first", "model-a", id, &hash).unwrap();
+            crate::runtime::spawn_test_text(&root, "first", "model-a", id, false, &hash).unwrap();
         let cwd = runtime.cwd().unwrap();
         let mut process =
             Transport::new(runtime.take_child().unwrap(), "model-a", cwd, id).unwrap();

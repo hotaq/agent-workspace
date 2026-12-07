@@ -900,3 +900,45 @@ fn auth_status_still_queries_cli_every_time_when_binary_is_cached() {
         AuthStatus { logged_in: false }
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn text_sandbox_denies_cwd_writes_refuses_nonempty_cwd_and_sets_private_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TestDir::new();
+    // Fake binary tries to write into cwd (must fail under Seatbelt) and creates a file under CLAUDE_CONFIG_DIR/projects (must get 0600 from umask).
+    let fake = fake_binary(
+        &dir,
+        r#"
+        const char *cfg = getenv("CLAUDE_CONFIG_DIR");
+        FILE *bad = fopen("should-fail", "w");
+        if (bad) { fclose(bad); return 2; }
+        char p[4096];
+        snprintf(p, sizeof(p), "%s/umask-check", cfg);
+        FILE *ok = fopen(p, "w");
+        if (!ok) return 3;
+        fputs("ok", ok);
+        fclose(ok);
+        return 0;
+        "#,
+    );
+    let expected = sha(&fake);
+    install_bytes(&dir.0, &fake, &expected).unwrap();
+    let id = "01234567-89ab-cdef-0123-456789abcdef";
+    let mut rt = spawn_test_text(&dir.0, "first", "claude-haiku-5-5", id, false, &expected).unwrap();
+    let status = rt.take_child().unwrap().wait().unwrap();
+    assert!(status.success(), "sandbox child exited with {status:?}");
+    let cwd = dir.0.join("accounts/first/cwd");
+    assert!(!cwd.join("should-fail").exists(), "cwd must not be writable");
+    let created = dir.0.join("accounts/first/umask-check");
+    let mode = std::fs::symlink_metadata(&created).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "child umask(0077) must make created files 0600");
+
+    // Non-empty cwd is refused before spawn
+    std::fs::write(cwd.join("leftover"), b"x").unwrap();
+    assert!(spawn_test_text(&dir.0, "first", "claude-haiku-5-5", id, false, &expected).is_err());
+    std::fs::remove_file(cwd.join("leftover")).unwrap();
+    // Resume also passes through the same fixed cwd
+    let mut rt2 = spawn_test_text(&dir.0, "first", "claude-haiku-5-5", id, true, &expected).unwrap();
+    assert!(rt2.take_child().unwrap().wait().unwrap().success());
+}

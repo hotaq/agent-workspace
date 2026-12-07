@@ -25,6 +25,13 @@ pub(super) fn allow_shell_helper(profile: &mut String, path: &Path) -> io::Resul
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn deny_write_dir(profile: &mut String, path: &Path) -> io::Result<()> {
+    let path = std::fs::canonicalize(path)?;
+    profile.push_str(&format!("(deny file-write* (subpath {}))", quote(&path)?));
+    Ok(())
+}
+
 fn resolved(path: &Path) -> io::Result<PathBuf> {
     fn walk(path: &Path, depth: usize) -> io::Result<PathBuf> {
         if depth > 40 {

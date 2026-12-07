@@ -1,0 +1,581 @@
+//! Integration tests for saved Claude chats: restart, lazy open, `--resume`, idle-close, 4th chat,
+//! delete, corrupt/huge/symlink files, mid-answer quit, concurrent sends, Stop while resuming, and 100-chat perf.
+use super::*;
+use crate::engine::claude::{TestSpawnFn, storage};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[derive(Default)]
+struct SpawnLog {
+    calls: Mutex<Vec<(String, String, bool)>>,
+    init_delay: Mutex<Option<Duration>>,
+    hold_file: Mutex<Option<PathBuf>>,
+    spawn_gate: Mutex<Option<Arc<(Mutex<bool>, std::sync::Condvar)>>>,
+}
+
+impl SpawnLog {
+    fn spawner(self: &Arc<Self>) -> TestSpawnFn {
+        let log = Arc::clone(self);
+        Arc::new(move |data, account, model, id, resume| {
+            log.calls
+                .lock()
+                .unwrap()
+                .push((id.to_owned(), model.to_owned(), resume));
+            if let Some(gate) = log.spawn_gate.lock().unwrap().clone() {
+                let (lock, cv) = &*gate;
+                let mut open = lock.lock().unwrap();
+                while !*open {
+                    open = cv.wait(open).unwrap();
+                }
+            }
+            let cwd = crate::runtime::chat_cwd(data, account)
+                .map_err(|_| CodexError::Unsafe("cwd unavailable"))?;
+            let session_file = storage::test_session_path(data, account, id);
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-gate.py");
+            let mut cmd = Command::new("/usr/bin/python3");
+            cmd.arg(fixture)
+                .arg("saved-session")
+                .env("FAKE_CWD", &cwd)
+                .env("FAKE_SESSION_ID", id)
+                .env("FAKE_MODEL", model)
+                .env("FAKE_SESSION_FILE", &session_file)
+                .env("FAKE_RESUME", if resume { "1" } else { "0" })
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .process_group(0);
+            if let Some(delay) = *log.init_delay.lock().unwrap() {
+                cmd.env("FAKE_INIT_DELAY_SECS", format!("{:.3}", delay.as_secs_f64()));
+            }
+            if let Some(hold) = log.hold_file.lock().unwrap().clone() {
+                cmd.env("FAKE_HOLD_FILE", hold);
+            }
+            let child = cmd.spawn().map_err(|_| CodexError::ProcessDied)?;
+            Ok((child, cwd))
+        })
+    }
+
+    fn count(&self) -> usize {
+        self.calls.lock().unwrap().len()
+    }
+
+    fn last(&self) -> Option<(String, String, bool)> {
+        self.calls.lock().unwrap().last().cloned()
+    }
+}
+
+fn new_data_dir(tag: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "thoth-claude-saved-{tag}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    dir
+}
+
+struct DirCleanup(PathBuf);
+impl Drop for DirCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn make_chats(program: &str, data: &Path, status: ClaudeStatus, idle: Duration, log: &Arc<SpawnLog>) -> Arc<Chats> {
+    let chats = Arc::new(Chats::new(program, data.join("codex-chats")));
+    chats.set_claude_test(status, idle, log.spawner());
+    chats
+}
+
+fn send_claude_sync(chats: &Chats, chat: &str, text: &str) -> Result<Answer, ErrorPayload> {
+    let since = chats.epoch();
+    let entry = chats.entry(chat).ok_or_else(|| not_open().in_chat(chat))?;
+    let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+    let reserved = Chats::reserve(&entry, turn, text);
+    chats.send_claude_with(chat, &entry, since, turn, reserved, text, |_| {})
+}
+
+fn write_session(data: &Path, id: &str, body: &str) -> PathBuf {
+    let path = storage::test_session_path(data, "default", id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::set_permissions(path.parent().unwrap(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(&path, body).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    path
+}
+
+#[test]
+fn claude_chat_persists_across_restart_opens_without_process_signed_out_and_resumes_on_send() {
+    let data = new_data_dir("restart");
+    let _clean = DirCleanup(data.clone());
+    let fake_codex = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+
+    let chat_id = {
+        let chats = make_chats(&fake_codex.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+        let since = chats.epoch();
+        let made = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap();
+        // Empty new Claude chat is NOT in the index yet
+        assert!(chats.index.get(&made.chat).unwrap().is_none());
+        let ans = send_claude_sync(&chats, &made.chat, "Remember lantern-93\nmore text").unwrap();
+        assert_eq!(ans.text, "new:Remember lantern-93\nmore text");
+        assert!(chats.index.get(&made.chat).unwrap().is_some());
+
+        // First page of chat_list has both codex and claude rows with engine field
+        let page = chats.list(None, since).unwrap();
+        assert!(page.chats.iter().any(|c| c.chat == made.chat && c.engine == EngineId::Claude && c.title == "Remember lantern-93"));
+        assert!(page.chats.iter().any(|c| c.engine == EngineId::Codex));
+        // Later page (cursor present) and archived list hold NO Claude rows
+        let later = chats.list(Some("1"), since).unwrap();
+        assert!(later.chats.iter().all(|c| c.engine != EngineId::Claude));
+        let archived = chats.list_filtered(None, since, true).unwrap();
+        assert!(archived.chats.iter().all(|c| c.engine != EngineId::Claude));
+
+        chats.close();
+        made.chat
+    };
+
+    // Restart: brand-new Chats on the SAME data dir, while SIGNED OUT!
+    let log2 = Arc::new(SpawnLog::default());
+    let chats2 = make_chats(&fake_codex.program(), &data, ClaudeStatus::SignedOut, Duration::from_secs(60), &log2);
+    let since2 = chats2.epoch();
+
+    // Still listed after restart
+    let page = chats2.list(None, since2).unwrap();
+    assert!(page.chats.iter().any(|c| c.chat == chat_id && c.engine == EngineId::Claude && c.title == "Remember lantern-93"));
+
+    // Open returns history + engine + model WITHOUT starting any Claude process, even signed out
+    let opened = chats2.open(&chat_id, since2).unwrap();
+    assert!(!opened.loaded);
+    assert_eq!(opened.engine, Some(EngineId::Claude));
+    assert_eq!(opened.model.as_deref(), Some("claude-haiku-5-5"));
+    assert_eq!(opened.turns.len(), 1);
+    assert_eq!(opened.turns[0].status, "completed");
+    assert_eq!(opened.turns[0].items[0].text, "Remember lantern-93\nmore text");
+    assert_eq!(log2.count(), 0, "open must start no Claude process");
+    assert_eq!(chats2.claude_live_processes(), 0);
+
+    // Calling open again while loaded returns loaded: true and empty turns
+    let again = chats2.open(&chat_id, since2).unwrap();
+    assert!(again.loaded && again.turns.is_empty());
+    assert_eq!(again.engine, Some(EngineId::Claude));
+
+    // Sending while signed out fails with claude_not_ready without spawning
+    let err = send_claude_sync(&chats2, &chat_id, "hello").unwrap_err();
+    assert_eq!(err.kind, "claude_not_ready");
+    assert_eq!(log2.count(), 0);
+
+    // Release drops loaded state -> next open reloads turns from disk
+    chats2.release(&chat_id);
+    let reopened = chats2.open(&chat_id, since2).unwrap();
+    assert!(!reopened.loaded && reopened.turns.len() == 1);
+    assert_eq!(log2.count(), 0);
+
+    // Sign in -> first send starts process with --resume (resume == true)
+    chats2.set_claude_test_status(ClaudeStatus::Ready);
+    let ans2 = send_claude_sync(&chats2, &chat_id, "What word?").unwrap();
+    assert_eq!(ans2.text, "resumed:What word?");
+    assert_eq!(log2.count(), 1);
+    assert_eq!(log2.last(), Some((chat_id.clone(), "claude-haiku-5-5".into(), true)));
+    chats2.close();
+}
+
+#[test]
+fn idle_closed_claude_chat_resumes_on_next_send_instead_of_context_lost() {
+    let data = new_data_dir("idle");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_millis(200), &log);
+    let since = chats.epoch();
+
+    let made = chats.new_claude_chat(since, Some("claude-sonnet-5-5")).unwrap();
+    assert_eq!(send_claude_sync(&chats, &made.chat, "first").unwrap().text, "new:first");
+    assert_eq!(chats.claude_live_processes(), 1);
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while chats.claude_live_processes() > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(chats.claude_live_processes(), 0, "idle watcher should stop process");
+
+    let ans2 = send_claude_sync(&chats, &made.chat, "second").unwrap();
+    assert_eq!(ans2.text, "resumed:second");
+    assert_eq!(log.last(), Some((made.chat.clone(), "claude-sonnet-5-5".into(), true)));
+    chats.close();
+}
+
+#[test]
+fn fourth_claude_chat_evicts_longest_idle_and_refuses_only_when_all_three_answering() {
+    let data = new_data_dir("fourth");
+    let _clean = DirCleanup(data.clone());
+    let hold = data.join("hold-answer");
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+
+    let c1 = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &c1, "one").unwrap();
+    std::thread::sleep(Duration::from_millis(15));
+    let c2 = chats.new_claude_chat(since, Some("claude-sonnet-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &c2, "two").unwrap();
+    std::thread::sleep(Duration::from_millis(15));
+    let c3 = chats.new_claude_chat(since, Some("claude-opus-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &c3, "three").unwrap();
+    assert_eq!(chats.claude_live_processes(), 3);
+
+    // 4th chat evicts c1 (longest idle)
+    let c4 = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &c4, "four").unwrap();
+    assert_eq!(chats.claude_live_processes(), 3);
+    assert!(!chats.entry(&c1).unwrap().claude.as_ref().unwrap().has_process());
+
+    // Evicted c1 can seamlessly resume via --resume when sent again
+    assert_eq!(send_claude_sync(&chats, &c1, "back").unwrap().text, "resumed:back");
+    assert_eq!(log.last().unwrap().2, true);
+
+    // Hold answers on 3 live chats (c1, c3, c4) -> c2 (evicted) cannot resume and new chat is refused with claude_max_chats
+    std::fs::write(&hold, "1").unwrap();
+    *log.hold_file.lock().unwrap() = Some(hold.clone());
+    // Restart fresh sessions with hold enabled by closing & reopening c1, c2, c3, c4
+    chats.close();
+    let chats2 = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since2 = chats2.epoch();
+    for id in [&c1, &c2, &c3, &c4] {
+        chats2.open(id, since2).unwrap();
+    }
+    let mut workers = Vec::new();
+    for id in [c1.clone(), c2.clone(), c3.clone()] {
+        let c = Arc::clone(&chats2);
+        workers.push(std::thread::spawn(move || send_claude_sync(&c, &id, "busy")));
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while chats2.claude_live_processes() < 3 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(chats2.claude_live_processes(), 3);
+    // All 3 live processes are answering -> 4th send and new_claude_chat both fail with claude_max_chats
+    assert_eq!(send_claude_sync(&chats2, &c4, "blocked").unwrap_err().kind, "claude_max_chats");
+    assert_eq!(chats2.new_claude_chat(since2, Some("claude-haiku-5-5")).unwrap_err().kind, "claude_max_chats");
+
+    std::fs::remove_file(&hold).unwrap();
+    for w in workers {
+        assert!(w.join().unwrap().is_ok());
+    }
+    chats2.close();
+}
+
+#[test]
+fn delete_stops_process_removes_files_allows_missing_blocks_busy_and_refuses_rename_archive() {
+    let data = new_data_dir("delete");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+
+    let c1 = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    let c2 = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &c1, "delete me").unwrap();
+    send_claude_sync(&chats, &c2, "keep me").unwrap();
+    let p1 = storage::test_session_path(&data, "default", &c1);
+    let p1_sidecar = p1.with_extension("jsonl.lock");
+    std::fs::write(&p1_sidecar, "lock").unwrap();
+    std::fs::set_permissions(&p1_sidecar, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let p2 = storage::test_session_path(&data, "default", &c2);
+
+    // Rename, archive, unarchive, archived-delete refused
+    assert_eq!(chats.manage(&c1, since, ChatCommand::Rename("x".into())), Err(CodexError::NotOurs));
+    assert_eq!(chats.manage(&c1, since, ChatCommand::Archive), Err(CodexError::NotOurs));
+    assert_eq!(chats.manage(&c1, since, ChatCommand::Unarchive), Err(CodexError::NotOurs));
+    assert_eq!(chats.manage(&c1, since, ChatCommand::Delete { archived: true }), Err(CodexError::NotOurs));
+
+    // Busy while answering -> refused
+    let busy_guard = chats.entry(&c1).unwrap().turn.begin(99, Duration::from_secs(5)).unwrap();
+    assert_eq!(chats.manage(&c1, since, ChatCommand::Delete { archived: false }), Err(CodexError::Busy));
+    drop(busy_guard);
+
+    // Idle delete stops process, removes only c1 files, drops index entry
+    chats.manage(&c1, since, ChatCommand::Delete { archived: false }).unwrap();
+    assert!(!p1.exists() && !p1_sidecar.exists());
+    assert!(p2.exists(), "other chat session file must remain untouched");
+    assert!(chats.index.get(&c1).unwrap().is_none());
+    assert!(chats.entry(&c1).is_none());
+    assert_eq!(chats.claude_live_processes(), 1);
+
+    // Missing session file does not block deleting c2
+    std::fs::remove_file(&p2).unwrap();
+    chats.manage(&c2, since, ChatCommand::Delete { archived: false }).unwrap();
+    assert!(chats.index.get(&c2).unwrap().is_none());
+
+    // Symlinked session file blocks delete AND keeps index entry so user is not misled
+    let c3 = "33333333-3333-4333-8333-333333333333";
+    chats.index.put(crate::store::Entry::claude_text(c3)).unwrap();
+    let p3 = storage::test_session_path(&data, "default", c3);
+    let target = data.join("outside-target");
+    std::fs::write(&target, "keep").unwrap();
+    std::os::unix::fs::symlink(&target, &p3).unwrap();
+    assert!(matches!(chats.manage(c3, since, ChatCommand::Delete { archived: false }), Err(CodexError::Unsafe(_))));
+    assert!(target.exists(), "symlink target must not be deleted");
+    assert!(chats.index.get(c3).unwrap().is_some(), "index must stay when delete fails");
+    chats.close();
+}
+
+#[test]
+fn open_and_list_handle_missing_corrupt_huge_symlink_and_unsupported_model_files() {
+    let data = new_data_dir("corrupt");
+    let _clean = DirCleanup(data.clone());
+    let fake_codex = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake_codex.program(), &data, ClaudeStatus::SignedOut, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+
+    let id_ok = "11111111-1111-4111-8111-111111111111";
+    let id_missing = "22222222-2222-4222-8222-222222222222";
+    let id_corrupt = "33333333-3333-4333-8333-333333333333";
+    let id_huge = "44444444-4444-4444-8444-444444444444";
+    let id_symlink = "55555555-5555-4555-8555-555555555555";
+    let id_badmodel = "66666666-6666-4666-8666-666666666666";
+
+    for id in [id_ok, id_missing, id_corrupt, id_huge, id_symlink, id_badmodel] {
+        chats.index.put(crate::store::Entry::claude_text(id)).unwrap();
+    }
+    write_session(
+        &data,
+        id_ok,
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-07T10:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"Healthy\"}}\n\
+         {\"type\":\"assistant\",\"timestamp\":\"2026-12-07T10:00:01Z\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"OK\"}]}}\n",
+    );
+    write_session(&data, id_corrupt, "not-json\n{bad\n");
+    let huge_path = storage::test_session_path(&data, "default", id_huge);
+    let f = std::fs::OpenOptions::new().write(true).create_new(true).open(&huge_path).unwrap();
+    std::fs::set_permissions(&huge_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    f.set_len(storage::MAX_SESSION_BYTES + 1).unwrap();
+    drop(f);
+    let target = data.join("link-target");
+    std::fs::write(&target, "secret").unwrap();
+    std::os::unix::fs::symlink(&target, storage::test_session_path(&data, "default", id_symlink)).unwrap();
+    write_session(
+        &data,
+        id_badmodel,
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-07T10:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"BadModel\"}}\n\
+         {\"type\":\"assistant\",\"timestamp\":\"2026-12-07T10:00:01Z\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-unknown-9\",\"content\":[{\"type\":\"text\",\"text\":\"nope\"}]}}\n",
+    );
+
+    // List skips missing/corrupt/huge/symlink files without failing Codex or healthy Claude rows
+    let page = chats.list(None, since).unwrap();
+    assert!(page.chats.iter().any(|c| c.chat == id_ok && c.title == "Healthy"));
+    for bad in [id_missing, id_corrupt, id_huge, id_symlink] {
+        assert!(!page.chats.iter().any(|c| c.chat == bad), "broken chat {bad} must not appear");
+    }
+
+    // Open returns specific error kinds for each broken file
+    assert_eq!(chats.open(id_missing, since).unwrap_err().kind, "missing");
+    assert_eq!(chats.open(id_corrupt, since).unwrap_err().kind, "protocol");
+    assert_eq!(chats.open(id_huge, since).unwrap_err().kind, "unsafe");
+    assert_eq!(chats.open(id_symlink, since).unwrap_err().kind, "unsafe");
+    assert_eq!(chats.open(id_badmodel, since).unwrap_err().kind, "bad_model");
+    chats.close();
+}
+
+#[test]
+fn quit_mid_answer_saves_interrupted_turn_and_resumes_after_restart() {
+    let data = new_data_dir("midquit");
+    let _clean = DirCleanup(data.clone());
+    let hold = data.join("hold-mid");
+    std::fs::write(&hold, "1").unwrap();
+    let log = Arc::new(SpawnLog::default());
+    *log.hold_file.lock().unwrap() = Some(hold.clone());
+
+    let chat_id = {
+        let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+        let since = chats.epoch();
+        let made = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let c = Arc::clone(&chats);
+        let id = made.chat.clone();
+        let worker = std::thread::spawn(move || {
+            let entry = c.entry(&id).unwrap();
+            let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+            let reserved = Chats::reserve(&entry, turn, "Remember harbor-42");
+            c.send_claude_with(&id, &entry, since, turn, reserved, "Remember harbor-42", |_| {
+                let _ = tx.send(());
+            })
+        });
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Quit app mid-answer
+        chats.close();
+        let err = worker.join().unwrap().unwrap_err();
+        assert_eq!(err.kind, "closed");
+        assert_eq!(chats.claude_live_processes(), 0);
+        made.chat
+    };
+
+    // Restart: chat opens with interrupted turn and model from api-request, then resumes cleanly
+    let _ = std::fs::remove_file(&hold);
+    let log2 = Arc::new(SpawnLog::default());
+    let chats2 = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log2);
+    let since2 = chats2.epoch();
+    let opened = chats2.open(&chat_id, since2).unwrap();
+    assert_eq!(opened.model.as_deref(), Some("claude-haiku-5-5"));
+    assert_eq!(opened.turns.len(), 1);
+    assert_eq!(opened.turns[0].status, "interrupted");
+    assert_eq!(opened.turns[0].items[0].text, "Remember harbor-42");
+    assert_eq!(send_claude_sync(&chats2, &chat_id, "Continue").unwrap().text, "resumed:Continue");
+    assert_eq!(log2.last().unwrap().2, true);
+    chats2.close();
+}
+
+#[test]
+fn two_sends_at_once_while_resuming_serializes_and_returns_busy() {
+    let data = new_data_dir("concurrent");
+    let _clean = DirCleanup(data.clone());
+    let id = "77777777-7777-4777-8777-777777777777";
+    write_session(
+        &data,
+        id,
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-07T10:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"First\"}}\n\
+         {\"type\":\"assistant\",\"timestamp\":\"2026-12-07T10:00:01Z\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"Done\"}]}}\n",
+    );
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let log = Arc::new(SpawnLog::default());
+    *log.spawn_gate.lock().unwrap() = Some(Arc::clone(&gate));
+
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    chats.index.put(crate::store::Entry::claude_text(id)).unwrap();
+    let since = chats.epoch();
+    chats.open(id, since).unwrap();
+
+    let c1 = Arc::clone(&chats);
+    let worker1 = std::thread::spawn(move || send_claude_sync(&c1, id, "one"));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while log.count() == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(log.count(), 1, "first send should be blocked inside resume spawn");
+
+    // Second send while first is still resuming -> immediately Busy, no second spawn
+    let err2 = send_claude_sync(&chats, id, "two").unwrap_err();
+    assert_eq!(err2.kind, "busy");
+    assert_eq!(log.count(), 1);
+
+    // Release gate -> first send completes cleanly via --resume
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    assert_eq!(worker1.join().unwrap().unwrap().text, "resumed:one");
+    chats.close();
+}
+
+#[test]
+fn stop_while_resuming_returns_not_sent_and_allows_next_send() {
+    let data = new_data_dir("stopresume");
+    let _clean = DirCleanup(data.clone());
+    let id = "88888888-8888-4888-8888-888888888888";
+    write_session(
+        &data,
+        id,
+        "{\"type\":\"user\",\"timestamp\":\"2026-12-07T10:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"Saved\"}}\n\
+         {\"type\":\"assistant\",\"timestamp\":\"2026-12-07T10:00:01Z\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"OK\"}]}}\n",
+    );
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let log = Arc::new(SpawnLog::default());
+    *log.spawn_gate.lock().unwrap() = Some(Arc::clone(&gate));
+
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    chats.index.put(crate::store::Entry::claude_text(id)).unwrap();
+    let since = chats.epoch();
+    chats.open(id, since).unwrap();
+
+    let c1 = Arc::clone(&chats);
+    let worker1 = std::thread::spawn(move || send_claude_sync(&c1, id, "cancelled-msg"));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while log.count() == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(log.count(), 1);
+
+    // Stop while resuming
+    let entry = chats.entry(id).unwrap();
+    chats.stop(&entry, Some(1));
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    let err = worker1.join().unwrap().unwrap_err();
+    assert_eq!(err.kind, "not_sent");
+    // Prompt was never written to the session file
+    let raw = std::fs::read_to_string(storage::test_session_path(&data, "default", id)).unwrap();
+    assert!(!raw.contains("cancelled-msg"));
+
+    // Next send succeeds cleanly via --resume
+    *log.spawn_gate.lock().unwrap() = None;
+    assert_eq!(send_claude_sync(&chats, id, "after-stop").unwrap().text, "resumed:after-stop");
+    chats.close();
+}
+
+#[test]
+fn full_index_refuses_new_claude_chat_before_spawning() {
+    let data = new_data_dir("idxfull");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+
+    let long = PathBuf::from(format!("/{}", "x".repeat(4000)));
+    let id = |n: usize| format!("01a23c62-33c1-7d61-99f5-{n:012x}");
+    let mut all: Vec<crate::store::Entry> = (0..(crate::store::MAX_BYTES - 6_000) / 4_140)
+        .map(|k| crate::store::Entry::codex_folder(&id(k), &long))
+        .collect();
+    crate::store::ChatIndex::fill_to_the_brim(&mut all);
+    chats.index.replace_all(all).unwrap();
+
+    let err = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap_err();
+    assert_eq!(err.kind, "index_full");
+    assert_eq!(log.count(), 0, "must not spawn Claude when index is full");
+}
+
+#[test]
+fn benchmark_list_and_open_with_100_saved_claude_chats() {
+    let data = new_data_dir("bench100");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::SignedOut, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+
+    let mut entries = Vec::with_capacity(100);
+    let mut ids = Vec::with_capacity(100);
+    for i in 0..100usize {
+        let id = format!("01a23c62-33c1-4d61-99f5-{i:012x}");
+        entries.push(crate::store::Entry::claude_text(&id));
+        let mut body = String::new();
+        for t in 0..10usize {
+            body.push_str(&format!(
+                "{{\"type\":\"user\",\"timestamp\":\"2026-12-07T10:{:02}:{:02}Z\",\"message\":{{\"role\":\"user\",\"content\":\"Chat {i} turn {t} question\"}}}}\n\
+                 {{\"type\":\"assistant\",\"timestamp\":\"2026-12-07T10:{:02}:{:02}Z\",\"message\":{{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{{\"type\":\"text\",\"text\":\"Answer {t} with some typical response text.\"}}]}}}}\n",
+                t, i % 60, t, (i + 1) % 60
+            ));
+        }
+        write_session(&data, &id, &body);
+        ids.push(id);
+    }
+    chats.index.replace_all(entries).unwrap();
+
+    let t_list = Instant::now();
+    let rows = chats.claude_list_rows();
+    let list_ms = t_list.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(rows.len(), 100);
+
+    let t_open = Instant::now();
+    let opened = chats.open(&ids[99], since).unwrap();
+    let open_ms = t_open.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(opened.turns.len(), 10);
+    assert_eq!(opened.model.as_deref(), Some("claude-haiku-5-5"));
+    assert_eq!(log.count(), 0);
+    eprintln!("PERF 100 saved Claude chats: list={list_ms:.2} ms, open={open_ms:.2} ms");
+}

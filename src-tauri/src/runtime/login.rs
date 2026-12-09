@@ -356,8 +356,10 @@ fn login_with_cache(
         }
         let _ = read.join();
         result?;
-        // Check permissions on the opened descriptor. The contents belong to Claude and are never read.
-        private_file(&config.join(".credentials.json"), 0o077, 0).map_err(fail)?;
+        // Check permissions on the opened descriptor; CredentialHelper forces file fallback, so missing credentials fail closed.
+        private_file(&config.join(".credentials.json"), 0o077, 0)
+            .map_err(fail)?
+            .ok_or(LoginError::Failed)?;
         Ok(())
     })();
     if outcome.is_err()

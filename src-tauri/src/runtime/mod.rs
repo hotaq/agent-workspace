@@ -85,7 +85,7 @@ struct CachedBinary {
 
 #[cfg(any(target_os = "macos", test))]
 #[derive(Default)]
-struct BinaryCache {
+pub(super) struct BinaryCache {
     entries: Mutex<HashMap<(PathBuf, String), CachedBinary>>,
 }
 

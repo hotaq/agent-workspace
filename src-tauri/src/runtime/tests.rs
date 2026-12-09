@@ -1221,7 +1221,7 @@ fn spawn_text_clears_cache_on_every_error_and_fails_closed() {
 
     // Error before prepare_binary (invalid model) clears cache.
     warm();
-    assert!(spawn("first", "not-a-model").is_err());
+    assert!(spawn("first", "-not-a-model").is_err());
     assert!(!cache.contains(&canonical, &expected));
 
     // Error after prepare_binary (invalid account id) clears cache.

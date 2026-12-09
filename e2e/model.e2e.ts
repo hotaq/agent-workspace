@@ -274,11 +274,11 @@ for (const width of [1200, 420]) {
     await page.mouse.up();
     expect(await argsOf(page, "chat_model_set")).toEqual({ chat: "c1", model: "fake-long", effort: "xhigh" });
     await settle(page, "chat_model_set", true, { model: "fake-long", effort: "xhigh" });
+    await shot(page, "slider-released", width);
     await expect(menu(page)).toBeVisible();
     await expect(slider(page)).toBeFocused();
     await expect(slider(page)).toHaveAttribute("aria-valuetext", "Xhigh");
     expect((await pending(page)).filter((c) => c === "chat_model_set")).toEqual([]); // once
-    await shot(page, "slider-released", width);
     await page.keyboard.press("Escape"); // still closes the usual ways
     await expect(menu(page)).toHaveCount(0);
   });

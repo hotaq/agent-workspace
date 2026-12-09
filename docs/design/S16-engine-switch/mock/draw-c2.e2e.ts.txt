@@ -1,0 +1,128 @@
+// S16 engine switch: 3 directions drawn on the real built page (fake Tauri, sample data only). Not a check: shots only.
+import { test, type Page } from "@playwright/test";
+import { fakeTauri, settle } from "./fake-tauri.ts";
+import { readFileSync } from "node:fs";
+
+const OUT = process.env.SHOTS_DIR ?? "/tmp/uxui-eng2/shots";
+const CSS = readFileSync("docs/design/S16-engine-switch/mock/engine-c2.css", "utf8");
+const at = Math.floor(Date.now() / 1000);
+const efforts = (...e: string[]) => e.map((effort) => ({ effort, description: null }));
+const MODELS = [
+  { id: "sample-codex", name: "sample-codex-large", description: "Sample: tuned for code", defaultEffort: "medium", isDefault: true, efforts: efforts("low", "medium", "high") },
+  { id: "sample-codex-mini", name: "sample-codex-mini", description: "Sample: faster, lighter", defaultEffort: "low", isDefault: false, efforts: efforts("low", "medium") },
+];
+const CHATS = [
+  { chat: "a", title: "Plan a reading list", createdAt: at, updatedAt: at, engine: "claude" },
+  { chat: "b", title: "Seed the demo table", createdAt: at - 60, updatedAt: at - 60 },
+  { chat: "c", title: "Draft a short bio", createdAt: at - 120, updatedAt: at - 120, engine: "claude" },
+  { chat: "d", title: "Rename the photos script", createdAt: at - 180, updatedAt: at - 180 },
+];
+const turns = [{ status: "completed", items: [{ kind: "user", text: "Seed the demo table with ten sample rows" }, { kind: "answer", text: "Here are ten sample rows for the demo table (sample reply). Each row has a name, a city and a date." }] }];
+
+async function setup(page: Page, width: number, started: boolean) {
+  await fakeTauri(page);
+  await page.setViewportSize({ width, height: 700 });
+  await page.goto("/");
+  await settle(page, "chat_list", true, { chats: CHATS, next: null });
+  await settle(page, "chat_folders", true, { chats: [], partial: false });
+  await settle(page, "chat_new", true, { chat: "new-1" });
+  await settle(page, "models_list", true, { models: MODELS });
+  const own = { pick: { model: "sample-codex", effort: "high" }, inUse: null };
+  await settle(page, "chat_model", true, own);
+  await settle(page, "chat_model", true, own);
+  if (started) {
+    if (width === 420) await page.locator("button.list-toggle:visible").click();
+    await page.locator('li[data-managed-chat="b"] button.row').first().click();
+    await settle(page, "chat_open", true, { chat: "b", model: "sample-codex", loaded: false, turns, lastTurn: 1 });
+    await page.waitForTimeout(300);
+    const p = await page.evaluate(() => (window as any).__fake.pending.map((x: any) => x.cmd));
+    for (const cmd of p) if (cmd === "chat_model") await settle(page, "chat_model", true, { pick: { model: "sample-codex", effort: "high" }, inUse: { model: "sample-codex", effort: "high" } });
+  }
+  await page.addStyleTag({ content: CSS });
+  await page.waitForTimeout(300);
+}
+
+const logo = (f: string) => readFileSync(`docs/design/S16-engine-switch/logos/${f}.svg`, "utf8").match(/ d="([^"]+)"/)![1];
+const LOGO = { codex: logo("openai"), claude: logo("claude") };
+
+type State = "codex" | "claude" | "hover" | "focus" | "notready" | "started" | "many";
+const STATES: State[] = ["codex", "claude", "hover", "focus", "notready", "started", "many"];
+
+// runs in the page: the engine logo on the picker, then the open menu with its provider column
+function draw({ state, LOGO }: { state: State; LOGO: Record<"codex" | "claude", string> }) {
+  const ico = (e: "codex" | "claude") => `<svg class="ico eng" viewBox="0 0 24 24" aria-hidden="true" data-engine="${e}"><path fill="currentColor" d="${LOGO[e]}"/></svg>`;
+  const pane = document.querySelector("section.pane:not([hidden])")!;
+  const claude = state === "claude";
+  if (claude) {
+    const col = pane.querySelector(".col.blank");
+    if (col) {
+      col.querySelector("h2")!.textContent = "Ask Claude anything";
+      col.querySelectorAll("p")[0].textContent = "Claude replies with text only. It can’t run commands or read files on this Mac.";
+    }
+    pane.querySelector("textarea")!.setAttribute("placeholder", "Ask Claude");
+    const st = pane.querySelector("header .status");
+    if (st) st.lastChild!.textContent = "Claude · Ready";
+    pane.querySelector(".folder-row")?.remove();
+    const pm = pane.querySelector(".pick-in .pm"); if (pm) pm.textContent = "sample-claude-large";
+    pane.querySelector(".pick-in .pe")?.remove();
+  }
+  const pk = pane.querySelector(".pick-in") as HTMLElement;
+  pk.insertAdjacentHTML("afterbegin", ico(claude ? "claude" : "codex"));
+  pk.click();
+}
+
+function drawMenu({ state, LOGO }: { state: State; LOGO: Record<"codex" | "claude", string> }) {
+  const ico = (e: "codex" | "claude") => `<svg class="ico eng" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="${LOGO[e]}"/></svg>`;
+  const menu = document.querySelector("section.pane:not([hidden]) .pick-menu")!;
+  const list = menu.querySelector(".pick-list")!;
+  const label = list.querySelector(".menu-label")!;
+  const ok = '<span class="ck"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></span>';
+  const claude = state === "claude" || state === "notready";
+  const locked = state === "started";
+  const dot = state === "notready" ? '<span class="dot" aria-hidden="true"></span>' : "";
+  const tip = (t: string) => `<span class="tip" role="tooltip">${t}</span>`;
+  const claudeTip = "Claude";
+  const showTip = state === "hover"; // not ready / locked: the list itself says why, so no tip over it
+  const col = document.createElement("div");
+  col.className = "eng-col";
+  col.setAttribute("role", "tablist");
+  col.setAttribute("aria-label", "Provider");
+  col.setAttribute("aria-orientation", "vertical");
+  col.innerHTML =
+    `<button class="eng-pv${state === "focus" ? " mock-focus" : ""}" role="tab" aria-selected="${!claude}" aria-label="Codex">${ico("codex")}</button>` +
+    `<button class="eng-pv${state === "hover" ? " mock-hover" : ""}" role="tab" aria-selected="${claude}" aria-label="Claude"${locked ? ' aria-disabled="true"' : ""}>${ico("claude")}${dot}</button>` +
+    (state === "many" ? [3, 4, 5, 6, 7, 8, 9, 10].map((n) => `<button class="eng-pv" role="tab" aria-selected="false" aria-label="Sample provider ${n}"><span class="eng-mono">${n}</span></button>`).join("") : "");
+  menu.classList.add("has-eng");
+  const body = document.createElement("div");
+  body.className = "eng-body";
+  menu.prepend(body);
+  body.append(col, list);
+  if (showTip) {
+    const b = col.children[1] as HTMLElement;
+    menu.insertAdjacentHTML("beforeend", tip(claudeTip));
+    const t = menu.lastElementChild as HTMLElement;
+    t.style.left = `${body.offsetLeft + b.offsetLeft}px`;
+    t.style.top = `${body.offsetTop + b.offsetTop - col.scrollTop - 4}px`;
+  }
+  label.textContent = claude ? "Claude" : locked ? "Codex · this chat" : "Codex";
+  if (locked) list.insertAdjacentHTML("beforeend", '<p class="eng-note">To use Claude, start a new chat.</p>');
+  if (claude) {
+    list.innerHTML = '<p class="menu-label">Claude</p>' + (state === "notready"
+      ? '<button class="mi two" role="menuitem"><span class="txt">Sign in to use Claude…<small>Uses your own Claude account</small></span></button>'
+      : `<button class="mi two" role="menuitemradio" aria-checked="true"><span class="txt">sample-claude-large<small>Sample: deeper answers</small></span>${ok}</button><button class="mi two" role="menuitemradio" aria-checked="false"><span class="txt">sample-claude-small<small>Sample: quick answers</small></span></button>`);
+    if (state === "notready") menu.querySelectorAll(":scope > hr, :scope > .gate-head, :scope > .gate").forEach((e) => e.remove());
+  }
+}
+
+for (const width of [1200, 420]) for (const state of STATES) {
+  test(`C2 ${width} ${state}`, async ({ page }) => {
+    await setup(page, width, state === "started");
+    if (width <= 560 && state === "started") { await page.keyboard.press("Escape"); await page.waitForTimeout(300); }
+    await page.evaluate(draw, { state, LOGO });
+    await page.waitForTimeout(200);
+    await page.evaluate(drawMenu, { state, LOGO });
+    await page.mouse.move(0, 699);
+    await page.waitForTimeout(450);
+    await page.screenshot({ path: `${OUT}/C2-${width}-${state}.png` });
+  });
+}

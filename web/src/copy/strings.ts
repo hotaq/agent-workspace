@@ -198,6 +198,17 @@ export const T = {
     /** Only what the thread runs on is known: it can't be changed now */
     keeps: (model: string, effort: string | null) => `${effort === null ? `Model: ${model}` : `Model: ${model}, thinking: ${effort}`}. Couldn’t load the models, so this chat keeps them.`,
     loading: (model: string, effort: string | null) => `${effort === null ? `Model: ${model}` : `Model: ${model}, thinking: ${effort}`}. Loading the models.`,
+    // S16: the provider column (owner's pick C v2, docs/design/S16-engine-switch/DECISION.md)
+    providers: "Provider",
+    /** A provider's name on its icon (tip and aria-label); a dot on the icon says it isn't set up */
+    needs: (provider: string) => `${provider} · not set up yet`,
+    /** In place of the Codex models while they can't be listed */
+    noList: { loading: "Loading the models…", failed: "Couldn’t load the models" },
+    /** One line under the list: why this chat can't move to a provider */
+    lock: {
+      started: (provider: string) => `To use ${provider}, start a new chat.`,
+      folder: (provider: string) => `${provider} chats don’t use a folder. Choose No folder to use ${provider}.`,
+    },
   },
 
   // S10: the work folder (UX/UI mock A, Shared/Transfers/s10-work-folder/, owner pick 2026-12-05)

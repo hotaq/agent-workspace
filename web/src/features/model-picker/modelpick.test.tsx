@@ -581,3 +581,89 @@ describe("round 2 (Tester, #107)", () => {
     expect(tauri.count("models_list")).toBe(2); // there is a list now
   });
 });
+
+// ---- S16: the engines in the menu (providers.ts decides; the picker draws) ----
+
+describe("the engine groups in the menu (S16, #139)", () => {
+  /** A new chat with Claude allowed and the Codex list there */
+  async function withClaude() {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    tauri = fake();
+    await act(async () => root.render(<ChatPane api={tauri.api} active allowClaude />));
+    await tauri.resolve("chat_start", { chat: "c", loaded: false, turns: [], lastTurn: 0 });
+    await tauri.resolve("models_list", { models: MODELS });
+    await tauri.resolveAll("chat_model", { pick: { model: "fake-alpha", effort: "high" }, inUse: null });
+  }
+  const labels = (scope: Element) => [...scope.querySelectorAll(".menu-label")].map((l) => l.textContent);
+
+  const claudeMark = () => $('[role="tab"][data-provider="claude"]');
+  test("the marks and the list scroll; Thinking stays outside both, so a short window can't hide it (#139)", async () => {
+    await withClaude();
+    await click(picker());
+    await tauri.resolve("claude_status", "ready");
+    const list = $(".pick-menu > .eng-body > .pick-list")!;
+    expect(list).not.toBeNull();
+    expect($(".pick-menu > .eng-body > .eng-col[role=tablist]")).not.toBeNull();
+    expect(labels(list)).toEqual(["Codex"]);
+    expect(slider()).not.toBeNull();
+    expect(slider()!.closest(".eng-body")).toBeNull();
+    expect($(".gate-head")!.closest(".eng-body")).toBeNull();
+    expect(slider()!.closest(".pick-menu")).toBe($(".pick-menu"));
+    await click(claudeMark());
+    expect(claudeMark()!.getAttribute("aria-selected")).toBe("true");
+    expect(labels(list)).toEqual(["Claude"]);
+    const claudeRows = [...list.querySelectorAll("[role=menuitemradio]")];
+    expect(claudeRows.map((r) => r.textContent)).toEqual(["Claude Opus 5.5", "Claude Sonnet 5.5", "Claude Haiku 5.5"]);
+    expect(rows().every((r) => r.closest(".pick-list") === list)).toBe(true);
+  });
+
+  test("Claude signed out: a dot on its mark, one row to sign in, no Claude models, and nothing signs in or starts until it is clicked", async () => {
+    await withClaude();
+    await click(picker());
+    await tauri.resolve("claude_status", "signed_out");
+    expect(claudeMark()!.querySelector(".dot")).not.toBeNull();
+    await click(claudeMark());
+    const list = $(".pick-menu .pick-list")!;
+    expect(list.querySelector("[data-claude=out]")).not.toBeNull();
+    expect(rows().some((r) => r.textContent?.startsWith("Claude"))).toBe(false);
+    expect(tauri.count("claude_sign_in")).toBe(0);
+    expect(tauri.count("chat_new_claude")).toBe(0);
+  });
+
+  test("a chat that has a turn is locked to Codex: the Claude mark is off with one line why, and Claude is not even asked about", async () => {
+    await withClaude();
+    await type("go");
+    await key(box(), "Enter");
+    await tauri.resolve("chat_send", "done");
+    await click(picker());
+    expect(labels($(".pick-menu .pick-list")!)).toEqual(["Codex"]);
+    expect(claudeMark()!.getAttribute("aria-disabled")).toBe("true");
+    expect(claudeMark()!.querySelector(".dot")).toBeNull();
+    await click(claudeMark());
+    expect(claudeMark()!.getAttribute("aria-selected")).toBe("false");
+    expect($(".pick-menu .eng-note")!.textContent).toBe(T.model.lock.started("Claude"));
+    expect(tauri.count("claude_status")).toBe(0);
+  });
+
+  test("reopening after viewing Claude starts on Codex with focus inside the menu", async () => {
+    await withClaude();
+    await click(picker());
+    await tauri.resolve("claude_status", "ready");
+    await click(claudeMark());
+    await click(picker());
+    await click(picker());
+    await tauri.resolve("claude_status", "ready");
+    expect(menu()!.contains(document.activeElement)).toBe(true);
+    expect(labels($(".pick-list")!)).toEqual(["Codex"]);
+    expect($('[role="tab"][aria-selected="true"]')!.getAttribute("aria-controls")).toBe($(".pick-list")!.id);
+  });
+  test("a chat that may not use Claude has the plain menu", async () => {
+    await chat();
+    await click(picker());
+    expect(labels($(".pick-menu .pick-list")!)).toEqual([T.model.label]);
+    expect($(".eng-col")).toBeNull();
+    expect(tauri.count("claude_status")).toBe(0);
+  });
+});

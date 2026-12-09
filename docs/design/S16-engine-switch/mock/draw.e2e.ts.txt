@@ -1,0 +1,155 @@
+// S16 engine switch: 3 directions drawn on the real built page (fake Tauri, sample data only). Not a check: shots only.
+import { test, type Page } from "@playwright/test";
+import { fakeTauri, settle } from "./fake-tauri.ts";
+import { readFileSync } from "node:fs";
+
+const OUT = process.env.SHOTS_DIR ?? "/tmp/uxui-eng/shots";
+const CSS = readFileSync("docs/design/S16-engine-switch/mock/engine.css", "utf8");
+const at = Math.floor(Date.now() / 1000);
+const efforts = (...e: string[]) => e.map((effort) => ({ effort, description: null }));
+const MODELS = [
+  { id: "sample-codex", name: "sample-codex-large", description: "Sample: tuned for code", defaultEffort: "medium", isDefault: true, efforts: efforts("low", "medium", "high") },
+  { id: "sample-codex-mini", name: "sample-codex-mini", description: "Sample: faster, lighter", defaultEffort: "low", isDefault: false, efforts: efforts("low", "medium") },
+];
+const CHATS = [
+  { chat: "a", title: "Plan a reading list", createdAt: at, updatedAt: at, engine: "claude" },
+  { chat: "b", title: "Seed the demo table", createdAt: at - 60, updatedAt: at - 60 },
+  { chat: "c", title: "Draft a short bio", createdAt: at - 120, updatedAt: at - 120, engine: "claude" },
+  { chat: "d", title: "Rename the photos script", createdAt: at - 180, updatedAt: at - 180 },
+];
+const turns = [{ status: "completed", items: [{ kind: "user", text: "Seed the demo table with ten sample rows" }, { kind: "answer", text: "Here are ten sample rows for the demo table (sample reply). Each row has a name, a city and a date." }] }];
+
+async function setup(page: Page, width: number, started: boolean) {
+  await fakeTauri(page);
+  await page.setViewportSize({ width, height: 700 });
+  await page.goto("/");
+  await settle(page, "chat_list", true, { chats: CHATS, next: null });
+  await settle(page, "chat_folders", true, { chats: [], partial: false });
+  await settle(page, "chat_new", true, { chat: "new-1" });
+  await settle(page, "models_list", true, { models: MODELS });
+  const own = { pick: { model: "sample-codex", effort: "high" }, inUse: null };
+  await settle(page, "chat_model", true, own);
+  await settle(page, "chat_model", true, own);
+  if (started) {
+    if (width === 420) await page.locator("button.list-toggle:visible").click();
+    await page.locator('li[data-managed-chat="b"] button.row').first().click();
+    await settle(page, "chat_open", true, { chat: "b", model: "sample-codex", loaded: false, turns, lastTurn: 1 });
+    await page.waitForTimeout(300);
+    const p = await page.evaluate(() => (window as any).__fake.pending.map((x: any) => x.cmd));
+    for (const cmd of p) if (cmd === "chat_model") await settle(page, "chat_model", true, { pick: { model: "sample-codex", effort: "high" }, inUse: { model: "sample-codex", effort: "high" } });
+  }
+  await page.addStyleTag({ content: CSS });
+  await page.waitForTimeout(300);
+}
+
+type State = "codex" | "claude" | "hover" | "focus" | "notready" | "started";
+const STATES: State[] = ["codex", "claude", "hover", "focus", "notready", "started"];
+
+// runs in the page: draws one direction in one state
+function draw({ dir, state, narrow }: { dir: string; state: State; narrow: boolean }) {
+  const P = {
+    codex: '<path d="M6 4.5 2.5 8 6 11.5M10 4.5 13.5 8 10 11.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>',
+    claude: '<path d="M2.75 3.25h10.5v7H7.5l-3 2.5v-2.5H2.75z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>',
+  } as const;
+  const ico = (e: "codex" | "claude") => `<svg class="ico eng" viewBox="0 0 16 16" aria-hidden="true" data-engine="${e}">${P[e]}</svg>`;
+  const pane = document.querySelector("section.pane:not([hidden])")!;
+  const claude = state === "claude";
+  const tip = (t: string) => `<span class="tip" role="tooltip">${t}</span>`;
+  const dot = state === "notready" ? '<span class="dot" aria-hidden="true"></span>' : "";
+  // a blank Claude chat: the S15 words (already in the app)
+  if (claude && state !== "notready") {
+    const col = pane.querySelector(".col.blank");
+    if (col) {
+      col.querySelector("h2")!.textContent = "Ask Claude anything";
+      const ps = col.querySelectorAll("p");
+      ps[0].textContent = "Claude replies with text only. It can’t run commands or read files on this Mac.";
+    }
+    pane.querySelector("textarea")!.setAttribute("placeholder", "Ask Claude");
+    const st = pane.querySelector("header .status");
+    if (st) st.lastChild!.textContent = "Claude · Ready";
+    pane.querySelector(".folder-row")?.remove(); // Claude chats have no folder
+    const pm = pane.querySelector(".pick-in .pm"); if (pm) pm.textContent = "sample-claude-large";
+    pane.querySelector(".pick-in .pe")?.remove();
+  }
+  const claudeTip = state === "started" ? "New Claude chat · this one stays on Codex" : state === "notready" ? "Claude · Sign in to use" : "New Claude chat";
+  if (dir === "A") {
+    const onClaude = claude;
+    const rail = document.createElement("div");
+    rail.className = "eng-rail" + (narrow ? " in-drawer" : "");
+    rail.setAttribute("role", "toolbar");
+    rail.setAttribute("aria-label", "Engine");
+    const hov = state === "hover" || state === "started" || state === "notready";
+    rail.innerHTML =
+      `<button class="icon eng-btn${state === "focus" ? " mock-focus" : ""}" aria-pressed="${!onClaude}" aria-label="Codex · new chat">${ico("codex")}</button>` +
+      `<button class="icon eng-btn${hov ? " mock-hover" : ""}" aria-pressed="${onClaude}" aria-label="Claude · new chat">${ico("claude")}${dot}${hov ? tip(state === "hover" ? (onClaude ? "Claude" : "New Claude chat") : claudeTip) : ""}</button>`;
+    if (narrow) {
+      const nav = document.querySelector("nav.chats.drawer") as HTMLElement | null;
+      if (nav) { const w = 48; nav.style.left = `${w}px`; nav.style.width = `calc(100% - 56px - ${w}px)`; document.querySelector(".shell")!.append(rail); }
+    } else document.querySelector(".shell")!.prepend(rail);
+  }
+  if (dir === "B") {
+    const seg = document.createElement("div");
+    seg.className = "eng-seg";
+    seg.setAttribute("role", "radiogroup");
+    seg.setAttribute("aria-label", "Engine");
+    const locked = state === "started";
+    const hov = state === "hover" || state === "notready" || locked;
+    seg.innerHTML =
+      `<button class="eng-opt${state === "focus" ? " mock-focus" : ""}" role="radio" aria-checked="${!claude}" aria-label="Codex">${ico("codex")}</button>` +
+      `<button class="eng-opt${hov && !locked ? " mock-hover" : ""}" role="radio" aria-checked="${claude}" aria-label="Claude"${locked ? ' aria-disabled="true"' : ""}>${ico("claude")}${dot}${hov ? tip(locked ? "This chat uses Codex · start a new chat for Claude" : state === "notready" ? claudeTip : "Claude") : ""}</button>`;
+    const box = pane.querySelector(".box")!;
+    box.insertBefore(seg, box.querySelector(".pick-in"));
+  }
+  if (dir === "C") {
+    const pk = pane.querySelector(".pick-in")!;
+    pk.insertAdjacentHTML("afterbegin", ico(claude ? "claude" : "codex"));
+    (pk as HTMLElement).click();
+  }
+}
+
+function drawMenu({ state }: { state: State }) {
+  const P = {
+    codex: '<path d="M6 4.5 2.5 8 6 11.5M10 4.5 13.5 8 10 11.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>',
+    claude: '<path d="M2.75 3.25h10.5v7H7.5l-3 2.5v-2.5H2.75z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>',
+  } as const;
+  const ico = (e: "codex" | "claude") => `<svg class="ico eng" viewBox="0 0 16 16" aria-hidden="true">${P[e]}</svg>`;
+  const menu = document.querySelector("section.pane:not([hidden]) .pick-menu")!;
+  const list = menu.querySelector(".pick-list")!;
+  const label = list.querySelector(".menu-label")!;
+  const ok = '<span class="ck"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></span>';
+  if (state === "started") {
+    label.textContent = "Codex · this chat";
+    list.insertAdjacentHTML("beforeend", '<p class="eng-note">To use Claude, start a new chat.</p>');
+    return;
+  }
+  const claude = state === "claude" || state === "notready";
+  const dot = state === "notready" ? '<span class="dot" aria-hidden="true"></span>' : "";
+  const tabs = document.createElement("div");
+  tabs.className = "eng-tabs";
+  tabs.setAttribute("role", "tablist");
+  tabs.innerHTML =
+    `<button class="eng-tab${state === "focus" ? " mock-focus" : ""}" role="tab" aria-selected="${!claude}">${ico("codex")}Codex</button>` +
+    `<button class="eng-tab${state === "hover" ? " mock-hover" : ""}" role="tab" aria-selected="${claude}">${ico("claude")}Claude${dot}</button>`;
+  menu.prepend(tabs);
+  label.remove();
+  if (claude) {
+    list.innerHTML = state === "notready"
+      ? '<button class="mi two" role="menuitem"><span class="txt">Sign in to use Claude…<small>Uses your own Claude account</small></span></button>'
+      : `<button class="mi two" role="menuitemradio" aria-checked="true"><span class="txt">sample-claude-large<small>Sample: deeper answers</small></span>${ok}</button><button class="mi two" role="menuitemradio" aria-checked="false"><span class="txt">sample-claude-small<small>Sample: quick answers</small></span></button>`;
+    if (state === "notready") menu.querySelectorAll(":scope > hr, :scope > .gate-head, :scope > .gate").forEach((e) => e.remove());
+  }
+}
+
+for (const dir of ["A", "B", "C"]) for (const width of [1200, 420]) for (const state of STATES) {
+  test(`${dir} ${width} ${state}`, async ({ page }) => {
+    const narrow = width <= 560;
+    await setup(page, width, state === "started");
+    if (dir === "A" && narrow && state !== "started") await page.locator("button.list-toggle:visible").click();
+    if (narrow && dir !== "A" && state === "started") { await page.keyboard.press("Escape"); await page.waitForTimeout(300); }
+    await page.evaluate(draw, { dir, state, narrow });
+    if (dir === "C") { await page.waitForTimeout(200); await page.evaluate(drawMenu, { state }); }
+    await page.mouse.move(0, 699);
+    await page.waitForTimeout(450);
+    await page.screenshot({ path: `${OUT}/${dir}-${width}-${state}.png` });
+  });
+}

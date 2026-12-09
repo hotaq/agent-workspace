@@ -2151,6 +2151,7 @@ describe("Claude text chat", () => {
   async function choose() {
     await click(modelButton());
     await tauri.resolve("claude_status", "ready");
+    await click($('[role="tab"][data-provider="claude"]')); // S16: Claude's models are under its mark
     await click(chooseHaiku());
     expect(tauri.calls.at(-1)).toEqual(["chat_new_claude", { model: "claude-haiku-5-5" }]);
   }
@@ -2188,6 +2189,7 @@ describe("Claude text chat", () => {
     await ready(true);
     await click(modelButton());
     await tauri.resolve("claude_status", "signed_out");
+    await click($('[role="tab"][data-provider="claude"]')); // S16: Claude's models are under its mark
     await key($('.pick-in')!, { key: "ArrowDown" });
     await key($('[role="menuitem"]')!, { key: "Home" });
     expect(document.activeElement).toBe($('[role="menuitem"]'));

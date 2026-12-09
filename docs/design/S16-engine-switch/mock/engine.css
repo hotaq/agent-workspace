@@ -1,0 +1,30 @@
+/* S16 engine switch, mock only (3 directions). Tokens only; everything else is the real app.css. */
+/* shared: the engine icon button's states */
+.mock-focus { outline: 1px solid var(--focus); outline-offset: -1px; }
+.eng-btn, .eng-opt, .eng-tab { position: relative; }
+.eng-btn .tip, .eng-opt .tip, .eng-tab .tip { z-index: 6; }
+.eng-opt .dot, .eng-tab .dot { position: absolute; top: 1px; right: 1px; width: var(--status-mark); height: var(--status-mark); border-radius: var(--r-round); background: var(--ink); box-shadow: 0 0 0 2px var(--bg); }
+
+/* A: a rail at the window's left edge, under the top row (the traffic lights live there) */
+.eng-rail { flex: none; width: calc(var(--control) + 2 * var(--s2)); display: flex; flex-direction: column; align-items: center; gap: var(--s2); padding: calc(var(--bar) + var(--s2)) 0 var(--s2); border-right: 1px solid var(--rule); background: var(--bg); }
+.eng-rail .eng-btn[aria-pressed="true"] { background: var(--sel); color: var(--ink); }
+.eng-rail .eng-btn.mock-hover { background: var(--hover); color: var(--ink); }
+.eng-rail .tip { top: 50%; left: calc(100% + var(--s1)); transform: translateY(-50%); }
+.eng-rail.in-drawer { position: fixed; z-index: 6; top: 0; bottom: 0; left: 0; }
+
+/* B: a pair in the text box, before the model picker; 28 px like the box's other round controls (owner 2026-12-06) */
+.eng-seg { flex: none; display: inline-flex; gap: var(--s1); margin-right: var(--s3); }
+.eng-opt { width: var(--round); height: var(--round); border-radius: calc(var(--round) / 2); display: inline-grid; place-items: center; background: transparent; color: var(--ink-2); }
+.eng-opt[aria-checked="true"] { background: var(--hover-strong); color: var(--ink); }
+.eng-opt.mock-hover { background: var(--hover); color: var(--ink); }
+.eng-opt[aria-disabled="true"] { color: var(--edge); cursor: default; }
+.eng-opt .tip { bottom: calc(100% + var(--s2)); left: 50%; transform: translateX(-50%); }
+
+/* C: the engine on the picker, and two tabs at the top of its menu (no new button in the box) */
+.pick-in .eng { margin-right: calc(-1 * var(--nudge)); }
+.eng-tabs { flex: none; display: grid; grid-template-columns: 1fr 1fr; gap: var(--s1); padding-bottom: var(--s1); margin-bottom: var(--s1); border-bottom: 1px solid var(--rule); }
+.eng-tab { height: var(--control); display: inline-flex; align-items: center; justify-content: center; gap: var(--s2); border-radius: var(--r-action); background: transparent; color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); }
+.eng-tab[aria-selected="true"] { background: var(--sel); color: var(--ink); }
+.eng-tab.mock-hover { background: var(--hover); color: var(--ink); }
+.eng-tab .tip { bottom: calc(100% + var(--s2)); left: 50%; transform: translateX(-50%); }
+.eng-note { padding: var(--s1) var(--s2) var(--s2); color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); }

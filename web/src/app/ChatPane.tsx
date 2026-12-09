@@ -5,15 +5,16 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, 
 import { T } from "../copy/strings.ts";
 import { DRAG, NO_DRAG } from "./titlebar.ts";
 import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
-import { ClaudeEmpty, ClaudeStateRow, ClosedCard, SignInCard, type SignInPhase } from "../features/claude/ClaudeLook.tsx";
+import { ClaudeEmpty, ClosedCard, SignInCard, type SignInPhase } from "../features/claude/ClaudeLook.tsx";
 import { Mark } from "../ui/Brand.tsx";
-import { ErrGlyph } from "../ui/icons.tsx";
+import { EngineIcon, ErrGlyph } from "../ui/icons.tsx";
 import { ReplyActions } from "../ui/Copy.tsx";
 import { Markdown, plainText } from "../ui/markdown.tsx";
 import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Granted, type LogHow, type Row, type TurnEnd, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, grantedHow, logLine, refusedText } from "../features/folder/folder.ts";
 import { Steps } from "../features/folder/Steps.tsx";
 import { AskCard } from "../features/folder/AskCard.tsx";
 import { ModelPicker } from "../features/model-picker/ModelPicker.tsx";
+import { type ClaudeStatus, claudeModelName, providersFor } from "../features/model-picker/providers.ts";
 import { useModelPick } from "../features/model-picker/modelpick.ts";
 import { CONTEXT, ContextRing, contextOf, type ContextUse } from "../features/chat/ContextRing.tsx";
 import { SUGGESTION, SuggestCard, type Suggestion, type SuggestionEnd } from "../features/memory/SuggestCard.tsx";
@@ -123,12 +124,6 @@ const STATUS: Record<Phase, string> = T.status;
  * read it. `opening`: the name of a saved chat while it opens; `draft`: the box text it had when it last went away.
  */
 /** `released`: the chat list let this hidden, idle chat go in Codex (chat_release): Rust dropped its suggestions (S11) */
-const CLAUDE_MODELS = [
-  ["claude-opus-5-5", "Claude Opus 5.5"],
-  ["claude-sonnet-5-5", "Claude Sonnet 5.5"],
-  ["claude-haiku-5-5", "Claude Haiku 5.5"],
-] as const;
-type ClaudeStatus = "not_downloaded" | "downloading" | "signed_out" | "signing_in" | "ready" | "failed" | "unsupported";
 type ClaudeStartError = "full" | "failed" | null;
 /** `chat_send` errors after which a saved Claude chat can't go on (any other error: send again in the same chat) */
 const CLAUDE_OVER = ["context_lost", "closed", "missing", "not_ours", "bad_model", "unsafe"];
@@ -378,7 +373,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         }
         showFolder(typeof opened?.folder === "string" ? opened.folder : null); // S10: a folder chat's folder
         const isClaude = opened?.engine === "claude";
-        if (isClaude) setClaudeModel(CLAUDE_MODELS.find(([id]) => id === opened.model)?.[1] ?? opened.model ?? T.engine.claude);
+        if (isClaude) setClaudeModel((opened.model && claudeModelName(opened.model)) || opened.model || T.engine.claude);
         setPhase("ready");
         if (opened?.chat && !opened.folder && !isClaude) checkAccount(); // Claude checks its sign-in at the first send
         const again = resendAfterStart.current;
@@ -1119,26 +1114,22 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     }
   };
 
-  const claudeGroup = allowClaude && opening === undefined && turns.length === 0 && !claudeModel && folder === null
-    && (phase === "ready" || phase === "start_error")
-    ? {
-      onOpen: refreshClaude,
-      focusKey: claudeStatus,
-      rows: claudeStatus === "ready"
-        ? CLAUDE_MODELS.map(([id, name]) => <button key={id} className="mi two" type="button" role="menuitemradio" aria-checked={false} tabIndex={-1} disabled={refolding}
-            onClick={() => void chooseClaude(id, name)}><span className="txt">{name}</span></button>)
-        : claudeStatus === "not_downloaded"
-          ? <button className="mi two" type="button" role="menuitem" tabIndex={-1} onClick={() => void setupClaude("claude_download")}>{T.claude.download}</button>
-          : claudeStatus === "signed_out"
-            ? <ClaudeStateRow state="out" onAct={() => showSignIn("ready")} />
-            : claudeStatus === "failed"
-              ? <ClaudeStateRow state="failed" onAct={() => void setupClaude("claude_download")} />
-              : claudeStatus === "downloading"
-                ? <ClaudeStateRow state="downloading" onAct={() => {}} />
-                : <button className="mi two" type="button" role="menuitem" tabIndex={-1} disabled>
-                    {claudeStatus === "unsupported" ? T.claude.unsupported : claudeStatus === "signing_in" ? T.claude.signIn.waiting : T.claude.checking}
-                  </button>,
-    } : undefined;
+  /** Which engines this chat may use, and why not (providers.ts): the picker only draws it */
+  const providers = providersFor({
+    allowClaude,
+    opening: opening !== undefined,
+    turns: turns.length,
+    folder: folder !== null,
+    claude,
+    phase,
+    claudeStatus,
+    refolding,
+    names: { codex: T.engine.codex, claude: T.engine.claude },
+    onChooseClaude: (id, name) => void chooseClaude(id, name),
+    onDownloadClaude: () => void setupClaude("claude_download"),
+    onSignInClaude: () => showSignIn("ready"),
+    onOpenClaude: refreshClaude,
+  });
   const working = phase === "working";
   /** Stop was asked; until Codex confirms, nothing is sent, steered or queued in this chat (S8, Security #53) */
   const halting = working && stopAt !== null;
@@ -1313,8 +1304,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             onKeyDown={onKeyDown}
           />
           {claude
-            ? claudeModel && <span className="pick-in" data-locked="">{claudeModel}</span>
-            : <ModelPicker view={modelPick.view} onChoose={modelPick.choose} onDone={() => box.current?.focus()} claude={claudeGroup} />}
+            ? claudeModel && <span className="pick-in" data-locked="" data-solo=""><EngineIcon engine="claude" /><span className="pm">{claudeModel}</span></span>
+            : <ModelPicker view={modelPick.view} onChoose={modelPick.choose} onDone={() => box.current?.focus()} providers={providers} />}
           {!claude && context && <ContextRing use={context} />}
           {halting ? (
             <>

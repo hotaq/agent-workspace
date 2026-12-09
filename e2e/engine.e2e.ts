@@ -154,6 +154,13 @@ for (const width of [1200, 420]) {
     await page.keyboard.press("Escape");
     await expect(menu(page)).toHaveCount(0);
     await expect(picker(page)).toBeFocused();
+    // opening again after viewing Claude: back on the chat's own provider, focus inside, keys still work (Dev 2's review)
+    await page.keyboard.press("ArrowUp");
+    if ((await pending(page)).includes("claude_status")) await settle(page, "claude_status", true, "ready");
+    await expect(mark(page, "codex")).toHaveAttribute("aria-selected", "true");
+    await expect(menu(page).locator("[aria-checked=true]")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(menu(page)).toHaveCount(0);
   });
 
   test(`${width}: Claude not set up: a dot on its mark; its list has the one row that sets it up`, async ({ page }) => {

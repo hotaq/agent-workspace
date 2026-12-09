@@ -647,6 +647,18 @@ describe("the engine groups in the menu (S16, #139)", () => {
     expect(tauri.count("claude_status")).toBe(0);
   });
 
+  test("reopening after viewing Claude starts on Codex with focus inside the menu", async () => {
+    await withClaude();
+    await click(picker());
+    await tauri.resolve("claude_status", "ready");
+    await click(claudeMark());
+    await click(picker());
+    await click(picker());
+    await tauri.resolve("claude_status", "ready");
+    expect(menu()!.contains(document.activeElement)).toBe(true);
+    expect(labels($(".pick-list")!)).toEqual(["Codex"]);
+    expect($('[role="tab"][aria-selected="true"]')!.getAttribute("aria-controls")).toBe($(".pick-list")!.id);
+  });
   test("a chat that may not use Claude has the plain menu", async () => {
     await chat();
     await click(picker());

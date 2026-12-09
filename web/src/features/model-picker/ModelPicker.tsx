@@ -3,7 +3,7 @@
 // logic's; the look (app.css) follows the spec. It is a fragment: the button and the menu are children of `.box`.
 // S16 (owner's pick C v2, docs/design/S16-engine-switch/DECISION.md): with more than one provider, a column of provider
 // marks sits left of the list; the rules (which one is locked, what it shows) come from providers.ts, this only draws them.
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { T } from "../../copy/strings.ts";
 import { Chevron, EngineIcon, Glyph } from "../../ui/icons.tsx";
 import { type Model, type PickView, effortFor, effortWord } from "./modelpick.ts";
@@ -36,10 +36,13 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
   const rows = "[role=menuitemradio]:not(:disabled), [role=menuitem]:not(:disabled)";
   const tabs = "[role=tab]";
   const M = T.model;
+  const panel = useId();
 
   useEffect(() => {
-    if (!open) return;
-    setShown(providers.current);
+    if (!open) {
+      setShown(providers.current); // the next opening starts on the chat's own provider (set before it draws: focus goes to its row)
+      return;
+    }
     setTip(null);
     for (const f of onOpens.current) f(); // once per opening: ask each provider for its state again
   }, [open]);
@@ -212,7 +215,7 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
 
   const list = (
     // only the list scrolls: Thinking stays in view under it, however long the list is
-    <div className="pick-list" role={many ? "tabpanel" : undefined} aria-label={many ? pv.name : undefined}>
+    <div className="pick-list" id={many ? panel : undefined} role={many ? "tabpanel" : undefined} aria-label={many ? pv.name : undefined}>
       <div className="menu-label" aria-hidden="true">{many ? pv.name : M.label}</div>
       {pv.id === "codex"
         ? codexRows
@@ -263,6 +266,7 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
                     tabIndex={-1}
                     aria-label={label(p)}
                     aria-selected={p.id === pv.id}
+                    aria-controls={p.id === pv.id ? panel : undefined}
                     aria-disabled={p.locked || undefined}
                     data-provider={p.id}
                     onClick={(e) => {

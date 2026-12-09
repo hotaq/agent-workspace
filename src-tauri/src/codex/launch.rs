@@ -468,6 +468,26 @@ mod tests {
             file
         }
 
+        /// A script that a test runs (`node_starts`, the shell shim): a hard link to a committed file in
+        /// tests/launch, not a script written here and run at once. A thread that forks while a script is still
+        /// open for writing hands that open file to its child until the child execs, and running the script
+        /// meanwhile fails with "Text file busy" (ETXTBSY, Linux; issue #137). The committed file is never opened
+        /// for writing, and a link is a plain file in this directory, so the trust checks see what they saw before.
+        /// Never change the mode of a script made here: the link shares its file with every other test. When the
+        /// temp dir is on another disk than the source tree a link cannot be made; the copy is the old behaviour
+        /// and can still meet that race.
+        fn script(&self, name: &str, fixture: &str) -> PathBuf {
+            let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/launch")
+                .join(fixture);
+            let file = self.0.join(name);
+            if fs::hard_link(&from, &file).is_err() {
+                fs::copy(&from, &file).unwrap();
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            file
+        }
+
         fn uid(&self) -> u32 {
             self.0.metadata().unwrap().uid()
         }
@@ -544,7 +564,7 @@ mod tests {
         fs::write(&native, b"binary").unwrap();
         fs::set_permissions(&native, fs::Permissions::from_mode(0o755)).unwrap();
         fs::set_permissions(&vendor, fs::Permissions::from_mode(0o777)).unwrap();
-        let node = install.executable("node", b"#!/bin/sh\nexit 0\n");
+        let node = install.script("node", "exit0.sh");
         assert_eq!(
             resolve(std::slice::from_ref(&install.0), &[node], install.uid()),
             None
@@ -554,12 +574,9 @@ mod tests {
     #[test]
     fn shell_shim_can_find_checked_node_with_a_minimal_path() {
         let install = Install::new();
-        install.executable(
-            "codex",
-            b"#!/bin/sh\nbasedir=$(dirname \"$0\")\nif [ -x \"$basedir/node\" ]; then\n  exec \"$basedir/node\" \"$basedir/codex.js\" \"$@\"\nfi\nexec node \"$basedir/codex.js\" \"$@\"\n",
-        );
+        install.script("codex", "shim.sh");
         fs::create_dir(install.0.join("node-bin")).unwrap();
-        let node = install.executable("node-bin/node", b"#!/bin/sh\nprintf 'checked node\\n'\n");
+        let node = install.script("node-bin/node", "checked-node.sh");
         let launch = resolve(
             std::slice::from_ref(&install.0),
             std::slice::from_ref(&node),
@@ -618,7 +635,7 @@ mod tests {
                 fs::write(&native, b"unedited layout").unwrap();
                 fs::set_permissions(&native, fs::Permissions::from_mode(0o755)).unwrap();
             }
-            let node = install.executable("node", b"#!/bin/sh\nexit 0\n");
+            let node = install.script("node", "exit0.sh");
             let launch = resolve(
                 std::slice::from_ref(&install.0),
                 std::slice::from_ref(&node),
@@ -639,7 +656,7 @@ mod tests {
         let install = Install::new();
         let codex = install.executable("codex.js", b"#!/usr/bin/env node\n");
         symlink("codex.js", install.0.join("codex")).unwrap();
-        let node = install.executable("node24", b"#!/bin/sh\nexit 0\n");
+        let node = install.script("node24", "exit0.sh");
         let launch = resolve(
             std::slice::from_ref(&install.0),
             std::slice::from_ref(&node),
@@ -718,8 +735,8 @@ mod tests {
     fn env_s_launcher_keeps_node_options_and_skips_a_node_that_cannot_start() {
         let install = Install::new();
         let codex = install.executable("codex", b"#!/usr/bin/env -S node --no-warnings\n");
-        let broken = install.executable("broken-node", b"#!/bin/sh\nexit 1\n");
-        let usable = install.executable("usable-node", b"#!/bin/sh\nexit 0\n");
+        let broken = install.script("broken-node", "exit1.sh");
+        let usable = install.script("usable-node", "exit0.sh");
         let launch = resolve(
             std::slice::from_ref(&install.0),
             &[broken, usable.clone()],

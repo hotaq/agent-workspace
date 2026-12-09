@@ -783,14 +783,10 @@ fn claude_chat_whose_message_is_starting_cannot_go_back_to_codex() {
 fn send_while_the_empty_claude_chat_is_going_back_to_codex_is_busy_and_writes_nothing() {
     let data = new_data_dir("back-codex-race");
     let _clean = DirCleanup(data.clone());
-    let fake_codex = HubFake::new("ok", (1, 0), &[]);
-    // a slow Codex start keeps the claim open long enough to send into it
-    let slow = data.join("slow-codex");
-    std::fs::create_dir_all(&data).unwrap();
-    std::fs::write(&slow, format!("#!/bin/sh\nsleep 2\nexec '{}' \"$@\"\n", fake_codex.program())).unwrap();
-    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // a slow Codex start (its `initialize` answers after 3 s) keeps the claim open long enough to send into it
+    let fake_codex = HubFake::new("start_slow", (1, 0), &[]);
     let log = Arc::new(SpawnLog::default());
-    let chats = make_chats(slow.to_str().unwrap(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let chats = make_chats(&fake_codex.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
     let since = chats.epoch();
 
     let claude = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap();

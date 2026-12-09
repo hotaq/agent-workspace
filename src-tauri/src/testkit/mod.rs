@@ -7,6 +7,21 @@ use std::time::Duration;
 
 pub const SHORT: Duration = Duration::from_secs(10);
 
+/// Makes `dir/codex`, a fake `codex` that runs `py` with `vars` (the file `dir/launch.env`). It is a symlink to the committed
+/// `tests/fake-launch.sh`, never a script written here and run at once: a thread that forks while a script is still
+/// open for writing hands the open file to its child until that child execs, and running the script meanwhile fails
+/// with "Text file busy", which `Proc` reports as "could not start the app-server" (issue #137, Linux CI).
+fn stand_in(dir: &Path, py: &str, vars: &[(&str, String)]) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    // FAKE_PY is a shell variable only (not exported): some fakes report the names of the variables they got
+    let mut env = format!("FAKE_PY='{}'\n", root.join(py).display());
+    for (name, value) in vars {
+        env.push_str(&format!("{name}='{value}'\nexport {name}\n"));
+    }
+    std::fs::write(dir.join("launch.env"), env).unwrap(); // read by the launcher (`.`), never executed
+    std::os::unix::fs::symlink(root.join("fake-launch.sh"), dir.join("codex")).unwrap();
+}
+
 /// A small `codex` stand-in: a shell script that runs tests/fake-codex.py in one mode.
 pub struct Fake {
     dir: PathBuf,
@@ -18,16 +33,7 @@ impl Fake {
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("aw-fake-codex-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let py = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-codex.py");
-        let script = format!(
-            "#!/bin/sh\nFAKE_MODE={mode} FAKE_PID_FILE='{}' exec python3 '{}' \"$@\"\n",
-            dir.join("pids").display(),
-            py.display()
-        );
-        let bin = dir.join("codex");
-        std::fs::write(&bin, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        stand_in(&dir, "fake-codex.py", &[("FAKE_MODE", mode.into()), ("FAKE_PID_FILE", dir.join("pids").display().to_string())]);
         Self { dir }
     }
 
@@ -116,12 +122,7 @@ impl FolderFake {
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("aw-fake-folder-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let py = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-codex-folder.py");
-        let script = format!("#!/bin/sh\nFAKE_MODE={mode} FAKE_DIR='{}' exec python3 '{}' \"$@\"\n", dir.display(), py.display());
-        let bin = dir.join("codex");
-        std::fs::write(&bin, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        stand_in(&dir, "fake-codex-folder.py", &[("FAKE_MODE", mode.into()), ("FAKE_DIR", dir.display().to_string())]);
         Self { dir }
     }
 
@@ -215,22 +216,16 @@ impl HubFake {
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("aw-fake-hub-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let py = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-codex-hub.py");
         let missing: Vec<String> = missing.iter().map(|i| i.to_string()).collect();
-        let script = format!(
-            "#!/bin/sh\nFAKE_MODE={mode} FAKE_SEED='{},{}' FAKE_MISSING='{}' FAKE_STORE='{}' FAKE_LOG='{}' FAKE_PID_FILE='{}' exec python3 '{}' \"$@\"\n",
-            seed.0,
-            seed.1,
-            missing.join(","),
-            dir.join("store.json").display(),
-            dir.join("methods").display(),
-            dir.join("pids").display(),
-            py.display()
-        );
-        let bin = dir.join("codex");
-        std::fs::write(&bin, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let vars = [
+            ("FAKE_MODE", mode.to_owned()),
+            ("FAKE_SEED", format!("{},{}", seed.0, seed.1)),
+            ("FAKE_MISSING", missing.join(",")),
+            ("FAKE_STORE", dir.join("store.json").display().to_string()),
+            ("FAKE_LOG", dir.join("methods").display().to_string()),
+            ("FAKE_PID_FILE", dir.join("pids").display().to_string()),
+        ];
+        stand_in(&dir, "fake-codex-hub.py", &vars);
         Self { dir }
     }
 

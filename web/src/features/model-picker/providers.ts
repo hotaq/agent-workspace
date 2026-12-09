@@ -33,7 +33,9 @@ export type ProviderView = {
   locked: boolean;
   /** null: the menu draws the models Codex listed (`view.models`); else the models of this provider */
   models: { id: string; name: string; description: string | null }[] | null;
-  /** A model was picked (models only): the chat becomes this provider's. null: not for this provider (Codex has `onChoose`) */
+  /** The model this chat has on this provider (models only): the menu marks it. null: none */
+  selected: string | null;
+  /** A model was picked (models only): the chat becomes this provider's, or (a new Claude chat) takes this model. null: not for this provider (Codex has `onChoose`) */
   choose: ((modelId: string) => void) | null;
   /** Back to this provider: the chat is an empty Claude chat and this is Codex (its mark moves the chat at once). null: not now */
   switchTo: (() => void) | null;
@@ -67,6 +69,8 @@ export type ProvidersInput = {
   folder: boolean;
   /** The chat is a Claude chat already (a chat the user moved to Claude, or a saved Claude chat) */
   claude: boolean;
+  /** The name the screen shows for the Claude chat's model (null: not a Claude chat, or not known yet) */
+  claudeModel?: string | null;
   phase: Phase;
   claudeStatus: ClaudeStatus | null;
   /** The chat is being moved (a folder or a provider): nothing can be picked meanwhile */
@@ -115,7 +119,7 @@ export function providersFor(i: ProvidersInput): Providers {
   const list: ProviderView[] = [];
   const codexWhy = why("codex");
   const back = i.claude && codexWhy === null ? i.onChooseCodex ?? null : null;
-  list.push({ id: "codex", name: i.names.codex, status: "ready", locked: codexWhy !== null || (i.claude && back === null), models: null, choose: null, switchTo: back, setup: null, disabled: i.refolding });
+  list.push({ id: "codex", name: i.names.codex, status: "ready", locked: codexWhy !== null || (i.claude && back === null), models: null, selected: null, choose: null, switchTo: back, setup: null, disabled: i.refolding });
   if (i.allowClaude) {
     const claudeWhy = why("claude");
     const kind = claudeSetup(i.claudeStatus);
@@ -126,8 +130,10 @@ export function providersFor(i: ProvidersInput): Providers {
       status: kind === null ? "ready" : "needs",
       locked: claudeWhy !== null,
       models: kind === null ? CLAUDE_MODELS.map(([id, name]) => ({ id, name, description: null })) : null,
-      // a Claude chat is on Claude already: its model is the one it started with (a new chat changes it)
-      choose: kind === null && !i.claude ? (id) => i.onChooseClaude(id, claudeModelName(id) ?? id) : null,
+      selected: i.claude ? CLAUDE_MODELS.find(([, name]) => name === i.claudeModel)?.[0] ?? null : null,
+      // a Claude chat takes another Claude model while it is empty (same rule as going back to Codex); once it has
+      // started, its model is the one it started with
+      choose: kind === null && (!i.claude || codexWhy === null) ? (id) => i.onChooseClaude(id, claudeModelName(id) ?? id) : null,
       switchTo: null,
       setup: kind === null ? null : { kind, act },
       disabled: i.refolding,

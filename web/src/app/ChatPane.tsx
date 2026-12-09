@@ -1092,14 +1092,19 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     }
   };
 
+  /** A new chat takes Claude; an empty Claude chat takes another Claude model (`swap`: Rust makes the new chat and lets
+   *  the empty one go in one call, so a failure leaves the chat as it was, with its error under the text) */
   const chooseClaude = async (id: string, name: string) => {
+    const swap = claude;
+    if (swap && (name === claudeModel || openingRef.current !== undefined || phaseRef.current !== "ready")) return;
     if (refoldingRef.current || currentRef.current !== null || starting.current || turns.length || folder !== null) return;
     refoldingRef.current = true;
     setRefolding(true);
     hooksRef.current?.onClaudeSetup?.(true);
     setClaudeStartError(null);
+    setBackError(null);
     try {
-      await api.invoke("chat_new_claude", { model: id });
+      await api.invoke("chat_new_claude", swap ? { model: id, swap: true } : { model: id });
       if (unmounted.current) return;
       ++accountCheck.current;
       rustTurns.current = lastEnded.current = 0;
@@ -1108,7 +1113,10 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       setPhase("ready");
       requestAnimationFrame(() => box.current?.focus());
     } catch (e) {
-      setClaudeStartError((e as ErrorPayload)?.kind === "claude_max_chats" ? "full" : "failed");
+      const kind = (e as ErrorPayload)?.kind;
+      if (swap) setBackError(errorCopy(kind ?? "internal").title); // the "full" card says "send again", which is not this
+      else if (kind === "claude_max_chats") setClaudeStartError("full");
+      else setClaudeStartError("failed");
     } finally {
       refoldingRef.current = false;
       setRefolding(false);
@@ -1150,6 +1158,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     turns: turns.length,
     folder: folder !== null,
     claude,
+    claudeModel,
     phase,
     claudeStatus,
     refolding,

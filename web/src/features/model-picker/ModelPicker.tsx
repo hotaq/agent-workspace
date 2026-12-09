@@ -195,11 +195,12 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
   const otherRows = (p: ProviderView) => {
     if (p.models) {
       return p.models.map((m) => (
-        <button key={m.id} className="mi two" type="button" role="menuitemradio" aria-checked={false} tabIndex={-1} disabled={p.disabled || p.locked || !p.choose} onClick={() => p.choose?.(m.id)}>
+        <button key={m.id} className="mi two" type="button" role="menuitemradio" aria-checked={p.selected === m.id} tabIndex={-1} disabled={p.disabled || p.locked || !p.choose} onClick={() => p.choose?.(m.id)}>
           <span className="txt">
             {m.name}
             {m.description !== null && <small>{m.description}</small>}
           </span>
+          {p.selected === m.id && <span className="ck"><Glyph name="ok" /></span>}
         </button>
       ));
     }

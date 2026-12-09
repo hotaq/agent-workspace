@@ -56,12 +56,12 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
     let chats = chats(&state);
     let since = chats.epoch();
     work(move || {
-        // S16: an empty Claude chat goes back to Codex (a text chat in the same pane)
+        // S16: an empty Claude chat goes back to Codex, or to another Claude model (a text chat in the same pane)
         if let Some(old) = replace.as_deref() {
-            if folder.is_some() || last == Some(true) || engine.as_deref().is_some_and(|e| e != "codex") {
+            if folder.is_some() || last == Some(true) || engine.as_deref().is_some_and(|e| e != "codex" && e != "claude") {
                 return Err(claude::error("claude_text_only", "Only a text chat can replace an empty Claude chat"));
             }
-            return chats.replace_empty_claude(old, since);
+            return chats.replace_empty_claude(old, since, engine.as_deref() == Some("claude"), model.as_deref());
         }
         match engine.as_deref() {
             Some("claude") => {

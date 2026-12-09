@@ -2715,10 +2715,13 @@ fn chat_new_replace_is_only_for_a_text_chat_and_an_open_claude_chat() {
     for body in [
         json!({ "replace": codex, "folder": app.data }),
         json!({ "replace": codex, "last": true }),
-        json!({ "replace": codex, "engine": "claude", "model": "claude-haiku-5-5" }),
+        json!({ "replace": codex, "engine": "other" }),
     ] {
         assert_eq!(app.call("chat_new", body).unwrap_err()["kind"], "claude_text_only");
     }
     assert_eq!(app.call("chat_new", json!({ "replace": codex })).unwrap_err()["kind"], "not_claude");
+    // a Claude model as the target is for an open Claude chat as well
+    assert_eq!(app.call("chat_new", json!({ "replace": codex, "engine": "claude", "model": "claude-haiku-5-5" })).unwrap_err()["kind"], "not_claude");
+    assert_eq!(app.call("chat_new", json!({ "replace": "gone", "engine": "claude", "model": "claude-haiku-5-5" })).unwrap_err()["kind"], "not_open");
     assert_eq!(app.call("chat_new", json!({ "replace": "gone" })).unwrap_err()["kind"], "not_open");
 }

@@ -96,7 +96,10 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
       }
       if (cmd.startsWith("claude_")) return api.invoke<T>(cmd, args);
       if (cmd === "chat_new_claude") {
-        return api.invoke<{ chat: string }>("chat_new", { engine: "claude", model: args?.model }).then((r) => {
+        // `swap`: an empty Claude chat takes another Claude model: Rust makes the new chat and lets the empty one go in
+        // this call (`replace`), as for Codex; `made` then lets the pane's old key go
+        const swap = args?.swap === true && pane.chat !== null ? { replace: pane.chat } : undefined;
+        return api.invoke<{ chat: string }>("chat_new", { engine: "claude", model: args?.model, ...swap }).then((r) => {
           const old = pane.chat;
           pane.chat = r.chat;
           pane.folder = null;

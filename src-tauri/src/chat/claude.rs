@@ -230,10 +230,11 @@ impl Chats {
         Ok(NewChat { chat, folder: None })
     }
 
-    /// S16: an empty Claude chat (no message sent, never saved) becomes a new Codex text chat in the same pane. The
-    /// Codex chat is made first, so a failure leaves the Claude chat as it was; then the Claude process is closed and
-    /// the entry is dropped. Nothing stays behind: no process, no index row, no map entry.
-    pub(super) fn replace_empty_claude(&self, old: &str, since: u64) -> Result<NewChat, ErrorPayload> {
+    /// S16: an empty Claude chat (no message sent, never saved) becomes a new Codex text chat (`claude`: false) or a
+    /// new Claude chat of `model` (`claude`: true) in the same pane. The new chat is made first, so a failure leaves
+    /// the old Claude chat as it was; then its process is closed and the entry is dropped. Nothing stays behind: no
+    /// process, no index row, no map entry.
+    pub(super) fn replace_empty_claude(&self, old: &str, since: u64, claude: bool, model: Option<&str>) -> Result<NewChat, ErrorPayload> {
         let lock = self.open_lock(old);
         let _open = lock.lock().unwrap();
         let in_chat = |e: ErrorPayload| e.in_chat(old);
@@ -255,7 +256,8 @@ impl Chats {
             ClaimError::Busy => in_chat(ErrorPayload::from(&CodexError::Busy)),
             ClaimError::Gone => in_chat(not_open()),
         })?;
-        let made = self.new_chat(since)?; // on failure the claim is dropped: the chat is as it was
+        // on failure the claim is dropped: the chat is as it was
+        let made = if claude { self.new_claude_chat(since, model)? } else { self.new_chat(since)? };
         claim.retire();
         session.close();
         self.chats.lock().unwrap().remove(old);

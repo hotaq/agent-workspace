@@ -146,9 +146,26 @@ describe("providersFor", () => {
       expect(codex.locked).toBe(false);
       expect(codex.switchTo).toBe(onChooseCodex);
       expect(claude.locked).toBe(false);
-      expect(claude.choose).toBeNull(); // a Claude chat is not moved to another Claude model
+      expect(claude.choose).not.toBeNull(); // an empty Claude chat may take another Claude model
       expect(p.lock).toBeNull();
       expect(p.canSwitch).toBe(true);
+    });
+    it("an empty Claude chat marks its own model and picking another one asks for it by id and name", () => {
+      const onChooseClaude = vi.fn();
+      const claude = providersFor(base({ claude: true, claudeModel: "Claude Sonnet 5.5", onChooseClaude })).list[1]!;
+      expect(claude.selected).toBe("claude-sonnet-5-5");
+      claude.choose!("claude-haiku-5-5");
+      expect(onChooseClaude).toHaveBeenCalledWith("claude-haiku-5-5", "Claude Haiku 5.5");
+    });
+    it("a new Codex chat marks no Claude model", () => {
+      expect(providersFor(base({ claudeModel: "Claude Sonnet 5.5" })).list[1]!.selected).toBeNull();
+    });
+    it.each([
+      ["a Claude chat with a turn", { claude: true, turns: 1 }],
+      ["a saved Claude chat opening", { claude: true, opening: true }],
+      ["a Claude chat that is answering", { claude: true, phase: "working" }],
+    ] as const)("%s keeps its model: no Claude model can be picked", (_n, over) => {
+      expect(providersFor(base({ ...over, claudeModel: "Claude Sonnet 5.5" })).list[1]!.choose).toBeNull();
     });
     it("a Claude chat with no way back given keeps Codex locked", () => {
       const p = providersFor(base({ claude: true }));

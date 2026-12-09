@@ -939,6 +939,34 @@ describe("scopedApi", () => {
     expect(got).toEqual([{ chat: "n1", text: "mine" }]);
   });
 
+  test("chat_new_claude with `swap`: one chat_new with `replace` (Rust makes the new Claude chat and lets the empty one go); without it, a plain new chat; a failure changes nothing", async () => {
+    const seen: [string, unknown][] = [];
+    let fail = false;
+    const api: Api = {
+      invoke: async <T,>(cmd: string, args?: Record<string, unknown>) => {
+        seen.push([cmd, args]);
+        if (fail) throw { kind: "claude_start_failed" };
+        return { chat: "claude-2" } as T;
+      },
+      listen: async () => () => {},
+    };
+    const made: [string, string | null | undefined, boolean | undefined][] = [];
+    const pane = { chat: "claude-1" as string | null, folder: undefined as string | null | undefined };
+    const s = scopedApi(api, pane, (c, old, claude) => made.push([c, old, claude]));
+    fail = true;
+    await expect(s.invoke("chat_new_claude", { model: "claude-sonnet-5-5", swap: true })).rejects.toEqual({ kind: "claude_start_failed" });
+    expect(pane).toEqual({ chat: "claude-1", folder: undefined });
+    expect(made).toEqual([]);
+    fail = false;
+    await s.invoke("chat_new_claude", { model: "claude-sonnet-5-5", swap: true });
+    expect(seen.at(-1)).toEqual(["chat_new", { engine: "claude", model: "claude-sonnet-5-5", replace: "claude-1" }]);
+    expect(pane).toEqual({ chat: "claude-2", folder: null });
+    expect(made).toEqual([["claude-2", "claude-1", true]]);
+    // a new chat (not an empty Claude one) sends no `replace`
+    await s.invoke("chat_new_claude", { model: "claude-haiku-5-5" });
+    expect(seen.at(-1)).toEqual(["chat_new", { engine: "claude", model: "claude-haiku-5-5" }]);
+  });
+
   test("S16 chat_new_codex: one chat_new with `replace` (Rust makes the Codex chat and lets the empty Claude one go); the pane is text only; a failure changes nothing", async () => {
     const seen: [string, unknown][] = [];
     let fail = false;

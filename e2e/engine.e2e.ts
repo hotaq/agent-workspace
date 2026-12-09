@@ -115,13 +115,33 @@ for (const width of [1200, 420]) {
     await expect(own.locator(".pm")).toBeVisible(); // the name shows at 420 too (no effort to shorten to)
     await expect(page.locator(`${pane} .box .pick-in[data-locked]`)).toHaveCount(0);
     await shot(page, "claude-chosen", width);
+    // another Claude model in the same pane: the menu marks the one in use, a click on another one asks Rust to replace the empty chat
+    await openMenu(page);
+    await expect(menu(page).getByRole("menuitemradio", { name: "Claude Opus 5.5" })).toHaveAttribute("aria-checked", "true");
+    await expect(menu(page).getByRole("menuitemradio", { name: "Claude Sonnet 5.5" })).toHaveAttribute("aria-checked", "false");
+    await fits(page, width, 700);
+    await page.mouse.move(0, 699);
+    await shot(page, "claude-model-menu", width);
+    await menu(page).getByText("Claude Sonnet 5.5").click();
+    expect(await argsOf(page, "chat_new")).toEqual({ engine: "claude", model: "claude-sonnet-5-5", replace: "new-claude" });
+    await settle(page, "chat_new", true, { chat: "new-claude-2" });
+    await expect(menu(page)).toHaveCount(0);
+    await expect(own.locator(".pm")).toHaveText("Claude Sonnet 5.5");
+    await expect(page.locator(`${pane} textarea`)).toHaveAttribute("placeholder", "Ask Claude");
+    await openMenu(page);
+    await expect(menu(page).getByRole("menuitemradio", { name: "Claude Sonnet 5.5" })).toHaveAttribute("aria-checked", "true");
+    await expect(menu(page).getByRole("menuitemradio", { name: "Claude Opus 5.5" })).toHaveAttribute("aria-checked", "false");
+    await page.mouse.move(0, 699);
+    await shot(page, "claude-model-changed", width);
+    await page.keyboard.press("Escape");
+    await expect(menu(page)).toHaveCount(0);
     // the Codex mark is open in the empty Claude chat: one click moves the chat back (the menu closes, a new Codex chat)
     await openMenu(page);
     await expect(mark(page, "claude")).toHaveAttribute("aria-selected", "true");
     await expect(mark(page, "codex")).not.toHaveAttribute("aria-disabled", "true");
     await expect(menu(page).locator(".eng-note")).toHaveCount(0);
     await mark(page, "codex").click();
-    expect(await argsOf(page, "chat_new")).toEqual({ replace: "new-claude" });
+    expect(await argsOf(page, "chat_new")).toEqual({ replace: "new-claude-2" });
     await settle(page, "chat_new", true, { chat: "back-codex" });
     await expect(menu(page)).toHaveCount(0);
     await expect(page.locator(`${pane} textarea`)).not.toHaveAttribute("placeholder", "Ask Claude");
@@ -213,6 +233,8 @@ for (const width of [1200, 420]) {
     expect(g.scrolls).toBe(true);
     await expect(col).toHaveAttribute("data-more", "");
     await fits(page, width, height);
+    const l = await boxOf(page, `${pane} .pick-menu .pick-list`);
+    expect(l.bottom - l.top).toBeGreaterThanOrEqual(24); // #139: the list is squeezed, never to nothing (it was 43 px at 200)
     await page.mouse.move(0, height - 1);
     await shot(page, "short", width);
     await col.hover();

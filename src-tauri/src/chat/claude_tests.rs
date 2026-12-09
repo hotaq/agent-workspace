@@ -13,6 +13,7 @@ struct SpawnLog {
     init_delay: Mutex<Option<Duration>>,
     hold_file: Mutex<Option<PathBuf>>,
     spawn_gate: Mutex<Option<Arc<(Mutex<bool>, std::sync::Condvar)>>>,
+    fail_spawn: Mutex<bool>,
 }
 
 impl SpawnLog {
@@ -29,6 +30,9 @@ impl SpawnLog {
                 while !*open {
                     open = cv.wait(open).unwrap();
                 }
+            }
+            if *log.fail_spawn.lock().unwrap() {
+                return Err(CodexError::ProcessDied);
             }
             let cwd = crate::runtime::chat_cwd(data, account)
                 .map_err(|_| CodexError::Unsafe("cwd unavailable"))?;
@@ -715,7 +719,7 @@ fn empty_claude_chat_goes_back_to_codex_and_leaves_no_process_index_row_or_entry
     let claude = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap();
     assert_eq!(chats.claude_live_processes(), 1);
 
-    let codex = chats.replace_empty_claude(&claude.chat, since).unwrap();
+    let codex = chats.replace_empty_claude(&claude.chat, since, false, None).unwrap();
     assert_ne!(codex.chat, claude.chat);
     assert_eq!(codex.folder, None);
     assert_eq!(chats.claude_live_processes(), 0, "the empty Claude process must be closed");
@@ -744,7 +748,7 @@ fn claude_chat_with_a_message_cannot_go_back_to_codex() {
     send_claude_sync(&chats, &claude.chat, "hello").unwrap();
     let before = chats.claude_live_processes();
 
-    let err = chats.replace_empty_claude(&claude.chat, since).unwrap_err();
+    let err = chats.replace_empty_claude(&claude.chat, since, false, None).unwrap_err();
     assert_eq!(err.kind, "chat_not_empty");
     assert_eq!(err.chat.as_deref(), Some(claude.chat.as_str()));
     assert!(chats.entry(&claude.chat).is_some(), "the chat stays");
@@ -766,7 +770,7 @@ fn claude_chat_whose_message_is_starting_cannot_go_back_to_codex() {
     // a send won the race: its turn has begun, nothing is saved yet
     let entry = chats.entry(&claude.chat).unwrap();
     let guard = entry.turn.begin(1, Duration::from_secs(60)).unwrap();
-    assert_eq!(chats.replace_empty_claude(&claude.chat, since).unwrap_err().kind, "chat_not_empty");
+    assert_eq!(chats.replace_empty_claude(&claude.chat, since, false, None).unwrap_err().kind, "chat_not_empty");
     assert!(chats.entry(&claude.chat).is_some(), "the chat stays");
     assert_eq!(chats.claude_live_processes(), 1, "its process is not closed under the running turn");
     drop(guard);
@@ -793,7 +797,7 @@ fn send_while_the_empty_claude_chat_is_going_back_to_codex_is_busy_and_writes_no
     let entry = chats.entry(&claude.chat).unwrap();
     let swap = {
         let (chats, old) = (Arc::clone(&chats), claude.chat.clone());
-        std::thread::spawn(move || chats.replace_empty_claude(&old, since))
+        std::thread::spawn(move || chats.replace_empty_claude(&old, since, false, None))
     };
     let started = Instant::now();
     while !entry.turn.is_busy() {
@@ -825,7 +829,7 @@ fn failed_codex_start_keeps_the_empty_claude_chat_as_it_was() {
     let since = chats.epoch();
 
     let claude = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap();
-    assert!(chats.replace_empty_claude(&claude.chat, since).is_err());
+    assert!(chats.replace_empty_claude(&claude.chat, since, false, None).is_err());
     assert!(chats.entry(&claude.chat).is_some(), "the Claude chat is still open");
     assert_eq!(chats.claude_live_processes(), 1, "its process is still alive");
     // and it still works: the first send goes through
@@ -844,9 +848,126 @@ fn only_an_open_claude_chat_can_be_replaced() {
     let chats = make_chats(&fake_codex.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
     let since = chats.epoch();
 
-    assert_eq!(chats.replace_empty_claude("no-such-chat", since).unwrap_err().kind, "not_open");
+    assert_eq!(chats.replace_empty_claude("no-such-chat", since, false, None).unwrap_err().kind, "not_open");
     let codex = chats.new_chat(since).unwrap();
-    assert_eq!(chats.replace_empty_claude(&codex.chat, since).unwrap_err().kind, "not_claude");
+    assert_eq!(chats.replace_empty_claude(&codex.chat, since, false, None).unwrap_err().kind, "not_claude");
     assert!(chats.entry(&codex.chat).is_some(), "a Codex chat is never touched");
+    chats.close();
+}
+
+fn model_of(chats: &Chats, chat: &str) -> String {
+    chats.entry(chat).unwrap().claude.as_ref().unwrap().model().to_owned()
+}
+
+#[test]
+fn empty_claude_chat_moves_to_another_claude_model_and_leaves_no_process_index_row_or_entry() {
+    let data = new_data_dir("swap-model");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+
+    let old = chats.new_claude_chat(since, Some("claude-opus-5-5")).unwrap();
+    let made = chats.replace_empty_claude(&old.chat, since, true, Some("claude-sonnet-5-5")).unwrap();
+    assert_ne!(made.chat, old.chat);
+    assert_eq!(model_of(&chats, &made.chat), "claude-sonnet-5-5");
+    assert_eq!(chats.entry(&made.chat).unwrap().engine, EngineId::Claude);
+    assert_eq!(chats.claude_live_processes(), 1, "only the new process is alive");
+    assert!(chats.entry(&old.chat).is_none(), "the old entry is gone");
+    assert!(chats.index.get(&old.chat).unwrap().is_none() && chats.index.get(&made.chat).unwrap().is_none());
+    assert_eq!(send_claude_sync(&chats, &old.chat, "late").unwrap_err().kind, "not_open");
+    // the new chat works and is saved under its own model
+    assert_eq!(send_claude_sync(&chats, &made.chat, "hi").unwrap().text, "new:hi");
+    assert_eq!(log.last().unwrap().1, "claude-sonnet-5-5");
+    assert!(chats.index.get(&made.chat).unwrap().is_some());
+    chats.close();
+}
+
+#[test]
+fn claude_chat_with_a_message_keeps_its_model() {
+    let data = new_data_dir("swap-model-sent");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+
+    let old = chats.new_claude_chat(since, Some("claude-opus-5-5")).unwrap();
+    send_claude_sync(&chats, &old.chat, "hello").unwrap();
+    let spawned = log.count();
+    let err = chats.replace_empty_claude(&old.chat, since, true, Some("claude-haiku-5-5")).unwrap_err();
+    assert_eq!(err.kind, "chat_not_empty");
+    assert_eq!(model_of(&chats, &old.chat), "claude-opus-5-5");
+    assert_eq!(log.count(), spawned, "nothing new was started");
+    assert!(chats.index.get(&old.chat).unwrap().is_some());
+    chats.close();
+}
+
+#[test]
+fn failed_model_swap_keeps_the_empty_claude_chat_as_it_was() {
+    let data = new_data_dir("swap-model-fail");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+
+    let old = chats.new_claude_chat(since, Some("claude-opus-5-5")).unwrap();
+    // an unknown model, and no model at all: refused before any process starts
+    for model in [Some("not-a-model"), None] {
+        assert_eq!(chats.replace_empty_claude(&old.chat, since, true, model).unwrap_err().kind, "bad_model");
+    }
+    // the new Claude process cannot start: the old chat is untouched
+    *log.fail_spawn.lock().unwrap() = true;
+    assert_eq!(chats.replace_empty_claude(&old.chat, since, true, Some("claude-sonnet-5-5")).unwrap_err().kind, "claude_start_failed");
+    *log.fail_spawn.lock().unwrap() = false;
+    let keep = chats.entry(&old.chat).unwrap();
+    assert_eq!(chats.claude_live_processes(), 1, "its process is still alive and nothing else is left");
+    assert!(Arc::ptr_eq(&keep, &chats.entry(&old.chat).unwrap()), "the same entry stays");
+    assert_eq!(model_of(&chats, &old.chat), "claude-opus-5-5");
+    assert_eq!(send_claude_sync(&chats, &old.chat, "still here").unwrap().text, "new:still here");
+    assert_eq!(chats.entry(&old.chat).unwrap().turns.load(Ordering::SeqCst), 1);
+    chats.close();
+}
+
+/// Security round 2 of the Codex swap, for a Claude target: a send while the new Claude chat is being made is busy and
+/// writes nothing; no process is left behind.
+#[test]
+fn send_while_the_empty_claude_chat_changes_model_is_busy_and_writes_nothing() {
+    let data = new_data_dir("swap-model-race");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+
+    let old = chats.new_claude_chat(since, Some("claude-opus-5-5")).unwrap();
+    let entry = chats.entry(&old.chat).unwrap();
+    // the new process is held at its start, so the claim stays open while the send comes
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    *log.spawn_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let swap = {
+        let (chats, old) = (Arc::clone(&chats), old.chat.clone());
+        std::thread::spawn(move || chats.replace_empty_claude(&old, since, true, Some("claude-haiku-5-5")))
+    };
+    let started = Instant::now();
+    while !entry.turn.is_busy() || log.count() < 2 {
+        assert!(started.elapsed() < Duration::from_secs(10), "the claim never showed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let spawned = log.count();
+    let err = send_claude_sync(&chats, &old.chat, "must-not-send").unwrap_err();
+    assert_eq!(err.kind, "busy");
+    assert_eq!(log.count(), spawned, "the late send started nothing");
+    assert!(chats.index.get(&old.chat).unwrap().is_none(), "the late send wrote no index row");
+    assert!(!storage::test_session_path(&data, "default", &old.chat).exists(), "and no session file");
+
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    let made = swap.join().unwrap().unwrap();
+    assert_eq!(model_of(&chats, &made.chat), "claude-haiku-5-5");
+    assert_eq!(chats.claude_live_processes(), 1, "only the new chat's process is alive");
+    assert!(chats.entry(&old.chat).is_none());
+    assert!(chats.index.get(&old.chat).unwrap().is_none() && chats.index.get(&made.chat).unwrap().is_none());
+    // a send that was waiting on the old entry finds it retired, never a closed session
+    assert_eq!(entry.turn.begin(9, Duration::from_secs(1)).err(), Some(CodexError::Missing));
     chats.close();
 }

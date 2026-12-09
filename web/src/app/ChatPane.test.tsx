@@ -2198,6 +2198,59 @@ describe("Claude text chat", () => {
     expect(tauri.calls.at(-1)).toEqual(["chat_send", { text: "Hello" }]);
   });
 
+  const chooseModel = (word: string) => [...host.querySelectorAll('[role="menuitemradio"]')].find((row) => row.textContent?.includes(word)) ?? null;
+
+  test("an empty Claude chat takes another Claude model in the same pane: the menu marks the model in use, and the box keeps its text", async () => {
+    await ready(true);
+    await type("Keep this");
+    await choose();
+    await tauri.resolve("chat_new_claude", { chat: "claude-1" });
+    await click(modelButton());
+    expect(chooseModel("Haiku")!.getAttribute("aria-checked")).toBe("true");
+    expect(chooseModel("Sonnet")!.getAttribute("aria-checked")).toBe("false");
+    expect(chooseModel("Sonnet")!.hasAttribute("disabled")).toBe(false);
+    await click(chooseModel("Haiku")); // the model in use: nothing happens
+    expect(tauri.count("chat_new_claude")).toBe(1);
+    await click(modelButton());
+    await click(chooseModel("Sonnet"));
+    expect(tauri.calls.at(-1)).toEqual(["chat_new_claude", { model: "claude-sonnet-5-5", swap: true }]);
+    expect($('[role="menu"]')).toBeNull(); // the menu closed
+    await tauri.resolve("chat_new_claude", { chat: "claude-2" });
+    expect(modelButton()!.textContent).toContain("Claude Sonnet 5.5");
+    expect(box().value).toBe("Keep this");
+    await click(modelButton());
+    expect(chooseModel("Sonnet")!.getAttribute("aria-checked")).toBe("true");
+    expect(chooseModel("Haiku")!.getAttribute("aria-checked")).toBe("false");
+    await click(chooseModel("Sonnet"));
+    await sendText("Hello");
+    expect(tauri.calls.at(-1)).toEqual(["chat_send", { text: "Hello" }]);
+  });
+
+  test("changing the model of an empty Claude chat fails: the chat stays as it was, with one line saying so", async () => {
+    await ready(true);
+    await choose();
+    await tauri.resolve("chat_new_claude", { chat: "claude-1" });
+    await click(modelButton());
+    await click(chooseModel("Sonnet"));
+    await tauri.reject("chat_new_claude", "claude_start_failed");
+    expect(alerts().length).toBeGreaterThan(0);
+    expect(modelButton()!.textContent).toContain("Claude Haiku 5.5");
+    expect(box().disabled).toBe(false);
+    await sendText("Still Haiku");
+    expect(tauri.calls.at(-1)).toEqual(["chat_send", { text: "Still Haiku" }]);
+  });
+
+  test("a Claude chat that has a message keeps its model: the picker is gone and no other model can be asked for", async () => {
+    await ready(true);
+    await choose();
+    await tauri.resolve("chat_new_claude", { chat: "claude-1" });
+    await sendText("First");
+    await tauri.piece("one", "First reply");
+    await tauri.resolve("chat_send", "First reply");
+    expect(modelButton()).toBeNull();
+    expect(tauri.count("chat_new_claude")).toBe(1);
+  });
+
   test("S16: arrow keys over the marks only move focus; they never move the chat back to Codex", async () => {
     await ready(true);
     await choose();

@@ -153,6 +153,29 @@ for (const width of [1200, 420]) {
     expect(r.over).toBeLessThanOrEqual(0);
     expect(Math.max(...r.rows)).toBeLessThanOrEqual(0);
   });
+  test(`a long list in a short window at ${width}: only the models scroll; Thinking stays in view at the bottom of the menu`, async ({ page }) => {
+    const MANY = Array.from({ length: 9 }, (_, i) => ({ ...ALPHA, id: `fake-m${i}`, name: `Sample model ${i + 1}`, description: "A sample model with a description that takes two lines in the menu", isDefault: i === 0 }));
+    await open(page, width, MANY, { pick: { model: "fake-m7", effort: "medium" }, inUse: null });
+    await page.setViewportSize({ width, height: 480 }); // 60vh: a 288 px menu
+    await picker(page).click();
+    await expect(slider(page)).toBeVisible();
+    await shot(page, "open-long", width);
+    const g = await menu(page).evaluate((m) => {
+      const box = (e: Element) => e.getBoundingClientRect();
+      const list = m.querySelector(".pick-list")!;
+      const on = m.querySelector("[aria-checked=true]")!;
+      return { m: box(m), l: box(list), s: box(m.querySelector("[role=slider]")!), on: box(on), scrolls: list.scrollHeight > list.clientHeight, menuScrolls: m.scrollHeight > m.clientHeight };
+    });
+    expect(g.scrolls).toBe(true); // the list is longer than the menu
+    expect(g.menuScrolls).toBe(false); // but the menu itself never scrolls
+    expect(g.s.top).toBeGreaterThanOrEqual(g.l.bottom); // the slider is under the list
+    expect(g.s.bottom).toBeLessThanOrEqual(g.m.bottom); // and inside the menu
+    expect(g.m.top).toBeGreaterThanOrEqual(0);
+    // the picked model (8th of 9) is scrolled into view and focused
+    expect(g.on.top).toBeGreaterThanOrEqual(g.l.top - 0.5);
+    expect(g.on.bottom).toBeLessThanOrEqual(g.l.bottom + 0.5);
+    await expect(menu(page).locator("[aria-checked=true]")).toBeFocused();
+  });
 
   test(`the Thinking slider at ${width}: a 4 px track, a 6 px dot per effort, the 22 px logo on the picked one, the same in colour as the track`, async ({ page }) => {
     await open(page, width, MODELS, { pick: { model: "fake-long", effort: "medium" }, inUse: null });

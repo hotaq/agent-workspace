@@ -139,8 +139,11 @@ textarea:disabled { cursor: not-allowed; }
 .pick-in .pm { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick-in .pe::before { content: "·"; margin-right: var(--s1); } /* outside the cut name, so the dot is never cut with it */
 @media (max-width: 560px) { .pick-in:not([data-solo]) .pm, .pick-in .pe::before { display: none; } }
-.box .pick-menu { top: auto; bottom: calc(100% + var(--s2)); left: auto; right: 0; width: 280px; max-width: calc(100vw - 2 * var(--side)); max-height: min(360px, 60vh); overflow-y: auto; }
+.box .pick-menu { top: auto; bottom: calc(100% + var(--s2)); left: auto; right: 0; width: 280px; max-width: calc(100vw - 2 * var(--side)); max-height: min(360px, 60vh); }
 .pick-menu > * { flex: none; }
+/* the models (and the Claude group) scroll; Thinking under them never does, so it is in view when the menu opens */
+.pick-menu > .pick-list { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
+.pick-list > * { flex: none; }
 .pick-menu .mi.two small { display: block; }
 .pick-menu .mi .txt { overflow-wrap: anywhere; } /* a long name with no spaces wraps, never cut or wider than the menu */
 /* Thinking: a stepped slider (owner's option A, 2026-12-06): a stone track, a dot per effort, the Thoth mark as the thumb */

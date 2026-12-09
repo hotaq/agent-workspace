@@ -191,6 +191,8 @@ fn the_config_check_fails_closed() {
         ("a login shell", Box::new(|c| c["config"]["allow_login_shell"] = json!(true))),
         ("a notify command", Box::new(|c| c["config"]["notify"] = json!(["say"]))),
         ("a hook", Box::new(|c| c["config"]["hooks"]["Stop"] = json!([{ "command": "x" }]))),
+        ("a non-state hook object", Box::new(|c| c["config"]["hooks"]["Stop"] = json!({ "enabled": true }))),
+        ("a hook array under state", Box::new(|c| c["config"]["hooks"]["state"] = json!([{ "command": "x" }]))),
         ("history saved", Box::new(|c| c["config"]["history"]["persistence"] = json!("save-all"))),
         ("update checks", Box::new(|c| c["config"]["check_for_update_on_startup"] = json!(true))),
     ];
@@ -200,6 +202,18 @@ fn the_config_check_fails_closed() {
         assert!(check_folder_config(&c, &deny(), Some(&forced())).is_err(), "{what} must stop the chat");
     }
     assert!(check_folder_config(&good_config(), &deny()[..1], Some(&forced())).is_err(), "another deny list");
+}
+
+#[test]
+fn hooks_state_trust_records_are_allowed_while_events_still_fail() {
+    let mut c = good_config();
+    c["config"]["hooks"]["state"] = json!({
+        "/u/.codex/hooks.json:stop:0:0": { "enabled": true, "trusted_hash": "deadbeef" }
+    });
+    assert!(check_folder_config(&c, &deny(), Some(&forced())).is_ok());
+
+    c["config"]["hooks"]["PreToolUse"] = json!([{ "command": "x" }]);
+    assert!(matches!(check_folder_config(&c, &deny(), Some(&forced())), Err(CodexError::Unsafe(_))));
 }
 
 #[test]

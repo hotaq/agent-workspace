@@ -108,11 +108,24 @@ for (const width of [1200, 420]) {
     expect(await argsOf(page, "chat_new")).toEqual({ engine: "claude", model: "claude-opus-5-5" });
     await settle(page, "chat_new", true, { chat: "new-claude" });
     await expect(page.locator(`${pane} textarea`)).toHaveAttribute("placeholder", "Ask Claude");
-    // a Claude chat keeps its engine: the button is a plain label with the Claude mark
-    await expect(page.locator(`${pane} .box .pick-in[data-locked] svg.eng[data-engine=claude]`)).toHaveCount(1);
-    await expect(page.locator(`${pane} .box .pick-in[data-locked]`)).toHaveText("Claude Opus 5.5");
-    await expect(page.locator(`${pane} .box .pick-in[data-locked] .pm`)).toBeVisible(); // the name shows at 420 too (no effort to shorten to)
+    // an empty Claude chat can still go back: its button opens the menu, with the Claude mark and its model name
+    const own = page.locator(`${pane} .box .pick-in[aria-haspopup=menu]`);
+    await expect(own.locator("svg.eng[data-engine=claude]")).toHaveCount(1);
+    await expect(own.locator(".pm")).toHaveText("Claude Opus 5.5");
+    await expect(own.locator(".pm")).toBeVisible(); // the name shows at 420 too (no effort to shorten to)
+    await expect(page.locator(`${pane} .box .pick-in[data-locked]`)).toHaveCount(0);
     await shot(page, "claude-chosen", width);
+    // the Codex mark is open in the empty Claude chat: one click moves the chat back (the menu closes, a new Codex chat)
+    await openMenu(page);
+    await expect(mark(page, "claude")).toHaveAttribute("aria-selected", "true");
+    await expect(mark(page, "codex")).not.toHaveAttribute("aria-disabled", "true");
+    await expect(menu(page).locator(".eng-note")).toHaveCount(0);
+    await mark(page, "codex").click();
+    expect(await argsOf(page, "chat_new")).toEqual({ replace: "new-claude" });
+    await settle(page, "chat_new", true, { chat: "back-codex" });
+    await expect(menu(page)).toHaveCount(0);
+    await expect(page.locator(`${pane} textarea`)).not.toHaveAttribute("placeholder", "Ask Claude");
+    await expect(picker(page).locator("svg.eng[data-engine=codex]")).toHaveCount(1);
   });
 
   test(`${width}: pointing at a mark shows its name to the right, over neither mark`, async ({ page }) => {

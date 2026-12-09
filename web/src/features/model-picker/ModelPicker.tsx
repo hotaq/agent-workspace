@@ -39,6 +39,9 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
   const panel = useId();
 
   useEffect(() => {
+    if (!open) setShown(providers.current); // the chat moved to another provider while the menu was shut: it opens on that one (S16)
+  }, [providers.current]); // eslint-disable-line react-hooks/exhaustive-deps -- the menu's own opening is handled below
+  useEffect(() => {
     if (!open) {
       setShown(providers.current); // the next opening starts on the chat's own provider (set before it draws: focus goes to its row)
       return;

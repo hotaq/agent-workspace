@@ -2184,6 +2184,7 @@ describe("Claude text chat", () => {
     await tauri.resolve("chat_new_claude", { chat: "claude-1" });
     expect(status()).toContain("Claude ·");
     await click(modelButton());
+    expect($('[role="tab"][data-provider="claude"]')!.getAttribute("aria-selected")).toBe("true"); // it opens on the chat's own engine
     expect(codexMark()!.getAttribute("aria-disabled")).toBeNull();
     await click(codexMark());
     expect(tauri.calls.at(-1)).toEqual(["chat_new_codex", undefined]);

@@ -613,7 +613,7 @@ fn binary_cache_reuses_successful_verification_and_rechecks_on_change() {
         },
     )
     .unwrap();
-    first.check_unchanged().unwrap();
+    first.check_unchanged_with(Some(&cache)).unwrap();
     assert_eq!(first.canonical(), fs::canonicalize(&path).unwrap());
     assert_eq!((hashes.get(), sigs.get()), (1, 1));
 
@@ -630,7 +630,7 @@ fn binary_cache_reuses_successful_verification_and_rechecks_on_change() {
         },
     )
     .unwrap();
-    second.check_unchanged().unwrap();
+    second.check_unchanged_with(Some(&cache)).unwrap();
     assert_eq!((hashes.get(), sigs.get()), (1, 1));
 
     // Any metadata change (chmod updates ctime) invalidates the cached fingerprint.
@@ -650,7 +650,7 @@ fn binary_cache_reuses_successful_verification_and_rechecks_on_change() {
         },
     )
     .unwrap();
-    third.check_unchanged().unwrap();
+    third.check_unchanged_with(Some(&cache)).unwrap();
     assert_eq!((hashes.get(), sigs.get()), (2, 2));
 
     // Replacing the file with a fresh inode also forces full verification.
@@ -668,7 +668,7 @@ fn binary_cache_reuses_successful_verification_and_rechecks_on_change() {
         },
     )
     .unwrap();
-    fourth.check_unchanged().unwrap();
+    fourth.check_unchanged_with(Some(&cache)).unwrap();
     assert_eq!((hashes.get(), sigs.get()), (3, 3));
 
     // Tampered contents fail even if mode is restored to 0500.
@@ -798,7 +798,7 @@ fn binary_cache_rejects_unsafe_permissions_links_and_pre_spawn_swap() {
     // Adding a hardlink after prepare fails the pre-spawn check and cached lookups.
     let hard = dir.0.join("extra-link");
     std::fs::hard_link(&path, &hard).unwrap();
-    assert!(prepared.check_unchanged().is_err());
+    assert!(prepared.check_unchanged_with(Some(&cache)).is_err());
     assert!(
         prepare_binary_with(
             &dir.0,
@@ -825,7 +825,7 @@ fn binary_cache_rejects_unsafe_permissions_links_and_pre_spawn_swap() {
     )
     .unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(prepared.check_unchanged().is_err());
+    assert!(prepared.check_unchanged_with(Some(&cache)).is_err());
     assert!(
         prepare_binary_with(
             &dir.0,
@@ -840,7 +840,7 @@ fn binary_cache_rejects_unsafe_permissions_links_and_pre_spawn_swap() {
     );
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o500)).unwrap();
 
-    // Replacing the binary at the path after prepare fails check_unchanged.
+    // Replacing the binary at the path after prepare fails check_unchanged_with.
     let prepared = prepare_binary_with(
         &dir.0,
         &expected,
@@ -855,7 +855,7 @@ fn binary_cache_rejects_unsafe_permissions_links_and_pre_spawn_swap() {
     std::fs::write(&other, bytes).unwrap();
     std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o500)).unwrap();
     std::fs::rename(&other, &path).unwrap();
-    assert!(prepared.check_unchanged().is_err());
+    assert!(prepared.check_unchanged_with(Some(&cache)).is_err());
 
     // Unsafe parent directory is rejected even when the binary itself is valid.
     let rt_dir = dir.0.join("runtime");
@@ -941,4 +941,308 @@ fn text_sandbox_denies_cwd_writes_refuses_nonempty_cwd_and_sets_private_umask() 
     // Resume also passes through the same fixed cwd
     let mut rt2 = spawn_test_text(&dir.0, "first", "claude-haiku-5-5", id, true, &expected).unwrap();
     assert!(rt2.take_child().unwrap().wait().unwrap().success());
+}
+
+#[test]
+fn prepare_binary_clears_cache_on_every_error_and_fails_closed() {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    let dir = TestDir::new();
+    let bytes = b"evict on every error binary";
+    let expected = sha(bytes);
+    let path = install_bytes(&dir.0, bytes, &expected).unwrap();
+    let canonical = fs::canonicalize(&path).unwrap();
+    let cache = BinaryCache::default();
+    let hashes = Cell::new(0usize);
+    let sigs = Cell::new(0usize);
+    let warm = || {
+        prepare_binary_with(
+            &dir.0,
+            &expected,
+            Instant::now() + Duration::from_secs(10),
+            Some(&cache),
+            true,
+            || hashes.set(hashes.get() + 1),
+            |_, _| {
+                sigs.set(sigs.get() + 1);
+                Ok(())
+            },
+        )
+    };
+
+    warm().unwrap();
+    assert!(cache.contains(&canonical, &expected));
+
+    // Expired deadline clears the cached entry.
+    let err = prepare_binary_with(
+        &dir.0,
+        &expected,
+        Instant::now() - Duration::from_millis(1),
+        Some(&cache),
+        true,
+        || hashes.set(hashes.get() + 1),
+        |_, _| Ok(()),
+    )
+    .err()
+    .expect("expired deadline must fail");
+    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+    assert!(!cache.contains(&canonical, &expected));
+    warm().unwrap();
+    assert_eq!((hashes.get(), sigs.get()), (2, 2));
+
+    // Unsafe runtime parent directory clears cache even when the binary itself wasn't touched.
+    let rt_dir = dir.0.join("runtime");
+    std::fs::set_permissions(&rt_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(warm().is_err());
+    assert!(!cache.contains(&canonical, &expected));
+    std::fs::set_permissions(&rt_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    warm().unwrap();
+    assert_eq!((hashes.get(), sigs.get()), (3, 3));
+
+    // Non-0500 mode in from_meta clears cache before hashing.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(warm().is_err());
+    assert!(!cache.contains(&canonical, &expected));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o500)).unwrap();
+    warm().unwrap();
+    assert_eq!((hashes.get(), sigs.get()), (4, 4));
+
+    // Symlink at claude clears cache (O_NOFOLLOW fails).
+    let backup = dir.0.join("backup-bin");
+    std::fs::rename(&path, &backup).unwrap();
+    symlink(&backup, &path).unwrap();
+    assert!(warm().is_err());
+    assert!(!cache.contains(&canonical, &expected));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::rename(&backup, &path).unwrap();
+    warm().unwrap();
+    assert_eq!((hashes.get(), sigs.get()), (5, 5));
+
+    // check_unchanged_with failing via metadata error (mode 0700) and missing file clears cache.
+    let prepared = warm().unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(prepared.check_unchanged_with(Some(&cache)).is_err());
+    assert!(!cache.contains(&canonical, &expected));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let prepared = warm().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(prepared.check_unchanged_with(Some(&cache)).is_err());
+    assert!(!cache.contains(&canonical, &expected));
+
+    // Tampered file and failed signature verification never leave a cache entry.
+    install_bytes(&dir.0, bytes, &expected).unwrap();
+    warm().unwrap();
+    assert!(cache.contains(&canonical, &expected));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(&path, b"corrupted").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o500)).unwrap();
+    assert!(warm().is_err());
+    assert!(!cache.contains(&canonical, &expected));
+
+    install_bytes(&dir.0, bytes, &expected).unwrap();
+    warm().unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o500)).unwrap();
+    assert!(
+        prepare_binary_with(
+            &dir.0,
+            &expected,
+            Instant::now() + Duration::from_secs(10),
+            Some(&cache),
+            true,
+            || {},
+            |_, _| Err(invalid("bad signature")),
+        )
+        .is_err()
+    );
+    assert!(!cache.contains(&canonical, &expected));
+}
+
+#[test]
+fn publish_file_clears_cache_on_error_as_well_as_success() {
+    use std::time::{Duration, Instant};
+
+    let dir = TestDir::new();
+    let bytes = b"publish cache invalidation binary";
+    let expected = sha(bytes);
+    let path = install_bytes(&dir.0, bytes, &expected).unwrap();
+    let bin_dir = path.parent().unwrap();
+    let canonical = fs::canonicalize(&path).unwrap();
+    let cache = BinaryCache::default();
+
+    let warm = || {
+        prepare_binary_with(
+            &dir.0,
+            &expected,
+            Instant::now() + Duration::from_secs(10),
+            Some(&cache),
+            false,
+            || {},
+            |_, _| Ok(()),
+        )
+        .unwrap();
+        assert!(cache.contains(&canonical, &expected));
+    };
+
+    // Failing open_verified in publish_file_with still invalidates the cached entry.
+    warm();
+    let (bad_path, mut bad_file) = temporary(bin_dir).unwrap();
+    bad_file.write_all(b"wrong contents").unwrap();
+    bad_file.flush().unwrap();
+    drop(bad_file);
+    let bad_temp = TempFile(bad_path);
+    assert!(publish_file_with(&bad_temp, bin_dir, &expected, Some(&cache)).is_err());
+    assert!(!cache.contains(&canonical, &expected));
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+    // Failing fs::rename (read-only destination dir) also invalidates the cached entry.
+    warm();
+    let (good_path, mut good_file) = temporary(bin_dir).unwrap();
+    good_file.write_all(bytes).unwrap();
+    good_file.flush().unwrap();
+    drop(good_file);
+    let good_temp = TempFile(good_path);
+    std::fs::set_permissions(bin_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let rename_res = publish_file_with(&good_temp, bin_dir, &expected, Some(&cache));
+    std::fs::set_permissions(bin_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(rename_res.is_err());
+    assert!(!cache.contains(&canonical, &expected));
+
+    // Success also invalidates old entry.
+    warm();
+    assert!(publish_file_with(&good_temp, bin_dir, &expected, Some(&cache)).is_ok());
+    assert!(!cache.contains(&canonical, &expected));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn auth_status_clears_cache_on_every_error_and_fails_closed() {
+    use std::time::Duration;
+
+    let dir = TestDir::new();
+    let fake = fake_binary(
+        &dir,
+        r#"
+        const char *cfg = getenv("CLAUDE_CONFIG_DIR");
+        char flag[4096];
+        snprintf(flag, sizeof(flag), "%s/mode", cfg);
+        FILE *f = fopen(flag, "r");
+        int mode = 0;
+        if (f) { fscanf(f, "%d", &mode); fclose(f); }
+        if (mode == 1) { printf("not-json"); return 0; }
+        if (mode == 2) { printf("{\"loggedIn\":true,\"configDirectory\":\"%s\"}", cfg); return 1; }
+        if (mode == 3) { printf("{\"loggedIn\":true,\"configDirectory\":\"/tmp\"}"); return 0; }
+        if (mode == 4) { for (volatile int i = 0; i < 100000000; i++) {} }
+        printf("{\"loggedIn\":true,\"configDirectory\":\"%s\"}", cfg);
+        return 0;
+        "#,
+    );
+    let expected = sha(&fake);
+    let path = install_bytes(&dir.0, &fake, &expected).unwrap();
+    let canonical = fs::canonicalize(&path).unwrap();
+    let cache = BinaryCache::default();
+
+    let run = |account: &str, timeout: Duration| {
+        auth_status_with_cache(&dir.0, account, &expected, timeout, Some(&cache), false, |_, _| Ok(()))
+    };
+    let warm = || {
+        assert_eq!(
+            run("first", Duration::from_secs(10)).unwrap(),
+            AuthStatus { logged_in: true }
+        );
+        assert!(cache.contains(&canonical, &expected));
+    };
+
+    // Error after prepare_binary: invalid account id clears cache.
+    warm();
+    assert!(run("../bad", Duration::from_secs(10)).is_err());
+    assert!(!cache.contains(&canonical, &expected));
+
+    // CLI errors (invalid JSON, exit mismatch, wrong configDirectory, timeout) all clear cache.
+    let mode_file = dir.0.join("accounts/first/mode");
+    for (mode, timeout) in [
+        ("1", Duration::from_secs(10)),
+        ("2", Duration::from_secs(10)),
+        ("3", Duration::from_secs(10)),
+        ("4", Duration::from_millis(20)),
+    ] {
+        std::fs::remove_file(&mode_file).ok();
+        warm();
+        std::fs::write(&mode_file, mode).unwrap();
+        assert!(run("first", timeout).is_err(), "mode {mode} must fail");
+        assert!(
+            !cache.contains(&canonical, &expected),
+            "mode {mode} must evict cache"
+        );
+    }
+    std::fs::remove_file(&mode_file).ok();
+
+    // Error inside prepare_binary (unsafe runtime dir) clears cache.
+    warm();
+    let rt_dir = dir.0.join("runtime");
+    std::fs::set_permissions(&rt_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(run("first", Duration::from_secs(10)).is_err());
+    assert!(!cache.contains(&canonical, &expected));
+    std::fs::set_permissions(&rt_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    warm();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn spawn_text_clears_cache_on_every_error_and_fails_closed() {
+    let dir = TestDir::new();
+    let fake = fake_binary(&dir, "return 0;");
+    let expected = sha(&fake);
+    let path = install_bytes(&dir.0, &fake, &expected).unwrap();
+    let canonical = fs::canonicalize(&path).unwrap();
+    let cache = BinaryCache::default();
+    let session = "01234567-89ab-cdef-0123-456789abcdef";
+
+    let spawn = |account: &str, model: &str| {
+        spawn_text_with_cache(
+            &dir.0,
+            account,
+            model,
+            session,
+            false,
+            &expected,
+            Some(&cache),
+            false,
+            |_, _| Ok(()),
+        )
+    };
+    let warm = || {
+        let mut rt = spawn("first", "claude-haiku-5-5").unwrap();
+        assert!(rt.take_child().unwrap().wait().unwrap().success());
+        assert!(cache.contains(&canonical, &expected));
+    };
+
+    // Error before prepare_binary (invalid model) clears cache.
+    warm();
+    assert!(spawn("first", "not-a-model").is_err());
+    assert!(!cache.contains(&canonical, &expected));
+
+    // Error after prepare_binary (invalid account id) clears cache.
+    warm();
+    assert!(spawn("../bad", "claude-haiku-5-5").is_err());
+    assert!(!cache.contains(&canonical, &expected));
+
+    // Error after prepare_binary (non-empty cwd) clears cache.
+    warm();
+    let leftover = dir.0.join("accounts/first/cwd/leftover");
+    std::fs::write(&leftover, b"x").unwrap();
+    assert!(spawn("first", "claude-haiku-5-5").is_err());
+    assert!(!cache.contains(&canonical, &expected));
+    std::fs::remove_file(&leftover).unwrap();
+
+    // Error inside prepare_binary (unsafe runtime dir) clears cache.
+    warm();
+    let rt_dir = dir.0.join("runtime");
+    std::fs::set_permissions(&rt_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(spawn("first", "claude-haiku-5-5").is_err());
+    assert!(!cache.contains(&canonical, &expected));
+    std::fs::set_permissions(&rt_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    warm();
 }

@@ -231,3 +231,86 @@ describe("send while starting, ready before the sign-in check", () => {
     expect(hub.count("chat_send")).toBe(1);
   });
 });
+
+describe("resend guard while Codex restarts", () => {
+  test("typing and pressing Enter while restarting to resend keeps the draft in the box, never duplicates Waiting for reply, and sends the resend once", async () => {
+    const { hub, pane, boxOf } = await shell([]);
+    await hub.resolve("chat_check_account");
+    await send(boxOf(), "first");
+    await hub.reject("chat_send", "made-1", "timeout");
+    await click(pane()!.querySelector(".act"));
+    await hub.reject("chat_send", "made-1", "closed");
+    expect(hub.count("chat_open")).toBe(1);
+    expect(hub.count("chat_send")).toBe(2);
+    expect(pane()!.querySelectorAll(".wait")).toHaveLength(0);
+
+    // While Codex restarts for the resend, typing is kept in the box and cannot queue a second waiting turn.
+    await type(boxOf(), "second");
+    expect(pane()!.querySelector<HTMLButtonElement>("button.send")!.disabled).toBe(true);
+    await key(boxOf(), { key: "Enter" });
+    expect(boxOf().value).toBe("second");
+    expect(pane()!.querySelectorAll(".wait")).toHaveLength(0);
+
+    await hub.resolve("chat_open", "made-1");
+    expect(sends(hub)).toEqual([
+      { text: "first", chat: "made-1" },
+      { text: "first", chat: "made-1" },
+      { text: "first", chat: "made-1" },
+    ]);
+    expect(youOf(pane())).toEqual([`${T.you}first`, `${T.you}first`]);
+    expect(pane()!.querySelectorAll(".wait")).toHaveLength(1);
+    expect(boxOf().value).toBe("second");
+
+    await hub.resolve("chat_send", "made-1");
+    expect(boxOf().value).toBe("second");
+    await click(pane()!.querySelector("button.send"));
+    expect(sends(hub)).toHaveLength(4);
+    expect(youOf(pane())).toEqual([`${T.you}first`, `${T.you}first`, `${T.you}second`]);
+  });
+
+  test("if restarting for resend fails, the typed draft stays in the box and sending while starting works again on retry", async () => {
+    const { hub, pane, boxOf } = await shell([]);
+    await hub.resolve("chat_check_account");
+    await send(boxOf(), "first");
+    await hub.reject("chat_send", "made-1", "timeout");
+    await click(pane()!.querySelector(".act"));
+    await hub.reject("chat_send", "made-1", "closed");
+
+    await type(boxOf(), "draft");
+    await hub.reject("chat_open", "made-1", "not_installed");
+    expect(boxOf().value).toBe("draft");
+    expect(pane()!.querySelectorAll(".wait")).toHaveLength(0);
+    expect(hub.count("chat_send")).toBe(2);
+
+    // Try again starts normally (`resendAfterStart` is cleared): now `draft` can wait while starting.
+    await click(pane()!.querySelector("[role=alert] button"));
+    await key(boxOf(), { key: "Enter" });
+    expect(boxOf().value).toBe("");
+    expect(pane()!.querySelectorAll(".wait")).toHaveLength(1);
+    await hub.resolve("chat_open", "made-1");
+    expect(sends(hub)).toHaveLength(3);
+    expect(youOf(pane())).toEqual([`${T.you}first`, `${T.you}draft`]);
+  });
+
+  test("a message sent while Codex initially starts that times out and resends after close still sends once without duplicate waiting turns", async () => {
+    const { hub, pane, boxOf } = await starting();
+    await send(boxOf(), "initial");
+    await hub.resolve("chat_new");
+    await hub.resolve("chat_check_account");
+    expect(sends(hub)).toEqual([{ text: "initial", chat: "made-1" }]);
+
+    await hub.reject("chat_send", "made-1", "timeout");
+    await click(pane()!.querySelector(".act"));
+    await hub.reject("chat_send", "made-1", "closed");
+    await type(boxOf(), "next");
+    await key(boxOf(), { key: "Enter" });
+    expect(boxOf().value).toBe("next");
+    expect(pane()!.querySelectorAll(".wait")).toHaveLength(0);
+
+    await hub.resolve("chat_open", "made-1");
+    expect(sends(hub)).toHaveLength(3);
+    expect(youOf(pane())).toEqual([`${T.you}initial`, `${T.you}initial`]);
+    expect(pane()!.querySelectorAll(".wait")).toHaveLength(1);
+    expect(boxOf().value).toBe("next");
+  });
+});

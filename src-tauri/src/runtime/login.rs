@@ -157,6 +157,31 @@ pub fn login(
     cancel: &LoginControl,
     open: impl FnOnce(&str) -> Result<(), ()>,
 ) -> Result<(), LoginError> {
+    login_with_cache(
+        data,
+        account,
+        super::BINARY_SHA,
+        std::time::Duration::from_secs(600),
+        cancel,
+        Some(&super::VERIFIED),
+        true,
+        super::verify_signature,
+        open,
+    )
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn login_with_cache(
+    data: &Path,
+    account: &str,
+    expected: &str,
+    timeout: std::time::Duration,
+    cancel: &LoginControl,
+    cache: Option<&super::BinaryCache>,
+    require_signature: bool,
+    verifier: impl FnOnce(&Path, std::time::Instant) -> std::io::Result<()>,
+    open: impl FnOnce(&str) -> Result<(), ()>,
+) -> Result<(), LoginError> {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::os::unix::process::CommandExt;
@@ -164,169 +189,183 @@ pub fn login(
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    let fail = |_| LoginError::Failed;
-    let deadline = Instant::now() + Duration::from_secs(600);
-    let config = account_dir(data, account).map_err(fail)?;
-    let temp = process_temp(&config).map_err(fail)?;
-    let home = crate::workspace::folder::account_home(crate::codex::user_id())
-        .ok_or(LoginError::Failed)?;
-    let prepared = prepare_binary(
-        data,
-        BINARY_SHA,
-        (Instant::now() + Duration::from_secs(10)).min(deadline),
-    )
-    .map_err(fail)?;
-    let binary = prepared.canonical().to_path_buf();
-    let extra_home = std::env::var_os("HOME").map(PathBuf::from);
-    let helper = browser_helper(data).map_err(fail)?;
-    let helper_path = helper.0.canonicalize().map_err(fail)?;
-    let url_file = temp.0.join("browser-url");
-    let mut profile = sandbox::profile(
-        &home,
-        data,
-        &config,
-        &binary,
-        &temp.0,
-        extra_home.as_deref(),
-    )
-    .map_err(fail)?;
-    let credential_helper = CredentialHelper::new(data).map_err(fail)?;
-    credential_helper.allow_in(&mut profile).map_err(fail)?;
-    sandbox::allow_shell_helper(&mut profile, &helper_path).map_err(fail)?;
-    if prepared.check_unchanged().is_err() || cancel.cancelled() {
-        return Err(LoginError::Failed);
-    }
-
-    let (reader, writer) = std::io::pipe().map_err(fail)?;
-    let stderr = writer.try_clone().map_err(fail)?;
-    let mut command = Command::new("/usr/bin/sandbox-exec");
-    command
-        .args(["-p", &profile])
-        .arg(&binary)
-        .args(["auth", "login", "--claudeai"])
-        .env_clear()
-        .env("CLAUDE_CONFIG_DIR", &config)
-        .env("DISABLE_AUTOUPDATER", "1")
-        .env("BROWSER", &helper_path)
-        .env("THOTH_CLAUDE_BROWSER_URL", &url_file)
-        .current_dir(&config)
-        .stdin(Stdio::null())
-        .stdout(writer)
-        .stderr(stderr)
-        .process_group(0);
-    for key in CORE_ENV {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
-        }
-    }
-    command
-        .env("TMPDIR", &temp.0)
-        .env("HOME", &home)
-        .env("PATH", &credential_helper.dir.0);
-    let mut child = {
-        let mut group = cancel.group.lock().unwrap();
-        if cancel.cancelled() {
+    let mut prepared_canonical = None;
+    let outcome = (|| -> Result<(), LoginError> {
+        let fail = |_| LoginError::Failed;
+        let deadline = Instant::now() + timeout;
+        let config = account_dir(data, account).map_err(fail)?;
+        let temp = process_temp(&config).map_err(fail)?;
+        let home = crate::workspace::folder::account_home(crate::codex::user_id())
+            .ok_or(LoginError::Failed)?;
+        let prepared = prepare_binary_with(
+            data,
+            expected,
+            (Instant::now() + Duration::from_secs(10)).min(deadline),
+            cache,
+            require_signature,
+            || {},
+            verifier,
+        )
+        .map_err(fail)?;
+        let binary = prepared.canonical().to_path_buf();
+        prepared_canonical = Some(binary.clone());
+        let extra_home = std::env::var_os("HOME").map(PathBuf::from);
+        let helper = browser_helper(data).map_err(fail)?;
+        let helper_path = helper.0.canonicalize().map_err(fail)?;
+        let url_file = temp.0.join("browser-url");
+        let mut profile = sandbox::profile(
+            &home,
+            data,
+            &config,
+            &binary,
+            &temp.0,
+            extra_home.as_deref(),
+        )
+        .map_err(fail)?;
+        let credential_helper = CredentialHelper::new(data).map_err(fail)?;
+        credential_helper.allow_in(&mut profile).map_err(fail)?;
+        sandbox::allow_shell_helper(&mut profile, &helper_path).map_err(fail)?;
+        if prepared.check_unchanged_with(cache).is_err() || cancel.cancelled() {
             return Err(LoginError::Failed);
         }
-        let child = command.spawn().map_err(fail)?;
-        drop(prepared);
-        *group = Some(child.id() as libc::pid_t);
-        child
-    };
-    drop(command); // close the parent's write ends
-    let browser_deadline = Instant::now() + Duration::from_secs(30);
-    enum Event {
-        Keychain,
-        Broken,
-    }
-    let (tx, rx) = mpsc::sync_channel(8);
-    let read = std::thread::spawn(move || {
-        let mut reader = BufReader::new(reader);
-        let mut bytes = Vec::new();
-        loop {
-            bytes.clear();
-            match reader.by_ref().take(16_385).read_until(b'\n', &mut bytes) {
-                Ok(0) => break,
-                Ok(n) if n <= 16_384 => {}
-                _ => {
-                    let _ = tx.send(Event::Broken);
+
+        let (reader, writer) = std::io::pipe().map_err(fail)?;
+        let stderr = writer.try_clone().map_err(fail)?;
+        let mut command = Command::new("/usr/bin/sandbox-exec");
+        command
+            .args(["-p", &profile])
+            .arg(&binary)
+            .args(["auth", "login", "--claudeai"])
+            .env_clear()
+            .env("CLAUDE_CONFIG_DIR", &config)
+            .env("DISABLE_AUTOUPDATER", "1")
+            .env("BROWSER", &helper_path)
+            .env("THOTH_CLAUDE_BROWSER_URL", &url_file)
+            .current_dir(&config)
+            .stdin(Stdio::null())
+            .stdout(writer)
+            .stderr(stderr)
+            .process_group(0);
+        for key in CORE_ENV {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        command
+            .env("TMPDIR", &temp.0)
+            .env("HOME", &home)
+            .env("PATH", &credential_helper.dir.0);
+        let mut child = {
+            let mut group = cancel.group.lock().unwrap();
+            if cancel.cancelled() {
+                return Err(LoginError::Failed);
+            }
+            let child = command.spawn().map_err(fail)?;
+            drop(prepared);
+            *group = Some(child.id() as libc::pid_t);
+            child
+        };
+        drop(command); // close the parent's write ends
+        let browser_deadline = Instant::now() + Duration::from_secs(30);
+        enum Event {
+            Keychain,
+            Broken,
+        }
+        let (tx, rx) = mpsc::sync_channel(8);
+        let read = std::thread::spawn(move || {
+            let mut reader = BufReader::new(reader);
+            let mut bytes = Vec::new();
+            loop {
+                bytes.clear();
+                match reader.by_ref().take(16_385).read_until(b'\n', &mut bytes) {
+                    Ok(0) => break,
+                    Ok(n) if n <= 16_384 => {}
+                    _ => {
+                        let _ = tx.send(Event::Broken);
+                        break;
+                    }
+                }
+                let Ok(line) = std::str::from_utf8(&bytes) else {
+                    continue;
+                };
+                if keychain_save_failed(line) {
+                    let _ = tx.send(Event::Keychain);
                     break;
                 }
             }
-            let Ok(line) = std::str::from_utf8(&bytes) else {
-                continue;
-            };
-            if keychain_save_failed(line) {
-                let _ = tx.send(Event::Keychain);
-                break;
-            }
-        }
-    });
-    let mut open = Some(open);
-    let mut reaped = false;
-    let result = loop {
-        if cancel.cancelled() || Instant::now() >= deadline {
-            break Err(LoginError::Failed);
-        }
-        if open.is_some() {
-            if Instant::now() >= browser_deadline {
+        });
+        let mut open = Some(open);
+        let mut reaped = false;
+        let result = loop {
+            if cancel.cancelled() || Instant::now() >= deadline {
                 break Err(LoginError::Failed);
             }
-            match read_browser_url(&url_file) {
-                Ok(Some(url)) if !cancel.cancelled() => {
-                    // Keep the OAuth URL on disk only until it has been read and validated.
-                    if fs::remove_file(&url_file).is_err()
-                        || open.take().unwrap()(url.as_str()).is_err()
-                    {
-                        break Err(LoginError::Failed);
-                    }
+            if open.is_some() {
+                if Instant::now() >= browser_deadline {
+                    break Err(LoginError::Failed);
                 }
-                Ok(_) => {}
-                Err(_) => break Err(LoginError::Failed),
-            }
-        }
-        match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(Event::Keychain) => break Err(LoginError::Keychain),
-            Ok(Event::Broken) => break Err(LoginError::Failed),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let exited = {
-                    let mut group = cancel.group.lock().unwrap();
-                    let status = child.try_wait();
-                    if matches!(status, Ok(Some(_))) {
-                        *group = None;
+                match read_browser_url(&url_file) {
+                    Ok(Some(url)) if !cancel.cancelled() => {
+                        // Keep the OAuth URL on disk only until it has been read and validated.
+                        if fs::remove_file(&url_file).is_err()
+                            || open.take().unwrap()(url.as_str()).is_err()
+                        {
+                            break Err(LoginError::Failed);
+                        }
                     }
-                    status
-                };
-                match exited {
-                    Ok(Some(status)) => {
-                        reaped = true;
-                        break if status.success() {
-                            Ok(())
-                        } else {
-                            Err(LoginError::Failed)
-                        };
-                    }
-                    Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                    Ok(_) => {}
                     Err(_) => break Err(LoginError::Failed),
                 }
             }
-        }
-    };
-    drop(rx);
-    if !reaped {
-        if let Some(pid) = cancel.group.lock().unwrap().take() {
-            unsafe {
-                libc::kill(-pid, libc::SIGKILL);
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(Event::Keychain) => break Err(LoginError::Keychain),
+                Ok(Event::Broken) => break Err(LoginError::Failed),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    let exited = {
+                        let mut group = cancel.group.lock().unwrap();
+                        let status = child.try_wait();
+                        if matches!(status, Ok(Some(_))) {
+                            *group = None;
+                        }
+                        status
+                    };
+                    match exited {
+                        Ok(Some(status)) => {
+                            reaped = true;
+                            break if status.success() {
+                                Ok(())
+                            } else {
+                                Err(LoginError::Failed)
+                            };
+                        }
+                        Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                        Err(_) => break Err(LoginError::Failed),
+                    }
+                }
             }
+        };
+        drop(rx);
+        if !reaped {
+            if let Some(pid) = cancel.group.lock().unwrap().take() {
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                }
+            }
+            let _ = child.wait();
         }
-        let _ = child.wait();
+        let _ = read.join();
+        result?;
+        // Check permissions on the opened descriptor. The contents belong to Claude and are never read.
+        private_file(&config.join(".credentials.json"), 0o077, 0).map_err(fail)?;
+        Ok(())
+    })();
+    if outcome.is_err()
+        && let Some(cache) = cache
+    {
+        cache.invalidate_in(prepared_canonical.as_deref(), data, expected);
     }
-    let _ = read.join();
-    result?;
-    // Check permissions on the opened descriptor. The contents belong to Claude and are never read.
-    private_file(&config.join(".credentials.json"), 0o077, 0).map_err(fail)?;
-    Ok(())
+    outcome
 }
 
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
@@ -509,5 +548,144 @@ mod tests {
         sandbox::allow_shell_helper(&mut profile, &helper_path).unwrap();
         assert!(invoke(&profile));
         assert!(read_browser_url(&url_file).unwrap().is_some());
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn login_clears_cache_on_error_and_fails_closed() {
+        use crate::runtime::{
+            BinaryCache, ProcessTemp, install_bytes, prepare_binary_with, temporary,
+        };
+        use sha2::{Digest, Sha256};
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+
+        let (seed, _) = temporary(&std::env::temp_dir()).unwrap();
+        let _seed = crate::runtime::TempFile(seed.clone());
+        let dir = ProcessTemp(seed.with_extension("login-cache"));
+        std::fs::create_dir(&dir.0).unwrap();
+
+        let source = dir.0.join("fake-login.c");
+        let output = dir.0.join("fake-login-bin");
+        std::fs::write(
+            &source,
+            r#"
+            #include <stdio.h>
+            #include <stdlib.h>
+            int main(void) {
+                const char *cfg = getenv("CLAUDE_CONFIG_DIR");
+                char flag[4096];
+                snprintf(flag, sizeof(flag), "%s/mode", cfg);
+                FILE *f = fopen(flag, "r");
+                int mode = 0;
+                if (f) { fscanf(f, "%d", &mode); fclose(f); }
+                if (mode == 1) { puts("Couldn't save your login"); return 1; }
+                if (mode == 2) { return 0; }
+                return 1;
+            }
+            "#,
+        )
+        .unwrap();
+        assert!(
+            Command::new("/usr/bin/cc")
+                .args(["-o"])
+                .arg(&output)
+                .arg(&source)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let bytes = std::fs::read(&output).unwrap();
+        let expected: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let path = install_bytes(&dir.0, &bytes, &expected).unwrap();
+        let canonical = std::fs::canonicalize(&path).unwrap();
+        let cache = BinaryCache::default();
+
+        let warm = || {
+            prepare_binary_with(
+                &dir.0,
+                &expected,
+                Instant::now() + Duration::from_secs(10),
+                Some(&cache),
+                false,
+                || {},
+                |_, _| Ok(()),
+            )
+            .unwrap();
+            assert!(cache.contains(&canonical, &expected));
+        };
+
+        // Pre-prepare error: invalid account id.
+        warm();
+        let control = LoginControl::default();
+        assert_eq!(
+            login_with_cache(
+                &dir.0,
+                "../bad",
+                &expected,
+                Duration::from_secs(10),
+                &control,
+                Some(&cache),
+                false,
+                |_, _| Ok(()),
+                |_| Ok(()),
+            ),
+            Err(LoginError::Failed)
+        );
+        assert!(!cache.contains(&canonical, &expected));
+
+        // Pre-cancelled LoginControl after prepare_binary_with.
+        warm();
+        let cancelled = LoginControl::default();
+        cancelled.cancel();
+        assert_eq!(
+            login_with_cache(
+                &dir.0,
+                "first",
+                &expected,
+                Duration::from_secs(10),
+                &cancelled,
+                Some(&cache),
+                false,
+                |_, _| Ok(()),
+                |_| Ok(()),
+            ),
+            Err(LoginError::Failed)
+        );
+        assert!(!cache.contains(&canonical, &expected));
+
+        // Keychain error, missing credentials file, and non-zero exit all clear cache.
+        let mode_file = dir.0.join("accounts/first/mode");
+        for (mode, expected_err) in [
+            ("1", LoginError::Keychain),
+            ("2", LoginError::Failed),
+            ("3", LoginError::Failed),
+        ] {
+            warm();
+            std::fs::write(&mode_file, mode).unwrap();
+            let control = LoginControl::default();
+            assert_eq!(
+                login_with_cache(
+                    &dir.0,
+                    "first",
+                    &expected,
+                    Duration::from_secs(10),
+                    &control,
+                    Some(&cache),
+                    false,
+                    |_, _| Ok(()),
+                    |_| Ok(()),
+                ),
+                Err(expected_err),
+                "mode {mode} must fail"
+            );
+            assert!(
+                !cache.contains(&canonical, &expected),
+                "mode {mode} must evict cache"
+            );
+        }
     }
 }

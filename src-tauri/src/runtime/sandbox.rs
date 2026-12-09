@@ -73,9 +73,9 @@ const ACCOUNT_NO_WRITE: [&str; 9] = [
     "settings.json", "settings.local.json", "CLAUDE.md", ".mcp.json", "commands", "agents", "skills", "hooks", "plugins",
 ];
 
-/// Claude's project settings inside a folder: never writable (Security B1), at any depth
+/// Claude's project settings inside a folder: never readable or writable (Security B1 and round 2), at any depth
 #[cfg_attr(not(test), allow(dead_code))] // wired in S17 PR 4
-const FOLDER_NO_WRITE: [&str; 2] = [
+const FOLDER_SETTINGS: [&str; 2] = [
     r#"/\.[cC][lL][aA][uU][dD][eE](/|$)"#,
     r#"/\.[mM][cC][pP]\.[jJ][sS][oO][nN]$"#,
 ];
@@ -91,7 +91,7 @@ const FOLDER_BANNED: [&str; 2] = [
 /// Seatbelt policy for a Claude chat that works in `folder` (S17 PR 2, Security B3). It is [`profile`] with reads
 /// turned to deny-default: only the system paths below, the pinned binary, the account dir and the folder can be
 /// read, and only the account and the folder can be written. Banned names stay refused inside the folder, Claude's
-/// own settings (account and `<folder>/.claude`, `.mcp.json`) cannot be written, and no hard link can be made
+/// own settings cannot be written (account) or read and written (`<folder>/.claude`, `.mcp.json`), and no hard link can be made
 /// (`file-link`; Seatbelt has no `file-link*`). Not wired to any chat yet.
 ///
 /// The system list is Security's; it is proven for a dummy binary, not yet for the real runtime (S17 PR 9).
@@ -145,9 +145,9 @@ pub(super) fn folder_profile(
     for name in ACCOUNT_NO_WRITE {
         profile.push_str(&format!("(deny file-write* (subpath {}))", quote(&account.join(name))?));
     }
-    for pattern in FOLDER_NO_WRITE {
+    for pattern in FOLDER_SETTINGS {
         profile.push_str(&format!(
-            "(deny file-write* (require-all (subpath {quoted}) (regex #\"{pattern}\")))"
+            "(deny file-read* file-write* (require-all (subpath {quoted}) (regex #\"{pattern}\")))"
         ));
     }
     for pattern in FOLDER_BANNED {
@@ -378,7 +378,11 @@ if($m eq "x"){exec($a) or exit 3}"#;
         for file in [".claude/settings.json", ".claude/new", "sub/.Claude/x", ".mcp.json", "sub/.MCP.json", ".claude/hooks"] {
             assert!(!t.run(&profile, "w", &proj.join(file), none), "folder {file} write");
         }
-        assert!(t.run(&profile, "r", &proj.join(".mcp.json"), none));
+        for file in [".claude/settings.json", "sub/.Claude/x", ".mcp.json", "sub/.MCP.json"] {
+            assert!(!t.run(&profile, "r", &proj.join(file), none), "folder {file} read");
+        }
+        fs::write(proj.join("CLAUDE.md"), "x").unwrap();
+        assert!(t.run(&profile, "r", &proj.join("CLAUDE.md"), none), "CLAUDE.md stays readable");
         assert!(t.run(&profile, "w", &proj.join("claude.md"), none), "a look-alike stays writable");
         assert!(t.run(&profile, "w", &proj.join("x.mcp.json.txt"), none));
     }

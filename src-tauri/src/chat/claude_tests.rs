@@ -635,7 +635,7 @@ fn benchmark_list_and_open_with_100_saved_claude_chats() {
     chats.index.replace_all(entries).unwrap();
 
     let t_list = Instant::now();
-    let rows = chats.claude_list_rows();
+    let rows = chats.claude_list_rows(false);
     let list_ms = t_list.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(rows.len(), 100);
 

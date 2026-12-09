@@ -583,11 +583,11 @@ fn claude_title_and_archive_persist_atomically_and_fail_closed() {
 
     // Adding a 512-byte title that exceeds MAX_BYTES fails with IndexFull without losing any chat.
     let long = PathBuf::from(format!("/{}", "x".repeat(4000)));
-    let mut full = vec![Entry::claude_text(&id(2))];
+    let mut full = vec![Entry::claude_text(&id(900_000))];
     full.extend(nearly_full(0, &long));
     ChatIndex::fill_to_the_brim(&mut full);
     i.replace_all(full).unwrap();
     let full_before = std::fs::read(t.file()).unwrap();
-    assert_eq!(i.set_title(&id(2), &"T".repeat(512)), Err(CodexError::IndexFull));
+    assert_eq!(i.set_title(&id(900_000), &"T".repeat(512)), Err(CodexError::IndexFull));
     assert_eq!(std::fs::read(t.file()).unwrap(), full_before);
 }

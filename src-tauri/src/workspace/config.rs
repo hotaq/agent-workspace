@@ -171,7 +171,11 @@ pub(super) fn check_folder_config(read: &Value, deny: &[PathBuf], forced: Option
         return Err(CodexError::Unsafe("a Codex config sets sandbox_mode, which turns the folder protection off: remove it to use folder chats"));
     }
     let sww = get("sandbox_workspace_write");
-    let no_hooks = get("hooks").as_object().is_some_and(|h| h.values().all(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty)));
+    // `hooks.state` holds trust records from ~/.codex/config.toml (`-c hooks={}` keeps table keys); every hook event
+    // key must still be null or empty, and `features.hooks` is still checked `false`.
+    let no_hooks = get("hooks").as_object().is_some_and(|h| {
+        h.iter().all(|(k, v)| (k == "state" && v.is_object()) || v.is_null() || v.as_array().is_some_and(Vec::is_empty))
+    });
     let forced_ok = get("approval_policy") == &granular()
         && get("approvals_reviewer") == "user"
         && get("web_search") == "cached"

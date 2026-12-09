@@ -2706,3 +2706,19 @@ fn claude_new_chat_rejects_unknown_models_and_folders_before_starting_a_provider
 
 #[path = "claude_tests.rs"]
 mod claude_tests;
+
+#[test]
+fn chat_new_replace_is_only_for_a_text_chat_and_an_open_claude_chat() {
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let app = TestApp::new(&fake.program());
+    let codex = app.new_chat();
+    for body in [
+        json!({ "replace": codex, "folder": app.data }),
+        json!({ "replace": codex, "last": true }),
+        json!({ "replace": codex, "engine": "claude", "model": "claude-haiku-5-5" }),
+    ] {
+        assert_eq!(app.call("chat_new", body).unwrap_err()["kind"], "claude_text_only");
+    }
+    assert_eq!(app.call("chat_new", json!({ "replace": codex })).unwrap_err()["kind"], "not_claude");
+    assert_eq!(app.call("chat_new", json!({ "replace": "gone" })).unwrap_err()["kind"], "not_open");
+}

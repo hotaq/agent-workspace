@@ -230,6 +230,38 @@ impl Chats {
         Ok(NewChat { chat, folder: None })
     }
 
+    /// S16: an empty Claude chat (no message sent, never saved) becomes a new Codex text chat in the same pane. The
+    /// Codex chat is made first, so a failure leaves the Claude chat as it was; then the Claude process is closed and
+    /// the entry is dropped. Nothing stays behind: no process, no index row, no map entry.
+    pub(super) fn replace_empty_claude(&self, old: &str, since: u64) -> Result<NewChat, ErrorPayload> {
+        let lock = self.open_lock(old);
+        let _open = lock.lock().unwrap();
+        let in_chat = |e: ErrorPayload| e.in_chat(old);
+        let entry = self.entry(old).ok_or_else(|| not_open().in_chat(old))?;
+        let session = entry
+            .claude
+            .as_ref()
+            .filter(|_| entry.engine == EngineId::Claude)
+            .ok_or_else(|| in_chat(error("not_claude", "Only a Claude chat can go back to Codex")))?;
+        let not_empty = || in_chat(error("chat_not_empty", "This chat already has messages"));
+        if entry.turn.saved() || self.index.get(old).map_err(|e| ErrorPayload::from(&e).in_chat(old))?.is_some() {
+            return Err(not_empty());
+        }
+        // The claim is decided under the lock `chat_send` takes in `Turns::begin`: a send that began first makes the
+        // chat not empty; a send that comes after finds the claim (busy) or the retired chat (gone). Held until the
+        // Codex chat exists, so no send reaches Claude or the index in between.
+        let claim = entry.turn.claim_empty().map_err(|e| match e {
+            ClaimError::NotEmpty => not_empty(),
+            ClaimError::Busy => in_chat(ErrorPayload::from(&CodexError::Busy)),
+            ClaimError::Gone => in_chat(not_open()),
+        })?;
+        let made = self.new_chat(since)?; // on failure the claim is dropped: the chat is as it was
+        claim.retire();
+        session.close();
+        self.chats.lock().unwrap().remove(old);
+        Ok(made)
+    }
+
     /// Opens a saved Claude chat without starting a process (works signed out).
     pub(super) fn open_claude(&self, chat: &str, since: u64) -> Result<Opened, ErrorPayload> {
         let in_chat = |e: CodexError| ErrorPayload::from(&e).in_chat(chat);

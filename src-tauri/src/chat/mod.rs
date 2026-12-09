@@ -47,7 +47,7 @@
 //! a private empty folder, every command fails with kind `unsafe_folder` and its `path`.
 
 use crate::workspace::approvals::{Approvals, CARD_TIMEOUT, Card, Closed, Context, Decision, Outcome};
-use crate::codex::{self, ChatInfo, CodexError, ContextUse, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, Piece, STEER_TIMEOUT, StartHandle, TurnGuard, Turns};
+use crate::codex::{self, ChatInfo, ClaimError, CodexError, ContextUse, Conversation, DEFAULT_TIMEOUT, HistoryTurn, Hub, Piece, STEER_TIMEOUT, StartHandle, TurnGuard, Turns};
 use crate::memory::{Memory, Note, Scope};
 use crate::codex::models::{self, InUse, ModelInfo, Pick};
 use crate::engine::approval::{self, Change};

@@ -154,6 +154,25 @@ impl Turns {
         Ok(ChatChange(self))
     }
 
+    /// S16: claims an empty chat (no turn ever began, never saved) for a change: an empty Claude chat goes back to
+    /// Codex. Decided under the same lock as [`Turns::begin`], so a send either began first (`NotEmpty`/`Busy`, the
+    /// claim fails) or comes after (`begin` finds the claim and is `Busy`, or `Missing` once retired): no send can
+    /// reach Claude or the index between the check and the change.
+    pub(crate) fn claim_empty(&self) -> Result<ChatChange<'_>, ClaimError> {
+        let mut t = self.state.lock().unwrap();
+        if t.retired {
+            return Err(ClaimError::Gone);
+        }
+        if t.saved || t.count != 0 || t.last_label != 0 {
+            return Err(ClaimError::NotEmpty);
+        }
+        if t.running != 0 || t.changing || self.cleaning.load(SeqCst) != 0 {
+            return Err(ClaimError::Busy);
+        }
+        t.changing = true;
+        Ok(ChatChange(self))
+    }
+
     pub fn phase(&self) -> Phase {
         self.state.lock().unwrap().phase()
     }
@@ -244,6 +263,17 @@ impl Turns {
             }
         }
     }
+}
+
+/// Why [`Turns::claim_empty`] said no
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ClaimError {
+    /// A message was sent (or is being sent): the chat is not empty
+    NotEmpty,
+    /// Empty, but a change or a clean-up is under way
+    Busy,
+    /// The chat is already gone
+    Gone,
 }
 
 pub(crate) struct ChatChange<'a>(pub(super) &'a Turns);

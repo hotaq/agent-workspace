@@ -35,6 +35,8 @@ export type ProviderView = {
   models: { id: string; name: string; description: string | null }[] | null;
   /** A model was picked (models only): the chat becomes this provider's. null: not for this provider (Codex has `onChoose`) */
   choose: ((modelId: string) => void) | null;
+  /** Back to this provider: the chat is an empty Claude chat and this is Codex (its mark moves the chat at once). null: not now */
+  switchTo: (() => void) | null;
   /** The one row shown instead of models; `act` null: it only reads */
   setup: { kind: SetupKind; act: (() => void) | null } | null;
   /** The chat is moving to it: nothing can be picked until it is done */
@@ -71,6 +73,8 @@ export type ProvidersInput = {
   refolding: boolean;
   names: Record<ProviderId, string>;
   onChooseClaude: (modelId: string, name: string) => void;
+  /** An empty Claude chat goes back to Codex (a new Codex chat in the same pane) */
+  onChooseCodex?: () => void;
   onDownloadClaude: () => void;
   onSignInClaude: () => void;
   onOpenClaude?: () => void;
@@ -92,10 +96,11 @@ export function claudeSetup(status: ClaudeStatus | null): SetupKind | null {
 
 type LockInput = Pick<ProvidersInput, "opening" | "turns" | "folder" | "claude" | "phase">;
 
-/** Why this chat cannot move to `id`, or null when it can (or is on it already). "busy": nothing starting or running may be left */
+/** Why this chat cannot move to `id`, or null when it can (or is on it already). "busy": nothing starting or running may be left.
+ *  A Claude chat with no turn yet may go back to Codex (Rust lets an empty one go); once it has started it stays with Claude. */
 export function lockReason(i: LockInput, id: ProviderId): LockWhy | "busy" | null {
   if (id === (i.claude ? "claude" : "codex")) return null;
-  if (i.opening || i.turns > 0 || i.claude) return "started";
+  if (i.opening || i.turns > 0) return "started";
   if (id === "claude" && i.folder) return "folder";
   if (i.phase !== "ready" && i.phase !== "start_error") return "busy";
   return null;
@@ -109,7 +114,8 @@ export function providersFor(i: ProvidersInput): Providers {
   const why = (id: ProviderId) => lockReason(i, id);
   const list: ProviderView[] = [];
   const codexWhy = why("codex");
-  list.push({ id: "codex", name: i.names.codex, status: "ready", locked: codexWhy !== null, models: null, choose: null, setup: null, disabled: i.refolding });
+  const back = i.claude && codexWhy === null ? i.onChooseCodex ?? null : null;
+  list.push({ id: "codex", name: i.names.codex, status: "ready", locked: codexWhy !== null || (i.claude && back === null), models: null, choose: null, switchTo: back, setup: null, disabled: i.refolding });
   if (i.allowClaude) {
     const claudeWhy = why("claude");
     const kind = claudeSetup(i.claudeStatus);
@@ -120,7 +126,9 @@ export function providersFor(i: ProvidersInput): Providers {
       status: kind === null ? "ready" : "needs",
       locked: claudeWhy !== null,
       models: kind === null ? CLAUDE_MODELS.map(([id, name]) => ({ id, name, description: null })) : null,
-      choose: kind === null ? (id) => i.onChooseClaude(id, claudeModelName(id) ?? id) : null,
+      // a Claude chat is on Claude already: its model is the one it started with (a new chat changes it)
+      choose: kind === null && !i.claude ? (id) => i.onChooseClaude(id, claudeModelName(id) ?? id) : null,
+      switchTo: null,
       setup: kind === null ? null : { kind, act },
       disabled: i.refolding,
       onOpen: i.onOpenClaude,

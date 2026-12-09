@@ -39,6 +39,9 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
   const panel = useId();
 
   useEffect(() => {
+    if (!open) setShown(providers.current); // the chat moved to another provider while the menu was shut: it opens on that one (S16)
+  }, [providers.current]); // eslint-disable-line react-hooks/exhaustive-deps -- the menu's own opening is handled below
+  useEffect(() => {
     if (!open) {
       setShown(providers.current); // the next opening starts on the chat's own provider (set before it draws: focus goes to its row)
       return;
@@ -118,8 +121,16 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
     // beside the mark, to its right: it never covers the mark above or below it
     setTip({ text: label(p), top: r.top + r.height / 2 - mr.top - m.clientTop, left: r.right - mr.left - m.clientLeft });
   };
-  const pickProvider = (p: ProviderView) => {
+  /** `commit` false: only focus moved (arrow keys); a mark that moves the chat waits for a click, Enter or Space */
+  const pickProvider = (p: ProviderView, commit = true) => {
     if (p.locked) return; // aria-disabled: the note under the list says why
+    if (p.switchTo) {
+      // S16: an empty Claude chat goes back to Codex at once; the menu closes, the new chat takes the box
+      if (!commit || p.disabled) return;
+      setOpen(false);
+      p.switchTo();
+      return;
+    }
     setShown(p.id);
   };
   const onMenuKey = (e: React.KeyboardEvent) => {
@@ -151,7 +162,7 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
       items[next]?.focus();
       if (onTab) {
         const p = providers.list[next];
-        if (p) pickProvider(p);
+        if (p) pickProvider(p, false);
       }
     } else if (e.key === "ArrowRight" && onTab) {
       e.preventDefault();

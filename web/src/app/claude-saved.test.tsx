@@ -80,6 +80,7 @@ describe("saved Claude chats after a restart", () => {
     await hub.resolve("chat_new");
     await click($(".pick-in[aria-haspopup=menu]"));
     await hub.resolve("claude_status", undefined, "ready");
+    await click($('[role="tab"][data-provider="claude"]')); // S16: Claude's models are under its mark
     await click([...host.querySelectorAll('[role="menuitemradio"]')].find((i) => i.textContent?.includes("Haiku")) ?? null);
     await hub.resolve("chat_new", undefined, { chat: "claude-1" });
     await send(boxOf(), "Live question");

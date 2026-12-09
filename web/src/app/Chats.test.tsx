@@ -144,10 +144,12 @@ describe("the list", () => {
       await click($(".pick-in[aria-haspopup=menu]"));
       if (stage === "selected Claude" || stage === "selecting Claude") {
         await hub.resolve("claude_status", undefined, "ready");
+        await click($('[role="tab"][data-provider="claude"]')); // S16: Claude's models are under its mark
         await click([...host.querySelectorAll('[role="menuitemradio"]')].find((item) => item.textContent?.includes("Haiku")) ?? null);
         if (stage === "selected Claude") await hub.resolve("chat_new", undefined, { chat: "claude-1" });
       } else {
         await hub.resolve("claude_status", undefined, "signed_out");
+        await click($('[role="tab"][data-provider="claude"]')); // S16: Claude's models are under its mark
         await click($('[data-claude="out"]'));
         if (stage === "sign-in waiting") await click($('[data-sign-in] .act'));
       }
@@ -172,6 +174,7 @@ describe("the list", () => {
       expect($("[data-sign-in]")).toBeNull();
       await click($(".pick-in[aria-haspopup=menu]"));
       await hub.resolve("claude_status", undefined, "ready");
+      await click($('[role="tab"][data-provider="claude"]')); // S16: Claude's models are under its mark
       expect([...host.querySelectorAll('[role="menuitemradio"]')].some((item) => item.textContent?.includes("Haiku"))).toBe(true);
     },
   );
@@ -185,6 +188,7 @@ describe("the list", () => {
     await hub.resolve("chat_folders", undefined, NO_FOLDERS);
     await click($(".pick-in[aria-haspopup=menu]"));
     await hub.resolve("claude_status", undefined, "ready");
+    await click($('[role="tab"][data-provider="claude"]')); // S16: Claude's models are under its mark
     await click([...host.querySelectorAll('[role="menuitemradio"]')].find((item) => item.textContent?.includes("Haiku")) ?? null);
     await hub.resolve("chat_new", undefined, { chat: "claude-1" });
 

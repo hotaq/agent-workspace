@@ -146,6 +146,27 @@ textarea:disabled { cursor: not-allowed; }
 .pick-list > * { flex: none; }
 .pick-menu .mi.two small { display: block; }
 .pick-menu .mi .txt { overflow-wrap: anywhere; } /* a long name with no spaces wraps, never cut or wider than the menu */
+/* S16: provider marks (owner's pick C v2, docs/design/S16-engine-switch/DECISION.md). The menu stays a column as above:
+   a row of [marks | list] shrinks and each side scrolls on its own; Thinking under the row never does */
+.pick-in .eng { margin-right: calc(-1 * var(--nudge)); }
+.box .pick-menu.has-eng { width: 320px; }
+.eng-body { flex: 0 1 auto; min-height: 0; display: flex; gap: var(--s3); }
+.eng-body > .pick-list { flex: 1 1 auto; min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
+.pick-rows { display: flex; flex-direction: column; }
+/* 32 px marks, no border; the bottom edge fades only while more marks are below (data-more, set while it can scroll) */
+.eng-col { flex: none; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--s1); scrollbar-width: none; }
+.eng-col::-webkit-scrollbar { display: none; }
+.eng-col[data-more] { -webkit-mask-image: linear-gradient(to bottom, currentColor calc(100% - var(--s4)), transparent); mask-image: linear-gradient(to bottom, currentColor calc(100% - var(--s4)), transparent); }
+.eng-pv { position: relative; flex: none; width: var(--control); height: var(--control); display: grid; place-items: center; border-radius: var(--r-action); background: transparent; color: var(--ink-2); transition: background-color var(--t-fast) var(--ease-out); }
+.eng-pv:hover { background: var(--hover-strong); color: var(--ink); }
+.eng-pv[aria-selected="true"] { background: var(--sel); color: var(--ink); }
+.eng-pv[aria-disabled="true"] { opacity: .4; cursor: default; } /* this chat can't move to it: it still says which provider */
+.eng-pv[aria-disabled="true"]:hover { background: transparent; color: var(--ink-2); }
+/* not set up yet: one dot on the mark, ringed in the page colour so it reads on any fill under it */
+.eng-pv .dot { position: absolute; top: 3px; right: 3px; width: var(--status-mark); height: var(--status-mark); border-radius: var(--r-round); background: var(--ink); box-shadow: 0 0 0 2px var(--bg); }
+/* the tip is the menu's, not the column's (the column scrolls and would clip it): to the right of the mark, centred on it */
+.has-eng > .eng-tip { z-index: 6; margin-left: var(--s1); transform: translateY(-50%); }
+.eng-note { margin: 0; padding: var(--s1) var(--s2) var(--s2); color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); }
 /* Thinking: a stepped slider (owner's option A, 2026-12-06): a stone track, a dot per effort, the Thoth mark as the thumb */
 .gate-head { display: flex; justify-content: space-between; }
 .gate-v { color: var(--ink); }

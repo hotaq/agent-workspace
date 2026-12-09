@@ -173,7 +173,9 @@ describe("a new chat Codex has not saved is never dropped by the cap (Security, 
       if (!saved) expect(hub.calls.filter(([c, x]) => c === "chat_open" && x?.chat === "made-1"), why).toEqual([]);
       await act(async () => roots.pop()!.root.unmount());
     }
-  });
+    // 60 rounds that each mount the whole screen: ~1 s on an idle laptop, 2.6–4.8 s on the CI runner (it shares 2 CPUs with the other heavy files).
+    // The 5 s default is for one scenario, so it sat on the edge (#124). Like the other seeded loops, this one names its own budget (12× the slowest CI run).
+  }, 60_000);
 });
 
 describe("S8 seeded orders on the screen", () => {

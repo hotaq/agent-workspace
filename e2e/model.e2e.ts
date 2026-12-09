@@ -212,7 +212,7 @@ for (const width of [1200, 420]) {
   });
 }
 
-test("keys and a press on the slider: arrows step and each is a pick; Home/End; a press jumps to the nearest dot and closes; Enter closes and the text box takes focus", async ({ page }) => {
+test("keys and a press on the slider: arrows step and each is a pick; Home/End; a press or a drag only picks and the menu stays open; Enter closes and the text box takes focus", async ({ page }) => {
   await open(page, 1200, MODELS, { pick: { model: "fake-long", effort: "medium" }, inUse: null });
   await picker(page).click();
   await slider(page).focus();
@@ -231,15 +231,15 @@ test("keys and a press on the slider: arrows step and each is a pick; Home/End; 
   await expect(slider(page)).toHaveAttribute("aria-valuetext", "Xhigh");
   await settle(page, "chat_model_set", true, { model: "fake-long", effort: "xhigh" });
   await expect(picker(page)).toHaveAttribute("aria-label", `Model: ${LONG.name}, thinking: Xhigh. Change model`);
-  // a press on the row at the second dot: jumps there, and is the end of the choice
+  // a press on the row at the second dot: jumps there and picks; the menu stays open
   const row = await slider(page).boundingBox();
   await page.mouse.click(row!.x + 11 + (row!.width - 22) / 4, row!.y + 16);
   expect(await argsOf(page, "chat_model_set")).toEqual({ chat: "c1", model: "fake-long", effort: "low" });
   await settle(page, "chat_model_set", true, { model: "fake-long", effort: "low" });
-  await expect(menu(page)).toHaveCount(0);
+  await expect(menu(page)).toBeVisible();
+  await expect(slider(page)).toBeFocused();
   await expect(picker(page)).toHaveAttribute("aria-label", `Model: ${LONG.name}, thinking: Low. Change model`);
   // a drag only moves the mark: nothing is picked until the button is let go; Esc-like cancel is not testable here
-  await picker(page).click();
   const tr = (await slider(page).boundingBox())!;
   const y = tr.y + 16;
   await page.mouse.move(tr.x + 11, y);
@@ -250,14 +250,39 @@ test("keys and a press on the slider: arrows step and each is a pick; Home/End; 
   await page.mouse.up();
   expect(await argsOf(page, "chat_model_set")).toEqual({ chat: "c1", model: "fake-long", effort: "xhigh" });
   await settle(page, "chat_model_set", true, { model: "fake-long", effort: "xhigh" });
-  await expect(menu(page)).toHaveCount(0);
+  await expect(menu(page)).toBeVisible(); // letting go does not close it (owner, 2026-12-09)
+  await expect(slider(page)).toBeFocused();
   // Enter on the slider: closes, and focus goes to the text box
-  await picker(page).click();
   await slider(page).focus();
   await page.keyboard.press("Enter");
   await expect(menu(page)).toHaveCount(0);
   await expect(box(page)).toBeFocused();
 });
+
+for (const width of [1200, 420]) {
+  test(`dragging the Thinking slider and letting go at ${width}: the effort is picked once, the menu stays open and the slider keeps focus`, async ({ page }) => {
+    await open(page, width, MODELS, { pick: { model: "fake-long", effort: "medium" }, inUse: null });
+    await picker(page).click();
+    await expect(slider(page)).toBeVisible();
+    const tr = (await slider(page).boundingBox())!;
+    const y = tr.y + 16;
+    await page.mouse.move(tr.x + tr.width / 2, y); // the middle dot: medium
+    await page.mouse.down();
+    await page.mouse.move(tr.x + tr.width - 11, y, { steps: 8 });
+    await expect(slider(page)).toHaveAttribute("aria-valuetext", "Xhigh");
+    await shot(page, "slider-dragging", width);
+    await page.mouse.up();
+    expect(await argsOf(page, "chat_model_set")).toEqual({ chat: "c1", model: "fake-long", effort: "xhigh" });
+    await settle(page, "chat_model_set", true, { model: "fake-long", effort: "xhigh" });
+    await shot(page, "slider-released", width);
+    await expect(menu(page)).toBeVisible();
+    await expect(slider(page)).toBeFocused();
+    await expect(slider(page)).toHaveAttribute("aria-valuetext", "Xhigh");
+    expect((await pending(page)).filter((c) => c === "chat_model_set")).toEqual([]); // once
+    await page.keyboard.press("Escape"); // still closes the usual ways
+    await expect(menu(page)).toHaveCount(0);
+  });
+}
 
 test("picking a model keeps the menu open with focus on the slider; Esc closes the menu only: a running turn is not stopped; the tab order is text → picker → buttons", async ({ page }) => {
   await open(page, 1200);

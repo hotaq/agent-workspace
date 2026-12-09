@@ -99,7 +99,7 @@ The ring is left out while it has no number (context-ring spec). The picker is t
   .gate-th .door { fill: var(--bg); }
   .gate-th .ibis { fill: var(--brand-ibis); }
   ```
-  - **Pointer:** a press anywhere on the row jumps to the nearest stop (`round((x - 11) / (width - 22) * (n - 1))`). Dragging with the pointer captured snaps from stop to stop. Releasing picks it.
+  - **Pointer:** a press anywhere on the row jumps to the nearest stop (`round((x - 11) / (width - 22) * (n - 1))`). Dragging with the pointer captured snaps from stop to stop. Releasing picks it and nothing else: the menu stays open and the slider keeps focus (owner, 2026-12-09; before, releasing closed the menu).
   - **Keys** (on the focused slider): Left/Down one step lower, Right/Up one higher, Home lowest, End highest. Each step picks at once and updates `aria-valuenow` and `aria-valuetext`.
   - **Motion:** the mark and the stone fill move together (`--t-move`). There's no motion on open. In reduced motion, the app's rule turns transitions off, so it jumps.
   - **Focus:** the app's 1 px line inside the slider's box (`--r-s`).
@@ -114,7 +114,7 @@ The ring is left out while it has no number (context-ring spec). The picker is t
   - If the model supports the current effort, keep it.
   - Otherwise use the model's default effort from `model/list`. If there's none, use its first effort.
 - **Picking a model** checks it at once and **keeps the menu open**, with focus on the effort slider, so model + effort is one trip.
-- **Picking an effort** doesn't close the menu, since you may step again. **Enter** on the slider, or releasing a drag, closes it, and focus goes back to the **text area**: you were about to type. Esc and a click outside close it too.
+- **Picking an effort** doesn't close the menu, since you may step again. **Enter** on the slider closes it, and focus goes back to the **text area**: you were about to type. Releasing a press or a drag only picks the effort: the menu stays open and focus stays on the slider (owner's decision, 2026-12-09; this replaces "letting go of a press is done"). Esc, a click outside, a second click on the model button, or a click on a model row close it too.
 - **When it applies:** the next `turn/start` (and a steer's next turn) carries `model` + `effort`. A turn already running keeps what it started with; the label says "from the next message".
 - **Saving:** the pick is saved for this chat, and it is also "the last pick" that a new chat starts with.
 - **A model that's gone:** if the saved model isn't in `model/list` any more, use the list's default model (and its default effort). Don't show an error.
@@ -163,7 +163,7 @@ With a list, the picker shows the pick (as above). **Without a list (not answere
 - **Menu:**
   - Only the model's efforts show.
   - A model pick keeps the menu open and moves focus to the effort slider (`role="slider"`, `aria-valuetext` = the effort).
-  - Arrow keys step without closing; Enter or releasing a drag closes it, and focus goes to the text area.
+  - Arrow keys step without closing, and so does releasing a drag; Enter closes it, and focus goes to the text area.
   - Esc closes only: no `chat_stop` while a turn runs.
 - **List states:** with no list (not yet, or failed), the picker shows only the thread's in-use value from `thread/read`, with `aria-disabled`, and its menu won't open; with no in-use value, no picker. `turn/start` has no `model`. An unsent pick is never shown as in use.
   - A saved model that isn't in the list falls back to the default.

@@ -1144,12 +1144,13 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const halting = working && stopAt !== null;
   const canType = !claudeClosed && !signIn && (phase === "ready" || phase === "starting" || working);
   const tooLong = byteLength(text) > MAX_TEXT_BYTES;
-  // while Codex starts one message may wait (`pending`); not while the chat moves to another folder
-  const canSend = canType && !refolding && (phase === "ready" || (phase === "starting" && pending === null)) && text.trim() !== "" && !tooLong;
+  // while Codex starts one message may wait (`pending`); not while moving folders or restarting to resend
+  const canSend = canType && !refolding && (phase === "ready" || (phase === "starting" && pending === null && resendAfterStart.current === null)) && text.trim() !== "" && !tooLong;
   const hasText = text.trim() !== "";
   const sendFromBox = () => {
     if (!canSend) return;
     if (phaseRef.current === "starting") {
+      if (resendAfterStart.current !== null) return;
       setPending({ text, at: Date.now() });
       clearBox();
       setNow(Date.now());

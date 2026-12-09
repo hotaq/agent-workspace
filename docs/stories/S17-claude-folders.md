@@ -77,7 +77,7 @@ Thoth runs `--permission-prompts host` with `--permission-prompt-tool stdio`. Ea
 - Proposed, not blocking: always show the card, even inside the folder, for files that run by themselves: `.envrc`, `.vscode/{tasks,settings}.json`, `.github/workflows/**`, `.husky/**`, `.git*`.
 
 ### 7. Outside the folder
-The first release **declines** it with "outside the folder" (a Seatbelt profile is fixed at spawn). PR 7 (restart with a widened profile) is reviewed separately by Security: exact `literal` paths for files, read-only for Read, Glob and Grep, no write outside the folder, never HOME_DENY, data or account, and "Allow once" restarts again to take the grant back.
+The first release **declines** it with "outside the folder" (a Seatbelt profile is fixed at spawn). A later PR (restart with a widened profile) is reviewed separately by Security: exact `literal` paths for files, read-only for Read, Glob and Grep, no write outside the folder, never HOME_DENY, data or account, and "Allow once" restarts again to take the grant back.
 
 ### 8. Commands (next release, option A only)
 Option B (allow-list proxy) is rejected: commands read the account dir, and the API host becomes a way out (an attacker's API key can upload files). Option A: Thoth, which is not in a sandbox, starts `sandbox-exec` for each command, so nothing is nested. Conditions for that PR (Security reviews again):
@@ -141,7 +141,7 @@ Blocks: **B1** (High, folder settings steer the CLI), **B2** (High, tools reach 
 
 ## Out of scope
 - `Bash` and any command running (next release, Approach 8).
-- Going outside the folder with an Allow (PR 7, own review).
+- Going outside the folder with an Allow (a later PR, own review).
 - MCP servers, plugins, hooks, web search or fetch, image or computer tools in Claude chats.
 - Letting the CLI keep its own permission rules (`updatedPermissions`).
 - Logging in for the owner, or any real Claude call in tests.

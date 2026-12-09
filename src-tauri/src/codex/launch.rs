@@ -473,15 +473,20 @@ mod tests {
         /// open for writing hands that open file to its child until the child execs, and running the script
         /// meanwhile fails with "Text file busy" (ETXTBSY, Linux; issue #137). The committed file is never opened
         /// for writing, and a link is a plain file in this directory, so the trust checks see what they saw before.
-        /// Never change the mode of a script made here: the link shares its file with every other test. When the
-        /// temp dir is on another disk than the source tree a link cannot be made; the copy is the old behaviour
-        /// and can still meet that race.
+        /// Never change the mode of a script made here: the link shares its file with every other test. When a
+        /// link cannot be made (another disk) or the file is not mode 755, the copy is the old behaviour and can
+        /// still meet that race.
         fn script(&self, name: &str, fixture: &str) -> PathBuf {
             let from = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/launch")
                 .join(fixture);
             let file = self.0.join(name);
-            if fs::hard_link(&from, &file).is_err() {
+            // A checkout made with umask 002 gives 775, which the trust checks refuse, and a link shares the mode of
+            // the committed file, so such a file is copied and fixed instead.
+            let linked = fs::hard_link(&from, &file).is_ok()
+                && file.metadata().unwrap().permissions().mode() & 0o7777 == 0o755;
+            if !linked {
+                let _ = fs::remove_file(&file);
                 fs::copy(&from, &file).unwrap();
                 fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
             }

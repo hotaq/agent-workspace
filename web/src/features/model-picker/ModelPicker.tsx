@@ -15,7 +15,7 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
   view: PickView;
   /** A model with its effort: Rust saves it per chat and sends it with the next message */
   onChoose: (model: Model, effort: string | null) => void;
-  /** Enter on the slider, or the end of a press on it: the menu closes and the text box takes focus */
+  /** Enter on the slider: the menu closes and the text box takes focus (letting go of a press on it only picks) */
   onDone: () => void;
   providers: Providers;
 }) {
@@ -304,7 +304,7 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
             efforts={model.efforts}
             value={effort}
             onStep={(f) => onChoose(model, f)}
-            onDone={() => {
+            onDone={() => { // Enter on the slider (letting go of a press only picks)
               setOpen(false);
               onDone();
             }}

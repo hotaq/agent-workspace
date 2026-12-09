@@ -309,6 +309,23 @@ describe("the menu", () => {
     expect([enter.defaultPrevented, menu(), document.activeElement]).toEqual([true, null, box()]);
   });
 
+  test("letting go of a press on the slider picks the effort once: the menu stays open and the slider keeps focus (owner, 2026-12-09)", async () => {
+    await chat(MODELS, { pick: { model: "fake-alpha", effort: "medium" }, inUse: null });
+    await click(picker());
+    const s = slider()!;
+    vi.spyOn(s, "getBoundingClientRect").mockReturnValue({ left: 0, width: 222, top: 0, right: 222, bottom: 32, height: 32, x: 0, y: 0, toJSON() {} });
+    s.setPointerCapture = () => {};
+    const ev = async (type: string, x: number) => {
+      const e = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x });
+      Object.assign(e, { pointerId: 1 });
+      await act(async () => s.dispatchEvent(e));
+    };
+    await ev("pointerdown", 11 + 100); // the middle: already "medium"
+    await ev("pointermove", 11 + 200); // the last stop of three: "high"
+    await ev("pointerup", 0);
+    expect([tauri.count("chat_model_set"), setCall(), menu() !== null, document.activeElement === slider()]).toEqual([1, { model: "fake-alpha", effort: "high" }, true, true]);
+  });
+
   test("an arrow on the slider doesn't move between models; arrows, Home and End on a model row do, around the ends", async () => {
     await chat();
     await click(picker());

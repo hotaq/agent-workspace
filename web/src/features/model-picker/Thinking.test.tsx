@@ -114,7 +114,7 @@ describe("the Thinking slider", () => {
     expect([stepAt(5, 20, 3), stepAt(5, 100, 1), stepAt(5, 0, 4)]).toEqual([0, 0, 0]); // no room, one stop: never NaN
   });
 
-  test("a press or a drag only moves the mark; letting go picks the stop it is on and is done", async () => {
+  test("a press or a drag only moves the mark; letting go picks the stop it is on and is not done (the menu stays open)", async () => {
     await show(E5, "medium");
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ left: 100, width: 222, top: 0, right: 322, bottom: 32, height: 32, x: 100, y: 0, toJSON() {} });
     vi.spyOn(HTMLElement.prototype, "setPointerCapture").mockImplementation(() => {});
@@ -124,24 +124,24 @@ describe("the Thinking slider", () => {
     await pointer("pointermove", 100 + 11 + 205);
     expect([steps, slider().getAttribute("aria-valuetext"), $(".gate-v")!.textContent]).toEqual([[], "Xhigh", "Xhigh"]);
     await pointer("pointerup", 0);
-    expect([steps, done]).toEqual([["xhigh"], 1]);
+    expect([steps, done]).toEqual([["xhigh"], 0]);
     await pointer("pointermove", 100 + 11); // not dragging any more
     expect(steps).toEqual(["xhigh"]);
   });
 
-  test("a press let go on the stop that is already picked picks nothing and is done; a cancelled drag picks nothing and the mark goes back", async () => {
+  test("a press let go on the stop that is already picked picks nothing and is not done; a cancelled drag picks nothing and the mark goes back", async () => {
     await show(E5, "medium");
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ left: 100, width: 222, top: 0, right: 322, bottom: 32, height: 32, x: 100, y: 0, toJSON() {} });
     vi.spyOn(HTMLElement.prototype, "setPointerCapture").mockImplementation(() => {});
     await pointer("pointerdown", 100 + 11 + 100); // the middle: "medium"
     await pointer("pointerup", 0);
-    expect([steps, done]).toEqual([[], 1]);
+    expect([steps, done]).toEqual([[], 0]);
     await pointer("pointerdown", 100 + 11); // the lowest
     expect(slider().getAttribute("aria-valuetext")).toBe("Minimal");
     await pointer("pointercancel", 0);
-    expect([steps, done, slider().getAttribute("aria-valuetext")]).toEqual([[], 1, "Medium"]);
+    expect([steps, done, slider().getAttribute("aria-valuetext")]).toEqual([[], 0, "Medium"]);
     await pointer("pointerup", 0); // nothing is held any more
-    expect([steps, done]).toEqual([[], 1]);
+    expect([steps, done]).toEqual([[], 0]);
   });
 
   test("a press with another button, or a move with no press, does nothing", async () => {

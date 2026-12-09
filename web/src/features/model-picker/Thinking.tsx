@@ -2,7 +2,8 @@
 // Thoth mark as the thumb; docs/design/S14-model-picker/spec.md). One component, used inside the model menu. It is a
 // value you can step, so it follows the slider pattern: Left/Down and Right/Up step, Home and End go to the ends, and a
 // press anywhere on the row jumps to the nearest step. A key picks at once; a press or a drag only moves the mark, and
-// letting go picks it (a cancelled press picks nothing); Enter, or letting go of a press, is "done".
+// letting go picks it and nothing more: the menu stays open and the slider keeps focus (owner, 2026-12-09; a cancelled
+// press picks nothing). Only Enter is "done".
 import { type CSSProperties, useEffect, useId, useRef, useState } from "react";
 import { Mark } from "../../ui/Brand.tsx";
 import { T } from "../../copy/strings.ts";
@@ -19,7 +20,7 @@ export function stepAt(x: number, width: number, n: number): number {
 }
 
 /** The head row ("Thinking" and the chosen word) with the slider under it. One effort: the head row only (the word is the
- *  answer). No efforts: nothing. `onStep` picks; `onDone` is Enter or the end of a press. */
+ *  answer). No efforts: nothing. `onStep` picks; `onDone` is Enter only (letting go of a press just picks). */
 export function Thinking({ efforts, value, onStep, onDone }: { efforts: Effort[]; value: string | null; onStep: (effort: string) => void; onDone: () => void }) {
   const label = useId();
   const row = useRef<HTMLDivElement>(null);
@@ -116,7 +117,6 @@ export function Thinking({ efforts, value, onStep, onDone }: { efforts: Effort[]
           const to = heldRef.current;
           hold(null);
           if (to !== null && to < n) go(to);
-          onDone();
         }}
         onPointerCancel={() => {
           dragging.current = false;

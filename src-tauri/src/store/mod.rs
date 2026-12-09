@@ -2,8 +2,8 @@
 //!
 //! One file, `<app data>/chat-index/chats.json` (a private folder, 0700, and a private file, 0600), says for every chat
 //! the app knows: the chat's id on the screen, its engine (`codex` or `claude`), the engine's own session id
-//! ([`Entry::native`]), and for a folder chat its folder and whether it is archived. It holds **no title, no text and no
-//! time**: those stay with the engine that has them, so no chat content is copied to a second place.
+//! ([`Entry::native`]), for a folder chat its folder, whether it is archived, and an optional user-set title for
+//! engines without native rename (Claude). It holds **no message text and no time**: those stay with the engine.
 //!
 //! - A Codex chat's id on the screen is its Codex thread id (`chat == native`), so nothing the screen knows changes.
 //! - Who is the app's: a folder chat is the app's only if it is here (rule 2). A text chat is the app's if it is here, or
@@ -46,12 +46,14 @@ pub struct Entry {
     /// A folder chat's folder (a real path); none for a text chat
     pub folder: Option<PathBuf>,
     pub archived: bool,
+    /// User-assigned title for engines without native rename (Claude).
+    pub title: Option<String>,
 }
 
 impl Entry {
     /// A Codex text chat
     pub fn codex_text(thread: &str) -> Self {
-        Self { chat: thread.to_owned(), engine: EngineId::Codex, native: thread.to_owned(), folder: None, archived: false }
+        Self { chat: thread.to_owned(), engine: EngineId::Codex, native: thread.to_owned(), folder: None, archived: false, title: None }
     }
 
     /// A Codex folder chat
@@ -61,7 +63,7 @@ impl Entry {
 
     /// A Claude text chat
     pub fn claude_text(session: &str) -> Self {
-        Self { chat: session.to_owned(), engine: EngineId::Claude, native: session.to_owned(), folder: None, archived: false }
+        Self { chat: session.to_owned(), engine: EngineId::Claude, native: session.to_owned(), folder: None, archived: false, title: None }
     }
 
     /// The invariants every entry in the file has (the same ones [`Entry::read`] checks), so one bad caller can never
@@ -71,6 +73,7 @@ impl Entry {
             && native_ok(&self.native)
             && (self.engine != EngineId::Codex || self.native == self.chat)
             && self.folder.as_ref().is_none_or(|f| f.to_str().is_some_and(|f| f.starts_with('/')))
+            && self.title.as_deref().is_none_or(|t| self.engine != EngineId::Codex && valid_title(t))
     }
 
     /// What a Codex list can bring back, so it is the first to go when the file is full
@@ -86,12 +89,15 @@ impl Entry {
         if self.archived {
             v["archived"] = json!(true);
         }
+        if let Some(title) = &self.title {
+            v["title"] = json!(title);
+        }
         v
     }
 
     /// An entry exactly as the app writes it, or `None`
     fn read(v: &Value) -> Option<Self> {
-        let known = ["chat", "engine", "native", "folder", "archived"];
+        let known = ["chat", "engine", "native", "folder", "archived", "title"];
         if !v.as_object()?.keys().all(|k| known.contains(&k.as_str())) {
             return None; // a field this version does not know would be lost on the next write
         }
@@ -106,8 +112,21 @@ impl Entry {
             Some(f) => Some(PathBuf::from(f.as_str().filter(|f| f.starts_with('/'))?)),
         };
         let archived = v.get("archived").map_or(Some(false), Value::as_bool)?;
-        Some(Self { chat, engine, native, folder, archived })
+        let title = match v.get("title") {
+            None => None,
+            Some(t) => Some(t.as_str().filter(|t| engine != EngineId::Codex && valid_title(t))?.to_owned()),
+        };
+        Some(Self { chat, engine, native, folder, archived, title })
     }
+}
+
+pub(crate) fn is_unsafe_title_char(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// A user-visible chat title: trimmed, non-empty, <= 512 bytes, and free of control or bidi-override characters.
+pub fn valid_title(title: &str) -> bool {
+    !title.is_empty() && title.trim() == title && title.len() <= 512 && !title.chars().any(is_unsafe_title_char)
 }
 
 /// A native session id: short, and plain enough to be a file or JSON-RPC value
@@ -450,6 +469,44 @@ impl ChatIndex {
         self.edit(|all| all.iter_mut().find(|e| e.chat == chat && e.archived != archived).map(|e| e.archived = archived).is_some())?;
         self.trust_again([chat.to_owned()]);
         Ok(())
+    }
+
+    fn edit_claude(&self, chat: &str, expect_archived: bool, f: impl FnOnce(&mut Entry) -> bool) -> Result<(), CodexError> {
+        let mut found = false;
+        self.edit(|all| {
+            let Some(e) = all.iter_mut().find(|e| e.chat == chat && e.engine == EngineId::Claude && e.folder.is_none() && e.archived == expect_archived) else {
+                return false;
+            };
+            found = true;
+            f(e)
+        })?;
+        if !found {
+            return Err(CodexError::NotOurs);
+        }
+        self.trust_again([chat.to_owned()]);
+        Ok(())
+    }
+
+    /// Sets the custom title of an active saved Claude chat in the index.
+    pub fn set_title(&self, chat: &str, title: &str) -> Result<(), CodexError> {
+        if !valid_title(title) {
+            return Err(CodexError::BadTitle);
+        }
+        self.edit_claude(chat, false, |e| {
+            if e.title.as_deref() == Some(title) {
+                return false;
+            }
+            e.title = Some(title.to_owned());
+            true
+        })
+    }
+
+    /// Archives or unarchives a saved Claude chat in the index (requiring the opposite prior state).
+    pub fn set_claude_archived(&self, chat: &str, archived: bool) -> Result<(), CodexError> {
+        self.edit_claude(chat, !archived, |e| {
+            e.archived = archived;
+            true
+        })
     }
 
     pub fn remove(&self, chat: &str) -> Result<(), CodexError> {

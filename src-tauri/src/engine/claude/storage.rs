@@ -451,19 +451,11 @@ fn extract_text_blocks(content: &Value) -> Option<String> {
     }
 }
 
-fn is_unsafe_title_char(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-        )
-}
-
 fn first_title_line(text: &str) -> Option<String> {
     for line in text.lines() {
         let cleaned: String = line
             .chars()
-            .filter(|&c| !is_unsafe_title_char(c))
+            .filter(|&c| !crate::store::is_unsafe_title_char(c))
             .collect();
         let trimmed = cleaned.trim();
         if !trimmed.is_empty() {

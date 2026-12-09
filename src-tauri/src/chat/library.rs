@@ -415,8 +415,8 @@ impl Chats {
                 c.chat = key.clone();
             }
         }
-        if !archived && cursor.is_none() {
-            let claude = self.claude_list_rows();
+        if cursor.is_none() {
+            let claude = self.claude_list_rows(archived);
             if !claude.is_empty() {
                 list.extend(claude);
                 list.sort_by_key(|c| std::cmp::Reverse(c.updated_at));

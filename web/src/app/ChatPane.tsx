@@ -1114,8 +1114,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       requestAnimationFrame(() => box.current?.focus());
     } catch (e) {
       const kind = (e as ErrorPayload)?.kind;
-      if (kind === "claude_max_chats") setClaudeStartError("full");
-      else if (swap) setBackError(errorCopy(kind ?? "internal").title);
+      if (swap) setBackError(errorCopy(kind ?? "internal").title); // the "full" card says "send again", which is not this
+      else if (kind === "claude_max_chats") setClaudeStartError("full");
       else setClaudeStartError("failed");
     } finally {
       refoldingRef.current = false;

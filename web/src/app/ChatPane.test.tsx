@@ -2240,6 +2240,19 @@ describe("Claude text chat", () => {
     expect(tauri.calls.at(-1)).toEqual(["chat_send", { text: "Still Haiku" }]);
   });
 
+  test("changing the model with three Claude sessions open does not show the send-again card (Tester, PR #146)", async () => {
+    await ready(true);
+    await choose();
+    await tauri.resolve("chat_new_claude", { chat: "claude-1" });
+    await click(modelButton());
+    await click(chooseModel("Sonnet"));
+    await tauri.reject("chat_new_claude", "claude_max_chats");
+    expect(alerts().length).toBeGreaterThan(0);
+    expect(alerts().map((x) => x.textContent).join()).not.toContain(T.claude.closed.full.title);
+    expect(modelButton()!.textContent).toContain("Claude Haiku 5.5");
+    expect(box().disabled).toBe(false);
+  });
+
   test("a Claude chat that has a message keeps its model: the picker is gone and no other model can be asked for", async () => {
     await ready(true);
     await choose();

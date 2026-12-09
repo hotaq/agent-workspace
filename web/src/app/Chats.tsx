@@ -322,15 +322,16 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
         (page) => {
           settled();
           if (gen !== listGen.current) return;
-          const got = page.chats.filter((r) => !hiddenActive.current.has(r.chat));
+          const got = page.chats
+            .filter((r) => !hiddenActive.current.has(r.chat))
+            .map((r) => ({ ...r, title: renamed.current.get(r.chat) ?? r.title }));
           // the first page also holds every saved Claude chat, whatever its age: each waits for its place by time
           const claude = got.filter((r) => r.engine === "claude");
           const seenNow = new Set(claude.map((r) => r.chat));
           foldersLeft.current = [...foldersLeft.current.filter((r) => !seenNow.has(r.chat)), ...claude];
           setRows((rs) => {
             const have = new Set(rs.map((r) => r.chat));
-            return [...rs, ...got.filter((r) => r.engine !== "claude" && !have.has(r.chat))
-              .map((r) => ({ ...r, title: renamed.current.get(r.chat) ?? r.title }))];
+            return [...rs, ...got.filter((r) => r.engine !== "claude" && !have.has(r.chat))];
           });
           setNext(page.next ?? null);
           listComplete.current = (page.next ?? null) === null;

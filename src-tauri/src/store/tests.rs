@@ -50,7 +50,7 @@ fn the_index_keeps_every_engines_chats_privately_and_in_order() {
     let i = t.index();
     assert_eq!(i.all().unwrap(), vec![], "none yet, and nothing written to say so");
     assert!(!t.file().exists());
-    let claude = Entry { chat: id(3), engine: EngineId::Claude, native: "sess_01-AbC.x".into(), folder: None, archived: false };
+    let claude = Entry { chat: id(3), engine: EngineId::Claude, native: "sess_01-AbC.x".into(), folder: None, archived: false, title: None };
     i.put(Entry::codex_text(&id(1))).unwrap();
     i.put(Entry::codex_folder(&id(2), Path::new("/work/a"))).unwrap();
     i.put(claude.clone()).unwrap();
@@ -109,15 +109,23 @@ fn an_unsafe_or_odd_index_file_is_refused_whole_and_never_overwritten() {
         format!(r#"{{"version": 1, "chats": [{good}, {{"chat": "{0}", "engine": "claude", "native": ""}}]}}"#, id(2)),
         format!(r#"{{"version": 1, "chats": [{good}, {}]}}"#, second(r#", "folder": "relative""#)),
         format!(r#"{{"version": 1, "chats": [{good}, {}]}}"#, second(r#", "archived": "yes""#)),
+        format!(r#"{{"version": 1, "chats": [{good}, {}]}}"#, second(r#", "title": "Codex custom""#)),
+        format!(r#"{{"version": 1, "chats": [{good}, {{"chat": "{0}", "engine": "claude", "native": "s-1", "title": ""}}]}}"#, id(2)),
+        format!(r#"{{"version": 1, "chats": [{good}, {{"chat": "{0}", "engine": "claude", "native": "s-1", "title": "  padded  "}}]}}"#, id(2)),
+        format!(r#"{{"version": 1, "chats": [{good}, {{"chat": "{0}", "engine": "claude", "native": "s-1", "title": "bad\u0007bell"}}]}}"#, id(2)),
+        format!(r#"{{"version": 1, "chats": [{good}, {{"chat": "{0}", "engine": "claude", "native": "s-1", "title": "bad\u202ebidi"}}]}}"#, id(2)),
+        format!(r#"{{"version": 1, "chats": [{good}, {{"chat": "{0}", "engine": "claude", "native": "s-1", "title": "{1}"}}]}}"#, id(2), "x".repeat(513)),
+        format!(r#"{{"version": 1, "chats": [{good}, {{"chat": "{0}", "engine": "claude", "native": "s-1", "title": null}}]}}"#, id(2)),
+        format!(r#"{{"version": 1, "chats": [{good}, {{"chat": "{0}", "engine": "claude", "native": "s-1", "title": 123}}]}}"#, id(2)),
     ] {
         write_private(&file, &doc);
         assert!(i.all().is_err() && i.put(Entry::codex_text(&id(7))).is_err() && i.remove(&id(1)).is_err(), "{doc}");
         assert!(i.observe(&[Entry::codex_text(&id(8))]).is_err() && i.set_archived(&id(1), true).is_err(), "{doc}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), doc, "left as it was");
     }
-    // a good file with a Claude chat and an archived one reads back
-    write_private(&file, &format!(r#"{{"version": 1, "chats": [{good}, {{"chat": "{0}", "engine": "claude", "native": "s-1", "archived": true}}]}}"#, id(2)));
-    assert_eq!(i.all().unwrap()[1], Entry { chat: id(2), engine: EngineId::Claude, native: "s-1".into(), folder: None, archived: true });
+    // an older index without "title" and one with a Claude custom title both read back cleanly
+    write_private(&file, &format!(r#"{{"version": 1, "chats": [{good}, {{"chat": "{0}", "engine": "claude", "native": "s-1", "archived": true, "title": "Saved Claude"}}]}}"#, id(2)));
+    assert_eq!(i.all().unwrap()[1], Entry { chat: id(2), engine: EngineId::Claude, native: "s-1".into(), folder: None, archived: true, title: Some("Saved Claude".into()) });
 }
 
 #[test]
@@ -265,7 +273,7 @@ fn a_full_file_drops_only_text_chats_a_list_can_bring_back_and_refuses_what_it_c
     assert!(std::fs::metadata(t.file()).unwrap().len() <= MAX_BYTES as u64);
 
     // only chats that cannot be dropped are left (folder chats, and one of another engine): nothing is dropped, ever
-    let claude = Entry { chat: id(900_000), engine: EngineId::Claude, native: "sess-1".into(), folder: None, archived: false };
+    let claude = Entry { chat: id(900_000), engine: EngineId::Claude, native: "sess-1".into(), folder: None, archived: false, title: None };
     let mut all = vec![claude.clone()];
     all.extend(nearly_full(0, &long));
     ChatIndex::fill_to_the_brim(&mut all); // not even a short one fits any more
@@ -536,4 +544,50 @@ fn an_entry_that_may_be_stale_is_not_believed_until_it_was_updated() {
     assert!(broken.get(&id(1)).is_err());
     broken.distrust(&id(1));
     assert!(broken.put(Entry::codex_text(&id(1))).is_err() && !broken.trusts(&id(1)));
+}
+
+#[test]
+fn claude_title_and_archive_persist_atomically_and_fail_closed() {
+    let t = Tmp::new();
+    let i = t.index();
+    i.put(Entry::codex_text(&id(1))).unwrap();
+    i.put(Entry::claude_text(&id(2))).unwrap();
+
+    // Codex and missing entries are rejected; invalid titles are rejected without touching the file.
+    let before = std::fs::read(t.file()).unwrap();
+    assert_eq!(i.set_title(&id(1), "Nope"), Err(CodexError::NotOurs));
+    assert_eq!(i.set_title(&id(9), "Nope"), Err(CodexError::NotOurs));
+    assert_eq!(i.set_title(&id(2), "  untrimmed  "), Err(CodexError::BadTitle));
+    assert_eq!(i.set_title(&id(2), "bidi\u{202e}x"), Err(CodexError::BadTitle));
+    assert_eq!(i.set_title(&id(2), &"a".repeat(513)), Err(CodexError::BadTitle));
+    assert_eq!(i.set_claude_archived(&id(1), true), Err(CodexError::NotOurs));
+    assert_eq!(i.set_claude_archived(&id(2), false), Err(CodexError::NotOurs));
+    assert_eq!(std::fs::read(t.file()).unwrap(), before);
+
+    // Valid rename updates atomically, keeps 0600, and skips needless rewrites when identical.
+    i.set_title(&id(2), "My Claude Chat").unwrap();
+    assert_eq!((mode(&t.0.join("chat-index")), mode(&t.file())), (0o700, 0o600));
+    let ino_after_rename = std::fs::metadata(t.file()).unwrap().ino();
+    i.set_title(&id(2), "My Claude Chat").unwrap();
+    assert_eq!(std::fs::metadata(t.file()).unwrap().ino(), ino_after_rename);
+
+    // Archive and unarchive keep the custom title and enforce prior state.
+    i.set_claude_archived(&id(2), true).unwrap();
+    assert_eq!(i.set_claude_archived(&id(2), true), Err(CodexError::NotOurs));
+    assert_eq!(i.set_title(&id(2), "While archived"), Err(CodexError::NotOurs));
+    let got = i.get(&id(2)).unwrap().unwrap();
+    assert!(got.archived && got.title.as_deref() == Some("My Claude Chat"));
+    i.set_claude_archived(&id(2), false).unwrap();
+    assert!(!i.get(&id(2)).unwrap().unwrap().archived);
+    assert_eq!(i.get(&id(2)).unwrap().unwrap().title.as_deref(), Some("My Claude Chat"));
+
+    // Adding a 512-byte title that exceeds MAX_BYTES fails with IndexFull without losing any chat.
+    let long = PathBuf::from(format!("/{}", "x".repeat(4000)));
+    let mut full = vec![Entry::claude_text(&id(2))];
+    full.extend(nearly_full(0, &long));
+    ChatIndex::fill_to_the_brim(&mut full);
+    i.replace_all(full).unwrap();
+    let full_before = std::fs::read(t.file()).unwrap();
+    assert_eq!(i.set_title(&id(2), &"T".repeat(512)), Err(CodexError::IndexFull));
+    assert_eq!(std::fs::read(t.file()).unwrap(), full_before);
 }

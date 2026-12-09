@@ -129,11 +129,11 @@ fn claude_chat_persists_across_restart_opens_without_process_signed_out_and_resu
         let page = chats.list(None, since).unwrap();
         assert!(page.chats.iter().any(|c| c.chat == made.chat && c.engine == EngineId::Claude && c.title == "Remember lantern-93"));
         assert!(page.chats.iter().any(|c| c.engine == EngineId::Codex));
-        // Later page (cursor present) and archived list hold NO Claude rows
+        // Later page (cursor present) holds NO Claude rows; active Claude rows are on page 1
         let later = chats.list(Some("1"), since).unwrap();
         assert!(later.chats.iter().all(|c| c.engine != EngineId::Claude));
         let archived = chats.list_filtered(None, since, true).unwrap();
-        assert!(archived.chats.iter().all(|c| c.engine != EngineId::Claude));
+        assert!(archived.chats.iter().all(|c| c.chat != made.chat));
 
         chats.close();
         made.chat
@@ -269,7 +269,7 @@ fn fourth_claude_chat_evicts_longest_idle_and_refuses_only_when_all_three_answer
 }
 
 #[test]
-fn delete_stops_process_removes_files_allows_missing_blocks_busy_and_refuses_rename_archive() {
+fn delete_stops_process_removes_files_allows_missing_blocks_busy_and_works_when_archived() {
     let data = new_data_dir("delete");
     let _clean = DirCleanup(data.clone());
     let log = Arc::new(SpawnLog::default());
@@ -286,14 +286,14 @@ fn delete_stops_process_removes_files_allows_missing_blocks_busy_and_refuses_ren
     std::fs::set_permissions(&p1_sidecar, std::fs::Permissions::from_mode(0o600)).unwrap();
     let p2 = storage::test_session_path(&data, "default", &c2);
 
-    // Rename, archive, unarchive, archived-delete refused
-    assert_eq!(chats.manage(&c1, since, ChatCommand::Rename("x".into())), Err(CodexError::NotOurs));
-    assert_eq!(chats.manage(&c1, since, ChatCommand::Archive), Err(CodexError::NotOurs));
+    // Mismatched archived states are refused
     assert_eq!(chats.manage(&c1, since, ChatCommand::Unarchive), Err(CodexError::NotOurs));
     assert_eq!(chats.manage(&c1, since, ChatCommand::Delete { archived: true }), Err(CodexError::NotOurs));
 
-    // Busy while answering -> refused
+    // Busy while answering -> refused for rename, archive, and delete
     let busy_guard = chats.entry(&c1).unwrap().turn.begin(99, Duration::from_secs(5)).unwrap();
+    assert_eq!(chats.manage(&c1, since, ChatCommand::Rename("x".into())), Err(CodexError::Busy));
+    assert_eq!(chats.manage(&c1, since, ChatCommand::Archive), Err(CodexError::Busy));
     assert_eq!(chats.manage(&c1, since, ChatCommand::Delete { archived: false }), Err(CodexError::Busy));
     drop(busy_guard);
 
@@ -305,9 +305,12 @@ fn delete_stops_process_removes_files_allows_missing_blocks_busy_and_refuses_ren
     assert!(chats.entry(&c1).is_none());
     assert_eq!(chats.claude_live_processes(), 1);
 
-    // Missing session file does not block deleting c2
+    // Missing session file does not block deleting c2 (including after archiving it)
+    chats.manage(&c2, since, ChatCommand::Archive).unwrap();
+    assert_eq!(chats.claude_live_processes(), 0, "archiving closes idle Claude process");
+    assert_eq!(chats.manage(&c2, since, ChatCommand::Delete { archived: false }), Err(CodexError::NotOurs));
     std::fs::remove_file(&p2).unwrap();
-    chats.manage(&c2, since, ChatCommand::Delete { archived: false }).unwrap();
+    chats.manage(&c2, since, ChatCommand::Delete { archived: true }).unwrap();
     assert!(chats.index.get(&c2).unwrap().is_none());
 
     // Symlinked session file blocks delete AND keeps index entry so user is not misled
@@ -321,6 +324,71 @@ fn delete_stops_process_removes_files_allows_missing_blocks_busy_and_refuses_ren
     assert!(target.exists(), "symlink target must not be deleted");
     assert!(chats.index.get(c3).unwrap().is_some(), "index must stay when delete fails");
     chats.close();
+}
+
+#[test]
+fn claude_rename_archive_unarchive_work_signed_out_without_spawning_and_preserve_jsonl() {
+    let data = new_data_dir("manage");
+    let _clean = DirCleanup(data.clone());
+    let fake_codex = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+
+    let chat_id = {
+        let chats = make_chats(&fake_codex.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+        let since = chats.epoch();
+        let made = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap();
+        send_claude_sync(&chats, &made.chat, "Initial prompt").unwrap();
+        chats.close();
+        made.chat
+    };
+
+    let session_path = storage::test_session_path(&data, "default", &chat_id);
+    let jsonl_before = std::fs::read(&session_path).unwrap();
+
+    // Restart SIGNED OUT and never open or spawn Claude: rename, archive, list archived, unarchive all work.
+    let log2 = Arc::new(SpawnLog::default());
+    let chats2 = make_chats(&fake_codex.program(), &data, ClaudeStatus::SignedOut, Duration::from_secs(60), &log2);
+    let since2 = chats2.epoch();
+
+    chats2.manage(&chat_id, since2, ChatCommand::Rename("Custom Claude Title".into())).unwrap();
+    assert_eq!(std::fs::read(&session_path).unwrap(), jsonl_before, "rename must not touch session JSONL");
+    assert_eq!(log2.count(), 0);
+
+    let active = chats2.list(None, since2).unwrap();
+    assert!(active.chats.iter().any(|c| c.chat == chat_id && c.engine == EngineId::Claude && c.title == "Custom Claude Title"));
+
+    // Archive while closed and signed out -> moves to archived list keeping custom title, blocks open/send.
+    chats2.manage(&chat_id, since2, ChatCommand::Archive).unwrap();
+    assert_eq!(std::fs::read(&session_path).unwrap(), jsonl_before, "archive must not touch session JSONL");
+    assert_eq!(chats2.open(&chat_id, since2).unwrap_err().kind, "not_ours");
+    assert!(chats2.list(None, since2).unwrap().chats.iter().all(|c| c.chat != chat_id));
+    let archived = chats2.list_filtered(None, since2, true).unwrap();
+    assert!(archived.chats.iter().any(|c| c.chat == chat_id && c.engine == EngineId::Claude && c.title == "Custom Claude Title"));
+    // Archived Claude rows appear only on the first archived page (no cursor)
+    assert!(chats2.list_filtered(Some("1"), since2, true).unwrap().chats.iter().all(|c| c.chat != chat_id));
+
+    // Unarchive while signed out -> returns to active list, opens without spawning, and resumes when signed in.
+    chats2.manage(&chat_id, since2, ChatCommand::Unarchive).unwrap();
+    assert!(chats2.list_filtered(None, since2, true).unwrap().chats.iter().all(|c| c.chat != chat_id));
+    let active2 = chats2.list(None, since2).unwrap();
+    assert!(active2.chats.iter().any(|c| c.chat == chat_id && c.title == "Custom Claude Title"));
+
+    let opened = chats2.open(&chat_id, since2).unwrap();
+    assert_eq!(opened.turns.len(), 1);
+    assert_eq!(log2.count(), 0, "open after unarchive must not spawn Claude");
+
+    chats2.set_claude_test_status(ClaudeStatus::Ready);
+    assert_eq!(send_claude_sync(&chats2, &chat_id, "After unarchive").unwrap().text, "resumed:After unarchive");
+    assert_eq!(log2.count(), 1);
+
+    // Archiving a live open Claude chat closes its process, retires its entry, and preserves its custom title.
+    chats2.manage(&chat_id, since2, ChatCommand::Archive).unwrap();
+    assert_eq!(chats2.claude_live_processes(), 0);
+    assert!(chats2.entry(&chat_id).is_none());
+    assert_eq!(send_claude_sync(&chats2, &chat_id, "stale").unwrap_err().kind, "not_open");
+    let archived2 = chats2.list_filtered(None, since2, true).unwrap();
+    assert!(archived2.chats.iter().any(|c| c.chat == chat_id && c.title == "Custom Claude Title"));
+    chats2.close();
 }
 
 #[test]

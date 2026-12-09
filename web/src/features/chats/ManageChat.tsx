@@ -41,7 +41,7 @@ type Failure = { action: EditChat; reason: string };
 
 export function ManagedChatRow({ row, claude = false, archived, selected, busy, end, open, edit }: {
   row: ChatRow;
-  /** A Claude chat: Delete only, no Rename or Archive in this version */
+  /** True for Claude chats (shown via the engine icon and label) */
   claude?: boolean;
   archived: boolean;
   selected: boolean;
@@ -138,7 +138,7 @@ export function ManagedChatRow({ row, claude = false, archived, selected, busy, 
     if (e.nativeEvent.isComposing || pending) return;
     const context = e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
     const remove = e.key === "Backspace" && e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey;
-    const change = !archived && !claude && e.key === "F2" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey;
+    const change = !archived && e.key === "F2" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey;
     if (!context && !remove && !change) return;
     e.preventDefault();
     e.stopPropagation();
@@ -211,12 +211,10 @@ export function ManagedChatRow({ row, claude = false, archived, selected, busy, 
       {mode === "menu" && (
         <div ref={menu} className="menu row-menu" data-chat-action role="menu" onKeyDown={menuKey}
           onBlur={(e) => { if (e.relatedTarget && !root.current?.contains(e.relatedTarget)) close(null); }}>
-          {!claude && <>
-            {!archived && <button type="button" className="mi" role="menuitem" onClick={() => rename()}>{words.rename}<span className="key">F2</span></button>}
-            <button type="button" className="mi" role="menuitem" disabled={busy} title={busy ? words.busy : undefined}
-              onClick={(e) => finish(archived ? "unarchive" : "archive", e.detail === 0)}>{archived ? words.unarchive : words.archive}</button>
-            <hr role="separator" />
-          </>}
+          {!archived && <button type="button" className="mi" role="menuitem" onClick={() => rename()}>{words.rename}<span className="key">F2</span></button>}
+          <button type="button" className="mi" role="menuitem" disabled={busy} title={busy ? words.busy : undefined}
+            onClick={(e) => finish(archived ? "unarchive" : "archive", e.detail === 0)}>{archived ? words.unarchive : words.archive}</button>
+          <hr role="separator" />
           <button type="button" className="mi bad" role="menuitem" disabled={busy} title={busy ? words.busy : undefined}
             onClick={() => setMode("confirm")}>{words.deleteMenu}<span className="key">⌘⌫</span></button>
         </div>
@@ -225,7 +223,7 @@ export function ManagedChatRow({ row, claude = false, archived, selected, busy, 
         <div ref={dialog} className="menu row-menu confirm" data-chat-action role="alertdialog" aria-modal="true"
           aria-labelledby={id} aria-describedby={`${id}-delete-note`} onKeyDown={confirmKey}>
           <h4 id={id}>{words.confirm(title)}</h4>
-          <p id={`${id}-delete-note`}>{busy ? words.busy : <>{words.permanent}{!archived && !claude && ` ${words.archiveInstead}`}</>}</p>
+          <p id={`${id}-delete-note`}>{busy ? words.busy : <>{words.permanent}{!archived && ` ${words.archiveInstead}`}</>}</p>
           <div className="btns">
             <button type="button" className="act quiet" ref={cancel} onClick={(e) => close("row", e.detail === 0)}>{words.cancel}</button>
             <button type="button" className="act danger" ref={confirm} disabled={busy} onClick={(e) => finish("delete", e.detail === 0)}>{words.delete}</button>

@@ -1,5 +1,5 @@
-// Saved Claude chats in a real engine: the row with its engine icon and its Delete-only menu, a saved chat opened with
-// its fixed model, and a long one whose sign-in card comes in view; nothing overflows sideways.
+// Saved Claude chats in a real engine: engine icon, Rename/Archive/Unarchive/Delete menu and focus, a saved chat opened
+// with its fixed model, and a long one whose sign-in card comes in view; nothing overflows sideways.
 // `E2E_SHOTS=<folder>` also saves the screens (for review; not part of the check).
 import { expect, test, type Locator } from "@playwright/test";
 import { argsOf, fakeTauri, settle } from "./fake-tauri.ts";
@@ -8,7 +8,7 @@ const at = Math.floor(Date.now() / 1000);
 const turns = Array.from({ length: 8 }, (_, i) => ({ status: "completed", items: [{ kind: "user", text: `Question ${i + 1}` }, { kind: "answer", text: "A saved answer that runs for a line or two.\n\nAnd a second paragraph." }] }));
 
 for (const width of [1200, 420]) {
-  test(`${width} px: a saved Claude chat: row, Delete-only menu, history, fixed model, sign-in at send`, async ({ page }) => {
+  test(`${width} px: a saved Claude chat: row, Rename/Archive/Unarchive, history, fixed model, sign-in at send`, async ({ page }) => {
     await fakeTauri(page);
     await page.setViewportSize({ width, height: 700 });
     await page.goto("/");
@@ -41,10 +41,40 @@ for (const width of [1200, 420]) {
     await shot("0-list");
     await item.locator("button.row").hover();
     await item.locator("button.row-more").click();
-    await expect(item.getByRole("menuitem")).toHaveCount(1);
+    await expect(item.getByRole("menuitem")).toHaveCount(3);
     await inside(item.getByRole("menu"));
     await shot("1-menu");
-    await page.keyboard.press("Escape");
+    await item.getByRole("menuitem", { name: /Rename/ }).click();
+    const rename = item.getByRole("textbox");
+    await expect(rename).toBeFocused();
+    await rename.fill("Renamed Claude chat");
+    await rename.press("Enter");
+    expect(await argsOf(page, "chat_rename")).toEqual({ chat: "c", name: "Renamed Claude chat" });
+    await settle(page, "chat_rename", true, "Renamed Claude chat");
+    await expect(item.locator(".title")).toHaveText("Renamed Claude chat");
+    await expect(item.locator("button.row")).toBeFocused();
+
+    await item.locator("button.row").hover();
+    await item.locator("button.row-more").click();
+    await item.getByRole("menuitem", { name: "Archive", exact: true }).click();
+    expect(await argsOf(page, "chat_archive")).toEqual({ chat: "c" });
+    await settle(page, "chat_archive", true);
+    await expect(item).toHaveCount(0);
+    await expect(page.locator('li[data-managed-chat="x"] button.row')).toBeFocused();
+
+    await page.locator(".archived-row").click();
+    await expect(item.locator('svg[data-engine="claude"]')).toBeVisible();
+    await expect(item.locator(".title")).toHaveText("Renamed Claude chat");
+    await item.locator("button.row").hover();
+    await item.locator("button.row-more").click();
+    await expect(item.getByRole("menuitem")).toHaveCount(2);
+    await item.getByRole("menuitem", { name: "Unarchive" }).click();
+    expect(await argsOf(page, "chat_unarchive")).toEqual({ chat: "c" });
+    await settle(page, "chat_unarchive", true);
+    await expect(page.locator("nav.chats .back")).toBeFocused();
+    await page.locator("nav.chats .back").click();
+    await expect(item.locator(".title")).toHaveText("Renamed Claude chat");
+
     await item.locator("button.row").click();
     await settle(page, "chat_open", true, { chat: "c", engine: "claude", model: "claude-haiku-5-5", loaded: false, turns, lastTurn: 8 });
     const pane = page.locator("section.pane:not([hidden])");

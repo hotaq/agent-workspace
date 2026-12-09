@@ -7,7 +7,7 @@ import { DRAG, NO_DRAG } from "./titlebar.ts";
 import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
 import { ClaudeEmpty, ClosedCard, SignInCard, type SignInPhase } from "../features/claude/ClaudeLook.tsx";
 import { Mark } from "../ui/Brand.tsx";
-import { ErrGlyph } from "../ui/icons.tsx";
+import { EngineIcon, ErrGlyph } from "../ui/icons.tsx";
 import { ReplyActions } from "../ui/Copy.tsx";
 import { Markdown, plainText } from "../ui/markdown.tsx";
 import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Granted, type LogHow, type Row, type TurnEnd, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, grantedHow, logLine, refusedText } from "../features/folder/folder.ts";
@@ -1304,7 +1304,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             onKeyDown={onKeyDown}
           />
           {claude
-            ? claudeModel && <span className="pick-in" data-locked="">{claudeModel}</span>
+            ? claudeModel && <span className="pick-in" data-locked="" data-solo=""><EngineIcon engine="claude" /><span className="pm">{claudeModel}</span></span>
             : <ModelPicker view={modelPick.view} onChoose={modelPick.choose} onDone={() => box.current?.focus()} providers={providers} />}
           {!claude && context && <ContextRing use={context} />}
           {halting ? (

@@ -31,7 +31,7 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
   const many = providers.list.length > 1;
   const live = view?.kind === "live" || providers.canSwitch;
   const onOpens = useRef<(() => void)[]>([]);
-  onOpens.current = providers.list.flatMap((p) => (p.onOpen ? [p.onOpen] : []));
+  onOpens.current = providers.list.flatMap((p) => (p.onOpen && !p.locked ? [p.onOpen] : [])); // a locked one is not asked about
   const focusKey = providers.list.map((p) => p.focusKey ?? "").join("|");
   const rows = "[role=menuitemradio]:not(:disabled), [role=menuitem]:not(:disabled)";
   const tabs = "[role=tab]";
@@ -102,7 +102,9 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
   const name = model?.name ?? (view?.kind === "locked" ? view.name : M.label);
   const text = M.button(name, effortText);
   const nameOf = (id: ProviderId) => providers.list.find((p) => p.id === id)?.name ?? id;
-  const label = (p: ProviderView) => (p.status === "needs" ? M.needs(p.name) : p.name);
+  /** Not set up, and this chat could move to it: a locked one only says its name (the note under the list says why) */
+  const needs = (p: ProviderView) => p.status === "needs" && !p.locked;
+  const label = (p: ProviderView) => (needs(p) ? M.needs(p.name) : p.name);
   const pv = providers.list.find((p) => p.id === shown) ?? providers.list[0];
 
   const showTip = (el: HTMLElement, p: ProviderView) => {
@@ -273,7 +275,7 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
                     onBlur={() => setTip(null)}
                   >
                     <EngineIcon engine={p.id} />
-                    {p.status === "needs" && <span className="dot" aria-hidden="true" />}
+                    {needs(p) && <span className="dot" aria-hidden="true" />}
                   </button>
                 ))}
               </div>

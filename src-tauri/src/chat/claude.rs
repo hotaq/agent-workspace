@@ -247,21 +247,19 @@ impl Chats {
         if entry.turn.saved() || self.index.get(old).map_err(|e| ErrorPayload::from(&e).in_chat(old))?.is_some() {
             return Err(not_empty());
         }
-        // claims "no message yet": a send that comes now gets a later turn number and finds the session closed
-        if entry.turns.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_err() {
-            return Err(not_empty());
-        }
-        match self.new_chat(since) {
-            Ok(made) => {
-                session.close();
-                self.chats.lock().unwrap().remove(old);
-                Ok(made)
-            }
-            Err(e) => {
-                entry.turns.fetch_sub(1, Ordering::SeqCst);
-                Err(e)
-            }
-        }
+        // The claim is decided under the lock `chat_send` takes in `Turns::begin`: a send that began first makes the
+        // chat not empty; a send that comes after finds the claim (busy) or the retired chat (gone). Held until the
+        // Codex chat exists, so no send reaches Claude or the index in between.
+        let claim = entry.turn.claim_empty().map_err(|e| match e {
+            ClaimError::NotEmpty => not_empty(),
+            ClaimError::Busy => in_chat(ErrorPayload::from(&CodexError::Busy)),
+            ClaimError::Gone => in_chat(not_open()),
+        })?;
+        let made = self.new_chat(since)?; // on failure the claim is dropped: the chat is as it was
+        claim.retire();
+        session.close();
+        self.chats.lock().unwrap().remove(old);
+        Ok(made)
     }
 
     /// Opens a saved Claude chat without starting a process (works signed out).

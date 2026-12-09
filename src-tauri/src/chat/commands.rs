@@ -137,9 +137,7 @@ pub(super) async fn manage(state: State<'_, Arc<Chats>>, chat: String, action: C
 #[tauri::command]
 pub async fn chat_rename(state: State<'_, Arc<Chats>>, chat: String, name: String) -> Result<String, ErrorPayload> {
     let name = name.trim();
-    if name.is_empty() || name.len() > 512 || name.chars().any(|c| {
-        c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    }) {
+    if !crate::store::valid_title(name) {
         return Err(ErrorPayload::from(&CodexError::BadTitle).in_chat(&chat));
     }
     manage(state, chat, ChatCommand::Rename(name.to_owned())).await?;

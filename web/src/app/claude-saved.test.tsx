@@ -4,7 +4,7 @@ import { describe, expect, test } from "vitest";
 import { MAX_PANES } from "./Chats.tsx";
 import { T } from "../copy/strings.ts";
 import type { ChatRow } from "../features/chat/chat.ts";
-import { at, click, dom, fakeHub, type Hub, key, mountShell, NO_FOLDERS, row, send, type, useHarness } from "../lib/test/chat-harness.tsx";
+import { at, click, dom, fakeHub, type Hub, key, mountShell, NO_FOLDERS, row, send, type, typeIn, useHarness } from "../lib/test/chat-harness.tsx";
 
 useHarness();
 
@@ -168,33 +168,117 @@ describe("open and continue", () => {
   });
 });
 
-describe("delete", () => {
-  test("the menu has Delete only; F2 renames nothing; the confirmation promises no Archive; the open chat goes", async () => {
+describe("rename, archive, unarchive, and delete", () => {
+  test("F2 renames a Claude chat, Archive moves it to Archived keeping its draft, and Unarchive reopens it", async () => {
+    const w = await restart([claude("c", 1, "Claude chat"), row("a", 2, "Codex chat")]);
+    await open(w, "c", "Claude chat");
+    const rowC = w.rowOf("Claude chat")!;
+    await key(rowC, { key: "F2" });
+    const rename = w.$<HTMLInputElement>("input.rename")!;
+    expect(document.activeElement).toBe(rename);
+    await typeIn(rename, "Renamed Claude");
+    await key(rename, { key: "Enter" });
+    expect(w.hub.calls.at(-1)).toEqual(["chat_rename", { chat: "c", name: "Renamed Claude" }]);
+    await w.hub.resolve("chat_rename", "c", "Renamed Claude");
+    expect(w.rowOf("Renamed Claude")?.getAttribute("aria-current")).toBe("true");
+    await type(w.boxOf("c"), "Claude draft");
+
+    const item = () => w.$('li[data-managed-chat="c"]');
+    await click(item()!.querySelector("button.row-more"));
+    expect([...item()!.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)).toEqual([
+      `${T.manage.rename}F2`,
+      T.manage.archive,
+      `${T.manage.deleteMenu}⌘⌫`,
+    ]);
+    await click([...item()!.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent === T.manage.archive) ?? null);
+    expect(w.hub.calls.at(-1)).toEqual(["chat_archive", { chat: "c" }]);
+    await w.hub.resolve("chat_archive", "c");
+    expect(w.rowOf("Renamed Claude")).toBeNull();
+    expect(w.pane("c")).toBeNull();
+    expect(released(w.hub, "c")).toBe(0); // Rust already closed it
+    expect(w.$(".archived-row")!.textContent).toContain(`${T.manage.archived} · 1`);
+
+    await click(w.$(".archived-row"));
+    expect(w.rowOf("Renamed Claude")!.querySelector('svg[data-engine="claude"]')?.getAttribute("aria-label")).toBe("Claude");
+    await click(item()!.querySelector("button.row-more"));
+    expect([...item()!.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)).toEqual([
+      T.manage.unarchive,
+      `${T.manage.deleteMenu}⌘⌫`,
+    ]);
+    await click([...item()!.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent === T.manage.unarchive) ?? null);
+    expect(w.hub.calls.at(-1)).toEqual(["chat_unarchive", { chat: "c" }]);
+    await w.hub.resolve("chat_unarchive", "c");
+    expect(w.rowOf("Renamed Claude")).toBeNull();
+
+    await click(w.$(".back"));
+    expect(w.rowOf("Renamed Claude")).not.toBeNull();
+    await click(w.rowOf("Renamed Claude"));
+    await w.hub.resolve("chat_open", "c", saved("c"));
+    expect(w.boxOf("c").value).toBe("Claude draft");
+    expect(w.pane("c")!.querySelector(".pick-in")?.textContent).toBe("Claude Haiku 5.5");
+  });
+
+  test("the delete confirm suggests Archive for active Claude chats, and deleting an archived Claude chat passes archived: true", async () => {
     const w = await restart([claude("c", 1, "Claude chat"), row("a", 2, "Codex chat")]);
     await open(w, "c", "Claude chat");
     const item = () => w.$('li[data-managed-chat="c"]');
-    await key(w.rowOf("Claude chat")!, { key: "F2" });
-    expect(w.$("input.rename")).toBeNull();
     await click(item()!.querySelector("button.row-more"));
-    expect([...item()!.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)).toEqual([`${T.manage.deleteMenu}⌘⌫`]);
-    await click(item()!.querySelector('[role="menuitem"]'));
+    await click([...item()!.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent?.startsWith(T.manage.deleteMenu)) ?? null);
     const dialog = item()!.querySelector('[role="alertdialog"]')!;
-    expect(dialog.querySelector("p")!.textContent).toBe(T.manage.permanent);
+    expect(dialog.querySelector("p")!.textContent).toBe(`${T.manage.permanent} ${T.manage.archiveInstead}`);
     await click(dialog.querySelector("button.danger"));
     expect(w.hub.calls.at(-1)).toEqual(["chat_delete", { chat: "c", archived: false }]);
     await w.hub.resolve("chat_delete");
     expect(titles(w)).toEqual(["Codex chat"]);
     expect(w.pane("c")).toBeNull();
-    expect(released(w.hub, "c")).toBe(0); // Rust let it go itself
+    expect(released(w.hub, "c")).toBe(0);
     expect(w.newRow()!.getAttribute("aria-current")).toBe("true");
   });
 
-  test("while Claude answers, Delete waits", async () => {
+  test("archived Claude rows from chat_list can be deleted with archived: true", async () => {
+    const hub = fakeHub();
+    const baseInvoke = hub.api.invoke;
+    const archivedApi = {
+      ...hub.api,
+      invoke: <T,>(cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "chat_list" && args?.archived === true) {
+          return Promise.resolve({ chats: [claude("ca", 2, "Archived Claude")], next: null } as T);
+        }
+        return baseInvoke<T>(cmd, args);
+      },
+    };
+    const { createRoot } = await import("react-dom/client");
+    const { act } = await import("react");
+    const { App } = await import("./Chats.tsx");
+    const { roots } = await import("../lib/test/chat-harness.tsx");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    roots.push({ root, host });
+    await act(async () => root.render(<App api={archivedApi} maxPanes={MAX_PANES} allowClaude />));
+    const { $, rowOf } = dom(host);
+    await hub.resolve("chat_list", undefined, { chats: [], next: null });
+    await hub.resolve("chat_new");
+    await hub.resolve("chat_folders", undefined, NO_FOLDERS);
+
+    await click($(".archived-row"));
+    expect(rowOf("Archived Claude")!.querySelector('svg[data-engine="claude"]')).not.toBeNull();
+    await click($('li[data-managed-chat="ca"] button.row-more'));
+    await click([...host.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent?.startsWith(T.manage.deleteMenu)) ?? null);
+    await click($('[role="alertdialog"] button.danger'));
+    expect(hub.calls.at(-1)).toEqual(["chat_delete", { chat: "ca", archived: true }]);
+    await hub.resolve("chat_delete", "ca");
+    expect(rowOf("Archived Claude")).toBeNull();
+  });
+
+  test("while Claude answers, Archive and Delete wait", async () => {
     const w = await restart([claude("c", 1, "Claude chat")]);
     await open(w, "c", "Claude chat");
     await send(w.boxOf("c"), "q");
     await click(w.$('li[data-managed-chat="c"] button.row-more'));
-    expect(w.$<HTMLButtonElement>('li[data-managed-chat="c"] [role="menuitem"]')!.disabled).toBe(true);
+    const items = [...w.host.querySelectorAll<HTMLButtonElement>('li[data-managed-chat="c"] [role="menuitem"]')];
+    expect(items.find((b) => b.textContent === T.manage.archive)!.disabled).toBe(true);
+    expect(items.find((b) => b.textContent?.startsWith(T.manage.deleteMenu))!.disabled).toBe(true);
   });
 });
 

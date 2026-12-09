@@ -171,24 +171,31 @@ impl Chats {
                 .is_some_and(|e| e.engine == EngineId::Claude && e.folder.is_none())
     }
 
-    /// Reads summaries of all saved, active Claude chats in the index (skipped if unreadable/missing).
-    pub(super) fn claude_list_rows(&self) -> Vec<ChatInfo> {
+    /// Reads summaries of saved Claude chats matching `archived` (skipped if unreadable/missing), preferring any custom index title.
+    pub(super) fn claude_list_rows(&self, archived: bool) -> Vec<ChatInfo> {
         let Ok(entries) = self.index.all() else {
             return Vec::new();
         };
-        let ids: Vec<String> = entries
+        let items: Vec<(String, Option<String>)> = entries
             .into_iter()
-            .filter(|e| e.engine == EngineId::Claude && e.folder.is_none() && !e.archived)
-            .map(|e| e.chat)
+            .filter(|e| e.engine == EngineId::Claude && e.folder.is_none() && e.archived == archived)
+            .map(|e| (e.chat, e.title))
             .collect();
-        if ids.is_empty() {
+        if items.is_empty() {
             return Vec::new();
         }
         let Ok(Some(proj_dir)) = storage::open_project_dir(self.claude_data(), ACCOUNT) else {
             return Vec::new();
         };
-        ids.iter()
-            .filter_map(|id| storage::read_summary_in(&proj_dir, id).ok())
+        items
+            .into_iter()
+            .filter_map(|(id, custom)| {
+                let mut info = storage::read_summary_in(&proj_dir, &id).ok()?;
+                if let Some(title) = custom {
+                    info.title = title;
+                }
+                Some(info)
+            })
             .collect()
     }
 
@@ -444,7 +451,7 @@ impl Chats {
         }
     }
 
-    /// Handles delete (and refuses rename/archive) for a Claude chat under `open_lock`.
+    /// Handles rename, archive, unarchive, and delete for a Claude chat under `open_lock` without needing login or a running process.
     pub(super) fn manage_claude(
         &self,
         key: &str,
@@ -452,28 +459,42 @@ impl Chats {
         indexed: Option<crate::store::Entry>,
         action: ChatCommand,
     ) -> Result<(), CodexError> {
-        let ChatCommand::Delete { archived: false } = action else {
-            return Err(CodexError::NotOurs);
-        };
-        let owned = indexed
-            .is_some_and(|e| e.engine == EngineId::Claude && e.folder.is_none() && !e.archived);
-        if !owned {
+        let expect_archived = action.archived();
+        if !indexed.is_some_and(|e| e.engine == EngineId::Claude && e.folder.is_none() && e.archived == expect_archived) {
             return Err(CodexError::NotOurs);
         }
         let change = entry.as_ref().map(|e| e.turn.change()).transpose()?;
-        if let Some(entry) = &entry
-            && let Some(session) = &entry.claude
-        {
-            session.close();
+        let close_session = || {
+            if let Some(entry) = &entry
+                && let Some(session) = &entry.claude
+            {
+                session.close();
+            }
+        };
+        let retire_entry = || {
+            if let Some(change) = &change {
+                change.retire();
+            }
+            self.chats.lock().unwrap().remove(key);
+        };
+        match action {
+            ChatCommand::Rename(name) => self.index.set_title(key, &name),
+            ChatCommand::Archive => {
+                self.index.set_claude_archived(key, true)?;
+                close_session();
+                retire_entry();
+                Ok(())
+            }
+            ChatCommand::Unarchive => self.index.set_claude_archived(key, false),
+            ChatCommand::Delete { .. } => {
+                close_session();
+                // Delete only this chat's session file(s); refuse to drop the index if unlink fails.
+                storage::delete_session(self.claude_data(), ACCOUNT, key)?;
+                self.index.remove(key)?;
+                retire_entry();
+                Ok(())
+            }
         }
-        // Delete only this chat's session file(s); refuse to drop the index if unlink fails.
-        storage::delete_session(self.claude_data(), ACCOUNT, key)?;
-        self.index.remove(key)?;
-        if let Some(change) = &change {
-            change.retire();
-        }
-        self.chats.lock().unwrap().remove(key);
-        Ok(())
     }
 }
 

@@ -25,7 +25,7 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 | [S12](stories/S12-manage-chats.md) | Manage saved chats | done | Engineering Lead, Dev, UX/UI | #82, #83, #84, #85, #88 | 2026-12-05 |
 | [S13](design/context-ring/spec.md) | Context ring in the text box, in place of the spinner | done | Engineering Lead, UX/UI, Dev 2 | #96, #98 (spec), #97 (code) | 2026-12-06 |
 | S14 | Model and reasoning-effort picker | done | Dev 2, Dev, UX/UI | #101, #103 (spec), #105, #107, #108 (code), #109 (retro) | 2026-12-06 |
-| [S15](stories/S15-providers.md) | More than one provider (Claude text chat shipped; saved Claude chats in draft #125) | in-progress | Engineering Lead, Dev, Dev 2, UX/UI | #104, #122 (plan and spec), #111–#114, #116–#120, #123, #126, #127 (code) | 2026-12-07 |
+| [S15](stories/S15-providers.md) | More than one provider (Claude text chat, saved history, rename/archive/unarchive shipped; saved transcripts draft #125) | in-progress | Engineering Lead, Dev, Dev 2, UX/UI | #104, #122 (plan and spec), #111–#114, #116–#120, #123, #126, #127, #132, #133, #134 | 2026-12-09 |
 
 ## Backlog (เจ้าของสั่งทำทีหลัง 2026-12-06)
 1. A skill-suggestion card, like the memory card of S11: after a long piece of work Codex proposes a skill, and the owner confirms it.
@@ -80,3 +80,4 @@ Status words and rules: `workflow.md`. Update this table whenever a story change
 - 2026-12-05: S11 done. Saved notes for all chats and per folder (#91), the Memory page (#92), suggestions in Rust (#93) and the suggestion card (#94). [Retro](retro/2026-12-05-s11-memory.md).
 - 2026-12-06: S13 context ring: the owner asked to take out the spinner beside Stop and show how much context is used; then picked 28 px buttons. Spec merged (#96, #98); code in #97 (review).
 - 2026-12-07: Claude text chat merged (#127) after the owner signed in and got an answer in the app. Faster start merged: #129 (Codex sign-in checked in the background), #130 (Claude binary verified once per app run), #128 (type and send while Codex starts). #125 (saved transcripts) parked as a draft. [Retro](retro/2026-12-07-s15-claude-and-start-speed.md).
+- 2026-12-09: Saved Claude chats (#132, #133) and cache/resend fixes (#134) merged; Claude Rename, Archive, Unarchive, and Archived listing added via `ChatIndex` without touching session JSONL files.

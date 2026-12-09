@@ -122,6 +122,8 @@ export function ModelPicker({ view, onChoose, onDone, claude }: {
       </button>
       {open && (
         <div ref={menu} className="menu wide pick-menu" role="menu" aria-label={M.menu} onKeyDown={onMenuKey}>
+          {/* only the list scrolls: Thinking stays in view under it, however long the list is */}
+          <div className="pick-list">
           {claude ? (models.length > 0 && <GroupLabel engine="codex" />) : <div className="menu-label" aria-hidden="true">{M.label}</div>}
           {models.map((m) => (
             <button key={m.id} className="mi two" type="button" role="menuitemradio" aria-checked={m.id === model?.id} tabIndex={-1} onClick={() => pickModel(m)}>
@@ -136,6 +138,7 @@ export function ModelPicker({ view, onChoose, onDone, claude }: {
             <GroupLabel engine="claude" />
             {claude.rows}
           </div>}
+          </div>
           {model && <Thinking
             key={model.id}
             efforts={model.efforts}

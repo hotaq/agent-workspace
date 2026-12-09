@@ -2175,6 +2175,67 @@ describe("Claude text chat", () => {
     expect(answers()[1]).toContain("Claude: Partial");
   });
 
+  const codexMark = () => $('[role="tab"][data-provider="codex"]');
+
+  test("S16: an empty Claude chat goes back to Codex in the same pane, and the box keeps its text", async () => {
+    await ready(true);
+    await type("Keep this");
+    await choose();
+    await tauri.resolve("chat_new_claude", { chat: "claude-1" });
+    expect(status()).toContain("Claude ·");
+    await click(modelButton());
+    expect(codexMark()!.getAttribute("aria-disabled")).toBeNull();
+    await click(codexMark());
+    expect(tauri.calls.at(-1)).toEqual(["chat_new_codex", undefined]);
+    expect($('[role="menu"]')).toBeNull(); // the menu closed
+    await tauri.resolve("chat_new_codex", { chat: "codex-2" });
+    expect(status()).not.toContain("Claude");
+    expect(tauri.count("chat_check_account")).toBeGreaterThan(0);
+    expect(box().value).toBe("Keep this");
+    // it is a Codex chat again: its picker offers both marks, and a first send goes to the new chat
+    await sendText("Hello");
+    expect(tauri.calls.at(-1)).toEqual(["chat_send", { text: "Hello" }]);
+  });
+
+  test("S16: arrow keys over the marks only move focus; they never move the chat back to Codex", async () => {
+    await ready(true);
+    await choose();
+    await tauri.resolve("chat_new_claude", { chat: "claude-1" });
+    await click(modelButton());
+    const claudeTab = $('[role="tab"][data-provider="claude"]')!;
+    claudeTab.focus();
+    await key(claudeTab, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(codexMark());
+    expect(tauri.count("chat_new_codex")).toBe(0);
+    expect($('[role="menu"]')).not.toBeNull();
+  });
+
+  test("S16: going back to Codex fails: the Claude chat stays as it was, with one line saying so", async () => {
+    await ready(true);
+    await choose();
+    await tauri.resolve("chat_new_claude", { chat: "claude-1" });
+    await click(modelButton());
+    await click(codexMark());
+    await tauri.reject("chat_new_codex", "codex_unavailable");
+    expect(alerts().length).toBeGreaterThan(0);
+    expect(status()).toContain("Claude ·");
+    expect(box().disabled).toBe(false);
+    await sendText("Still Claude");
+    expect(tauri.calls.at(-1)).toEqual(["chat_send", { text: "Still Claude" }]);
+  });
+
+  test("S16: a Claude chat that has a message does not offer Codex any more", async () => {
+    await ready(true);
+    await choose();
+    await tauri.resolve("chat_new_claude", { chat: "claude-1" });
+    await sendText("First");
+    await tauri.piece("one", "First reply");
+    await tauri.resolve("chat_send", "First reply");
+    expect(modelButton()).toBeNull();
+    expect($(".pick-in[data-locked]")).not.toBeNull();
+    expect(tauri.count("chat_new_codex")).toBe(0);
+  });
+
   test("preserves the composer when three sessions are already open", async () => {
     await ready(true);
     await type("Keep this");

@@ -938,6 +938,31 @@ describe("scopedApi", () => {
     h!({ payload: null });
     expect(got).toEqual([{ chat: "n1", text: "mine" }]);
   });
+
+  test("S16 chat_new_codex: one chat_new with `replace` (Rust makes the Codex chat and lets the empty Claude one go); the pane is text only; a failure changes nothing", async () => {
+    const seen: [string, unknown][] = [];
+    let fail = false;
+    const api: Api = {
+      invoke: async <T,>(cmd: string, args?: Record<string, unknown>) => {
+        seen.push([cmd, args]);
+        if (fail) throw { kind: "codex_unavailable" };
+        return { chat: "codex-2" } as T;
+      },
+      listen: async () => () => {},
+    };
+    const made: [string, string | null | undefined, boolean | undefined][] = [];
+    const pane = { chat: "claude-1" as string | null, folder: undefined as string | null | undefined };
+    const s = scopedApi(api, pane, (c, old, claude) => made.push([c, old, claude]));
+    fail = true;
+    await expect(s.invoke("chat_new_codex")).rejects.toEqual({ kind: "codex_unavailable" });
+    expect(pane).toEqual({ chat: "claude-1", folder: undefined });
+    expect(made).toEqual([]);
+    fail = false;
+    await s.invoke("chat_new_codex");
+    expect(seen.at(-1)).toEqual(["chat_new", { replace: "claude-1" }]);
+    expect(pane).toEqual({ chat: "codex-2", folder: null });
+    expect(made).toEqual([["codex-2", "claude-1", false]]);
+  });
 });
 
 

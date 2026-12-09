@@ -25,8 +25,18 @@ describe("lockReason: when a chat may take another engine", () => {
     expect(lockReason(base(over), "claude")).toBe("started");
     expect(canMoveToClaude(base(over))).toBe(false);
   });
-  it("a Claude chat is locked to Claude: Codex says started, even when still empty", () => {
-    expect(lockReason(base({ claude: true }), "codex")).toBe("started");
+  it("an empty Claude chat may go back to Codex", () => {
+    expect(lockReason(base({ claude: true }), "codex")).toBeNull();
+    expect(lockReason(base({ claude: true, phase: "start_error" }), "codex")).toBeNull();
+  });
+  it.each([
+    ["a saved Claude chat opening", { claude: true, opening: true }],
+    ["a Claude chat with a turn", { claude: true, turns: 1 }],
+  ] as const)("%s stays with Claude: Codex says started", (_n, over) => {
+    expect(lockReason(base(over), "codex")).toBe("started");
+  });
+  it.each(["starting", "working"] as const)("a %s Claude chat cannot go back yet: busy", (phase) => {
+    expect(lockReason(base({ claude: true, phase }), "codex")).toBe("busy");
   });
   it("a folder chat cannot take Claude (Claude has no folder), with its own reason", () => {
     expect(lockReason(base({ folder: true }), "claude")).toBe("folder");
@@ -128,13 +138,33 @@ describe("providersFor", () => {
     it("a saved chat opening is locked the same way", () => {
       expect(providersFor(base({ opening: true })).lock).toEqual({ why: "started", provider: "claude" });
     });
-    it("a Claude chat: Codex locked and says started, even when empty; Claude is current", () => {
-      const p = providersFor(base({ claude: true }));
+    it("an empty Claude chat: Codex is open (its mark moves the chat back), Claude is current and keeps its model", () => {
+      const onChooseCodex = vi.fn();
+      const p = providersFor(base({ claude: true, onChooseCodex }));
+      const [codex, claude] = [p.list[0]!, p.list[1]!];
       expect(p.current).toBe("claude");
-      expect(p.list.find((x) => x.id === "codex")?.locked).toBe(true);
-      expect(p.list.find((x) => x.id === "claude")?.locked).toBe(false);
+      expect(codex.locked).toBe(false);
+      expect(codex.switchTo).toBe(onChooseCodex);
+      expect(claude.locked).toBe(false);
+      expect(claude.choose).toBeNull(); // a Claude chat is not moved to another Claude model
+      expect(p.lock).toBeNull();
+      expect(p.canSwitch).toBe(true);
+    });
+    it("a Claude chat with no way back given keeps Codex locked", () => {
+      const p = providersFor(base({ claude: true }));
+      expect(p.list[0]!.locked).toBe(true);
+      expect(p.list[0]!.switchTo).toBeNull();
+      expect(p.canSwitch).toBe(false);
+    });
+    it("a Claude chat with a turn: Codex locked and says started", () => {
+      const p = providersFor(base({ claude: true, turns: 1, onChooseCodex: vi.fn() }));
+      expect(p.list[0]!.locked).toBe(true);
+      expect(p.list[0]!.switchTo).toBeNull();
       expect(p.lock).toEqual({ why: "started", provider: "codex" });
       expect(p.canSwitch).toBe(false);
+    });
+    it("a Codex chat never gets a way back to Codex", () => {
+      expect(providersFor(base({ onChooseCodex: vi.fn() })).list[0]!.switchTo).toBeNull();
     });
     it("a folder chat: Claude locked with the folder reason", () => {
       const p = providersFor(base({ folder: true }));

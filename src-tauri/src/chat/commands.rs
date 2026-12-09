@@ -52,10 +52,17 @@ pub(super) fn closed_emitter<R: Runtime>(app: &AppHandle<R>) -> impl Fn(ClosedPa
 }
 
 #[tauri::command]
-pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>, engine: Option<String>, model: Option<String>, retry_sign_in: Option<bool>) -> Result<NewChat, ErrorPayload> {
+pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>, engine: Option<String>, model: Option<String>, retry_sign_in: Option<bool>, replace: Option<String>) -> Result<NewChat, ErrorPayload> {
     let chats = chats(&state);
     let since = chats.epoch();
     work(move || {
+        // S16: an empty Claude chat goes back to Codex (a text chat in the same pane)
+        if let Some(old) = replace.as_deref() {
+            if folder.is_some() || last == Some(true) || engine.as_deref().is_some_and(|e| e != "codex") {
+                return Err(claude::error("claude_text_only", "Only a text chat can replace an empty Claude chat"));
+            }
+            return chats.replace_empty_claude(old, since);
+        }
         match engine.as_deref() {
             Some("claude") => {
                 if folder.is_some() || last == Some(true) {

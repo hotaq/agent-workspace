@@ -104,6 +104,17 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
           return r as T;
         });
       }
+      if (cmd === "chat_new_codex") {
+        // S16: an empty Claude chat goes back to Codex: Rust makes a text Codex chat and lets the empty Claude one go in
+        // the same call (`replace`), so a failure leaves the Claude chat as it was; `made` then lets the pane's old key go
+        const old = pane.chat;
+        return api.invoke<{ chat: string }>("chat_new", { replace: old }).then((r) => {
+          pane.chat = r.chat;
+          pane.folder = null;
+          made(r.chat, old, false);
+          return r as T;
+        });
+      }
       if (cmd === "chat_refolder") {
         // S10: a new chat with no message yet moves to another folder (or none): the new chat is made first (Rust
         // checks the folder), then `made` lets the old one go, so a refused folder leaves the chat as it was. `made`

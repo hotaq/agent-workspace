@@ -136,6 +136,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const [claudeClosed, setClaudeClosed] = useState(false);
   const [claudeStatus, setClaudeStatus] = useState<ClaudeStatus | null>(null);
   const [claudeStartError, setClaudeStartError] = useState<ClaudeStartError>(null);
+  /** Going back to Codex failed (the empty Claude chat stays): what to say */
+  const [backError, setBackError] = useState<string | null>(null);
   const [signIn, setSignInPhase] = useState<SignInPhase | null>(null);
   const claudeSetup = useRef<ClaudeSetupCommand | "canceling" | null>(null);
   const cancelClaudeSignIn = () => {
@@ -1114,6 +1116,33 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     }
   };
 
+  /** S16: an empty Claude chat goes back to Codex: Rust makes a new Codex chat in this pane and lets the empty Claude
+   *  one go (no process, no saved row). A failure leaves the chat as it was, with its error under the text. */
+  const chooseCodex = async () => {
+    if (!claude || refoldingRef.current || currentRef.current !== null || starting.current || turnsRef.current.length || openingRef.current !== undefined || phaseRef.current !== "ready") return;
+    refoldingRef.current = true;
+    setRefolding(true);
+    setBackError(null);
+    try {
+      await api.invoke("chat_new_codex");
+      if (unmounted.current) return;
+      ++accountCheck.current;
+      rustTurns.current = lastEnded.current = 0;
+      setClaudeModel(null);
+      setClaudeStartError(null);
+      showSignIn(null);
+      showFolder(null);
+      setPhase("ready");
+      checkAccount(); // the Codex chat checks its sign-in as a new one does
+      requestAnimationFrame(() => box.current?.focus());
+    } catch (e) {
+      if (!unmounted.current) setBackError(errorCopy((e as ErrorPayload)?.kind ?? "internal").title);
+    } finally {
+      refoldingRef.current = false;
+      setRefolding(false);
+    }
+  };
+
   /** Which engines this chat may use, and why not (providers.ts): the picker only draws it */
   const providers = providersFor({
     allowClaude,
@@ -1126,6 +1155,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     refolding,
     names: { codex: T.engine.codex, claude: T.engine.claude },
     onChooseClaude: (id, name) => void chooseClaude(id, name),
+    onChooseCodex: () => void chooseCodex(),
     onDownloadClaude: () => void setupClaude("claude_download"),
     onSignInClaude: () => showSignIn("ready"),
     onOpenClaude: refreshClaude,
@@ -1245,6 +1275,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             {signIn && <SignInCard phase={signIn} onSignIn={() => void setupClaude("claude_sign_in")} onCancel={cancelClaudeSignIn} />}
             {claudeStartError === "full" && <ClosedCard why="full" />}
             {claudeStartError === "failed" && <p role="alert">{T.claude.startFailed}</p>}
+            {backError !== null && <p role="alert">{backError}</p>}
             {!signIn && claude && (opening === undefined || phase === "ready") && <ClaudeEmpty />}
             {!signIn && !claude && (phase === "ready" || working) && (
               <>
@@ -1304,7 +1335,9 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             onKeyDown={onKeyDown}
           />
           {claude
-            ? claudeModel && <span className="pick-in" data-locked="" data-solo=""><EngineIcon engine="claude" /><span className="pm">{claudeModel}</span></span>
+            ? claudeModel && (providers.canSwitch
+              ? <ModelPicker view={{ kind: "locked", name: claudeModel, effort: null, loading: false }} onChoose={modelPick.choose} onDone={() => box.current?.focus()} providers={providers} />
+              : <span className="pick-in" data-locked="" data-solo=""><EngineIcon engine="claude" /><span className="pm">{claudeModel}</span></span>)
             : <ModelPicker view={modelPick.view} onChoose={modelPick.choose} onDone={() => box.current?.focus()} providers={providers} />}
           {!claude && context && <ContextRing use={context} />}
           {halting ? (

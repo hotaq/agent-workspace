@@ -342,6 +342,13 @@ if($m eq "x"){exec($a) or exit 3}"#;
             assert!(!t.run(&profile, mode, &t.p(path), none), "{mode} {path} must be refused");
         }
         assert!(!t.run(&profile, "x", Path::new("/bin/echo"), none), "only the pinned binary may be started");
+        // the same files through the firmlink to the data volume
+        let via = |rel: &str| Path::new("/System/Volumes/Data").join(t.p(rel).strip_prefix("/").unwrap());
+        for (mode, rel) in [("r", "home/secret.txt"), ("r", "home/.ssh/key"), ("r", "other/o.txt"), ("w", "other/o.txt"), ("w", "home/new.txt")] {
+            assert!(!t.run(&profile, mode, &via(rel), none), "firmlink {mode} {rel} must be refused");
+        }
+        assert!(t.run(&profile, "w", &via("home/proj/a.txt"), none), "the folder through the firmlink is still the folder");
+        assert!(!t.run(&profile, "w", &via("home/proj/.env"), none), "banned names through the firmlink");
     }
 
     #[test]

@@ -7,6 +7,9 @@ pub const MESSAGE_BYTES: usize = 64 * 1024;
 /// One chat's transcript file: the storage refuses to grow it past this (8 MiB, half the chat index's 16 MiB limit)
 pub const TRANSCRIPT_BYTES: usize = 8 * 1024 * 1024;
 
+/// The least that stays of a cut message (its `User: ` label and a few words)
+const MIN_KEPT: usize = 64;
+
 const MASK: &str = "[redacted]";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -61,13 +64,23 @@ pub fn redact(text: &str) -> String {
 /// What the storage writes for one message: [`redact`]ed first, then cut to [`MESSAGE_BYTES`]
 pub fn for_store(text: &str) -> String {
     let text = redact(text);
-    if text.len() <= MESSAGE_BYTES { text } else { cut(&text, MESSAGE_BYTES).unwrap_or_default() }
+    if text.len() <= MESSAGE_BYTES { return text; }
+    cut_safe(&text, MESSAGE_BYTES).or_else(|| cut_safe(&text, MESSAGE_BYTES / 2)).unwrap_or_else(|| MASK.to_owned())
+}
+
+/// [`cut`], then [`redact`] again: a cut can make a secret out of what was not one (`xsk-…` cut after the `x` is a
+/// key). `None` when it still does not fit `limit` (redacting can add a few bytes).
+fn cut_safe(text: &str, limit: usize) -> Option<String> {
+    let short = redact(&cut(text, limit)?);
+    (short.len() <= limit).then_some(short)
 }
 
 /// Keeps the head and tail of `text` in at most `limit` bytes (on char boundaries), with a marker.
+/// `text` itself when it already fits. `None` when less than [`MIN_KEPT`] bytes of the text would stay: a bare marker helps nobody.
 fn cut(text: &str, limit: usize) -> Option<String> {
+    if text.len() <= limit { return Some(text.to_owned()); }
     let marker = |n: usize| format!("\n[{n} bytes cut]\n");
-    let room = limit.checked_sub(marker(text.len()).len())?;
+    let room = limit.checked_sub(marker(text.len()).len()).filter(|&room| room >= MIN_KEPT)?;
     let (mut head, mut tail) = (room / 2, room - room / 2);
     while !text.is_char_boundary(head) { head -= 1; }
     while !text.is_char_boundary(text.len() - tail) { tail -= 1; }
@@ -90,12 +103,17 @@ pub fn context(messages: &[Message], max_bytes: usize) -> Result<String, ()> {
     let order: Vec<usize> = priority.iter().copied().chain((0..messages.len()).rev().filter(|i| !priority.contains(i))).collect();
     let mut selected = Vec::new();
     let mut size = reserve;
-    for index in order {
+    for (rank, index) in order.into_iter().enumerate() {
         let left = max_bytes - size;
-        // A priority message longer than the room left is cut (head and tail), never dropped whole;
-        // at most half the budget, so one huge message cannot crowd out the other two.
-        if rendered[index].len() > left && priority.contains(&index) {
-            if let Some(short) = cut(&rendered[index], left.min(max_bytes / 2)) { rendered[index] = short; }
+        // A priority message (they come first in `order`) that is longer than the room left, less what the
+        // priority messages after it keep (up to a quarter of the budget each), is cut (head and tail), never
+        // dropped whole; so one huge message cannot crowd out the others.
+        if rank < priority.len() {
+            let later: usize = priority[rank + 1..].iter().map(|&j| rendered[j].len().min(max_bytes / 4)).sum();
+            let cap = left.saturating_sub(later);
+            if rendered[index].len() > cap {
+                match cut_safe(&rendered[index], cap) { Some(short) => rendered[index] = short, None => continue }
+            }
         }
         if rendered[index].len() <= left {
             size += rendered[index].len();
@@ -103,7 +121,8 @@ pub fn context(messages: &[Message], max_bytes: usize) -> Result<String, ()> {
         }
     }
     selected.sort_unstable();
-    let mut text = notice(messages.len() - selected.len());
+    let omitted = messages.len() - selected.len();
+    let mut text = if omitted > 0 { notice(omitted) } else { String::new() };
     for index in selected { text.push_str(&rendered[index]); }
     Ok(text)
 }
@@ -189,6 +208,46 @@ mod tests {
         assert!(stored.len() <= MESSAGE_BYTES && !stored.contains("sk-") && stored.contains("bytes cut]"));
         assert_eq!(for_store("short answer"), "short answer");
         assert_eq!(TRANSCRIPT_BYTES, 8 * 1024 * 1024);
+    }
+
+    #[test]
+    fn several_long_priority_messages_all_keep_something() {
+        let long = |role, tag: &str| msg(role, &format!("{tag} {} END", "y".repeat(50_000)));
+        let messages = [long(Role::User, "FIRST"), msg(Role::Assistant, "mid"), long(Role::User, "LATEST"), long(Role::Assistant, "ANSWER")];
+        let text = context(&messages, 64_000).unwrap();
+        assert!(text.len() <= 64_000);
+        for part in ["User: FIRST", "User: LATEST", "Assistant: ANSWER"] { assert!(text.contains(part), "{part}"); }
+        // a newest message that alone almost fills the budget is cut, so it does not push the others out
+        let messages = [msg(Role::User, "first question"), msg(Role::User, &"z".repeat(63_990)), msg(Role::Assistant, "the answer")];
+        let text = context(&messages, 64_000).unwrap();
+        assert!(text.contains("first question") && text.contains("the answer") && text.contains("bytes cut]"));
+    }
+
+    #[test]
+    fn tiny_budgets_never_leave_a_bare_marker_or_a_pointless_notice() {
+        let messages = [msg(Role::User, &"x".repeat(10_000))];
+        for budget in 0..200 {
+            let Ok(text) = context(&messages, budget) else { continue };
+            assert!(text.len() <= budget);
+            assert!(!text.contains("bytes cut") || text.contains("User: x"), "{budget}: {text:?}");
+        }
+        let text = context(&[msg(Role::User, &"x".repeat(10_000))], 500).unwrap();
+        assert!(text.starts_with("User: x") && !text.contains("0 message omitted"));
+    }
+
+    #[test]
+    fn a_cut_that_exposes_a_key_is_redacted_again() {
+        let key = "sk-abcdefghijklmnopqrstuvwxyz0123";
+        let mut hit = 0;
+        for glue in ["a", "-", "_", "."] {
+            let text = format!("{}{glue}{key} {}", "A ".repeat(200), "B".repeat(10));
+            if looks_secret(&text) { continue; }
+            for limit in 0..400 {
+                if cut(&text, limit).is_some_and(|short| looks_secret(&short)) { hit += 1; }
+                if let Some(short) = cut_safe(&text, limit) { assert!(!looks_secret(&short) && short.len() <= limit, "{glue} {limit}"); }
+            }
+        }
+        assert!(hit > 0, "the test must hit a cut that exposes a key");
     }
 
     #[test]

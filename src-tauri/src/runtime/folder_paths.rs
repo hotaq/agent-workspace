@@ -41,26 +41,36 @@ fn resolve(folder: &Path, raw: &str) -> Option<PathBuf> {
     Some(at)
 }
 
-/// True when `path` is on a case-sensitive volume, or the volume cannot be asked (fail closed). There `proj` and `PROJ`
-/// are two folders, but Seatbelt's `subpath` takes them for one, so a folder chat is refused there (Engineering Lead,
-/// after Tester's find on #154), in this check and in `folder_profile`. The app's runtime is macOS-only; elsewhere
-/// (the Linux CI runs the tests of this file) there is nothing to ask.
+/// True when the volume of `path` is case-sensitive, or cannot be asked (fail closed). The app's runtime is macOS-only;
+/// elsewhere (the Linux CI runs the tests of this file) there is nothing to ask.
 #[cfg(target_os = "macos")]
-pub(super) fn case_sensitive(path: &Path) -> bool {
+fn volume_case_sensitive(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return true };
     // SAFETY: `path` is a NUL-terminated string that lives through the call.
     unsafe { libc::pathconf(path.as_ptr(), libc::_PC_CASE_SENSITIVE) != 0 }
 }
 #[cfg(not(target_os = "macos"))]
-pub(super) fn case_sensitive(_: &Path) -> bool {
+fn volume_case_sensitive(_: &Path) -> bool {
     false
+}
+
+/// True when `path` or any folder above it (each asked with `ask`) is case-sensitive. There `proj` and `PROJ` are two
+/// folders, but Seatbelt matches a whole path without case, so a folder chat is refused (Engineering Lead, after
+/// Tester's find on #154). The volume of a folder says nothing of its parents: a case twin can differ above a mount
+/// point (`/Volumes/backup` and `/Volumes/Backup`), so every ancestor is asked.
+pub(super) fn case_sensitive_with(path: &Path, ask: impl Fn(&Path) -> bool) -> bool {
+    path.ancestors().any(ask)
+}
+
+pub(super) fn case_sensitive(path: &Path) -> bool {
+    case_sensitive_with(path, volume_case_sensitive)
 }
 
 /// The real path of `raw` when it is `folder` or lies under it, else `None`. The compare is exact: `realpath` gives every
 /// existing part in the case it has on disk, so no folding is needed, and none is done, because on a case-sensitive
 /// volume `PROJ` is not `proj` (Tester, #154). `folder` must come from `check_folder` (canonical); any other form can
-/// only make the answer `None`. Always `None` on a case-sensitive volume.
+/// only make the answer `None`. Always `None` when the folder or a parent is on a case-sensitive volume.
 pub(super) fn tool_path_inside(folder: &Path, raw: &str) -> Option<PathBuf> {
     if case_sensitive(folder) {
         return None;
@@ -249,7 +259,49 @@ mod tests {
             None,
             &proj,
         );
-        assert!(built.is_err_and(|e| e.to_string().contains("case-sensitive")));
+        assert!(built.is_err_and(|e| e.to_string().contains("folder is on a case-sensitive")));
+        // the account dir on the volume, the folder on the usual one
+        let (data, acct, tmp) = (mount.join("data"), mount.join("data/acct"), mount.join("data/acct/tmp"));
+        fs::create_dir_all(&tmp).unwrap();
+        let built = sandbox::folder_profile(
+            &t.p("home"),
+            &data,
+            &acct,
+            Path::new("/usr/bin/perl"),
+            &tmp,
+            None,
+            &t.folder(),
+        );
+        assert!(built.is_err_and(|e| e.to_string().contains("account dir is on a case-sensitive")));
+    }
+
+    #[test]
+    fn a_case_sensitive_ancestor_counts_and_an_error_counts() {
+        let on = |mount: &'static str| move |p: &Path| p == Path::new(mount);
+        let path = Path::new("/Volumes/backup/work/proj");
+        assert!(case_sensitive_with(path, on("/Volumes/backup"))); // a mount above the folder
+        assert!(case_sensitive_with(path, on("/Volumes/backup/work/proj"))); // the folder's own volume
+        assert!(case_sensitive_with(path, on("/")));
+        assert!(!case_sensitive_with(path, on("/Volumes/other")));
+        assert!(!case_sensitive_with(path, |_| false));
+        // an unreadable answer is "true" in the real asker, and one such ancestor is enough
+        assert!(case_sensitive_with(path, |p| p == Path::new("/Volumes")));
+        #[cfg(target_os = "macos")]
+        assert!(case_sensitive(Path::new("/no/such/place")));
+    }
+
+    #[test]
+    fn the_profile_asks_about_the_folder_and_the_account_dir_and_all_their_parents() {
+        let on = |mount: &'static str| move |p: &Path| p == Path::new(mount);
+        let (folder, account) = (Path::new("/Volumes/backup/work/proj"), Path::new("/Users/me/Library/app/acct"));
+        let check = |ask: &dyn Fn(&Path) -> bool| sandbox::refuse_case_sensitive(folder, account, ask).map_err(|e| e.to_string());
+        assert!(check(&|_| false).is_ok());
+        assert!(check(&on("/Volumes/other")).is_ok());
+        assert!(check(&on("/Volumes/backup")).unwrap_err().contains("folder")); // a mount above the folder
+        assert!(check(&on("/Volumes/backup/work/proj")).unwrap_err().contains("folder"));
+        assert!(check(&on("/Users/me/Library")).unwrap_err().contains("account dir")); // above the account dir
+        assert!(check(&on("/Users/me/Library/app/acct")).unwrap_err().contains("account dir"));
+        assert!(check(&on("/")).unwrap_err().contains("folder"));
     }
 
     #[test]

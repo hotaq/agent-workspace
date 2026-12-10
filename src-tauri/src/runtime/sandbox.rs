@@ -88,6 +88,19 @@ const FOLDER_BANNED: [&str; 2] = [
     r#"/[^/]*\.[eE][nN][vV](\.[^/]*)?(/|$)"#,
 ];
 
+/// Seatbelt matches the folder's `subpath`, the account's `subpath` and the binary's `literal` without case, so a
+/// folder or an account dir on a case-sensitive volume, or below a mount point that is one, is refused (Security, #154)
+#[cfg_attr(not(test), allow(dead_code))] // wired in S17 PR 4
+pub(super) fn refuse_case_sensitive(folder: &Path, account: &Path, ask: impl Fn(&Path) -> bool) -> io::Result<()> {
+    if super::folder_paths::case_sensitive_with(folder, &ask) {
+        return Err(invalid("folder is on a case-sensitive volume"));
+    }
+    if super::folder_paths::case_sensitive_with(account, &ask) {
+        return Err(invalid("account dir is on a case-sensitive volume"));
+    }
+    Ok(())
+}
+
 /// Seatbelt policy for a Claude chat that works in `folder` (S17 PR 2, Security B3). It is [`profile`] with reads
 /// turned to deny-default: only the system paths below, the pinned binary, the account dir and the folder can be
 /// read, and only the account and the folder can be written. Banned names stay refused inside the folder, Claude's
@@ -110,12 +123,10 @@ pub(super) fn folder_profile(
     if real != folder || !std::fs::metadata(&real)?.is_dir() {
         return Err(invalid("folder is not a canonical directory"));
     }
-    if super::folder_paths::case_sensitive(&real) {
-        return Err(invalid("folder is on a case-sensitive volume"));
-    }
     let home = std::fs::canonicalize(home)?;
     let data = std::fs::canonicalize(data)?;
     let account = std::fs::canonicalize(account)?;
+    refuse_case_sensitive(&real, &account, super::folder_paths::case_sensitive)?;
     let binary = std::fs::canonicalize(binary)?;
     let mut denied = vec![home.join(".claude.json")];
     denied.extend(crate::workspace::HOME_DENY.iter().map(|name| home.join(name)));

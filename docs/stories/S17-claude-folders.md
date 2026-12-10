@@ -73,7 +73,7 @@ Thoth runs `--permission-prompts host` with `--permission-prompt-tool stdio`. Ea
 ### 6. Path rules
 - The folder: S10 `check_folder` (real directory, not a symlink, owned by the user, canonical incl. firmlinks, not `/` or `~`, not above or inside the deny list).
 - A tool path: absolute against the folder, `..` resolved, then `realpath`; outside if the realpath is outside. A file not yet there is judged by its nearest existing parent. Names are compared as APFS does (case-insensitive, `ſ`).
-- **Case-sensitive volumes are refused** (`pathconf(_PC_CASE_SENSITIVE)` not 0, or an error): there `proj` and `PROJ` are two folders, but Seatbelt `subpath` takes them for one. Both layers refuse: `tool_path_inside` gives `None` and `folder_profile` returns an error (Tester, #154; owner of Codex's `check_folder` decides separately). "Inside" is an exact compare of real paths.
+- **Case-sensitive volumes are refused** (`pathconf(_PC_CASE_SENSITIVE)` not 0, or an error): there `proj` and `PROJ` are two folders, but Seatbelt matches a whole path without case. The folder **and every parent** are asked (a case twin can differ above a mount point), and so are the account dir and its parents. Both layers refuse: `tool_path_inside` gives `None` and `folder_profile` returns an error (Tester, #154; owner of Codex's `check_folder` decides separately). "Inside" is an exact compare of real paths.
 - The Rust check is advisory (when to show a card or deny). It has the usual time-of-check gap; this is accepted because Seatbelt is the wall.
 - Proposed, not blocking: always show the card, even inside the folder, for files that run by themselves: `.envrc`, `.vscode/{tasks,settings}.json`, `.github/workflows/**`, `.husky/**`, `.git*`.
 

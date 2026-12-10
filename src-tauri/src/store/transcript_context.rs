@@ -90,19 +90,27 @@ fn cut(text: &str, limit: usize) -> Option<String> {
 }
 
 pub fn context(messages: &[Message], max_bytes: usize) -> Result<String, ()> {
-    // a message that ends with `password:` and no value: the value is the first line of the next one
-    let mut open = false;
-    let mut rendered: Vec<String> = messages.iter().map(|m| {
-        let mut text = redact(&m.text);
-        if open && !text.starts_with(MASK) { text = format!("{MASK}{}", text.find('\n').map_or("", |i| &text[i..])); }
-        let mut from = text.trim_end().len().saturating_sub(200);
+    // A message that ends with `password:` and no value: the value is the first line of the next one. Only its last
+    // 200 bytes are looked at, so the answer does not need the whole earlier message redacted.
+    let open_before = |i: usize| i > 0 && {
+        let text = messages[i - 1].text.trim_end();
+        let mut from = text.len().saturating_sub(200);
         while !text.is_char_boundary(from) { from += 1; }
-        let tail = text[from..].trim_end();
-        open = !looks_secret(tail) && looks_secret(&format!("{tail} x"));
-        format!("{}: {text}\n", match m.role { Role::User => "User", Role::Assistant => "Assistant" })
-    }).collect();
-    if rendered.iter().map(String::len).sum::<usize>() <= max_bytes {
-        return Ok(rendered.concat());
+        let tail = redact(&text[from..]);
+        let tail = tail.trim_end();
+        !looks_secret(tail) && looks_secret(&format!("{tail} x"))
+    };
+    // redacts one message: only those that can be selected pay for it
+    let render = |i: usize| {
+        let mut text = redact(&messages[i].text);
+        if open_before(i) && !text.starts_with(MASK) { text = format!("{MASK}{}", text.find('\n').map_or("", |at| &text[at..])); }
+        format!("{}: {text}\n", match messages[i].role { Role::User => "User", Role::Assistant => "Assistant" })
+    };
+    // what a message costs before it is redacted: its text and a label ("Assistant: ", newline)
+    let raw_len = |i: usize| messages[i].text.len() + 12;
+    if (0..messages.len()).map(raw_len).sum::<usize>() <= max_bytes {
+        let all: String = (0..messages.len()).map(render).collect();
+        if all.len() <= max_bytes { return Ok(all); }
     }
     let notice = |count| format!("[{count} message omitted]\n");
     let reserve = notice(messages.len()).len();
@@ -119,23 +127,29 @@ pub fn context(messages: &[Message], max_bytes: usize) -> Result<String, ()> {
         // A priority message (they come first in `order`) that is longer than the room left, less what the
         // priority messages after it keep (up to a quarter of the budget each), is cut (head and tail), never
         // dropped whole; so one huge message cannot crowd out the others.
-        if rank < priority.len() {
-            let later: usize = priority[rank + 1..].iter().map(|&j| rendered[j].len().min(max_bytes / 4)).sum();
+        let rendered = if rank < priority.len() {
+            let later: usize = priority[rank + 1..].iter().map(|&j| raw_len(j).min(max_bytes / 4)).sum();
             let cap = left.saturating_sub(later);
-            if rendered[index].len() > cap {
+            let mut text = render(index);
+            if text.len() > cap {
                 // a cut that does not fit `cap` (a quarter-budget share) may still fit `left`: never drop the message for that
-                if let Some(short) = cut_safe(&rendered[index], cap).or_else(|| cut_safe(&rendered[index], left)) { rendered[index] = short; }
+                if let Some(short) = cut_safe(&text, cap).or_else(|| cut_safe(&text, left)) { text = short; }
             }
-        }
-        if rendered[index].len() <= left {
-            size += rendered[index].len();
-            selected.push(index);
+            text
+        } else if raw_len(index) <= left {
+            render(index)
+        } else {
+            continue; // too big for what is left: not redacted at all
+        };
+        if rendered.len() <= left {
+            size += rendered.len();
+            selected.push((index, rendered));
         }
     }
-    selected.sort_unstable();
+    selected.sort_unstable_by_key(|(index, _)| *index);
     let omitted = messages.len() - selected.len();
     let mut text = if omitted > 0 { notice(omitted) } else { String::new() };
-    for index in selected { text.push_str(&rendered[index]); }
+    for (_, rendered) in selected { text.push_str(&rendered); }
     Ok(text)
 }
 
@@ -179,7 +193,7 @@ mod tests {
         }
     }
 
-    const SECRETS: [&str; 14] = [
+    const SECRETS: [&str; 18] = [
         "use sk-abcdefghijklmnopqrstuvwxyz0123 now",
         "my password: hunter2 ok",
         "password:\nhunter2",
@@ -194,6 +208,10 @@ mod tests {
         "PASSWORD=\"correct horse battery staple\" end",
         "password=correct horse battery",
         "see x.sk-abcdefghijklmnopqrstuvwxyz012 now",
+        "x-sk-abcdefghijklmnopqrstuvwxyz0123 now",
+        "Authorization: Basic dXNlcjpwYXNzd29yZA==",
+        "Cookie: sessionid=0123456789abcdef0123456789abcdef; theme=dark",
+        "export PGPASSWORD=hunter2",
     ];
 
     #[test]
@@ -203,7 +221,7 @@ mod tests {
             assert!(!looks_secret(&out), "{text:?} -> {out:?}");
             assert!(out.contains("[redacted]"), "{text:?}");
         }
-        let plain = "แก้ไฟล์ ~/proj/src/main.rs แล้วรัน cargo test\nthe token count is high\n";
+        let plain = "แก้ไฟล์ ~/proj/src/main.rs แล้วรัน cargo test\nthe token count is high\nbasic auth is simple, cookie: chocolate chip\nx-ray-sk-ill\n";
         assert_eq!(redact(plain), plain);
         assert_eq!(redact("keep this\npassword: x\nand this"), "keep this\n[redacted]\nand this");
         assert!(!redact("password=correct horse battery").contains("horse"));

@@ -142,7 +142,7 @@ pub fn looks_secret(text: &str) -> bool {
         return true;
     }
     // a secret-like name, then `=` or `:`, then a value (spaces allowed around the sign): `password=…`, `API_KEY: …`
-    for name in ["password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "api-key", "access_key", "private_key", "client_secret", "auth"] {
+    for name in ["password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "api-key", "access_key", "private_key", "client_secret", "auth", "pgpassword"] {
         let mut from = 0;
         while let Some(i) = lower[from..].find(name).map(|i| i + from) {
             from = i + name.len();
@@ -169,6 +169,27 @@ pub fn looks_secret(text: &str) -> bool {
             return true;
         }
     }
+    // `Authorization: Basic <base64>` and a `Cookie: name=<long value>` header (Security #125)
+    for (head, min) in [("basic", 8), ("cookie", 0)] {
+        let mut from = 0;
+        while let Some(i) = lower[from..].find(head).map(|i| i + from) {
+            from = i + head.len();
+            let line_start = lower[..i].rfind('\n').map_or(0, |n| n + 1);
+            let before = &lower[line_start..i];
+            let rest = &text[from..];
+            if head == "basic" {
+                let value = rest.trim_start_matches([' ', '\t']);
+                if before.contains("authorization") && value.len() < rest.len() && value.chars().take_while(|&c| tokenish(c)).count() >= min {
+                    return true;
+                }
+            } else if (before.trim().is_empty() || before.trim_end().ends_with("set-")) && rest.trim_start_matches([' ', '\t']).starts_with(':') {
+                let line = rest.split('\n').next().unwrap_or("");
+                if line.split([' ', ';']).any(|pair| pair.split_once('=').is_some_and(|(_, v)| v.chars().take_while(|&c| tokenish(c)).count() >= 16)) {
+                    return true;
+                }
+            }
+        }
+    }
     for raw in text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ',' | ';' | '(' | ')' | '<' | '>' | '[' | ']' | '{' | '}')) {
         let word = raw.trim_matches(|c: char| !tokenish(c) && c != ':' && c != '@');
         // user:password@ in a URL (the whole word)
@@ -179,8 +200,8 @@ pub fn looks_secret(text: &str) -> bool {
             return true;
         }
         // the word, and each part of it between `= : ? &`: a key glued into a query string or an assignment
-        // (`?key=AIza…`, `aws=AKIA…`, `a.sk-…`) is checked on its own (Security #91)
-        if std::iter::once(word).chain(word.split(['=', ':', '?', '&'])).chain(word.split(['.', '/', '+', '_'])).any(|part| key_shape(part, tokenish)) {
+        // (`?key=AIza…`, `aws=AKIA…`, `a.sk-…`, `a-sk-…`) is checked on its own (Security #91)
+        if std::iter::once(word).chain(word.split(['=', ':', '?', '&'])).chain(word.char_indices().filter(|&(_, c)| word.len() <= 512 && matches!(c, '.' | '/' | '+' | '_' | '-')).map(|(at, _)| &word[at + 1..])).any(|part| key_shape(part, tokenish)) {
             return true;
         }
     }
@@ -1015,6 +1036,12 @@ mod tests {
             concat!("slack=xoxb-", "123456789012-abcdefghij"),
             concat!("jwt=eyJhbGciOiJIUzI1NiJ9", ".", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", ".", "dozjgNryP4J3jVmNHl0w5N"),
             concat!("see https://x.example/cb?a=1&token_in=sk-", "proj", "AbCdEfGhIjKlMnOpQrStUv12"),
+            // Security #125: Basic auth, a cookie header, a name glued after a letter, a key glued after `. - _ / +`
+            "Authorization: Basic dXNlcjpwYXNzd29yZA==",
+            "Cookie: sessionid=0123456789abcdef0123456789abcdef",
+            "PGPASSWORD=hunter2",
+            concat!("see a.sk-", "abcdefghijklmnopqrstuvwxyz012"),
+            concat!("see a-sk-", "abcdefghijklmnopqrstuvwxyz012"),
         ];
         for s in secrets {
             let err = m.add(&Scope::All, s).unwrap_err();

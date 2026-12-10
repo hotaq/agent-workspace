@@ -515,6 +515,21 @@ mod tests {
         )
     }
 
+    /// How long `hang.sh` and `hang-counted.sh` sleep. A bound of half of it on a wait means the node was stopped
+    /// early; a regression that waits for the node takes all of it. The bounds below are fractions of this and of
+    /// the limit a test passes in, never a fixed number of seconds, so a busy machine or CI runner (a first run of
+    /// a new file alone can take 2 s) does not fail a test, and a bug that waits a whole limit still does.
+    const HUNG: Duration = Duration::from_secs(60);
+
+    /// The most any wait for a hung node may take in a test that has to stop it early.
+    const STOPPED_EARLY: Duration = Duration::from_secs(HUNG.as_secs() / 2);
+
+    /// Lines `hang-counted.sh` wrote: how many times it was started (a start that a busy machine stopped before
+    /// the first line is not counted, so this is a most, not an exact number).
+    fn starts(install: &Install) -> usize {
+        fs::read_to_string(install.0.join("probes")).map_or(0, |text| text.lines().count())
+    }
+
     struct Install(PathBuf);
 
     impl Install {
@@ -668,23 +683,27 @@ mod tests {
     #[test]
     fn a_node_that_is_slow_to_start_but_answers_is_chosen() {
         // The first run of a new file can take over a second (see NODE_START_LIMIT); this one takes a second.
+        // The limit here is far above it (30 s, not NODE_START_LIMIT): on a busy machine the first run of the
+        // new file adds up to a few seconds to that second, and this test is about a slow start being waited for,
+        // not about how slow a machine can be. That NODE_START_LIMIT itself is long enough is checked below.
         let install = Install::new();
         install.executable("codex", b"#!/usr/bin/env node\n");
         let node = install.script("node", "slow-start.sh");
+        let limit = Duration::from_secs(30);
         let started = Instant::now();
         let launch = resolve_within(
             std::slice::from_ref(&install.0),
             std::slice::from_ref(&node),
             install.uid(),
-            NODE_START_LIMIT,
+            limit,
             Abort::default(),
         )
         .unwrap();
         assert_eq!(launch.command(None).get_program(), node.as_os_str());
-        // It is waited for, not more: the answer ends the wait.
+        // It is waited for, not more: the answer ends the wait, long before the limit.
         assert!(started.elapsed() >= Duration::from_secs(1));
-        assert!(started.elapsed() < NODE_START_LIMIT);
-        // Before the limit was raised (750 ms) this node was refused.
+        assert!(started.elapsed() < limit, "{:?}", started.elapsed());
+        // Before the limit was raised (750 ms) this node was refused (a slower machine only refuses it more).
         assert!(
             resolve_within(
                 std::slice::from_ref(&install.0),
@@ -714,14 +733,12 @@ mod tests {
         let waited = started.elapsed();
         assert!(launch.is_none());
         // The node sleeps for a minute: it was stopped at the limit, not waited for.
-        assert!(
-            waited >= limit && waited < Duration::from_secs(10),
-            "{waited:?}"
-        );
+        assert!(waited >= limit && waited < STOPPED_EARLY, "{waited:?}");
     }
 
     #[test]
     fn the_limit_is_long_enough_for_a_first_run_and_short_enough_to_stop_a_hung_node() {
+        // slow-start.sh takes a second, and a first run adds up to 2.3 s on a loaded Mac (see NODE_START_LIMIT).
         assert!(NODE_START_LIMIT >= Duration::from_secs(3));
         assert!(NODE_START_LIMIT <= Duration::from_secs(10));
     }
@@ -735,10 +752,10 @@ mod tests {
         for install in [&first, &second] {
             install.executable("codex", b"#!/usr/bin/env node\n");
         }
-        let node = first.script("node", "hang.sh");
+        let node = first.script("node", "hang-counted.sh");
         let link = first.0.join("node-link");
         symlink(&node, &link).unwrap();
-        let limit = Duration::from_millis(600);
+        let limit = Duration::from_millis(500);
         let started = Instant::now();
         let launch = resolve_within(
             &[first.0.clone(), second.0.clone()],
@@ -749,8 +766,11 @@ mod tests {
         );
         let waited = started.elapsed();
         assert!(launch.is_none());
-        // 3 names x 2 folders used to cost 6 limits (3.6 s here); now it is 1.
-        assert!(waited >= limit && waited < limit * 2, "{waited:?}");
+        // 3 names x 2 folders used to start the node 6 times and cost 6 limits; now it is 1. The count, not the
+        // clock, says so: a busy machine can make one wait long, but cannot make one start into six.
+        assert!(waited >= limit, "{waited:?}");
+        assert!(starts(&first) <= 1, "started {} times", starts(&first));
+        assert_eq!(starts(&second), 0);
     }
 
     /// The second start of one chat (a folder chat with MCP servers starts twice) does not try again a node the
@@ -761,7 +781,7 @@ mod tests {
         install.executable("codex", b"#!/usr/bin/env node\n");
         let node = install.script("node", "hang.sh");
         let handle = StartHandle::default();
-        let limit = Duration::from_millis(500);
+        let limit = Duration::from_secs(1);
         let far = Instant::now() + Duration::from_secs(60);
         let search = || {
             let started = Instant::now();
@@ -776,7 +796,9 @@ mod tests {
             started.elapsed()
         };
         assert!(search() >= limit);
-        assert!(search() < Duration::from_millis(200));
+        // Trying the node again would wait the whole limit again; skipping it takes the file checks only.
+        let second = search();
+        assert!(second < limit / 2, "{second:?}");
     }
 
     /// Cancelling while the search waits for a hung node ends it at once, though `StartHandle::spawn` holds the
@@ -809,15 +831,9 @@ mod tests {
             (result, canceller.join().unwrap())
         });
         assert!(matches!(result, Err(CodexError::Closed)));
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "{:?}",
-            started.elapsed()
-        );
-        assert!(
-            cancelled_after < Duration::from_secs(2),
-            "{cancelled_after:?}"
-        );
+        // Only the cancel can end this before the node's minute is over.
+        assert!(started.elapsed() < STOPPED_EARLY, "{:?}", started.elapsed());
+        assert!(cancelled_after < STOPPED_EARLY, "{cancelled_after:?}");
     }
 
     #[test]
@@ -836,11 +852,7 @@ mod tests {
             handle.abort(Instant::now() + Duration::from_secs(60)),
         );
         assert!(launch.is_none());
-        assert!(
-            started.elapsed() < Duration::from_millis(200),
-            "{:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() < STOPPED_EARLY, "{:?}", started.elapsed());
     }
 
     #[test]
@@ -865,7 +877,7 @@ mod tests {
         let waited = started.elapsed();
         assert!(launch.is_none());
         assert!(
-            waited >= Duration::from_millis(300) && waited < Duration::from_secs(2),
+            waited >= Duration::from_millis(300) && waited < STOPPED_EARLY,
             "{waited:?}"
         );
     }

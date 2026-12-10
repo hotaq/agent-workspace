@@ -1348,3 +1348,160 @@ fn spawn_text_clears_cache_on_every_error_and_fails_closed() {
     std::fs::set_permissions(&rt_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     warm();
 }
+
+fn partial_with(dir: &TestDir, sha: &str, bytes: &[u8]) -> PathBuf {
+    let path = dir.0.join(format!(".partial-{sha}"));
+    std::fs::write(&path, bytes).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    path
+}
+
+#[test]
+fn a_partial_archive_is_continued_from_where_it_stopped() {
+    let dir = TestDir::new();
+    let whole: Vec<u8> = (0..=255u8).cycle().take(5000).collect();
+    let sha = sha(&whole);
+    partial_with(&dir, &sha, &whole[..1234]);
+    let mut seen = Vec::new();
+    let path = fetch_archive(&dir.0, &sha, |offset, mut file| {
+        seen.push(offset);
+        file.write_all(&whole[offset as usize..])
+    })
+    .unwrap();
+    assert_eq!(seen, [1234]);
+    assert_eq!(std::fs::read(&path).unwrap(), whole);
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn a_finished_partial_is_not_downloaded_again_and_a_dropped_link_keeps_the_partial() {
+    let dir = TestDir::new();
+    let whole = b"the whole archive".to_vec();
+    let sha = sha(&whole);
+    partial_with(&dir, &sha, &whole);
+    assert!(fetch_archive(&dir.0, &sha, |_, _| panic!("downloaded again")).is_ok());
+
+    let other = TestDir::new();
+    let mut calls = 0;
+    let first = fetch_archive(&other.0, &sha, |offset, mut file| {
+        calls += 1;
+        file.write_all(&whole[..4])?;
+        assert_eq!(offset, 0);
+        Err(io::Error::other("link dropped"))
+    });
+    assert!(first.is_err());
+    assert_eq!(std::fs::read(other.0.join(format!(".partial-{sha}"))).unwrap(), &whole[..4]);
+    let mut seen = 0;
+    fetch_archive(&other.0, &sha, |offset, mut file| {
+        seen = offset;
+        file.write_all(&whole[offset as usize..])
+    })
+    .unwrap();
+    assert_eq!((calls, seen), (1, 4));
+}
+
+#[test]
+fn a_wrong_hash_deletes_the_partial_and_starts_over_once_without_looping() {
+    let dir = TestDir::new();
+    let whole = b"good archive bytes".to_vec();
+    let sha = sha(&whole);
+    partial_with(&dir, &sha, b"corrupt");
+    let mut seen = Vec::new();
+    let path = fetch_archive(&dir.0, &sha, |offset, mut file| {
+        seen.push(offset);
+        // First the tail after the corrupt start, then everything from zero.
+        file.write_all(&whole[offset as usize..])
+    })
+    .unwrap();
+    assert_eq!(seen, [7, 0]);
+    assert_eq!(std::fs::read(path).unwrap(), whole);
+
+    let bad = TestDir::new();
+    partial_with(&bad, &sha, b"corrupt");
+    let mut calls = 0;
+    assert!(
+        fetch_archive(&bad.0, &sha, |_, mut file| {
+            calls += 1;
+            file.write_all(b"never matches")
+        })
+        .is_err()
+    );
+    assert_eq!(calls, 2);
+    assert!(!bad.0.join(format!(".partial-{sha}")).exists());
+}
+
+#[test]
+fn a_server_that_cannot_resume_gets_a_fresh_start() {
+    let dir = TestDir::new();
+    let whole = b"archive from a server without ranges".to_vec();
+    let sha = sha(&whole);
+    partial_with(&dir, &sha, &whole[..5]);
+    let mut seen = Vec::new();
+    fetch_archive(&dir.0, &sha, |offset, mut file| {
+        seen.push(offset);
+        if offset > 0 {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        file.write_all(&whole)
+    })
+    .unwrap();
+    assert_eq!(seen, [5, 0]);
+}
+
+#[test]
+fn a_linked_or_loose_partial_is_replaced_and_never_written_through() {
+    let dir = TestDir::new();
+    let outside = TestDir::new();
+    let target = outside.0.join("target");
+    std::fs::write(&target, b"keep me").unwrap();
+    let whole = b"archive".to_vec();
+    let sha = sha(&whole);
+    let path = dir.0.join(format!(".partial-{sha}"));
+    symlink(&target, &path).unwrap();
+    fetch_archive(&dir.0, &sha, |_, mut file| file.write_all(&whole)).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep me");
+    assert!(!path.symlink_metadata().unwrap().file_type().is_symlink());
+
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, b"x").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let mut seen = 99;
+    fetch_archive(&dir.0, &sha, |offset, mut file| {
+        seen = offset;
+        file.write_all(&whole)
+    })
+    .unwrap();
+    assert_eq!(seen, 0);
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn temporaries_of_dead_processes_are_removed_and_nothing_else() {
+    let dir = TestDir::new();
+    let outside = TestDir::new();
+    let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    let dead = child.id();
+    child.wait().unwrap();
+    let me = std::process::id();
+    let gone = dir.0.join(format!(".tmp-{dead}-0"));
+    let mine = dir.0.join(format!(".tmp-{me}-0"));
+    let kept = [
+        mine.clone(),
+        dir.0.join("claude"),
+        dir.0.join(".partial-abc"),
+        dir.0.join(".tmp-notapid-0"),
+    ];
+    std::fs::write(&gone, b"x").unwrap();
+    for path in &kept {
+        std::fs::write(path, b"x").unwrap();
+    }
+    let target = outside.0.join("target");
+    std::fs::write(&target, b"keep me").unwrap();
+    let link = dir.0.join(format!(".tmp-{dead}-1"));
+    symlink(&target, &link).unwrap();
+    remove_stale_temps(&dir.0);
+    assert!(!gone.exists());
+    assert!(kept.iter().all(|p| p.exists()));
+    assert!(link.symlink_metadata().is_ok());
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep me");
+}

@@ -90,8 +90,17 @@ fn cut(text: &str, limit: usize) -> Option<String> {
 }
 
 pub fn context(messages: &[Message], max_bytes: usize) -> Result<String, ()> {
-    let render = |m: &Message| format!("{}: {}\n", match m.role { Role::User => "User", Role::Assistant => "Assistant" }, redact(&m.text));
-    let mut rendered: Vec<String> = messages.iter().map(render).collect();
+    // a message that ends with `password:` and no value: the value is the first line of the next one
+    let mut open = false;
+    let mut rendered: Vec<String> = messages.iter().map(|m| {
+        let mut text = redact(&m.text);
+        if open && !text.starts_with(MASK) { text = format!("{MASK}{}", text.find('\n').map_or("", |i| &text[i..])); }
+        let mut from = text.trim_end().len().saturating_sub(200);
+        while !text.is_char_boundary(from) { from += 1; }
+        let tail = text[from..].trim_end();
+        open = !looks_secret(tail) && looks_secret(&format!("{tail} x"));
+        format!("{}: {text}\n", match m.role { Role::User => "User", Role::Assistant => "Assistant" })
+    }).collect();
     if rendered.iter().map(String::len).sum::<usize>() <= max_bytes {
         return Ok(rendered.concat());
     }
@@ -114,7 +123,8 @@ pub fn context(messages: &[Message], max_bytes: usize) -> Result<String, ()> {
             let later: usize = priority[rank + 1..].iter().map(|&j| rendered[j].len().min(max_bytes / 4)).sum();
             let cap = left.saturating_sub(later);
             if rendered[index].len() > cap {
-                match cut_safe(&rendered[index], cap) { Some(short) => rendered[index] = short, None => continue }
+                // a cut that does not fit `cap` (a quarter-budget share) may still fit `left`: never drop the message for that
+                if let Some(short) = cut_safe(&rendered[index], cap).or_else(|| cut_safe(&rendered[index], left)) { rendered[index] = short; }
             }
         }
         if rendered[index].len() <= left {
@@ -272,6 +282,27 @@ mod tests {
         assert!(grew > 0 && kept > 0, "the edge must be hit (grew {grew}, kept {kept})");
         let out = context(&[msg(Role::User, &text), msg(Role::Assistant, "ok")], 300).unwrap();
         assert!(out.len() <= 300 && !looks_secret(&out));
+    }
+
+    #[test]
+    fn a_priority_message_that_misses_its_share_but_fits_the_room_is_kept() {
+        // budget 200: room 180, the other two priority messages keep 50 each, so the share is 80 < 157 bytes
+        let latest = "y".repeat(150);
+        let messages = [msg(Role::User, &"x".repeat(5000)), msg(Role::Assistant, &"z".repeat(5000)), msg(Role::User, &latest)];
+        let out = context(&messages, 200).unwrap();
+        assert!(out.contains(&latest) && out.len() <= 200, "{out:?}");
+        for budget in 180..1700 {
+            if let Ok(out) = context(&messages, budget) { assert!(out.len() <= budget && out.contains("User: y"), "{budget}: {out:?}"); }
+        }
+    }
+
+    #[test]
+    fn a_secret_split_over_two_messages_is_masked() {
+        let messages = [msg(Role::User, "my password:"), msg(Role::Assistant, "hunter2 is it\nsecond line stays"), msg(Role::User, "next")];
+        let out = context(&messages, 10_000).unwrap();
+        assert!(!out.contains("hunter2") && out.contains("second line stays") && out.contains("User: next"), "{out:?}");
+        let plain = [msg(Role::User, "I forgot the password"), msg(Role::Assistant, "ok")];
+        assert_eq!(context(&plain, 10_000).unwrap(), "User: I forgot the password\nAssistant: ok\n");
     }
 
     #[test]

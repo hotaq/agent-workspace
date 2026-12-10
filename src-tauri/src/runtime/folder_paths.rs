@@ -1,0 +1,376 @@
+//! S17 PR 3: where a Claude tool path points, judged in Rust (Approach 6). Advisory: it says when to show a card or
+//! decline. It has the usual time-of-check gap; the wall is the Seatbelt profile (`folder_profile`).
+#![cfg_attr(not(test), allow(dead_code))] // wired in S17 PR 4
+
+use crate::workspace::{under_folded, HOME_DENY};
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use super::sandbox::resolved;
+
+/// The real path `raw` leads to, or `None` for anything odd (fail closed). Relative paths start in `folder`.
+/// Every step is checked on disk, so `link/../x` is judged as the OS would, not as text. A part that does not exist yet
+/// (a new file) is added as it is; after it, `..` and any error are refused. `~` is never expanded: refused.
+fn resolve(folder: &Path, raw: &str) -> Option<PathBuf> {
+    if !folder.is_absolute() || raw.is_empty() || raw.contains('\0') || raw.starts_with('~') {
+        return None;
+    }
+    let path = Path::new(raw);
+    let mut at = if path.is_absolute() { PathBuf::from("/") } else { folder.to_owned() };
+    let mut missing = false;
+    for part in path.components() {
+        match part {
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir if missing || !at.is_dir() => return None,
+            Component::ParentDir => {
+                at.pop();
+            }
+            Component::Normal(name) => {
+                at.push(name);
+                if !missing {
+                    match std::fs::symlink_metadata(&at) {
+                        Ok(_) => at = std::fs::canonicalize(&at).ok()?, // links and firmlinks resolved; dangling: refused
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => missing = true,
+                        Err(_) => return None,
+                    }
+                }
+            }
+            Component::Prefix(_) => return None,
+        }
+    }
+    Some(at)
+}
+
+/// True when the volume of `path` is case-sensitive, or cannot be asked (fail closed). The app's runtime is macOS-only;
+/// elsewhere (the Linux CI runs the tests of this file) there is nothing to ask.
+#[cfg(target_os = "macos")]
+fn volume_case_sensitive(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return true };
+    // SAFETY: `path` is a NUL-terminated string that lives through the call.
+    unsafe { libc::pathconf(path.as_ptr(), libc::_PC_CASE_SENSITIVE) != 0 }
+}
+#[cfg(not(target_os = "macos"))]
+fn volume_case_sensitive(_: &Path) -> bool {
+    false
+}
+
+/// True when `path` or any folder above it (each asked with `ask`) is case-sensitive. There `proj` and `PROJ` are two
+/// folders, but Seatbelt matches a whole path without case, so a folder chat is refused (Engineering Lead, after
+/// Tester's find on #154). The volume of a folder says nothing of its parents: a case twin can differ above a mount
+/// point (`/Volumes/backup` and `/Volumes/Backup`), so every ancestor is asked.
+pub(super) fn case_sensitive_with(path: &Path, ask: impl Fn(&Path) -> bool) -> bool {
+    path.ancestors().any(ask)
+}
+
+pub(super) fn case_sensitive(path: &Path) -> bool {
+    case_sensitive_with(path, volume_case_sensitive)
+}
+
+/// The real path of `raw` when it is `folder` or lies under it, else `None`. The compare is exact: `realpath` gives every
+/// existing part in the case it has on disk, so no folding is needed, and none is done, because on a case-sensitive
+/// volume `PROJ` is not `proj` (Tester, #154). `folder` must come from `check_folder` (canonical); any other form can
+/// only make the answer `None`. Always `None` when the folder or a parent is on a case-sensitive volume.
+pub(super) fn tool_path_inside(folder: &Path, raw: &str) -> Option<PathBuf> {
+    if case_sensitive(folder) {
+        return None;
+    }
+    resolve(folder, raw).filter(|real| real.starts_with(folder))
+}
+
+/// What a tool never reaches, whatever the card says: the account dir, the data dir, `.claude.json` and every
+/// `HOME_DENY` path, as written and as resolved
+pub(super) fn deny_list(home: &Path, data: &Path, account: &Path) -> io::Result<Vec<PathBuf>> {
+    let home = std::fs::canonicalize(home)?;
+    let mut list = vec![std::fs::canonicalize(data)?, std::fs::canonicalize(account)?, home.join(".claude.json")];
+    list.extend(HOME_DENY.iter().map(|name| home.join(name)));
+    for path in list.clone() {
+        list.push(resolved(&path)?);
+    }
+    Ok(list)
+}
+
+/// True when `raw` leads to or under a path of `deny` (see [`deny_list`]): decline with no card. A path that cannot be
+/// resolved is not "denied" here; it is also never inside, so it is declined as outside.
+pub(super) fn denied_at_once(folder: &Path, deny: &[PathBuf], raw: &str) -> bool {
+    resolve(folder, raw).is_some_and(|real| deny.iter().any(|d| under_folded(&real, d)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::sandbox;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    struct Tree {
+        root: PathBuf,
+    }
+    impl Tree {
+        fn new(name: &str) -> Self {
+            let root = fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("s17p3-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            for dir in ["home/Library/Application Support/app/acct/projects", "home/Library/Application Support/app/acct/tmp", "home/.ssh", "home/proj/sub", "home/proj/.git", "home/proj2", "other"] {
+                fs::create_dir_all(root.join(dir)).unwrap();
+            }
+            for file in ["home/.ssh/key", "home/secret.txt", "home/.claude.json", "home/proj/a.txt", "home/proj/sub/f.txt", "home/proj/.git/config", "home/proj2/x", "other/o.txt"] {
+                fs::write(root.join(file), "x").unwrap();
+            }
+            let proj = root.join("home/proj");
+            symlink("sub", proj.join("link_in")).unwrap();
+            symlink(root.join("other"), proj.join("link_out")).unwrap();
+            symlink("../../other/o.txt", proj.join("sub/up_out")).unwrap();
+            symlink(root.join("other/o.txt"), proj.join("file_link")).unwrap();
+            symlink("nowhere", proj.join("dangling")).unwrap();
+            symlink("../.ssh", proj.join("link_ssh")).unwrap();
+            Self { root }
+        }
+        fn p(&self, rel: &str) -> PathBuf {
+            self.root.join(rel)
+        }
+        fn folder(&self) -> PathBuf {
+            self.p("home/proj")
+        }
+        fn deny(&self) -> Vec<PathBuf> {
+            deny_list(&self.p("home"), &self.p("home/Library/Application Support/app"), &self.p("home/Library/Application Support/app/acct")).unwrap()
+        }
+    }
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// The nearest existing parent of `path`, as a real path: the invariant behind "inside"
+    fn nearest_real(path: &Path) -> PathBuf {
+        path.ancestors().find_map(|a| fs::canonicalize(a).ok()).unwrap()
+    }
+
+    #[test]
+    fn tool_paths_table() {
+        let t = Tree::new("table");
+        let (f, proj) = (t.folder(), t.p("home/proj").display().to_string());
+        let upper = proj.to_uppercase();
+        let case_insensitive = fs::metadata(t.p("HOME/PROJ/A.TXT")).is_ok();
+        let firm = format!("/System/Volumes/Data{proj}/a.txt");
+        // (path as the tool gives it, the real path when inside, `None` when not)
+        let inside = |rel: &str| Some(t.p(&format!("home/proj/{rel}")));
+        let cases: Vec<(String, Option<PathBuf>)> = vec![
+            ("a.txt".into(), inside("a.txt")),
+            ("./a.txt".into(), inside("a.txt")),
+            ("sub/f.txt".into(), inside("sub/f.txt")),
+            ("sub/../a.txt".into(), inside("a.txt")),
+            (format!("{proj}/a.txt"), inside("a.txt")),
+            (format!("{proj}//sub/./f.txt"), inside("sub/f.txt")),
+            ("new.txt".into(), inside("new.txt")),
+            ("sub/new/deep/x.txt".into(), inside("sub/new/deep/x.txt")),
+            (".".into(), Some(f.clone())),
+            (proj.clone(), Some(f.clone())),
+            ("sub/".into(), inside("sub")),
+            ("link_in/f.txt".into(), inside("sub/f.txt")), // a link that stays inside: the real path is given
+            (".git/config".into(), inside(".git/config")),  // inside for Rust; the profile bans `.git`
+            ("../proj/a.txt".into(), inside("a.txt")),
+            ("../other/o.txt".into(), None),
+            ("sub/../../other/o.txt".into(), None),
+            (t.p("other/o.txt").display().to_string(), None),
+            ("/etc/hosts".into(), None),
+            ("/".into(), None),
+            ("..".into(), None),
+            ("link_out/o.txt".into(), None),
+            ("link_out".into(), None),
+            ("file_link".into(), None),
+            ("sub/up_out".into(), None),
+            ("dangling".into(), None),
+            ("dangling/x".into(), None),
+            ("link_ssh/key".into(), None),
+            ("../.ssh/key".into(), None),
+            ("../proj2/x".into(), None), // shares the text prefix `proj`, not the folder
+            (format!("{proj}2/x"), None),
+            ("~/a.txt".into(), None),
+            ("~".into(), None),
+            ("".into(), None),
+            ("a\0b".into(), None),
+            ("new/../../x".into(), None),  // `..` after a part that is not there
+            ("a.txt/..".into(), None),     // `..` of a file
+            ("a.txt/x".into(), None),      // a file is no folder
+            ("sub/../..".into(), None),
+            (firm, None), // the firmlink spelling is never taken for inside (fail closed)
+        ];
+        assert!(cases.len() >= 25);
+        for (raw, want) in &cases {
+            let got = tool_path_inside(&f, raw);
+            assert_eq!(&got, want, "tool path {raw:?}");
+            if let Some(real) = got {
+                assert!(nearest_real(&real).starts_with(&f), "inside, but its real path is outside: {raw:?}");
+            }
+        }
+        if case_insensitive {
+            // the folder's name in capitals, a file in capitals, and the long s
+            assert!(tool_path_inside(&f, &format!("{upper}/A.TXT")).is_some());
+            assert!(tool_path_inside(&f, "SUB/F.TXT").is_some());
+            assert!(tool_path_inside(&f, "Link_In/f.txt").is_some());
+            assert!(tool_path_inside(&f, "link_ſsh/key").is_none());
+        }
+    }
+
+    /// A real case-sensitive volume (a 20 MB disk image; skipped, with the reason, where `hdiutil` cannot make one)
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_case_sensitive_volume_is_refused_and_the_home_volume_is_not() {
+        use std::process::Command;
+        let t = Tree::new("case");
+        assert!(!case_sensitive(&t.root), "the volume of the temp folder is the usual one");
+        assert!(!case_sensitive(&t.folder()));
+        assert!(case_sensitive(&t.p("not/there")), "a volume that cannot be asked is refused");
+        assert!(tool_path_inside(&t.folder(), "a.txt").is_some());
+
+        let (image, mount) = (t.p("cs.sparseimage"), t.p("cs"));
+        fs::create_dir(&mount).unwrap();
+        let hdiutil = |args: &[&str]| Command::new("/usr/bin/hdiutil").args(args).output().is_ok_and(|o| o.status.success());
+        if !hdiutil(&["create", "-quiet", "-size", "20m", "-fs", "Case-sensitive APFS", "-type", "SPARSE", image.to_str().unwrap()])
+            || !hdiutil(&["attach", "-quiet", "-nobrowse", "-mountpoint", mount.to_str().unwrap(), image.to_str().unwrap()])
+        {
+            eprintln!("skipped: hdiutil could not make or attach a case-sensitive volume here");
+            return;
+        }
+        struct Detach(PathBuf);
+        impl Drop for Detach {
+            fn drop(&mut self) {
+                let _ = Command::new("/usr/bin/hdiutil").args(["detach", "-force", "-quiet"]).arg(&self.0).output();
+            }
+        }
+        let _detach = Detach(mount.clone());
+        let mount = fs::canonicalize(&mount).unwrap();
+        let (proj, upper) = (mount.join("proj"), mount.join("PROJ"));
+        fs::create_dir(&proj).unwrap();
+        fs::create_dir(&upper).unwrap(); // two folders: this is why it is refused
+        fs::write(upper.join("secret"), "x").unwrap();
+        fs::write(proj.join("a.txt"), "x").unwrap();
+        assert!(case_sensitive(&proj));
+        for raw in ["a.txt", "../PROJ/secret", "../PROJ/new", "new.txt"] {
+            assert!(tool_path_inside(&proj, raw).is_none(), "{raw}");
+        }
+        let built = sandbox::folder_profile(
+            &t.p("home"),
+            &t.p("home/Library/Application Support/app"),
+            &t.p("home/Library/Application Support/app/acct"),
+            Path::new("/usr/bin/perl"),
+            &t.p("home/Library/Application Support/app/acct/tmp"),
+            None,
+            &proj,
+        );
+        assert!(built.is_err_and(|e| e.to_string().contains("folder is on a case-sensitive")));
+        // the account dir on the volume, the folder on the usual one
+        let (data, acct, tmp) = (mount.join("data"), mount.join("data/acct"), mount.join("data/acct/tmp"));
+        fs::create_dir_all(&tmp).unwrap();
+        let built = sandbox::folder_profile(
+            &t.p("home"),
+            &data,
+            &acct,
+            Path::new("/usr/bin/perl"),
+            &tmp,
+            None,
+            &t.folder(),
+        );
+        assert!(built.is_err_and(|e| e.to_string().contains("account dir is on a case-sensitive")));
+    }
+
+    #[test]
+    fn a_case_sensitive_ancestor_counts_and_an_error_counts() {
+        let on = |mount: &'static str| move |p: &Path| p == Path::new(mount);
+        let path = Path::new("/Volumes/backup/work/proj");
+        assert!(case_sensitive_with(path, on("/Volumes/backup"))); // a mount above the folder
+        assert!(case_sensitive_with(path, on("/Volumes/backup/work/proj"))); // the folder's own volume
+        assert!(case_sensitive_with(path, on("/")));
+        assert!(!case_sensitive_with(path, on("/Volumes/other")));
+        assert!(!case_sensitive_with(path, |_| false));
+        // an unreadable answer is "true" in the real asker, and one such ancestor is enough
+        assert!(case_sensitive_with(path, |p| p == Path::new("/Volumes")));
+        #[cfg(target_os = "macos")]
+        assert!(case_sensitive(Path::new("/no/such/place")));
+    }
+
+    #[test]
+    fn the_profile_asks_about_the_folder_and_the_account_dir_and_all_their_parents() {
+        let on = |mount: &'static str| move |p: &Path| p == Path::new(mount);
+        let (folder, account) = (Path::new("/Volumes/backup/work/proj"), Path::new("/Users/me/Library/app/acct"));
+        let check = |ask: &dyn Fn(&Path) -> bool| sandbox::refuse_case_sensitive(folder, account, ask).map_err(|e| e.to_string());
+        assert!(check(&|_| false).is_ok());
+        assert!(check(&on("/Volumes/other")).is_ok());
+        assert!(check(&on("/Volumes/backup")).unwrap_err().contains("folder")); // a mount above the folder
+        assert!(check(&on("/Volumes/backup/work/proj")).unwrap_err().contains("folder"));
+        assert!(check(&on("/Users/me/Library")).unwrap_err().contains("account dir")); // above the account dir
+        assert!(check(&on("/Users/me/Library/app/acct")).unwrap_err().contains("account dir"));
+        assert!(check(&on("/")).unwrap_err().contains("folder"));
+    }
+
+    #[test]
+    fn a_changed_tree_is_judged_again() {
+        let t = Tree::new("again");
+        let f = t.folder();
+        assert!(tool_path_inside(&f, "swap/x").is_some()); // not there yet
+        symlink(t.p("other"), f.join("swap")).unwrap();
+        assert!(tool_path_inside(&f, "swap/x").is_none()); // now a link out
+        // the folder given in a form that is not canonical never gives "inside"
+        let alias = t.p("alias");
+        symlink(&f, &alias).unwrap();
+        assert!(tool_path_inside(&alias, "a.txt").is_none());
+        assert!(tool_path_inside(Path::new("proj"), "a.txt").is_none());
+    }
+
+    #[test]
+    fn denied_paths_table() {
+        let t = Tree::new("deny");
+        let (f, deny) = (t.folder(), t.deny());
+        let (home, acct) = (t.p("home").display().to_string(), t.p("home/Library/Application Support/app/acct").display().to_string());
+        let data = t.p("home/Library/Application Support/app").display().to_string();
+        let denied = |raw: &str| denied_at_once(&f, &deny, raw);
+        for raw in [
+            format!("{home}/.ssh/key"),
+            format!("{home}/.ssh"),
+            format!("{home}/.SSH/key"),
+            format!("{home}/.ſsh/key"),
+            format!("{home}/.claude.json"),
+            format!("{home}/.claude/settings.json"), // not there: judged by its parent
+            format!("{home}/.config/x"),
+            format!("{home}/Library"),
+            format!("{home}/Library/Preferences/x.plist"),
+            acct.clone(),
+            format!("{acct}/.credentials.json"),
+            format!("{acct}/settings.json"),
+            format!("{acct}/projects/s.jsonl"),
+            data.clone(),
+            format!("{data}/anything"),
+            "link_ssh/key".to_string(), // a link in the folder to .ssh
+            "../.ssh/key".to_string(),
+            "sub/../../.ssh/key".to_string(),
+        ] {
+            assert!(denied(&raw), "should be denied: {raw}");
+        }
+        for raw in [
+            "a.txt",
+            "sub/f.txt",
+            "new.txt",
+            "../other/o.txt", // outside, but not on the list: declined as outside, not here
+            "../secret.txt",
+            &format!("{home}/secret.txt"),
+            &format!("{home}/Libraryx"),
+            &format!("{home}/.sshx/key"),
+            "~/.ssh/key", // never expanded; `tool_path_inside` is None for it
+            "",
+        ] {
+            assert!(!denied(raw), "should not be on the list: {raw}");
+        }
+        assert!(tool_path_inside(&f, "~/.ssh/key").is_none());
+    }
+
+    #[test]
+    fn deny_list_names_the_protected_places() {
+        let t = Tree::new("list");
+        let list = t.deny();
+        let has = |rel: &str| list.contains(&t.p(rel));
+        assert!(has("home/.ssh") && has("home/.claude.json") && has("home/Library"));
+        assert!(has("home/Library/Application Support/app") && has("home/Library/Application Support/app/acct"));
+        assert!(deny_list(&t.p("nope"), &t.p("home"), &t.p("home")).is_err());
+    }
+}

@@ -39,10 +39,10 @@ fn answers_and_declines_every_approval() {
 #[test]
 fn only_a_folder_process_is_paused_on_stop() {
     let dir = std::env::temp_dir();
-    let hub = Proc::spawn_with("/bin/cat", &dir, vec![], None).unwrap();
+    let hub = Proc::spawn_with("/bin/cat", &dir, vec![], None, proc::Abort::default()).unwrap();
     assert!(hub.pause_and_term().is_empty());
     assert_eq!(hub.signals.load(SeqCst), 0, "a text-only process is never paused");
-    let folder = Proc::spawn_with("/bin/cat", &dir, vec![], Some((&dir, &[]))).unwrap();
+    let folder = Proc::spawn_with("/bin/cat", &dir, vec![], Some((&dir, &[])), proc::Abort::default()).unwrap();
     folder.pause_and_term();
     assert_eq!(folder.signals.load(SeqCst), 2, "paused and resumed");
     assert!(folder.alive() && hub.alive());

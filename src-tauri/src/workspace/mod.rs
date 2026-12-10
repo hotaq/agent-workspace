@@ -155,7 +155,7 @@ impl Workspace {
         // (S10 PR 4: account/read took 1.4 s of each 1.5 s start)
         let start = |mcp: &Mcp, again: bool| -> Result<Proc, CodexError> {
             let env = folder_env(get, &mcp.env_vars);
-            let proc = handle.spawn(|| Proc::spawn_with(&self.program, &dir.0, folder_args(self.guard.deny(), mcp), Some((folder, &env))))?;
+            let proc = handle.spawn(|| Proc::spawn_with(&self.program, &dir.0, folder_args(self.guard.deny(), mcp), Some((folder, &env)), handle.abort(deadline)))?;
             proc.handshake_with(folder_initialize_params(), deadline, !again)?;
             Ok(proc)
         };

@@ -74,16 +74,58 @@ pub(super) fn kill_and_reap(child: &std::sync::Mutex<Child>) {
     }
 }
 
+/// What ends a search that runs inside [`StartHandle::spawn`] (looking for a working node): the start was
+/// cancelled, or its deadline came. [`StartHandle::spawn`] holds the handle's lock while it runs, so the search
+/// cannot ask the lock; it reads the flag [`StartHandle::cancel`] sets first.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Abort<'a> {
+    cancelled: Option<&'a std::sync::atomic::AtomicBool>,
+    deadline: Option<Instant>,
+    /// Nodes that did not start, shared by the starts of one chat
+    rejected: Option<&'a Mutex<std::collections::HashSet<PathBuf>>>,
+}
+
+impl Abort<'_> {
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn rejected(&self) -> Option<&Mutex<std::collections::HashSet<PathBuf>>> {
+        self.rejected
+    }
+
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancelled.is_some_and(|flag| flag.load(SeqCst))
+    }
+
+    pub(crate) fn hit(&self) -> bool {
+        self.cancelled() || self.deadline.is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    /// Why a search that came back empty because it was stopped did not find Codex
+    pub(crate) fn error(&self) -> Option<CodexError> {
+        if self.cancelled() {
+            Some(CodexError::Closed)
+        } else if self.hit() {
+            Some(CodexError::Timeout)
+        } else {
+            None
+        }
+    }
+}
+
 /// Cancels a [`Conversation::start_cancellable`] from another thread.
 #[derive(Default)]
 pub struct StartHandle {
     /// (cancelled, the process being started)
     pub(super) state: std::sync::Mutex<(bool, Option<Arc<std::sync::Mutex<Child>>>)>,
+    /// Set by `cancel` before it takes the lock, so a start that holds the lock sees it
+    flag: std::sync::atomic::AtomicBool,
+    /// Nodes that did not start during this chat start (see `Abort`)
+    rejected: std::sync::Mutex<std::collections::HashSet<PathBuf>>,
 }
 
 impl StartHandle {
     /// Kills and reaps the process the start is using now, and any it would start later.
     pub fn cancel(&self) {
+        self.flag.store(true, SeqCst);
         let mut state = self.state.lock().unwrap();
         state.0 = true;
         if let Some(child) = state.1.take() {
@@ -92,14 +134,19 @@ impl StartHandle {
     }
 
     pub(crate) fn cancelled(&self) -> bool {
-        self.state.lock().unwrap().0
+        self.flag.load(SeqCst)
+    }
+
+    /// For a search inside [`StartHandle::spawn`]: stops when this start is cancelled or `deadline` comes.
+    pub(crate) fn abort(&self, deadline: Instant) -> Abort<'_> {
+        Abort { cancelled: Some(&self.flag), deadline: Some(deadline), rejected: Some(&self.rejected) }
     }
 
     /// Starts a process unless the start was cancelled, and registers it. The lock is held from the check to
     /// the registration, so once `cancel` has returned no process of this start runs, now or later.
     pub(crate) fn spawn(&self, start: impl FnOnce() -> Result<Proc, CodexError>) -> Result<Proc, CodexError> {
         let mut state = self.state.lock().unwrap();
-        if state.0 {
+        if state.0 || self.flag.load(SeqCst) {
             return Err(CodexError::Closed);
         }
         let proc = start()?;
@@ -185,20 +232,24 @@ enum AccountState {
 }
 
 impl Proc {
-    pub(super) fn spawn(program: &str, cwd: &Path, user_mcp: &[String]) -> Result<Self, CodexError> {
-        Self::spawn_with(program, cwd, safe_args(user_mcp), None)
+    pub(super) fn spawn(program: &str, cwd: &Path, user_mcp: &[String], abort: Abort) -> Result<Self, CodexError> {
+        Self::spawn_with(program, cwd, safe_args(user_mcp), None, abort)
     }
 
     /// Starts `program` with `args` in `cwd`. macOS resolves the app's Codex and uses a restricted environment.
     /// A folder process keeps the S10 environment, plus package metadata for a native npm launch.
-    pub(crate) fn spawn_with(program: &str, cwd: &Path, args: Vec<String>, folder: Option<(&Path, &[(String, String)])>) -> Result<Self, CodexError> {
+    /// `abort` ends the search for Codex's node (macOS) when the start is cancelled or its deadline comes.
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    pub(crate) fn spawn_with(program: &str, cwd: &Path, args: Vec<String>, folder: Option<(&Path, &[(String, String)])>, abort: Abort) -> Result<Self, CodexError> {
         let mut command = Command::new(program);
         if let Some((_, vars)) = folder {
             command.env_clear().envs(vars.iter().map(|(k, v)| (k, v)));
         }
         #[cfg(target_os = "macos")]
         if program == "codex" {
-            command = crate::codex::launch::local().ok_or(CodexError::NotInstalled)?.command(folder.map(|(_, vars)| vars));
+            command = crate::codex::launch::local(abort)
+                .ok_or_else(|| abort.error().unwrap_or(CodexError::NotInstalled))?
+                .command(folder.map(|(_, vars)| vars));
         }
         let mut child = command
             .args(args)
@@ -352,7 +403,7 @@ impl Proc {
     /// config would start MCP servers, it starts again with each one turned off (an empty `mcp_servers` override does
     /// not remove them; MCP servers only start with a turn, so none ran).
     pub(super) fn open(program: &str, cwd: &Path, deadline: Instant, handle: &StartHandle) -> Result<Self, CodexError> {
-        let proc = handle.spawn(|| Self::spawn(program, cwd, &[]))?;
+        let proc = handle.spawn(|| Self::spawn(program, cwd, &[], handle.abort(deadline)))?;
         proc.handshake(deadline)?;
         let user_mcp = proc.read_config(cwd, deadline)?;
         if user_mcp.is_empty() {
@@ -363,7 +414,7 @@ impl Proc {
             return Err(CodexError::Unsafe("an MCP server name in the Codex config cannot be turned off from the command line"));
         }
         drop(proc); // stopped before the next one starts
-        let proc = handle.spawn(|| Self::spawn(program, cwd, &user_mcp))?;
+        let proc = handle.spawn(|| Self::spawn(program, cwd, &user_mcp, handle.abort(deadline)))?;
         proc.handshake(deadline)?;
         if !proc.read_config(cwd, deadline)?.is_empty() {
             return Err(CodexError::Unsafe("an MCP server from the Codex config could not be turned off"));

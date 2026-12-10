@@ -1,11 +1,13 @@
 //! Executable lookup for macOS GUI launches, which do not have a login shell's PATH.
 
-use std::collections::VecDeque;
+use super::Abort;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::{CString, OsStr};
 use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use std::{fs, os::unix::fs::MetadataExt};
 
@@ -14,7 +16,9 @@ use std::{fs, os::unix::fs::MetadataExt};
 /// checked by macOS first: measured on this Mac with a fresh copy of the node@24 install, 530 to 1300 ms idle,
 /// up to 2300 ms with 40 busy processes, 750 ms was passed in 2 to 7 runs of 12. 5 s is more than twice the worst
 /// of those, so a slow first run is not mistaken for a broken node. Only a node that hangs pays for the wait, and
-/// then once per candidate; a node that works never waits (the loop ends as soon as it exits).
+/// then once per file (the same file listed again, by another name or for another folder, is not tried again,
+/// and neither is it by the second start of one chat) and never past the end of the start or its cancel; a node
+/// that works never waits (the loop ends as soon as it exits).
 const NODE_START_LIMIT: Duration = Duration::from_secs(5);
 const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 const CORE_ENV: &[&str] = &[
@@ -87,7 +91,7 @@ impl Launch {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn local() -> Option<Launch> {
+pub(crate) fn local(abort: Abort) -> Option<Launch> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut dirs = std::env::split_paths(&path).collect::<Vec<_>>();
     let homebrew = ["/opt/homebrew/bin", "/usr/local/bin"];
@@ -106,6 +110,7 @@ pub(crate) fn local() -> Option<Launch> {
         &node_paths,
         crate::codex::user_id(),
         NODE_START_LIMIT,
+        abort,
     )
 }
 
@@ -114,8 +119,14 @@ fn resolve_within(
     node_paths: &[PathBuf],
     uid: u32,
     node_limit: Duration,
+    abort: Abort,
 ) -> Option<Launch> {
+    let own = Mutex::new(HashSet::new());
+    let rejected = abort.rejected().unwrap_or(&own);
     dirs.iter().find_map(|dir| {
+        if abort.hit() {
+            return None;
+        }
         let codex = trusted_executable(&dir.join("codex"), uid)?;
         let mut first_line = Vec::new();
         BufReader::new(fs::File::open(&codex).ok()?.take(512))
@@ -146,13 +157,13 @@ fn resolve_within(
             if let Some(launch) = npm_launch(&codex, uid).ok()? {
                 return Some(launch);
             }
-            let node = find_node(node_paths, uid, false, node_limit)?;
+            let node = find_node(node_paths, uid, false, node_limit, abort, rejected)?;
             Some((node, options.iter().map(|opt| (*opt).to_owned()).collect()))
         } else {
             None
         };
         let shim_node_dir = if words.as_slice() == ["/bin/sh"] {
-            find_node(node_paths, uid, true, node_limit)
+            find_node(node_paths, uid, true, node_limit, abort, rejected)
                 .and_then(|node| node_path_directory(&node).map(Path::to_owned))
         } else {
             None
@@ -166,11 +177,34 @@ fn resolve_within(
     })
 }
 
-fn find_node(paths: &[PathBuf], uid: u32, for_path: bool, limit: Duration) -> Option<PathBuf> {
+/// The first trusted node that starts. A file that did not start (named by its resolved path, so another name for
+/// it, or the same name listed again, is the same file) is in `rejected` and is not tried again. Nothing is
+/// started once `abort` is hit.
+fn find_node(
+    paths: &[PathBuf],
+    uid: u32,
+    for_path: bool,
+    limit: Duration,
+    abort: Abort,
+    rejected: &Mutex<HashSet<PathBuf>>,
+) -> Option<PathBuf> {
     paths
         .iter()
         .filter_map(|path| trusted_executable(path, uid))
-        .find(|path| (!for_path || node_path_directory(path).is_some()) && node_starts(path, limit))
+        .find(|path| {
+            if (for_path && node_path_directory(path).is_none())
+                || abort.hit()
+                || rejected.lock().unwrap().contains(path)
+            {
+                return false;
+            }
+            let started = node_starts(path, limit, abort);
+            // A node stopped because the start ended is not a bad node.
+            if !started && !abort.hit() {
+                rejected.lock().unwrap().insert(path.clone());
+            }
+            started
+        })
 }
 
 fn node_path_directory(node: &Path) -> Option<&Path> {
@@ -272,7 +306,7 @@ fn has_package_manifest(package: &Path, version: &str, uid: u32) -> Result<bool,
     Ok(manifest["name"] == "@openai/codex" && manifest["version"] == version)
 }
 
-fn node_starts(path: &Path, limit: Duration) -> bool {
+fn node_starts(path: &Path, limit: Duration, abort: Abort) -> bool {
     let Ok(mut child) = Command::new(path)
         .arg("--version")
         .env_clear()
@@ -288,7 +322,9 @@ fn node_starts(path: &Path, limit: Duration) -> bool {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(2)),
+            Ok(None) if Instant::now() < deadline && !abort.hit() => {
+                std::thread::sleep(Duration::from_millis(2))
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -462,6 +498,7 @@ fn acl_allows_no_writes(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codex::{CodexError, StartHandle};
     use std::fs;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -469,7 +506,13 @@ mod tests {
     /// `resolve` as the tests need it: a node gets a minute to start, so a slow first run of a fresh file on a
     /// busy machine cannot fail a test that is not about time (the limit itself is tested with `resolve_within`).
     fn resolve(dirs: &[PathBuf], node_paths: &[PathBuf], uid: u32) -> Option<Launch> {
-        resolve_within(dirs, node_paths, uid, Duration::from_secs(60))
+        resolve_within(
+            dirs,
+            node_paths,
+            uid,
+            Duration::from_secs(60),
+            Abort::default(),
+        )
     }
 
     struct Install(PathBuf);
@@ -634,6 +677,7 @@ mod tests {
             std::slice::from_ref(&node),
             install.uid(),
             NODE_START_LIMIT,
+            Abort::default(),
         )
         .unwrap();
         assert_eq!(launch.command(None).get_program(), node.as_os_str());
@@ -646,7 +690,8 @@ mod tests {
                 std::slice::from_ref(&install.0),
                 &[node],
                 install.uid(),
-                Duration::from_millis(750)
+                Duration::from_millis(750),
+                Abort::default()
             )
             .is_none()
         );
@@ -664,6 +709,7 @@ mod tests {
             &[node],
             install.uid(),
             limit,
+            Abort::default(),
         );
         let waited = started.elapsed();
         assert!(launch.is_none());
@@ -678,6 +724,150 @@ mod tests {
     fn the_limit_is_long_enough_for_a_first_run_and_short_enough_to_stop_a_hung_node() {
         assert!(NODE_START_LIMIT >= Duration::from_secs(3));
         assert!(NODE_START_LIMIT <= Duration::from_secs(10));
+    }
+
+    /// A hung node found under three names (listed twice, and by a symlink) for two folders that have a codex:
+    /// it is waited for once.
+    #[test]
+    fn a_hung_node_listed_three_times_is_waited_for_once() {
+        let first = Install::new();
+        let second = Install::new();
+        for install in [&first, &second] {
+            install.executable("codex", b"#!/usr/bin/env node\n");
+        }
+        let node = first.script("node", "hang.sh");
+        let link = first.0.join("node-link");
+        symlink(&node, &link).unwrap();
+        let limit = Duration::from_millis(600);
+        let started = Instant::now();
+        let launch = resolve_within(
+            &[first.0.clone(), second.0.clone()],
+            &[node.clone(), link, node],
+            first.uid(),
+            limit,
+            Abort::default(),
+        );
+        let waited = started.elapsed();
+        assert!(launch.is_none());
+        // 3 names x 2 folders used to cost 6 limits (3.6 s here); now it is 1.
+        assert!(waited >= limit && waited < limit * 2, "{waited:?}");
+    }
+
+    /// The second start of one chat (a folder chat with MCP servers starts twice) does not try again a node the
+    /// first start refused.
+    #[test]
+    fn a_node_refused_by_one_start_is_not_tried_by_the_next_of_the_same_chat() {
+        let install = Install::new();
+        install.executable("codex", b"#!/usr/bin/env node\n");
+        let node = install.script("node", "hang.sh");
+        let handle = StartHandle::default();
+        let limit = Duration::from_millis(500);
+        let far = Instant::now() + Duration::from_secs(60);
+        let search = || {
+            let started = Instant::now();
+            let launch = resolve_within(
+                std::slice::from_ref(&install.0),
+                std::slice::from_ref(&node),
+                install.uid(),
+                limit,
+                handle.abort(far),
+            );
+            assert!(launch.is_none());
+            started.elapsed()
+        };
+        assert!(search() >= limit);
+        assert!(search() < Duration::from_millis(200));
+    }
+
+    /// Cancelling while the search waits for a hung node ends it at once, though `StartHandle::spawn` holds the
+    /// handle's lock for the whole search (so `cancel` itself must not wait for the search).
+    #[test]
+    fn cancelling_during_the_search_stops_it_at_once() {
+        let install = Install::new();
+        install.executable("codex", b"#!/usr/bin/env node\n");
+        let node = install.script("node", "hang.sh");
+        let handle = StartHandle::default();
+        let started = Instant::now();
+        let (result, cancelled_after) = std::thread::scope(|scope| {
+            let canceller = scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                handle.cancel();
+                started.elapsed()
+            });
+            let result = handle.spawn(|| {
+                // A limit of a minute: only the cancel can end this.
+                let launch = resolve_within(
+                    std::slice::from_ref(&install.0),
+                    std::slice::from_ref(&node),
+                    install.uid(),
+                    Duration::from_secs(60),
+                    handle.abort(Instant::now() + Duration::from_secs(60)),
+                );
+                assert!(launch.is_none());
+                Err(CodexError::Closed)
+            });
+            (result, canceller.join().unwrap())
+        });
+        assert!(matches!(result, Err(CodexError::Closed)));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(
+            cancelled_after < Duration::from_secs(2),
+            "{cancelled_after:?}"
+        );
+    }
+
+    #[test]
+    fn a_start_cancelled_before_the_search_starts_no_node() {
+        let install = Install::new();
+        install.executable("codex", b"#!/usr/bin/env node\n");
+        let node = install.script("node", "hang.sh");
+        let handle = StartHandle::default();
+        handle.cancel();
+        let started = Instant::now();
+        let launch = resolve_within(
+            std::slice::from_ref(&install.0),
+            std::slice::from_ref(&node),
+            install.uid(),
+            Duration::from_secs(60),
+            handle.abort(Instant::now() + Duration::from_secs(60)),
+        );
+        assert!(launch.is_none());
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn the_search_stops_when_the_start_deadline_comes() {
+        let install = Install::new();
+        install.executable("codex", b"#!/usr/bin/env node\n");
+        let node = install.script("node", "hang.sh");
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(300);
+        let launch = resolve_within(
+            std::slice::from_ref(&install.0),
+            // Three candidates, none of them a refused one: the deadline, not the limit, ends the search.
+            &[
+                node.clone(),
+                install.script("node2", "hang.sh"),
+                install.script("node3", "hang.sh"),
+            ],
+            install.uid(),
+            Duration::from_secs(60),
+            StartHandle::default().abort(deadline),
+        );
+        let waited = started.elapsed();
+        assert!(launch.is_none());
+        assert!(
+            waited >= Duration::from_millis(300) && waited < Duration::from_secs(2),
+            "{waited:?}"
+        );
     }
 
     #[test]

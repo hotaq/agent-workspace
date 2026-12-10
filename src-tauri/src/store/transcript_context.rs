@@ -294,6 +294,25 @@ mod tests {
     }
 
     #[test]
+    fn for_store_and_context_stay_in_the_limit_when_redacting_a_cut_grows_it() {
+        // Security's edge ("h"x76 + "xpwd=1 " + "y"x26 at 81) no longer grows: the rest of the line is masked too, so the
+        // growth case needs the token alone on its line
+        let text = format!("{}xpwd=1\n{}", "h".repeat(76), "y".repeat(26));
+        let grown = (0..200).filter(|&limit| cut(&text, limit).is_some_and(|raw| redact(&raw).len() > limit) && cut_safe(&text, limit).is_none()).count();
+        assert!(grown > 0);
+        let messages = [msg(Role::User, &text), msg(Role::Assistant, &"z".repeat(500))];
+        for budget in 0..400 {
+            if let Ok(out) = context(&messages, budget) { assert!(out.len() <= budget && !looks_secret(&out), "{budget}: {out:?}"); }
+        }
+        // for_store: over the limit and the cut grows: the half limit, then the mask
+        for pad in [MESSAGE_BYTES - 1, MESSAGE_BYTES - 40, MESSAGE_BYTES - 90] {
+            let big = format!("{}xpwd=1\n{}", "h".repeat(pad), "y".repeat(MESSAGE_BYTES));
+            let stored = for_store(&big);
+            assert!(stored.len() <= MESSAGE_BYTES && !looks_secret(&stored), "{pad}");
+        }
+    }
+
+    #[test]
     fn a_second_redaction_that_grows_the_cut_never_goes_over_the_limit() {
         // `apwd=x` is clean, a tail starting at `pwd=x` (5 bytes) becomes `[redacted]` (10 bytes)
         let text = format!("{}apwd=x\n{}", "A ".repeat(200), "B\n".repeat(40));

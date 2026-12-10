@@ -20,7 +20,7 @@ describe("the Claude write card (cardView)", () => {
   test("Write: the content, its line count, no sign; the file is named; scope is this file", () => {
     const v = cardView(write({ new: part("one\ntwo"), all: false }), "app");
     expect(v).toMatchObject({ title: T.ask.writeIn("app"), rows: [[T.ask.file, "/Users/x/app/src/a.ts"]], why: null, kind: "file", always: undefined });
-    expect(v.blocks).toEqual([{ label: T.ask.content(2, null), text: "one\ntwo", sign: "", cut: null }]);
+    expect(v.blocks).toEqual([{ label: T.ask.content(2, null), text: "one\ntwo", sign: "", cut: null, hidden: null }]);
   });
   test("Edit: old text with - and new text with + on every line; replace_all says so", () => {
     const shown = { old: part("a\nb\n"), new: part("c"), all: false };
@@ -33,6 +33,12 @@ describe("the Claude write card (cardView)", () => {
     const v = cardView(write({ new: part("x", { lines: 900, bytes: 40_000, cutLines: 700, cutBytes: 30_000 }), all: false }), "app");
     expect(v.blocks![0]).toMatchObject({ label: T.ask.content(900, "39.1 KB"), cut: T.ask.cut(700, "29.3 KB") });
     expect(cardView(write({ new: part("x", { cutBytes: 2048 }), all: false }), "app").blocks![0]!.cut).toBe(T.ask.cutBytes("2 KB"));
+  });
+  test("characters the screen would not show are said in words (they come as ⟨U+XXXX⟩ from Rust)", () => {
+    const v = cardView(write({ new: part("a⟨U+202E⟩b⟨U+200B⟩c", { hidden: 2 }), all: false }), "app");
+    expect(v.blocks![0]!.hidden).toBe(T.ask.hidden(2));
+    expect(T.ask.hidden(1)).toContain("1 hidden character,");
+    expect(cardView(write({ new: part("plain"), all: false }), "app").blocks![0]!.hidden).toBeNull();
   });
   test("a file asked every time carries its reason and its name", () => {
     expect(cardView(write({ new: part("x"), all: false }, "runs"), "app").always).toEqual({ why: "runs", name: "a.ts" });
@@ -55,6 +61,10 @@ describe("AskCard for Claude", () => {
     expect(host.querySelector(".ask-cut")!.textContent).toBe(T.ask.cut(3, "30 B"));
     expect([...host.querySelectorAll(".ask-btns button")].map((b) => b.textContent)).toEqual([T.ask.decline, T.ask.once]);
     expect(host.querySelector(".ask-note")!.textContent).toBe(T.ask.noteAlways.agents("a.ts"));
+  });
+  test("the hidden-characters line comes before the cut line", () => {
+    const host = render(write({ new: part("x", { hidden: 3, cutLines: 1, cutBytes: 5 }), all: false }));
+    expect([...host.querySelectorAll(".ask-cut")].map((n) => n.textContent)).toEqual([T.ask.hidden(3), T.ask.cut(1, "5 B")]);
   });
   test("an ordinary Claude write still offers Allow for this chat", () => {
     const host = render(write({ new: part("hello"), all: false }));

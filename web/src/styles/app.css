@@ -393,6 +393,7 @@ pre.diff .d-at { color: var(--ink-2); }
 .ask-raw pre > span { display: block; padding-left: 4ch; text-indent: -4ch; }
 .ask-raw .part { margin: 0 0 var(--s1); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
 .ask-raw pre + .part { margin-top: var(--s2); padding-top: var(--s2); border-top: 1px solid var(--rule); }
+.ask-raw .ask-cut + .ask-cut { margin-top: 0; padding-top: var(--s1); border-top: 0; }
 .ask-raw .ask-cut { margin: var(--s2) 0 0; padding-top: var(--s2); border-top: 1px dashed var(--rule); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink); }
 .ask-card p.why { margin: 0 0 var(--s2); color: var(--ink-2); } /* p: beats .codex p:last-child, which had set the gap to 0 */
 .ask-card .why q { quotes: "“" "”"; }

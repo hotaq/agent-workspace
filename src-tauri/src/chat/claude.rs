@@ -354,13 +354,20 @@ impl Chats {
             ClaimError::Gone => in_chat(not_open()),
         })?;
         let made = self.new_claude_folder_chat_but(folder, since, model, emit, Some(old))?;
+        // the old record would keep holding the folder: if it cannot go, the new chat goes and the old one stays as it was
+        if recorded.is_some() {
+            if let Err(e) = self.index.remove(old) {
+                if let Some(Some(session)) = self.entry(&made.chat).map(|n| n.claude.clone()) {
+                    session.close();
+                }
+                self.chats.lock().unwrap().remove(&made.chat);
+                return Err(ErrorPayload::from(&e).in_chat(old));
+            }
+        }
         claim.retire();
         match &entry.claude {
             Some(session) => session.close(),
             None => {
-                if recorded.is_some() {
-                    drop(self.index.remove(old)); // an empty chat's record would hold the folder
-                }
                 self.release(old);
                 if let Some((conv, _)) = entry.conv.lock().unwrap().take() {
                     conv.close();

@@ -24,7 +24,7 @@ export type ActivityPayload = {
 
 export type Grant = { path: string; access: "read" | "write" };
 /** S17 Rust `Part`: one text of a Claude write as the card shows it, with what a cut left out (0: nothing) */
-export type Part = { text: string; lines: number; bytes: number; cutLines: number; cutBytes: number };
+export type Part = { text: string; lines: number; bytes: number; cutLines: number; cutBytes: number; hidden?: number };
 /** S17 Rust `Shows`: what a Claude write puts in its file (`old`: an Edit's text taken out) */
 export type Shows = { old?: Part; new: Part; all: boolean };
 /** Rust `Card` (`chat://approval`) */
@@ -285,7 +285,7 @@ export function hasBody(s: Step): boolean {
 
 /** What a card shows, from the request only (never Codex's words, except its reason, shown as a quote) */
 /** S17: one block of a Claude card: its label, its text, the sign each line starts with, and the line that says what a cut left out */
-export type Block = { label: string; text: string; sign: "" | "- " | "+ "; cut: string | null };
+export type Block = { label: string; text: string; sign: "" | "- " | "+ "; cut: string | null; hidden: string | null };
 export type CardView = {
   title: string;
   rows: [string, string][];
@@ -307,7 +307,7 @@ export function sizeText(bytes: number): string {
   return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${n(bytes / 1024)} KB` : `${n(bytes / 1024 / 1024)} MB`;
 }
 const cutLine = (p: Part): string | null => (p.cutLines > 0 ? T.ask.cut(p.cutLines, sizeText(p.cutBytes)) : p.cutBytes > 0 ? T.ask.cutBytes(sizeText(p.cutBytes)) : null);
-const block = (label: string, p: Part, sign: Block["sign"]): Block => ({ label, text: sign === "" ? p.text : p.text.replace(/\n$/, "").split("\n").map((l) => sign + l).join("\n"), sign, cut: cutLine(p) });
+const block = (label: string, p: Part, sign: Block["sign"]): Block => ({ label, text: sign === "" ? p.text : p.text.replace(/\n$/, "").split("\n").map((l) => sign + l).join("\n"), sign, cut: cutLine(p), hidden: p.hidden ? T.ask.hidden(p.hidden) : null });
 
 export function cardView(c: Card, folder: string): CardView {
   const A = T.ask;

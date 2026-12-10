@@ -39,6 +39,7 @@ export function AskCard({ view, more, focus, onAnswer }: { view: CardView; more:
                 <Fragment key={j}>
                   <p className="part">{b.label}</p>
                   <pre tabIndex={0} aria-label={b.label}>{b.text.split("\n").map((l, k) => <span key={k}>{l === "" ? " " : l}</span>)}</pre>
+                  {b.hidden && <p className="ask-cut">{b.hidden}</p>}
                   {b.cut && <p className="ask-cut">{b.cut}</p>}
                 </Fragment>
               ))

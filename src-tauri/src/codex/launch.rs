@@ -9,10 +9,13 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{fs, os::unix::fs::MetadataExt};
 
-/// How long a node may take to answer `--version` before it is refused. The first run of a file the system
-/// has not seen yet can take several hundred ms on macOS (more under load), so tests give it far longer and only
-/// the test of this limit uses a short one.
-const NODE_START_LIMIT: Duration = Duration::from_millis(750);
+/// How long a node may take to answer `--version` before it is refused and killed. A node that works answers in
+/// 5 to 40 ms, but the first run of a file the system has not seen yet (a node just installed or updated) is
+/// checked by macOS first: measured on this Mac with a fresh copy of the node@24 install, 530 to 1300 ms idle,
+/// up to 2300 ms with 40 busy processes, 750 ms was passed in 2 to 7 runs of 12. 5 s is more than twice the worst
+/// of those, so a slow first run is not mistaken for a broken node. Only a node that hangs pays for the wait, and
+/// then once per candidate; a node that works never waits (the loop ends as soon as it exits).
+const NODE_START_LIMIT: Duration = Duration::from_secs(5);
 const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 const CORE_ENV: &[&str] = &[
     "HOME",
@@ -98,7 +101,12 @@ pub(crate) fn local() -> Option<Launch> {
     );
     node_paths.extend(homebrew.map(|dir| Path::new(dir).join("node")));
     dirs.extend(homebrew.map(PathBuf::from));
-    resolve_within(&dirs, &node_paths, crate::codex::user_id(), NODE_START_LIMIT)
+    resolve_within(
+        &dirs,
+        &node_paths,
+        crate::codex::user_id(),
+        NODE_START_LIMIT,
+    )
 }
 
 fn resolve_within(
@@ -615,20 +623,61 @@ mod tests {
     }
 
     #[test]
+    fn a_node_that_is_slow_to_start_but_answers_is_chosen() {
+        // The first run of a new file can take over a second (see NODE_START_LIMIT); this one takes a second.
+        let install = Install::new();
+        install.executable("codex", b"#!/usr/bin/env node\n");
+        let node = install.script("node", "slow-start.sh");
+        let started = Instant::now();
+        let launch = resolve_within(
+            std::slice::from_ref(&install.0),
+            std::slice::from_ref(&node),
+            install.uid(),
+            NODE_START_LIMIT,
+        )
+        .unwrap();
+        assert_eq!(launch.command(None).get_program(), node.as_os_str());
+        // It is waited for, not more: the answer ends the wait.
+        assert!(started.elapsed() >= Duration::from_secs(1));
+        assert!(started.elapsed() < NODE_START_LIMIT);
+        // Before the limit was raised (750 ms) this node was refused.
+        assert!(
+            resolve_within(
+                std::slice::from_ref(&install.0),
+                &[node],
+                install.uid(),
+                Duration::from_millis(750)
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
     fn a_node_that_does_not_answer_in_time_is_refused_and_stopped() {
         let install = Install::new();
         install.executable("codex", b"#!/usr/bin/env node\n");
         let node = install.script("node", "hang.sh");
+        let limit = Duration::from_millis(300);
         let started = Instant::now();
         let launch = resolve_within(
             std::slice::from_ref(&install.0),
             &[node],
             install.uid(),
-            Duration::from_millis(200),
+            limit,
         );
+        let waited = started.elapsed();
         assert!(launch.is_none());
-        // The node sleeps for a minute: coming back at all means it was killed, not waited for.
-        assert!(started.elapsed() < Duration::from_secs(30));
+        // The node sleeps for a minute: it was stopped at the limit, not waited for.
+        assert!(
+            waited >= limit && waited < Duration::from_secs(10),
+            "{waited:?}"
+        );
+    }
+
+    #[test]
+    fn the_limit_is_long_enough_for_a_first_run_and_short_enough_to_stop_a_hung_node() {
+        assert!(NODE_START_LIMIT >= Duration::from_secs(3));
+        assert!(NODE_START_LIMIT <= Duration::from_secs(10));
     }
 
     #[test]

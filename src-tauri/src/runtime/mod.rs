@@ -412,6 +412,90 @@ impl Drop for TempFile {
     }
 }
 
+/// Delete `.tmp-<pid>-<n>` files left by dead processes of ours. Never follows links.
+#[cfg(any(target_os = "macos", test))]
+fn remove_stale_temps(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(".tmp-"))
+            .and_then(|n| n.split_once('-'))
+            .and_then(|(pid, _)| pid.parse::<i32>().ok())
+            .filter(|pid| *pid > 0)
+        else {
+            continue;
+        };
+        let alive = unsafe { libc::kill(pid, 0) } == 0
+            || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+        let ours = fs::symlink_metadata(entry.path())
+            .is_ok_and(|m| m.is_file() && m.uid() == unsafe { libc::geteuid() });
+        if !alive && ours {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Open the fixed-name partial archive for appending: a private regular file of ours, never a followed link.
+#[cfg(any(target_os = "macos", test))]
+fn open_partial(path: &Path) -> io::Result<File> {
+    for _ in 0..2 {
+        let opened = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path);
+        if let Ok(file) = &opened {
+            let meta = file.metadata()?;
+            if meta.is_file()
+                && meta.uid() == unsafe { libc::geteuid() }
+                && meta.nlink() == 1
+                && meta.mode() & 0o777 == 0o600
+            {
+                return opened;
+            }
+        }
+        // A link, foreign or loose file is removed itself, never written through.
+        fs::remove_file(path)?;
+    }
+    Err(invalid("cannot create private partial file"))
+}
+
+/// Get the whole archive into `.partial-<sha>`, continuing a partial one. `get(offset, file)` appends
+/// the bytes after `offset`; `Unsupported` means the server cannot resume. A wrong SHA-256 deletes the
+/// partial and starts over once from zero, so it cannot loop. A failed transfer keeps the partial.
+#[cfg(any(target_os = "macos", test))]
+fn fetch_archive(
+    dir: &Path,
+    sha: &str,
+    mut get: impl FnMut(u64, File) -> io::Result<()>,
+) -> io::Result<PathBuf> {
+    let path = dir.join(format!(".partial-{sha}"));
+    for _ in 0..2 {
+        let file = open_partial(&path)?;
+        let offset = file.metadata()?.len();
+        if offset == 0 || open_verified(&path, sha).is_err() {
+            match get(offset, file) {
+                Err(e) if e.kind() == io::ErrorKind::Unsupported && offset > 0 => {
+                    fs::remove_file(&path)?;
+                    continue;
+                }
+                other => other?,
+            }
+        }
+        if open_verified(&path, sha).is_ok() {
+            return Ok(path);
+        }
+        fs::remove_file(&path)?;
+        if offset == 0 {
+            break;
+        }
+    }
+    Err(invalid("runtime download failed"))
+}
+
 #[cfg(test)]
 fn publish(mut input: impl Read, dir: &Path, expected: &str) -> io::Result<PathBuf> {
     let (name, mut file) = temporary(dir)?;
@@ -469,14 +553,14 @@ pub fn install(data: &Path) -> io::Result<PathBuf> {
             return Err(e);
         }
     };
+    remove_stale_temps(&dir);
     if let Ok(path) = verified_binary(data, BINARY_SHA) {
         return Ok(path);
     }
     let result = (|| -> io::Result<PathBuf> {
-        let (name, file) = temporary(&dir)?;
-        let archive = TempFile(name);
-        let status = Command::new("/usr/bin/curl")
-            .args([
+        let archive = TempFile(fetch_archive(&dir, ARCHIVE_SHA, |offset, file| {
+            let mut curl = Command::new("/usr/bin/curl");
+            curl.args([
                 "--disable",
                 "--fail",
                 "--silent",
@@ -491,20 +575,34 @@ pub fn install(data: &Path) -> io::Result<PathBuf> {
                 "30",
                 "--max-redirs",
                 "5",
+                // Cut a stalled link (under 1 KB/s for 60 s), not a slow one: 123 MB took
+                // 671 s at home. One hour is the ceiling; the partial file carries on after it.
+                "--speed-limit",
+                "1024",
+                "--speed-time",
+                "60",
                 "--max-time",
-                "600",
+                "3600",
                 "--max-filesize",
                 "300000000",
-                URL,
-            ])
-            .env_clear()
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .stdout(Stdio::from(file))
-            .status()?;
-        if !status.success() {
-            return Err(invalid("runtime download failed"));
-        }
+            ]);
+            if offset > 0 {
+                curl.args(["--continue-at", &offset.to_string()]);
+            }
+            let status = curl
+                .arg(URL)
+                .env_clear()
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .stdout(Stdio::from(file))
+                .status()?;
+            match status.code() {
+                Some(0) => Ok(()),
+                // 33: the server does not do byte ranges.
+                Some(33) => Err(io::ErrorKind::Unsupported.into()),
+                _ => Err(invalid("runtime download failed")),
+            }
+        })?);
         install_archive(&dir, &archive.0, ARCHIVE_SHA, BINARY_SHA)
     })();
     if result.is_err() {

@@ -139,6 +139,7 @@ textarea:disabled { cursor: not-allowed; }
 .pick-in .pm { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick-in .pe::before { content: "·"; margin-right: var(--s1); } /* outside the cut name, so the dot is never cut with it */
 @media (max-width: 560px) { .pick-in:not([data-solo]) .pm, .pick-in .pe::before { display: none; } }
+@media (max-width: 560px) { .box textarea { min-width: 80px; } } /* a Codex folder chat's picker has no model name yet: its long label must not push Send off the screen */
 .box .pick-menu { top: auto; bottom: calc(100% + var(--s2)); left: auto; right: 0; width: 280px; max-width: calc(100vw - 2 * var(--side)); max-height: min(360px, 60vh); }
 .pick-menu > * { flex: none; }
 /* the models (and the Claude group) scroll; Thinking under them never does, so it is in view when the menu opens */
@@ -388,6 +389,8 @@ pre.diff .d-at { color: var(--ink-2); }
 .ask-raw pre { color: var(--ink); }
 /* S17 PR 6: a Claude write: the content or the change scrolls inside the card; the two halves of an Edit are named in words (every line keeps its - or + sign); a cut is said in words, never folded away */
 .ask-raw pre { max-height: calc(var(--text-code) * 1.6 * 12); overflow-y: auto; }
+.ask-raw pre { overflow-x: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-raw pre > span { display: block; padding-left: 4ch; text-indent: -4ch; }
 .ask-raw .part { margin: 0 0 var(--s1); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
 .ask-raw pre + .part { margin-top: var(--s2); padding-top: var(--s2); border-top: 1px solid var(--rule); }
 .ask-raw .ask-cut { margin: var(--s2) 0 0; padding-top: var(--s2); border-top: 1px dashed var(--rule); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink); }

@@ -383,11 +383,12 @@ export function addCard(cards: Card[], c: Card, done: ReadonlySet<string>): Card
 // ---- the folder chip ----
 
 /** The line under the chip when a folder was refused, or could not be used */
-export function refusedText(path: string, e: { kind?: string; why?: string } | undefined, provider: "codex" | "claude" = "codex"): string {
+export function refusedText(path: string, e: { kind?: string; why?: string } | undefined, provider: "codex" | "claude" = "codex", current: string | null = null): string {
   const W = T.folder.why as Record<string, string>;
   const other = provider === "claude" ? T.engine.codex : T.engine.claude; // S17: who holds a folder in use
   const why = e?.kind === "folder_in_use" ? T.folder.inUse(other) : e?.kind === "folder_refused" && e.why && Object.hasOwn(W, e.why) ? W[e.why] : provider === "claude" ? W.otherClaude : W.other;
-  return T.folder.refused(baseName(path), path, why);
+  const line = T.folder.refused(baseName(path), path, why);
+  return current ? `${line} ${T.folder.still(baseName(current))}` : line;
 }
 
 // ---- saved folder chats in the list (`chat_folders`) ----

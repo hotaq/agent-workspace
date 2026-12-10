@@ -797,7 +797,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         },
         (e: ErrorPayload) => {
           if (closing.current) return;
-          setFolderErr(path === null ? errorCopy(e?.kind ?? "internal").title : refusedText(path, e, model ? "claude" : "codex"));
+          setFolderErr(path === null ? errorCopy(e?.kind ?? "internal").title : refusedText(path, e, model ? "claude" : "codex", folderRef.current));
           setPhase(before);
           if (before === "ready" && folderRef.current === null && !model) checkAccount();
         },
@@ -818,7 +818,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       },
       (e: ErrorPayload) => {
         choosing.current = false;
-        if (!closing.current && !unmounted.current) setFolderErr(e?.path ? refusedText(e.path, e) : errorCopy(e?.kind ?? "internal").title);
+        if (!closing.current && !unmounted.current) setFolderErr(e?.path ? refusedText(e.path, e, "codex", folderRef.current) : errorCopy(e?.kind ?? "internal").title);
       },
     );
   };
@@ -1117,7 +1117,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       requestAnimationFrame(() => box.current?.focus());
     } catch (e) {
       const kind = (e as ErrorPayload)?.kind;
-      if (folder !== null && (kind === "folder_refused" || kind === "folder_in_use")) setFolderErr(refusedText(folder, e as ErrorPayload, "claude"));
+      if (folder !== null && (kind === "folder_refused" || kind === "folder_in_use")) setFolderErr(refusedText(folder, e as ErrorPayload, "claude", folderRef.current));
       else if (swap) setBackError(errorCopy(kind ?? "internal").title); // the "full" card says "send again", which is not this
       else if (kind === "claude_max_chats") setClaudeStartError("full");
       else setClaudeStartError("failed");

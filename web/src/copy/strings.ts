@@ -227,6 +227,8 @@ export const T = {
     /** S17: one provider holds a folder (`other`: the one that has chats in it) */
     inUse: (other: string) => `${other} chats already use this folder. Choose another folder, or delete those chats first.`,
     refused: (name: string, path: string, why: string) => `${name} (${path}). ${why}`,
+    /** Ends a refusal when the chat has a folder: the chip stays on it */
+    still: (name: string) => `This chat still uses ${name}.`,
     /** Why a folder was refused (Rust `FolderRefusal::code`) */
     why: {
       cannot_check: "This folder couldn’t be checked.",

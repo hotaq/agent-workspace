@@ -157,6 +157,7 @@ describe("cards (folder.ts)", () => {
     expect(refusedText("/Users/x/link", { kind: "folder_refused", why: "symlink" })).toBe(`link (/Users/x/link). ${T.folder.why.symlink}`);
     expect(refusedText("/Users/x/.ssh", { kind: "folder_refused", why: "hidden_home" })).toBe(`.ssh (/Users/x/.ssh). ${T.folder.why.hidden_home}`);
     expect(refusedText("/x", { kind: "folder_refused", why: "toString" })).toBe(`x (/x). ${T.folder.why.other}`);
+    expect(refusedText("/x", { kind: "folder_refused", why: "system" }, "codex", "/Users/x/old")).toBe(`x (/x). ${T.folder.why.system} ${T.folder.still("old")}`); // the chip stays on the old folder
     expect(refusedText("/x", { kind: "timeout" })).toBe(`x (/x). ${T.folder.why.other}`);
   });
 });

@@ -173,7 +173,7 @@
 
   /* S8 chat list (layout A) */
   --nav-width: 248px;
-  --scrim: rgb(0 0 0 / .55); /* under the drawer at ≤ 560 px */
+  --scrim: rgb(0 0 0 / .8); /* under the drawer at ≤ 560 px */
 
   /* focus: one ring, 2 px, 2 px away */
   --ring: 2px;

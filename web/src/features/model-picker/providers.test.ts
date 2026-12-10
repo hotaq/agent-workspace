@@ -38,11 +38,11 @@ describe("lockReason: when a chat may take another engine", () => {
   it.each(["starting", "working"] as const)("a %s Claude chat cannot go back yet: busy", (phase) => {
     expect(lockReason(base({ claude: true, phase }), "codex")).toBe("busy");
   });
-  it("a folder chat cannot take Claude (Claude has no folder), with its own reason", () => {
-    expect(lockReason(base({ folder: true }), "claude")).toBe("folder");
-    expect(canMoveToClaude(base({ folder: true }))).toBe(false);
+  it("a new folder chat can take Claude (S17)", () => {
+    expect(lockReason(base({ folder: true }), "claude")).toBeNull();
+    expect(canMoveToClaude(base({ folder: true }))).toBe(true);
   });
-  it("started wins over folder", () => {
+  it("a folder chat with a turn is started", () => {
     expect(lockReason(base({ folder: true, turns: 2 }), "claude")).toBe("started");
   });
   it.each(["starting", "working"] as const)("a %s chat is busy", (phase) => {
@@ -183,10 +183,10 @@ describe("providersFor", () => {
     it("a Codex chat never gets a way back to Codex", () => {
       expect(providersFor(base({ onChooseCodex: vi.fn() })).list[0]!.switchTo).toBeNull();
     });
-    it("a folder chat: Claude locked with the folder reason", () => {
+    it("a new folder chat can switch to Claude, with no lock line (S17)", () => {
       const p = providersFor(base({ folder: true }));
-      expect(p.lock).toEqual({ why: "folder", provider: "claude" });
-      expect(p.canSwitch).toBe(false);
+      expect(p.lock).toBeNull();
+      expect(p.canSwitch).toBe(true);
     });
     it("a busy chat (starting, working) is locked without a reason to show", () => {
       for (const phase of ["starting", "working"] as const) {

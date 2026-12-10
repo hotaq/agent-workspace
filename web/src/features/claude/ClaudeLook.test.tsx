@@ -96,7 +96,7 @@ describe("the picker's Claude group", () => {
     expect($(".menu-label")!.tabIndex).toBe(-1);
   });
 
-  test.each([["out", false], ["failed", false], ["downloading", true], ["folder", true]] as const)("%s row: its words; disabled is %s", async (state, off) => {
+  test.each([["out", false], ["failed", false], ["downloading", true]] as const)("%s row: its words; disabled is %s", async (state, off) => {
     let acted = 0;
     await show(<ClaudeStateRow state={state} onAct={() => acted++} />);
     const row = $("button")!;

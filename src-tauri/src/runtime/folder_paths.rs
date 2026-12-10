@@ -90,7 +90,7 @@ pub(super) fn case_sensitive_with(path: &Path, ask: impl Fn(&Path) -> bool) -> b
     path.ancestors().any(ask)
 }
 
-pub(super) fn case_sensitive(path: &Path) -> bool {
+pub(crate) fn case_sensitive(path: &Path) -> bool {
     case_sensitive_with(path, volume_case_sensitive)
 }
 

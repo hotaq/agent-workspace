@@ -98,11 +98,13 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
       if (cmd === "chat_new_claude") {
         // `swap`: an empty Claude chat takes another Claude model: Rust makes the new chat and lets the empty one go in
         // this call (`replace`), as for Codex; `made` then lets the pane's old key go
-        const swap = args?.swap === true && pane.chat !== null ? { replace: pane.chat } : undefined;
-        return api.invoke<{ chat: string }>("chat_new", { engine: "claude", model: args?.model, ...swap }).then((r) => {
+        // S17: `folder`: the new chat works in that folder (Rust checks it; an empty chat that holds it goes in the same call)
+        const folder = typeof args?.folder === "string" ? args.folder : null;
+        const swap = (args?.swap === true || folder !== null) && pane.chat !== null ? { replace: pane.chat } : undefined;
+        return api.invoke<{ chat: string; folder?: string }>("chat_new", { engine: "claude", model: args?.model, ...(folder !== null ? { folder } : {}), ...swap }).then((r) => {
           const old = pane.chat;
           pane.chat = r.chat;
-          pane.folder = null;
+          pane.folder = folder;
           made(r.chat, old, true);
           return r as T;
         });
@@ -123,6 +125,16 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
         // checks the folder), then `made` lets the old one go, so a refused folder leaves the chat as it was. `made`
         // lets it go, not this, as the pane may have been unloaded or dropped meanwhile (Tester, #76 round 1)
         const want = typeof args?.folder === "string" ? args.folder : null;
+        if (typeof args?.model === "string") {
+          // S17: a Claude chat moves to a folder (or none): Rust makes the Claude chat and lets the empty one go in one call
+          return api.invoke<{ chat: string; folder?: string }>("chat_new", { engine: "claude", model: args.model, replace: pane.chat, ...(want === null ? {} : { folder: want }) }).then((r) => {
+            const old = pane.chat;
+            pane.chat = r.chat;
+            pane.folder = want;
+            made(r.chat, old, true);
+            return { folder: r.folder ?? null } as T;
+          });
+        }
         return api.invoke<{ chat: string; folder?: string }>("chat_new", want === null ? undefined : { folder: want }).then((r) => {
           const old = pane.chat;
           pane.chat = r.chat;

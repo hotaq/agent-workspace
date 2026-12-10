@@ -18,8 +18,8 @@ export const CLAUDE_MODELS = [
 /** The name of a Claude model id, or null for one this version does not know */
 export const claudeModelName = (id: string | null | undefined): string | null => CLAUDE_MODELS.find(([m]) => m === id)?.[1] ?? null;
 
-/** Why this chat cannot move to a provider: it has started (it stays with its engine), or it has a folder (Claude has none yet) */
-export type LockWhy = "started" | "folder";
+/** Why this chat cannot move to a provider: it has started (it stays with its engine). A new chat in a folder may take Claude (S17) */
+export type LockWhy = "started";
 
 /** What a provider shows in place of models while it cannot list them */
 export type SetupKind = "download" | "sign_in" | "failed" | "downloading" | "signing_in" | "checking" | "unsupported";
@@ -105,12 +105,11 @@ type LockInput = Pick<ProvidersInput, "opening" | "turns" | "folder" | "claude" 
 export function lockReason(i: LockInput, id: ProviderId): LockWhy | "busy" | null {
   if (id === (i.claude ? "claude" : "codex")) return null;
   if (i.opening || i.turns > 0) return "started";
-  if (id === "claude" && i.folder) return "folder";
   if (i.phase !== "ready" && i.phase !== "start_error") return "busy";
   return null;
 }
 
-/** A chat takes Claude only while it is new: no turns, not a saved chat, no folder, nothing starting or running */
+/** A chat takes Claude only while it is new: no turns, not a saved chat, nothing starting or running */
 export const canMoveToClaude = (i: LockInput & Pick<ProvidersInput, "allowClaude">): boolean => i.allowClaude && lockReason(i, "claude") === null;
 
 export function providersFor(i: ProvidersInput): Providers {
@@ -143,7 +142,7 @@ export function providersFor(i: ProvidersInput): Providers {
   }
   const reasons = list.flatMap((p) => {
     const w = why(p.id);
-    return w === "started" || w === "folder" ? [{ why: w, provider: p.id }] : [];
+    return w === "started" ? [{ why: w, provider: p.id }] : [];
   });
   return {
     list,

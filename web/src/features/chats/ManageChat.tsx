@@ -3,7 +3,7 @@ import { MORE_ICON } from "../../ui/Copy.tsx";
 import { EngineIcon } from "../../ui/icons.tsx";
 import { type Api, type ChatRow, type ErrorPayload } from "../chat/chat.ts";
 import { T } from "../../copy/strings.ts";
-import { type FolderList } from "../folder/folder.ts";
+import { baseName, type FolderList } from "../folder/folder.ts";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
 import { shownTitle } from "./search.ts";
 
@@ -223,7 +223,7 @@ export function ManagedChatRow({ row, claude = false, archived, selected, busy, 
         <div ref={dialog} className="menu row-menu confirm" data-chat-action role="alertdialog" aria-modal="true"
           aria-labelledby={id} aria-describedby={`${id}-delete-note`} onKeyDown={confirmKey}>
           <h4 id={id}>{words.confirm(title)}</h4>
-          <p id={`${id}-delete-note`}>{busy ? words.busy : <>{words.permanent}{!archived && ` ${words.archiveInstead}`}</>}</p>
+          <p id={`${id}-delete-note`}>{busy ? words.busy : <>{words.permanent}{!archived && ` ${words.archiveInstead}`}{claude && row.folder && ` ${words.keepFiles(baseName(row.folder))}`}</>}</p>
           <div className="btns">
             <button type="button" className="act quiet" ref={cancel} onClick={(e) => close("row", e.detail === 0)}>{words.cancel}</button>
             <button type="button" className="act danger" ref={confirm} disabled={busy} onClick={(e) => finish("delete", e.detail === 0)}>{words.delete}</button>

@@ -23,9 +23,13 @@ export type ActivityPayload = {
 };
 
 export type Grant = { path: string; access: "read" | "write" };
+/** S17 Rust `Part`: one text of a Claude write as the card shows it, with what a cut left out (0: nothing) */
+export type Part = { text: string; lines: number; bytes: number; cutLines: number; cutBytes: number };
+/** S17 Rust `Shows`: what a Claude write puts in its file (`old`: an Edit's text taken out) */
+export type Shows = { old?: Part; new: Part; all: boolean };
 /** Rust `Card` (`chat://approval`) */
 export type Card = { chat?: string; turn: number; nonce: string; expiresInMs: number } & (
-  | { kind: "files"; reason: string | null; paths: Grant[] }
+  | { kind: "files"; reason: string | null; paths: Grant[]; shown?: Shows; always?: "agents" | "runs" }
   | { kind: "patch"; reason: string | null; paths: string[]; diff: string }
   | { kind: "mcp"; server: string; tool: string; arguments: string }
 );
@@ -280,17 +284,31 @@ export function hasBody(s: Step): boolean {
 // ---- the card ----
 
 /** What a card shows, from the request only (never Codex's words, except its reason, shown as a quote) */
+/** S17: one block of a Claude card: its label, its text, the sign each line starts with, and the line that says what a cut left out */
+export type Block = { label: string; text: string; sign: "" | "- " | "+ "; cut: string | null };
 export type CardView = {
   title: string;
   rows: [string, string][];
   diff?: string;
   args?: string;
+  /** S17: what Claude writes (Write: its content; Edit: the old and the new text) */
+  blocks?: Block[];
+  /** S17: the card has no "Allow for this chat" (the file is asked every time) and says why in its note */
+  always?: { why: "agents" | "runs"; name: string };
   why: string | null;
   scope: string;
   /** Its log line: kind and what it was about */
   kind: StepKind;
   target: string;
 };
+/** A size as the card says it: 900 B, 16 KB, 1.5 MB */
+export function sizeText(bytes: number): string {
+  const n = (v: number) => String(Math.round(v * 10) / 10);
+  return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${n(bytes / 1024)} KB` : `${n(bytes / 1024 / 1024)} MB`;
+}
+const cutLine = (p: Part): string | null => (p.cutLines > 0 ? T.ask.cut(p.cutLines, sizeText(p.cutBytes)) : p.cutBytes > 0 ? T.ask.cutBytes(sizeText(p.cutBytes)) : null);
+const block = (label: string, p: Part, sign: Block["sign"]): Block => ({ label, text: sign === "" ? p.text : p.text.replace(/\n$/, "").split("\n").map((l) => sign + l).join("\n"), sign, cut: cutLine(p) });
+
 export function cardView(c: Card, folder: string): CardView {
   const A = T.ask;
   if (c.kind === "mcp") {
@@ -309,6 +327,23 @@ export function cardView(c: Card, folder: string): CardView {
     };
   }
   const one = c.paths.length === 1;
+  if (c.shown && one) {
+    // S17: a Claude card: the file is inside the folder and the card shows the text Claude writes, the one the app checked
+    const { old, new: text, all } = c.shown;
+    const path = c.paths[0].path;
+    return {
+      title: old ? A.editIn(folder) : A.writeIn(folder),
+      rows: [[A.file, path]],
+      blocks: old
+        ? [block(all ? A.oldTextAll : A.oldText, old, "- "), block(A.newText, text, "+ ")]
+        : [block(A.content(text.lines, text.cutLines > 0 || text.cutBytes > 0 ? sizeText(text.bytes) : null), text, "")],
+      always: c.always ? { why: c.always, name: baseName(path) } : undefined,
+      why: null,
+      scope: A.scope.file,
+      kind: old ? "edit" : "file",
+      target: path,
+    };
+  }
   const title = !one ? A.useFiles(c.paths.length, folder) : c.paths[0].access === "write" ? A.writeFile(folder) : A.readFile(folder);
   return {
     title,
@@ -348,9 +383,10 @@ export function addCard(cards: Card[], c: Card, done: ReadonlySet<string>): Card
 // ---- the folder chip ----
 
 /** The line under the chip when a folder was refused, or could not be used */
-export function refusedText(path: string, e: { kind?: string; why?: string } | undefined): string {
+export function refusedText(path: string, e: { kind?: string; why?: string } | undefined, provider: "codex" | "claude" = "codex"): string {
   const W = T.folder.why as Record<string, string>;
-  const why = e?.kind === "folder_refused" && e.why && Object.hasOwn(W, e.why) ? W[e.why] : W.other;
+  const other = provider === "claude" ? T.engine.codex : T.engine.claude; // S17: who holds a folder in use
+  const why = e?.kind === "folder_in_use" ? T.folder.inUse(other) : e?.kind === "folder_refused" && e.why && Object.hasOwn(W, e.why) ? W[e.why] : provider === "claude" ? W.otherClaude : W.other;
   return T.folder.refused(baseName(path), path, why);
 }
 

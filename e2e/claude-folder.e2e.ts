@@ -1,0 +1,55 @@
+// S17 PR 6: a Claude folder chat's write cards on the real built page: Write, a long (shortened) Write, Edit, and a file
+// that is asked every time; the content scrolls inside the card, nothing overflows, the buttons stay in view.
+// `E2E_SHOTS=<folder>` also saves the screens (for review; not part of the check).
+import { expect, test, type Locator } from "@playwright/test";
+import { emit, fakeTauri, settle } from "./fake-tauri.ts";
+
+const DIR = "/Users/x/Projects/demo-app";
+const at = Math.floor(Date.now() / 1000);
+const part = (text: string, over: Record<string, number> = {}) => ({ text, lines: text.split("\n").length, bytes: text.length, cutLines: 0, cutBytes: 0, ...over });
+const LONG = Array.from({ length: 200 }, (_, i) => `row ${String(i + 1).padStart(3, "0")}, sample name ${i + 1}, sample city`).join("\n");
+const CARDS = {
+  write: { paths: [{ path: `${DIR}/notes/week-12.md`, access: "write" }], shown: { new: part("# Week 12\n\n- Monday: tidy\n- Tuesday: rename"), all: false } },
+  "write-long": { paths: [{ path: `${DIR}/data/rows.csv`, access: "write" }], shown: { new: part(LONG, { lines: 1400, bytes: 73_728, cutLines: 1200, cutBytes: 63_488 }), all: false } },
+  edit: { paths: [{ path: `${DIR}/src/week.ts`, access: "write" }], shown: { old: part("export const weekOf = (d: Date) =>\n  Math.ceil(d.getDate() / 7);"), new: part("export const weekOf = (d: Date) =>\n  isoWeek(d);"), all: false } },
+  agents: { paths: [{ path: `${DIR}/AGENTS.md`, access: "write" }], always: "agents", shown: { old: part("Run the tests."), new: part("Run the tests.\nAsk before you delete a file."), all: true } },
+} as const;
+
+for (const width of [1200, 420]) for (const name of Object.keys(CARDS) as (keyof typeof CARDS)[]) {
+  test(`${width} px: Claude ${name} card`, async ({ page }) => {
+    await fakeTauri(page);
+    await page.setViewportSize({ width, height: 760 });
+    await page.goto("/");
+    await settle(page, "chat_list", true, { chats: [{ chat: "c", title: "Tidy the README", createdAt: at, updatedAt: at, engine: "claude" }], next: null });
+    await settle(page, "chat_folders", true, { chats: [], partial: false });
+    await settle(page, "chat_new", true, { chat: "new-1" });
+    if (width === 420) await page.locator("button.list-toggle:visible").click();
+    await page.locator('li[data-managed-chat="c"] button.row').click();
+    await settle(page, "chat_open", true, { chat: "c", engine: "claude", model: "claude-haiku-5-5", folder: DIR, loaded: false, turns: [], lastTurn: 0 });
+    const pane = page.locator("section.pane:not([hidden])");
+    await expect(pane.locator(".folder.fixed .name")).toHaveText("demo-app");
+    const box = pane.locator("textarea");
+    await box.fill("Do it");
+    await box.press("Enter");
+    await emit(page, "chat://approval", { chat: "c", turn: 1, nonce: "n1", expiresInMs: 300_000, kind: "files", reason: null, ...CARDS[name] });
+    const card = pane.locator(".ask-card");
+    await expect(card).toBeVisible();
+    const inside = async (el: Locator) => {
+      const r = (await el.boundingBox())!;
+      expect(r.x).toBeGreaterThanOrEqual(0);
+      expect(r.x + r.width).toBeLessThanOrEqual(width + 0.5);
+      expect(r.y + r.height).toBeLessThanOrEqual(760 + 0.5);
+    };
+    await expect(card.locator("h2")).toHaveText(name === "write" || name === "write-long" ? "Write file in demo-app" : "Edit file in demo-app");
+    await inside(card);
+    await inside(card.locator(".ask-btns"));
+    const buttons = await card.locator(".ask-btns button").allTextContents();
+    expect(buttons).toEqual(name === "agents" ? ["Decline", "Allow once"] : ["Decline", "Allow once", "Allow for this chat"]);
+    // the text scrolls inside its box (12 lines at most): a long write never pushes the buttons off screen
+    for (const pre of await card.locator(".ask-raw pre").all()) expect((await pre.boundingBox())!.height).toBeLessThanOrEqual(12 * 1.6 * 14 + 1);
+    if (name === "write-long") await expect(card.locator(".ask-cut")).toContainText("1200 more lines");
+    if (name === "edit" || name === "agents") await expect(card.locator("pre").first()).toContainText(name === "edit" ? "- export const" : "- Run the tests.");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    if (process.env.E2E_SHOTS) await page.screenshot({ path: `${process.env.E2E_SHOTS}/${width}-${name}.png`, animations: "disabled" });
+  });
+}

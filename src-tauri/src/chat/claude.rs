@@ -279,6 +279,10 @@ impl Chats {
             return Err(error("claude_not_ready", "Set up and sign in to Claude first"));
         }
         let real = self.workspace().map_err(fail)?.guard().folder(folder).map_err(|e| fail(CodexError::FolderRefused(e)))?;
+        // a case-sensitive volume (the folder or a parent) is refused by the sandbox at the start; said plainly here first
+        if crate::runtime::folder_case_sensitive(&real) {
+            return Err(ErrorPayload { why: Some("case_sensitive"), path: Some(real.to_string_lossy().into_owned()), ..error("folder_refused", "Claude can't work in a folder on a case-sensitive disk") });
+        }
         // the provider check, the start and the keep are one step under the creation lock (Codex's new folder chat takes it too)
         let _creating = self.folder_create.lock().unwrap_or_else(|e| e.into_inner());
         self.claude_folder_free(&real, but)?;

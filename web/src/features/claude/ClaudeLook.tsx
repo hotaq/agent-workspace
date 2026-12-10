@@ -44,10 +44,10 @@ export const SignInCard = ({ phase, onSignIn, onCancel }: { phase: SignInPhase; 
 };
 
 /** An empty Claude chat's words, inside `.col.blank`: text only, saved on this Mac */
-export const ClaudeEmpty = () => (
+export const ClaudeEmpty = ({ folder = null }: { folder?: string | null }) => (
   <>
     <h2>{T.claude.emptyTitle}</h2>
-    <p>{T.claude.emptyTextOnly}</p>
+    <p>{folder === null ? T.claude.emptyTextOnly : T.folder.emptyFolderClaude(folder)}</p>
     <p>{T.emptySaved}</p>
   </>
 );
@@ -59,10 +59,10 @@ export const GroupLabel = ({ engine }: { engine: Engine }) => (
 
 export type ClaudeRowState = keyof typeof T.claude.row;
 /** §1: the Claude group's one row when its models can't be listed. "out" and "failed" act (sign in, download again);
- *  "downloading" and "folder" are disabled and still read. */
+ *  "downloading" is disabled and still reads. */
 export const ClaudeStateRow = ({ state, onAct }: { state: ClaudeRowState; onAct: () => void }) => {
   const r = T.claude.row[state];
-  const off = state === "downloading" || state === "folder";
+  const off = state === "downloading";
   return (
     <button className={state === "failed" ? "mi two bad" : "mi two"} type="button" role="menuitem" tabIndex={-1} disabled={off} onClick={onAct} data-claude={state}>
       <span className="txt">

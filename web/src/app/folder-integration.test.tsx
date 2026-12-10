@@ -306,7 +306,7 @@ describe("a folder chat's turn", () => {
     expect(document.activeElement).toBe(c.querySelector(".ask-btns button"));
     expect(status().textContent).toBe(`Codex · ${T.ask.status}`);
     expect(status().dataset.phase).toBe("needs");
-    expect(box().placeholder).toBe(T.ask.placeholder);
+    expect(box().placeholder).toBe(T.ask.placeholder("Codex"));
     expect($(".wait")).toBeNull(); // the card is what waits: no "Waiting for reply" under it (Lead, #76)
     await key(window, "Escape");
     expect(tauri.last("chat_approve")).toEqual({ turn: 1, nonce: "n1", decision: "decline" });

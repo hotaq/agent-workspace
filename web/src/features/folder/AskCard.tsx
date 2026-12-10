@@ -54,6 +54,7 @@ export function AskCard({ view, more, focus, onAnswer }: { view: CardView; more:
             )}
           </div>
         )}
+        {view.notes?.map((n, i) => <p key={i} className="ask-seen">{n}</p>)}
         {view.why && (
           <p className="why">
             {T.ask.says}

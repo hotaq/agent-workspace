@@ -29,10 +29,12 @@ export type Part = { text: string; lines: number; bytes: number; cutLines: numbe
 export type Shows = { old?: Part; new: Part; all: boolean };
 /** Rust `Card` (`chat://approval`) */
 export type Card = { chat?: string; turn: number; nonce: string; expiresInMs: number } & (
-  | { kind: "files"; reason: string | null; paths: Grant[]; shown?: Shows; always?: "agents" | "runs" }
-  | { kind: "patch"; reason: string | null; paths: string[]; diff: string }
-  | { kind: "mcp"; server: string; tool: string; arguments: string }
+  | ({ kind: "files"; reason: string | null; paths: Grant[]; shown?: Shows; always?: "agents" | "runs" } & Seen)
+  | ({ kind: "patch"; reason: string | null; paths: string[]; diff: string } & Seen)
+  | ({ kind: "mcp"; server: string; tool: string; arguments: string } & Seen)
 );
+/** Rust `Seen`: what the card could not show of its other texts: characters shown as ⟨U+XXXX⟩, and what a cut left out (absent: 0) */
+export type Seen = { hidden?: number; cutLines?: number; cutBytes?: number };
 export type CloseReason = "timeout" | "stopped" | "ended" | "released" | "quit";
 /** Rust `ClosedPayload` (`chat://approval-closed`) */
 export type ClosedPayload = { chat?: string; turn: number; nonce: string; reason: CloseReason };
@@ -293,6 +295,8 @@ export type CardView = {
   args?: string;
   /** S17: what Claude writes (Write: its content; Edit: the old and the new text) */
   blocks?: Block[];
+  /** What the card's other texts (reason, MCP call, Codex diff) could not show: the lines that say so */
+  notes?: string[];
   /** S17: the card has no "Allow for this chat" (the file is asked every time) and says why in its note */
   always?: { why: "agents" | "runs"; name: string };
   why: string | null;
@@ -306,13 +310,18 @@ export function sizeText(bytes: number): string {
   const n = (v: number) => String(Math.round(v * 10) / 10);
   return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${n(bytes / 1024)} KB` : `${n(bytes / 1024 / 1024)} MB`;
 }
-const cutLine = (p: Part): string | null => (p.cutLines > 0 ? T.ask.cut(p.cutLines, sizeText(p.cutBytes)) : p.cutBytes > 0 ? T.ask.cutBytes(sizeText(p.cutBytes)) : null);
+const cutLine = (p: Pick<Part, "cutLines" | "cutBytes">, by?: string): string | null => (p.cutLines > 0 ? T.ask.cut(p.cutLines, sizeText(p.cutBytes), by) : p.cutBytes > 0 ? T.ask.cutBytes(sizeText(p.cutBytes), by) : null);
+/** The lines a Codex card says of what it could not show (none: no key, so the card's view stays as it was) */
+const notes = (s: Seen): { notes?: string[] } => {
+  const n = [s.hidden ? T.ask.hidden(s.hidden) : null, cutLine({ cutLines: s.cutLines ?? 0, cutBytes: s.cutBytes ?? 0 }, `${T.engine.codex} will use`)].filter((l): l is string => l !== null);
+  return n.length > 0 ? { notes: n } : {};
+};
 const block = (label: string, p: Part, sign: Block["sign"]): Block => ({ label, text: sign === "" ? p.text : p.text.replace(/\n$/, "").split("\n").map((l) => sign + l).join("\n"), sign, cut: cutLine(p), hidden: p.hidden ? T.ask.hidden(p.hidden) : null });
 
 export function cardView(c: Card, folder: string): CardView {
   const A = T.ask;
   if (c.kind === "mcp") {
-    return { title: A.tool, rows: [[A.server, c.server], [A.toolName, c.tool]], args: c.arguments, why: null, scope: A.scope.tool, kind: "mcp", target: `${c.server} · ${c.tool}` };
+    return { title: A.tool, rows: [[A.server, c.server], [A.toolName, c.tool]], args: c.arguments, ...notes(c), why: null, scope: A.scope.tool, kind: "mcp", target: `${c.server} · ${c.tool}` };
   }
   if (c.kind === "patch") {
     const one = c.paths.length === 1;
@@ -320,6 +329,7 @@ export function cardView(c: Card, folder: string): CardView {
       title: one ? A.writeFile(folder) : A.useFiles(c.paths.length, folder),
       rows: c.paths.map((p) => [A.write, p]),
       diff: c.diff,
+      ...notes(c),
       why: c.reason,
       scope: one ? A.scope.file : A.scope.files,
       kind: "edit",
@@ -338,6 +348,7 @@ export function cardView(c: Card, folder: string): CardView {
         ? [block(all ? A.oldTextAll : A.oldText, old, "- "), block(A.newText, text, "+ ")]
         : [block(A.content(text.lines, text.cutLines > 0 || text.cutBytes > 0 ? sizeText(text.bytes) : null), text, "")],
       always: c.always ? { why: c.always, name: baseName(path) } : undefined,
+      ...notes(c),
       why: null,
       scope: A.scope.file,
       kind: old ? "edit" : "file",
@@ -348,6 +359,7 @@ export function cardView(c: Card, folder: string): CardView {
   return {
     title,
     rows: c.paths.map((g) => [g.access === "write" ? A.write : A.read, g.path]),
+    ...notes(c),
     why: c.reason,
     scope: one ? A.scope.file : A.scope.files,
     kind: "file",
@@ -388,7 +400,7 @@ export function refusedText(path: string, e: { kind?: string; why?: string } | u
   const other = provider === "claude" ? T.engine.codex : T.engine.claude; // S17: who holds a folder in use
   const why = e?.kind === "folder_in_use" ? T.folder.inUse(other) : e?.kind === "folder_refused" && e.why && Object.hasOwn(W, e.why) ? W[e.why] : provider === "claude" ? W.otherClaude : W.other;
   const line = T.folder.refused(baseName(path), path, why);
-  return current ? `${line} ${T.folder.still(baseName(current))}` : line;
+  return current ? `${line} ${path === current ? T.folder.stays(other) : T.folder.still(baseName(current))}` : line;
 }
 
 // ---- saved folder chats in the list (`chat_folders`) ----

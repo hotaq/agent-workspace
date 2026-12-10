@@ -84,6 +84,40 @@ for (const width of [1200, 420]) {
   });
 }
 
+// S17 follow-ups: a Codex card says what it could not show (characters shown as ⟨U+XXXX⟩, a cut diff with its count), whole on screen.
+// `E2E_SHOTS=<folder>` also saves the screens (for review; not part of the check).
+for (const width of [1200, 420]) {
+  test(`${width} px: Codex cards say what they could not show`, async ({ page }) => {
+    await folderChat(page, width);
+    await sendAndRun(page);
+    const card = page.getByRole("alertdialog");
+    const whole = async () => {
+      const r = (await card.boundingBox())!;
+      expect(r.x).toBeGreaterThanOrEqual(0);
+      expect(r.x + r.width).toBeLessThanOrEqual(width + 0.5);
+      const b = (await card.locator(".ask-btns").boundingBox())!;
+      expect(b.y + b.height).toBeLessThanOrEqual(760 + 0.5);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    };
+    const shot = (n: string) => (process.env.E2E_SHOTS ? page.screenshot({ path: `${process.env.E2E_SHOTS}/${width}-${n}.png`, animations: "disabled" }) : Promise.resolve(null));
+    // an MCP call whose texts hide characters (a zero-width space in the server, a line separator and a tag character in the arguments)
+    await emit(page, "chat://approval", { chat: "c1", turn: 1, nonce: "n1", expiresInMs: 300000, kind: "mcp", server: "git⟨U+200B⟩hub", tool: "create_issue", arguments: "{\"title\":\"fix⟨U+2028⟩it\",\"body\":\"ok⟨U+E0041⟩⟨U+E0100⟩\"}", hidden: 4 });
+    await expect(card.locator(".ask-seen")).toHaveText("This text has 4 hidden characters, shown as ⟨U+…⟩.");
+    await expect(card.locator(".ask-raw pre")).toContainText("fix⟨U+2028⟩it");
+    await whole();
+    await shot("mcp-hidden");
+    await page.keyboard.press("Escape");
+    await settle(page, "chat_approve", true, null);
+    // a diff cut at 64 KiB: the lines and size left out are said, with the reason as a quote under it
+    const diff = Array.from({ length: 30 }, (_, i) => `+const row${i} = ${i};`).join("\n") + "\n";
+    await emit(page, "chat://approval", { chat: "c1", turn: 1, nonce: "n2", expiresInMs: 300000, kind: "patch", reason: "The shared config sets the target.", paths: ["/Users/x/Projects/shared-config/tsconfig.base.json"], diff, cutLines: 36, cutBytes: 5120 });
+    await expect(card.locator(".ask-seen")).toHaveText("… 36 more lines (5 KB) not shown. Codex will use this part too. Decline if you need to see it first.");
+    await expect(card.locator(".ask-raw + .ask-seen + .why")).toHaveCount(1);
+    await whole();
+    await shot("diff-cut");
+  });
+}
+
 for (const width of [1200, 420]) {
   test(`the MCP servers chip at ${width}: a click opens its list, Esc closes it (WebKit focuses no clicked button), a click outside too`, async ({ page }) => {
     await folderChat(page, width);

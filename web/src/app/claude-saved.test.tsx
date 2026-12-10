@@ -416,7 +416,7 @@ describe("S17: a new chat in a folder takes Claude", () => {
     const { hub, host } = await folderChat();
     await click(haiku(host));
     await hub.reject("chat_new", undefined, "folder_in_use");
-    expect(host.querySelector(".folder-err")?.textContent).toBe(`demo-app (${DIR}). ${T.folder.inUse("Codex")} ${T.folder.still("demo-app")}`);
+    expect(host.querySelector(".folder-err")?.textContent).toBe(`demo-app (${DIR}). ${T.folder.inUse("Codex")} ${T.folder.stays("Codex")}`); // the same folder: no "still uses demo-app" twice
     expect(host.querySelector(".folder-row .name")?.textContent).toBe("demo-app");
     expect(released(hub, "f1")).toBe(0);
   });

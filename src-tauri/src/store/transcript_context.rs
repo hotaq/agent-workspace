@@ -55,6 +55,7 @@ pub fn redact(text: &str) -> String {
             if assigned { if redacted.ends_with(MASK) { redacted.push_str(&token[word.len()..]); } else { redacted.push_str(MASK); redacted.push_str(&token[word.len()..]); } }
             else if looks_secret(word) { assigned = word.contains(['=', ':']); redacted.push_str(MASK); redacted.push_str(&token[word.len()..]); } else { redacted.push_str(token); }
         }
+        while redacted.contains("[redacted] [redacted]") { redacted = redacted.replace("[redacted] [redacted]", MASK); } // one mask for a run of words
         if looks_secret(&redacted) {
             redacted = format!("{MASK}{}", if line.ends_with('\n') { "\n" } else { "" });
         }
@@ -90,20 +91,24 @@ fn cut(text: &str, limit: usize) -> Option<String> {
 }
 
 pub fn context(messages: &[Message], max_bytes: usize) -> Result<String, ()> {
-    // A message that ends with `password:` and no value: the value is the first line of the next one. Only its last
-    // 200 bytes are looked at, so the answer does not need the whole earlier message redacted.
-    let open_before = |i: usize| i > 0 && {
-        let text = messages[i - 1].text.trim_end();
+    // A message that ends with `password:` and no value: the value is the first non-empty line of the next one that
+    // has text. Only the last 200 bytes of the earlier message are looked at, so it need not be redacted whole.
+    let open_before = |i: usize| (0..i).rev().find(|&j| !messages[j].text.trim().is_empty()).is_some_and(|j| {
+        let text = messages[j].text.trim_end();
         let mut from = text.len().saturating_sub(200);
         while !text.is_char_boundary(from) { from += 1; }
         let tail = redact(&text[from..]);
         let tail = tail.trim_end();
         !looks_secret(tail) && looks_secret(&format!("{tail} x"))
-    };
+    });
     // redacts one message: only those that can be selected pay for it
     let render = |i: usize| {
         let mut text = redact(&messages[i].text);
-        if open_before(i) && !text.starts_with(MASK) { text = format!("{MASK}{}", text.find('\n').map_or("", |at| &text[at..])); }
+        let start = text.len() - text.trim_start().len();
+        if start < text.len() && open_before(i) {
+            let end = text[start..].find('\n').map_or(text.len(), |at| start + at);
+            text = format!("{}{MASK}{}", &text[..start], &text[end..]);
+        }
         format!("{}: {text}\n", match messages[i].role { Role::User => "User", Role::Assistant => "Assistant" })
     };
     // what a message costs before it is redacted: its text and a label ("Assistant: ", newline)
@@ -193,7 +198,7 @@ mod tests {
         }
     }
 
-    const SECRETS: [&str; 18] = [
+    const SECRETS: [&str; 20] = [
         "use sk-abcdefghijklmnopqrstuvwxyz0123 now",
         "my password: hunter2 ok",
         "password:\nhunter2",
@@ -212,6 +217,8 @@ mod tests {
         "Authorization: Basic dXNlcjpwYXNzd29yZA==",
         "Cookie: sessionid=0123456789abcdef0123456789abcdef; theme=dark",
         "export PGPASSWORD=hunter2",
+        "cat path/ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6 x",
+        "u.ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6 x",
     ];
 
     #[test]
@@ -221,10 +228,12 @@ mod tests {
             assert!(!looks_secret(&out), "{text:?} -> {out:?}");
             assert!(out.contains("[redacted]"), "{text:?}");
         }
-        let plain = "แก้ไฟล์ ~/proj/src/main.rs แล้วรัน cargo test\nthe token count is high\nbasic auth is simple, cookie: chocolate chip\nx-ray-sk-ill\n";
+        let plain = "แก้ไฟล์ ~/proj/src/main.rs แล้วรัน cargo test\nthe token count is high\nbasic auth is simple, cookie: chocolate chip\nx-ray-sk-ill\nhttps://example.com/blog/sk-learn-is-a-great-library-for-ml\nhttps://pypi.org/project/pypi-packaging-user-guide-for-everyone\n";
         assert_eq!(redact(plain), plain);
         assert_eq!(redact("keep this\npassword: x\nand this"), "keep this\n[redacted]\nand this");
         assert!(!redact("password=correct horse battery").contains("horse"));
+        let key = "sk-abcdefghijklmnopqrstuvwxyz0123";
+        assert_eq!(redact(&format!("a {key} {key}  {key} z")), "a [redacted]  [redacted] z");
         assert!(redact("-----BEGIN PRIVATE KEY-----\nzz\n-----END PRIVATE KEY-----\nafter").ends_with("after"));
     }
 
@@ -319,6 +328,11 @@ mod tests {
         let messages = [msg(Role::User, "my password:"), msg(Role::Assistant, "hunter2 is it\nsecond line stays"), msg(Role::User, "next")];
         let out = context(&messages, 10_000).unwrap();
         assert!(!out.contains("hunter2") && out.contains("second line stays") && out.contains("User: next"), "{out:?}");
+        for next in ["\nhunter2", "hunter2\nmore", "\n\nhunter2 x"] {
+            let messages = [msg(Role::User, "my password:"), msg(Role::Assistant, "  \n"), msg(Role::Assistant, next), msg(Role::User, "last")];
+            let out = context(&messages, 10_000).unwrap();
+            assert!(!out.contains("hunter2") && out.contains("User: last"), "{next:?}: {out:?}");
+        }
         let plain = [msg(Role::User, "I forgot the password"), msg(Role::Assistant, "ok")];
         assert_eq!(context(&plain, 10_000).unwrap(), "User: I forgot the password\nAssistant: ok\n");
     }

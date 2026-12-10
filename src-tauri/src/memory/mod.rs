@@ -200,8 +200,15 @@ pub fn looks_secret(text: &str) -> bool {
             return true;
         }
         // the word, and each part of it between `= : ? &`: a key glued into a query string or an assignment
-        // (`?key=AIza…`, `aws=AKIA…`, `a.sk-…`, `a-sk-…`) is checked on its own (Security #91)
-        if std::iter::once(word).chain(word.split(['=', ':', '?', '&'])).chain(word.char_indices().filter(|&(_, c)| word.len() <= 512 && matches!(c, '.' | '/' | '+' | '_' | '-')).map(|(at, _)| &word[at + 1..])).any(|part| key_shape(part, tokenish)) {
+        // (`?key=AIza…`, `aws=AKIA…`) is checked on its own (Security #91)
+        if std::iter::once(word).chain(word.split(['=', ':', '?', '&'])).any(|part| key_shape(part, tokenish)) {
+            return true;
+        }
+        // a key glued after `. / + _ -` (`path/ghp_…`, `a-sk-…`): stricter than a whole word, or a link slug (`/sk-learn-…`) is a key
+        if word.len() <= 512
+            && word.char_indices().filter(|&(_, c)| matches!(c, '.' | '/' | '+' | '_' | '-')).map(|(at, _)| &word[at + 1..])
+                .any(|tail| tail.chars().any(|c| c.is_ascii_digit()) && tail.matches('-').count() <= 2 && key_shape(tail, tokenish))
+        {
             return true;
         }
     }
@@ -1042,6 +1049,7 @@ mod tests {
             "PGPASSWORD=hunter2",
             concat!("see a.sk-", "abcdefghijklmnopqrstuvwxyz012"),
             concat!("see a-sk-", "abcdefghijklmnopqrstuvwxyz012"),
+            concat!("cat path/ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6"),
         ];
         for s in secrets {
             let err = m.add(&Scope::All, s).unwrap_err();

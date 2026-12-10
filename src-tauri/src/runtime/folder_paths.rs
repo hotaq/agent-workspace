@@ -145,10 +145,10 @@ impl Judge {
     }
 
     /// True when `real` (inside the folder) is a place the profile never lets a tool write: `.claude/**` and `.mcp.json`
-    /// (compared without case, as macOS does)
+    /// (compared as macOS does: no case, `ſ` is `s`)
     fn own_protected(&self, real: &Path) -> bool {
         let Ok(rest) = real.strip_prefix(&self.folder) else { return false };
-        let names: Vec<_> = rest.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
+        let names: Vec<_> = rest.components().map(|c| crate::workspace::fold(&c.as_os_str().to_string_lossy())).collect();
         names.iter().any(|n| n == ".claude") || names.last().is_some_and(|n| n == ".mcp.json")
     }
 
@@ -191,6 +191,7 @@ impl Judge {
         }
         match (writes, reals.into_iter().next().flatten()) {
             (true, Some(real)) if self.own_protected(&real) => Verdict::Deny(PROTECTED),
+            (true, Some(real)) if real.is_dir() => Verdict::Deny("This is a folder, not a file."),
             (true, Some(real)) => Verdict::Ask(real),
             _ => Verdict::Deny("This needs an approval, which is not available."),
         }
@@ -535,8 +536,12 @@ mod tests {
             assert_eq!(write(tool, "AGENTS.md"), Verdict::Ask(t.p("home/proj/AGENTS.md")), "{tool}");
             assert_eq!(write(tool, "link_in/f.txt"), Verdict::Ask(t.p("home/proj/sub/f.txt")), "{tool}");
         }
+        // a folder is not a file to write
+        for dir in [".", "sub", "sub/"] {
+            assert_eq!(write("Write", dir), Verdict::Deny("This is a folder, not a file."), "{dir}");
+        }
         // the places of its own that the profile never lets a tool write
-        for protected in [".claude/settings.json", ".Claude/x", "sub/.CLAUDE/hooks/h", ".mcp.json", "sub/.MCP.JSON"] {
+        for protected in [".claude/settings.json", ".Claude/x", "sub/.CLAUDE/hooks/h", ".mcp.json", "sub/.MCP.JSON", ".mcp.jſon", "sub/.MCP.JſON"] {
             assert_eq!(write("Write", protected), PROTECTED, "{protected}");
         }
         // a write tool is judged by its `file_path` alone, and must have one

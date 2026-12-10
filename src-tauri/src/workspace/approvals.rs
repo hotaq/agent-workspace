@@ -161,7 +161,7 @@ type OnClosed = Box<dyn Fn(&str, u64, Closed) + Send + Sync>;
 pub struct Approvals {
     chat: String,
     timeout: Duration,
-    /// S17 (Claude folder chats): an instruction file is a prompt channel to other agents, so a write of one is asked
+    /// S17 (Claude folder chats): a file other agents or tools read or run on their own ([`asks_every_time`]) is asked
     /// every time and never remembered by "Allow for this chat"
     ask_instructions: bool,
     state: Mutex<State>,
@@ -181,10 +181,15 @@ pub(crate) fn nonce() -> Option<String> {
     Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// An instruction file other agents read (`AGENTS.md`, `CLAUDE.md`, and their local and override forms), compared without
-/// case as macOS compares names
-fn instruction_file(path: &std::path::Path) -> bool {
-    path.file_name().map(|n| n.to_string_lossy().to_lowercase()).is_some_and(|n| ["agents.md", "claude.md", "claude.local.md", "agents.override.md"].contains(&n.as_str()))
+/// A file that other agents or tools read or run on their own: an instruction file (`AGENTS.md`, `CLAUDE.md`, and their
+/// local and override forms), a task file (`.vscode/tasks.json`), a CI workflow (`.github/workflows/**`), a git hook
+/// (`.husky/**`) or `.envrc`. Compared as macOS compares names (`guard::fold`: no case, `ſ` is `s`).
+fn asks_every_time(path: &std::path::Path) -> bool {
+    let names: Vec<String> = path.components().map(|c| super::guard::fold(&c.as_os_str().to_string_lossy())).collect();
+    let last = names.last().map_or("", String::as_str);
+    ["agents.md", "claude.md", "claude.local.md", "agents.override.md", ".envrc"].contains(&last)
+        || names.iter().any(|n| n == ".husky")
+        || names.windows(2).any(|w| (w[0] == ".github" && w[1] == "workflows") || (w[0] == ".vscode" && w[1] == "tasks.json"))
 }
 
 fn text(v: &Option<String>) -> Option<String> {
@@ -196,7 +201,7 @@ impl Approvals {
         Self::build(chat, timeout, false, on_closed)
     }
 
-    /// [`Approvals::new`] for a Claude folder chat: an instruction file is always asked (see `ask_instructions`)
+    /// [`Approvals::new`] for a Claude folder chat: those files are always asked (see `ask_instructions`)
     pub fn new_asking_for_instructions(chat: &str, timeout: Duration, on_closed: impl Fn(&str, u64, Closed) + Send + Sync + 'static) -> Arc<Self> {
         Self::build(chat, timeout, true, on_closed)
     }
@@ -341,9 +346,9 @@ impl Approvals {
         Some(Some(granted))
     }
 
-    /// True for a write of an instruction file in a chat that never remembers those
+    /// True for a write of a file that is asked every time, in a chat that never remembers those
     fn never_remembered(&self, grant: &Grant) -> bool {
-        self.ask_instructions && grant.access == Access::Write && instruction_file(&grant.path)
+        self.ask_instructions && grant.access == Access::Write && asks_every_time(&grant.path)
     }
 
     /// Declines one waiting card (its timer)
@@ -525,10 +530,13 @@ mod tests {
     }
 
     #[test]
-    fn a_claude_folder_chat_asks_for_an_instruction_file_every_time() {
+    fn a_claude_folder_chat_asks_every_time_for_a_file_others_read_or_run() {
         let root = Root::new();
         let a = Approvals::new_asking_for_instructions("chat-1", CARD_TIMEOUT, |_, _, _| {});
-        for name in ["AGENTS.md", "claude.md", "CLAUDE.local.md"] {
+        for dir in [".husky", ".github/workflows", ".vscode"] {
+            std::fs::create_dir_all(root.file(dir)).unwrap();
+        }
+        for name in ["AGENTS.md", "claude.md", "CLAUDE.local.md", "AGENTſ.md", "agentſ.override.md", "Agents.Override.md", ".envrc", ".husky/pre-commit", ".github/workflows/ci.yml", ".VSCODE/tasks.json", ".vſcode/taſks.json"] {
             let f = root.file(name);
             let (first, _) = ask(&a, &root, files(1, &[(&f, "write")]), &HashMap::new());
             assert!(a.answer(&card(first).nonce, 1, Decision::Chat, root.guard()));

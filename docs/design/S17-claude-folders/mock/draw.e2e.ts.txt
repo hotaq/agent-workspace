@@ -72,9 +72,9 @@ function card(c: CardSpec) {
   el.querySelector("p.ask-note")!.textContent = c.note;
 }
 
-const lines = (pre: string, cls: string, text: string) => text.split("\n").map((l) => `<span${cls ? ` class="${cls}"` : ""}>${pre}${l.replace(/&/g, "&amp;").replace(/</g, "&lt;")}\n</span>`).join("");
+const lines = (pre: string, cls: string, text: string) => text.split("\n").map((l) => `<span${cls ? ` class="${cls}"` : ""}>${pre}${l.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</span>`).join("");
 const WEEK = "# Week 12 (sample)\n\n- Monday: tidy the README\n- Tuesday: rename the photo files\n- Wednesday: seed the demo table\n- Thursday: review\n- Friday: rest";
-const LONG = Array.from({ length: 200 }, (_, i) => `row ${String(i + 1).padStart(3, "0")}, sample name ${i + 1}, sample city, 2026-01-${String((i % 28) + 1).padStart(2, "0")}`).join("\n");
+const LONG = Array.from({ length: 200 }, (_, i) => `row ${String(i + 1).padStart(3, "0")}, sample name ${i + 1}, sample city, 2026-01-${String((i % 28) + 1).padStart(2, "0")}${i === 2 ? ", note: this sample row has a long note so the line is wider than the card and wraps onto a second, indented line" : ""}`).join("\n");
 const BTN3 = ["Decline", "Allow once", "Allow for this chat"];
 const NOTE = "Esc declines. “For this chat” allows only this same file, until you close the chat.";
 
@@ -124,8 +124,8 @@ for (const width of [1200, 420]) for (const shot of SHOTS) {
         const row = document.querySelector("section.pane:not([hidden]) .folder-row")!;
         row.querySelector(".folder-err")?.remove();
         const why = s === "in-use"
-          ? "shared-config (/Users/x/Projects/shared-config). A Codex chat is using this folder. Choose another folder, or delete that chat first."
-          : "photos (/Volumes/Sample Disk/photos). This disk treats capital and small letters as different names, so Claude can’t work there. Choose a folder on your Mac’s main disk.";
+          ? "shared-config (/Users/x/Projects/shared-config). A Codex chat is using this folder. Choose another folder, or delete that chat first. This chat still uses demo-app."
+          : "photos (/Volumes/Sample Disk/photos). This disk treats capital and small letters as different names, so Claude can’t work there. Choose a folder on your Mac’s main disk. This chat still uses demo-app.";
         row.insertAdjacentHTML("beforeend", `<p class="folder-err" role="alert">${why}</p>`);
       }, shot);
       await page.waitForTimeout(250);

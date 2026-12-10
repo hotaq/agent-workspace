@@ -3,6 +3,15 @@
 /* The content or the change scrolls inside the card, so a long write never pushes the buttons off screen. */
 .ask-raw pre { max-height: calc(var(--text-code) * 1.6 * 12); overflow-y: auto; }
 
+/* Nothing is cut at the right edge (Security: shorten, never hide). Long lines wrap, and the wrapped part is indented
+   under the text (hanging indent), so it never looks like a new line or a new - / + line of the diff. One span per line. */
+.ask-raw pre { overflow-x: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-raw pre > span { display: block; padding-left: 4ch; text-indent: -4ch; }
+
+/* ≤ 560 px drawer: the chat behind is dimmed further, so its words no longer show through (Lead, round 1).
+   In the PR this is the --scrim value in tokens.css, not a new color here. */
+:root { --scrim: rgb(0 0 0 / .8); }
+
 /* Edit: the two halves are named in words, and every line keeps its - or + sign, so color is never the only cue. */
 .ask-raw .part { margin: 0 0 var(--s1); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
 .ask-raw pre + .part { margin-top: var(--s2); padding-top: var(--s2); border-top: 1px solid var(--rule); }

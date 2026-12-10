@@ -7,7 +7,7 @@ Shots: `shots/{1200,420}-{notice,write,write-long,edit,agents,in-use,case,saved}
 
 - **Reused as is:** the S10 card (`AskCard.tsx`): shield title, `dl` rows, the `.ask-raw` box, the Decline / Allow once / Allow for this chat buttons in this order, Decline focused first, Esc declines. The folder chip and its red `.folder-err` line. ManageChat's ⋯ menu and Delete confirm.
 - **New look (only `mock/s17.css`, tokens only):**
-  1. The `.ask-raw pre` stops at 12 lines and scrolls, so a long write never pushes the buttons off screen. Long lines scroll sideways, as now.
+  1. The `.ask-raw pre` stops at 12 lines and scrolls up and down, so a long write never pushes the buttons off screen. **Nothing is cut at the right edge** (Lead round 1, Security "shorten, never hide"): `white-space: pre-wrap; overflow-wrap: anywhere`, one block `span` per line (no `\n` inside the spans), and a hanging indent (`padding-left: 4ch; text-indent: -4ch`) so a wrapped part sits indented under the text and never looks like a new line or a new `-`/`+` line. Both Write and Edit, both widths.
   2. `.part`: a small label above each block ("Content · 7 lines", "Old text", "New text"). Between Old and New there is a thin rule.
   3. `.ask-cut`: the "…" line under shortened content, in full ink (not grey), above a dashed rule. It is never folded or hidden behind a toggle.
 - **Lock goes away:** with a folder, Claude is no longer locked in the model menu. `lock.folder` and `claude.state.folder` are removed (no other place uses them).
@@ -48,15 +48,19 @@ Everything in the card comes from the same `input` the judge checked: `file_path
 
 Unchanged: Decline / Allow once / Allow for this chat, `ask.note` for other files, `folder.refused(name, path, why)` (the refusal keeps the S10 form: name, path, then why), `manage.permanent`, `manage.archiveInstead`, the step lines.
 
-Refusals show under the chip in the S10 red line (`role="alert"`), the chip stays on the old folder. `in_use` works both ways ({other} = Codex or Claude).
+Refusals show under the chip in the S10 red line (`role="alert"`). The chip stays on the old folder, as Codex does today (a refused pick leaves the chat as it was), and the line ends with `folder.still(name)`: "This chat still uses {name}." / "แชตนี้ยังใช้ {name} อยู่" so the two names never confuse (Lead round 1). It is a shared string: Codex refusals get the same last sentence. `in_use` works both ways ({other} = Codex or Claude).
 
 ## Saved Claude folder chats
 
 The list row is the S15 one (Claude mark, title, ⋯). Archive and Delete come from the same ⋯ menu, no new buttons. The Delete confirm adds "Files in demo-app stay as they are." between the two existing sentences, so it is clear Delete removes the chat (and its session file), not the work.
 
+## Drawer at ≤ 560 px (Lead round 1)
+
+Words of the chat showed through the 56 px strip beside the drawer. `--scrim` in `tokens.css` goes from `.55` to `.8`; the strip stays (a tap there closes the drawer). This touches every narrow drawer, not only Claude chats.
+
 ## Checks for the PR (Playwright, 1200 and 420)
 
 - Write, Edit, Edit with every place, shortened Write, an ask-every-time file: title, rows, labels, signs, cut line, and 2 or 3 buttons.
 - The cut line is visible without scrolling the card box (it sits under the scroll area).
-- No horizontal page scroll at 420; the buttons stay on screen with a 1,400-line write.
+- No horizontal scroll in the card box or the page at 420; a line wider than the card wraps with the indent; the buttons stay on screen with a 1,400-line write.
 - Both refusals under the chip; Claude not locked in the model menu with a folder.

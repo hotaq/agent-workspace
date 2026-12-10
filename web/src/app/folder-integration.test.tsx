@@ -157,6 +157,7 @@ describe("cards (folder.ts)", () => {
     expect(refusedText("/Users/x/link", { kind: "folder_refused", why: "symlink" })).toBe(`link (/Users/x/link). ${T.folder.why.symlink}`);
     expect(refusedText("/Users/x/.ssh", { kind: "folder_refused", why: "hidden_home" })).toBe(`.ssh (/Users/x/.ssh). ${T.folder.why.hidden_home}`);
     expect(refusedText("/x", { kind: "folder_refused", why: "toString" })).toBe(`x (/x). ${T.folder.why.other}`);
+    expect(refusedText("/x", { kind: "folder_refused", why: "system" }, "codex", "/Users/x/old")).toBe(`x (/x). ${T.folder.why.system} ${T.folder.still("old")}`); // the chip stays on the old folder
     expect(refusedText("/x", { kind: "timeout" })).toBe(`x (/x). ${T.folder.why.other}`);
   });
 });
@@ -306,7 +307,7 @@ describe("a folder chat's turn", () => {
     expect(document.activeElement).toBe(c.querySelector(".ask-btns button"));
     expect(status().textContent).toBe(`Codex · ${T.ask.status}`);
     expect(status().dataset.phase).toBe("needs");
-    expect(box().placeholder).toBe(T.ask.placeholder);
+    expect(box().placeholder).toBe(T.ask.placeholder("Codex"));
     expect($(".wait")).toBeNull(); // the card is what waits: no "Waiting for reply" under it (Lead, #76)
     await key(window, "Escape");
     expect(tauri.last("chat_approve")).toEqual({ turn: 1, nonce: "n1", decision: "decline" });

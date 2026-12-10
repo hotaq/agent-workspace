@@ -148,6 +148,8 @@ export const T = {
     confirm: (title: string) => `Delete “${title}”?`,
     permanent: "Its messages are deleted for good.",
     archiveInstead: "To keep them, archive it instead.",
+    /** S17: deleting a Claude folder chat does not touch the folder's files */
+    keepFiles: (name: string) => `Files in ${name} stay as they are.`,
     archived: "Archived",
     empty: "No archived chats. Archive one from its ⋯ menu to keep it out of the list.",
     failed: "Couldn’t load all archived chats.",
@@ -207,7 +209,6 @@ export const T = {
     /** One line under the list: why this chat can't move to a provider */
     lock: {
       started: (provider: string) => `To use ${provider}, start a new chat.`,
-      folder: (provider: string) => `${provider} chats don’t use a folder. Choose No folder to use ${provider}.`,
     },
   },
 
@@ -216,12 +217,18 @@ export const T = {
     chip: (path: string | null) => `Work folder: ${path ?? "none"}`,
     none: "No folder",
     menu: "Work folder",
-    menuLabel: "Codex works in",
+    menuLabel: (provider: string) => `${provider} works in`,
     lastUsed: "last used",
     choose: "Choose folder…",
     noneNote: "Text only: no files, no commands",
     emptyFolder: (name: string) => `Codex reads and edits files and runs commands in ${name} without asking. Commands have no network. It asks before it goes outside the folder.`,
+    /** S17: what Claude does in a folder chat */
+    emptyFolderClaude: (name: string) => `Claude reads files in ${name} and asks before every write. It can’t run commands or use files outside the folder.`,
+    /** S17: one provider holds a folder (`other`: the one that has chats in it) */
+    inUse: (other: string) => `${other} chats already use this folder. Choose another folder, or delete those chats first.`,
     refused: (name: string, path: string, why: string) => `${name} (${path}). ${why}`,
+    /** Ends a refusal when the chat has a folder: the chip stays on it */
+    still: (name: string) => `This chat still uses ${name}.`,
     /** Why a folder was refused (Rust `FolderRefusal::code`) */
     why: {
       cannot_check: "This folder couldn’t be checked.",
@@ -235,6 +242,8 @@ export const T = {
       temporary: "System temporary folders can’t be used.",
       system: "System folders can’t be used.",
       other: "Codex couldn’t start in this folder.",
+      otherClaude: "Claude couldn’t start in this folder.",
+      case_sensitive: "This disk treats capital and small letters as different names, so Claude can’t work here. Choose a folder on the Mac’s main disk.",
     },
   },
   /** One quiet line per step of a folder chat's turn */
@@ -299,6 +308,21 @@ export const T = {
   ask: {
     readFile: (folder: string) => `Read a file outside ${folder}`,
     writeFile: (folder: string) => `Write a file outside ${folder}`,
+    /** S17: Claude's cards (the file is inside the folder) */
+    writeIn: (folder: string) => `Write file in ${folder}`,
+    editIn: (folder: string) => `Edit file in ${folder}`,
+    content: (lines: number, size: string | null) => `Content · ${lines} line${lines === 1 ? "" : "s"}${size === null ? "" : `, ${size}`}`,
+    oldText: "Old text",
+    oldTextAll: "Old text · every place it appears",
+    newText: "New text",
+    cut: (lines: number, size: string) => `… ${lines} more line${lines === 1 ? "" : "s"} (${size}) not shown. Claude will write this part too. Decline if you need to see it first.`,
+    /** Characters the screen would not show (controls, bidi, zero-width, tag characters) are shown as ⟨U+XXXX⟩ */
+    hidden: (n: number) => `This text has ${n} hidden character${n === 1 ? "" : "s"}, shown as ⟨U+…⟩.`,
+    cutBytes: (size: string) => `… ${size} more not shown. Claude will write this part too. Decline if you need to see it first.`,
+    noteAlways: {
+      agents: (name: string) => `Esc declines. Claude asks about ${name} every time: other agents read this file as instructions.`,
+      runs: (name: string) => `Esc declines. Claude asks about ${name} every time: this file can run on its own.`,
+    },
     useFiles: (n: number, folder: string) => `Use ${n} files outside ${folder}`,
     tool: "Use a tool on an MCP server",
     file: "File",
@@ -314,7 +338,7 @@ export const T = {
     scope: { file: "this same file", files: "these same files", tool: "this same tool with these arguments" },
     more: (n: number) => `${n} more waiting`,
     status: "Needs you",
-    placeholder: "Reply to decline and tell Codex why",
+    placeholder: (provider: string) => `Reply to decline and tell ${provider} why`,
     sendDecline: "Decline and send",
   },
   /** S11: the card for a note Codex suggests (docs/design/S11-memory/spec.md, Copy) */
@@ -367,7 +391,6 @@ export const T = {
       out: { title: "Sign in to use Claude…", note: "Uses your own Claude account" },
       downloading: { title: "Downloading Claude…", note: "Sign-in comes next. You can keep using Codex." },
       failed: { title: "Couldn’t download Claude", note: "Check the connection, then click to try again" },
-      folder: { title: "Not in folder chats yet", note: "Claude chats are text only for now. Start a chat without a folder to use Claude." },
     },
     /** The sign-in card (§2): a button, the browser, back to the app; nothing to paste */
     signIn: {

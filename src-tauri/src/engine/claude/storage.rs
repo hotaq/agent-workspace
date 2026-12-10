@@ -129,6 +129,11 @@ fn check_dir_meta(dir: &File, exact_mode: Option<u32>) -> Result<(), CodexError>
 
 /// Opens `<data>/accounts/<account>/projects/<encoded-cwd>` without creating directories or following symlinks.
 pub(crate) fn open_project_dir(data: &Path, account: &str) -> Result<Option<File>, CodexError> {
+    open_project_dir_for(data, account, None)
+}
+
+/// [`open_project_dir`] for a folder chat (`folder`: its real folder, the process's cwd) or, with none, the text chats'
+pub(crate) fn open_project_dir_for(data: &Path, account: &str, folder: Option<&Path>) -> Result<Option<File>, CodexError> {
     if account.is_empty()
         || account.len() > 64
         || !account
@@ -143,13 +148,18 @@ pub(crate) fn open_project_dir(data: &Path, account: &str) -> Result<Option<File
     let Some(acct_dir) = open_subdir(&accounts, account, Some(0o700))? else {
         return Ok(None);
     };
-    // Verify cwd exists as a private 0700 directory (no symlinks) before computing its encoded name.
-    let Some(_cwd_fd) = open_subdir(&acct_dir, "cwd", Some(0o700))? else {
-        return Ok(None);
+    let encoded = match folder {
+        Some(folder) => encode_cwd(folder)?,
+        None => {
+            // Verify cwd exists as a private 0700 directory (no symlinks) before computing its encoded name.
+            let Some(_cwd_fd) = open_subdir(&acct_dir, "cwd", Some(0o700))? else {
+                return Ok(None);
+            };
+            let canonical_cwd = fs::canonicalize(data.join("accounts").join(account).join("cwd"))
+                .map_err(|_| CodexError::Unsafe("Claude working directory unavailable"))?;
+            encode_cwd(&canonical_cwd)?
+        }
     };
-    let canonical_cwd = fs::canonicalize(data.join("accounts").join(account).join("cwd"))
-        .map_err(|_| CodexError::Unsafe("Claude working directory unavailable"))?;
-    let encoded = encode_cwd(&canonical_cwd)?;
     let Some(projects) = open_subdir(&acct_dir, "projects", None)? else {
         return Ok(None);
     };
@@ -204,10 +214,15 @@ pub(crate) fn read_summary_in(proj_dir: &File, id: &str) -> Result<ChatInfo, Cod
 
 /// Reads full session metadata, allowed model, and history turns from disk without starting a process.
 pub(crate) fn read_session(data: &Path, account: &str, id: &str) -> Result<SavedSession, CodexError> {
+    read_session_for(data, account, None, id)
+}
+
+/// [`read_session`] of a chat in `folder` (a folder chat), or of a text chat with none
+pub(crate) fn read_session_for(data: &Path, account: &str, folder: Option<&Path>, id: &str) -> Result<SavedSession, CodexError> {
     if !crate::codex::valid_id(id) {
         return Err(CodexError::BadId);
     }
-    let Some(proj_dir) = open_project_dir(data, account)? else {
+    let Some(proj_dir) = open_project_dir_for(data, account, folder)? else {
         return Err(CodexError::Missing);
     };
     let file = open_session_file(&proj_dir, id)?;
@@ -534,10 +549,15 @@ pub(crate) fn parse_rfc3339_secs(s: &str) -> Option<i64> {
 /// Deletes only `<id>.jsonl` and exact `<id>.*` regular sidecar files via verified dirfd + `unlinkat`.
 /// Missing directories or files are not an error. Refuses symlinks, directories, or wrong-owner files.
 pub(crate) fn delete_session(data: &Path, account: &str, id: &str) -> Result<(), CodexError> {
+    delete_session_for(data, account, None, id)
+}
+
+/// [`delete_session`] of a chat in `folder` (a folder chat), or of a text chat with none
+pub(crate) fn delete_session_for(data: &Path, account: &str, folder: Option<&Path>, id: &str) -> Result<(), CodexError> {
     if !crate::codex::valid_id(id) {
         return Err(CodexError::BadId);
     }
-    let Some(proj_dir) = open_project_dir(data, account)? else {
+    let Some(proj_dir) = open_project_dir_for(data, account, folder)? else {
         return Ok(());
     };
     let prefix = format!("{id}.");
@@ -611,6 +631,12 @@ fn matching_entries(dir: &File, prefix: &str) -> Result<Vec<String>, CodexError>
         }
     }
     Ok(out)
+}
+
+/// The session file of a chat in `folder` for tests
+#[cfg(test)]
+pub(crate) fn test_folder_session_path(data: &Path, account: &str, folder: &Path, id: &str) -> PathBuf {
+    data.join("accounts").join(account).join("projects").join(encode_cwd(folder).unwrap()).join(format!("{id}.jsonl"))
 }
 
 /// Returns the expected path to `<account>/projects/<encoded-cwd>/<id>.jsonl` for tests.

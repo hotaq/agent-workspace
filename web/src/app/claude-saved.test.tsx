@@ -383,3 +383,41 @@ describe("when a send does not work", () => {
     expect(w.pane("a")!.querySelector("[data-sign-in]")).toBeNull();
   });
 });
+
+describe("S17: a new chat in a folder takes Claude", () => {
+  const DIR = "/Users/x/Projects/demo-app";
+  /** A new folder chat (Codex), its model picker open on Claude's models */
+  async function folderChat() {
+    const hub = fakeHub();
+    const host = await mountShell(hub, MAX_PANES, true);
+    const d = dom(host);
+    await hub.resolve("chat_list", undefined, { chats: [], next: null });
+    await hub.resolve("chat_new", undefined, { chat: "f1", folder: DIR });
+    await hub.resolve("chat_folders", undefined, NO_FOLDERS);
+    await click(host.querySelector(".pick-in[aria-haspopup=menu]"));
+    await hub.resolve("claude_status", undefined, "ready");
+    await click(host.querySelector('[role="tab"][data-provider="claude"]'));
+    return { hub, host, ...d };
+  }
+  const haiku = (host: Element) => [...host.querySelectorAll('[role="menuitemradio"]')].find((i) => i.textContent?.includes("Haiku")) ?? null;
+
+  test("Claude is not locked by the folder; the new Claude chat keeps the folder, replaces the empty chat and says what Claude does there", async () => {
+    const { hub, host } = await folderChat();
+    expect(host.querySelector(".eng-note")).toBeNull(); // no "Choose No folder" line
+    await click(haiku(host));
+    expect(hub.calls.filter(([c]) => c === "chat_new").at(-1)).toEqual(["chat_new", { engine: "claude", model: "claude-haiku-5-5", folder: DIR, replace: "f1" }]);
+    await hub.resolve("chat_new", undefined, { chat: "claude-1", folder: DIR });
+    expect(host.querySelector(".folder-row .name")?.textContent).toBe("demo-app");
+    expect(host.querySelector(".blank")?.textContent).toContain(T.folder.emptyFolderClaude("demo-app"));
+    expect(released(hub, "f1")).toBe(1);
+  });
+
+  test("a folder Codex holds: the refusal is said under the chip, the chat stays as it was", async () => {
+    const { hub, host } = await folderChat();
+    await click(haiku(host));
+    await hub.reject("chat_new", undefined, "folder_in_use");
+    expect(host.querySelector(".folder-err")?.textContent).toBe(`demo-app (${DIR}). ${T.folder.inUse("Codex")} ${T.folder.still("demo-app")}`);
+    expect(host.querySelector(".folder-row .name")?.textContent).toBe("demo-app");
+    expect(released(hub, "f1")).toBe(0);
+  });
+});

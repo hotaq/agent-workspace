@@ -921,6 +921,7 @@ fn a_permission_request_keeps_only_path_entries_with_read_or_write_as_asked() {
                 PathAsk { path: "/a/c.txt".into(), access: Access::Read },
                 PathAsk { path: "/a/b.txt".into(), access: Access::Write },
             ],
+            shown: None,
         }
     );
     assert!(kept.lock().unwrap().is_empty(), "nothing is sent before an answer");
@@ -980,7 +981,7 @@ fn a_request_missing_what_it_needs_keeps_it_missing() {
     let (request, ..) = asked(&json!({ "id": 1, "method": "item/fileChange/requestApproval", "params": { "itemId": 3, "reason": [] } }));
     assert_eq!(request, Request::Patch { reason: None, item_id: None });
     let (request, ..) = asked(&json!({ "id": 1, "method": "item/permissions/requestApproval", "params": {} }));
-    assert_eq!(request, Request::Permissions { reason: None, entries: vec![] });
+    assert_eq!(request, Request::Permissions { reason: None, entries: vec![], shown: None });
     let (request, ..) = asked(&json!({ "id": 1, "params": {} }));
     assert_eq!(request, Request::Other);
 }

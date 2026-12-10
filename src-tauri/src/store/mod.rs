@@ -479,7 +479,7 @@ impl ChatIndex {
     fn edit_claude(&self, chat: &str, expect_archived: bool, f: impl FnOnce(&mut Entry) -> bool) -> Result<(), CodexError> {
         let mut found = false;
         self.edit(|all| {
-            let Some(e) = all.iter_mut().find(|e| e.chat == chat && e.engine == EngineId::Claude && e.folder.is_none() && e.archived == expect_archived) else {
+            let Some(e) = all.iter_mut().find(|e| e.chat == chat && e.engine == EngineId::Claude && e.archived == expect_archived) else {
                 return false;
             };
             found = true;

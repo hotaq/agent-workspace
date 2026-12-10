@@ -168,7 +168,7 @@ impl Chats {
                 .get(chat)
                 .ok()
                 .flatten()
-                .is_some_and(|e| e.engine == EngineId::Claude && e.folder.is_none())
+                .is_some_and(|e| e.engine == EngineId::Claude)
     }
 
     /// Reads summaries of saved Claude chats matching `archived` (skipped if unreadable/missing), preferring any custom index title.
@@ -197,6 +197,37 @@ impl Chats {
                 Some(info)
             })
             .collect()
+    }
+
+    /// S17: the saved Claude folder chats matching `archived`, with their folder: only those whose folder passes rule 3
+    /// again as it is (not moved, not a link), each read from its own folder's session directory
+    pub(super) fn claude_folder_rows(&self, archived: bool) -> Vec<FolderChatInfo> {
+        let (Ok(entries), Ok(ws)) = (self.index.all(), self.workspace()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut seen: Vec<PathBuf> = Vec::new();
+        for folder in entries.iter().filter(|e| e.engine == EngineId::Claude && e.archived == archived).filter_map(|e| e.folder.clone()) {
+            if seen.contains(&folder) {
+                continue;
+            }
+            seen.push(folder.clone());
+            if ws.guard().folder(&folder).ok().as_ref() != Some(&folder) {
+                continue;
+            }
+            let Ok(Some(proj_dir)) = storage::open_project_dir_for(self.claude_data(), ACCOUNT, Some(&folder)) else {
+                continue;
+            };
+            for e in entries.iter().filter(|e| e.engine == EngineId::Claude && e.archived == archived && e.folder.as_ref() == Some(&folder)) {
+                if let Ok(mut info) = storage::read_summary_in(&proj_dir, &e.chat) {
+                    if let Some(title) = &e.title {
+                        info.title.clone_from(title);
+                    }
+                    out.push(FolderChatInfo { info, folder: folder.to_string_lossy().into_owned() });
+                }
+            }
+        }
+        out
     }
 
     pub(super) fn new_claude_chat(&self, since: u64, model: Option<&str>) -> Result<NewChat, ErrorPayload> {
@@ -234,6 +265,11 @@ impl Chats {
     /// the one the process gets and the record keeps), no other provider may hold that real path, and the process starts
     /// now: a folder or a profile that is refused leaves no chat.
     pub(super) fn new_claude_folder_chat(&self, folder: &Path, since: u64, model: Option<&str>, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<NewChat, ErrorPayload> {
+        self.new_claude_folder_chat_but(folder, since, model, emit, None)
+    }
+
+    /// [`Chats::new_claude_folder_chat`]; the open chat `but` (the one this replaces) does not count as holding the folder
+    fn new_claude_folder_chat_but(&self, folder: &Path, since: u64, model: Option<&str>, emit: impl Fn(ClosedPayload) + Send + Sync + 'static, but: Option<&str>) -> Result<NewChat, ErrorPayload> {
         let model = protocol::MODELS
             .into_iter()
             .find(|name| Some(*name) == model)
@@ -243,9 +279,13 @@ impl Chats {
             return Err(error("claude_not_ready", "Set up and sign in to Claude first"));
         }
         let real = self.workspace().map_err(fail)?.guard().folder(folder).map_err(|e| fail(CodexError::FolderRefused(e)))?;
+        // a case-sensitive volume (the folder or a parent) is refused by the sandbox at the start; said plainly here first
+        if crate::runtime::folder_case_sensitive(&real) {
+            return Err(ErrorPayload { why: Some("case_sensitive"), path: Some(real.to_string_lossy().into_owned()), ..error("folder_refused", "Claude can't work in a folder on a case-sensitive disk") });
+        }
         // the provider check, the start and the keep are one step under the creation lock (Codex's new folder chat takes it too)
         let _creating = self.folder_create.lock().unwrap_or_else(|e| e.into_inner());
-        self.claude_folder_free(&real)?;
+        self.claude_folder_free(&real, but)?;
         self.index.check_room(&real).map_err(fail)?;
         let engine = self.claude_engine(since).map_err(fail)?;
         let turn = Arc::new(Turns::default());
@@ -270,8 +310,8 @@ impl Chats {
 
     /// One provider holds a real folder (S17): a folder with a chat of Codex, or of a Claude chat not yet saved, is
     /// refused to the other engine. A Claude folder chat may share its folder with other Claude folder chats.
-    pub(super) fn claude_folder_free(&self, real: &Path) -> Result<(), ErrorPayload> {
-        if self.folder_provider(real).map_err(|e| ErrorPayload::from(&e))?.is_some_and(|p| p != EngineId::Claude) {
+    fn claude_folder_free(&self, real: &Path, but: Option<&str>) -> Result<(), ErrorPayload> {
+        if self.folder_provider_but(real, but).map_err(|e| ErrorPayload::from(&e))?.is_some_and(|p| p != EngineId::Claude) {
             return Err(error("folder_in_use", "Another assistant already has chats in this folder"));
         }
         Ok(())
@@ -279,14 +319,63 @@ impl Chats {
 
     /// Who holds `real`: a chat in the record (saved) or an open chat of the app (not yet saved)
     pub(super) fn folder_provider(&self, real: &Path) -> Result<Option<EngineId>, CodexError> {
-        if let Some(e) = self.index.all()?.into_iter().find(|e| e.folder.as_deref() == Some(real)) {
+        self.folder_provider_but(real, None)
+    }
+
+    /// [`Chats::folder_provider`] without the open chat `but`
+    fn folder_provider_but(&self, real: &Path, but: Option<&str>) -> Result<Option<EngineId>, CodexError> {
+        if let Some(e) = self.index.all()?.into_iter().filter(|e| Some(e.chat.as_str()) != but).find(|e| e.folder.as_deref() == Some(real)) {
             return Ok(Some(e.engine));
         }
-        Ok(self.chats.lock().unwrap().values().find_map(|e| match (&e.claude, &e.folder) {
+        Ok(self.chats.lock().unwrap().iter().filter(|(key, _)| Some(key.as_str()) != but).find_map(|(_, e)| match (&e.claude, &e.folder) {
             (Some(s), _) if s.folder() == Some(real) => Some(EngineId::Claude),
             (None, Some((f, _))) if f == real => Some(EngineId::Codex),
             _ => None,
         }))
+    }
+
+    /// S17: the pane's empty chat (a Codex folder chat or a Claude chat, no message, never saved) becomes a new Claude
+    /// chat in `folder`. As [`Chats::replace_empty_claude`]: the new chat is made first (a refused folder leaves the old
+    /// chat as it was), the old one is let go after, and the old one does not count as holding the folder.
+    pub(super) fn replace_empty_with_claude_folder(&self, old: &str, folder: &Path, since: u64, model: Option<&str>, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<NewChat, ErrorPayload> {
+        let lock = self.open_lock(old);
+        let _open = lock.lock().unwrap();
+        let in_chat = |e: ErrorPayload| e.in_chat(old);
+        let entry = self.entry(old).ok_or_else(|| not_open().in_chat(old))?;
+        let not_empty = || in_chat(error("chat_not_empty", "This chat already has messages"));
+        // a Codex folder chat is in the record from the moment it is made (nothing sent yet); a Claude chat is not
+        let recorded = self.index.get(old).map_err(|e| ErrorPayload::from(&e).in_chat(old))?;
+        if entry.turns.load(Ordering::SeqCst) != 0 || entry.turn.saved() || recorded.as_ref().is_some_and(|e| e.engine != EngineId::Codex || e.folder.is_none()) {
+            return Err(not_empty());
+        }
+        let claim = entry.turn.claim_empty().map_err(|e| match e {
+            ClaimError::NotEmpty => not_empty(),
+            ClaimError::Busy => in_chat(ErrorPayload::from(&CodexError::Busy)),
+            ClaimError::Gone => in_chat(not_open()),
+        })?;
+        let made = self.new_claude_folder_chat_but(folder, since, model, emit, Some(old))?;
+        // the old record would keep holding the folder: if it cannot go, the new chat goes and the old one stays as it was
+        if recorded.is_some() {
+            if let Err(e) = self.index.remove(old) {
+                if let Some(Some(session)) = self.entry(&made.chat).map(|n| n.claude.clone()) {
+                    session.close();
+                }
+                self.chats.lock().unwrap().remove(&made.chat);
+                return Err(ErrorPayload::from(&e).in_chat(old));
+            }
+        }
+        claim.retire();
+        match &entry.claude {
+            Some(session) => session.close(),
+            None => {
+                self.release(old);
+                if let Some((conv, _)) = entry.conv.lock().unwrap().take() {
+                    conv.close();
+                }
+            }
+        }
+        self.chats.lock().unwrap().remove(old);
+        Ok(made)
     }
 
     /// S16: an empty Claude chat (no message sent, never saved) becomes a new Codex text chat (`claude`: false) or a
@@ -324,8 +413,15 @@ impl Chats {
     }
 
     /// Opens a saved Claude chat without starting a process (works signed out).
-    pub(super) fn open_claude(&self, chat: &str, since: u64) -> Result<Opened, ErrorPayload> {
-        let in_chat = |e: CodexError| ErrorPayload::from(&e).in_chat(chat);
+    pub(super) fn open_claude(&self, chat: &str, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<Opened, ErrorPayload> {
+        let in_chat = |e: CodexError| {
+            let mut p = ErrorPayload::from(&e).in_chat(chat);
+            if matches!(e, CodexError::FolderRefused(_)) {
+                // a saved folder chat whose folder was moved, replaced by a link or refused now: the screen names it
+                p.path = self.index.get(chat).ok().flatten().and_then(|e| e.folder).map(|f| f.to_string_lossy().into_owned());
+            }
+            p
+        };
         if !codex::valid_id(chat) {
             return Err(in_chat(CodexError::BadId));
         }
@@ -343,7 +439,7 @@ impl Chats {
                     loaded: true,
                     turns: vec![],
                     last_turn: entry.turns.load(Ordering::SeqCst),
-                    folder: None,
+                    folder: session.folder().map(|f| f.to_string_lossy().into_owned()),
                     engine: Some(EngineId::Claude),
                     model: Some(session.model().to_owned()),
                 });
@@ -355,19 +451,21 @@ impl Chats {
                     loaded: false,
                     turns: vec![],
                     last_turn: entry.turns.load(Ordering::SeqCst),
-                    folder: None,
+                    folder: session.folder().map(|f| f.to_string_lossy().into_owned()),
                     engine: Some(EngineId::Claude),
                     model: Some(session.model().to_owned()),
                 });
             }
         }
         let indexed = self.index.get(chat).map_err(in_chat)?;
-        if !indexed
-            .is_some_and(|e| e.engine == EngineId::Claude && e.folder.is_none() && !e.archived)
-        {
+        let Some(indexed) = indexed.filter(|e| e.engine == EngineId::Claude && !e.archived) else {
             return Err(in_chat(CodexError::NotOurs));
+        };
+        let folder = indexed.folder;
+        if let Some(folder) = &folder {
+            self.claude_folder_still(folder).map_err(in_chat)?;
         }
-        let saved = storage::read_session(self.claude_data(), ACCOUNT, chat).map_err(|e| match e {
+        let saved = storage::read_session_for(self.claude_data(), ACCOUNT, folder.as_deref(), chat).map_err(|e| match e {
             CodexError::Protocol("unsupported Claude model") => {
                 error("bad_model", "Unsupported Claude model").in_chat(chat)
             }
@@ -388,9 +486,13 @@ impl Chats {
                 let turn = Arc::new(Turns::default());
                 turn.mark_saved();
                 let session = engine
-                    .open_lazy_session(chat, &saved.model, turn.clone())
+                    .open_lazy_session(chat, &saved.model, folder.as_deref(), turn.clone())
                     .map_err(in_chat)?;
-                map.insert(chat.to_owned(), Entry::new_claude(chat, session, turn));
+                let entry = match &folder {
+                    Some(_) => Entry::new_claude_folder(chat, session, turn, self.claude_approvals_for(chat, emit)),
+                    None => Entry::new_claude(chat, session, turn),
+                };
+                map.insert(chat.to_owned(), entry);
                 0
             }
         };
@@ -399,7 +501,7 @@ impl Chats {
             loaded: false,
             turns: saved.turns,
             last_turn,
-            folder: None,
+            folder: folder.map(|f| f.to_string_lossy().into_owned()),
             engine: Some(EngineId::Claude),
             model: Some(saved.model),
         })
@@ -592,9 +694,9 @@ impl Chats {
         action: ChatCommand,
     ) -> Result<(), CodexError> {
         let expect_archived = action.archived();
-        if !indexed.is_some_and(|e| e.engine == EngineId::Claude && e.folder.is_none() && e.archived == expect_archived) {
+        let Some(indexed) = indexed.filter(|e| e.engine == EngineId::Claude && e.archived == expect_archived) else {
             return Err(CodexError::NotOurs);
-        }
+        };
         let change = entry.as_ref().map(|e| e.turn.change()).transpose()?;
         let close_session = || {
             if let Some(entry) = &entry
@@ -620,8 +722,9 @@ impl Chats {
             ChatCommand::Unarchive => self.index.set_claude_archived(key, false),
             ChatCommand::Delete { .. } => {
                 close_session();
-                // Delete only this chat's session file(s); refuse to drop the index if unlink fails.
-                storage::delete_session(self.claude_data(), ACCOUNT, key)?;
+                // Delete only this chat's session file(s) (a folder chat's are in its folder's directory); refuse to drop
+                // the index if unlink fails, so the folder stays held until they are gone.
+                storage::delete_session_for(self.claude_data(), ACCOUNT, indexed.folder.as_deref(), key)?;
                 self.index.remove(key)?;
                 retire_entry();
                 Ok(())

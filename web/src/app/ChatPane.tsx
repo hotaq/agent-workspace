@@ -14,7 +14,7 @@ import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type Clo
 import { Steps } from "../features/folder/Steps.tsx";
 import { AskCard } from "../features/folder/AskCard.tsx";
 import { ModelPicker } from "../features/model-picker/ModelPicker.tsx";
-import { type ClaudeStatus, claudeModelName, providersFor } from "../features/model-picker/providers.ts";
+import { CLAUDE_MODELS, type ClaudeStatus, claudeModelName, providersFor } from "../features/model-picker/providers.ts";
 import { useModelPick } from "../features/model-picker/modelpick.ts";
 import { CONTEXT, ContextRing, contextOf, type ContextUse } from "../features/chat/ContextRing.tsx";
 import { SUGGESTION, SuggestCard, type Suggestion, type SuggestionEnd } from "../features/memory/SuggestCard.tsx";
@@ -786,18 +786,20 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       setFolderErr(null);
       const before = phaseRef.current;
       setPhase("starting");
-      api.invoke<{ folder: string | null }>("chat_refolder", { folder: path }).then(
+      // S17: a Claude chat moves the same way (Rust lets the empty one go and makes a Claude chat in the folder)
+      const model = claude ? CLAUDE_MODELS.find(([, n]) => n === claudeModel)?.[0] : undefined;
+      api.invoke<{ folder: string | null }>("chat_refolder", { folder: path, ...(model ? { model } : {}) }).then(
         (r) => {
           ++accountCheck.current;
           showFolder(r?.folder ?? null);
           setPhase("ready");
-          if (!r?.folder) checkAccount();
+          if (!r?.folder && !model) checkAccount();
         },
         (e: ErrorPayload) => {
           if (closing.current) return;
-          setFolderErr(path === null ? errorCopy(e?.kind ?? "internal").title : refusedText(path, e));
+          setFolderErr(path === null ? errorCopy(e?.kind ?? "internal").title : refusedText(path, e, model ? "claude" : "codex", folderRef.current));
           setPhase(before);
-          if (before === "ready" && folderRef.current === null) checkAccount();
+          if (before === "ready" && folderRef.current === null && !model) checkAccount();
         },
       ).finally(() => {
         refoldingRef.current = false;
@@ -816,7 +818,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       },
       (e: ErrorPayload) => {
         choosing.current = false;
-        if (!closing.current && !unmounted.current) setFolderErr(e?.path ? refusedText(e.path, e) : errorCopy(e?.kind ?? "internal").title);
+        if (!closing.current && !unmounted.current) setFolderErr(e?.path ? refusedText(e.path, e, "codex", folderRef.current) : errorCopy(e?.kind ?? "internal").title);
       },
     );
   };
@@ -1097,24 +1099,26 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const chooseClaude = async (id: string, name: string) => {
     const swap = claude;
     if (swap && (name === claudeModel || openingRef.current !== undefined || phaseRef.current !== "ready")) return;
-    if (refoldingRef.current || currentRef.current !== null || starting.current || turns.length || folder !== null) return;
+    if (refoldingRef.current || currentRef.current !== null || starting.current || turns.length) return;
     refoldingRef.current = true;
     setRefolding(true);
     hooksRef.current?.onClaudeSetup?.(true);
     setClaudeStartError(null);
     setBackError(null);
+    setFolderErr(null);
     try {
-      await api.invoke("chat_new_claude", swap ? { model: id, swap: true } : { model: id });
+      await api.invoke("chat_new_claude", { model: id, ...(swap ? { swap: true } : {}), ...(folder !== null ? { folder } : {}) });
       if (unmounted.current) return;
       ++accountCheck.current;
       rustTurns.current = lastEnded.current = 0;
       setClaudeModel(name);
-      showFolder(null);
+      showFolder(folder);
       setPhase("ready");
       requestAnimationFrame(() => box.current?.focus());
     } catch (e) {
       const kind = (e as ErrorPayload)?.kind;
-      if (swap) setBackError(errorCopy(kind ?? "internal").title); // the "full" card says "send again", which is not this
+      if (folder !== null && (kind === "folder_refused" || kind === "folder_in_use")) setFolderErr(refusedText(folder, e as ErrorPayload, "claude", folderRef.current));
+      else if (swap) setBackError(errorCopy(kind ?? "internal").title); // the "full" card says "send again", which is not this
       else if (kind === "claude_max_chats") setClaudeStartError("full");
       else setClaudeStartError("failed");
     } finally {
@@ -1285,7 +1289,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             {claudeStartError === "full" && <ClosedCard why="full" />}
             {claudeStartError === "failed" && <p role="alert">{T.claude.startFailed}</p>}
             {backError !== null && <p role="alert">{backError}</p>}
-            {!signIn && claude && (opening === undefined || phase === "ready") && <ClaudeEmpty />}
+            {!signIn && claude && (opening === undefined || phase === "ready") && <ClaudeEmpty folder={folder === null ? null : baseName(folder)} />}
             {!signIn && !claude && (phase === "ready" || working) && (
               <>
                 <h2>{T.emptyTitle}</h2>
@@ -1327,8 +1331,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             </button>
           </div>
         )}
-        {!claude && (folderKnown || (phase === "start_error" && opening === undefined)) && (
-          <FolderChip folder={folder} known={knownFolder} fixed={opening !== undefined || turns.length > 0 || pending !== null} busy={refolding} error={folderErr} onPick={pickFolder} onMemory={onMemory} after={<McpChip list={mcp} />} />
+        {(folderKnown || (phase === "start_error" && opening === undefined)) && (
+          <FolderChip provider={claude ? T.engine.claude : T.engine.codex} folder={folder} known={knownFolder} fixed={opening !== undefined || turns.length > 0 || pending !== null} busy={refolding} error={folderErr} onPick={pickFolder} onMemory={claude ? undefined : onMemory} after={<McpChip list={mcp} />} />
         )}
         <div className={canType ? "box" : "box off"}>
           <label className="sr" htmlFor={`box${uid}`}>{claude || signIn ? T.claude.boxLabel : T.boxLabel}</label>
@@ -1339,7 +1343,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             value={text}
             disabled={!canType}
             aria-describedby={`hint${uid}`}
-            placeholder={halting ? T.placeholder.stopping : signIn ? T.claude.signIn.placeholder : claude ? T.claude.placeholder : asking ? T.ask.placeholder : phase === "start_error" ? (opening !== undefined ? T.placeholder.openFailed : T.placeholder.startFailed) : working ? T.placeholder.working : T.placeholder.ready}
+            placeholder={halting ? T.placeholder.stopping : signIn ? T.claude.signIn.placeholder : claude ? T.claude.placeholder : asking ? T.ask.placeholder(claude ? T.engine.claude : T.engine.codex) : phase === "start_error" ? (opening !== undefined ? T.placeholder.openFailed : T.placeholder.startFailed) : working ? T.placeholder.working : T.placeholder.ready}
             onChange={(e) => setBoxState(edited(boxState.current, e.target.value))}
             onKeyDown={onKeyDown}
           />

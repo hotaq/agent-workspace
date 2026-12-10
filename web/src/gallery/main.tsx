@@ -55,7 +55,7 @@ function Gallery() {
         </Section>
         <Section title="Model picker: the Claude group">
           <div className="g-menus">
-            {(["in", "out", "downloading", "failed", "folder"] as const).map((c) => <Menu key={c} claude={c} />)}
+            {(["in", "out", "downloading", "failed"] as const).map((c) => <Menu key={c} claude={c} />)}
           </div>
         </Section>
       </div>

@@ -255,7 +255,7 @@ pub(crate) fn changes_of(changes: &Value) -> Vec<Change> {
 pub(crate) fn server_request(msg: &Value, reply: Replier) -> (Request, Responder) {
     let p = &msg["params"];
     let request = match msg["method"].as_str() {
-        Some("item/permissions/requestApproval") => Request::Permissions { reason: p["reason"].as_str().map(str::to_owned), entries: permissions_of(&p["permissions"]) },
+        Some("item/permissions/requestApproval") => Request::Permissions { reason: p["reason"].as_str().map(str::to_owned), entries: permissions_of(&p["permissions"]), shown: None },
         Some("item/fileChange/requestApproval") => Request::Patch { reason: p["reason"].as_str().map(str::to_owned), item_id: p["itemId"].as_str().map(str::to_owned) },
         Some("mcpServer/elicitation/request") => Request::Tool {
             server: p["serverName"].as_str().map(str::to_owned),

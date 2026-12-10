@@ -58,6 +58,10 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
     work(move || {
         // S16: an empty Claude chat goes back to Codex, or to another Claude model (a text chat in the same pane)
         if let Some(old) = replace.as_deref() {
+            // S17: the empty chat becomes a Claude chat in a folder (the folder is checked and the old chat let go there)
+            if let (Some(folder), None, Some("claude")) = (folder.as_deref(), last, engine.as_deref()) {
+                return chats.replace_empty_with_claude_folder(old, &PathBuf::from(folder), since, model.as_deref(), closed_emitter(&app));
+            }
             if folder.is_some() || last == Some(true) || engine.as_deref().is_some_and(|e| e != "codex" && e != "claude") {
                 return Err(claude::error("claude_text_only", "Only a text chat can replace an empty Claude chat"));
             }
@@ -182,7 +186,7 @@ pub async fn chat_open<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
                 chats.conversation(&entry, since).map_err(|e| ErrorPayload::from(&e).in_chat(&chat))?;
             }
         }
-        chats.open(&chat, since)
+        chats.open_with(&chat, since, closed_emitter(&app))
     }).await
 }
 

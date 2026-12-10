@@ -9,7 +9,9 @@ import { Chevron, Glyph } from "../../ui/icons.tsx";
 
 export type FolderPick = { path: string } | "choose" | null;
 
-export function FolderChip({ folder, known, fixed, busy, error, onPick, onMemory, after }: {
+export function FolderChip({ folder, known, fixed, busy, error, onPick, onMemory, after, provider = "Codex" }: {
+  /** S17: whose chat it is, for the menu label */
+  provider?: string;
   /** The chat's folder (real path); null: text only */
   folder: string | null;
   /** The folder the menu offers ("last used"): the chat's, or the one it had before No folder */
@@ -100,7 +102,7 @@ export function FolderChip({ folder, known, fixed, busy, error, onPick, onMemory
       {after}
       {open && (
         <div ref={menu} className="menu wide up" role="menu" aria-label={F.menu} onKeyDown={onMenuKey}>
-          <div className="menu-label" aria-hidden="true">{F.menuLabel}</div>
+          <div className="menu-label" aria-hidden="true">{F.menuLabel(provider)}</div>
           {offered !== null && (
             <button className="mi two" type="button" role="menuitemradio" aria-checked={on && folder === offered} tabIndex={-1} onClick={() => pick({ path: offered })}>
               <Glyph name="folder" />

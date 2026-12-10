@@ -45,9 +45,18 @@ impl Chats {
         Approvals::new(chat, self.card_timeout, move |nonce, turn, why| emit(ClosedPayload { chat: key.clone(), turn, nonce: nonce.to_owned(), reason: why.as_str() }))
     }
 
+    /// The cards of Claude folder chat `chat`: as [`Chats::approvals_for`], and an edit of an instruction file (`AGENTS.md`,
+    /// `CLAUDE.md`) is asked every time, never remembered by "Allow for this chat"
+    pub(super) fn claude_approvals_for(&self, chat: &str, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Arc<Approvals> {
+        let key = chat.to_owned();
+        Approvals::new_asking_for_instructions(chat, self.card_timeout, move |nonce, turn, why| emit(ClosedPayload { chat: key.clone(), turn, nonce: nonce.to_owned(), reason: why.as_str() }))
+    }
+
     /// A new folder chat in `folder` (rule 3 first)
     pub(super) fn new_folder_chat(&self, folder: &Path, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<NewChat, ErrorPayload> {
-        // S17: a folder a Claude chat holds is not given to Codex (one provider per real folder)
+        // S17: a folder a Claude chat holds is not given to Codex (one provider per real folder); the check, the start
+        // and the keep are one step under the creation lock Claude's new folder chat takes too
+        let _creating = self.folder_create.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(ws) = self.workspace()
             && let Ok(real) = ws.guard().folder(folder)
             && self.folder_provider(&real).map_err(|e| ErrorPayload::from(&e))?.is_some_and(|p| p != EngineId::Codex)
@@ -72,6 +81,7 @@ impl Chats {
             turn,
             turns: AtomicU64::new(0),
             folder: Some((real.clone(), approvals)),
+            claude_cards: None,
             suggestions: Mutex::default(),
             pick: Mutex::default(),
         });
@@ -213,7 +223,7 @@ impl Chats {
             }
             None => {
                 let approvals = self.approvals_for(chat, emit);
-                let entry = Entry { engine: EngineId::Codex, thread: Mutex::new(chat.to_owned()), conv: Mutex::new(Some((conv, since))), claude: None, claude_loaded: std::sync::atomic::AtomicBool::new(false), turn, turns: AtomicU64::new(0), folder: Some((folder, approvals)), suggestions: Mutex::default(), pick: Mutex::default() };
+                let entry = Entry { engine: EngineId::Codex, thread: Mutex::new(chat.to_owned()), conv: Mutex::new(Some((conv, since))), claude: None, claude_loaded: std::sync::atomic::AtomicBool::new(false), turn, turns: AtomicU64::new(0), folder: Some((folder, approvals)), claude_cards: None, suggestions: Mutex::default(), pick: Mutex::default() };
                 self.restore_pick(chat, &entry);
                 map.insert(chat.to_owned(), Arc::new(entry));
                 0

@@ -100,7 +100,7 @@ fn send_claude_sync(chats: &Chats, chat: &str, text: &str) -> Result<Answer, Err
     let entry = chats.entry(chat).ok_or_else(|| not_open().in_chat(chat))?;
     let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
     let reserved = Chats::reserve(&entry, turn, text);
-    chats.send_claude_with(chat, &entry, since, turn, reserved, text, |_| {})
+    chats.send_claude_with(chat, &entry, since, turn, reserved, text, |_| {}, |_| {})
 }
 
 fn write_session(data: &Path, id: &str, body: &str) -> PathBuf {
@@ -474,7 +474,7 @@ fn quit_mid_answer_saves_interrupted_turn_and_resumes_after_restart() {
             let reserved = Chats::reserve(&entry, turn, "Remember harbor-42");
             c.send_claude_with(&id, &entry, since, turn, reserved, "Remember harbor-42", |_| {
                 let _ = tx.send(());
-            })
+            }, |_| {})
         });
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
         // Quit app mid-answer
@@ -978,6 +978,8 @@ struct FolderSetup {
     folder: PathBuf,
     log: PathBuf,
     spawns: Arc<AtomicUsize>,
+    /// A process start waits for this lock (a test holds it to keep a start in progress)
+    hold: Arc<std::sync::Mutex<()>>,
     _codex: HubFake,
     folder_fake: crate::testkit::FolderFake,
 }
@@ -994,10 +996,12 @@ impl FolderSetup {
         let ws = Workspace::for_tests(&folder_fake.program(), &data);
         let chats = Arc::new(Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)));
         let spawns = Arc::new(AtomicUsize::new(0));
+        let hold = Arc::new(std::sync::Mutex::new(()));
         let spawner: TestSpawnFn = {
-            let (folder, log, spawns) = (folder.clone(), log.clone(), Arc::clone(&spawns));
+            let (folder, log, spawns, hold) = (folder.clone(), log.clone(), Arc::clone(&spawns), Arc::clone(&hold));
             Arc::new(move |_data, _account, model, id, _resume| {
                 spawns.fetch_add(1, Ordering::SeqCst);
+                drop(hold.lock().unwrap());
                 let child = Command::new("/usr/bin/python3")
                     .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-folder.py"))
                     .env("FAKE_CWD", &folder)
@@ -1015,11 +1019,11 @@ impl FolderSetup {
             })
         };
         chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), spawner);
-        Self { data, _clean: clean, chats, folder, log, spawns, _codex: hub, folder_fake }
+        Self { data, _clean: clean, chats, folder, log, spawns, hold, _codex: hub, folder_fake }
     }
 
     fn new_chat(&self) -> Result<NewChat, ErrorPayload> {
-        self.chats.new_claude_folder_chat(&self.folder, self.chats.epoch(), Some("claude-haiku-5-5"))
+        self.chats.new_claude_folder_chat(&self.folder, self.chats.epoch(), Some("claude-haiku-5-5"), |_| {})
     }
 }
 
@@ -1028,7 +1032,7 @@ fn a_claude_folder_chat_starts_in_the_real_folder_is_kept_by_the_app_and_stays_o
     let t = FolderSetup::new("folder-chat", serde_json::json!([]));
     // the folder is given by a path that is not the real one: the chat gets the real one
     let via_dots = t.data.join("project/../project");
-    let made = t.chats.new_claude_folder_chat(&via_dots, t.chats.epoch(), Some("claude-haiku-5-5")).unwrap();
+    let made = t.chats.new_claude_folder_chat(&via_dots, t.chats.epoch(), Some("claude-haiku-5-5"), |_| {}).unwrap();
     assert_eq!(made.folder.as_deref(), Some(t.folder.to_str().unwrap()), "the folder shown is the one the app checked");
     assert_eq!(t.spawns.load(Ordering::SeqCst), 1);
     let entry = t.chats.entry(&made.chat).unwrap();
@@ -1048,7 +1052,7 @@ fn a_claude_folder_chat_starts_in_the_real_folder_is_kept_by_the_app_and_stays_o
 }
 
 #[test]
-fn every_tool_request_of_a_claude_folder_chat_is_refused_with_no_card() {
+fn every_request_that_is_not_a_write_inside_the_folder_is_refused_with_no_card() {
     let (outside, inside) = ("/etc/hosts".to_owned(), "a.txt".to_owned());
     let t = FolderSetup::new("folder-tools", serde_json::json!([["Read", {"file_path": outside}], ["Read", {"file_path": inside}], ["Bash", {"command": "ls"}]]));
     let made = t.new_chat().unwrap();
@@ -1058,6 +1062,101 @@ fn every_tool_request_of_a_claude_folder_chat_is_refused_with_no_card() {
     assert!(answers.iter().all(|a| a["response"]["response"]["behavior"] == "deny"));
     assert_eq!(answers[0]["response"]["response"]["message"], "This path is outside the folder.");
     assert_eq!(answers[2]["response"]["response"]["message"], "This tool is not allowed in a folder chat.");
+}
+
+/// One Claude folder chat turn on a worker thread, with its cards sent to the returned channel
+fn send_folder_turn(t: &FolderSetup, chat: &str, text: &str) -> (std::thread::JoinHandle<Result<Answer, ErrorPayload>>, std::sync::mpsc::Receiver<crate::workspace::approvals::Card>, u64) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (chats, chat, text) = (Arc::clone(&t.chats), chat.to_owned(), text.to_owned());
+    let since = chats.epoch();
+    let entry = chats.entry(&chat).unwrap();
+    let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+    let reserved = Chats::reserve(&entry, turn, &text);
+    let worker = std::thread::spawn(move || chats.send_claude_with(&chat, &entry, since, turn, reserved, &text, |_| {}, |card| drop(tx.send(card.clone()))));
+    (worker, rx, turn)
+}
+
+#[test]
+fn a_write_in_a_claude_folder_chat_asks_the_owner_and_only_an_allow_writes() {
+    use crate::workspace::approvals::{Ask, Decision};
+    let requests = serde_json::json!([
+        ["Write", {"file_path": "once.txt", "content": "1"}, "u1"],
+        ["Write", {"file_path": "no.txt", "content": "2"}, "u2"],
+        ["Write", {"file_path": "AGENTS.md", "content": "3"}, "u3"],
+        ["Write", {"file_path": "AGENTS.md", "content": "4"}, "u4"],
+        ["Write", {"file_path": ".mcp.json", "content": "5"}, "u5"],
+    ]);
+    let t = FolderSetup::new("folder-cards", requests);
+    let made = t.new_chat().unwrap();
+    let entry = t.chats.entry(&made.chat).unwrap();
+    let approvals = entry.approvals().unwrap().clone();
+    let ws = t.chats.workspace().unwrap();
+    let (worker, cards, turn) = send_folder_turn(&t, &made.chat, "go");
+    let mut answer = |decision: Decision, name: &str, access_path: &str| {
+        let card = cards.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!((card.chat.as_str(), card.turn), (made.chat.as_str(), turn));
+        let Ask::Files { paths, .. } = &card.ask else { panic!("{card:?}") };
+        assert_eq!((paths.len(), &paths[0].path), (1, &t.folder.join(access_path)), "{name}");
+        assert!(approvals.answer(&card.nonce, turn, decision, ws.guard()), "{name}");
+    };
+    answer(Decision::Once, "once", "once.txt");
+    answer(Decision::Decline, "no", "no.txt");
+    answer(Decision::Chat, "instructions, for this chat", "AGENTS.md");
+    // an instruction file is asked every time: "Allow for this chat" did not remember it
+    answer(Decision::Once, "instructions again", "AGENTS.md");
+    assert_eq!(worker.join().unwrap().unwrap().text, "folder:go");
+    assert!(cards.try_recv().is_err(), ".mcp.json opened no card");
+    let answers: Vec<serde_json::Value> = std::fs::read_to_string(&t.log).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let behaviors: Vec<&str> = answers.iter().map(|a| a["response"]["response"]["behavior"].as_str().unwrap()).collect();
+    assert_eq!(behaviors, ["allow", "deny", "allow", "allow", "deny"]);
+    assert_eq!(std::fs::read_to_string(t.folder.join("once.txt")).unwrap(), "1");
+    assert!(!t.folder.join("no.txt").exists() && !t.folder.join(".mcp.json").exists());
+    assert_eq!(std::fs::read_to_string(t.folder.join("AGENTS.md")).unwrap(), "4");
+    assert_eq!(approvals.waiting(), 0);
+}
+
+#[test]
+fn a_stop_declines_the_waiting_card_of_a_claude_folder_chat_and_nothing_is_written() {
+    let t = FolderSetup::new("folder-stop", serde_json::json!([["Write", {"file_path": "late.txt", "content": "x"}, "u1"], ["Write", {"file_path": "later.txt", "content": "x"}, "u2"]]));
+    let made = t.new_chat().unwrap();
+    let entry = t.chats.entry(&made.chat).unwrap();
+    let (worker, cards, turn) = send_folder_turn(&t, &made.chat, "go");
+    let card = cards.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(card.turn, turn);
+    t.chats.stop(&entry, Some(turn));
+    assert!(worker.join().unwrap().is_err());
+    assert!(cards.try_recv().is_err(), "no card after the Stop");
+    assert!(!t.folder.join("late.txt").exists() && !t.folder.join("later.txt").exists());
+    assert_eq!(entry.approvals().unwrap().waiting(), 0);
+}
+
+#[test]
+fn a_claude_and_a_codex_chat_made_at_once_in_one_folder_cannot_both_start() {
+    let t = FolderSetup::new("create-race", serde_json::json!([]));
+    let since = t.chats.epoch();
+    let held = t.hold.lock().unwrap(); // the Claude process start waits here, after its check passed
+    let claude = {
+        let (chats, folder) = (Arc::clone(&t.chats), t.folder.clone());
+        std::thread::spawn(move || chats.new_claude_folder_chat(&folder, since, Some("claude-haiku-5-5"), |_| {}))
+    };
+    for _ in 0..500 {
+        if t.spawns.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(t.spawns.load(Ordering::SeqCst), 1, "the Claude start is in progress");
+    let codex = {
+        let (chats, folder) = (Arc::clone(&t.chats), t.folder.clone());
+        std::thread::spawn(move || chats.new_folder_chat(&folder, since, |_| {}))
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!codex.is_finished(), "Codex's check waits for the Claude chat to be kept");
+    drop(held);
+    assert!(claude.join().unwrap().is_ok());
+    assert_eq!(codex.join().unwrap().unwrap_err().kind, "folder_in_use");
+    t.folder_fake.assert_none_running();
+    assert!(t.chats.workspace().unwrap().record().chats().unwrap().is_empty());
 }
 
 #[test]
@@ -1092,11 +1191,11 @@ fn a_claude_folder_chat_does_not_start_when_the_folder_check_or_the_start_fails(
     std::os::unix::fs::symlink(&t.folder, &link).unwrap();
     std::fs::write(t.data.join("file"), "x").unwrap();
     for bad in [t.data.join("data"), t.data.join("home"), t.data.clone(), t.data.join("missing"), t.data.join("file"), link, PathBuf::from("project"), PathBuf::from("/")] {
-        let error = t.chats.new_claude_folder_chat(&bad, since, model).unwrap_err();
+        let error = t.chats.new_claude_folder_chat(&bad, since, model, |_| {}).unwrap_err();
         assert_eq!(error.kind, "folder_refused", "{bad:?}");
     }
     assert_eq!(t.spawns.load(Ordering::SeqCst), 0, "no process for a refused folder");
-    assert_eq!(t.chats.new_claude_folder_chat(&t.folder, since, Some("nope")).unwrap_err().kind, "bad_model");
+    assert_eq!(t.chats.new_claude_folder_chat(&t.folder, since, Some("nope"), |_| {}).unwrap_err().kind, "bad_model");
     t.chats.set_claude_test_status(ClaudeStatus::SignedOut);
     assert_eq!(t.new_chat().unwrap_err().kind, "claude_not_ready");
     assert_eq!(t.spawns.load(Ordering::SeqCst), 0);

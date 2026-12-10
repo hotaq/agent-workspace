@@ -161,6 +161,9 @@ type OnClosed = Box<dyn Fn(&str, u64, Closed) + Send + Sync>;
 pub struct Approvals {
     chat: String,
     timeout: Duration,
+    /// S17 (Claude folder chats): an instruction file is a prompt channel to other agents, so a write of one is asked
+    /// every time and never remembered by "Allow for this chat"
+    ask_instructions: bool,
     state: Mutex<State>,
     /// Told when a card closes without the owner's answer: `(nonce, turn, why)`
     on_closed: OnClosed,
@@ -178,15 +181,31 @@ pub(crate) fn nonce() -> Option<String> {
     Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// An instruction file other agents read (`AGENTS.md`, `CLAUDE.md`, and their local and override forms), compared without
+/// case as macOS compares names
+fn instruction_file(path: &std::path::Path) -> bool {
+    path.file_name().map(|n| n.to_string_lossy().to_lowercase()).is_some_and(|n| ["agents.md", "claude.md", "claude.local.md", "agents.override.md"].contains(&n.as_str()))
+}
+
 fn text(v: &Option<String>) -> Option<String> {
     v.as_deref().map(plain).filter(|s| !s.is_empty())
 }
 
 impl Approvals {
     pub fn new(chat: &str, timeout: Duration, on_closed: impl Fn(&str, u64, Closed) + Send + Sync + 'static) -> Arc<Self> {
+        Self::build(chat, timeout, false, on_closed)
+    }
+
+    /// [`Approvals::new`] for a Claude folder chat: an instruction file is always asked (see `ask_instructions`)
+    pub fn new_asking_for_instructions(chat: &str, timeout: Duration, on_closed: impl Fn(&str, u64, Closed) + Send + Sync + 'static) -> Arc<Self> {
+        Self::build(chat, timeout, true, on_closed)
+    }
+
+    fn build(chat: &str, timeout: Duration, ask_instructions: bool, on_closed: impl Fn(&str, u64, Closed) + Send + Sync + 'static) -> Arc<Self> {
         Arc::new(Self {
             chat: chat.to_owned(),
             timeout,
+            ask_instructions,
             state: Mutex::default(),
             on_closed: Box::new(on_closed),
             #[cfg(test)]
@@ -206,7 +225,7 @@ impl Approvals {
         let (asked, ask) = match request {
             Request::Permissions { reason, entries } => {
                 let (grants, refused) = cx.guard.sort(entries);
-                if grants.is_empty() || grants.iter().all(|g| st.files.contains(g)) {
+                if grants.is_empty() || grants.iter().all(|g| st.files.contains(g) && !self.never_remembered(g)) {
                     responder.answer(Answer::Grant(grants.clone())); // nothing left, or every path allowed for this chat
                     return if grants.is_empty() && !refused.is_empty() { Outcome::Blocked(refused) } else { Outcome::Answered };
                 }
@@ -295,7 +314,7 @@ impl Approvals {
             Asked::Files(grants) => {
                 let still: Vec<Grant> = grants.iter().filter(|g| guard.path(&g.path.to_string_lossy(), g.access).as_ref() == Some(*g)).cloned().collect();
                 if decision == Decision::Chat {
-                    st.files.extend(still.iter().cloned());
+                    st.files.extend(still.iter().filter(|g| !self.never_remembered(g)).cloned());
                 }
                 let granted = if still.is_empty() { Granted::None } else if still.len() < grants.len() { Granted::Part } else { Granted::All };
                 (Answer::Grant(still), granted)
@@ -320,6 +339,11 @@ impl Approvals {
         drop(st);
         pending.responder.answer(result);
         Some(Some(granted))
+    }
+
+    /// True for a write of an instruction file in a chat that never remembers those
+    fn never_remembered(&self, grant: &Grant) -> bool {
+        self.ask_instructions && grant.access == Access::Write && instruction_file(&grant.path)
     }
 
     /// Declines one waiting card (its timer)
@@ -498,6 +522,25 @@ mod tests {
         a.forget();
         std::fs::remove_file(&out).unwrap();
         assert!(matches!(ask(&a, &root, files(6, &[(&out, "write")]), &HashMap::new()).0, Outcome::Card(_)), "forgotten on release");
+    }
+
+    #[test]
+    fn a_claude_folder_chat_asks_for_an_instruction_file_every_time() {
+        let root = Root::new();
+        let a = Approvals::new_asking_for_instructions("chat-1", CARD_TIMEOUT, |_, _, _| {});
+        for name in ["AGENTS.md", "claude.md", "CLAUDE.local.md"] {
+            let f = root.file(name);
+            let (first, _) = ask(&a, &root, files(1, &[(&f, "write")]), &HashMap::new());
+            assert!(a.answer(&card(first).nonce, 1, Decision::Chat, root.guard()));
+            let (again, _) = ask(&a, &root, files(2, &[(&f, "write")]), &HashMap::new());
+            assert!(matches!(again, Outcome::Card(_)), "{name}: allow for this chat does not remember it");
+            a.forget();
+        }
+        // any other file is remembered as before
+        let out = root.file("out.txt");
+        let (first, _) = ask(&a, &root, files(3, &[(&out, "write")]), &HashMap::new());
+        assert!(a.answer(&card(first).nonce, 1, Decision::Chat, root.guard()));
+        assert_eq!(ask(&a, &root, files(4, &[(&out, "write")]), &HashMap::new()).0, Outcome::Answered);
     }
 
     #[test]

@@ -606,9 +606,13 @@ impl ClaudeSession {
                 .ok_or(CodexError::Timeout)?;
             let mut slot = self.live.lock().unwrap();
             let live = slot.as_mut().ok_or(CodexError::Closed)?;
-            let result = live
-                .transport
-                .turn_with_hook(text, timeout, before_send, |event| {
+            // the turn's text and its cards both go to the one `on_event`, never at the same time
+            let on_event = std::cell::RefCell::new(&mut *on_event);
+            let result = live.transport.turn_asking(
+                text,
+                timeout,
+                before_send,
+                |event| {
                     if self.closed.load(Ordering::SeqCst) || self.stopped.load(Ordering::SeqCst) {
                         return;
                     }
@@ -618,12 +622,34 @@ impl ClaudeSession {
                                 item: self.id.clone(),
                                 text,
                             };
-                            on_event(Event::Text(&piece));
+                            (*on_event.borrow_mut())(Event::Text(&piece));
                         }
-                        protocol::Message::Usage(usage) => on_event(Event::Usage(usage)),
+                        protocol::Message::Usage(usage) => (*on_event.borrow_mut())(Event::Usage(usage)),
                         _ => (),
                     }
-                });
+                },
+                // a write of one file in the folder: a card, answered once (a file granted for it is allowed)
+                &mut |tool, path| {
+                    use crate::engine::approval::{Answer, PathAsk, Request, Responder};
+                    use crate::workspace::Access;
+                    if self.closed.load(Ordering::SeqCst) || self.stopped.load(Ordering::SeqCst) {
+                        return None;
+                    }
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let want = path.to_owned();
+                    let responder = Responder::new(move |answer| {
+                        let allowed = matches!(&answer, Answer::Grant(grants) if grants.iter().any(|g| g.path == want && g.access == Access::Write));
+                        let _ = tx.send(allowed);
+                    });
+                    let verb = if tool == "Edit" { "edit" } else { "write" };
+                    let request = Request::Permissions {
+                        reason: Some(format!("Claude wants to {verb} this file.")),
+                        entries: vec![PathAsk { path: path.to_str()?.to_owned(), access: Access::Write }],
+                    };
+                    (*on_event.borrow_mut())(Event::Request { request, responder, this_turn: true });
+                    Some(rx)
+                },
+            );
             let transport_dead = !live.transport.alive();
             if transport_dead {
                 slot.take();
@@ -1427,16 +1453,24 @@ mod tests {
     }
 
     fn ask_folder(session: &Arc<ClaudeSession>, text: &str) -> Result<Vec<String>, CodexError> {
+        ask_folder_with(session, text, &mut |_| {})
+    }
+
+    fn ask_folder_with(session: &Arc<ClaudeSession>, text: &str, on_event: &mut dyn FnMut(Event<'_>)) -> Result<Vec<String>, CodexError> {
         let turn = session.turns.begin(1, Duration::from_secs(10)).unwrap();
-        session.run_with_hooks(&turn, text, |_| Ok(()), || Ok(()), &mut |_| {})
+        session.run_with_hooks(&turn, text, |_| Ok(()), || Ok(()), on_event)
     }
 
     fn answers(log: &Path) -> Vec<serde_json::Value> {
         std::fs::read_to_string(log).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
     }
 
+    fn behaviors(answers: &[serde_json::Value]) -> Vec<&str> {
+        answers.iter().map(|a| a["response"]["response"]["behavior"].as_str().unwrap()).collect()
+    }
+
     #[test]
-    fn a_folder_chat_refuses_every_tool_request_with_no_card_and_answers_in_text() {
+    fn a_folder_chat_refuses_what_is_not_a_write_inside_the_folder_with_no_card() {
         let (engine, folder, log) = folder_engine(
             |f| {
                 serde_json::json!([
@@ -1447,30 +1481,97 @@ mod tests {
                     ["Grep", {"pattern": "x", "path": "/etc"}],
                     ["Glob", {"pattern": "/etc/*"}],
                     ["Bash", {"command": "ls"}],
-                    ["Write", {"file_path": f.join("a.txt"), "content": "x"}],
+                    ["Write", {"file_path": "/etc/hosts", "content": "x"}],
+                    ["Write", {"file_path": f.join(".private/key"), "content": "x"}],
+                    ["Write", {"file_path": f.join(".mcp.json"), "content": "x"}],
+                    ["Edit", {"file_path": f.join(".claude/settings.json"), "content": "x"}],
+                    ["Write", {"file_path": f.join("a.txt"), "content": "x"}, null],
+                    ["Write", {"file_path": f.join("a.txt"), "content": "x", "host": "example.com"}],
                 ])
             },
             vec![],
         );
         let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
         assert_eq!(session.folder(), Some(folder.as_path()));
-        assert_eq!(ask_folder(&session, "hi").unwrap(), ["folder:hi"]);
+        let mut cards = 0;
+        let text = ask_folder_with(&session, "hi", &mut |event| {
+            if let Event::Request { .. } = event {
+                cards += 1;
+            }
+        });
+        assert_eq!(text.unwrap(), ["folder:hi"]);
+        assert_eq!(cards, 0, "none of these opens a card");
         let answers = answers(&log);
-        assert_eq!(answers.len(), 8);
+        assert_eq!(answers.len(), 13);
+        assert!(behaviors(&answers).iter().all(|b| *b == "deny"), "{answers:?}");
         for (n, a) in answers.iter().enumerate() {
             assert_eq!(a["type"], "control_response");
             assert_eq!(a["response"]["subtype"], "success");
             assert_eq!(a["response"]["request_id"], format!("req-{n}"));
-            assert_eq!(a["response"]["response"]["behavior"], "deny", "nothing is allowed in this release: {a}");
         }
         let message = |n: usize| answers[n]["response"]["response"]["message"].as_str().unwrap().to_owned();
-        assert_eq!(message(0), "This needs an approval, which is not available yet.");
-        assert_eq!(message(1), "This place is protected and cannot be read.");
+        assert_eq!(message(0), "This needs an approval, which is not available.");
+        assert_eq!(message(1), "This place is protected and cannot be used.");
         for n in 2..6 {
             assert_eq!(message(n), "This path is outside the folder.", "request {n}");
         }
         assert_eq!(message(6), "This tool is not allowed in a folder chat.");
-        assert_eq!(message(7), "This tool is not allowed in a folder chat.");
+        assert_eq!(message(7), "This path is outside the folder.");
+        for n in 8..11 {
+            assert_eq!(message(n), "This place is protected and cannot be used.", "request {n}");
+        }
+        assert_eq!(message(11), "This request cannot be used.", "no tool_use_id");
+        assert_eq!(message(12), "Network access is not allowed in a folder chat.");
+        assert!(!folder.join("a.txt").exists());
+        session.close();
+        engine.close();
+    }
+
+    #[test]
+    fn a_write_inside_the_folder_waits_for_a_card_and_only_an_allow_for_that_file_lets_it_through() {
+        use crate::engine::approval::{Answer, Request};
+        use crate::workspace::{Access, Grant};
+        let (engine, folder, log) = folder_engine(
+            |f| {
+                serde_json::json!([
+                    ["Write", {"file_path": f.join("yes.txt"), "content": "one"}, "u1"],
+                    ["Edit", {"file_path": f.join("no.txt"), "content": "two"}, "u2"],
+                    ["Write", {"file_path": f.join("other.txt"), "content": "three"}, "u3"],
+                    ["Write", {"file_path": f.join("yes.txt"), "content": "four"}, "u1"],
+                    ["Write", {"file_path": f.join("late.txt"), "content": "five"}, "u5"],
+                ])
+            },
+            vec![],
+        );
+        let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
+        let mut asked: Vec<(PathBuf, String)> = Vec::new();
+        let text = ask_folder_with(&session, "hi", &mut |event| {
+            let Event::Request { request: Request::Permissions { reason, entries }, responder, this_turn } = event else { return };
+            assert!(this_turn);
+            assert_eq!(entries.len(), 1);
+            let path = PathBuf::from(&entries[0].path);
+            assert_eq!(entries[0].access, Access::Write);
+            asked.push((path.clone(), reason.unwrap_or_default()));
+            match asked.len() {
+                1 => responder.answer(Answer::Grant(vec![Grant { path, access: Access::Write }])), // allowed
+                2 => responder.answer(Answer::No),
+                3 => responder.answer(Answer::Grant(vec![Grant { path: folder.join("not-this.txt"), access: Access::Write }])), // another file
+                _ => drop(responder), // no answer ever: a dropped answer is a No
+            }
+        });
+        assert_eq!(text.unwrap(), ["folder:hi"]);
+        // the repeated tool_use_id never opens a second card
+        assert_eq!(asked.len(), 4, "{asked:?}");
+        assert_eq!(asked[0], (folder.join("yes.txt"), "Claude wants to write this file.".to_owned()));
+        assert_eq!(asked[1].1, "Claude wants to edit this file.");
+        let answers = answers(&log);
+        assert_eq!(behaviors(&answers), ["allow", "deny", "deny", "deny", "deny"]);
+        assert_eq!(answers[0]["response"]["response"], serde_json::json!({"behavior": "allow"}), "an allow carries nothing else");
+        assert_eq!(answers[3]["response"]["response"]["message"], "This request was already answered.");
+        assert_eq!(std::fs::read_to_string(folder.join("yes.txt")).unwrap(), "one");
+        for name in ["no.txt", "other.txt", "late.txt"] {
+            assert!(!folder.join(name).exists(), "{name}");
+        }
         session.close();
         engine.close();
     }
@@ -1480,8 +1581,9 @@ mod tests {
         for env in [
             vec![("FAKE_PERMISSION_MODE", "bypassPermissions")],
             vec![("FAKE_PERMISSION_MODE", "acceptEdits")],
-            vec![("FAKE_TOOLS", r#"["Read","Glob","Grep","Bash"]"#)],
-            vec![("FAKE_TOOLS", r#"["Read","Glob"]"#)],
+            vec![("FAKE_TOOLS", r#"["Read","Edit","Write","Glob","Grep","Bash"]"#)],
+            vec![("FAKE_TOOLS", r#"["Read","Glob","Grep"]"#)],
+            vec![("FAKE_TOOLS", r#"["Read","Edit","Glob","Grep"]"#)],
             vec![("FAKE_TOOLS", "[]")],
         ] {
             let (engine, folder, _log) = folder_engine(|_| serde_json::json!([]), env.clone());

@@ -1092,18 +1092,21 @@ fn a_write_in_a_claude_folder_chat_asks_the_owner_and_only_an_allow_writes() {
     let approvals = entry.approvals().unwrap().clone();
     let ws = t.chats.workspace().unwrap();
     let (worker, cards, turn) = send_folder_turn(&t, &made.chat, "go");
-    let mut answer = |decision: Decision, name: &str, access_path: &str| {
+    let mut answer = |decision: Decision, name: &str, access_path: &str, content: &str| {
         let card = cards.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!((card.chat.as_str(), card.turn), (made.chat.as_str(), turn));
-        let Ask::Files { paths, .. } = &card.ask else { panic!("{card:?}") };
+        let Ask::Files { paths, shown, always, .. } = &card.ask else { panic!("{card:?}") };
         assert_eq!((paths.len(), &paths[0].path), (1, &t.folder.join(access_path)), "{name}");
+        // the card shows the text the judge checked, and says when the file is asked about every time
+        assert_eq!(shown.as_ref().map(|s| s.new.text.as_str()), Some(content), "{name}");
+        assert_eq!(*always, (access_path == "AGENTS.md").then_some("agents"), "{name}");
         assert!(approvals.answer(&card.nonce, turn, decision, ws.guard()), "{name}");
     };
-    answer(Decision::Once, "once", "once.txt");
-    answer(Decision::Decline, "no", "no.txt");
-    answer(Decision::Chat, "instructions, for this chat", "AGENTS.md");
+    answer(Decision::Once, "once", "once.txt", "1");
+    answer(Decision::Decline, "no", "no.txt", "2");
+    answer(Decision::Chat, "instructions, for this chat", "AGENTS.md", "3");
     // an instruction file is asked every time: "Allow for this chat" did not remember it
-    answer(Decision::Once, "instructions again", "AGENTS.md");
+    answer(Decision::Once, "instructions again", "AGENTS.md", "4");
     assert_eq!(worker.join().unwrap().unwrap().text, "folder:go");
     assert!(cards.try_recv().is_err(), ".mcp.json opened no card");
     let answers: Vec<serde_json::Value> = std::fs::read_to_string(&t.log).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
@@ -1223,3 +1226,75 @@ fn a_claude_folder_chat_is_refused_when_the_folder_changes_before_a_send() {
     assert!(t.chats.index.get(&made.chat).unwrap().is_none(), "nothing is recorded for a chat that was refused");
 }
 
+
+// ---- S17 PR 6: saved Claude folder chats ----
+
+/// A saved session of a chat in `folder` (the folder's own project directory)
+fn write_folder_session(t: &FolderSetup, id: &str, first: &str) -> PathBuf {
+    let path = storage::test_folder_session_path(&t.data, "default", &t.folder, id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for dir in path.ancestors().skip(1).take_while(|d| *d != t.data) {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::fs::write(
+        &path,
+        format!(
+            "{{\"type\":\"user\",\"timestamp\":\"2026-12-07T10:00:00Z\",\"message\":{{\"role\":\"user\",\"content\":\"{first}\"}}}}\n\
+             {{\"type\":\"assistant\",\"timestamp\":\"2026-12-07T10:00:01Z\",\"message\":{{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{{\"type\":\"text\",\"text\":\"OK\"}}]}}}}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    path
+}
+
+#[test]
+fn a_saved_claude_folder_chat_is_listed_reopens_without_a_process_and_delete_removes_its_session_and_frees_the_folder() {
+    let t = FolderSetup::new("folder-saved", serde_json::json!([]));
+    let since = t.chats.epoch();
+    let id = "77777777-7777-4777-8777-777777777777";
+    t.chats.index.put(crate::store::Entry::claude_folder(id, &t.folder)).unwrap();
+    let session = write_folder_session(&t, id, "Saved folder chat");
+    // listed with its folder, under the folder rows and not as a text chat
+    let rows = t.chats.folder_list_filtered(since, Duration::from_secs(5), false).unwrap();
+    let row = rows.chats.iter().find(|c| c.info.chat == id).expect("the saved Claude folder chat is listed");
+    assert_eq!((row.info.engine, row.info.title.as_str(), row.folder.as_str()), (EngineId::Claude, "Saved folder chat", t.folder.to_str().unwrap()));
+    assert!(t.chats.list(None, since).unwrap().chats.iter().all(|c| c.chat != id));
+    assert!(t.chats.folder_list_filtered(since, Duration::from_secs(5), true).unwrap().chats.iter().all(|c| c.info.chat != id));
+    // reopened with its folder and its history; no process starts and Codex holds no record
+    let opened = t.chats.open(id, since).unwrap();
+    assert_eq!((opened.folder.as_deref(), opened.engine, opened.turns.len()), (Some(t.folder.to_str().unwrap()), Some(EngineId::Claude), 1));
+    assert_eq!(t.spawns.load(Ordering::SeqCst), 0);
+    // the folder is held by Claude: Codex is refused
+    assert_eq!(t.chats.new_folder_chat(&t.folder, since, |_| {}).unwrap_err().kind, "folder_in_use");
+    // archive moves it to the archived list and back; the session file stays
+    t.chats.manage(id, since, ChatCommand::Archive).unwrap();
+    assert!(session.exists());
+    assert!(t.chats.folder_list_filtered(since, Duration::from_secs(5), false).unwrap().chats.iter().all(|c| c.info.chat != id));
+    assert!(t.chats.folder_list_filtered(since, Duration::from_secs(5), true).unwrap().chats.iter().any(|c| c.info.chat == id));
+    assert_eq!(t.chats.new_folder_chat(&t.folder, since, |_| {}).unwrap_err().kind, "folder_in_use", "an archived chat still holds the folder");
+    t.chats.manage(id, since, ChatCommand::Unarchive).unwrap();
+    // delete removes the session file and the index row, so the folder is free for Codex
+    t.chats.manage(id, since, ChatCommand::Delete { archived: false }).unwrap();
+    assert!(!session.exists());
+    assert!(t.chats.index.get(id).unwrap().is_none());
+    assert!(t.chats.folder_list_filtered(since, Duration::from_secs(5), false).unwrap().chats.iter().all(|c| c.info.chat != id));
+    assert!(t.chats.new_folder_chat(&t.folder, since, |_| {}).is_ok(), "Codex can use the folder after the last Claude chat is deleted");
+}
+
+#[test]
+fn a_saved_claude_folder_chat_in_a_folder_that_is_now_a_link_is_not_listed_and_does_not_open() {
+    let t = FolderSetup::new("folder-saved-moved", serde_json::json!([]));
+    let since = t.chats.epoch();
+    let id = "88888888-8888-4888-8888-888888888888";
+    t.chats.index.put(crate::store::Entry::claude_folder(id, &t.folder)).unwrap();
+    write_folder_session(&t, id, "Saved folder chat");
+    let other = t.data.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::remove_dir_all(&t.folder).unwrap();
+    std::os::unix::fs::symlink(&other, &t.folder).unwrap();
+    assert!(t.chats.folder_list_filtered(since, Duration::from_secs(5), false).unwrap().chats.iter().all(|c| c.info.chat != id));
+    let refused = t.chats.open(id, since).unwrap_err();
+    assert_eq!((refused.kind, refused.path.as_deref()), ("folder_refused", Some(t.folder.to_str().unwrap())));
+    assert_eq!(t.spawns.load(Ordering::SeqCst), 0);
+}

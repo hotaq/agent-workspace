@@ -47,11 +47,20 @@ pub struct Change {
     pub diff: Option<String>,
 }
 
+/// What a Claude Write or Edit will put in its file, exactly as the judge checked it (`old` is none for a Write)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    pub old: Option<String>,
+    pub new: String,
+    /// An Edit that replaces every place the old text appears
+    pub all: bool,
+}
+
 /// A request of a folder chat's turn that the owner may answer
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     /// A scoped permission request: exact files, each read or write
-    Permissions { reason: Option<String>, entries: Vec<PathAsk> },
+    Permissions { reason: Option<String>, entries: Vec<PathAsk>, shown: Option<Shown> },
     /// An apply_patch approval; the changes are those of the file-change item with this id
     Patch { reason: Option<String>, item_id: Option<String> },
     /// One MCP tool call, with its raw arguments as text

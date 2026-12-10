@@ -13,9 +13,25 @@ use std::time::{Duration, Instant};
 
 pub(super) type Group = Arc<Mutex<Option<libc::pid_t>>>;
 
-/// Shows the owner a card for `tool` writing `path`; the receiver gets the answer (`true`: allowed). `None`: no card can
-/// be shown, so the request is refused. The receiver closing without an answer is a refusal.
-pub(super) type Asker<'a> = &'a mut dyn FnMut(&str, &std::path::Path) -> Option<Receiver<bool>>;
+/// Shows the owner a card for `tool` writing `path`, with what it will put in the file; the receiver gets the answer
+/// (`true`: allowed). `None`: no card can be shown, so the request is refused. The receiver closing without an answer is a
+/// refusal.
+pub(super) type Asker<'a> = &'a mut dyn FnMut(&str, &std::path::Path, crate::engine::approval::Shown) -> Option<Receiver<bool>>;
+
+/// What a Write or Edit will put in its file, from the very input the judge checked; `None` when the input does not say
+/// it in text (then there is nothing to show, so nothing is asked)
+fn shown_of(tool: &str, input: &serde_json::Value) -> Option<crate::engine::approval::Shown> {
+    let text = |key: &str| input.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+    match tool {
+        "Write" => Some(crate::engine::approval::Shown { old: None, new: text("content")?, all: false }),
+        "Edit" => Some(crate::engine::approval::Shown {
+            old: Some(text("old_string")?),
+            new: text("new_string")?,
+            all: input.get("replace_all").and_then(|v| v.as_bool()).unwrap_or(false),
+        }),
+        _ => None,
+    }
+}
 
 /// The longest a card may hold a turn (the card's own timer is 300 s): a safety net, never the normal end of a wait
 const ASK_LIMIT: Duration = Duration::from_secs(900);
@@ -226,7 +242,7 @@ impl Transport {
         before_send: impl FnOnce() -> Result<(), CodexError>,
         on_event: impl FnMut(Message),
     ) -> Result<String, CodexError> {
-        self.turn_asking(prompt, timeout, before_send, on_event, &mut |_, _| None)
+        self.turn_asking(prompt, timeout, before_send, on_event, &mut |_, _, _| None)
     }
     /// [`Transport::turn_with_hook`] for a folder chat whose writes ask the owner through `ask`. While a card waits, the
     /// turn's own clock stands still (the card has its own timer), and a Stop ends the wait.
@@ -448,7 +464,10 @@ impl Transport {
             Verdict::Deny(reason) => return denied(reason),
             Verdict::Ask(path) => path,
         };
-        let Some(answer) = ask(tool, &path) else {
+        let Some(shown) = shown_of(tool, input) else {
+            return denied("This request does not say what it writes.");
+        };
+        let Some(answer) = ask(tool, &path, shown) else {
             return denied("No approval can be shown now.");
         };
         let began = Instant::now();

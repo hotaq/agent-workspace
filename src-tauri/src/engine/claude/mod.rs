@@ -222,10 +222,12 @@ impl ClaudeEngine {
 
     /// Creates a handle for an already-saved Claude chat WITHOUT starting a process.
     /// The process starts with `--resume <id>` on its first send.
+    /// A saved folder chat has `folder` (its real folder, checked by the caller).
     pub(crate) fn open_lazy_session(
         &self,
         id: &str,
         model: &str,
+        folder: Option<&Path>,
         turns: Arc<Turns>,
     ) -> Result<Arc<ClaudeSession>, CodexError> {
         if !self.alive() {
@@ -242,7 +244,7 @@ impl ClaudeEngine {
             turns,
             Arc::clone(&self.pool),
             true,
-            None,
+            folder.map(Path::to_owned),
         );
         self.pool.register(&session);
         Ok(session)
@@ -629,7 +631,7 @@ impl ClaudeSession {
                     }
                 },
                 // a write of one file in the folder: a card, answered once (a file granted for it is allowed)
-                &mut |tool, path| {
+                &mut |tool, path, shown| {
                     use crate::engine::approval::{Answer, PathAsk, Request, Responder};
                     use crate::workspace::Access;
                     if self.closed.load(Ordering::SeqCst) || self.stopped.load(Ordering::SeqCst) {
@@ -645,6 +647,7 @@ impl ClaudeSession {
                     let request = Request::Permissions {
                         reason: Some(format!("Claude wants to {verb} this file.")),
                         entries: vec![PathAsk { path: path.to_str()?.to_owned(), access: Access::Write }],
+                        shown: Some(shown),
                     };
                     (*on_event.borrow_mut())(Event::Request { request, responder, this_turn: true });
                     Some(rx)
@@ -1535,7 +1538,7 @@ mod tests {
             |f| {
                 serde_json::json!([
                     ["Write", {"file_path": f.join("yes.txt"), "content": "one"}, "u1"],
-                    ["Edit", {"file_path": f.join("no.txt"), "content": "two"}, "u2"],
+                    ["Edit", {"file_path": f.join("no.txt"), "old_string": "was", "new_string": "two", "replace_all": true}, "u2"],
                     ["Write", {"file_path": f.join("other.txt"), "content": "three"}, "u3"],
                     ["Write", {"file_path": f.join("yes.txt"), "content": "four"}, "u1"],
                     ["Write", {"file_path": f.join("late.txt"), "content": "five"}, "u5"],
@@ -1545,12 +1548,16 @@ mod tests {
         );
         let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
         let mut asked: Vec<(PathBuf, String)> = Vec::new();
+        let mut seen: Vec<(Option<String>, String, bool)> = Vec::new();
         let text = ask_folder_with(&session, "hi", &mut |event| {
-            let Event::Request { request: Request::Permissions { reason, entries }, responder, this_turn } = event else { return };
+            let Event::Request { request: Request::Permissions { reason, entries, shown }, responder, this_turn } = event else { return };
             assert!(this_turn);
             assert_eq!(entries.len(), 1);
             let path = PathBuf::from(&entries[0].path);
             assert_eq!(entries[0].access, Access::Write);
+            // the card carries the text the judge checked
+            let shown = shown.expect("a card says what is written");
+            seen.push((shown.old, shown.new, shown.all));
             asked.push((path.clone(), reason.unwrap_or_default()));
             match asked.len() {
                 1 => responder.answer(Answer::Grant(vec![Grant { path, access: Access::Write }])), // allowed
@@ -1564,6 +1571,7 @@ mod tests {
         assert_eq!(asked.len(), 4, "{asked:?}");
         assert_eq!(asked[0], (folder.join("yes.txt"), "Claude wants to write this file.".to_owned()));
         assert_eq!(asked[1].1, "Claude wants to edit this file.");
+        assert_eq!((&seen[0], &seen[1]), (&(None, "one".to_owned(), false), &(Some("was".to_owned()), "two".to_owned(), true)));
         let answers = answers(&log);
         assert_eq!(behaviors(&answers), ["allow", "deny", "deny", "deny", "deny"]);
         assert_eq!(answers[0]["response"]["response"], serde_json::json!({"behavior": "allow"}), "an allow carries nothing else");

@@ -168,7 +168,7 @@ impl Chats {
                 .get(chat)
                 .ok()
                 .flatten()
-                .is_some_and(|e| e.engine == EngineId::Claude && e.folder.is_none())
+                .is_some_and(|e| e.engine == EngineId::Claude)
     }
 
     /// Reads summaries of saved Claude chats matching `archived` (skipped if unreadable/missing), preferring any custom index title.
@@ -197,6 +197,37 @@ impl Chats {
                 Some(info)
             })
             .collect()
+    }
+
+    /// S17: the saved Claude folder chats matching `archived`, with their folder: only those whose folder passes rule 3
+    /// again as it is (not moved, not a link), each read from its own folder's session directory
+    pub(super) fn claude_folder_rows(&self, archived: bool) -> Vec<FolderChatInfo> {
+        let (Ok(entries), Ok(ws)) = (self.index.all(), self.workspace()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut seen: Vec<PathBuf> = Vec::new();
+        for folder in entries.iter().filter(|e| e.engine == EngineId::Claude && e.archived == archived).filter_map(|e| e.folder.clone()) {
+            if seen.contains(&folder) {
+                continue;
+            }
+            seen.push(folder.clone());
+            if ws.guard().folder(&folder).ok().as_ref() != Some(&folder) {
+                continue;
+            }
+            let Ok(Some(proj_dir)) = storage::open_project_dir_for(self.claude_data(), ACCOUNT, Some(&folder)) else {
+                continue;
+            };
+            for e in entries.iter().filter(|e| e.engine == EngineId::Claude && e.archived == archived && e.folder.as_ref() == Some(&folder)) {
+                if let Ok(mut info) = storage::read_summary_in(&proj_dir, &e.chat) {
+                    if let Some(title) = &e.title {
+                        info.title.clone_from(title);
+                    }
+                    out.push(FolderChatInfo { info, folder: folder.to_string_lossy().into_owned() });
+                }
+            }
+        }
+        out
     }
 
     pub(super) fn new_claude_chat(&self, since: u64, model: Option<&str>) -> Result<NewChat, ErrorPayload> {
@@ -324,8 +355,15 @@ impl Chats {
     }
 
     /// Opens a saved Claude chat without starting a process (works signed out).
-    pub(super) fn open_claude(&self, chat: &str, since: u64) -> Result<Opened, ErrorPayload> {
-        let in_chat = |e: CodexError| ErrorPayload::from(&e).in_chat(chat);
+    pub(super) fn open_claude(&self, chat: &str, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<Opened, ErrorPayload> {
+        let in_chat = |e: CodexError| {
+            let mut p = ErrorPayload::from(&e).in_chat(chat);
+            if matches!(e, CodexError::FolderRefused(_)) {
+                // a saved folder chat whose folder was moved, replaced by a link or refused now: the screen names it
+                p.path = self.index.get(chat).ok().flatten().and_then(|e| e.folder).map(|f| f.to_string_lossy().into_owned());
+            }
+            p
+        };
         if !codex::valid_id(chat) {
             return Err(in_chat(CodexError::BadId));
         }
@@ -343,7 +381,7 @@ impl Chats {
                     loaded: true,
                     turns: vec![],
                     last_turn: entry.turns.load(Ordering::SeqCst),
-                    folder: None,
+                    folder: session.folder().map(|f| f.to_string_lossy().into_owned()),
                     engine: Some(EngineId::Claude),
                     model: Some(session.model().to_owned()),
                 });
@@ -355,19 +393,21 @@ impl Chats {
                     loaded: false,
                     turns: vec![],
                     last_turn: entry.turns.load(Ordering::SeqCst),
-                    folder: None,
+                    folder: session.folder().map(|f| f.to_string_lossy().into_owned()),
                     engine: Some(EngineId::Claude),
                     model: Some(session.model().to_owned()),
                 });
             }
         }
         let indexed = self.index.get(chat).map_err(in_chat)?;
-        if !indexed
-            .is_some_and(|e| e.engine == EngineId::Claude && e.folder.is_none() && !e.archived)
-        {
+        let Some(indexed) = indexed.filter(|e| e.engine == EngineId::Claude && !e.archived) else {
             return Err(in_chat(CodexError::NotOurs));
+        };
+        let folder = indexed.folder;
+        if let Some(folder) = &folder {
+            self.claude_folder_still(folder).map_err(in_chat)?;
         }
-        let saved = storage::read_session(self.claude_data(), ACCOUNT, chat).map_err(|e| match e {
+        let saved = storage::read_session_for(self.claude_data(), ACCOUNT, folder.as_deref(), chat).map_err(|e| match e {
             CodexError::Protocol("unsupported Claude model") => {
                 error("bad_model", "Unsupported Claude model").in_chat(chat)
             }
@@ -388,9 +428,13 @@ impl Chats {
                 let turn = Arc::new(Turns::default());
                 turn.mark_saved();
                 let session = engine
-                    .open_lazy_session(chat, &saved.model, turn.clone())
+                    .open_lazy_session(chat, &saved.model, folder.as_deref(), turn.clone())
                     .map_err(in_chat)?;
-                map.insert(chat.to_owned(), Entry::new_claude(chat, session, turn));
+                let entry = match &folder {
+                    Some(_) => Entry::new_claude_folder(chat, session, turn, self.claude_approvals_for(chat, emit)),
+                    None => Entry::new_claude(chat, session, turn),
+                };
+                map.insert(chat.to_owned(), entry);
                 0
             }
         };
@@ -399,7 +443,7 @@ impl Chats {
             loaded: false,
             turns: saved.turns,
             last_turn,
-            folder: None,
+            folder: folder.map(|f| f.to_string_lossy().into_owned()),
             engine: Some(EngineId::Claude),
             model: Some(saved.model),
         })
@@ -592,9 +636,9 @@ impl Chats {
         action: ChatCommand,
     ) -> Result<(), CodexError> {
         let expect_archived = action.archived();
-        if !indexed.is_some_and(|e| e.engine == EngineId::Claude && e.folder.is_none() && e.archived == expect_archived) {
+        let Some(indexed) = indexed.filter(|e| e.engine == EngineId::Claude && e.archived == expect_archived) else {
             return Err(CodexError::NotOurs);
-        }
+        };
         let change = entry.as_ref().map(|e| e.turn.change()).transpose()?;
         let close_session = || {
             if let Some(entry) = &entry
@@ -620,8 +664,9 @@ impl Chats {
             ChatCommand::Unarchive => self.index.set_claude_archived(key, false),
             ChatCommand::Delete { .. } => {
                 close_session();
-                // Delete only this chat's session file(s); refuse to drop the index if unlink fails.
-                storage::delete_session(self.claude_data(), ACCOUNT, key)?;
+                // Delete only this chat's session file(s) (a folder chat's are in its folder's directory); refuse to drop
+                // the index if unlink fails, so the folder stays held until they are gone.
+                storage::delete_session_for(self.claude_data(), ACCOUNT, indexed.folder.as_deref(), key)?;
                 self.index.remove(key)?;
                 retire_entry();
                 Ok(())

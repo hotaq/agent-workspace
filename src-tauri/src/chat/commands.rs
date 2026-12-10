@@ -182,7 +182,7 @@ pub async fn chat_open<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
                 chats.conversation(&entry, since).map_err(|e| ErrorPayload::from(&e).in_chat(&chat))?;
             }
         }
-        chats.open(&chat, since)
+        chats.open_with(&chat, since, closed_emitter(&app))
     }).await
 }
 

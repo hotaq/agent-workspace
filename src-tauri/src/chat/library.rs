@@ -111,7 +111,23 @@ impl Chats {
         self.folder_list_filtered(since, budget, false)
     }
 
+    /// Codex's saved folder chats and Claude's (S17), newest first. Claude's are read from disk, so they are listed
+    /// even when Codex cannot be asked (the list is then partial).
     pub(super) fn folder_list_filtered(self: &Arc<Self>, since: u64, budget: Duration, archived: bool) -> Result<FolderList, ErrorPayload> {
+        let claude = self.claude_folder_rows(archived);
+        let mut list = match self.codex_folder_list(since, budget, archived) {
+            Ok(list) => list,
+            Err(_) if !claude.is_empty() => FolderList { chats: vec![], partial: true },
+            Err(e) => return Err(e),
+        };
+        if !claude.is_empty() {
+            list.chats.extend(claude);
+            list.chats.sort_by_key(|c| std::cmp::Reverse(c.info.updated_at));
+        }
+        Ok(list)
+    }
+
+    fn codex_folder_list(self: &Arc<Self>, since: u64, budget: Duration, archived: bool) -> Result<FolderList, ErrorPayload> {
         let until = Instant::now() + budget;
         let err = |e: CodexError| ErrorPayload::from(&e);
         let ws = self.workspace().map_err(err)?;
@@ -285,7 +301,7 @@ impl Chats {
             .get(&key)
             .ok()
             .flatten()
-            .filter(|e| e.engine == EngineId::Claude && e.folder.is_none());
+            .filter(|e| e.engine == EngineId::Claude);
         if entry.as_ref().is_some_and(|e| e.engine == EngineId::Claude) || indexed_claude.is_some() {
             return self.manage_claude(&key, entry, indexed_claude, action);
         }
@@ -444,10 +460,16 @@ impl Chats {
 
     /// Opens a saved chat. One thread is opened by one command at a time (also through the id of a chat it stands
     /// in for); a second one waits and then finds it open.
+    #[cfg(test)]
     pub(super) fn open(&self, chat: &str, since: u64) -> Result<Opened, ErrorPayload> {
+        self.open_with(chat, since, |_| {})
+    }
+
+    /// [`Chats::open`]; `emit` tells the screen when a saved Claude folder chat's card closes
+    pub(super) fn open_with(&self, chat: &str, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<Opened, ErrorPayload> {
         let key = self.key_of(chat);
         if self.is_claude_chat(&key) {
-            return self.open_claude(&key, since);
+            return self.open_claude(&key, since, emit);
         }
         let loaded = |entry: &Entry| Opened { chat: key.clone(), loaded: true, turns: vec![], last_turn: entry.turns.load(Ordering::SeqCst), folder: None, engine: None, model: None };
         let open_in = |entry: &Entry| entry.live_since(since).map_err(|e| ErrorPayload::from(&e).in_chat(&key)).map(|c| c.is_some());

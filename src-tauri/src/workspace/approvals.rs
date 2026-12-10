@@ -41,12 +41,78 @@ pub enum Decision {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Ask {
-    /// Exact files, each read or write, for this turn
-    Files { reason: Option<String>, paths: Vec<Grant> },
+    /// Exact files, each read or write, for this turn. A Claude write also shows what it puts in the file.
+    Files {
+        reason: Option<String>,
+        paths: Vec<Grant>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        shown: Option<Shows>,
+        /// A Claude chat asks about this file every time ("Allow for this chat" is not offered): `agents` for a file other
+        /// agents read as instructions, `runs` for one that runs on its own
+        #[serde(skip_serializing_if = "Option::is_none")]
+        always: Option<&'static str>,
+    },
     /// apply_patch on files outside the folder, with the diff Codex will write
     Patch { reason: Option<String>, paths: Vec<PathBuf>, diff: String },
     /// One MCP tool call
     Mcp { server: String, tool: String, arguments: String },
+}
+
+/// One text of a Claude write, for a card: plain text, cut at [`SHOWN_LINES`] lines or [`SHOWN_BYTES`] bytes, whichever comes
+/// first. What the cut left out is counted, so the screen says so (never cut silently).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Part {
+    pub text: String,
+    /// The lines and bytes of the whole text, as written
+    pub lines: usize,
+    pub bytes: usize,
+    /// The lines and bytes left out (0: nothing was cut)
+    #[serde(rename = "cutLines")]
+    pub cut_lines: usize,
+    #[serde(rename = "cutBytes")]
+    pub cut_bytes: usize,
+}
+
+/// What a Claude write puts in its file, for a card
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Shows {
+    /// The text an Edit takes out (none for a Write)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old: Option<Part>,
+    pub new: Part,
+    /// An Edit that replaces every place the old text appears
+    pub all: bool,
+}
+
+const SHOWN_LINES: usize = 200;
+const SHOWN_BYTES: usize = 16 * 1024;
+
+impl Part {
+    fn of(text: &str) -> Self {
+        let mut end = 0;
+        for (n, line) in text.split_inclusive('\n').enumerate() {
+            if n >= SHOWN_LINES {
+                break;
+            }
+            if end + line.len() > SHOWN_BYTES {
+                let mut at = SHOWN_BYTES - end;
+                while !line.is_char_boundary(at) {
+                    at -= 1;
+                }
+                end += at;
+                break;
+            }
+            end += line.len();
+        }
+        let (lines, bytes) = (text.lines().count(), text.len());
+        Self { text: plain(&text[..end]), lines, bytes, cut_lines: lines - text[..end].lines().count(), cut_bytes: bytes - end }
+    }
+}
+
+impl Shows {
+    fn of(shown: &crate::engine::approval::Shown) -> Self {
+        Self { old: shown.old.as_deref().map(Part::of), new: Part::of(&shown.new), all: shown.all }
+    }
 }
 
 /// A card for the screen (`chat://approval`)
@@ -228,13 +294,13 @@ impl Approvals {
             return Outcome::Answered;
         }
         let (asked, ask) = match request {
-            Request::Permissions { reason, entries } => {
+            Request::Permissions { reason, entries, shown } => {
                 let (grants, refused) = cx.guard.sort(entries);
                 if grants.is_empty() || grants.iter().all(|g| st.files.contains(g) && !self.never_remembered(g)) {
                     responder.answer(Answer::Grant(grants.clone())); // nothing left, or every path allowed for this chat
                     return if grants.is_empty() && !refused.is_empty() { Outcome::Blocked(refused) } else { Outcome::Answered };
                 }
-                (Asked::Files(grants.clone()), Ask::Files { reason: text(reason), paths: grants })
+                (Asked::Files(grants.clone()), Ask::Files { reason: text(reason), always: self.always(&grants), paths: grants, shown: shown.as_ref().map(Shows::of) })
             }
             Request::Patch { reason, item_id } => {
                 let changes = item_id.as_deref().and_then(|i| cx.items.get(i));
@@ -344,6 +410,14 @@ impl Approvals {
         drop(st);
         pending.responder.answer(result);
         Some(Some(granted))
+    }
+
+    /// Why a card of these grants is asked every time (`None`: "Allow for this chat" is offered)
+    fn always(&self, grants: &[Grant]) -> Option<&'static str> {
+        grants.iter().find(|g| self.never_remembered(g)).map(|g| {
+            let last = g.path.file_name().map(|n| super::guard::fold(&n.to_string_lossy())).unwrap_or_default();
+            if ["agents.md", "claude.md", "claude.local.md", "agents.override.md"].contains(&last.as_str()) { "agents" } else { "runs" }
+        })
     }
 
     /// True for a write of a file that is asked every time, in a chat that never remembers those
@@ -493,7 +567,7 @@ mod tests {
         let (out, env) = (root.file("out.txt"), root.file(".env"));
         let (outcome, kept) = ask(&a, &root, files(7, &[(&out, "write"), (&env, "read"), (Path::new("/etc/hosts"), "read")]), &HashMap::new());
         let c = card(outcome);
-        assert_eq!(c.ask, Ask::Files { reason: Some("need it".into()), paths: vec![Grant { path: out.clone(), access: Access::Write }] });
+        assert_eq!(c.ask, Ask::Files { reason: Some("need it".into()), paths: vec![Grant { path: out.clone(), access: Access::Write }], shown: None, always: None });
         assert_eq!((c.chat.as_str(), c.turn, c.nonce.len(), c.expires_in_ms), ("chat-1", 1, 32, 300_000));
         assert!(kept.lock().unwrap().is_empty(), "nothing answered before the owner");
         assert!(a.answer(&c.nonce, 1, Decision::Once, root.guard()));
@@ -550,6 +624,45 @@ mod tests {
         let (first, _) = ask(&a, &root, files(3, &[(&out, "write")]), &HashMap::new());
         assert!(a.answer(&card(first).nonce, 1, Decision::Chat, root.guard()));
         assert_eq!(ask(&a, &root, files(4, &[(&out, "write")]), &HashMap::new()).0, Outcome::Answered);
+    }
+
+    /// A card of a Claude write in `root`'s project: `name` written with `shown`
+    fn claude_card(a: &Arc<Approvals>, root: &Root, name: &str, shown: crate::engine::approval::Shown) -> Ask {
+        let request = Request::Permissions { reason: None, entries: vec![crate::engine::approval::PathAsk { path: root.file(name).to_string_lossy().into_owned(), access: Access::Write }], shown: Some(shown) };
+        let responder = crate::engine::approval::Responder::new(|_| {});
+        card(a.request(&request, responder, Context { guard: root.guard(), label: 1, items: &HashMap::new() }, |_| {})).ask
+    }
+
+    #[test]
+    fn a_claude_card_shows_what_is_written_cuts_it_with_a_count_and_says_when_it_asks_every_time() {
+        use crate::engine::approval::Shown;
+        let root = Root::new();
+        let a = Approvals::new_asking_for_instructions("chat-1", CARD_TIMEOUT, |_, _, _| {});
+        // a short Write: all of it, nothing cut
+        let Ask::Files { shown: Some(w), always: None, .. } = claude_card(&a, &root, "out.txt", Shown { old: None, new: "a\nb\n\u{1b}[31mc".into(), all: false }) else { panic!() };
+        assert_eq!((w.old, w.new.text.as_str(), w.new.lines, w.new.cut_lines, w.new.cut_bytes, w.all), (None, "a\nb\nc", 3, 0, 0, false));
+        // an Edit shows both texts and whether it replaces every place
+        let Ask::Files { shown: Some(e), .. } = claude_card(&a, &root, "out.txt", Shown { old: Some("x".into()), new: "y".into(), all: true }) else { panic!() };
+        assert_eq!((e.old.unwrap().text, e.new.text, e.all), ("x".to_owned(), "y".to_owned(), true));
+        // more than 200 lines: the first 200 are shown and the rest is counted
+        let long: String = (0..250).map(|n| format!("line {n}\n")).collect();
+        let Ask::Files { shown: Some(l), .. } = claude_card(&a, &root, "out.txt", Shown { old: None, new: long.clone(), all: false }) else { panic!() };
+        assert_eq!((l.new.lines, l.new.text.lines().count(), l.new.cut_lines, l.new.cut_bytes), (250, 200, 50, long.len() - l.new.text.len()));
+        assert!(l.new.text.ends_with("line 199\n"));
+        // one very long line is cut at the byte limit, on a character boundary
+        let wide = "é".repeat(20_000);
+        let Ask::Files { shown: Some(l), .. } = claude_card(&a, &root, "out.txt", Shown { old: None, new: wide.clone(), all: false }) else { panic!() };
+        assert_eq!((l.new.bytes, l.new.text.len() <= 16 * 1024, l.new.cut_bytes + l.new.text.len()), (wide.len(), true, wide.len()));
+        assert!(l.new.cut_bytes > 0 && l.new.text.chars().all(|c| c == 'é'));
+        // the files that other agents read or that run on their own say why they are asked every time
+        for (name, why) in [("AGENTS.md", "agents"), ("claude.local.md", "agents"), (".envrc", "runs"), (".husky/pre-commit", "runs"), (".github/workflows/ci.yml", "runs")] {
+            std::fs::create_dir_all(root.file(name).parent().unwrap()).unwrap();
+            let Ask::Files { always, .. } = claude_card(&a, &root, name, Shown { old: None, new: "x".into(), all: false }) else { panic!() };
+            assert_eq!(always, Some(why), "{name}");
+        }
+        // Codex's card (no such text) and Codex's chats have neither
+        let (outcome, _) = ask(&Approvals::new("chat-1", CARD_TIMEOUT, |_, _, _| {}), &root, files(9, &[(&root.file("AGENTS.md"), "write")]), &HashMap::new());
+        assert!(matches!(card(outcome).ask, Ask::Files { shown: None, always: None, .. }));
     }
 
     #[test]

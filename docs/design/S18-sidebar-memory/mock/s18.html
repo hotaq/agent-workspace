@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>S18 mock: the left side and Notes</title>
+<link rel="stylesheet" href="../../../../web/src/styles/tokens.css"><link rel="stylesheet" href="s18.css">
+</head><body>
+<div id="root"></div>
+<script>
+// Sample data only. ?v=A|B|C (direction) &s=side|knows|bot|list|note|edit|link|access|sees|empty|refused|error
+// side/knows/bot: the left side for that direction (420: the drawer drawn open). The rest: the Notes page (drawn with C's bots).
+const q = new URLSearchParams(location.search);
+const V = q.get("v") || "C", S = q.get("s") || "side";
+const narrow = innerWidth <= 560;
+if (narrow) document.documentElement.classList.add("narrow");
+const svg = (p, vb = 18) => `<svg viewBox="0 0 ${vb} ${vb}" aria-hidden="true">${p}</svg>`;
+const st = 'fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"';
+const I = {
+  panel: svg(`<rect x="2" y="3" width="14" height="12" rx="2" ${st}/><path d="M7 3v12" ${st}/>`),
+  pen: svg(`<path d="M3.5 14.5l.8-3.2 7.9-7.9 2.4 2.4-7.9 7.9-3.2.8z" ${st}/>`),
+  search: svg(`<circle cx="8" cy="8" r="4.8" ${st}/><path d="M11.6 11.6L15 15" ${st}/>`),
+  notes: svg(`<path d="M4 2.5h7l3 3v10H4z" ${st}/><path d="M6.5 8h5M6.5 10.8h5M6.5 13.4h3" ${st}/>`),
+  x: svg(`<path d="M5 5l8 8M13 5l-8 8" ${st}/>`),
+  plus: svg(`<path d="M9 4v10M4 9h10" ${st}/>`),
+  back: svg(`<path d="M11 4L6 9l5 5" ${st}/>`),
+  more: svg(`<circle cx="4.5" cy="9" r="1.2" fill="currentColor"/><circle cx="9" cy="9" r="1.2" fill="currentColor"/><circle cx="13.5" cy="9" r="1.2" fill="currentColor"/>`),
+  up: svg(`<path d="M9 14V4M5 8l4-4 4 4" ${st}/>`),
+  gear: svg(`<circle cx="9" cy="9" r="2.4" ${st}/><path d="M9 2.5v2M9 13.5v2M2.5 9h2M13.5 9h2M4.4 4.4l1.4 1.4M12.2 12.2l1.4 1.4M4.4 13.6l1.4-1.4M12.2 5.8l1.4-1.4" ${st}/>`),
+  down: `<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>`,
+  right: `<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 3l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>`,
+  folder: `<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 4.25v8.5h12.5v-7H7.6L6.1 4.25z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>`,
+  book: `<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5h7.5l2.5 2.5v8.5H3z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M5.5 7h5M5.5 9.5h5" stroke="currentColor" stroke-width="1.2"/></svg>`,
+  brand: `<svg class="brand" viewBox="0 0 18 18" aria-hidden="true"><path d="M3 16L5 2h8l2 14z" fill="var(--brand-stone)"/><path d="M7.4 16v-4.6a1.6 1.6 0 013.2 0V16z" fill="var(--brand-ibis)"/></svg>`,
+};
+const lg = (e, s = "") => `<span class="lg ${e} ${s}" role="img" aria-label="${e === "claude" ? "Claude" : "Codex"}"></span>`;
+const marks = (...e) => `<span class="marks">${e.map((x) => lg(x, "s")).join("")}</span>`;
+
+// ---- sample data ----
+const BOTS = [
+  { id: "bu", m: "Bu", name: "Builder", role: "Builds demo-app", eng: "codex", model: "sample-codex-large", tm: "10:52", p: "Week numbers fixed; 42 tests pass.", sec: "Work" },
+  { id: "re", m: "Re", name: "Reviewer", role: "Checks code", eng: "claude", model: "sample-claude-large", tm: "09:30", p: "Two notes on the date helper.", sec: "Work" },
+  { id: "wr", m: "Wr", name: "Writer", role: "Drafts and edits text", eng: "claude", model: "sample-claude-small", tm: "Mon", p: "Here is a shorter intro, 80 words.", sec: "Personal" },
+  { id: "ho", m: "Ho", name: "Home helper", role: "Trips and lists", eng: "codex", model: "sample-codex-small", tm: "Sun", p: "Packing list saved to Trip notes.", sec: "Personal" },
+];
+const CATS = [
+  { name: "Team rules", notes: [["Reply style", "0.4 KB"], ["Review rules", "0.6 KB"]] },
+  { name: "demo-app", notes: [["demo-app overview", "0.9 KB"], ["Test commands", "0.8 KB"], ["Data model", "1.2 KB"]] },
+  { name: "Writing", notes: [["Tone of voice", "0.5 KB"], ["Bio drafts", "2.0 KB"]] },
+  { name: "Personal", notes: [["Trip notes", "0.7 KB"]] },
+];
+
+const topBar = (extra = "") => `<div class="top">${extra}<span class="grow"></span><button class="ib" aria-label="Hide the list">${I.panel}</button></div>`;
+const bottom = (search = true, cur = false) => `<div class="bottom"><button class="new">${I.pen}<span>New chat</span><span class="keys">⌘N</span></button><button class="ib" aria-label="Notes" ${cur ? 'aria-current="page"' : ""}>${I.notes}</button>${search ? `<button class="ib" aria-label="Search">${I.search}</button>` : ""}</div>`;
+const grp = (name, open = true, icon = "", end = "") => `<div class="group">${open ? I.down : I.right}${icon}<span class="g-name">${name}</span>${end}<button class="ib sm" aria-label="More for ${name}">${I.more}</button></div>`;
+const row = (t, e = [], cur = false, end = "", cls = "") => `<button class="row ${cls}" ${cur ? 'aria-current="true"' : ""}>${e.length ? marks(...e) : ""}<span class="t">${t}</span>${end}</button>`;
+
+// ---- the left side, per direction ----
+function sideA() {
+  return `${topBar()}<div class="scroll">
+    ${grp("demo-app", true, I.folder, `<span class="g-know">3 notes</span>`)}
+    ${row("Fix the week number", ["codex", "claude"], true)}
+    ${row("Seed the demo table", ["codex"])}
+    ${row("Tidy the README", ["claude"])}
+    ${grp("Writing", true, "", `<span class="g-know">2 notes</span>`)}
+    ${row("Draft a short bio", ["claude"], false, `<span class="row-mark" aria-label="New reply"></span>`)}
+    ${row("A shorter intro", ["claude"])}
+    ${grp("Today", true)}
+    ${row("Plan a weekend trip", ["codex"])}
+    ${row("Rename the photo files", ["claude"])}
+    <button class="row quiet">Archived · 4</button></div>${bottom()}`;
+}
+function sideB() {
+  const card = (e, name, model, n, kb, sel) => `<button class="eng-card" style="width:calc(100% - 2*var(--s1));text-align:left;${sel ? "background:var(--sel)" : ""}" ${sel ? 'aria-current="true"' : ""}><div class="l1">${lg(e)}<span class="t">${name}</span><span class="end" style="font-size:var(--text-small);color:var(--ink-2)">${model}</span></div><div class="l2">Knows <b>${n} notes · ${kb}</b></div></button>`;
+  return `${topBar()}<div class="scroll" style="padding-top:var(--s1)">
+    ${card("codex", "Codex", "sample-codex-large", 5, "2.4 KB", true)}
+    ${card("claude", "Claude", "sample-claude-large", 4, "3.1 KB", false)}
+    ${grp("Today · Codex chats", true)}
+    ${row("Fix the week number", ["claude", "codex"], true)}
+    ${row("Seed the demo table", ["codex"])}
+    ${row("Plan a weekend trip", ["codex"])}
+    ${grp("Yesterday", true)}
+    ${row("Rename the photo files", ["codex"])}
+    <button class="row quiet">Claude chats · 3</button>
+    <button class="row quiet">Archived · 4</button></div>${bottom()}`;
+}
+function sideC() {
+  const bot = (b, cur) => `<button class="bot" ${cur ? 'aria-current="true"' : ""}><span class="mono" aria-hidden="true">${b.m}<span class="eng">${lg(b.eng)}</span></span><span class="n"><b>${b.name}</b><span>${b.role}</span></span><span class="tm">${b.tm}</span><span class="p">${b.p}</span></button>`;
+  const w = BOTS.filter((b) => b.sec === "Work"), p = BOTS.filter((b) => b.sec === "Personal");
+  return `${topBar()}<div style="display:flex;gap:var(--s1);padding:var(--s2) var(--s2) 0"><div class="field" style="flex:1">${I.search.replace("<svg", '<svg class="ico"')}<span>Search bots and chats</span></div><button class="ib" aria-label="New bot">${I.plus}</button></div>
+  <div class="scroll">
+    ${grp("Work", true)}
+    ${bot(w[0], true)}
+    ${row("Fix the week number", ["codex", "claude"], true, "", "in")}
+    ${row("Seed the demo table", ["codex"], false, "", "in")}
+    <button class="row in quiet">All 6 chats</button>
+    ${bot(w[1])}
+    ${grp("Personal", true)}
+    ${p.map((b) => bot(b)).join("")}
+  </div>${bottom(false)}`;
+}
+
+// ---- the chat pane: one chat that moved from Codex to Claude ----
+function chat() {
+  const who = V === "C"
+    ? `<span class="mono" style="width:24px;height:24px;font-size:var(--text-small)">Bu</span><span>Builder</span><span class="sub">Fix the week number</span>`
+    : `<span>Fix the week number</span>`;
+  const knows = V === "A" ? `<button class="knows">${I.book}Knows <b>demo-app, Team rules</b> · 2.4 KB ${I.down}</button>`
+    : V === "B" ? `<button class="knows">${I.book}Claude knows <b>4 notes</b> · 3.1 KB ${I.down}</button>`
+    : `<button class="knows">${I.book}Knows <b>5 notes</b> · 2.4 KB ${I.down}</button>`;
+  const sw = V === "A" ? `Switched to ${lg("claude", "s")} Claude · it got a 6.1 KB summary of the talk above and the same notes. <a>Show what it got</a>`
+    : V === "B" ? `Moved to ${lg("claude", "s")} Claude · it knows Claude’s notes, not Codex’s (Writing in, demo-app out). It got a 6.1 KB summary. <a>Show what it got</a>`
+    : `Builder now runs on ${lg("claude", "s")} Claude · same bot, same notes. It got a 6.1 KB summary of the talk above. <a>Show what it got</a>`;
+  const status = `<span class="status"><i></i>${narrow ? "Ready" : "Claude · Ready"}</span>`;
+  const knowsPop = S === "knows" && !narrow ? `<div class="pop" style="right:var(--side);top:calc(var(--bar) - 2px);width:300px">${knowsMenu()}</div>` : "";
+  return `<section class="pane" style="position:relative">
+    <header>${narrow ? `<button class="ib" aria-label="Show the list">${I.panel}</button>` : `<h1>${I.brand}Thoth</h1>`}<span class="who">${who}</span>${narrow ? "" : knows}${status}</header>
+    ${knowsPop}
+    <main><div class="col">
+      ${narrow ? `<p style="margin:0 0 var(--s4)">${knows}</p>` : ""}
+      <div class="you">The week number is wrong on Sundays. Fix it and run the tests.</div>
+      <div class="ans"><div class="by">${lg("codex", "s")} Codex</div><p>Found it: the helper counts weeks from Sunday. I changed it to ISO weeks (Monday first) and added two tests for Sunday dates. 42 tests pass.</p></div>
+      <div class="you">Can Claude check the change for edge cases?</div>
+      <div class="switched"><span class="mid">${sw}</span></div>
+      <div class="ans"><div class="by">${lg("claude", "s")} Claude</div><p>The change is right for ISO weeks. One edge case: 29 December 2025 is in week 1 of 2026, and the old test expects week 53. I suggest updating that test.</p></div>
+      ${S === "suggest" ? suggestCard() : ""}
+    </div></main>
+    <div class="boxw"><div class="box"><span class="ph">Ask Claude</span><span class="pick">${lg("claude", "s")} sample-claude-large ${I.down}</span><span class="send">${I.up}</span></div></div>
+  </section>`;
+}
+// B8: the model can only suggest; nothing is saved and nobody sees it until the owner accepts
+function suggestCard() {
+  const who = V === "A" ? "this folder’s chats" : V === "B" ? "Claude" : "Builder";
+  return `<div class="sug" role="group" aria-label="Suggested note">
+    <h4>${lg("claude", "s")} Claude suggests a note</h4>
+    <p class="meta">New note in demo-app · 0.2 KB · not saved yet. After you accept, only ${who} sees it; change that in Notes.</p>
+    <pre>## Week numbers
+Use ISO weeks (Monday first). 29 Dec 2025 is week 1 of 2026.
+See [[Test commands]].</pre>
+    <div class="bar2"><span class="count">Bots can’t save notes on their own</span><button class="act quiet">Dismiss</button><button class="act quiet">Edit first</button><button class="act">Accept</button></div>
+  </div>`;
+}
+function knowsMenu() {
+  if (V === "A") return `<h4>This chat knows (from the demo-app folder)</h4>
+    ${[["Team rules", "Always", 1], ["demo-app", "Always", 1], ["Writing", "Never", 0], ["Personal", "Never", 0]].map(([n, l, on]) => `<button class="row"><span class="t" ${on ? "" : 'style="color:var(--ink-2)"'}>${n}</span><span class="end">${l}</span></button>`).join("")}
+    <hr><button class="row">Change for this chat only…</button><button class="row">Open Notes</button>
+    <p class="note">Changes apply to new chats only. The engine doesn’t change what the chat knows.</p>`;
+  return "";
+}
+
+// ---- C: a bot's settings, in the pane ----
+function botSheet() {
+  const lv = (a) => `<span class="lvl" role="group">${["Always", "When relevant", "Never"].map((x) => `<button aria-pressed="${x === a}">${x}</button>`).join("")}</span>`;
+  return `<section class="pane"><header>${narrow ? `<button class="ib" aria-label="Back">${I.back}</button>` : `<h1>${I.brand}Thoth</h1>`}<span class="who"><span>Builder · settings</span></span><span class="status"></span><button class="ib" aria-label="Close" style="margin-left:auto">${I.x}</button></header>
+  <main><div class="col sheet">
+    <div style="display:flex;align-items:center;gap:var(--s3)"><span class="mono" style="width:44px;height:44px;font-size:var(--text)">Bu</span><div><div style="font:var(--title-weight) var(--title-size)/var(--title-leading) var(--font-display);font-stretch:var(--title-stretch)">Builder</div><div style="color:var(--ink-2)">Builds demo-app · in Work</div></div></div>
+    <div class="fld"><label>Engine and model for new chats</label><div class="in1">${lg("codex")}<span class="grow">Codex · sample-codex-large</span>${I.down}</div><p class="err" style="color:var(--ink-2)">A chat can switch to Claude at any time. Builder keeps its notes and memory on both.</p></div>
+    <div class="fld"><label>Works in</label><div class="in1">${I.folder}<span class="grow">demo-app</span>${I.down}</div></div>
+    <div class="fld"><label>Knows</label>
+      <div class="meter"><span class="bar"><i style="width:30%"></i></span>Always: 2.4 KB of 8 KB, sent at the start of each chat</div>
+      <table class="tbl"><tbody>
+        <tr><td>Team rules <span style="color:var(--ink-2)">· 2 notes</span></td><td style="text-align:right">${lv("Always")}</td></tr>
+        <tr><td>demo-app <span style="color:var(--ink-2)">· 3 notes</span></td><td style="text-align:right">${lv("Always")}</td></tr>
+        <tr><td>Writing <span style="color:var(--ink-2)">· 2 notes</span></td><td style="text-align:right">${lv("Never")}</td></tr>
+        <tr><td>Personal <span style="color:var(--ink-2)">· 1 note</span></td><td style="text-align:right">${lv("Never")}</td></tr>
+      </tbody></table>
+      <p class="err" style="color:var(--ink-2)">When relevant: Builder gets only the titles and opens a note when it needs it. Never: it can’t open it, even by name.</p></div>
+    <div class="fld"><label>Builder’s own memory</label><div class="in1"><span class="grow">2 things it saved · 0.3 KB</span><button class="act quiet" style="height:var(--control-small)">Review</button></div></div>
+    <div class="bar2"><button class="act quiet">See what Builder sees</button></div>
+  </div></main></section>`;
+}
+
+// ---- Notes page ----
+function noteList(cur = "demo-app overview") {
+  return `<div class="nl"><div class="tools"><div class="field">${I.search.replace("<svg", '<svg class="ico"')}<span>Search notes</span></div><button class="ib" aria-label="New note">${I.plus}</button></div>
+    ${CATS.map((c) => `<div class="cat">${I.down}<span class="g-name">${c.name}</span><button class="ib sm" aria-label="Who sees ${c.name}">${I.more}</button></div>${c.notes.map(([t, kb]) => `<button class="nrow" ${t === cur ? 'aria-current="true"' : ""}><span class="t">${t}</span><span class="end">${kb}</span></button>`).join("")}`).join("")}
+    <p style="margin:var(--s4) var(--s2) 0;font-size:var(--text-small);line-height:var(--lh-small);color:var(--ink-2)">8 notes · Markdown</p></div>`;
+}
+const seenBy = `<div class="seen"><span>Seen by</span><span class="chip"><span class="mono" style="width:16px;height:16px;font-size:9px;grid-row:auto;border-radius:var(--r-s)">Bu</span>Builder · always</span><span class="chip"><span class="mono" style="width:16px;height:16px;font-size:9px;grid-row:auto;border-radius:var(--r-s)">Re</span>Reviewer · when relevant</span><span class="chip dim">Not Writer, Home helper</span></div>`;
+function noteView() {
+  return `<div class="nv"><div class="in">
+    <div class="crumb"><button class="ib sm back" aria-label="All notes">${I.back}</button>demo-app ${I.right} <span>Follows its category</span></div>
+    <h2>demo-app overview</h2>
+    <div class="acts"><button class="act quiet">${I.pen.replace("<svg", '<svg class="ico"')}Edit</button><button class="act quiet">Who sees it</button><span style="flex:1"></span><button class="ib" aria-label="More">${I.more}</button></div>
+    ${seenBy}
+    <div class="body">
+      <p>A small notes app for iPad (Tauri 2 + React). It runs in portrait and landscape and saves on the device.</p>
+      <ul><li>Run the tests with the steps in <a class="wl">Test commands</a>.</li><li>Tables and fields are in <a class="wl">Data model</a>.</li><li>Before a release, follow <a class="wl missing" title="Not written yet">Release checklist</a> <button class="act quiet" style="height:24px;padding:0 var(--s2);font-size:var(--text-small)">Create</button></li></ul>
+      <p>Answer in the style of <a class="wl">Reply style</a>. Design board: <a class="wl" style="text-decoration-style:solid">example.com/board</a> (opens in your browser after you confirm).</p>
+      <p>Pasted from a web page: <span class="unsafe" title="This link runs code, so it can’t be opened">click to fix</span><span class="tip">Link can’t open: it runs code</span></p>
+      <div class="blocked">${I.x.replace("<svg", '<svg class="ico"')}Image from the web not loaded (img.example.com/diagram.png). Notes show only images saved with them.</div>
+    </div>
+    <div class="sec"><h3>Linked from 2 notes</h3>
+      <a class="bl"><b>Test commands</b><span>… run these after every change to <mark>demo-app overview</mark> …</span></a>
+      <a class="bl"><b>Review rules</b><span>… read <mark>demo-app overview</mark> before a review …</span></a></div>
+    <div class="sec"><h3>Not linked yet, but mentions this title</h3><a class="bl"><b>Data model</b><span>… the demo-app overview lists the screens …</span></a></div>
+  </div></div>`;
+}
+function noteEdit(kind) {
+  const secret = kind === "refused";
+  const txt = secret
+    ? "A small notes app for iPad (Tauri 2 + React).\n\nDeploy with token ghp_sample0not0a0real0token0xyz\n\n- Run the tests with the steps in [[Test commands]]."
+    : "A small notes app for iPad (Tauri 2 + React). It runs in portrait\nand landscape and saves on the device.\n\n- Run the tests with the steps in [[Test commands]].\n- Tables and fields are in [[Data model]].\n- Before a release, follow [[Release checklist]].\n\nAnswer in the style of [[Reply style]].\nSee also [[da";
+  const ac = kind === "link" ? `<div class="pop ac" role="listbox" aria-label="Link to a note"><h4>Link to a note</h4>
+    <button class="row" role="option" aria-selected="true"><span class="t"><b style="font-weight:var(--w-bold)">Da</b>ta model</span><span class="end">demo-app</span></button>
+    <button class="row" role="option"><span class="t">demo-app overview</span><span class="end">demo-app</span></button>
+    <hr><button class="row" role="option">${I.plus.replace("<svg", '<svg class="ico"')}<span class="t">New note “da”</span></button>
+    <p class="note">↑↓ to choose · Enter links · Esc closes</p></div>` : "";
+  const msg = secret ? `<p class="err" id="e1" role="alert">This looks like a key or token, so the note wasn’t saved. Bots read notes, so keep secrets out. Remove that line to save.</p>`
+    : kind === "error" ? `<div class="banner" role="alert"><p><b>Couldn’t save.</b> The Notes folder is read-only right now. Your text is still here; nothing was lost.</p><button class="act quiet">Try again</button></div>` : "";
+  return `<div class="nv"><div class="in">
+    <div class="crumb"><button class="ib sm back" aria-label="All notes">${I.back}</button>demo-app ${I.right} editing</div>
+    <h2>demo-app overview</h2>
+    <div class="edw"><textarea class="ed" aria-label="Note text" ${secret ? 'aria-invalid="true" aria-describedby="e1"' : ""}>${txt}</textarea>${ac}</div>
+    ${msg}
+    <div class="bar2"><span class="count">0.9 KB · Markdown · [[ links a note</span><button class="act quiet">Cancel</button><button class="act">Save</button></div>
+  </div></div>`;
+}
+function access() {
+  const lv = (a) => `<span class="lvl" role="group" aria-label="Level">${["Always", "When relevant", "Never"].map((x) => `<button aria-pressed="${x === a}">${narrow ? x.replace("When relevant", "Relevant") : x}</button>`).join("")}</span>`;
+  const rows = [["Bu", "Builder", "Always", "2.4 KB"], ["Re", "Reviewer", "When relevant", "titles only"], ["Wr", "Writer", "Never", "—"], ["Ho", "Home helper", "Never", "—"]];
+  return `<div class="nv"><div class="in">
+    <div class="crumb"><button class="ib sm back" aria-label="All notes">${I.back}</button>Category</div>
+    <h2>Who sees demo-app</h2>
+    <p style="margin:0;color:var(--ink-2);line-height:1.5">3 notes · 2.9 KB. Notes in this category follow these settings unless a note says otherwise.</p>
+    <table class="tbl"><thead><tr><th>Bot</th><th>Sees</th>${narrow ? "" : "<th>Sent each chat</th>"}</tr></thead><tbody>
+    ${rows.map(([m, n, l, kb]) => `<tr><td><span class="who2"><span class="mono">${m}</span>${n}</span></td><td>${lv(l)}</td>${narrow ? "" : `<td style="color:var(--ink-2)">${kb}</td>`}</tr>`).join("")}
+    </tbody></table>
+    <div class="layer"><p><b style="color:var(--ink)">Always</b>: the notes go into every new chat. <b style="color:var(--ink)">When relevant</b>: the bot gets the titles only and opens a note when it needs it. <b style="color:var(--ink)">Never</b>: the bot can’t open it, even by name.</p><p>Changes apply to new chats only. Chats that already read a note keep it.</p></div>
+  </div></div>`;
+}
+function sees() {
+  return `<div class="nv"><div class="in">
+    <div class="crumb"><button class="ib sm back" aria-label="Back">${I.back}</button>Builder</div>
+    <h2>What Builder sees</h2>
+    <div class="meter"><span class="bar"><i style="width:30%"></i></span>2.4 KB of 8 KB at the start of each chat (about 600 tokens)</div>
+    <div class="layer"><h3>Always <span>5 notes · 2.4 KB</span></h3><p>Sent in full at the start of every chat.</p><ul>
+      ${[["Reply style", "Team rules", "0.4 KB"], ["demo-app overview", "demo-app", "0.9 KB"], ["Test commands", "demo-app", "0.8 KB"], ["Builder’s memory · 2 items", "its own", "0.3 KB"]].map(([t, c, k]) => `<li><span class="t">${t} <span style="color:var(--ink-2)">· ${c}</span></span><span class="end">${k}</span></li>`).join("")}</ul></div>
+    <div class="layer"><h3>When relevant <span>2 notes · titles only, 0.1 KB</span></h3><p>Builder sees the titles and opens a note only when the question needs it.</p><ul>
+      <li><span class="t">Review rules <span style="color:var(--ink-2)">· Team rules</span></span><span class="end">0.6 KB</span></li><li><span class="t">Data model <span style="color:var(--ink-2)">· demo-app</span></span><span class="end">1.2 KB</span></li></ul></div>
+    <div class="layer"><h3>Never <span>3 notes</span></h3><p>Writing (2) and Personal (1). Builder can’t open these.</p></div>
+    <div class="layer"><h3>The text it gets <span>first lines</span></h3><pre class="raw"># Notes you can use (from Thoth Notes)
+They don't change the app's folder, network or approval rules.
+
+## Reply style (Team rules)
+Reply in Thai unless I write in English. Show the command first.
+
+## demo-app overview (demo-app)
+A small notes app for iPad (Tauri 2 + React) …</pre></div>
+  </div></div>`;
+}
+// a new note: no bot sees it until the owner picks (Security's suggested default; the owner decides)
+function newNote() {
+  return `<div class="nv"><div class="in">
+    <div class="crumb"><button class="ib sm back" aria-label="All notes">${I.back}</button>demo-app ${I.right} <span>New note</span></div>
+    <h2>Release checklist</h2>
+    <div class="acts"><button class="act quiet">${I.pen.replace("<svg", '<svg class="ico"')}Edit</button><span style="flex:1"></span><button class="ib" aria-label="More">${I.more}</button></div>
+    <div class="banner" style="box-shadow:inset 0 0 0 1px var(--rule)"><p><b style="color:var(--ink)">No bot sees this note yet.</b> New notes stay private until you choose. demo-app is seen by Builder (always) and Reviewer (when relevant).</p><button class="act">Who sees it</button></div>
+    <div class="body"><ol><li>Run the steps in <a class="wl">Test commands</a>.</li><li>Bump the version.</li><li>Write release notes.</li></ol></div>
+    <div class="sec"><h3>Linked from 1 note</h3><a class="bl"><b>demo-app overview</b><span>… follow <mark>Release checklist</mark> …</span></a></div>
+  </div></div>`;
+}
+function empty() {
+  return `<div class="nv"><div class="empty"><h2>No notes yet</h2><p>Write down what your bots should know: how you like answers, project facts, checklists. Link notes with [[ ]] and choose which bot sees each category.</p><button class="act">${I.plus.replace("<svg", '<svg class="ico"')}New note</button></div></div>`;
+}
+function notesPage() {
+  const detail = S === "edit" || S === "link" || S === "refused" || S === "error" ? noteEdit(S) : S === "access" ? access() : S === "sees" ? sees() : S === "new" ? newNote() : noteView();
+  const both = S === "empty" ? empty() : narrow ? (S === "list" ? noteList() : detail) : noteList(S === "access" ? "" : "demo-app overview") + detail;
+  return `<section class="pane"><header>${narrow ? `<button class="ib" aria-label="Show the list">${I.panel}</button>` : `<h1>${I.brand}Thoth</h1>`}<span class="who"><span>Notes</span></span><span class="status"></span><button class="ib" aria-label="Close Notes" style="margin-left:auto">${I.x}</button></header><div class="notes" ${S === "empty" ? 'style="grid-template-columns:1fr"' : ""}>${both}</div></section>`;
+}
+
+// ---- assemble ----
+const sideOf = { A: sideA, B: sideB, C: sideC }[V];
+const isSide = S === "side" || S === "knows" || S === "bot" || S === "suggest";
+const pane = S === "bot" ? botSheet() : isSide ? chat() : notesPage();
+const navOpen = !narrow || (isSide && S !== "bot");
+const nav = navOpen ? `<nav aria-label="${V === "C" ? "Bots" : "Chats"}">${isSide ? sideOf() : sideC().replace(/<div class="bottom">[\s\S]*$/, bottom(false, true))}</nav>` : "";
+document.getElementById("root").innerHTML = `<div class="shell">${narrow ? pane + (navOpen ? '<div class="scrim"></div>' + nav : "") : nav + pane}</div>`;
+</script>
+</body></html>

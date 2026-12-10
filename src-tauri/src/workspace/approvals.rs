@@ -533,7 +533,8 @@ mod tests {
     fn a_claude_folder_chat_asks_every_time_for_a_file_others_read_or_run() {
         let root = Root::new();
         let a = Approvals::new_asking_for_instructions("chat-1", CARD_TIMEOUT, |_, _, _| {});
-        for dir in [".husky", ".github/workflows", ".vscode"] {
+        for dir in [".husky", ".github/workflows", ".vscode", ".VSCODE", ".vſcode"] {
+            // the variants are their own folders on a case-sensitive disk (CI)
             std::fs::create_dir_all(root.file(dir)).unwrap();
         }
         for name in ["AGENTS.md", "claude.md", "CLAUDE.local.md", "AGENTſ.md", "agentſ.override.md", "Agents.Override.md", ".envrc", ".husky/pre-commit", ".github/workflows/ci.yml", ".VSCODE/tasks.json", ".vſcode/taſks.json"] {

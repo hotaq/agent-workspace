@@ -233,7 +233,7 @@ impl Chats {
     /// S17: a new read-only Claude chat in `folder`. The folder passes rule 3 first (`Guard::folder`: the real path is
     /// the one the process gets and the record keeps), no other provider may hold that real path, and the process starts
     /// now: a folder or a profile that is refused leaves no chat.
-    pub(super) fn new_claude_folder_chat(&self, folder: &Path, since: u64, model: Option<&str>) -> Result<NewChat, ErrorPayload> {
+    pub(super) fn new_claude_folder_chat(&self, folder: &Path, since: u64, model: Option<&str>, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<NewChat, ErrorPayload> {
         let model = protocol::MODELS
             .into_iter()
             .find(|name| Some(*name) == model)
@@ -243,6 +243,8 @@ impl Chats {
             return Err(error("claude_not_ready", "Set up and sign in to Claude first"));
         }
         let real = self.workspace().map_err(fail)?.guard().folder(folder).map_err(|e| fail(CodexError::FolderRefused(e)))?;
+        // the provider check, the start and the keep are one step under the creation lock (Codex's new folder chat takes it too)
+        let _creating = self.folder_create.lock().unwrap_or_else(|e| e.into_inner());
         self.claude_folder_free(&real)?;
         self.index.check_room(&real).map_err(fail)?;
         let engine = self.claude_engine(since).map_err(fail)?;
@@ -256,12 +258,13 @@ impl Chats {
             _ => error("claude_start_failed", "Claude couldn't start"),
         })?;
         let chat = session.thread_id().to_owned();
+        let cards = self.claude_approvals_for(&chat, emit);
         let mut entries = self.chats.lock().unwrap();
         if self.epoch() != since {
             session.close();
             return Err(fail(CodexError::Closed));
         }
-        entries.insert(chat.clone(), Entry::new_claude(&chat, session, turn));
+        entries.insert(chat.clone(), Entry::new_claude_folder(&chat, session, turn, cards));
         Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()) })
     }
 
@@ -423,7 +426,8 @@ impl Chats {
                 },
             ));
         };
-        let answer = self.send_claude_with(chat, entry, since, turn, reserved, text, on_piece);
+        let on_card = |card: &Card| drop(app.emit(APPROVAL, card.clone()));
+        let answer = self.send_claude_with(chat, entry, since, turn, reserved, text, on_piece, on_card);
         match answer {
             Ok(a) => {
                 drop(app.emit(
@@ -456,6 +460,7 @@ impl Chats {
         reserved: Result<TurnGuard, CodexError>,
         text: &str,
         mut on_piece: impl FnMut(&Piece),
+        mut on_card: impl FnMut(&Card),
     ) -> Result<Answer, ErrorPayload> {
         let guard = match reserved {
             Ok(g) => g,
@@ -512,11 +517,25 @@ impl Chats {
                 }
                 Ok(())
             };
-            session.run_with_hooks(&guard, text, before_spawn, before_send, &mut |event| {
-                if let Event::Text(piece) = event {
-                    on_piece(piece);
-                }
-            })
+            let cards = entry.approvals().zip(self.workspace.as_ref());
+            let none = HashMap::new();
+            let result = session.run_with_hooks(&guard, text, before_spawn, before_send, &mut |event| match event {
+                Event::Text(piece) => on_piece(piece),
+                // S17 PR 5: a write of one file in the folder is a card (the same cards as a Codex folder chat); with no
+                // cards to show (a text chat) or a request that is not this turn's, it is answered No
+                Event::Request { request, responder, this_turn } => match cards {
+                    Some((approvals, ws)) if this_turn => {
+                        let cx = Context { guard: ws.guard(), label: turn, items: &none };
+                        approvals.request(&request, responder, cx, |card| on_card(card));
+                    }
+                    _ => responder.answer(approval::Answer::No),
+                },
+                _ => {}
+            });
+            if let Some((approvals, _)) = cards {
+                approvals.end_turn(turn);
+            }
+            result
         })();
         match outcome {
             Ok(parts) => Ok(Answer::new(turn, parts)),

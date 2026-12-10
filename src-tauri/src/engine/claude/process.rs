@@ -13,6 +13,15 @@ use std::time::{Duration, Instant};
 
 pub(super) type Group = Arc<Mutex<Option<libc::pid_t>>>;
 
+/// Shows the owner a card for `tool` writing `path`; the receiver gets the answer (`true`: allowed). `None`: no card can
+/// be shown, so the request is refused. The receiver closing without an answer is a refusal.
+pub(super) type Asker<'a> = &'a mut dyn FnMut(&str, &std::path::Path) -> Option<Receiver<bool>>;
+
+/// The longest a card may hold a turn (the card's own timer is 300 s): a safety net, never the normal end of a wait
+const ASK_LIMIT: Duration = Duration::from_secs(900);
+/// The `tool_use_id`s of one process that are remembered, to refuse a second request for the same one
+const USED_LIMIT: usize = 10_000;
+
 /// The group id is consumed while locked before any waiter may reap the child.
 pub(super) fn signal(group: &Group) -> bool {
     let mut slot = group.lock().unwrap();
@@ -72,6 +81,8 @@ pub(super) struct Transport {
     stop: Arc<AtomicBool>,
     /// A folder chat's judge of the tool permission requests; none in a text chat
     judge: Option<Arc<crate::runtime::Judge>>,
+    /// Every `tool_use_id` that asked in this process: it asks once (a second request for it is refused)
+    used: std::collections::HashSet<String>,
     closed: bool,
 }
 impl Transport {
@@ -168,6 +179,7 @@ impl Transport {
                 draining: false,
                 stop,
                 judge,
+                used: Default::default(),
                 closed: false,
             }),
             Err(e) => {
@@ -212,7 +224,19 @@ impl Transport {
         prompt: &str,
         timeout: Duration,
         before_send: impl FnOnce() -> Result<(), CodexError>,
+        on_event: impl FnMut(Message),
+    ) -> Result<String, CodexError> {
+        self.turn_asking(prompt, timeout, before_send, on_event, &mut |_, _| None)
+    }
+    /// [`Transport::turn_with_hook`] for a folder chat whose writes ask the owner through `ask`. While a card waits, the
+    /// turn's own clock stands still (the card has its own timer), and a Stop ends the wait.
+    pub(super) fn turn_asking(
+        &mut self,
+        prompt: &str,
+        timeout: Duration,
+        before_send: impl FnOnce() -> Result<(), CodexError>,
         mut on_event: impl FnMut(Message),
+        ask: Asker<'_>,
     ) -> Result<String, CodexError> {
         if self.closed {
             return Err(CodexError::ContextLost);
@@ -220,7 +244,7 @@ impl Transport {
         if prompt.len() > crate::codex::MAX_TEXT_BYTES {
             return Err(CodexError::TextTooLong);
         }
-        let deadline = Instant::now() + timeout;
+        let mut deadline = Instant::now() + timeout;
         let outcome = (|| {
             if !self.control_ready {
                 send(
@@ -346,19 +370,12 @@ impl Transport {
                         gate = true;
                         self.initialized = true;
                     }
-                    // a folder chat's tool asks to use a path: the app judges it and the answer is a refusal
-                    Message::ToolRequest { id, tool, input } if gate => {
-                        let reason = self
-                            .judge
-                            .as_ref()
-                            .map_or("This tool is not allowed.", |j| j.refusal(&tool, &input));
-                        send(
-                            &mut self.stdin,
-                            &super::protocol::tool_denied(&id, reason),
-                            active_deadline,
-                            None,
-                        )
-                        .map_err(|_| CodexError::ContextLost)?;
+                    // a folder chat's tool asks to use a path: the app judges it; a write inside the folder asks the owner
+                    Message::ToolRequest { id, use_id, tool, input } if gate => {
+                        let line = self.tool_answer(&id, use_id, &tool, &input, &mut deadline, &mut *ask)?;
+                        // a Stop that ended the wait is interrupted by the loop's own Stop handling next
+                        send(&mut self.stdin, &line, interrupt_deadline.unwrap_or(deadline), None)
+                            .map_err(|_| CodexError::ContextLost)?;
                     }
                     Message::Text(text) if gate => {
                         total = total
@@ -406,6 +423,55 @@ impl Transport {
             self.close();
         }
         outcome
+    }
+    /// The answer line for one `can_use_tool` request of a folder chat. Anything the
+    /// judge does not settle at once waits for the owner's card; only an explicit allow, with the judge still saying the
+    /// same file when it comes, is allowed.
+    fn tool_answer(
+        &mut self,
+        id: &str,
+        use_id: Option<String>,
+        tool: &str,
+        input: &serde_json::Value,
+        deadline: &mut Instant,
+        ask: Asker<'_>,
+    ) -> Result<String, CodexError> {
+        use crate::runtime::Verdict;
+        let denied = |reason: &str| Ok(super::protocol::tool_denied(id, reason, false));
+        let (Some(judge), Some(use_id)) = (self.judge.clone(), use_id) else {
+            return denied("This request cannot be used.");
+        };
+        if self.used.len() >= USED_LIMIT || !self.used.insert(use_id) {
+            return denied("This request was already answered.");
+        }
+        let path = match judge.verdict(tool, input) {
+            Verdict::Deny(reason) => return denied(reason),
+            Verdict::Ask(path) => path,
+        };
+        let Some(answer) = ask(tool, &path) else {
+            return denied("No approval can be shown now.");
+        };
+        let began = Instant::now();
+        let outcome = loop {
+            if self.stop.load(Ordering::SeqCst) {
+                break None;
+            }
+            match answer.recv_timeout(Duration::from_millis(25)) {
+                Ok(allowed) => break Some(allowed),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break Some(false),
+                Err(mpsc::RecvTimeoutError::Timeout) if began.elapsed() >= ASK_LIMIT => break Some(false),
+                Err(mpsc::RecvTimeoutError::Timeout) if self.reader_done.load(Ordering::SeqCst) => return Err(CodexError::ContextLost),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        };
+        *deadline += began.elapsed();
+        match outcome {
+            None => Ok(super::protocol::tool_denied(id, "The turn was stopped.", true)),
+            Some(false) => denied("The owner did not allow this."),
+            // the folder may have changed while the card waited: the same file, or nothing
+            Some(true) if judge.verdict(tool, input) == Verdict::Ask(path) => Ok(super::protocol::tool_allowed(id)),
+            Some(true) => denied("This path changed while it was asked."),
+        }
     }
     pub(super) fn group(&self) -> Group {
         Arc::clone(&self.group)

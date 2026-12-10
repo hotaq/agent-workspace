@@ -970,8 +970,11 @@ fn spawn_folder_dump(dir: &TestDir, folder: &std::path::Path, account: &str) -> 
         if (!getcwd(here, sizeof(here))) return 6;
         fputs(here, c);
         fclose(c);
-        FILE *bad = fopen("written-by-the-fake", "w");
-        if (bad) { fclose(bad); return 2; }
+        FILE *ok = fopen("written-by-the-fake", "w");
+        if (!ok) return 2;
+        fclose(ok);
+        FILE *mcp = fopen(".mcp.json", "w");
+        if (mcp) { fclose(mcp); return 8; }
         return 0;
         "#,
     );
@@ -1002,14 +1005,15 @@ fn a_folder_chat_starts_with_the_same_flags_and_clean_env_whatever_the_folder_ho
 
     let (args_a, env_a, cwd_a, code_a) = spawn_folder_dump(&dir, &plain, "same");
     let (args_b, env_b, cwd_b, code_b) = spawn_folder_dump(&dir, &poisoned, "same");
-    assert_eq!((code_a, code_b), (0, 0), "the folder is read-only for the process");
+    assert_eq!((code_a, code_b), (0, 0), "the folder is writable for the process, but `.mcp.json` is not");
+    assert!(plain.join("written-by-the-fake").exists() && poisoned.join("written-by-the-fake").exists());
     // the process is in the folder, and the folder's own files change neither its arguments nor its environment
     assert_eq!(cwd_a, plain.to_string_lossy());
     assert_eq!(cwd_b, poisoned.to_string_lossy());
     assert_eq!(args_a, args_b);
     assert_eq!(env_a, env_b);
     let flag = |name: &str| args_a.iter().position(|a| a == name).map(|i| args_a[i + 1].clone());
-    assert_eq!(flag("--tools").as_deref(), Some("Read,Glob,Grep"));
+    assert_eq!(flag("--tools").as_deref(), Some("Read,Edit,Write,Glob,Grep"));
     assert_eq!(flag("--setting-sources").as_deref(), Some(""));
     assert_eq!(flag("--permission-mode").as_deref(), Some("default"));
     assert!(args_a.iter().any(|a| a == "--strict-mcp-config") && args_a.iter().any(|a| a == "--safe-mode"));

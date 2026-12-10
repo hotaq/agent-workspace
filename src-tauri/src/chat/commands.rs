@@ -69,7 +69,7 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
                     return Err(claude::error("claude_text_only", "Claude does not take the last folder"));
                 }
                 return match folder {
-                    Some(folder) => chats.new_claude_folder_chat(&PathBuf::from(folder), since, model.as_deref()),
+                    Some(folder) => chats.new_claude_folder_chat(&PathBuf::from(folder), since, model.as_deref(), closed_emitter(&app)),
                     None => chats.new_claude_chat(since, model.as_deref()),
                 };
             }

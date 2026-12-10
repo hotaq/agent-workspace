@@ -75,8 +75,8 @@ pub(crate) fn text_args(model: &str, session: &str, resume: bool) -> Result<Vec<
     .collect())
 }
 
-/// What a read-only folder chat may use (S17 Approach 2; `Edit` and `Write` come with the approvals).
-pub(crate) const FOLDER_TOOLS: [&str; 3] = ["Read", "Glob", "Grep"];
+/// What a folder chat may use (S17 Approach 2); `Edit` and `Write` only through the owner's card, never `Bash`.
+pub(crate) const FOLDER_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "Glob", "Grep"];
 /// The permission mode of a folder chat, written out on the command line and checked at `system/init`
 pub(crate) const FOLDER_MODE: &str = "default";
 /// The tools a `permissions.deny` rule of the folder settings names
@@ -149,10 +149,19 @@ pub(super) fn initialize() -> String {
 pub(super) fn interrupt() -> String {
     serde_json::json!({"type":"control_request", "request_id":"interrupt", "request":{"subtype":"interrupt"}}).to_string()
 }
-/// The answer to a `can_use_tool` request: always a refusal in this release (the owner's cards come with the writes)
-pub(super) fn tool_denied(request_id: &str, reason: &str) -> String {
+/// The answer to a `can_use_tool` request that is refused; `interrupt` (a Stop) also ends the turn
+pub(super) fn tool_denied(request_id: &str, reason: &str, interrupt: bool) -> String {
+    let mut response = serde_json::json!({"behavior":"deny", "message":reason});
+    if interrupt {
+        response["interrupt"] = true.into();
+    }
+    serde_json::json!({"type":"control_response", "response":{"subtype":"success", "request_id":request_id, "response":response}}).to_string()
+}
+/// The answer to a `can_use_tool` request the owner allowed: no `updatedInput` and no `updatedPermissions`, so the tool
+/// runs with the input the card showed and nothing is remembered by the CLI (S17 Approach 5)
+pub(super) fn tool_allowed(request_id: &str) -> String {
     serde_json::json!({"type":"control_response", "response":{"subtype":"success", "request_id":request_id,
-        "response":{"behavior":"deny", "message":reason}}}).to_string()
+        "response":{"behavior":"allow"}}}).to_string()
 }
 pub(super) fn user(text: &str, session: &str) -> String {
     serde_json::json!({"type":"user", "message":{"role":"user", "content":text}, "parent_tool_use_id":null, "session_id":session}).to_string()
@@ -163,8 +172,9 @@ pub(super) enum Message {
     Init,
     ControlResponse { request_id: String, ok: bool },
     Text(String),
-    /// A folder chat's tool asks for permission (`can_use_tool`); only a folder decoder gives this
-    ToolRequest { id: String, tool: String, input: Value },
+    /// A folder chat's tool asks for permission (`can_use_tool`); only a folder decoder gives this. `use_id` is the
+    /// request's `tool_use_id`: `None` when it has none or an odd one (the request is then refused)
+    ToolRequest { id: String, use_id: Option<String>, tool: String, input: Value },
     Usage(ContextUse),
     Result(String),
     Failure(&'static str),
@@ -302,7 +312,10 @@ impl Decoder {
             return match (self.folder && self.initialized, id, request["subtype"].as_str(), request["tool_name"].as_str()) {
                 (true, Some(id), Some("can_use_tool"), Some(tool)) if request["input"].is_object() => {
                     self.content_seen = true;
-                    Ok(Message::ToolRequest { id: id.to_owned(), tool: tool.to_owned(), input: request["input"].clone() })
+                    let use_id = request["tool_use_id"].as_str().filter(|v| {
+                        !v.is_empty() && v.len() <= 128 && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+                    });
+                    Ok(Message::ToolRequest { id: id.to_owned(), use_id: use_id.map(str::to_owned), tool: tool.to_owned(), input: request["input"].clone() })
                 }
                 _ => Err(CodexError::Unsafe("Claude requested a control operation")),
             };
@@ -705,7 +718,7 @@ mod tests {
 
     fn folder_init(change: impl FnOnce(&mut Value)) -> String {
         let mut init = serde_json::json!({"type":"system","subtype":"init","model":"claude-haiku-5-5","cwd":std::env::temp_dir(),"session_id":SESSION,
-            "tools":["Read","Glob","Grep"],"mcp_servers":[],"plugins":[],"agents":[],"permissionMode":"default"});
+            "tools":["Read","Edit","Write","Glob","Grep"],"mcp_servers":[],"plugins":[],"agents":[],"permissionMode":"default"});
         change(&mut init);
         init.to_string()
     }
@@ -718,7 +731,7 @@ mod tests {
         let expected: Vec<&str> = vec![
             "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--safe-mode", "--setting-sources", "", "--settings", &settings, "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#,
-            "--tools", "Read,Glob,Grep", "--permission-mode", "default", "--permission-prompts", "host", "--permission-prompt-tool", "stdio",
+            "--tools", "Read,Edit,Write,Glob,Grep", "--permission-mode", "default", "--permission-prompts", "host", "--permission-prompt-tool", "stdio",
             "--model", "claude-haiku-5-5", "--session-id", SESSION,
         ];
         // a flag missing, extra or moved fails here
@@ -746,12 +759,14 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_init_gate_takes_only_the_read_only_setup() {
+    fn the_folder_init_gate_takes_only_the_folder_setup() {
         let mut ok = folder_decoder();
         assert_eq!(ok.read(&folder_init(|_| {})).unwrap(), Message::Init);
         for (name, change) in [
-            ("a fourth tool", Box::new(|v: &mut Value| v["tools"] = serde_json::json!(["Read", "Glob", "Grep", "Bash"])) as Box<dyn Fn(&mut Value)>),
-            ("a tool missing", Box::new(|v| v["tools"] = serde_json::json!(["Read", "Glob"]))),
+            ("a fourth tool", Box::new(|v: &mut Value| v["tools"] = serde_json::json!(["Read", "Edit", "Write", "Glob", "Grep", "Bash"])) as Box<dyn Fn(&mut Value)>),
+            ("a tool missing", Box::new(|v| v["tools"] = serde_json::json!(["Read", "Edit", "Glob", "Grep"]))),
+            ("the old read-only list", Box::new(|v| v["tools"] = serde_json::json!(["Read", "Glob", "Grep"]))),
+            ("Bash instead of a tool", Box::new(|v| v["tools"] = serde_json::json!(["Read", "Edit", "Write", "Glob", "Bash"]))),
             ("another mode", Box::new(|v| v["permissionMode"] = serde_json::json!("bypassPermissions"))),
             ("no mode", Box::new(|v| drop(v.as_object_mut().unwrap().remove("permissionMode")))),
             ("an mcp server", Box::new(|v| v["mcp_servers"] = serde_json::json!([{"name": "x"}]))),
@@ -769,7 +784,7 @@ mod tests {
 
     #[test]
     fn a_tool_request_reaches_only_a_started_folder_chat() {
-        let request = serde_json::json!({"type":"control_request","request_id":"r-1","request":{"subtype":"can_use_tool","tool_name":"Read","input":{"file_path":"/x"}}}).to_string();
+        let request = serde_json::json!({"type":"control_request","request_id":"r-1","request":{"subtype":"can_use_tool","tool_name":"Read","tool_use_id":"toolu_01","input":{"file_path":"/x"}}}).to_string();
         assert!(folder_decoder().read(&request).is_err(), "before init");
         let started = || {
             let mut folder = folder_decoder();
@@ -777,7 +792,12 @@ mod tests {
             folder
         };
         let mut folder = started();
-        assert_eq!(folder.read(&request).unwrap(), Message::ToolRequest { id: "r-1".into(), tool: "Read".into(), input: serde_json::json!({"file_path":"/x"}) });
+        assert_eq!(folder.read(&request).unwrap(), Message::ToolRequest { id: "r-1".into(), use_id: Some("toolu_01".into()), tool: "Read".into(), input: serde_json::json!({"file_path":"/x"}) });
+        // a missing or odd `tool_use_id` still decodes, without one: the transport refuses it
+        for use_id in [serde_json::json!(null), serde_json::json!(""), serde_json::json!("a b"), serde_json::json!(7), serde_json::json!("x".repeat(129))] {
+            let odd = serde_json::json!({"type":"control_request","request_id":"r-2","request":{"subtype":"can_use_tool","tool_name":"Write","tool_use_id":use_id,"input":{"file_path":"/x"}}}).to_string();
+            assert_eq!(started().read(&odd).unwrap(), Message::ToolRequest { id: "r-2".into(), use_id: None, tool: "Write".into(), input: serde_json::json!({"file_path":"/x"}) });
+        }
         for bad in [
             serde_json::json!({"type":"control_request","request_id":"","request":{"subtype":"can_use_tool","tool_name":"Read","input":{}}}),
             serde_json::json!({"type":"control_request","request_id":"a b","request":{"subtype":"can_use_tool","tool_name":"Read","input":{}}}),
@@ -794,8 +814,13 @@ mod tests {
     }
 
     #[test]
-    fn the_refusal_is_a_deny_response_to_that_request() {
-        let v: Value = serde_json::from_str(&tool_denied("r-1", "no")).unwrap();
+    fn the_answers_are_a_deny_or_a_bare_allow_to_that_request() {
+        let v: Value = serde_json::from_str(&tool_denied("r-1", "no", false)).unwrap();
         assert_eq!(v, serde_json::json!({"type":"control_response","response":{"subtype":"success","request_id":"r-1","response":{"behavior":"deny","message":"no"}}}));
+        let v: Value = serde_json::from_str(&tool_denied("r-1", "stopped", true)).unwrap();
+        assert_eq!(v["response"]["response"], serde_json::json!({"behavior":"deny","message":"stopped","interrupt":true}));
+        // an allow carries nothing else: no `updatedInput`, no `updatedPermissions`
+        let v: Value = serde_json::from_str(&tool_allowed("r-1")).unwrap();
+        assert_eq!(v, serde_json::json!({"type":"control_response","response":{"subtype":"success","request_id":"r-1","response":{"behavior":"allow"}}}));
     }
 }

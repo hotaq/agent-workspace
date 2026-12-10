@@ -116,6 +116,9 @@ pub struct Chats {
     index: Arc<crate::store::ChatIndex>,
     /// S10: folder processes being started, so a close can stop them mid-start
     folder_starts: Mutex<Vec<std::sync::Weak<StartHandle>>>,
+    /// S17: one new folder chat at a time, for both providers: "no other provider holds this folder" is checked, the
+    /// process started and the chat kept under this lock, so two creations in one folder cannot both pass the check
+    folder_create: Mutex<()>,
     /// Runs once right before a new folder chat is kept (tests: a close in that gap)
     #[cfg(test)]
     before_keep: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -162,6 +165,8 @@ struct Entry {
     turns: AtomicU64,
     /// S10: a folder chat's folder (real path) and its cards
     folder: Option<(PathBuf, Arc<Approvals>)>,
+    /// S17: a Claude folder chat's cards (its folder is the session's); never set with `folder`
+    claude_cards: Option<Arc<Approvals>>,
     /// S11: notes Codex proposed that wait for the owner, oldest first
     suggestions: Mutex<Open>,
     /// S14: the model and effort picked for this chat's next messages (in memory only; see [`models`])
@@ -179,12 +184,22 @@ impl Entry {
             turn,
             turns: AtomicU64::new(0),
             folder: None,
+            claude_cards: None,
             suggestions: Mutex::default(),
             pick: Mutex::default(),
         })
     }
 
     fn new_claude(chat: &str, session: Arc<crate::engine::claude::ClaudeSession>, turn: Arc<Turns>) -> Arc<Self> {
+        Self::claude_entry(chat, session, turn, None)
+    }
+
+    /// A Claude folder chat: its cards are kept here (S17 PR 5)
+    fn new_claude_folder(chat: &str, session: Arc<crate::engine::claude::ClaudeSession>, turn: Arc<Turns>, cards: Arc<Approvals>) -> Arc<Self> {
+        Self::claude_entry(chat, session, turn, Some(cards))
+    }
+
+    fn claude_entry(chat: &str, session: Arc<crate::engine::claude::ClaudeSession>, turn: Arc<Turns>, cards: Option<Arc<Approvals>>) -> Arc<Self> {
         Arc::new(Self {
             engine: EngineId::Claude,
             thread: Mutex::new(chat.into()),
@@ -194,6 +209,7 @@ impl Entry {
             turn,
             turns: AtomicU64::new(0),
             folder: None,
+            claude_cards: cards,
             suggestions: Mutex::default(),
             pick: Mutex::default(),
         })
@@ -212,7 +228,7 @@ impl Entry {
     }
 
     fn approvals(&self) -> Option<&Arc<Approvals>> {
-        self.folder.as_ref().map(|(_, a)| a)
+        self.folder.as_ref().map(|(_, a)| a).or(self.claude_cards.as_ref())
     }
 
     /// Its conversation, if it is open in a running Codex
@@ -252,6 +268,7 @@ impl Chats {
             index,
             workspace: workspace.map(Arc::new),
             folder_starts: Mutex::default(),
+            folder_create: Mutex::new(()),
             #[cfg(test)]
             before_keep: Mutex::default(),
             card_timeout: CARD_TIMEOUT,
@@ -565,6 +582,10 @@ impl Chats {
     fn stop(&self, entry: &Entry, label: Option<u64>) {
         if let Some(claude) = &entry.claude {
             claude.stop_at(label);
+            // a Claude folder chat's waiting cards of the turn it stops (and older ones) are declined
+            if let Some(approvals) = entry.approvals() {
+                approvals.stop(label.unwrap_or_else(|| entry.turns.load(Ordering::SeqCst)));
+            }
             return;
         }
         entry.expire_suggestions(); // S11: Stop dismisses the notes Codex proposed
@@ -582,6 +603,10 @@ impl Chats {
         if let Some(claude) = &entry.claude {
             if claude.release() {
                 entry.claude_loaded.store(false, Ordering::SeqCst);
+                if let Some(approvals) = entry.approvals() {
+                    approvals.close_all(Closed::Released);
+                    approvals.forget();
+                }
             }
             return;
         }

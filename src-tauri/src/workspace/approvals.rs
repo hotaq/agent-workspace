@@ -161,6 +161,9 @@ type OnClosed = Box<dyn Fn(&str, u64, Closed) + Send + Sync>;
 pub struct Approvals {
     chat: String,
     timeout: Duration,
+    /// S17 (Claude folder chats): a file other agents or tools read or run on their own ([`asks_every_time`]) is asked
+    /// every time and never remembered by "Allow for this chat"
+    ask_instructions: bool,
     state: Mutex<State>,
     /// Told when a card closes without the owner's answer: `(nonce, turn, why)`
     on_closed: OnClosed,
@@ -178,15 +181,36 @@ pub(crate) fn nonce() -> Option<String> {
     Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// A file that other agents or tools read or run on their own: an instruction file (`AGENTS.md`, `CLAUDE.md`, and their
+/// local and override forms), a task file (`.vscode/tasks.json`), a CI workflow (`.github/workflows/**`), a git hook
+/// (`.husky/**`) or `.envrc`. Compared as macOS compares names (`guard::fold`: no case, `ſ` is `s`).
+fn asks_every_time(path: &std::path::Path) -> bool {
+    let names: Vec<String> = path.components().map(|c| super::guard::fold(&c.as_os_str().to_string_lossy())).collect();
+    let last = names.last().map_or("", String::as_str);
+    ["agents.md", "claude.md", "claude.local.md", "agents.override.md", ".envrc"].contains(&last)
+        || names.iter().any(|n| n == ".husky")
+        || names.windows(2).any(|w| (w[0] == ".github" && w[1] == "workflows") || (w[0] == ".vscode" && w[1] == "tasks.json"))
+}
+
 fn text(v: &Option<String>) -> Option<String> {
     v.as_deref().map(plain).filter(|s| !s.is_empty())
 }
 
 impl Approvals {
     pub fn new(chat: &str, timeout: Duration, on_closed: impl Fn(&str, u64, Closed) + Send + Sync + 'static) -> Arc<Self> {
+        Self::build(chat, timeout, false, on_closed)
+    }
+
+    /// [`Approvals::new`] for a Claude folder chat: those files are always asked (see `ask_instructions`)
+    pub fn new_asking_for_instructions(chat: &str, timeout: Duration, on_closed: impl Fn(&str, u64, Closed) + Send + Sync + 'static) -> Arc<Self> {
+        Self::build(chat, timeout, true, on_closed)
+    }
+
+    fn build(chat: &str, timeout: Duration, ask_instructions: bool, on_closed: impl Fn(&str, u64, Closed) + Send + Sync + 'static) -> Arc<Self> {
         Arc::new(Self {
             chat: chat.to_owned(),
             timeout,
+            ask_instructions,
             state: Mutex::default(),
             on_closed: Box::new(on_closed),
             #[cfg(test)]
@@ -206,7 +230,7 @@ impl Approvals {
         let (asked, ask) = match request {
             Request::Permissions { reason, entries } => {
                 let (grants, refused) = cx.guard.sort(entries);
-                if grants.is_empty() || grants.iter().all(|g| st.files.contains(g)) {
+                if grants.is_empty() || grants.iter().all(|g| st.files.contains(g) && !self.never_remembered(g)) {
                     responder.answer(Answer::Grant(grants.clone())); // nothing left, or every path allowed for this chat
                     return if grants.is_empty() && !refused.is_empty() { Outcome::Blocked(refused) } else { Outcome::Answered };
                 }
@@ -295,7 +319,7 @@ impl Approvals {
             Asked::Files(grants) => {
                 let still: Vec<Grant> = grants.iter().filter(|g| guard.path(&g.path.to_string_lossy(), g.access).as_ref() == Some(*g)).cloned().collect();
                 if decision == Decision::Chat {
-                    st.files.extend(still.iter().cloned());
+                    st.files.extend(still.iter().filter(|g| !self.never_remembered(g)).cloned());
                 }
                 let granted = if still.is_empty() { Granted::None } else if still.len() < grants.len() { Granted::Part } else { Granted::All };
                 (Answer::Grant(still), granted)
@@ -320,6 +344,11 @@ impl Approvals {
         drop(st);
         pending.responder.answer(result);
         Some(Some(granted))
+    }
+
+    /// True for a write of a file that is asked every time, in a chat that never remembers those
+    fn never_remembered(&self, grant: &Grant) -> bool {
+        self.ask_instructions && grant.access == Access::Write && asks_every_time(&grant.path)
     }
 
     /// Declines one waiting card (its timer)
@@ -498,6 +527,29 @@ mod tests {
         a.forget();
         std::fs::remove_file(&out).unwrap();
         assert!(matches!(ask(&a, &root, files(6, &[(&out, "write")]), &HashMap::new()).0, Outcome::Card(_)), "forgotten on release");
+    }
+
+    #[test]
+    fn a_claude_folder_chat_asks_every_time_for_a_file_others_read_or_run() {
+        let root = Root::new();
+        let a = Approvals::new_asking_for_instructions("chat-1", CARD_TIMEOUT, |_, _, _| {});
+        for dir in [".husky", ".github/workflows", ".vscode", ".VSCODE", ".vſcode"] {
+            // the variants are their own folders on a case-sensitive disk (CI)
+            std::fs::create_dir_all(root.file(dir)).unwrap();
+        }
+        for name in ["AGENTS.md", "claude.md", "CLAUDE.local.md", "AGENTſ.md", "agentſ.override.md", "Agents.Override.md", ".envrc", ".husky/pre-commit", ".github/workflows/ci.yml", ".VSCODE/tasks.json", ".vſcode/taſks.json"] {
+            let f = root.file(name);
+            let (first, _) = ask(&a, &root, files(1, &[(&f, "write")]), &HashMap::new());
+            assert!(a.answer(&card(first).nonce, 1, Decision::Chat, root.guard()));
+            let (again, _) = ask(&a, &root, files(2, &[(&f, "write")]), &HashMap::new());
+            assert!(matches!(again, Outcome::Card(_)), "{name}: allow for this chat does not remember it");
+            a.forget();
+        }
+        // any other file is remembered as before
+        let out = root.file("out.txt");
+        let (first, _) = ask(&a, &root, files(3, &[(&out, "write")]), &HashMap::new());
+        assert!(a.answer(&card(first).nonce, 1, Decision::Chat, root.guard()));
+        assert_eq!(ask(&a, &root, files(4, &[(&out, "write")]), &HashMap::new()).0, Outcome::Answered);
     }
 
     #[test]

@@ -23,7 +23,7 @@ use std::sync::{LazyLock, Mutex};
 #[cfg(any(target_os = "macos", test))]
 mod sandbox;
 mod folder_paths;
-pub(crate) use folder_paths::Judge;
+pub(crate) use folder_paths::{Judge, Verdict};
 mod login;
 pub use login::{LoginControl, LoginError, login};
 #[cfg(test)]
@@ -952,8 +952,9 @@ pub(crate) fn spawn_text(
     )
 }
 
-/// A read-only folder chat in `folder`, which must be the real path `check_folder` gave (S17 PR 4). The process runs
-/// under [`sandbox::folder_profile`]; it fails, and nothing starts, if the profile cannot be built.
+/// A folder chat in `folder`, which must be the real path `check_folder` gave (S17 PR 4). The process runs under
+/// [`sandbox::folder_profile`] (S17 PR 5: the folder is writable, which a card allows file by file); it fails, and
+/// nothing starts, if the profile cannot be built.
 #[cfg(target_os = "macos")]
 pub(crate) fn spawn_folder(
     data: &Path,
@@ -1086,9 +1087,7 @@ fn spawn_text_with_cache(
                     &temp.0,
                     env_home.as_deref(),
                     folder,
-                )?;
-                // read-only: its tools cannot write, and the process may not either (the writes come with the approvals)
-                sandbox::deny_write_dir(&mut profile, folder)?;
+                )?; // the folder is writable, but for `.claude/**`, `.mcp.json` and the banned names; a write needs a card
                 (profile, args, folder.to_path_buf(), deny)
             }
         };

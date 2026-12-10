@@ -32,6 +32,9 @@ struct Pool {
     spawner: Option<TestSpawnFn>,
     #[cfg(test)]
     after_spawn: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The protected places a test's folder judge knows (a real one comes from the spawned runtime)
+    #[cfg(test)]
+    test_deny: Mutex<Vec<PathBuf>>,
 }
 
 impl Pool {
@@ -44,6 +47,8 @@ impl Pool {
             spawner: None,
             #[cfg(test)]
             after_spawn: Mutex::new(None),
+            #[cfg(test)]
+            test_deny: Mutex::default(),
         })
     }
 
@@ -55,6 +60,7 @@ impl Pool {
             idle,
             spawner: Some(spawner),
             after_spawn: Mutex::new(None),
+            test_deny: Mutex::default(),
         })
     }
 
@@ -173,6 +179,37 @@ impl ClaudeEngine {
             turns,
             Arc::clone(&self.pool),
             false,
+            None,
+        );
+        self.pool.register(&session);
+        session.spawn_now(false)?;
+        if !self.alive() {
+            session.close();
+            return Err(CodexError::Closed);
+        }
+        Ok(session)
+    }
+
+    /// Starts a brand-new read-only folder session in `folder` (the real path `check_folder` gave), spawning its
+    /// process now: no chat exists if the folder or its profile is refused (S17 PR 4).
+    pub(crate) fn new_folder_session(
+        &self,
+        model: &str,
+        folder: &Path,
+        turns: Arc<Turns>,
+    ) -> Result<Arc<ClaudeSession>, CodexError> {
+        if !self.alive() {
+            return Err(CodexError::Closed);
+        }
+        let session = ClaudeSession::create(
+            self.data.clone(),
+            self.account.clone(),
+            new_id()?,
+            model.to_owned(),
+            turns,
+            Arc::clone(&self.pool),
+            false,
+            Some(folder.to_owned()),
         );
         self.pool.register(&session);
         session.spawn_now(false)?;
@@ -205,9 +242,15 @@ impl ClaudeEngine {
             turns,
             Arc::clone(&self.pool),
             true,
+            None,
         );
         self.pool.register(&session);
         Ok(session)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_deny(&self, deny: Vec<PathBuf>) {
+        *self.pool.test_deny.lock().unwrap() = deny;
     }
 
     #[cfg(test)]
@@ -258,6 +301,8 @@ pub(crate) struct ClaudeSession {
     model: String,
     turns: Arc<Turns>,
     pool: Arc<Pool>,
+    /// A read-only folder chat's real folder; none in a text chat
+    folder: Option<PathBuf>,
     saved: AtomicBool,
     live: Mutex<Option<Live>>,
     group: Mutex<Option<process::Group>>,
@@ -277,6 +322,7 @@ impl ClaudeSession {
         turns: Arc<Turns>,
         pool: Arc<Pool>,
         saved: bool,
+        folder: Option<PathBuf>,
     ) -> Arc<Self> {
         Arc::new(Self {
             data,
@@ -285,6 +331,7 @@ impl ClaudeSession {
             model,
             turns,
             pool,
+            folder,
             saved: AtomicBool::new(saved),
             live: Mutex::new(None),
             group: Mutex::new(None),
@@ -298,6 +345,11 @@ impl ClaudeSession {
 
     pub(crate) fn model(&self) -> &str {
         &self.model
+    }
+
+    /// The real folder of a folder chat
+    pub(crate) fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
     }
 
     pub(crate) fn mark_saved(&self) {
@@ -360,38 +412,55 @@ impl ClaudeSession {
         #[cfg(test)]
         if let Some(spawner) = &self.pool.spawner {
             let (child, cwd) = spawner(&self.data, &self.account, &self.model, &self.id, resume)?;
-            let transport = process::Transport::new_with_stop(
-                child,
-                &self.model,
-                cwd,
-                &self.id,
-                Arc::clone(&self.stopped),
-            )?;
+            let transport = match &self.folder {
+                Some(folder) => process::Transport::new_folder(
+                    child,
+                    &self.model,
+                    cwd,
+                    &self.id,
+                    Arc::clone(&self.stopped),
+                    Arc::new(crate::runtime::Judge::new(folder.clone(), self.pool.test_deny.lock().unwrap().clone())),
+                )?,
+                None => process::Transport::new_with_stop(
+                    child,
+                    &self.model,
+                    cwd,
+                    &self.id,
+                    Arc::clone(&self.stopped),
+                )?,
+            };
             return Ok((transport, None));
         }
         #[cfg(target_os = "macos")]
         {
-            let mut runtime = crate::runtime::spawn_text(
-                &self.data,
-                &self.account,
-                &self.model,
-                &self.id,
-                resume,
-            )
-            .map_err(|_| CodexError::Unsafe("Claude sandbox could not start"))?;
+            let started = match &self.folder {
+                Some(folder) => crate::runtime::spawn_folder(&self.data, &self.account, &self.model, &self.id, resume, folder),
+                None => crate::runtime::spawn_text(&self.data, &self.account, &self.model, &self.id, resume),
+            };
+            let mut runtime = started.map_err(|_| CodexError::Unsafe("Claude sandbox could not start"))?;
             let cwd = runtime
                 .cwd()
                 .map_err(|_| CodexError::Unsafe("Claude working directory unavailable"))?;
             let child = runtime
                 .take_child()
                 .map_err(|_| CodexError::Unsafe("Claude process unavailable"))?;
-            let transport = process::Transport::new_with_stop(
-                child,
-                &self.model,
-                cwd,
-                &self.id,
-                Arc::clone(&self.stopped),
-            )?;
+            let transport = match &self.folder {
+                Some(folder) => process::Transport::new_folder(
+                    child,
+                    &self.model,
+                    cwd,
+                    &self.id,
+                    Arc::clone(&self.stopped),
+                    Arc::new(crate::runtime::Judge::new(folder.clone(), runtime.deny())),
+                )?,
+                None => process::Transport::new_with_stop(
+                    child,
+                    &self.model,
+                    cwd,
+                    &self.id,
+                    Arc::clone(&self.stopped),
+                )?,
+            };
             Ok((transport, Some(runtime)))
         }
         #[cfg(not(target_os = "macos"))]
@@ -1068,6 +1137,7 @@ mod tests {
             Arc::default(),
             Arc::clone(&pool),
             false,
+            None,
         );
         pool.register(&session);
         session.spawn_now(false).unwrap();
@@ -1320,5 +1390,114 @@ mod tests {
             Some(CodexError::Closed)
         );
         assert_eq!(engine.live_process_count(), 0);
+    }
+
+    /// A read-only folder chat in a fresh folder, driven by `tests/fake-claude-folder.py`: `requests(folder)` are the
+    /// tool requests the fake makes, `env` changes its init. Gives the engine, the folder and the file the answers go to.
+    fn folder_engine(requests: impl FnOnce(&Path) -> serde_json::Value, env: Vec<(&'static str, &'static str)>) -> (ClaudeEngine, PathBuf, PathBuf) {
+        use std::sync::atomic::AtomicUsize;
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let base = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("aw-folder-engine-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let folder = base.join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let log = base.join("answers.jsonl");
+        let requests = requests(&folder).to_string();
+        let (spawn_log, spawn_folder) = (log.clone(), folder.clone());
+        let spawner: TestSpawnFn = Arc::new(move |_data, _account, model, id, _resume| {
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-folder.py");
+            let mut cmd = Command::new("/usr/bin/python3");
+            cmd.arg(fixture)
+                .env("FAKE_CWD", &spawn_folder)
+                .env("FAKE_SESSION_ID", id)
+                .env("FAKE_MODEL", model)
+                .env("FAKE_LOG", &spawn_log)
+                .env("FAKE_REQUESTS", &requests)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .process_group(0);
+            for (k, v) in &env {
+                cmd.env(k, v);
+            }
+            Ok((cmd.spawn().unwrap(), spawn_folder.clone()))
+        });
+        let engine = ClaudeEngine::with_test_spawner(PathBuf::new(), "test".into(), Duration::from_secs(60), spawner);
+        engine.set_test_deny(vec![folder.join(".private")]);
+        (engine, folder, log)
+    }
+
+    fn ask_folder(session: &Arc<ClaudeSession>, text: &str) -> Result<Vec<String>, CodexError> {
+        let turn = session.turns.begin(1, Duration::from_secs(10)).unwrap();
+        session.run_with_hooks(&turn, text, |_| Ok(()), || Ok(()), &mut |_| {})
+    }
+
+    fn answers(log: &Path) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(log).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_folder_chat_refuses_every_tool_request_with_no_card_and_answers_in_text() {
+        let (engine, folder, log) = folder_engine(
+            |f| {
+                serde_json::json!([
+                    ["Read", {"file_path": f.join("a.txt")}],
+                    ["Read", {"file_path": f.join(".private/key")}],
+                    ["Read", {"file_path": "/etc/hosts"}],
+                    ["Read", {"file_path": "~/notes.txt"}],
+                    ["Grep", {"pattern": "x", "path": "/etc"}],
+                    ["Glob", {"pattern": "/etc/*"}],
+                    ["Bash", {"command": "ls"}],
+                    ["Write", {"file_path": f.join("a.txt"), "content": "x"}],
+                ])
+            },
+            vec![],
+        );
+        let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
+        assert_eq!(session.folder(), Some(folder.as_path()));
+        assert_eq!(ask_folder(&session, "hi").unwrap(), ["folder:hi"]);
+        let answers = answers(&log);
+        assert_eq!(answers.len(), 8);
+        for (n, a) in answers.iter().enumerate() {
+            assert_eq!(a["type"], "control_response");
+            assert_eq!(a["response"]["subtype"], "success");
+            assert_eq!(a["response"]["request_id"], format!("req-{n}"));
+            assert_eq!(a["response"]["response"]["behavior"], "deny", "nothing is allowed in this release: {a}");
+        }
+        let message = |n: usize| answers[n]["response"]["response"]["message"].as_str().unwrap().to_owned();
+        assert_eq!(message(0), "This needs an approval, which is not available yet.");
+        assert_eq!(message(1), "This place is protected and cannot be read.");
+        for n in 2..6 {
+            assert_eq!(message(n), "This path is outside the folder.", "request {n}");
+        }
+        assert_eq!(message(6), "This tool is not allowed in a folder chat.");
+        assert_eq!(message(7), "This tool is not allowed in a folder chat.");
+        session.close();
+        engine.close();
+    }
+
+    #[test]
+    fn a_folder_chat_does_not_start_when_the_init_is_not_the_read_only_one() {
+        for env in [
+            vec![("FAKE_PERMISSION_MODE", "bypassPermissions")],
+            vec![("FAKE_PERMISSION_MODE", "acceptEdits")],
+            vec![("FAKE_TOOLS", r#"["Read","Glob","Grep","Bash"]"#)],
+            vec![("FAKE_TOOLS", r#"["Read","Glob"]"#)],
+            vec![("FAKE_TOOLS", "[]")],
+        ] {
+            let (engine, folder, _log) = folder_engine(|_| serde_json::json!([]), env.clone());
+            let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
+            assert!(ask_folder(&session, "hi").is_err(), "{env:?} must not pass the init gate");
+            session.close();
+            engine.close();
+        }
+    }
+
+    #[test]
+    fn a_text_chat_still_refuses_a_tool_request() {
+        // the generic fake never asks; the folder fake against a text session must fail at its init (it lists tools)
+        let (engine, _folder, _log) = folder_engine(|_| serde_json::json!([]), vec![]);
+        let session = engine.new_session("claude-haiku-5-5", Arc::default()).unwrap();
+        assert!(ask_folder(&session, "hi").is_err());
+        engine.close();
     }
 }

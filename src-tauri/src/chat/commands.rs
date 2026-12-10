@@ -65,10 +65,13 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
         }
         match engine.as_deref() {
             Some("claude") => {
-                if folder.is_some() || last == Some(true) {
-                    return Err(claude::error("claude_text_only", "Claude is only available in text chats"));
+                if last == Some(true) {
+                    return Err(claude::error("claude_text_only", "Claude does not take the last folder"));
                 }
-                return chats.new_claude_chat(since, model.as_deref());
+                return match folder {
+                    Some(folder) => chats.new_claude_folder_chat(&PathBuf::from(folder), since, model.as_deref()),
+                    None => chats.new_claude_chat(since, model.as_deref()),
+                };
             }
             None | Some("codex") => {}
             _ => return Err(claude::error("bad_model", "Unknown chat engine")),

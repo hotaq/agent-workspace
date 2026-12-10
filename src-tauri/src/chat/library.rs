@@ -47,6 +47,13 @@ impl Chats {
 
     /// A new folder chat in `folder` (rule 3 first)
     pub(super) fn new_folder_chat(&self, folder: &Path, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<NewChat, ErrorPayload> {
+        // S17: a folder a Claude chat holds is not given to Codex (one provider per real folder)
+        if let Ok(ws) = self.workspace()
+            && let Ok(real) = ws.guard().folder(folder)
+            && self.folder_provider(&real).map_err(|e| ErrorPayload::from(&e))?.is_some_and(|p| p != EngineId::Codex)
+        {
+            return Err(claude::error("folder_in_use", "Another assistant already has chats in this folder"));
+        }
         let (conv, real) = self
             .start_folder(since, |ws, handle| ws.new_chat(folder, DEFAULT_TIMEOUT, handle, |real| self.notes(Some(real))).map(|c| {
                 let real = c.folder.clone();

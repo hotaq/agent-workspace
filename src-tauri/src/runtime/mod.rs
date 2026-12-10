@@ -22,8 +22,8 @@ use std::sync::{LazyLock, Mutex};
 
 #[cfg(any(target_os = "macos", test))]
 mod sandbox;
-#[cfg(any(target_os = "macos", test))]
 mod folder_paths;
+pub(crate) use folder_paths::Judge;
 mod login;
 pub use login::{LoginControl, LoginError, login};
 #[cfg(test)]
@@ -894,6 +894,8 @@ impl CredentialHelper {
 pub(crate) struct TextProcess {
     child: Option<std::process::Child>,
     cwd: PathBuf,
+    /// A folder chat's protected places (the same list that went into its settings); empty for a text chat
+    deny: Vec<PathBuf>,
     _temp: ProcessTemp,
     _helper: CredentialHelper,
 }
@@ -902,6 +904,9 @@ pub(crate) struct TextProcess {
 impl TextProcess {
     pub(crate) fn cwd(&self) -> io::Result<PathBuf> {
         Ok(self.cwd.clone())
+    }
+    pub(crate) fn deny(&self) -> Vec<PathBuf> {
+        self.deny.clone()
     }
     pub(crate) fn take_child(&mut self) -> io::Result<std::process::Child> {
         self.child
@@ -939,9 +944,59 @@ pub(crate) fn spawn_text(
         model,
         session,
         resume,
+        None,
         BINARY_SHA,
         Some(&VERIFIED),
         true,
+        verify_signature,
+    )
+}
+
+/// A read-only folder chat in `folder`, which must be the real path `check_folder` gave (S17 PR 4). The process runs
+/// under [`sandbox::folder_profile`]; it fails, and nothing starts, if the profile cannot be built.
+#[cfg(target_os = "macos")]
+pub(crate) fn spawn_folder(
+    data: &Path,
+    account: &str,
+    model: &str,
+    session: &str,
+    resume: bool,
+    folder: &Path,
+) -> io::Result<TextProcess> {
+    spawn_text_with_cache(
+        data,
+        account,
+        model,
+        session,
+        resume,
+        Some(folder),
+        BINARY_SHA,
+        Some(&VERIFIED),
+        true,
+        verify_signature,
+    )
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn spawn_test_folder(
+    data: &Path,
+    account: &str,
+    model: &str,
+    session: &str,
+    resume: bool,
+    folder: &Path,
+    expected: &str,
+) -> io::Result<TextProcess> {
+    spawn_text_with_cache(
+        data,
+        account,
+        model,
+        session,
+        resume,
+        Some(folder),
+        expected,
+        Some(&VERIFIED),
+        expected == BINARY_SHA,
         verify_signature,
     )
 }
@@ -961,6 +1016,7 @@ pub(crate) fn spawn_test_text(
         model,
         session,
         resume,
+        None,
         expected,
         Some(&VERIFIED),
         expected == BINARY_SHA,
@@ -975,6 +1031,7 @@ fn spawn_text_with_cache(
     model: &str,
     session: &str,
     resume: bool,
+    folder: Option<&Path>,
     expected: &str,
     cache: Option<&BinaryCache>,
     require_signature: bool,
@@ -984,8 +1041,6 @@ fn spawn_text_with_cache(
     use std::process::{Command, Stdio};
     let mut prepared_canonical = None;
     let result = (|| -> io::Result<TextProcess> {
-        let args = crate::engine::claude::protocol::text_args(model, session, resume)
-            .map_err(|_| invalid("invalid Claude model or session"))?;
         let prepared = prepare_binary_with(
             data,
             expected,
@@ -998,20 +1053,45 @@ fn spawn_text_with_cache(
         let canonical = prepared.canonical().to_path_buf();
         prepared_canonical = Some(canonical.clone());
         let config = account_dir(data, account)?;
-        let cwd = chat_cwd(data, account)?;
         let temp = process_temp(&config)?;
         let home = crate::workspace::folder::account_home(crate::codex::user_id())
             .ok_or_else(|| invalid("account home missing"))?;
         let env_home = std::env::var_os("HOME").map(PathBuf::from);
-        let mut profile = sandbox::profile(
-            &home,
-            data,
-            &config,
-            &canonical,
-            &temp.0,
-            env_home.as_deref(),
-        )?;
-        sandbox::deny_write_dir(&mut profile, &cwd)?;
+        let (mut profile, args, cwd, deny) = match folder {
+            None => {
+                let args = crate::engine::claude::protocol::text_args(model, session, resume)
+                    .map_err(|_| invalid("invalid Claude model or session"))?;
+                let cwd = chat_cwd(data, account)?;
+                let mut profile = sandbox::profile(
+                    &home,
+                    data,
+                    &config,
+                    &canonical,
+                    &temp.0,
+                    env_home.as_deref(),
+                )?;
+                sandbox::deny_write_dir(&mut profile, &cwd)?;
+                (profile, args, cwd, Vec::new())
+            }
+            Some(folder) => {
+                // the settings' deny rules and the app's own judge come from one list
+                let deny = folder_paths::deny_list(&home, data, &config)?;
+                let args = crate::engine::claude::protocol::folder_args(model, session, resume, &deny)
+                    .map_err(|_| invalid("invalid Claude model, session or protected path"))?;
+                let mut profile = sandbox::folder_profile(
+                    &home,
+                    data,
+                    &config,
+                    &canonical,
+                    &temp.0,
+                    env_home.as_deref(),
+                    folder,
+                )?;
+                // read-only: its tools cannot write, and the process may not either (the writes come with the approvals)
+                sandbox::deny_write_dir(&mut profile, folder)?;
+                (profile, args, folder.to_path_buf(), deny)
+            }
+        };
         let helper = CredentialHelper::new(data)?;
         helper.allow_in(&mut profile)?;
         prepared.check_unchanged_with(cache)?;
@@ -1051,6 +1131,7 @@ fn spawn_text_with_cache(
         Ok(TextProcess {
             child: Some(child),
             cwd,
+            deny,
             _temp: temp,
             _helper: helper,
         })

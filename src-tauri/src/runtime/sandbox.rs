@@ -1,7 +1,7 @@
 //! Seatbelt policy for the unconnected Claude runtime. Never relax HOME_DENY or other accounts.
 use super::invalid;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub(super) fn quote(path: &Path) -> io::Result<String> {
     let text = path
@@ -32,49 +32,20 @@ pub(super) fn deny_write_dir(profile: &mut String, path: &Path) -> io::Result<()
     Ok(())
 }
 
-pub(super) fn resolved(path: &Path) -> io::Result<PathBuf> {
-    fn walk(path: &Path, depth: usize) -> io::Result<PathBuf> {
-        if depth > 40 {
-            return Err(invalid("too many sandbox path links"));
-        }
-        match std::fs::canonicalize(path) {
-            Ok(path) => Ok(path),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let parent = path.parent().ok_or_else(|| invalid("path has no parent"))?;
-                let name = path
-                    .file_name()
-                    .ok_or_else(|| invalid("path has no name"))?;
-                if let Ok(target) = std::fs::read_link(path) {
-                    let target = if target.is_absolute() {
-                        target
-                    } else {
-                        parent.join(target)
-                    };
-                    return walk(&target, depth + 1);
-                }
-                Ok(walk(parent, depth + 1)?.join(name))
-            }
-            Err(e) => Err(e),
-        }
-    }
-    walk(path, 0)
-}
+pub(super) use super::folder_paths::resolved;
 
 /// Read-only system paths a folder process may read (everything else is unreadable)
-#[cfg_attr(not(test), allow(dead_code))] // wired in S17 PR 4
 const SYSTEM_READ: [&str; 11] = [
     "/System", "/usr", "/bin", "/sbin", "/private/etc", "/private/var/db/timezone",
     "/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/dtracehelper",
 ];
 
 /// Claude's own settings in the account dir: never writable by its tools (Security B2)
-#[cfg_attr(not(test), allow(dead_code))] // wired in S17 PR 4
 const ACCOUNT_NO_WRITE: [&str; 9] = [
     "settings.json", "settings.local.json", "CLAUDE.md", ".mcp.json", "commands", "agents", "skills", "hooks", "plugins",
 ];
 
 /// Claude's project settings inside a folder: never readable or writable (Security B1 and round 2), at any depth
-#[cfg_attr(not(test), allow(dead_code))] // wired in S17 PR 4
 const FOLDER_SETTINGS: [&str; 2] = [
     r#"/\.[cC][lL][aA][uU][dD][eE](/|$)"#,
     r#"/\.[mM][cC][pP]\.[jJ][sS][oO][nN]$"#,
@@ -82,21 +53,23 @@ const FOLDER_SETTINGS: [&str; 2] = [
 
 /// The path regexes of names never reachable inside a folder (the S10 `banned_name` rule: `.git`, `.codex`, `.agents`,
 /// `.aws`, and `.env` files), case-insensitive because APFS is, `ſ` folds to `s`. Matched on any component.
-#[cfg_attr(not(test), allow(dead_code))] // wired in S17 PR 4
 const FOLDER_BANNED: [&str; 2] = [
     r#"/(\.[gG][iI][tT]|\.[cC][oO][dD][eE][xX]|\.[aA][gG][eE][nN][tT](s|S|ſ)|\.[aA][wW][sS])(/|$)"#,
     r#"/[^/]*\.[eE][nN][vV](\.[^/]*)?(/|$)"#,
 ];
 
 /// Seatbelt matches the folder's `subpath`, the account's `subpath` and the binary's `literal` without case, so a
-/// folder or an account dir on a case-sensitive volume, or below a mount point that is one, is refused (Security, #154)
-#[cfg_attr(not(test), allow(dead_code))] // wired in S17 PR 4
-pub(super) fn refuse_case_sensitive(folder: &Path, account: &Path, ask: impl Fn(&Path) -> bool) -> io::Result<()> {
+/// folder, an account dir or the pinned binary on a case-sensitive volume, or below a mount point that is one, is
+/// refused (Security, #154)
+pub(super) fn refuse_case_sensitive(folder: &Path, account: &Path, binary: &Path, ask: impl Fn(&Path) -> bool) -> io::Result<()> {
     if super::folder_paths::case_sensitive_with(folder, &ask) {
         return Err(invalid("folder is on a case-sensitive volume"));
     }
     if super::folder_paths::case_sensitive_with(account, &ask) {
         return Err(invalid("account dir is on a case-sensitive volume"));
+    }
+    if super::folder_paths::case_sensitive_with(binary, &ask) {
+        return Err(invalid("runtime binary is on a case-sensitive volume"));
     }
     Ok(())
 }
@@ -108,7 +81,6 @@ pub(super) fn refuse_case_sensitive(folder: &Path, account: &Path, ask: impl Fn(
 /// (`file-link`; Seatbelt has no `file-link*`). Not wired to any chat yet.
 ///
 /// The system list is Security's; it is proven for a dummy binary, not yet for the real runtime (S17 PR 9).
-#[cfg_attr(not(test), allow(dead_code))] // wired in S17 PR 4
 pub(super) fn folder_profile(
     home: &Path,
     data: &Path,
@@ -126,8 +98,8 @@ pub(super) fn folder_profile(
     let home = std::fs::canonicalize(home)?;
     let data = std::fs::canonicalize(data)?;
     let account = std::fs::canonicalize(account)?;
-    refuse_case_sensitive(&real, &account, super::folder_paths::case_sensitive)?;
     let binary = std::fs::canonicalize(binary)?;
+    refuse_case_sensitive(&real, &account, &binary, super::folder_paths::case_sensitive)?;
     let mut denied = vec![home.join(".claude.json")];
     denied.extend(crate::workspace::HOME_DENY.iter().map(|name| home.join(name)));
     for path in denied.clone() {
@@ -260,6 +232,7 @@ pub(super) fn profile(
 mod folder_tests {
     use super::*;
     use std::fs;
+    use std::path::PathBuf;
     use std::os::unix::fs::symlink;
     use std::process::Command;
 

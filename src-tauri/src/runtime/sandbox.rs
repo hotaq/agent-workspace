@@ -32,7 +32,7 @@ pub(super) fn deny_write_dir(profile: &mut String, path: &Path) -> io::Result<()
     Ok(())
 }
 
-fn resolved(path: &Path) -> io::Result<PathBuf> {
+pub(super) fn resolved(path: &Path) -> io::Result<PathBuf> {
     fn walk(path: &Path, depth: usize) -> io::Result<PathBuf> {
         if depth > 40 {
             return Err(invalid("too many sandbox path links"));

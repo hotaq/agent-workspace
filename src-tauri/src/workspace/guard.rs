@@ -25,7 +25,7 @@ pub(super) fn real_path(path: &Path) -> PathBuf {
 
 /// A name or path as macOS's file system compares it (case-insensitive): lower case, and `ſ` (long s), which folds
 /// to `s`, as `s`. Every name rule 8 checks is plain ASCII.
-pub(super) fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     text.chars().flat_map(char::to_lowercase).map(|c| if c == 'ſ' { 's' } else { c }).collect()
 }
 
@@ -36,7 +36,7 @@ pub(super) fn banned_name(name: &str) -> bool {
 }
 
 /// `path` is `base` or lies under it, compared folded
-pub(super) fn under_folded(path: &Path, base: &Path) -> bool {
+pub(crate) fn under_folded(path: &Path, base: &Path) -> bool {
     let fold_all = |p: &Path| p.components().map(|c| fold(&c.as_os_str().to_string_lossy())).collect::<Vec<_>>();
     fold_all(path).starts_with(&fold_all(base))
 }

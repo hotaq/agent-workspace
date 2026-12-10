@@ -85,6 +85,8 @@ for (const width of [1200, 420]) {
     await page.getByRole("menuitemradio", { name: /Haiku/ }).click();
     await settle(page, "chat_new", false, { kind: "folder_in_use", message: "" });
     await expect(pane.locator(".folder-err")).toContainText("Codex chats already use this folder");
+    await expect(pane.locator(".folder-err")).toContainText("This chat stays with Codex."); // the same folder: not "still uses demo-app" again
+    await expect(pane.locator(".folder-err")).not.toContainText("still uses");
     const send = (await pane.locator("button.btn.send").first().boundingBox())!;
     expect(send.x + send.width).toBeLessThanOrEqual(width + 0.5); // Send is whole on screen (the picker's long label used to push it out at 420)
     await shot("in-use-codex");

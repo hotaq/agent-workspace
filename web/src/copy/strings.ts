@@ -229,6 +229,7 @@ export const T = {
     refused: (name: string, path: string, why: string) => `${name} (${path}). ${why}`,
     /** Ends a refusal when the chat has a folder: the chip stays on it */
     still: (name: string) => `This chat still uses ${name}.`,
+    stays: (name: string) => `This chat stays with ${name}.`,
     /** Why a folder was refused (Rust `FolderRefusal::code`) */
     why: {
       cannot_check: "This folder couldn’t be checked.",
@@ -315,10 +316,10 @@ export const T = {
     oldText: "Old text",
     oldTextAll: "Old text · every place it appears",
     newText: "New text",
-    cut: (lines: number, size: string) => `… ${lines} more line${lines === 1 ? "" : "s"} (${size}) not shown. Claude will write this part too. Decline if you need to see it first.`,
+    cut: (lines: number, size: string, by = "Claude will write") => `… ${lines} more line${lines === 1 ? "" : "s"} (${size}) not shown. ${by} this part too. Decline if you need to see it first.`,
     /** Characters the screen would not show (controls, bidi, zero-width, tag characters) are shown as ⟨U+XXXX⟩ */
     hidden: (n: number) => `This text has ${n} hidden character${n === 1 ? "" : "s"}, shown as ⟨U+…⟩.`,
-    cutBytes: (size: string) => `… ${size} more not shown. Claude will write this part too. Decline if you need to see it first.`,
+    cutBytes: (size: string, by = "Claude will write") => `… ${size} more not shown. ${by} this part too. Decline if you need to see it first.`,
     noteAlways: {
       agents: (name: string) => `Esc declines. Claude asks about ${name} every time: other agents read this file as instructions.`,
       runs: (name: string) => `Esc declines. Claude asks about ${name} every time: this file can run on its own.`,

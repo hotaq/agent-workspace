@@ -16,7 +16,7 @@
 //! quit and the end of its turn.
 
 use crate::engine::approval::{Answer, Change, Request, Responder};
-use crate::workspace::{plain, Access, Grant, Guard, Refused, MAX_ACTIVITY_TEXT};
+use crate::workspace::{Access, Grant, Guard, Refused, MAX_ACTIVITY_TEXT};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -37,7 +37,7 @@ pub enum Decision {
     Chat,
 }
 
-/// What a card asks. Every text is plain ([`plain`]); paths are real paths built by the app.
+/// What a card asks. Every text is shown whole ([`NotShown`]); paths are real paths built by the app.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Ask {
@@ -51,11 +51,56 @@ pub enum Ask {
         /// agents read as instructions, `runs` for one that runs on its own
         #[serde(skip_serializing_if = "Option::is_none")]
         always: Option<&'static str>,
+        #[serde(flatten)]
+        seen: NotShown,
     },
     /// apply_patch on files outside the folder, with the diff Codex will write
-    Patch { reason: Option<String>, paths: Vec<PathBuf>, diff: String },
+    Patch {
+        reason: Option<String>,
+        paths: Vec<PathBuf>,
+        diff: String,
+        #[serde(flatten)]
+        seen: NotShown,
+    },
     /// One MCP tool call
-    Mcp { server: String, tool: String, arguments: String },
+    Mcp {
+        server: String,
+        tool: String,
+        arguments: String,
+        #[serde(flatten)]
+        seen: NotShown,
+    },
+}
+
+/// What a card could not show of its other texts (a reason, an MCP call, a Codex diff), so the screen says so: how many
+/// characters are shown as `⟨U+XXXX⟩` ([`unseen`]), and what a cut at [`MAX_ACTIVITY_TEXT`] left out (0: nothing). Never silent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct NotShown {
+    #[serde(skip_serializing_if = "is_zero")]
+    pub hidden: usize,
+    #[serde(rename = "cutLines", skip_serializing_if = "is_zero")]
+    pub cut_lines: usize,
+    #[serde(rename = "cutBytes", skip_serializing_if = "is_zero")]
+    pub cut_bytes: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+impl NotShown {
+    /// `text` for a card: cut at [`MAX_ACTIVITY_TEXT`], each [`unseen`] character shown as a token; both are counted here
+    fn text(&mut self, text: &str) -> String {
+        let mut end = text.len().min(MAX_ACTIVITY_TEXT);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (out, hidden) = shown(&text[..end]);
+        self.hidden += hidden;
+        self.cut_bytes += text.len() - end;
+        self.cut_lines += text[end..].lines().count();
+        out
+    }
 }
 
 /// One text of a Claude write, for a card: the text as written (a character the screen would not show is shown as
@@ -77,43 +122,47 @@ pub struct Part {
 }
 
 /// A character the screen shows as nothing, or that changes how text reads: controls other than newline and tab, bidi
-/// controls, zero-width and format characters, Unicode tag characters
-fn unseen(c: char) -> bool {
+/// controls, zero-width and format characters, line and paragraph separators, Unicode tag characters, and variation
+/// selectors (they hide data after any letter). The one place a variation selector is plain: U+FE0E or U+FE0F right after
+/// an emoji (`❤️`), or U+FE0F between a keycap base and U+20E3 (`1️⃣`); `after` is the character before `c`, `next` the one after.
+fn unseen(c: char, after: Option<char>, next: Option<char>) -> bool {
     match c {
         '\n' | '\t' => false,
         c if c.is_control() => true,
-        '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180E}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}' | '\u{1D159}' => true,
-        '\u{600}'..='\u{605}' | '\u{6DD}' | '\u{70F}' | '\u{8E2}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FFF9}'..='\u{FFFB}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E007F}' => true,
+        '\u{FE0E}' | '\u{FE0F}' => match after {
+            Some('0'..='9' | '#' | '*') => !(c == '\u{FE0F}' && next == Some('\u{20E3}')),
+            Some(a) => !emoji(a),
+            None => true,
+        },
+        '\u{FE00}'..='\u{FE0D}' => true,
+        '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}' | '\u{1D159}' => true,
+        '\u{180B}'..='\u{180F}' | '\u{600}'..='\u{605}' | '\u{6DD}' | '\u{70F}' | '\u{8E2}' | '\u{200B}'..='\u{200F}' | '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FFF9}'..='\u{FFFB}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}' => true,
         _ => false,
     }
+}
+
+/// A character an emoji style selector may follow (`❤`, `☺`, `™`, `🙂`). Not a table of every emoji: one that is missing is
+/// shown as a token, never hidden. (The keycap bases `0-9 # *` are not here: see [`unseen`].)
+fn emoji(c: char) -> bool {
+    matches!(c, '\u{A9}' | '\u{AE}' | '\u{203C}' | '\u{2049}' | '\u{2122}' | '\u{2139}' | '\u{2194}'..='\u{21AA}' | '\u{231A}'..='\u{23FF}' | '\u{24C2}' | '\u{25AA}'..='\u{25FE}' | '\u{2600}'..='\u{27BF}' | '\u{2934}' | '\u{2935}' | '\u{2B05}'..='\u{2B55}' | '\u{3030}' | '\u{303D}' | '\u{3297}' | '\u{3299}' | '\u{1F000}'..='\u{1FAFF}')
 }
 
 /// `text` with each [`unseen`] character shown as `⟨U+XXXX⟩`, and how many there were
 fn shown(text: &str) -> (String, usize) {
     let mut out = String::with_capacity(text.len());
     let mut hidden = 0;
-    for c in text.chars() {
-        if unseen(c) {
+    let mut after = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if unseen(c, after, chars.peek().copied()) {
             hidden += 1;
             out.push_str(&format!("⟨U+{:04X}⟩", c as u32));
         } else {
             out.push(c);
         }
+        after = Some(c);
     }
     (out, hidden)
-}
-
-/// A Codex diff for a card: cut at [`MAX_ACTIVITY_TEXT`] like [`plain`], but nothing is dropped (see [`unseen`])
-fn card_text(text: &str) -> String {
-    let mut end = text.len().min(MAX_ACTIVITY_TEXT);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut out = shown(&text[..end]).0;
-    if end < text.len() {
-        out.push('…');
-    }
-    out
 }
 
 /// What a Claude write puts in its file, for a card
@@ -302,8 +351,8 @@ fn asks_every_time(path: &std::path::Path) -> bool {
         || names.windows(2).any(|w| (w[0] == ".github" && w[1] == "workflows") || (w[0] == ".vscode" && w[1] == "tasks.json"))
 }
 
-fn text(v: &Option<String>) -> Option<String> {
-    v.as_deref().map(plain).filter(|s| !s.is_empty())
+fn text(v: &Option<String>, seen: &mut NotShown) -> Option<String> {
+    v.as_deref().map(|s| seen.text(s)).filter(|s| !s.is_empty())
 }
 
 impl Approvals {
@@ -344,12 +393,14 @@ impl Approvals {
                     responder.answer(Answer::Grant(grants.clone())); // nothing left, or every path allowed for this chat
                     return if grants.is_empty() && !refused.is_empty() { Outcome::Blocked(refused) } else { Outcome::Answered };
                 }
-                (Asked::Files(grants.clone()), Ask::Files { reason: text(reason), always: self.always(&grants), paths: grants, shown: shown.as_ref().map(Shows::of) })
+                let mut seen = NotShown::default();
+                (Asked::Files(grants.clone()), Ask::Files { reason: text(reason, &mut seen), always: self.always(&grants), paths: grants, shown: shown.as_ref().map(Shows::of), seen })
             }
             Request::Patch { reason, item_id } => {
                 let changes = item_id.as_deref().and_then(|i| cx.items.get(i));
                 let paths = changes.and_then(|c| cx.guard.patch(c));
-                let diff: String = changes.map_or(String::new(), |c| c.iter().filter_map(|c| c.diff.as_deref()).map(card_text).collect::<Vec<_>>().join("\n"));
+                let mut seen = NotShown::default();
+                let diff: String = changes.map_or(String::new(), |c| c.iter().filter_map(|c| c.diff.as_deref()).map(|d| seen.text(d)).collect::<Vec<_>>().join("\n"));
                 let Some(paths) = paths.filter(|_| !diff.trim().is_empty()) else {
                     responder.answer(Answer::No); // no item, no diff or a refused path: no blind Allow
                     let refused = changes.map_or(vec![], |c| cx.guard.refused_patch(c));
@@ -359,7 +410,7 @@ impl Approvals {
                     responder.answer(Answer::Yes);
                     return Outcome::Answered;
                 }
-                (Asked::Patch(paths.clone()), Ask::Patch { reason: text(reason), paths, diff })
+                (Asked::Patch(paths.clone()), Ask::Patch { reason: text(reason, &mut seen), paths, diff, seen })
             }
             Request::Tool { server, tool, arguments } => {
                 let (Some(server), Some(tool)) = (server, tool) else {
@@ -371,7 +422,8 @@ impl Approvals {
                     responder.answer(Answer::Yes);
                     return Outcome::Answered;
                 }
-                (Asked::Mcp(key.0, key.1, key.2), Ask::Mcp { server: plain(server), tool: plain(tool), arguments: plain(arguments) })
+                let mut seen = NotShown::default();
+                (Asked::Mcp(key.0, key.1, key.2), Ask::Mcp { server: seen.text(server), tool: seen.text(tool), arguments: seen.text(arguments), seen })
             }
             Request::Other => {
                 responder.answer(Answer::No);
@@ -611,7 +663,7 @@ mod tests {
         let (out, env) = (root.file("out.txt"), root.file(".env"));
         let (outcome, kept) = ask(&a, &root, files(7, &[(&out, "write"), (&env, "read"), (Path::new("/etc/hosts"), "read")]), &HashMap::new());
         let c = card(outcome);
-        assert_eq!(c.ask, Ask::Files { reason: Some("need it".into()), paths: vec![Grant { path: out.clone(), access: Access::Write }], shown: None, always: None });
+        assert_eq!(c.ask, Ask::Files { reason: Some("need ⟨U+001B⟩[31mit".into()), paths: vec![Grant { path: out.clone(), access: Access::Write }], shown: None, always: None, seen: NotShown { hidden: 1, ..NotShown::default() } }, "the reason shows the escape as a token");
         assert_eq!((c.chat.as_str(), c.turn, c.nonce.len(), c.expires_in_ms), ("chat-1", 1, 32, 300_000));
         assert!(kept.lock().unwrap().is_empty(), "nothing answered before the owner");
         assert!(a.answer(&c.nonce, 1, Decision::Once, root.guard()));
@@ -759,13 +811,59 @@ mod tests {
         assert_eq!(a.answer_granted(&card(outcome).nonce, 1, Decision::Decline, root.guard()), Some(None));
     }
 
+    /// Security + Tester (#157): every character the screen would not show is a token, whatever the text
+    #[test]
+    fn hidden_characters_of_every_range_are_shown_as_tokens_and_an_emoji_is_not_touched() {
+        for c in ['\u{FE00}', '\u{FE0F}', '\u{E0100}', '\u{E01EF}', '\u{2028}', '\u{2029}', '\u{180B}', '\u{180C}', '\u{180D}', '\u{180E}', '\u{180F}'] {
+            assert_eq!(shown(&format!("a{c}b")), (format!("a⟨U+{:04X}⟩b", c as u32), 1), "{c:?}");
+        }
+        // an emoji with its one style selector, a keycap, and a letter next to an accent: untouched
+        for ok in ["\u{2764}\u{FE0F}", "\u{263A}\u{FE0E}", "1\u{FE0F}\u{20E3}", "\u{2122}\u{FE0F}", "\u{1F600}", "\u{1F44D}\u{1F3FD}", "e\u{301}"] {
+            assert_eq!(shown(ok), (ok.to_owned(), 0), "{ok:?}");
+        }
+        // a keycap selector only before U+20E3, and FE00-FE0D never: a selector after every digit of a number hides data (Security L1)
+        assert_eq!(shown("1\u{FE0F}2"), ("1⟨U+FE0F⟩2".to_owned(), 1));
+        assert_eq!(shown("1\u{FE0E}\u{20E3}"), ("1⟨U+FE0E⟩\u{20E3}".to_owned(), 1));
+        assert_eq!(shown("\u{2764}\u{FE00}"), ("\u{2764}⟨U+FE00⟩".to_owned(), 1));
+        let poc = "{\"id\": 2\u{FE0F}0\u{FE01}2\u{FE0F}5\u{FE0F}1\u{FE0F}2\u{FE0F}1\u{FE0F}0\u{FE0F}}";
+        assert_eq!(shown(poc).1, 8, "every selector after a digit of the number");
+        // but a selector after a letter, a second one after an emoji, or a run of them (data hidden in selectors) is shown
+        assert_eq!(shown("a\u{FE0F}"), ("a⟨U+FE0F⟩".to_owned(), 1));
+        assert_eq!(shown("\u{2764}\u{FE0F}\u{FE01}\u{E0101}"), ("\u{2764}\u{FE0F}⟨U+FE01⟩⟨U+E0101⟩".to_owned(), 2));
+    }
+
+    #[test]
+    fn the_reason_the_mcp_texts_and_a_long_codex_diff_are_counted_and_cut_with_a_count() {
+        let root = Root::new();
+        let (a, _) = approvals(CARD_TIMEOUT);
+        // an MCP card: the three texts, each with its hidden characters, counted together
+        let hostile = json!({ "text": "x\u{2028}y\u{E0100}", "n": "\u{180B}" });
+        let request = json!({ "id": 1, "method": "mcpServer/elicitation/request", "params": { "threadId": "t", "turnId": "u1", "serverName": "de\u{200B}mo", "mode": "form",
+            "message": "Allow?", "requestedSchema": {}, "_meta": { "codex_approval_kind": "mcp_tool_call", "tool_name": "e\u{FE0F}cho", "tool_params": hostile } } });
+        let Ask::Mcp { server, tool, arguments, seen } = card(ask(&a, &root, request, &HashMap::new()).0).ask else { panic!() };
+        assert_eq!((server.as_str(), tool.as_str(), seen), ("de⟨U+200B⟩mo", "e⟨U+FE0F⟩cho", NotShown { hidden: 5, ..NotShown::default() }));
+        assert!(arguments.contains("x⟨U+2028⟩y⟨U+E0100⟩") && arguments.contains("⟨U+180B⟩"), "{arguments}");
+        // a diff over 64 KiB: what is shown ends at the limit, and the rest is counted (lines and bytes)
+        let patch = json!({ "id": 2, "method": "item/fileChange/requestApproval", "params": { "threadId": "t", "turnId": "u1", "itemId": "f1", "reason": null, "grantRoot": "/" } });
+        let line = format!("+{}\n", "x".repeat(62)); // 64 bytes
+        let big = line.repeat(1100); // 70 400 bytes, 1100 lines
+        let items = HashMap::from([("f1".to_owned(), json!({ "type": "fileChange", "id": "f1", "changes": [{ "path": root.file("a.rs"), "kind": { "type": "add" }, "diff": big }] }))]);
+        let Ask::Patch { diff, seen, .. } = card(ask(&a, &root, patch, &items).0).ask else { panic!() };
+        assert_eq!((diff.len(), seen.cut_bytes, seen.cut_lines, seen.hidden), (MAX_ACTIVITY_TEXT, big.len() - MAX_ACTIVITY_TEXT, 1100 - MAX_ACTIVITY_TEXT / 64, 0));
+        // the wire says nothing when nothing is hidden or cut
+        let plain_card = serde_json::to_value(Ask::Mcp { server: "s".into(), tool: "t".into(), arguments: "{}".into(), seen: NotShown::default() }).unwrap();
+        assert_eq!(plain_card, json!({ "kind": "mcp", "server": "s", "tool": "t", "arguments": "{}" }));
+        let cut = serde_json::to_value(Ask::Mcp { server: "s".into(), tool: "t".into(), arguments: "{}".into(), seen: NotShown { hidden: 2, cut_lines: 3, cut_bytes: 4 } }).unwrap();
+        assert_eq!((cut["hidden"].as_u64(), cut["cutLines"].as_u64(), cut["cutBytes"].as_u64()), (Some(2), Some(3), Some(4)));
+    }
+
     #[test]
     fn an_mcp_card_shows_server_tool_and_raw_arguments_and_matches_them_exactly() {
         let root = Root::new();
         let (a, _) = approvals(CARD_TIMEOUT);
         let (outcome, kept) = ask(&a, &root, tool(1, json!({ "text": "hi\u{202E}" })), &HashMap::new());
         let c = card(outcome);
-        assert_eq!(c.ask, Ask::Mcp { server: "demo".into(), tool: "echo".into(), arguments: "{\"text\":\"hi\"}".into() }, "plain text on the card");
+        assert_eq!(c.ask, Ask::Mcp { server: "demo".into(), tool: "echo".into(), arguments: "{\"text\":\"hi⟨U+202E⟩\"}".into(), seen: NotShown { hidden: 1, ..NotShown::default() } }, "the bidi override is a token, counted");
         assert!(a.answer(&c.nonce, 1, Decision::Chat, root.guard()));
         assert_eq!(only(&kept), json!({ "action": "accept", "content": {} }));
         let (again, kept) = ask(&a, &root, tool(2, json!({ "text": "hi\u{202E}" })), &HashMap::new());
@@ -791,7 +889,7 @@ mod tests {
         assert_eq!((outcome, only(&kept)), (Outcome::Blocked(vec![Refused { path: env, access: Access::Write, why: "protected" }]), json!({ "decision": "decline" })), "a refused path: its Blocked line");
         let (outcome, kept) = ask(&a, &root, patch(2), &item(&root.file("a.rs"), "+fn main() {}\u{1b}[0m"));
         let c = card(outcome);
-        assert_eq!(c.ask, Ask::Patch { reason: None, paths: vec![root.file("a.rs")], diff: "+fn main() {}⟨U+001B⟩[0m".into() }, "a Codex diff shows the escape as a token too, nothing is dropped");
+        assert_eq!(c.ask, Ask::Patch { reason: None, paths: vec![root.file("a.rs")], diff: "+fn main() {}⟨U+001B⟩[0m".into(), seen: NotShown { hidden: 1, ..NotShown::default() } }, "a Codex diff shows the escape as a token too, nothing is dropped");
         assert!(a.answer(&c.nonce, 1, Decision::Chat, root.guard()));
         assert_eq!(only(&kept), json!({ "decision": "accept" }));
         let (again, kept) = ask(&a, &root, patch(3), &item(&root.file("a.rs"), "+more"));
@@ -817,7 +915,7 @@ mod tests {
         let (outcome, kept) = ask(&a, &root, patch(3), &moving(json!(root.file("b.rs"))));
         let c = card(outcome);
         assert!(kept.lock().unwrap().is_empty(), "a card, not the source's Allow for this chat");
-        assert_eq!(c.ask, Ask::Patch { reason: None, paths: vec![root.file("a.rs"), root.file("b.rs")], diff: "-x\n+y\n".into() });
+        assert_eq!(c.ask, Ask::Patch { reason: None, paths: vec![root.file("a.rs"), root.file("b.rs")], diff: "-x\n+y\n".into(), seen: NotShown::default() });
         std::os::unix::fs::symlink("/etc/hosts", root.file("b.rs")).unwrap(); // the target swapped while the card waited
         assert!(a.answer(&c.nonce, 1, Decision::Chat, root.guard()));
         assert_eq!(only(&kept), json!({ "decision": "decline" }));

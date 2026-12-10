@@ -41,10 +41,31 @@ fn resolve(folder: &Path, raw: &str) -> Option<PathBuf> {
     Some(at)
 }
 
-/// The real path of `raw` when it is `folder` or lies under it (compared without case, as APFS does), else `None`.
-/// `folder` must come from `check_folder` (canonical); any other form can only make the answer `None`.
+/// True when `path` is on a case-sensitive volume, or the volume cannot be asked (fail closed). There `proj` and `PROJ`
+/// are two folders, but Seatbelt's `subpath` takes them for one, so a folder chat is refused there (Engineering Lead,
+/// after Tester's find on #154), in this check and in `folder_profile`. The app's runtime is macOS-only; elsewhere
+/// (the Linux CI runs the tests of this file) there is nothing to ask.
+#[cfg(target_os = "macos")]
+pub(super) fn case_sensitive(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return true };
+    // SAFETY: `path` is a NUL-terminated string that lives through the call.
+    unsafe { libc::pathconf(path.as_ptr(), libc::_PC_CASE_SENSITIVE) != 0 }
+}
+#[cfg(not(target_os = "macos"))]
+pub(super) fn case_sensitive(_: &Path) -> bool {
+    false
+}
+
+/// The real path of `raw` when it is `folder` or lies under it, else `None`. The compare is exact: `realpath` gives every
+/// existing part in the case it has on disk, so no folding is needed, and none is done, because on a case-sensitive
+/// volume `PROJ` is not `proj` (Tester, #154). `folder` must come from `check_folder` (canonical); any other form can
+/// only make the answer `None`. Always `None` on a case-sensitive volume.
 pub(super) fn tool_path_inside(folder: &Path, raw: &str) -> Option<PathBuf> {
-    resolve(folder, raw).filter(|real| under_folded(real, folder))
+    if case_sensitive(folder) {
+        return None;
+    }
+    resolve(folder, raw).filter(|real| real.starts_with(folder))
 }
 
 /// What a tool never reaches, whatever the card says: the account dir, the data dir, `.claude.json` and every
@@ -68,6 +89,7 @@ pub(super) fn denied_at_once(folder: &Path, deny: &[PathBuf], raw: &str) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::sandbox;
     use std::fs;
     use std::os::unix::fs::symlink;
 
@@ -78,7 +100,7 @@ mod tests {
         fn new(name: &str) -> Self {
             let root = fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("s17p3-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&root);
-            for dir in ["home/Library/Application Support/app/acct/projects", "home/.ssh", "home/proj/sub", "home/proj/.git", "home/proj2", "other"] {
+            for dir in ["home/Library/Application Support/app/acct/projects", "home/Library/Application Support/app/acct/tmp", "home/.ssh", "home/proj/sub", "home/proj/.git", "home/proj2", "other"] {
                 fs::create_dir_all(root.join(dir)).unwrap();
             }
             for file in ["home/.ssh/key", "home/secret.txt", "home/.claude.json", "home/proj/a.txt", "home/proj/sub/f.txt", "home/proj/.git/config", "home/proj2/x", "other/o.txt"] {
@@ -169,7 +191,7 @@ mod tests {
             let got = tool_path_inside(&f, raw);
             assert_eq!(&got, want, "tool path {raw:?}");
             if let Some(real) = got {
-                assert!(under_folded(&nearest_real(&real), &f), "inside, but its real path is outside: {raw:?}");
+                assert!(nearest_real(&real).starts_with(&f), "inside, but its real path is outside: {raw:?}");
             }
         }
         if case_insensitive {
@@ -179,6 +201,55 @@ mod tests {
             assert!(tool_path_inside(&f, "Link_In/f.txt").is_some());
             assert!(tool_path_inside(&f, "link_ſsh/key").is_none());
         }
+    }
+
+    /// A real case-sensitive volume (a 20 MB disk image; skipped, with the reason, where `hdiutil` cannot make one)
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_case_sensitive_volume_is_refused_and_the_home_volume_is_not() {
+        use std::process::Command;
+        let t = Tree::new("case");
+        assert!(!case_sensitive(&t.root), "the volume of the temp folder is the usual one");
+        assert!(!case_sensitive(&t.folder()));
+        assert!(case_sensitive(&t.p("not/there")), "a volume that cannot be asked is refused");
+        assert!(tool_path_inside(&t.folder(), "a.txt").is_some());
+
+        let (image, mount) = (t.p("cs.sparseimage"), t.p("cs"));
+        fs::create_dir(&mount).unwrap();
+        let hdiutil = |args: &[&str]| Command::new("/usr/bin/hdiutil").args(args).output().is_ok_and(|o| o.status.success());
+        if !hdiutil(&["create", "-quiet", "-size", "20m", "-fs", "Case-sensitive APFS", "-type", "SPARSE", image.to_str().unwrap()])
+            || !hdiutil(&["attach", "-quiet", "-nobrowse", "-mountpoint", mount.to_str().unwrap(), image.to_str().unwrap()])
+        {
+            eprintln!("skipped: hdiutil could not make or attach a case-sensitive volume here");
+            return;
+        }
+        struct Detach(PathBuf);
+        impl Drop for Detach {
+            fn drop(&mut self) {
+                let _ = Command::new("/usr/bin/hdiutil").args(["detach", "-force", "-quiet"]).arg(&self.0).output();
+            }
+        }
+        let _detach = Detach(mount.clone());
+        let mount = fs::canonicalize(&mount).unwrap();
+        let (proj, upper) = (mount.join("proj"), mount.join("PROJ"));
+        fs::create_dir(&proj).unwrap();
+        fs::create_dir(&upper).unwrap(); // two folders: this is why it is refused
+        fs::write(upper.join("secret"), "x").unwrap();
+        fs::write(proj.join("a.txt"), "x").unwrap();
+        assert!(case_sensitive(&proj));
+        for raw in ["a.txt", "../PROJ/secret", "../PROJ/new", "new.txt"] {
+            assert!(tool_path_inside(&proj, raw).is_none(), "{raw}");
+        }
+        let built = sandbox::folder_profile(
+            &t.p("home"),
+            &t.p("home/Library/Application Support/app"),
+            &t.p("home/Library/Application Support/app/acct"),
+            Path::new("/usr/bin/perl"),
+            &t.p("home/Library/Application Support/app/acct/tmp"),
+            None,
+            &proj,
+        );
+        assert!(built.is_err_and(|e| e.to_string().contains("case-sensitive")));
     }
 
     #[test]

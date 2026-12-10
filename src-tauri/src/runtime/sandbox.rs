@@ -110,6 +110,9 @@ pub(super) fn folder_profile(
     if real != folder || !std::fs::metadata(&real)?.is_dir() {
         return Err(invalid("folder is not a canonical directory"));
     }
+    if super::folder_paths::case_sensitive(&real) {
+        return Err(invalid("folder is on a case-sensitive volume"));
+    }
     let home = std::fs::canonicalize(home)?;
     let data = std::fs::canonicalize(data)?;
     let account = std::fs::canonicalize(account)?;

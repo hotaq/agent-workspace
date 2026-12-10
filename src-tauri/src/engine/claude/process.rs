@@ -1,4 +1,4 @@
-//! Persistent text-only transport under development; not yet connected to the app.
+//! Persistent transport of a Claude process: a text chat (no tools) or a read-only folder chat (S17).
 use super::protocol::{Decoder, Message};
 use crate::codex::CodexError;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -70,16 +70,38 @@ pub(super) struct Transport {
     control_ready: bool,
     draining: bool,
     stop: Arc<AtomicBool>,
+    /// A folder chat's judge of the tool permission requests; none in a text chat
+    judge: Option<Arc<crate::runtime::Judge>>,
     closed: bool,
 }
 impl Transport {
     /// Child is owned by this transport and must lead a private process group.
     pub(super) fn new_with_stop(
-        mut child: Child,
+        child: Child,
         model: &str,
         cwd: std::path::PathBuf,
         session: &str,
         stop: Arc<AtomicBool>,
+    ) -> Result<Self, CodexError> {
+        Self::start(child, Decoder::new(model, cwd, session), session, stop, None)
+    }
+    /// A read-only folder chat: `cwd` is the folder's real path, and `judge` answers what its tools ask.
+    pub(super) fn new_folder(
+        child: Child,
+        model: &str,
+        cwd: std::path::PathBuf,
+        session: &str,
+        stop: Arc<AtomicBool>,
+        judge: Arc<crate::runtime::Judge>,
+    ) -> Result<Self, CodexError> {
+        Self::start(child, Decoder::for_folder(model, cwd, session), session, stop, Some(judge))
+    }
+    fn start(
+        mut child: Child,
+        decoder: Decoder,
+        session: &str,
+        stop: Arc<AtomicBool>,
+        judge: Option<Arc<crate::runtime::Judge>>,
     ) -> Result<Self, CodexError> {
         let pid = child.id() as libc::pid_t;
         if unsafe { libc::getpgid(pid) } != pid {
@@ -139,12 +161,13 @@ impl Transport {
                 stdin,
                 rx,
                 reader_done,
-                decoder: Decoder::new(model, cwd, session),
+                decoder,
                 session: session.to_owned(),
                 initialized: false,
                 control_ready: false,
                 draining: false,
                 stop,
+                judge,
                 closed: false,
             }),
             Err(e) => {
@@ -322,6 +345,20 @@ impl Transport {
                     Message::Init => {
                         gate = true;
                         self.initialized = true;
+                    }
+                    // a folder chat's tool asks to use a path: the app judges it and the answer is a refusal
+                    Message::ToolRequest { id, tool, input } if gate => {
+                        let reason = self
+                            .judge
+                            .as_ref()
+                            .map_or("This tool is not allowed.", |j| j.refusal(&tool, &input));
+                        send(
+                            &mut self.stdin,
+                            &super::protocol::tool_denied(&id, reason),
+                            active_deadline,
+                            None,
+                        )
+                        .map_err(|_| CodexError::ContextLost)?;
                     }
                     Message::Text(text) if gate => {
                         total = total

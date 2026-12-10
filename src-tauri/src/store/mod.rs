@@ -66,6 +66,11 @@ impl Entry {
         Self { chat: session.to_owned(), engine: EngineId::Claude, native: session.to_owned(), folder: None, archived: false, title: None }
     }
 
+    /// A Claude read-only folder chat (`folder` is a real path)
+    pub fn claude_folder(session: &str, folder: &Path) -> Self {
+        Self { folder: Some(folder.to_owned()), ..Self::claude_text(session) }
+    }
+
     /// The invariants every entry in the file has (the same ones [`Entry::read`] checks), so one bad caller can never
     /// make the whole file unreadable
     pub fn valid(&self) -> bool {

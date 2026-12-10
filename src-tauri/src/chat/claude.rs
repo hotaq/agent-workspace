@@ -230,6 +230,62 @@ impl Chats {
         Ok(NewChat { chat, folder: None })
     }
 
+    /// S17: a new read-only Claude chat in `folder`. The folder passes rule 3 first (`Guard::folder`: the real path is
+    /// the one the process gets and the record keeps), no other provider may hold that real path, and the process starts
+    /// now: a folder or a profile that is refused leaves no chat.
+    pub(super) fn new_claude_folder_chat(&self, folder: &Path, since: u64, model: Option<&str>) -> Result<NewChat, ErrorPayload> {
+        let model = protocol::MODELS
+            .into_iter()
+            .find(|name| Some(*name) == model)
+            .ok_or_else(|| error("bad_model", "Choose a supported Claude model"))?;
+        let fail = |e: CodexError| ErrorPayload::from(&e);
+        if self.claude_status() != ClaudeStatus::Ready {
+            return Err(error("claude_not_ready", "Set up and sign in to Claude first"));
+        }
+        let real = self.workspace().map_err(fail)?.guard().folder(folder).map_err(|e| fail(CodexError::FolderRefused(e)))?;
+        self.claude_folder_free(&real)?;
+        self.index.check_room(&real).map_err(fail)?;
+        let engine = self.claude_engine(since).map_err(fail)?;
+        let turn = Arc::new(Turns::default());
+        let session = engine.new_folder_session(model, &real, turn.clone()).map_err(|e| match e {
+            CodexError::Busy => error(
+                "claude_max_chats",
+                "Three Claude sessions are answering right now. Try again when one finishes.",
+            ),
+            CodexError::Closed => fail(e),
+            _ => error("claude_start_failed", "Claude couldn't start"),
+        })?;
+        let chat = session.thread_id().to_owned();
+        let mut entries = self.chats.lock().unwrap();
+        if self.epoch() != since {
+            session.close();
+            return Err(fail(CodexError::Closed));
+        }
+        entries.insert(chat.clone(), Entry::new_claude(&chat, session, turn));
+        Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()) })
+    }
+
+    /// One provider holds a real folder (S17): a folder with a chat of Codex, or of a Claude chat not yet saved, is
+    /// refused to the other engine. A Claude folder chat may share its folder with other Claude folder chats.
+    pub(super) fn claude_folder_free(&self, real: &Path) -> Result<(), ErrorPayload> {
+        if self.folder_provider(real).map_err(|e| ErrorPayload::from(&e))?.is_some_and(|p| p != EngineId::Claude) {
+            return Err(error("folder_in_use", "Another assistant already has chats in this folder"));
+        }
+        Ok(())
+    }
+
+    /// Who holds `real`: a chat in the record (saved) or an open chat of the app (not yet saved)
+    pub(super) fn folder_provider(&self, real: &Path) -> Result<Option<EngineId>, CodexError> {
+        if let Some(e) = self.index.all()?.into_iter().find(|e| e.folder.as_deref() == Some(real)) {
+            return Ok(Some(e.engine));
+        }
+        Ok(self.chats.lock().unwrap().values().find_map(|e| match (&e.claude, &e.folder) {
+            (Some(s), _) if s.folder() == Some(real) => Some(EngineId::Claude),
+            (None, Some((f, _))) if f == real => Some(EngineId::Codex),
+            _ => None,
+        }))
+    }
+
     /// S16: an empty Claude chat (no message sent, never saved) becomes a new Codex text chat (`claude`: false) or a
     /// new Claude chat of `model` (`claude`: true) in the same pane. The new chat is made first, so a failure leaves
     /// the old Claude chat as it was; then its process is closed and the entry is dropped. Nothing stays behind: no
@@ -427,12 +483,15 @@ impl Chats {
                     let owned = self
                         .index
                         .get(chat)?
-                        .is_some_and(|e| e.engine == EngineId::Claude && e.folder.is_none() && !e.archived);
+                        .is_some_and(|e| e.engine == EngineId::Claude && e.folder.as_deref() == session.folder() && !e.archived);
                     if !owned {
                         return Err(CodexError::NotOurs);
                     }
                 } else {
                     self.index.check_room_claude()?;
+                }
+                if let Some(folder) = session.folder() {
+                    self.claude_folder_still(folder)?;
                 }
                 Ok(())
             };
@@ -440,8 +499,14 @@ impl Chats {
                 if self.epoch() != since {
                     return Err(CodexError::Closed);
                 }
+                if let Some(folder) = session.folder() {
+                    self.claude_folder_still(folder)?;
+                }
                 if !entry.turn.saved() {
-                    self.index.put(crate::store::Entry::claude_text(chat))?;
+                    self.index.put(match session.folder() {
+                        Some(folder) => crate::store::Entry::claude_folder(chat, folder),
+                        None => crate::store::Entry::claude_text(chat),
+                    })?;
                     entry.turn.mark_saved();
                     session.mark_saved();
                 }
@@ -472,7 +537,8 @@ impl Chats {
                     | CodexError::Missing
                     | CodexError::Unsafe(_)
                     | CodexError::IndexFull
-                    | CodexError::UnsafeFolder(_) => ErrorPayload::from(&e),
+                    | CodexError::UnsafeFolder(_)
+                    | CodexError::FolderRefused(_) => ErrorPayload::from(&e),
                     _ => error(
                         "claude_answer_failed",
                         "Claude couldn't answer. Try sending again.",
@@ -483,6 +549,19 @@ impl Chats {
                 Err(payload)
             }
         }
+    }
+
+    /// A folder chat's folder must pass rule 3 again and still be the same real path, and still be held by no other
+    /// provider, before each spawn and each send
+    fn claude_folder_still(&self, folder: &Path) -> Result<(), CodexError> {
+        let again = self.workspace()?.guard().folder(folder).map_err(CodexError::FolderRefused)?;
+        if again != folder {
+            return Err(CodexError::Unsafe("the chat's folder is not the same folder any more"));
+        }
+        if self.folder_provider(folder)?.is_some_and(|p| p != EngineId::Claude) {
+            return Err(CodexError::NotOurs);
+        }
+        Ok(())
     }
 
     /// Handles rename, archive, unarchive, and delete for a Claude chat under `open_lock` without needing login or a running process.

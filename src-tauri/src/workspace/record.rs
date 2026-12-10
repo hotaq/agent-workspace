@@ -1,6 +1,7 @@
 //! Which folder chats are the app's (rule 2): the folder chats of the app's chat index ([`crate::store`]).
 
 use super::*;
+use crate::engine::EngineId;
 use crate::store::{ChatIndex, Entry};
 
 /// The app's folder chats: `(thread id, real folder path)`, kept in the chat index (`<app data>/chat-index/chats.json`:
@@ -23,7 +24,8 @@ impl FolderRecord {
 
     /// The folder chats, oldest first
     fn folder_chats(&self) -> Result<Vec<(Entry, PathBuf)>, CodexError> {
-        Ok(self.index.all()?.into_iter().filter_map(|e| e.folder.clone().map(|f| (e, f))).collect())
+        // a Claude folder chat (S17) is not a Codex folder chat: no Codex list, open or remove ever sees it
+        Ok(self.index.all()?.into_iter().filter(|e| e.engine == EngineId::Codex).filter_map(|e| e.folder.clone().map(|f| (e, f))).collect())
     }
 
     /// Every recorded folder chat, newest first

@@ -1,12 +1,39 @@
 //! S17 PR 3: where a Claude tool path points, judged in Rust (Approach 6). Advisory: it says when to show a card or
 //! decline. It has the usual time-of-check gap; the wall is the Seatbelt profile (`folder_profile`).
-#![cfg_attr(not(test), allow(dead_code))] // wired in S17 PR 4
 
 use crate::workspace::{under_folded, HOME_DENY};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use super::sandbox::resolved;
+use super::invalid;
+
+pub(super) fn resolved(path: &Path) -> io::Result<PathBuf> {
+    fn walk(path: &Path, depth: usize) -> io::Result<PathBuf> {
+        if depth > 40 {
+            return Err(invalid("too many sandbox path links"));
+        }
+        match std::fs::canonicalize(path) {
+            Ok(path) => Ok(path),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let parent = path.parent().ok_or_else(|| invalid("path has no parent"))?;
+                let name = path
+                    .file_name()
+                    .ok_or_else(|| invalid("path has no name"))?;
+                if let Ok(target) = std::fs::read_link(path) {
+                    let target = if target.is_absolute() {
+                        target
+                    } else {
+                        parent.join(target)
+                    };
+                    return walk(&target, depth + 1);
+                }
+                Ok(walk(parent, depth + 1)?.join(name))
+            }
+            Err(e) => Err(e),
+        }
+    }
+    walk(path, 0)
+}
 
 /// The real path `raw` leads to, or `None` for anything odd (fail closed). Relative paths start in `folder`.
 /// Every step is checked on disk, so `link/../x` is judged as the OS would, not as text. A part that does not exist yet
@@ -80,7 +107,7 @@ pub(super) fn tool_path_inside(folder: &Path, raw: &str) -> Option<PathBuf> {
 
 /// What a tool never reaches, whatever the card says: the account dir, the data dir, `.claude.json` and every
 /// `HOME_DENY` path, as written and as resolved
-pub(super) fn deny_list(home: &Path, data: &Path, account: &Path) -> io::Result<Vec<PathBuf>> {
+pub(crate) fn deny_list(home: &Path, data: &Path, account: &Path) -> io::Result<Vec<PathBuf>> {
     let home = std::fs::canonicalize(home)?;
     let mut list = vec![std::fs::canonicalize(data)?, std::fs::canonicalize(account)?, home.join(".claude.json")];
     list.extend(HOME_DENY.iter().map(|name| home.join(name)));
@@ -94,6 +121,48 @@ pub(super) fn deny_list(home: &Path, data: &Path, account: &Path) -> io::Result<
 /// resolved is not "denied" here; it is also never inside, so it is declined as outside.
 pub(super) fn denied_at_once(folder: &Path, deny: &[PathBuf], raw: &str) -> bool {
     resolve(folder, raw).is_some_and(|real| deny.iter().any(|d| under_folded(&real, d)))
+}
+
+/// What a folder chat's tool is told when it asks to use a path (S17 PR 4: reads only, and nothing is approved yet:
+/// a read inside the folder does not ask; whatever asks is refused, and the reason says which rule it met first).
+pub(crate) struct Judge {
+    folder: PathBuf,
+    deny: Vec<PathBuf>,
+}
+
+impl Judge {
+    /// `folder` is the real path `check_folder` gave; `deny` is [`deny_list`]
+    pub(crate) fn new(folder: PathBuf, deny: Vec<PathBuf>) -> Self {
+        Self { folder, deny }
+    }
+
+    /// The reason a request of `tool` with `input` is refused. Protected places first (no card ever), then a path
+    /// outside the folder, then anything else that asks: refused too, until the approvals are there.
+    pub(crate) fn refusal(&self, tool: &str, input: &serde_json::Value) -> &'static str {
+        if !["Read", "Glob", "Grep"].contains(&tool) {
+            return "This tool is not allowed in a folder chat.";
+        }
+        let mut raws: Vec<&str> = Vec::new();
+        for key in ["file_path", "path"] {
+            if let Some(path) = input.get(key).and_then(|v| v.as_str()) {
+                raws.push(path);
+            }
+        }
+        // a pattern that names a place (an absolute glob, or one that climbs out) is judged by its literal folder
+        if let Some(pattern) = input.get("pattern").and_then(|v| v.as_str()).filter(|_| tool == "Glob") {
+            if pattern.starts_with(['/', '~']) || pattern.contains("..") {
+                let end = pattern.find(['*', '?', '[', '{']).unwrap_or(pattern.len());
+                raws.push(pattern[..end].rsplit_once('/').map_or(&pattern[..end], |(dir, _)| if dir.is_empty() { "/" } else { dir }));
+            }
+        }
+        if raws.iter().any(|raw| denied_at_once(&self.folder, &self.deny, raw)) {
+            return "This place is protected and cannot be read.";
+        }
+        if raws.iter().any(|raw| tool_path_inside(&self.folder, raw).is_none()) {
+            return "This path is outside the folder.";
+        }
+        "This needs an approval, which is not available yet."
+    }
 }
 
 #[cfg(test)]
@@ -273,6 +342,19 @@ mod tests {
             &t.folder(),
         );
         assert!(built.is_err_and(|e| e.to_string().contains("account dir is on a case-sensitive")));
+        // the pinned binary on the volume, the folder and the account dir on the usual one
+        let on_volume = mount.join("claude");
+        fs::copy("/usr/bin/perl", &on_volume).unwrap();
+        let built = sandbox::folder_profile(
+            &t.p("home"),
+            &t.p("home/Library/Application Support/app"),
+            &t.p("home/Library/Application Support/app/acct"),
+            &on_volume,
+            &t.p("home/Library/Application Support/app/acct/tmp"),
+            None,
+            &t.folder(),
+        );
+        assert!(built.is_err_and(|e| e.to_string().contains("binary is on a case-sensitive")));
     }
 
     #[test]
@@ -291,10 +373,11 @@ mod tests {
     }
 
     #[test]
-    fn the_profile_asks_about_the_folder_and_the_account_dir_and_all_their_parents() {
+    fn the_profile_asks_about_the_folder_the_account_dir_the_binary_and_all_their_parents() {
         let on = |mount: &'static str| move |p: &Path| p == Path::new(mount);
         let (folder, account) = (Path::new("/Volumes/backup/work/proj"), Path::new("/Users/me/Library/app/acct"));
-        let check = |ask: &dyn Fn(&Path) -> bool| sandbox::refuse_case_sensitive(folder, account, ask).map_err(|e| e.to_string());
+        let binary = Path::new("/Users/me/Library/app/runtime/abc/claude");
+        let check = |ask: &dyn Fn(&Path) -> bool| sandbox::refuse_case_sensitive(folder, account, binary, ask).map_err(|e| e.to_string());
         assert!(check(&|_| false).is_ok());
         assert!(check(&on("/Volumes/other")).is_ok());
         assert!(check(&on("/Volumes/backup")).unwrap_err().contains("folder")); // a mount above the folder
@@ -302,6 +385,9 @@ mod tests {
         assert!(check(&on("/Users/me/Library")).unwrap_err().contains("account dir")); // above the account dir
         assert!(check(&on("/Users/me/Library/app/acct")).unwrap_err().contains("account dir"));
         assert!(check(&on("/")).unwrap_err().contains("folder"));
+        // the pinned binary: its own volume or a mount above it (Tester, #154; Engineering Lead's call)
+        assert!(check(&on("/Users/me/Library/app/runtime")).unwrap_err().contains("binary"));
+        assert!(check(&on("/Users/me/Library/app/runtime/abc/claude")).unwrap_err().contains("binary"));
     }
 
     #[test]
@@ -372,5 +458,40 @@ mod tests {
         assert!(has("home/.ssh") && has("home/.claude.json") && has("home/Library"));
         assert!(has("home/Library/Application Support/app") && has("home/Library/Application Support/app/acct"));
         assert!(deny_list(&t.p("nope"), &t.p("home"), &t.p("home")).is_err());
+    }
+
+    #[test]
+    fn the_judge_says_protected_first_then_outside_and_never_lets_a_card_open() {
+        const PROTECTED: &str = "This place is protected and cannot be read.";
+        const OUTSIDE: &str = "This path is outside the folder.";
+        const WAIT: &str = "This needs an approval, which is not available yet.";
+        let t = Tree::new("judge");
+        let judge = Judge::new(t.folder(), t.deny());
+        let at = |rel: &str| t.p(rel).to_string_lossy().into_owned();
+        let read = |path: &str| judge.refusal("Read", &serde_json::json!({ "file_path": path }));
+        // the account, the data and the home's protected places: at once, also when they are outside the folder
+        assert_eq!(read(&at("home/.ssh/key")), PROTECTED);
+        assert_eq!(read(&at("home/Library/Application Support/app/acct/tmp")), PROTECTED);
+        assert_eq!(read(&at("home/.claude.json")), PROTECTED);
+        assert_eq!(judge.refusal("Grep", &serde_json::json!({"pattern": "x", "path": at("home/.ssh")})), PROTECTED);
+        assert_eq!(judge.refusal("Glob", &serde_json::json!({"pattern": format!("{}/*", at("home/.ssh"))})), PROTECTED);
+        // a place that is not protected and not in the folder: outside
+        for outside in [at("home/secret.txt"), at("other/o.txt"), at("home/proj2/x"), "/etc/hosts".into(), "~/x".into(), "~".into(), "../other/o.txt".into(), at("home/proj/../secret.txt"), at("home/proj/link_out/o.txt"), at("home/proj/file_link")] {
+            assert_eq!(read(&outside), OUTSIDE, "{outside}");
+        }
+        assert_eq!(judge.refusal("Glob", &serde_json::json!({"pattern": "../*"})), OUTSIDE);
+        assert_eq!(judge.refusal("Glob", &serde_json::json!({"pattern": "~/*"})), OUTSIDE);
+        // inside: nothing opens a card in this release either
+        for inside in [at("home/proj/a.txt"), at("home/proj/sub/f.txt"), "a.txt".into()] {
+            assert_eq!(read(&inside), WAIT, "{inside}");
+        }
+        assert_eq!(judge.refusal("Grep", &serde_json::json!({"pattern": "x"})), WAIT);
+        assert_eq!(judge.refusal("Glob", &serde_json::json!({"pattern": "**/*.rs"})), WAIT);
+        // any other tool, whatever it names
+        for tool in ["Bash", "Write", "Edit", "WebFetch", "Task", "read", ""] {
+            assert_eq!(judge.refusal(tool, &serde_json::json!({ "file_path": at("home/proj/a.txt") })), "This tool is not allowed in a folder chat.", "{tool}");
+        }
+        // a request with an input that names no path is judged as it is: one path that is outside refuses it
+        assert_eq!(judge.refusal("Read", &serde_json::json!({ "file_path": at("home/proj/a.txt"), "path": at("other") })), OUTSIDE);
     }
 }

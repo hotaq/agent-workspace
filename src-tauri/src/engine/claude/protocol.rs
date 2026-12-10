@@ -27,8 +27,7 @@ const TEXT_SETTINGS: &str = r#"{
     }
 }"#;
 
-/// Fixed text-only command arguments. The cwd is a fixed, private, empty read-only directory.
-pub(crate) fn text_args(model: &str, session: &str, resume: bool) -> Result<Vec<String>, CodexError> {
+fn valid_model_and_session(model: &str, session: &str) -> Result<(), CodexError> {
     if !crate::codex::valid_id(session)
         || model.starts_with('-')
         || model.is_empty()
@@ -39,6 +38,12 @@ pub(crate) fn text_args(model: &str, session: &str, resume: bool) -> Result<Vec<
     {
         return Err(CodexError::Protocol("invalid Claude model or session"));
     }
+    Ok(())
+}
+
+/// Fixed text-only command arguments. The cwd is a fixed, private, empty read-only directory.
+pub(crate) fn text_args(model: &str, session: &str, resume: bool) -> Result<Vec<String>, CodexError> {
+    valid_model_and_session(model, session)?;
     let session_flag = if resume { "--resume" } else { "--session-id" };
     Ok([
         "-p",
@@ -70,11 +75,84 @@ pub(crate) fn text_args(model: &str, session: &str, resume: bool) -> Result<Vec<
     .collect())
 }
 
+/// What a read-only folder chat may use (S17 Approach 2; `Edit` and `Write` come with the approvals).
+pub(crate) const FOLDER_TOOLS: [&str; 3] = ["Read", "Glob", "Grep"];
+/// The permission mode of a folder chat, written out on the command line and checked at `system/init`
+pub(crate) const FOLDER_MODE: &str = "default";
+/// The tools a `permissions.deny` rule of the folder settings names
+const DENY_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "Glob", "Grep"];
+
+/// The settings of a folder chat, built here and given with `--settings`; `--setting-sources ""` leaves nothing else
+/// to configure the CLI. `deny` (the account dir, the data dir and the protected places of the home) is refused to
+/// every file tool, as a path and as a tree. A path that cannot be written as a rule safely is refused whole.
+fn folder_settings(deny: &[PathBuf]) -> Result<String, CodexError> {
+    let mut rules = Vec::new();
+    for path in deny {
+        let text = path
+            .to_str()
+            .filter(|t| t.starts_with('/') && !t.contains(['(', ')', '*', '?', '[', ']', '{', '}', '\\', '\n', '\0']))
+            .ok_or(CodexError::Protocol("a protected path cannot be written as a rule"))?;
+        let text = text.trim_end_matches('/');
+        for tool in DENY_TOOLS {
+            rules.push(format!("{tool}(/{text})")); // `//abs` is an absolute path in a rule
+            rules.push(format!("{tool}(/{text}/**)"));
+        }
+    }
+    let mut settings: Value = serde_json::from_str(TEXT_SETTINGS).map_err(|_| CodexError::Protocol("settings"))?;
+    settings["permissions"] = serde_json::json!({ "deny": rules });
+    Ok(settings.to_string())
+}
+
+/// Fixed command arguments of a read-only folder chat. Nothing of the folder (its settings, `.mcp.json`, `CLAUDE.md`,
+/// hooks) can change them: they are the same for every folder, except the deny rules, which come from the app.
+pub(crate) fn folder_args(model: &str, session: &str, resume: bool, deny: &[PathBuf]) -> Result<Vec<String>, CodexError> {
+    valid_model_and_session(model, session)?;
+    let session_flag = if resume { "--resume" } else { "--session-id" };
+    let settings = folder_settings(deny)?;
+    Ok([
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--safe-mode",
+        "--setting-sources",
+        "",
+        "--settings",
+        &settings,
+        "--strict-mcp-config",
+        "--mcp-config",
+        r#"{"mcpServers":{}}"#,
+        "--tools",
+        &FOLDER_TOOLS.join(","),
+        "--permission-mode",
+        FOLDER_MODE,
+        "--permission-prompts",
+        "host",
+        "--permission-prompt-tool",
+        "stdio",
+        "--model",
+        model,
+        session_flag,
+        session,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect())
+}
+
 pub(super) fn initialize() -> String {
     serde_json::json!({"type":"control_request", "request_id":"init", "request":{"subtype":"initialize"}}).to_string()
 }
 pub(super) fn interrupt() -> String {
     serde_json::json!({"type":"control_request", "request_id":"interrupt", "request":{"subtype":"interrupt"}}).to_string()
+}
+/// The answer to a `can_use_tool` request: always a refusal in this release (the owner's cards come with the writes)
+pub(super) fn tool_denied(request_id: &str, reason: &str) -> String {
+    serde_json::json!({"type":"control_response", "response":{"subtype":"success", "request_id":request_id,
+        "response":{"behavior":"deny", "message":reason}}}).to_string()
 }
 pub(super) fn user(text: &str, session: &str) -> String {
     serde_json::json!({"type":"user", "message":{"role":"user", "content":text}, "parent_tool_use_id":null, "session_id":session}).to_string()
@@ -85,6 +163,8 @@ pub(super) enum Message {
     Init,
     ControlResponse { request_id: String, ok: bool },
     Text(String),
+    /// A folder chat's tool asks for permission (`can_use_tool`); only a folder decoder gives this
+    ToolRequest { id: String, tool: String, input: Value },
     Usage(ContextUse),
     Result(String),
     Failure(&'static str),
@@ -100,6 +180,8 @@ pub(super) struct Decoder {
     input_tokens: Option<u64>,
     content_seen: bool,
     interrupt_marker_pending: bool,
+    /// A read-only folder chat: its own init gate, and its tools' records and permission requests are read
+    folder: bool,
 }
 
 impl Decoder {
@@ -113,7 +195,13 @@ impl Decoder {
             input_tokens: None,
             content_seen: false,
             interrupt_marker_pending: false,
+            folder: false,
         }
+    }
+
+    /// The decoder of a read-only folder chat in `cwd` (the folder's real path)
+    pub(super) fn for_folder(model: &str, cwd: PathBuf, session: &str) -> Self {
+        Self { folder: true, ..Self::new(model, cwd, session) }
     }
 
     pub(super) fn start_turn(&mut self) {
@@ -171,6 +259,17 @@ impl Decoder {
             self.interrupt_marker_pending = false;
             return Ok(Message::Ignore);
         }
+        if self.folder && self.initialized {
+            // what a folder chat's own tools report back: a record of what a tool read, never an instruction to the app
+            let results_only = kind == "user"
+                && value["message"]["content"].as_array().is_some_and(|parts| {
+                    !parts.is_empty() && parts.iter().all(|part| part["type"] == "tool_result")
+                });
+            if results_only || matches!(kind, "tool_result" | "tool_progress" | "tool_use_summary") {
+                self.content_seen = true;
+                return Ok(Message::Ignore);
+            }
+        }
         if matches!(
             kind,
             "user" | "tool_result" | "tool_progress" | "tool_use_summary"
@@ -195,7 +294,18 @@ impl Decoder {
             return Err(CodexError::Unsafe("Claude emitted a tool or hook event"));
         }
         if kind == "control_request" {
-            return Err(CodexError::Unsafe("Claude requested a control operation"));
+            // only a folder chat asks to use a tool; any other request is refused
+            let request = &value["request"];
+            let id = value["request_id"].as_str().filter(|v| {
+                !v.is_empty() && v.len() <= 128 && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+            });
+            return match (self.folder && self.initialized, id, request["subtype"].as_str(), request["tool_name"].as_str()) {
+                (true, Some(id), Some("can_use_tool"), Some(tool)) if request["input"].is_object() => {
+                    self.content_seen = true;
+                    Ok(Message::ToolRequest { id: id.to_owned(), tool: tool.to_owned(), input: request["input"].clone() })
+                }
+                _ => Err(CodexError::Unsafe("Claude requested a control operation")),
+            };
         }
         if kind == "control_response" {
             let response = value
@@ -238,6 +348,9 @@ impl Decoder {
                     .get(name)
                     .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
             };
+            if self.folder && !self.folder_init_ok(&value) {
+                return Err(CodexError::Unsafe("Claude init does not match safe configuration"));
+            }
             let cwd = value
                 .get("cwd")
                 .and_then(Value::as_str)
@@ -254,7 +367,7 @@ impl Decoder {
                 || value.get("model").and_then(Value::as_str) != Some(self.model.as_str())
                 || value.get("session_id").and_then(Value::as_str) != Some(self.session.as_str())
                 || cwd.as_deref() != Some(self.cwd.as_path())
-                || !empty("tools")
+                || (!self.folder && !empty("tools"))
                 || !empty("mcp_servers")
                 || !empty("plugins")
                 || !optional_empty("agents")
@@ -323,12 +436,16 @@ impl Decoder {
                 }
                 let block = event["content_block"]["type"].as_str();
                 let delta = event["delta"]["type"].as_str();
-                if block.is_some_and(|kind| {
+                let own_tool = self.folder
+                    && block == Some("tool_use")
+                    && event["content_block"]["name"].as_str().is_some_and(|n| FOLDER_TOOLS.contains(&n));
+                if (block.is_some_and(|kind| {
                     matches!(
                         kind,
                         "tool_use" | "server_tool_use" | "mcp_tool_use" | "tool_result"
                     ) || kind.ends_with("_tool_result")
-                }) || delta == Some("input_json_delta")
+                }) && !own_tool)
+                    || (delta == Some("input_json_delta") && !self.folder)
                 {
                     return Err(CodexError::Unsafe("Claude attempted tool use"));
                 }
@@ -348,10 +465,13 @@ impl Decoder {
                     .ok_or(CodexError::Protocol("invalid Claude assistant message"))?;
                 if content.iter().any(|block| {
                     block["type"].as_str().is_some_and(|kind| {
-                        matches!(
+                        (matches!(
                             kind,
                             "tool_use" | "server_tool_use" | "mcp_tool_use" | "tool_result"
-                        ) || kind.ends_with("_tool_result")
+                        ) || kind.ends_with("_tool_result"))
+                            && !(self.folder
+                                && kind == "tool_use"
+                                && block["name"].as_str().is_some_and(|n| FOLDER_TOOLS.contains(&n)))
                     })
                 }) {
                     return Err(CodexError::Unsafe("Claude attempted tool use"));
@@ -378,6 +498,25 @@ impl Decoder {
             }
             _ => Ok(Message::Ignore),
         }
+    }
+}
+
+impl Decoder {
+    /// The init gate of a read-only folder chat (S17 Approach 3): exactly the allowed tools, the written-out
+    /// permission mode, nothing from a project or a plugin, and a key source that is the app's own sign-in.
+    fn folder_init_ok(&self, init: &Value) -> bool {
+        let empty = |name: &str| init.get(name).is_none_or(|v| v.as_array().is_some_and(Vec::is_empty));
+        let tools: Option<Vec<&str>> = init["tools"].as_array().map(|t| t.iter().filter_map(Value::as_str).collect());
+        let tools_ok = init["tools"].as_array().is_some_and(|t| t.len() == FOLDER_TOOLS.len())
+            && tools.is_some_and(|t| FOLDER_TOOLS.iter().all(|name| t.contains(name)));
+        tools_ok
+            && is_allowed_model(&self.model)
+            && init["permissionMode"].as_str() == Some(FOLDER_MODE)
+            && init["mcp_servers"].as_array().is_some_and(Vec::is_empty)
+            && init["plugins"].as_array().is_some_and(Vec::is_empty)
+            && empty("agents")
+            && empty("skills")
+            && init.get("apiKeySource").is_none_or(|k| matches!(k.as_str(), Some("none" | "oauth")))
     }
 }
 
@@ -556,5 +695,107 @@ mod tests {
             d.read(r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["private path"]}"#).unwrap(),
             Message::Failure("execution")
         );
+    }
+
+    const SESSION: &str = "01234567-89ab-cdef-0123-456789abcdef";
+
+    fn folder_decoder() -> Decoder {
+        Decoder::for_folder("claude-haiku-5-5", std::fs::canonicalize(std::env::temp_dir()).unwrap(), SESSION)
+    }
+
+    fn folder_init(change: impl FnOnce(&mut Value)) -> String {
+        let mut init = serde_json::json!({"type":"system","subtype":"init","model":"claude-haiku-5-5","cwd":std::env::temp_dir(),"session_id":SESSION,
+            "tools":["Read","Glob","Grep"],"mcp_servers":[],"plugins":[],"agents":[],"permissionMode":"default"});
+        change(&mut init);
+        init.to_string()
+    }
+
+    #[test]
+    fn folder_arguments_are_exactly_these_and_the_same_for_every_folder() {
+        let deny = [PathBuf::from("/data/account"), PathBuf::from("/home/u/.ssh")];
+        let args = folder_args("claude-haiku-5-5", SESSION, false, &deny).unwrap();
+        let settings = folder_settings(&deny).unwrap();
+        let expected: Vec<&str> = vec![
+            "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+            "--safe-mode", "--setting-sources", "", "--settings", &settings, "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#,
+            "--tools", "Read,Glob,Grep", "--permission-mode", "default", "--permission-prompts", "host", "--permission-prompt-tool", "stdio",
+            "--model", "claude-haiku-5-5", "--session-id", SESSION,
+        ];
+        // a flag missing, extra or moved fails here
+        assert_eq!(args, expected);
+        let resumed = folder_args("claude-haiku-5-5", SESSION, true, &deny).unwrap();
+        assert_eq!(resumed[resumed.len() - 2], "--resume");
+        assert_eq!(resumed[..resumed.len() - 2], args[..args.len() - 2]);
+        // nothing of the folder is in them: the argument list is built from the app's own values only
+        assert!(!args.iter().any(|a| a.contains("--allowedTools") || a.contains("bypass") || a.contains("--add-dir") || a == "--dangerously-skip-permissions"));
+    }
+
+    #[test]
+    fn folder_settings_deny_every_file_tool_the_protected_paths_and_their_trees() {
+        let settings: Value = serde_json::from_str(&folder_settings(&[PathBuf::from("/data/account/")]).unwrap()).unwrap();
+        let rules: Vec<&str> = settings["permissions"]["deny"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(rules.len(), 10);
+        for tool in ["Read", "Edit", "Write", "Glob", "Grep"] {
+            assert!(rules.contains(&format!("{tool}(//data/account)").as_str()), "{tool}");
+            assert!(rules.contains(&format!("{tool}(//data/account/**)").as_str()), "{tool}");
+        }
+        assert_eq!(settings["disableClaudeAiConnectors"], true);
+        for bad in ["/a(b", "/a*b", "/a]b", "/a{b", "/a\\b", "/a\nb", "relative", ""] {
+            assert!(folder_settings(&[PathBuf::from(bad)]).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_folder_init_gate_takes_only_the_read_only_setup() {
+        let mut ok = folder_decoder();
+        assert_eq!(ok.read(&folder_init(|_| {})).unwrap(), Message::Init);
+        for (name, change) in [
+            ("a fourth tool", Box::new(|v: &mut Value| v["tools"] = serde_json::json!(["Read", "Glob", "Grep", "Bash"])) as Box<dyn Fn(&mut Value)>),
+            ("a tool missing", Box::new(|v| v["tools"] = serde_json::json!(["Read", "Glob"]))),
+            ("another mode", Box::new(|v| v["permissionMode"] = serde_json::json!("bypassPermissions"))),
+            ("no mode", Box::new(|v| drop(v.as_object_mut().unwrap().remove("permissionMode")))),
+            ("an mcp server", Box::new(|v| v["mcp_servers"] = serde_json::json!([{"name": "x"}]))),
+            ("a plugin", Box::new(|v| v["plugins"] = serde_json::json!([{"name": "x"}]))),
+            ("an agent", Box::new(|v| v["agents"] = serde_json::json!(["x"]))),
+            ("a skill", Box::new(|v| v["skills"] = serde_json::json!(["x"]))),
+            ("an api key", Box::new(|v| v["apiKeySource"] = serde_json::json!("ANTHROPIC_API_KEY"))),
+            ("another cwd", Box::new(|v| v["cwd"] = serde_json::json!("/"))),
+        ] {
+            assert!(folder_decoder().read(&folder_init(|v| change(v))).is_err(), "{name} must not pass");
+        }
+        // a text chat still takes no tool at all, and the folder tools are not its tools
+        assert!(decoder().read(&folder_init(|_| {})).is_err());
+    }
+
+    #[test]
+    fn a_tool_request_reaches_only_a_started_folder_chat() {
+        let request = serde_json::json!({"type":"control_request","request_id":"r-1","request":{"subtype":"can_use_tool","tool_name":"Read","input":{"file_path":"/x"}}}).to_string();
+        assert!(folder_decoder().read(&request).is_err(), "before init");
+        let started = || {
+            let mut folder = folder_decoder();
+            folder.read(&folder_init(|_| {})).unwrap();
+            folder
+        };
+        let mut folder = started();
+        assert_eq!(folder.read(&request).unwrap(), Message::ToolRequest { id: "r-1".into(), tool: "Read".into(), input: serde_json::json!({"file_path":"/x"}) });
+        for bad in [
+            serde_json::json!({"type":"control_request","request_id":"","request":{"subtype":"can_use_tool","tool_name":"Read","input":{}}}),
+            serde_json::json!({"type":"control_request","request_id":"a b","request":{"subtype":"can_use_tool","tool_name":"Read","input":{}}}),
+            serde_json::json!({"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Read","input":"x"}}),
+            serde_json::json!({"type":"control_request","request_id":"r","request":{"subtype":"set_permission_mode","mode":"bypassPermissions"}}),
+            serde_json::json!({"type":"control_request","request_id":"r","request":{"subtype":"hook_callback"}}),
+        ] {
+            assert!(started().read(&bad.to_string()).is_err(), "{bad}");
+        }
+        // a text chat refuses any request
+        let mut text = decoder();
+        text.read(&init()).unwrap();
+        assert!(text.read(&request).is_err());
+    }
+
+    #[test]
+    fn the_refusal_is_a_deny_response_to_that_request() {
+        let v: Value = serde_json::from_str(&tool_denied("r-1", "no")).unwrap();
+        assert_eq!(v, serde_json::json!({"type":"control_response","response":{"subtype":"success","request_id":"r-1","response":{"behavior":"deny","message":"no"}}}));
     }
 }

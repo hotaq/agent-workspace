@@ -2697,7 +2697,9 @@ fn claude_new_chat_rejects_unknown_models_and_folders_before_starting_a_provider
     let app = TestApp::new("/nonexistent-codex");
     for (body, expected) in [
         (json!({"engine":"claude","model":"unsupported"}), "bad_model"),
-        (json!({"engine":"claude","model":"claude-haiku-5-5","folder":"/tmp"}), "claude_text_only"),
+        // a folder chat is Claude's too (S17): without a ready Claude no provider starts, and `last` is still refused
+        (json!({"engine":"claude","model":"claude-haiku-5-5","folder":"/tmp"}), "claude_not_ready"),
+        (json!({"engine":"claude","model":"claude-haiku-5-5","last":true}), "claude_text_only"),
     ] {
         let error = invoke(&app.webview, "chat_new", body).unwrap_err();
         assert_eq!(error["kind"], expected);

@@ -212,8 +212,8 @@ mod tests {
         "a, b;AKIAIOSFODNN7EXAMPLE,c",
         "PASSWORD=\"correct horse battery staple\" end",
         "password=correct horse battery",
-        "see x.sk-abcdefghijklmnopqrstuvwxyz012 now",
-        "x-sk-abcdefghijklmnopqrstuvwxyz0123 now",
+        "see x.sk-AbCdEfGhIjKlMnOpQrStUv123 now",
+        "x-sk-AbCdEfGhIjKlMnOpQrStUv123 now",
         "Authorization: Basic dXNlcjpwYXNzd29yZA==",
         "Cookie: sessionid=0123456789abcdef0123456789abcdef; theme=dark",
         "export PGPASSWORD=hunter2",
@@ -228,7 +228,7 @@ mod tests {
             assert!(!looks_secret(&out), "{text:?} -> {out:?}");
             assert!(out.contains("[redacted]"), "{text:?}");
         }
-        let plain = "แก้ไฟล์ ~/proj/src/main.rs แล้วรัน cargo test\nthe token count is high\nbasic auth is simple, cookie: chocolate chip\nx-ray-sk-ill\nhttps://example.com/blog/sk-learn-is-a-great-library-for-ml\nhttps://pypi.org/project/pypi-packaging-user-guide-for-everyone\n";
+        let plain = "แก้ไฟล์ ~/proj/src/main.rs แล้วรัน cargo test\nthe token count is high\nbasic auth is simple, cookie: chocolate chip\nx-ray-sk-ill\nhttps://example.com/blog/sk-learn-is-a-great-library-for-ml\nhttps://pypi.org/project/pypi-packaging-user-guide-for-everyone\nhttps://docs.google.com/document/d/1AbCDefGhIjKlMnOpQrStUvWxYz0123456789abcd/edit\nhttps://www.figma.com/file/AbCdEfGh1234567IjKlMn/Design-v2\nThe Authorization header Basic authentication\nmodels/hf_cache_dir_for_bert_base_uncased_v2 and ~/.cache/npm_cache_folder_for_project_build_2024\nCookie: session_preference=darkmode_enabled_v2\n";
         assert_eq!(redact(plain), plain);
         assert_eq!(redact("keep this\npassword: x\nand this"), "keep this\n[redacted]\nand this");
         assert!(!redact("password=correct horse battery").contains("horse"));

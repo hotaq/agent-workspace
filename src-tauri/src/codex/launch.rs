@@ -9,6 +9,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{fs, os::unix::fs::MetadataExt};
 
+/// How long a node may take to answer `--version` before it is refused. The first run of a file the system
+/// has not seen yet can take several hundred ms on macOS (more under load), so tests give it far longer and only
+/// the test of this limit uses a short one.
+const NODE_START_LIMIT: Duration = Duration::from_millis(750);
 const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 const CORE_ENV: &[&str] = &[
     "HOME",
@@ -94,10 +98,15 @@ pub(crate) fn local() -> Option<Launch> {
     );
     node_paths.extend(homebrew.map(|dir| Path::new(dir).join("node")));
     dirs.extend(homebrew.map(PathBuf::from));
-    resolve(&dirs, &node_paths, crate::codex::user_id())
+    resolve_within(&dirs, &node_paths, crate::codex::user_id(), NODE_START_LIMIT)
 }
 
-fn resolve(dirs: &[PathBuf], node_paths: &[PathBuf], uid: u32) -> Option<Launch> {
+fn resolve_within(
+    dirs: &[PathBuf],
+    node_paths: &[PathBuf],
+    uid: u32,
+    node_limit: Duration,
+) -> Option<Launch> {
     dirs.iter().find_map(|dir| {
         let codex = trusted_executable(&dir.join("codex"), uid)?;
         let mut first_line = Vec::new();
@@ -129,13 +138,13 @@ fn resolve(dirs: &[PathBuf], node_paths: &[PathBuf], uid: u32) -> Option<Launch>
             if let Some(launch) = npm_launch(&codex, uid).ok()? {
                 return Some(launch);
             }
-            let node = find_node(node_paths, uid, false)?;
+            let node = find_node(node_paths, uid, false, node_limit)?;
             Some((node, options.iter().map(|opt| (*opt).to_owned()).collect()))
         } else {
             None
         };
         let shim_node_dir = if words.as_slice() == ["/bin/sh"] {
-            find_node(node_paths, uid, true)
+            find_node(node_paths, uid, true, node_limit)
                 .and_then(|node| node_path_directory(&node).map(Path::to_owned))
         } else {
             None
@@ -149,11 +158,11 @@ fn resolve(dirs: &[PathBuf], node_paths: &[PathBuf], uid: u32) -> Option<Launch>
     })
 }
 
-fn find_node(paths: &[PathBuf], uid: u32, for_path: bool) -> Option<PathBuf> {
+fn find_node(paths: &[PathBuf], uid: u32, for_path: bool, limit: Duration) -> Option<PathBuf> {
     paths
         .iter()
         .filter_map(|path| trusted_executable(path, uid))
-        .find(|path| (!for_path || node_path_directory(path).is_some()) && node_starts(path))
+        .find(|path| (!for_path || node_path_directory(path).is_some()) && node_starts(path, limit))
 }
 
 fn node_path_directory(node: &Path) -> Option<&Path> {
@@ -255,7 +264,7 @@ fn has_package_manifest(package: &Path, version: &str, uid: u32) -> Result<bool,
     Ok(manifest["name"] == "@openai/codex" && manifest["version"] == version)
 }
 
-fn node_starts(path: &Path) -> bool {
+fn node_starts(path: &Path, limit: Duration) -> bool {
     let Ok(mut child) = Command::new(path)
         .arg("--version")
         .env_clear()
@@ -267,7 +276,7 @@ fn node_starts(path: &Path) -> bool {
     else {
         return false;
     };
-    let deadline = Instant::now() + Duration::from_millis(750);
+    let deadline = Instant::now() + limit;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
@@ -449,6 +458,12 @@ mod tests {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    /// `resolve` as the tests need it: a node gets a minute to start, so a slow first run of a fresh file on a
+    /// busy machine cannot fail a test that is not about time (the limit itself is tested with `resolve_within`).
+    fn resolve(dirs: &[PathBuf], node_paths: &[PathBuf], uid: u32) -> Option<Launch> {
+        resolve_within(dirs, node_paths, uid, Duration::from_secs(60))
+    }
+
     struct Install(PathBuf);
 
     impl Install {
@@ -597,6 +612,23 @@ mod tests {
         let output = command.arg("--version").output().unwrap();
         assert!(output.status.success());
         assert_eq!(output.stdout, b"checked node\n");
+    }
+
+    #[test]
+    fn a_node_that_does_not_answer_in_time_is_refused_and_stopped() {
+        let install = Install::new();
+        install.executable("codex", b"#!/usr/bin/env node\n");
+        let node = install.script("node", "hang.sh");
+        let started = Instant::now();
+        let launch = resolve_within(
+            std::slice::from_ref(&install.0),
+            &[node],
+            install.uid(),
+            Duration::from_millis(200),
+        );
+        assert!(launch.is_none());
+        // The node sleeps for a minute: coming back at all means it was killed, not waited for.
+        assert!(started.elapsed() < Duration::from_secs(30));
     }
 
     #[test]

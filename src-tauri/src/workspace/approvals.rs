@@ -97,11 +97,20 @@ fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
+/// What a reason, an MCP server name or a tool name may take of a card's budget, so each is read before the diff or arguments
+const SMALL_TEXT: usize = 1024;
+
 impl NotShown {
     /// `text` for a card: what is left of the card's one [`MAX_ACTIVITY_TEXT`] budget is taken, each [`unseen`] character is
     /// shown as a token; both are counted here (a card of 100 files cannot send 100 budgets over the IPC)
     fn text(&mut self, text: &str) -> String {
-        let mut end = text.len().min(MAX_ACTIVITY_TEXT - self.used);
+        self.text_to(text, MAX_ACTIVITY_TEXT)
+    }
+
+    /// [`Self::text`] that takes at most `cap` bytes: a reason, a server or a tool name, so a big diff cannot leave them nothing,
+    /// and they cannot leave the diff nothing
+    fn text_to(&mut self, text: &str, cap: usize) -> String {
+        let mut end = text.len().min(cap).min(MAX_ACTIVITY_TEXT - self.used);
         while !text.is_char_boundary(end) {
             end -= 1;
         }
@@ -383,7 +392,7 @@ fn asks_every_time(path: &std::path::Path) -> bool {
 }
 
 fn text(v: &Option<String>, seen: &mut NotShown) -> Option<String> {
-    v.as_deref().map(|s| seen.text(s)).filter(|s| !s.is_empty())
+    v.as_deref().map(|s| seen.text_to(s, SMALL_TEXT)).filter(|s| !s.is_empty())
 }
 
 impl Approvals {
@@ -431,6 +440,7 @@ impl Approvals {
                 let changes = item_id.as_deref().and_then(|i| cx.items.get(i));
                 let paths = changes.and_then(|c| cx.guard.patch(c));
                 let mut seen = NotShown::default();
+                let reason = text(reason, &mut seen);
                 let diff: String = changes.map_or(String::new(), |c| c.iter().filter_map(|c| c.diff.as_deref()).map(|d| seen.text(d)).filter(|d| !d.is_empty()).collect::<Vec<_>>().join("\n"));
                 let Some(paths) = paths.filter(|_| !diff.trim().is_empty()) else {
                     responder.answer(Answer::No); // no item, no diff or a refused path: no blind Allow
@@ -441,7 +451,7 @@ impl Approvals {
                     responder.answer(Answer::Yes);
                     return Outcome::Answered;
                 }
-                (Asked::Patch(paths.clone()), Ask::Patch { reason: text(reason, &mut seen), paths, diff, seen })
+                (Asked::Patch(paths.clone()), Ask::Patch { reason, paths, diff, seen })
             }
             Request::Tool { server, tool, arguments } => {
                 let (Some(server), Some(tool)) = (server, tool) else {
@@ -454,7 +464,7 @@ impl Approvals {
                     return Outcome::Answered;
                 }
                 let mut seen = NotShown::default();
-                (Asked::Mcp(key.0, key.1, key.2), Ask::Mcp { server: seen.text(server), tool: seen.text(tool), arguments: seen.text(arguments), seen })
+                (Asked::Mcp(key.0, key.1, key.2), Ask::Mcp { server: seen.text_to(server, SMALL_TEXT), tool: seen.text_to(tool, SMALL_TEXT), arguments: seen.text(arguments), seen })
             }
             Request::Other => {
                 responder.answer(Answer::No);
@@ -940,6 +950,25 @@ mod tests {
         // two files that together pass the budget: the second is cut where the budget ends, on a line
         let Ask::Patch { seen, .. } = card(ask(&a, &root, patch, &items(&[640, 640])).0).ask else { panic!() };
         assert_eq!((seen.hidden, seen.cut_lines, seen.cut_bytes), (640 + 384, 256, 256 * 64));
+    }
+
+    #[test]
+    fn a_reason_and_the_names_are_read_first_and_neither_they_nor_a_big_diff_or_arguments_leave_the_other_nothing() {
+        let root = Root::new();
+        let (a, _) = approvals(CARD_TIMEOUT);
+        // a 5 000-byte reason and a diff of 70 400 bytes: the reason keeps 1 KiB, the diff the rest of the budget, both counted
+        let patch = json!({ "id": 2, "method": "item/fileChange/requestApproval", "params": { "threadId": "t", "turnId": "u1", "itemId": "f1", "reason": "r".repeat(5000), "grantRoot": "/" } });
+        let big = format!("+{}\n", "x".repeat(62)).repeat(1100);
+        let items = HashMap::from([("f1".to_owned(), json!({ "type": "fileChange", "id": "f1", "changes": [{ "path": root.file("a.rs"), "kind": { "type": "add" }, "diff": big }] }))]);
+        let Ask::Patch { reason, diff, seen, .. } = card(ask(&a, &root, patch, &items).0).ask else { panic!() };
+        assert_eq!((reason.map(|r| r.len()), diff.len(), seen.cut_bytes, seen.cut_lines), (Some(1024), MAX_ACTIVITY_TEXT - 1024, (5000 - 1024) + (big.len() - (MAX_ACTIVITY_TEXT - 1024)), 1 + (1100 - 1008)));
+        // MCP server and tool names of 100 KiB: each keeps 1 KiB, the arguments keep the rest
+        let long = "n".repeat(100_000);
+        let request = json!({ "id": 1, "method": "mcpServer/elicitation/request", "params": { "threadId": "t", "turnId": "u1", "serverName": long, "mode": "form",
+            "message": "Allow?", "requestedSchema": {}, "_meta": { "codex_approval_kind": "mcp_tool_call", "tool_name": long, "tool_params": { "k": "v".repeat(70_000) } } } });
+        let Ask::Mcp { server, tool, arguments, seen } = card(ask(&a, &root, request, &HashMap::new()).0).ask else { panic!() };
+        assert_eq!((server.len(), tool.len(), arguments.len()), (1024, 1024, MAX_ACTIVITY_TEXT - 2048));
+        assert!(arguments.starts_with('{') && seen.cut_bytes > 2 * (100_000 - 1024), "{}", seen.cut_bytes);
     }
 
     #[test]

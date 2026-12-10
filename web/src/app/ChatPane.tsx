@@ -1105,6 +1105,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     hooksRef.current?.onClaudeSetup?.(true);
     setClaudeStartError(null);
     setBackError(null);
+    setFolderErr(null);
     try {
       await api.invoke("chat_new_claude", { model: id, ...(swap ? { swap: true } : {}), ...(folder !== null ? { folder } : {}) });
       if (unmounted.current) return;

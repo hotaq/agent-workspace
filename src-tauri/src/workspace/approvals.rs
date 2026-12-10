@@ -74,7 +74,7 @@ pub enum Ask {
 
 /// What a card could not show of its other texts (a reason, an MCP call, a Codex diff), so the screen says so: how many
 /// characters are shown as `⟨U+XXXX⟩` ([`unseen`]), and what a cut at [`MAX_ACTIVITY_TEXT`] left out (0: nothing). Never silent.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct NotShown {
     #[serde(skip_serializing_if = "is_zero")]
     pub hidden: usize,
@@ -82,6 +82,15 @@ pub struct NotShown {
     pub cut_lines: usize,
     #[serde(rename = "cutBytes", skip_serializing_if = "is_zero")]
     pub cut_bytes: usize,
+    /// Bytes of the card's texts taken so far: one [`MAX_ACTIVITY_TEXT`] budget for the whole card, not one per text
+    #[serde(skip)]
+    used: usize,
+}
+
+impl PartialEq for NotShown {
+    fn eq(&self, o: &Self) -> bool {
+        (self.hidden, self.cut_lines, self.cut_bytes) == (o.hidden, o.cut_lines, o.cut_bytes)
+    }
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -89,12 +98,14 @@ fn is_zero(n: &usize) -> bool {
 }
 
 impl NotShown {
-    /// `text` for a card: cut at [`MAX_ACTIVITY_TEXT`], each [`unseen`] character shown as a token; both are counted here
+    /// `text` for a card: what is left of the card's one [`MAX_ACTIVITY_TEXT`] budget is taken, each [`unseen`] character is
+    /// shown as a token; both are counted here (a card of 100 files cannot send 100 budgets over the IPC)
     fn text(&mut self, text: &str) -> String {
-        let mut end = text.len().min(MAX_ACTIVITY_TEXT);
+        let mut end = text.len().min(MAX_ACTIVITY_TEXT - self.used);
         while !text.is_char_boundary(end) {
             end -= 1;
         }
+        self.used += end;
         let (out, hidden) = shown(&text[..end]);
         self.hidden += hidden;
         self.cut_bytes += text.len() - end;
@@ -124,11 +135,13 @@ pub struct Part {
 /// A character the screen shows as nothing, or that changes how text reads: controls other than newline and tab, bidi
 /// controls, zero-width and format characters, line and paragraph separators, Unicode tag characters, and variation
 /// selectors (they hide data after any letter). The one place a variation selector is plain: U+FE0E or U+FE0F right after
-/// an emoji (`❤️`), or U+FE0F between a keycap base and U+20E3 (`1️⃣`); `after` is the character before `c`, `next` the one after.
-fn unseen(c: char, after: Option<char>, next: Option<char>) -> bool {
+/// an emoji (`❤️`), or U+FE0F between a keycap base and U+20E3 (`1️⃣`); and a zero-width joiner between two ZWJ bases (`👨‍👩‍👧`,
+/// [`joins`]). `after` is the character before `c`, `next` the one after, `joined` says that what shows before `c` is a ZWJ base.
+fn unseen(c: char, after: Option<char>, next: Option<char>, joined: bool) -> bool {
     match c {
         '\n' | '\t' => false,
         c if c.is_control() => true,
+        '\u{200D}' => !(joined && next.is_some_and(joins)),
         '\u{FE0E}' | '\u{FE0F}' => match after {
             Some('0'..='9' | '#' | '*') => !(c == '\u{FE0F}' && next == Some('\u{20E3}')),
             Some(a) => !emoji(a),
@@ -147,18 +160,36 @@ fn emoji(c: char) -> bool {
     matches!(c, '\u{A9}' | '\u{AE}' | '\u{203C}' | '\u{2049}' | '\u{2122}' | '\u{2139}' | '\u{2194}'..='\u{21AA}' | '\u{231A}'..='\u{23FF}' | '\u{24C2}' | '\u{25AA}'..='\u{25FE}' | '\u{2600}'..='\u{27BF}' | '\u{2934}' | '\u{2935}' | '\u{2B05}'..='\u{2B55}' | '\u{3030}' | '\u{303D}' | '\u{3297}' | '\u{3299}' | '\u{1F000}'..='\u{1FAFF}')
 }
 
-/// `text` with each [`unseen`] character shown as `⟨U+XXXX⟩`, and how many there were
+/// A character a zero-width joiner may join: the pictographs and symbols of the emoji sequences (a narrower set than [`emoji`]:
+/// no `©`, `™`, arrows or `‼`)
+fn joins(c: char) -> bool {
+    matches!(c, '\u{1F000}'..='\u{1FAFF}' | '\u{2600}'..='\u{27BF}' | '\u{2B1B}' | '\u{2B1C}')
+}
+
+/// The three flags that are a black flag and tag characters: England, Scotland, Wales (`🏴` + tags + U+E007F), exactly
+const TAG_FLAGS: [&str; 3] = ["\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}", "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}", "\u{1F3F4}\u{E0067}\u{E0062}\u{E0077}\u{E006C}\u{E0073}\u{E007F}"];
+
+/// `text` with each [`unseen`] character shown as `⟨U+XXXX⟩`, and how many there were. A tag flag of [`TAG_FLAGS`] is plain, whole.
 fn shown(text: &str) -> (String, usize) {
     let mut out = String::with_capacity(text.len());
     let mut hidden = 0;
     let mut after = None;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if unseen(c, after, chars.peek().copied()) {
+    let mut joined = false; // what shows before the next character is a ZWJ base (a plain style selector keeps it)
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if let Some(flag) = TAG_FLAGS.iter().copied().find(|f| rest.starts_with(f)) {
+            out.push_str(flag);
+            (after, joined, rest) = (Some('\u{E007F}'), false, &rest[flag.len()..]);
+            continue;
+        }
+        rest = &rest[c.len_utf8()..];
+        if unseen(c, after, rest.chars().next(), joined) {
             hidden += 1;
             out.push_str(&format!("⟨U+{:04X}⟩", c as u32));
+            joined = false;
         } else {
             out.push(c);
+            joined = joins(c) || (joined && matches!(c, '\u{FE0E}' | '\u{FE0F}'));
         }
         after = Some(c);
     }
@@ -400,7 +431,7 @@ impl Approvals {
                 let changes = item_id.as_deref().and_then(|i| cx.items.get(i));
                 let paths = changes.and_then(|c| cx.guard.patch(c));
                 let mut seen = NotShown::default();
-                let diff: String = changes.map_or(String::new(), |c| c.iter().filter_map(|c| c.diff.as_deref()).map(|d| seen.text(d)).collect::<Vec<_>>().join("\n"));
+                let diff: String = changes.map_or(String::new(), |c| c.iter().filter_map(|c| c.diff.as_deref()).map(|d| seen.text(d)).filter(|d| !d.is_empty()).collect::<Vec<_>>().join("\n"));
                 let Some(paths) = paths.filter(|_| !diff.trim().is_empty()) else {
                     responder.answer(Answer::No); // no item, no diff or a refused path: no blind Allow
                     let refused = changes.map_or(vec![], |c| cx.guard.refused_patch(c));
@@ -833,6 +864,42 @@ mod tests {
     }
 
     #[test]
+    fn a_real_emoji_sequence_is_plain_and_a_forged_one_shows_every_hidden_character() {
+        let (zwj, tag) = ('\u{200D}', |s: &str| s.chars().map(|c| char::from_u32(0xE0000 + c as u32).unwrap()).collect::<String>());
+        let flag = |name: &str| format!("\u{1F3F4}{}\u{E007F}", tag(name));
+        // real sequences: ZWJ between two bases, with a style selector or a skin tone; the three tag flags
+        for ok in [format!("👨{zwj}👩{zwj}👧{zwj}👦"), format!("🏳\u{FE0F}{zwj}🌈"), format!("❤\u{FE0F}{zwj}🔥"), format!("🧑🏽{zwj}💻"), format!("👁\u{FE0F}{zwj}🗨\u{FE0F}"), format!("🐈{zwj}⬛"), format!("🏴{zwj}☠\u{FE0F}"), flag("gbeng"), flag("gbsct"), flag("gbwls"), format!("a {} b", flag("gbeng"))] {
+            assert_eq!(shown(&ok), (ok.clone(), 0), "{ok:?}");
+        }
+        // forged: no base before or after, a letter, a symbol outside the ZWJ bases, a doubled or trailing joiner, a joiner after a token
+        for (bad, n) in [(format!("a{zwj}b"), 1), (format!("©{zwj}™"), 1), (format!("👨{zwj}{zwj}👩"), 2), (format!("{zwj}👨"), 1), (format!("👨{zwj}"), 1), (format!("a\u{FE0F}{zwj}👨"), 2), (format!("©\u{FE0F}{zwj}👨"), 1), (format!("1\u{FE0F}{zwj}👨"), 2)] {
+            let (out, hidden) = shown(&bad);
+            assert_eq!(hidden, n, "{bad:?} -> {out}");
+            assert!(out.contains("⟨U+"), "{bad:?}");
+        }
+        // forged tag flags: a flag of another country, a missing cancel tag, an extra tag, a tag with no black flag, a text in tags
+        let (us, no_cancel, extra) = (flag("us"), format!("🏴{}", tag("gbeng")), format!("{}{}", flag("gbeng"), tag("x")));
+        assert_eq!(shown(&us).1, 3, "us + cancel");
+        assert_eq!(shown(&no_cancel).1, 5);
+        assert_eq!(shown(&extra), (format!("{}⟨U+E0078⟩", flag("gbeng")), 1));
+        assert_eq!(shown(&tag("gbeng")).1, 5);
+        assert_eq!(shown(&flag("gbengx")).1, 7);
+        assert_eq!(shown(&format!("🏴{}", tag("hidden text"))).1, 11);
+        // cut in the middle of a sequence: the joiner at the end of the cut part is a token, the half flag too
+        assert_eq!(shown(&format!("👨{zwj}")), (format!("👨⟨U+200D⟩"), 1));
+        assert_eq!(shown(&format!("🏴{}", tag("gbe"))).1, 3);
+        // the real cuts: a Codex diff at 64 KiB and a Claude part at 16 KiB end on a joiner (one line, no newline): a token, counted
+        for (limit, text) in [(MAX_ACTIVITY_TEXT, None), (SHOWN_BYTES, Some(()))] {
+            let whole = format!("{}👨{zwj}👩", "x".repeat(limit - 7)); // 👨 is 4 bytes, the joiner 3: the cut falls after the joiner
+            let (shown_text, hidden) = match text {
+                Some(()) => { let p = Part::of(&whole); (p.text, p.hidden) }
+                None => { let mut seen = NotShown::default(); (seen.text(&whole), seen.hidden) }
+            };
+            assert_eq!((shown_text.ends_with("👨⟨U+200D⟩"), hidden), (true, 1), "limit {limit}");
+        }
+    }
+
+    #[test]
     fn the_reason_the_mcp_texts_and_a_long_codex_diff_are_counted_and_cut_with_a_count() {
         let root = Root::new();
         let (a, _) = approvals(CARD_TIMEOUT);
@@ -853,8 +920,26 @@ mod tests {
         // the wire says nothing when nothing is hidden or cut
         let plain_card = serde_json::to_value(Ask::Mcp { server: "s".into(), tool: "t".into(), arguments: "{}".into(), seen: NotShown::default() }).unwrap();
         assert_eq!(plain_card, json!({ "kind": "mcp", "server": "s", "tool": "t", "arguments": "{}" }));
-        let cut = serde_json::to_value(Ask::Mcp { server: "s".into(), tool: "t".into(), arguments: "{}".into(), seen: NotShown { hidden: 2, cut_lines: 3, cut_bytes: 4 } }).unwrap();
+        let cut = serde_json::to_value(Ask::Mcp { server: "s".into(), tool: "t".into(), arguments: "{}".into(), seen: NotShown { hidden: 2, cut_lines: 3, cut_bytes: 4, ..NotShown::default() } }).unwrap();
         assert_eq!((cut["hidden"].as_u64(), cut["cutLines"].as_u64(), cut["cutBytes"].as_u64()), (Some(2), Some(3), Some(4)));
+    }
+
+    #[test]
+    fn a_codex_card_of_many_files_shares_one_budget_and_counts_what_it_cut() {
+        let root = Root::new();
+        let (a, _) = approvals(CARD_TIMEOUT);
+        let patch = json!({ "id": 2, "method": "item/fileChange/requestApproval", "params": { "threadId": "t", "turnId": "u1", "itemId": "f1", "reason": null, "grantRoot": "/" } });
+        let line = format!("+\u{1}{}\n", "x".repeat(61)); // 64 bytes, 1 control
+        let items = |files: &[usize]| HashMap::from([("f1".to_owned(), json!({ "type": "fileChange", "id": "f1", "changes": files.iter().enumerate().map(|(i, lines)| json!({ "path": root.file(&format!("f{i}.rs")), "kind": { "type": "add" }, "diff": line.repeat(*lines) })).collect::<Vec<_>>() }))]);
+        // 100 files of 64 KiB each (1024 lines): the card takes one 64 KiB, the rest is counted, the wire stays small
+        let Ask::Patch { diff, seen, .. } = card(ask(&a, &root, patch.clone(), &items(&[1024; 100])).0).ask else { panic!() };
+        assert_eq!((seen.hidden, seen.cut_lines, seen.cut_bytes), (1024, 99 * 1024, 99 * MAX_ACTIVITY_TEXT));
+        assert_eq!(diff.lines().count(), 1024, "only the first file's lines are shown, no empty lines for the others");
+        let wire = serde_json::to_string(&Ask::Patch { reason: None, paths: vec![], diff, seen }).unwrap().len();
+        assert!(wire < 20 * MAX_ACTIVITY_TEXT, "{wire} bytes over the IPC, not 100 budgets (about 80 MB)");
+        // two files that together pass the budget: the second is cut where the budget ends, on a line
+        let Ask::Patch { seen, .. } = card(ask(&a, &root, patch, &items(&[640, 640])).0).ask else { panic!() };
+        assert_eq!((seen.hidden, seen.cut_lines, seen.cut_bytes), (640 + 384, 256, 256 * 64));
     }
 
     #[test]

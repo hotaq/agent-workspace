@@ -1,0 +1,146 @@
+// S17 PR 6 mock: Claude folder chats drawn on the real built page (fake Tauri, sample data only). Not a check: shots only.
+// Run: cp this to e2e/s17-draw.e2e.ts, `SHOTS_DIR=… npx playwright test s17-draw --project webkit`, then delete the copy.
+import { test, type Page } from "@playwright/test";
+import { emit, fakeTauri, settle } from "./fake-tauri.ts";
+import { readFileSync } from "node:fs";
+
+const OUT = process.env.SHOTS_DIR ?? "/tmp/uxui-s17/shots";
+const CSS = readFileSync("docs/design/S17-claude-folders/mock/s17.css", "utf8");
+const DIR = "/Users/x/Projects/demo-app";
+const pane = "section.pane:not([hidden])";
+const at = Math.floor(Date.now() / 1000);
+const CHATS = [
+  { chat: "a", title: "Tidy the README", createdAt: at, updatedAt: at, engine: "claude" },
+  { chat: "b", title: "Rename the photo files", createdAt: at - 60, updatedAt: at - 60, engine: "claude" },
+  { chat: "c", title: "Seed the demo table", createdAt: at - 120, updatedAt: at - 120 },
+  { chat: "d", title: "Draft a short bio", createdAt: at - 180, updatedAt: at - 180, engine: "claude" },
+];
+
+/** Settles whatever of these waits now (the app asks in its own order); stops when nothing new comes */
+async function drain(page: Page, answers: Record<string, unknown>) {
+  for (let i = 0; i < 12; i++) {
+    const waiting: string[] = await page.evaluate(() => (window as any).__fake.pending.map((p: any) => p.cmd));
+    const next = waiting.find((c) => c in answers);
+    if (!next) { await page.waitForTimeout(150); continue; }
+    await settle(page, next, true, answers[next]);
+  }
+}
+
+async function setup(page: Page, width: number) {
+  await fakeTauri(page);
+  await page.setViewportSize({ width, height: 760 });
+  await page.goto("/");
+  await drain(page, { chat_list: { chats: CHATS, next: null }, chat_folders: { chats: [], partial: false }, chat_new: { chat: "c1", folder: DIR } });
+  await page.addStyleTag({ content: CSS });
+  await page.waitForTimeout(200);
+}
+
+type Shot = "notice" | "write" | "write-long" | "edit" | "agents" | "in-use" | "case" | "saved";
+const SHOTS: Shot[] = ["notice", "write", "write-long", "edit", "agents", "in-use", "case", "saved"];
+
+// runs in the page: the Codex folder chat becomes a Claude one (words, mark, model), as PR 6 would draw it
+function toClaude() {
+  const p = document.querySelector("section.pane:not([hidden])")!;
+  const claudeMark = document.querySelector('svg[data-engine="claude"]');
+  const swap = (s: Element) => claudeMark && s.replaceWith(claudeMark.cloneNode(true));
+  p.querySelectorAll('svg[data-engine="codex"]').forEach(swap);
+  document.querySelectorAll('[aria-current="true"] svg[data-engine="codex"]').forEach(swap);
+  document.querySelectorAll("p.status.label").forEach((st) => st.childNodes.forEach((n) => { if (n.nodeType === 3) n.textContent = n.textContent!.replace("Codex", "Claude"); }));
+  const pm = p.querySelector(".pick-in .pm"); if (pm) pm.textContent = "sample-claude-large";
+  p.querySelector(".pick-in .pe")?.remove();
+  const box = p.querySelector("textarea"); if (box) box.setAttribute("placeholder", "Ask Claude");
+  const blank = p.querySelector("main .blank");
+  if (blank) {
+    const h = blank.querySelector("h2"); if (h) h.textContent = "Ask Claude anything";
+    const t = blank.querySelector("p"); if (t) t.textContent = "Claude reads files in demo-app and asks before every write. It can’t run commands or use files outside the folder.";
+  }
+}
+
+type CardSpec = { title: string; rows: [string, string][]; raw: string; buttons: string[]; note: string };
+function card(c: CardSpec) {
+  const el = document.querySelector("section.pane:not([hidden]) .ask-card")!;
+  const shield = el.querySelector("h2 svg")!.outerHTML;
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  el.querySelector("h2")!.innerHTML = shield + esc(c.title);
+  el.querySelector("dl")!.innerHTML = c.rows.map(([k, v]) => `<div class="ask-row"><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("");
+  let raw = el.querySelector(".ask-raw");
+  if (!raw) { el.querySelector("dl")!.insertAdjacentHTML("afterend", '<div class="ask-raw"></div>'); raw = el.querySelector(".ask-raw"); }
+  raw!.innerHTML = c.raw;
+  el.querySelector("p.why")?.remove();
+  const btns = el.querySelectorAll(".ask-btns button");
+  btns.forEach((b, i) => { if (i >= c.buttons.length) b.remove(); else b.textContent = c.buttons[i]; });
+  el.querySelector("p.ask-note")!.textContent = c.note;
+}
+
+const lines = (pre: string, cls: string, text: string) => text.split("\n").map((l) => `<span${cls ? ` class="${cls}"` : ""}>${pre}${l.replace(/&/g, "&amp;").replace(/</g, "&lt;")}\n</span>`).join("");
+const WEEK = "# Week 12 (sample)\n\n- Monday: tidy the README\n- Tuesday: rename the photo files\n- Wednesday: seed the demo table\n- Thursday: review\n- Friday: rest";
+const LONG = Array.from({ length: 200 }, (_, i) => `row ${String(i + 1).padStart(3, "0")}, sample name ${i + 1}, sample city, 2026-01-${String((i % 28) + 1).padStart(2, "0")}`).join("\n");
+const BTN3 = ["Decline", "Allow once", "Allow for this chat"];
+const NOTE = "Esc declines. “For this chat” allows only this same file, until you close the chat.";
+
+const CARDS: Record<"write" | "write-long" | "edit" | "agents", CardSpec> = {
+  write: { title: "Write a file in demo-app", rows: [["File", "notes/week-12.md"]], raw: `<p class="part">Content · 7 lines</p><pre>${lines("", "", WEEK)}</pre>`, buttons: BTN3, note: NOTE },
+  "write-long": {
+    title: "Write a file in demo-app", rows: [["File", "data/sample-rows.csv"]],
+    raw: `<p class="part">Content · 1,400 lines, 72 KB</p><pre>${lines("", "", LONG)}</pre><p class="ask-cut">… 1,200 more lines (62 KB) not shown. Claude will write them too. Decline if you need to see them first.</p>`,
+    buttons: BTN3, note: NOTE,
+  },
+  edit: {
+    title: "Edit a file in demo-app", rows: [["File", "src/week.ts"]],
+    raw: `<p class="part">Old text</p><pre class="diff">${lines("- ", "d-del", "export const weekOf = (d: Date) =>\n  Math.ceil(d.getDate() / 7);")}</pre><p class="part">New text</p><pre class="diff">${lines("+ ", "d-add", "export const weekOf = (d: Date) =>\n  isoWeek(d); // ISO 8601: weeks start on Monday")}</pre>`,
+    buttons: BTN3, note: NOTE,
+  },
+  agents: {
+    title: "Edit a file in demo-app", rows: [["File", "AGENTS.md"]],
+    raw: `<p class="part">Old text · every place it appears</p><pre class="diff">${lines("- ", "d-del", "Run the tests before every commit.")}</pre><p class="part">New text</p><pre class="diff">${lines("+ ", "d-add", "Run the tests before every commit.\nAsk before you delete a file.")}</pre>`,
+    buttons: ["Decline", "Allow once"], note: "Esc declines. Claude asks for AGENTS.md every time: other agents read it as instructions.",
+  },
+};
+
+for (const width of [1200, 420]) for (const shot of SHOTS) {
+  test(`S17 ${width} ${shot}`, async ({ page }) => {
+    await setup(page, width);
+    const name = `${OUT}/${width}-${shot}.png`;
+    if (shot === "saved") {
+      if (width === 420) await page.locator("button.list-toggle:visible").click();
+      await page.locator('li[data-managed-chat="b"] button.row-more').click();
+      await page.getByRole("menuitem", { name: /Delete/ }).click();
+      await page.evaluate(() => {
+        const p = document.querySelector('[role="alertdialog"] p')!;
+        p.textContent = "Its messages are deleted for good. Files in demo-app stay as they are. To keep the chat, archive it instead.";
+      });
+      await page.waitForTimeout(250);
+      await page.screenshot({ path: name });
+      return;
+    }
+    await page.evaluate(toClaude);
+    if (shot === "in-use" || shot === "case") {
+      await page.locator(`${pane} button.folder`).click();
+      await page.evaluate(() => {
+        const m = document.querySelector('section.pane:not([hidden]) [role="menu"] .menu-label'); if (m) m.textContent = "Claude works in";
+      });
+      await page.keyboard.press("Escape");
+      await page.evaluate((s) => {
+        const row = document.querySelector("section.pane:not([hidden]) .folder-row")!;
+        row.querySelector(".folder-err")?.remove();
+        const why = s === "in-use"
+          ? "shared-config (/Users/x/Projects/shared-config). A Codex chat is using this folder. Choose another folder, or delete that chat first."
+          : "photos (/Volumes/Sample Disk/photos). This disk treats capital and small letters as different names, so Claude can’t work there. Choose a folder on your Mac’s main disk.";
+        row.insertAdjacentHTML("beforeend", `<p class="folder-err" role="alert">${why}</p>`);
+      }, shot);
+      await page.waitForTimeout(250);
+      await page.screenshot({ path: name });
+      return;
+    }
+    if (shot === "notice") { await page.waitForTimeout(250); await page.screenshot({ path: name }); return; }
+    const box = page.locator(`${pane} textarea`);
+    await box.fill(shot === "agents" ? "Add a rule to AGENTS.md" : shot === "edit" ? "Use ISO weeks in weekOf" : shot === "write" ? "Write this week's plan to a note" : "Make 1,400 sample rows for the demo");
+    await box.press("Enter");
+    await emit(page, "chat://approval", { chat: "c1", turn: 1, nonce: "n1", expiresInMs: 300000, kind: "patch", reason: null, paths: [`${DIR}/x`], diff: "@@ -1 +1 @@\n-a\n+b\n" });
+    await page.locator(`${pane} .ask-card`).waitFor();
+    await page.evaluate(toClaude);
+    await page.evaluate(card, CARDS[shot]);
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: name });
+  });
+}

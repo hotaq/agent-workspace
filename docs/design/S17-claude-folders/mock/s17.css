@@ -1,0 +1,11 @@
+/* S17 PR 6 mock: only what the S10 card does not have yet. Tokens only (styles/tokens.css), no raw colors or fonts. */
+
+/* The content or the change scrolls inside the card, so a long write never pushes the buttons off screen. */
+.ask-raw pre { max-height: calc(var(--text-code) * 1.6 * 12); overflow-y: auto; }
+
+/* Edit: the two halves are named in words, and every line keeps its - or + sign, so color is never the only cue. */
+.ask-raw .part { margin: 0 0 var(--s1); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.ask-raw pre + .part { margin-top: var(--s2); padding-top: var(--s2); border-top: 1px solid var(--rule); }
+
+/* A shortened write: the cut is said in words under the text, in full ink, never folded away. */
+.ask-raw .ask-cut { margin: var(--s2) 0 0; padding-top: var(--s2); border-top: 1px dashed var(--rule); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink); }

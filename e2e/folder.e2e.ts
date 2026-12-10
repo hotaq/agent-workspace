@@ -111,7 +111,7 @@ for (const width of [1200, 420]) {
     // a diff cut at 64 KiB: the lines and size left out are said, with the reason as a quote under it
     const diff = Array.from({ length: 30 }, (_, i) => `+const row${i} = ${i};`).join("\n") + "\n";
     await emit(page, "chat://approval", { chat: "c1", turn: 1, nonce: "n2", expiresInMs: 300000, kind: "patch", reason: "The shared config sets the target.", paths: ["/Users/x/Projects/shared-config/tsconfig.base.json"], diff, cutLines: 36, cutBytes: 5120 });
-    await expect(card.locator(".ask-seen")).toHaveText("… 36 more lines (5 KB) not shown. Codex will use this part too. Decline if you need to see it first.");
+    await expect(card.locator(".ask-seen")).toHaveText("… 36 more lines (5 KB) not shown. Codex will write this part too. Decline if you need to see it first.");
     await expect(card.locator(".ask-raw + .ask-seen + .why")).toHaveCount(1);
     await whole();
     await shot("diff-cut");

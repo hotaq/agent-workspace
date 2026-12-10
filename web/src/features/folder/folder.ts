@@ -312,8 +312,8 @@ export function sizeText(bytes: number): string {
 }
 const cutLine = (p: Pick<Part, "cutLines" | "cutBytes">, by?: string): string | null => (p.cutLines > 0 ? T.ask.cut(p.cutLines, sizeText(p.cutBytes), by) : p.cutBytes > 0 ? T.ask.cutBytes(sizeText(p.cutBytes), by) : null);
 /** The lines a Codex card says of what it could not show (none: no key, so the card's view stays as it was) */
-const notes = (s: Seen): { notes?: string[] } => {
-  const n = [s.hidden ? T.ask.hidden(s.hidden) : null, cutLine({ cutLines: s.cutLines ?? 0, cutBytes: s.cutBytes ?? 0 }, `${T.engine.codex} will use`)].filter((l): l is string => l !== null);
+const notes = (s: Seen, verb: "use" | "write" | "send"): { notes?: string[] } => {
+  const n = [s.hidden ? T.ask.hidden(s.hidden) : null, cutLine({ cutLines: s.cutLines ?? 0, cutBytes: s.cutBytes ?? 0 }, `${T.engine.codex} will ${verb}`)].filter((l): l is string => l !== null);
   return n.length > 0 ? { notes: n } : {};
 };
 const block = (label: string, p: Part, sign: Block["sign"]): Block => ({ label, text: sign === "" ? p.text : p.text.replace(/\n$/, "").split("\n").map((l) => sign + l).join("\n"), sign, cut: cutLine(p), hidden: p.hidden ? T.ask.hidden(p.hidden) : null });
@@ -321,7 +321,7 @@ const block = (label: string, p: Part, sign: Block["sign"]): Block => ({ label, 
 export function cardView(c: Card, folder: string): CardView {
   const A = T.ask;
   if (c.kind === "mcp") {
-    return { title: A.tool, rows: [[A.server, c.server], [A.toolName, c.tool]], args: c.arguments, ...notes(c), why: null, scope: A.scope.tool, kind: "mcp", target: `${c.server} · ${c.tool}` };
+    return { title: A.tool, rows: [[A.server, c.server], [A.toolName, c.tool]], args: c.arguments, ...notes(c, "send"), why: null, scope: A.scope.tool, kind: "mcp", target: `${c.server} · ${c.tool}` };
   }
   if (c.kind === "patch") {
     const one = c.paths.length === 1;
@@ -329,7 +329,7 @@ export function cardView(c: Card, folder: string): CardView {
       title: one ? A.writeFile(folder) : A.useFiles(c.paths.length, folder),
       rows: c.paths.map((p) => [A.write, p]),
       diff: c.diff,
-      ...notes(c),
+      ...notes(c, "write"),
       why: c.reason,
       scope: one ? A.scope.file : A.scope.files,
       kind: "edit",
@@ -348,8 +348,7 @@ export function cardView(c: Card, folder: string): CardView {
         ? [block(all ? A.oldTextAll : A.oldText, old, "- "), block(A.newText, text, "+ ")]
         : [block(A.content(text.lines, text.cutLines > 0 || text.cutBytes > 0 ? sizeText(text.bytes) : null), text, "")],
       always: c.always ? { why: c.always, name: baseName(path) } : undefined,
-      ...notes(c),
-      why: null,
+      why: null, // no reason shown on a Claude card, so no notes about it either (its own texts carry theirs)
       scope: A.scope.file,
       kind: old ? "edit" : "file",
       target: path,
@@ -359,7 +358,7 @@ export function cardView(c: Card, folder: string): CardView {
   return {
     title,
     rows: c.paths.map((g) => [g.access === "write" ? A.write : A.read, g.path]),
-    ...notes(c),
+    ...notes(c, "use"),
     why: c.reason,
     scope: one ? A.scope.file : A.scope.files,
     kind: "file",

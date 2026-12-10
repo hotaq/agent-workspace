@@ -123,23 +123,28 @@ pub struct Part {
 
 /// A character the screen shows as nothing, or that changes how text reads: controls other than newline and tab, bidi
 /// controls, zero-width and format characters, line and paragraph separators, Unicode tag characters, and variation
-/// selectors (they hide data after any letter). The one place a variation selector is plain: the first one right after an
-/// emoji (`❤️`, `1️⃣`), `after` being the character before it.
-fn unseen(c: char, after: Option<char>) -> bool {
+/// selectors (they hide data after any letter). The one place a variation selector is plain: U+FE0E or U+FE0F right after
+/// an emoji (`❤️`), or U+FE0F between a keycap base and U+20E3 (`1️⃣`); `after` is the character before `c`, `next` the one after.
+fn unseen(c: char, after: Option<char>, next: Option<char>) -> bool {
     match c {
         '\n' | '\t' => false,
         c if c.is_control() => true,
-        '\u{FE00}'..='\u{FE0F}' => !after.is_some_and(emoji),
+        '\u{FE0E}' | '\u{FE0F}' => match after {
+            Some('0'..='9' | '#' | '*') => !(c == '\u{FE0F}' && next == Some('\u{20E3}')),
+            Some(a) => !emoji(a),
+            None => true,
+        },
+        '\u{FE00}'..='\u{FE0D}' => true,
         '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}' | '\u{1D159}' => true,
         '\u{180B}'..='\u{180F}' | '\u{600}'..='\u{605}' | '\u{6DD}' | '\u{70F}' | '\u{8E2}' | '\u{200B}'..='\u{200F}' | '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FFF9}'..='\u{FFFB}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}' => true,
         _ => false,
     }
 }
 
-/// A character an emoji style selector may follow (`❤`, `☺`, `™`, `1`, `#`, `🙂`). Not a table of every emoji: one that is
-/// missing is shown as a token, never hidden.
+/// A character an emoji style selector may follow (`❤`, `☺`, `™`, `🙂`). Not a table of every emoji: one that is missing is
+/// shown as a token, never hidden. (The keycap bases `0-9 # *` are not here: see [`unseen`].)
 fn emoji(c: char) -> bool {
-    matches!(c, '#' | '*' | '0'..='9' | '\u{A9}' | '\u{AE}' | '\u{203C}' | '\u{2049}' | '\u{2122}' | '\u{2139}' | '\u{2194}'..='\u{21AA}' | '\u{231A}'..='\u{23FF}' | '\u{24C2}' | '\u{25AA}'..='\u{25FE}' | '\u{2600}'..='\u{27BF}' | '\u{2934}' | '\u{2935}' | '\u{2B05}'..='\u{2B55}' | '\u{3030}' | '\u{303D}' | '\u{3297}' | '\u{3299}' | '\u{1F000}'..='\u{1FAFF}')
+    matches!(c, '\u{A9}' | '\u{AE}' | '\u{203C}' | '\u{2049}' | '\u{2122}' | '\u{2139}' | '\u{2194}'..='\u{21AA}' | '\u{231A}'..='\u{23FF}' | '\u{24C2}' | '\u{25AA}'..='\u{25FE}' | '\u{2600}'..='\u{27BF}' | '\u{2934}' | '\u{2935}' | '\u{2B05}'..='\u{2B55}' | '\u{3030}' | '\u{303D}' | '\u{3297}' | '\u{3299}' | '\u{1F000}'..='\u{1FAFF}')
 }
 
 /// `text` with each [`unseen`] character shown as `⟨U+XXXX⟩`, and how many there were
@@ -147,8 +152,9 @@ fn shown(text: &str) -> (String, usize) {
     let mut out = String::with_capacity(text.len());
     let mut hidden = 0;
     let mut after = None;
-    for c in text.chars() {
-        if unseen(c, after) {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if unseen(c, after, chars.peek().copied()) {
             hidden += 1;
             out.push_str(&format!("⟨U+{:04X}⟩", c as u32));
         } else {
@@ -815,6 +821,12 @@ mod tests {
         for ok in ["\u{2764}\u{FE0F}", "\u{263A}\u{FE0E}", "1\u{FE0F}\u{20E3}", "\u{2122}\u{FE0F}", "\u{1F600}", "\u{1F44D}\u{1F3FD}", "e\u{301}"] {
             assert_eq!(shown(ok), (ok.to_owned(), 0), "{ok:?}");
         }
+        // a keycap selector only before U+20E3, and FE00-FE0D never: a selector after every digit of a number hides data (Security L1)
+        assert_eq!(shown("1\u{FE0F}2"), ("1⟨U+FE0F⟩2".to_owned(), 1));
+        assert_eq!(shown("1\u{FE0E}\u{20E3}"), ("1⟨U+FE0E⟩\u{20E3}".to_owned(), 1));
+        assert_eq!(shown("\u{2764}\u{FE00}"), ("\u{2764}⟨U+FE00⟩".to_owned(), 1));
+        let poc = "{\"id\": 2\u{FE0F}0\u{FE01}2\u{FE0F}5\u{FE0F}1\u{FE0F}2\u{FE0F}1\u{FE0F}0\u{FE0F}}";
+        assert_eq!(shown(poc).1, 8, "every selector after a digit of the number");
         // but a selector after a letter, a second one after an emoji, or a run of them (data hidden in selectors) is shown
         assert_eq!(shown("a\u{FE0F}"), ("a⟨U+FE0F⟩".to_owned(), 1));
         assert_eq!(shown("\u{2764}\u{FE0F}\u{FE01}\u{E0101}"), ("\u{2764}\u{FE0F}⟨U+FE01⟩⟨U+E0101⟩".to_owned(), 2));

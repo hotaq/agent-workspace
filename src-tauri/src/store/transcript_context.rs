@@ -49,9 +49,11 @@ pub fn redact(text: &str) -> String {
             continue;
         }
         let mut redacted = String::with_capacity(line.len());
+        let mut assigned = false; // after `name=value` the rest of the line may be a passphrase (`password=a b c`)
         for token in line.split_inclusive(char::is_whitespace) {
             let word = token.trim_end();
-            if looks_secret(word) { redacted.push_str(MASK); redacted.push_str(&token[word.len()..]); } else { redacted.push_str(token); }
+            if assigned { if redacted.ends_with(MASK) { redacted.push_str(&token[word.len()..]); } else { redacted.push_str(MASK); redacted.push_str(&token[word.len()..]); } }
+            else if looks_secret(word) { assigned = word.contains(['=', ':']); redacted.push_str(MASK); redacted.push_str(&token[word.len()..]); } else { redacted.push_str(token); }
         }
         if looks_secret(&redacted) {
             redacted = format!("{MASK}{}", if line.ends_with('\n') { "\n" } else { "" });
@@ -167,7 +169,7 @@ mod tests {
         }
     }
 
-    const SECRETS: [&str; 11] = [
+    const SECRETS: [&str; 14] = [
         "use sk-abcdefghijklmnopqrstuvwxyz0123 now",
         "my password: hunter2 ok",
         "password:\nhunter2",
@@ -179,6 +181,9 @@ mod tests {
         "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\nabc123\n-----END RSA PRIVATE KEY-----\nafter",
         "-----BEGIN PRIVATE KEY-----\nno end marker and a body",
         "a, b;AKIAIOSFODNN7EXAMPLE,c",
+        "PASSWORD=\"correct horse battery staple\" end",
+        "password=correct horse battery",
+        "see x.sk-abcdefghijklmnopqrstuvwxyz012 now",
     ];
 
     #[test]
@@ -191,6 +196,7 @@ mod tests {
         let plain = "แก้ไฟล์ ~/proj/src/main.rs แล้วรัน cargo test\nthe token count is high\n";
         assert_eq!(redact(plain), plain);
         assert_eq!(redact("keep this\npassword: x\nand this"), "keep this\n[redacted]\nand this");
+        assert!(!redact("password=correct horse battery").contains("horse"));
         assert!(redact("-----BEGIN PRIVATE KEY-----\nzz\n-----END PRIVATE KEY-----\nafter").ends_with("after"));
     }
 
@@ -248,6 +254,24 @@ mod tests {
             }
         }
         assert!(hit > 0, "the test must hit a cut that exposes a key");
+    }
+
+    #[test]
+    fn a_second_redaction_that_grows_the_cut_never_goes_over_the_limit() {
+        // `apwd=x` is clean, a tail starting at `pwd=x` (5 bytes) becomes `[redacted]` (10 bytes)
+        let text = format!("{}apwd=x\n{}", "A ".repeat(200), "B\n".repeat(40));
+        assert!(!looks_secret(&text));
+        let (mut grew, mut kept) = (0, 0);
+        for limit in 0..600 {
+            let raw = cut(&text, limit);
+            match cut_safe(&text, limit) {
+                Some(short) => { kept += 1; assert!(short.len() <= limit && !looks_secret(&short), "{limit}"); }
+                None => if raw.is_some_and(|r| redact(&r).len() > limit) { grew += 1; },
+            }
+        }
+        assert!(grew > 0 && kept > 0, "the edge must be hit (grew {grew}, kept {kept})");
+        let out = context(&[msg(Role::User, &text), msg(Role::Assistant, "ok")], 300).unwrap();
+        assert!(out.len() <= 300 && !looks_secret(&out));
     }
 
     #[test]

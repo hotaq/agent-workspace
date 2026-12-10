@@ -179,8 +179,8 @@ pub fn looks_secret(text: &str) -> bool {
             return true;
         }
         // the word, and each part of it between `= : ? &`: a key glued into a query string or an assignment
-        // (`?key=AIza…`, `aws=AKIA…`) is checked on its own (Security #91)
-        if std::iter::once(word).chain(word.split(['=', ':', '?', '&'])).any(|part| key_shape(part, tokenish)) {
+        // (`?key=AIza…`, `aws=AKIA…`, `a.sk-…`) is checked on its own (Security #91)
+        if std::iter::once(word).chain(word.split(['=', ':', '?', '&', '.', '/', '+', '_'])).any(|part| key_shape(part, tokenish)) {
             return true;
         }
     }

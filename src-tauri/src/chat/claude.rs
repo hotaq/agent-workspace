@@ -541,6 +541,7 @@ impl Chats {
                         parts: a.parts.clone(),
                     },
                 ));
+                self.keep_claude_turn(chat, entry, text, &a);
                 Ok(a)
             }
             Err(payload) => {
@@ -550,6 +551,11 @@ impl Chats {
                 Err(payload)
             }
         }
+    }
+
+    /// S18 L0b: a finished turn goes into the chat's transcript, after the screen has the answer (best effort)
+    pub(super) fn keep_claude_turn(&self, chat: &str, entry: &Entry, user: &str, answer: &Answer) {
+        self.record_turn(chat, EngineId::Claude, entry.claude.as_ref().map(|s| s.model()), user, &answer.text);
     }
 
     /// Core Claude send logic (separated from `AppHandle` emission for direct unit tests).
@@ -726,6 +732,7 @@ impl Chats {
                 // the index if unlink fails, so the folder stays held until they are gone.
                 storage::delete_session_for(self.claude_data(), ACCOUNT, indexed.folder.as_deref(), key)?;
                 self.index.remove(key)?;
+                self.forget_transcript(key);
                 retire_entry();
                 Ok(())
             }

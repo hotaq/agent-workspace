@@ -134,6 +134,23 @@ pub fn clean(text: &str) -> Result<String, MemoryError> {
     Ok(text)
 }
 
+/// Names that make what follows `=` or `:` a secret (see [`looks_secret`])
+const SECRET_NAMES: [&str; 13] = ["password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "api-key", "access_key", "private_key", "client_secret", "auth", "pgpassword"];
+
+/// `text` ends with a secret name and its `=` or `:` and no value yet (`… token:`): the value is what comes next, in the
+/// next message. Looks at the end of the text only, and at the raw text: a line that is redacted already (`pwd=abc token:`
+/// is one mask) no longer shows that a name is still open.
+pub fn ends_open(text: &str) -> bool {
+    let text = text.trim_end();
+    let mut from = text.len().saturating_sub(64);
+    while !text.is_char_boundary(from) { from += 1; }
+    let lower = text[from..].to_ascii_lowercase();
+    let Some(before) = lower.strip_suffix(['=', ':']) else { return false };
+    let before = before.trim_end_matches([' ', '\t']);
+    let before = before.strip_suffix(['"', '\'']).unwrap_or(before); // `{"password":`, `'token': `
+    SECRET_NAMES.iter().any(|name| before.strip_suffix(name).is_some_and(|rest| !rest.chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric())))
+}
+
 /// M3: known key and token shapes (also glued after `= : ? &`), `Bearer` tokens, private key blocks, credentials in a
 /// URL or after `password=`-like names, and long mixed-case tokens with digits (a random secret, not a word or a hex hash)
 pub fn looks_secret(text: &str) -> bool {
@@ -142,7 +159,7 @@ pub fn looks_secret(text: &str) -> bool {
         return true;
     }
     // a secret-like name, then `=` or `:`, then a value (spaces allowed around the sign): `password=…`, `API_KEY: …`
-    for name in ["password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "api-key", "access_key", "private_key", "client_secret", "auth", "pgpassword"] {
+    for name in SECRET_NAMES {
         let mut from = 0;
         while let Some(i) = lower[from..].find(name).map(|i| i + from) {
             from = i + name.len();
@@ -186,12 +203,14 @@ pub fn looks_secret(text: &str) -> bool {
                 {
                     return true;
                 }
-            } else if (before.trim().is_empty() || before.trim_end().ends_with("set-")) && rest.trim_start_matches([' ', '\t']).starts_with(':') {
+            } else if (before.trim().is_empty() || before.trim_end().ends_with("set-") || before.trim_end().ends_with(['\'', '"'])) && rest.trim_start_matches([' ', '\t']).starts_with(':') {
+                // a header at the start of a line, `Set-Cookie:`, or one inside quotes (`curl -H 'Cookie: …'`)
                 let line = rest.split('\n').next().unwrap_or("");
-                // a token-like value: 16 or more of letters, digits and `. = + / %` with a digit (`darkmode_enabled_v2` is not)
+                // a token-like value: 16 or more of letters, digits and `. = + / % - _` with 4 or more digits (a UUID or
+                // a hex id is one; `darkmode_enabled_v2` is not)
                 let tokenlike = |v: &str| {
-                    let value: String = v.chars().take_while(|&c| c.is_ascii_alphanumeric() || matches!(c, '.' | '=' | '+' | '/' | '%')).collect();
-                    value.len() >= 16 && value.contains(|c: char| c.is_ascii_digit())
+                    let value: String = v.chars().take_while(|&c| c.is_ascii_alphanumeric() || matches!(c, '.' | '=' | '+' | '/' | '%' | '-' | '_')).collect();
+                    value.len() >= 16 && value.chars().filter(char::is_ascii_digit).count() >= 4
                 };
                 if line.split([' ', ';']).any(|pair| pair.split_once('=').is_some_and(|(_, v)| tokenlike(v))) {
                     return true;
@@ -215,10 +234,7 @@ pub fn looks_secret(text: &str) -> bool {
         }
         // a key glued after `. / + _ -` (`path/ghp_…`, `a-sk-…`): only a known prefix counts, not the general 32-character
         // shape, or the ids in Google Docs, Notion and Figma links are keys
-        if word.len() <= 512
-            && word.char_indices().filter(|&(_, c)| matches!(c, '.' | '/' | '+' | '_' | '-')).map(|(at, _)| &word[at + 1..])
-                .any(|tail| known_key(tail, tokenish, true))
-        {
+        if word.len() <= 512 && glued_key(word, tokenish) {
             return true;
         }
     }
@@ -239,19 +255,57 @@ fn key_shape(part: &str, tokenish: impl Fn(char) -> bool + Copy) -> bool {
         && core.chars().any(|c| c.is_ascii_lowercase())
 }
 
-/// A known prefix, an AWS key id or a JWT. `glued` (the part came after `. / + _ -`): `sk-`, `pypi-`, `hf_` and `npm_`
-/// need capitals, small letters and digits after the prefix, so `hf_cache_dir_for_bert_base_uncased_v2` is not one
+/// Keys that start with these (the shortest key after the prefix in the second place)
+const PREFIXES: [(&str, usize); 22] = [
+    ("sk-", 20), ("sk_live_", 16), ("sk_test_", 16), ("rk_live_", 16), ("pk_live_", 16),
+    ("ghp_", 30), ("gho_", 30), ("ghu_", 30), ("ghs_", 30), ("ghr_", 30), ("github_pat_", 30),
+    ("glpat-", 20), ("xoxb-", 10), ("xoxp-", 10), ("xoxa-", 10), ("xoxr-", 10), ("xoxs-", 10),
+    ("AIza", 35), ("ya29.", 20), ("hf_", 30), ("npm_", 30), ("pypi-", 30),
+];
+
+/// Whether `part` starts like a key of any kind (cheap: no scan of the rest)
+fn starts_like_key(part: &str) -> bool {
+    part.starts_with("eyJ") || part.starts_with("AKIA") || part.starts_with("ASIA") || PREFIXES.iter().any(|(prefix, _)| part.starts_with(prefix))
+}
+
+/// A key glued to something before it by `. / + _ -` somewhere in `word`: each part after one of those is looked at, but
+/// only if it starts like a key, and at most [`GLUED_TRIES`] of those, so a word made of nothing but separators and
+/// prefixes costs a little, never the square of its length. The price: a real key after more than [`GLUED_TRIES`]
+/// look-alikes in one word (`x.sk-x.sk-x…` nine times, then `/ghp_…`) is not seen; no real text is like that.
+fn glued_key(word: &str, tokenish: impl Fn(char) -> bool + Copy) -> bool {
+    let mut tries = 0;
+    for (at, _) in word.char_indices().filter(|&(_, c)| matches!(c, '.' | '/' | '+' | '_' | '-')) {
+        let tail = &word[at + 1..];
+        if tail.len() < GLUED_MIN { break; }
+        if !starts_like_key(tail) { continue; }
+        tries += 1;
+        if tries > GLUED_TRIES { break; }
+        if known_key(tail, tokenish, true) { return true; }
+    }
+    false
+}
+
+/// The shortest key that can be glued (a `xoxb-` token with 10 characters)
+const GLUED_MIN: usize = 15;
+const GLUED_TRIES: usize = 8;
+
+/// A known prefix, an AWS key id or a JWT. `glued` (the part came after `. / + _ -`): the four prefixes whose rest can be
+/// words (`sk-`, `pypi-`, `hf_`, `npm_`) must look random, or `hf_cache_dir_for_bert_base_uncased_v2` and
+/// `sk-learn-is-a-great-library` are keys: `hf_` and `npm_` keys are letters and digits only (no `_ - . /`), and
+/// `sk-` and `pypi-` ones are mixed case with digits or one run of 24 or more letters and digits
 fn known_key(part: &str, tokenish: impl Fn(char) -> bool + Copy, glued: bool) -> bool {
-    const PREFIXES: [(&str, usize); 22] = [
-        ("sk-", 20), ("sk_live_", 16), ("sk_test_", 16), ("rk_live_", 16), ("pk_live_", 16),
-        ("ghp_", 30), ("gho_", 30), ("ghu_", 30), ("ghs_", 30), ("ghr_", 30), ("github_pat_", 30),
-        ("glpat-", 20), ("xoxb-", 10), ("xoxp-", 10), ("xoxa-", 10), ("xoxr-", 10), ("xoxs-", 10),
-        ("AIza", 35), ("ya29.", 20), ("hf_", 30), ("npm_", 30), ("pypi-", 30),
-    ];
     let mixed = |rest: &str| rest.contains(|c: char| c.is_ascii_uppercase()) && rest.contains(|c: char| c.is_ascii_lowercase()) && rest.contains(|c: char| c.is_ascii_digit());
     if PREFIXES.iter().any(|(prefix, min)| part.strip_prefix(prefix).is_some_and(|rest| {
-        let key: String = rest.chars().take_while(|&c| tokenish(c)).collect();
-        key.len() >= *min && (!glued || !matches!(*prefix, "sk-" | "pypi-" | "hf_" | "npm_") || mixed(&key))
+        if glued && matches!(*prefix, "hf_" | "npm_") {
+            return rest.bytes().take_while(u8::is_ascii_alphanumeric).count() >= *min;
+        }
+        if glued && matches!(*prefix, "sk-" | "pypi-") {
+            let run = rest.bytes().take_while(u8::is_ascii_alphanumeric).count();
+            if run >= (*min).max(24) { return true; }
+            let key: String = rest.chars().take_while(|&c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect();
+            return key.len() >= *min && mixed(&key);
+        }
+        rest.chars().take_while(|&c| tokenish(c)).count() >= *min
     })) {
         return true;
     }
@@ -259,8 +313,10 @@ fn known_key(part: &str, tokenish: impl Fn(char) -> bool + Copy, glued: bool) ->
     if b.len() >= 20 && (part.starts_with("AKIA") || part.starts_with("ASIA")) && b[4..20].iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
         return true;
     }
-    let pieces: Vec<&str> = part.split('.').collect();
-    pieces.len() == 3 && part.starts_with("eyJ") && pieces.iter().all(|p| p.len() >= 10)
+    part.starts_with("eyJ") && {
+        let pieces: Vec<&str> = part.split('.').collect();
+        pieces.len() == 3 && pieces.iter().all(|p| p.len() >= 10)
+    }
 }
 
 /// The notes part of `developerInstructions`: [`HEADER`], then each scope that has notes. Empty when there are none.
@@ -1050,8 +1106,45 @@ mod tests {
             "https://example.com/blog/sk-learn-is-a-great-library-for-ml",
             "https://pypi.org/project/pypi-packaging-user-guide-for-everyone",
             "https://example.com/sk-hynix-2024results-and-more-words-here",
+            // Security #125 I8: a model path under huggingface.co is a path, not a token (`hf_` after a `/`, with `_`s in it)
+            "huggingface.co/hf_internal_testing/tiny-Random-Bert2",
+            "see https://huggingface.co/hf_internal_testing/tiny-random-bert",
+            "cache/npm_internal_testing_package_names_list",
+            // Cookie values that are plain words, even long ones, and a UUID that is not in a cookie
+            "Cookie: theme=dark; lang=th; consent=accepted_all_cookies_v2",
+            "the chat id is 550e8400-e29b-41d4-a716-446655440000",
         ] {
             assert!(!looks_secret(s), "{s}");
+        }
+    }
+
+    /// Security #125 I9: a word made to be slow (many separators, each tail looking like the start of a key) is cut short:
+    /// no more than a few candidates a word, and a word over 512 bytes has no glued key checked at all
+    #[test]
+    fn a_text_made_to_be_slow_is_not_slow() {
+        let word = format!("{}end", "a.sk-".repeat(100)); // 503 bytes, a separator and a key prefix every 5
+        let mut text = String::new();
+        while text.len() < 1024 * 1024 {
+            text.push_str(&word);
+            text.push(' ');
+        }
+        let long = format!("{} ", "a.sk-".repeat(40_000)); // one word of 200 KB
+        let started = std::time::Instant::now();
+        assert!(!looks_secret(&text));
+        assert!(!looks_secret(&long));
+        let took = started.elapsed();
+        eprintln!("1 MiB of 503-byte hostile words + one 200 KB word: {took:?}");
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    }
+
+    /// Where a text ends in the middle of a secret's name, so the next message is its value (see `ends_open`)
+    #[test]
+    fn ends_open_sees_a_name_waiting_for_its_value() {
+        for open in ["password:", "my password: ", "pwd=abc token:", "export API_KEY=", "x\nsecret :", "client_secret =\t", "PGPASSWORD=", "{\"password\":", "{'token': "] {
+            assert!(ends_open(open), "{open:?}");
+        }
+        for closed in ["", "password", "my password is:", "the passwords are in the vault.", "token: abc", "notoken:", "see you at 5:", "a password manager", "secretary:", "\"mypassword\":"] {
+            assert!(!ends_open(closed), "{closed:?}");
         }
     }
 
@@ -1089,6 +1182,15 @@ mod tests {
             concat!("see a.sk-", "AbCdEfGhIjKlMnOpQrStUv123"),
             concat!("see a-sk-", "AbCdEfGhIjKlMnOpQrStUv123"),
             concat!("cat path/ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6"),
+            // Security/Tester #125 (L0b): a UUID session id, a cookie in curl's quotes, keys with only letters after a separator
+            "Cookie: sid=550e8400-e29b-41d4-a716-446655440000",
+            "Set-Cookie: session=550e8400-e29b-41d4-a716-446655440000; Path=/; HttpOnly",
+            "curl -H 'Cookie: sessionid=0123456789abcdef0123456789abcdef' https://x.example",
+            "curl -H \"Cookie: sid=550e8400-e29b-41d4-a716-446655440000\" https://x.example",
+            concat!("see a.sk-", "abcdefghijklmnopqrstuvwxyz012"),
+            concat!("cache/hf_", "abcdefghijklmnopqrstuvwxyzABCDEFGH"),
+            concat!("cache/npm_", "abcdefghijklmnopqrstuvwxyzABCDEFGH"),
+            concat!("path/AKIA", "ABCDEFGHIJKLMNOP"),
         ];
         for s in secrets {
             let err = m.add(&Scope::All, s).unwrap_err();

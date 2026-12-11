@@ -157,6 +157,39 @@ fn manage_saved_text_chats_renames_archives_and_deletes() {
 }
 
 #[test]
+fn a_codex_turn_is_kept_in_the_transcript_masked_and_delete_removes_it() {
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let dir = t.data.join("transcripts");
+    let files = || -> Vec<PathBuf> { std::fs::read_dir(&dir).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default() };
+    let chat = t.new_chat();
+    assert!(files().is_empty(), "a chat nobody wrote in has none");
+    let key = concat!("sk-", "proj", "AbCdEfGhIjKlMnOpQrStUv12");
+    let answer = t.call("chat_send", json!({ "chat": chat, "text": format!("keep {key} safe") })).unwrap();
+    t.call("chat_send", json!({ "chat": chat, "text": "second" })).unwrap();
+    let all = files();
+    assert_eq!(all.len(), 1, "{all:?}");
+    let raw = std::fs::read_to_string(&all[0]).unwrap();
+    assert!(!raw.contains(key), "{raw}");
+    let lines: Vec<Value> = raw.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.iter().map(|l| l["role"].as_str().unwrap()).collect::<Vec<_>>(), ["user", "assistant", "user", "assistant"]);
+    assert!(lines[0]["text"].as_str().unwrap().contains("[redacted]") && lines[2]["text"] == "second");
+    assert_eq!(lines[1]["text"], answer["text"]);
+    assert!(lines.iter().all(|l| l["engine"] == "codex" && l["segment"] == 0));
+    // delete takes the transcript with the chat
+    t.call("chat_delete", json!({ "chat": chat })).unwrap();
+    assert!(files().is_empty(), "{:?}", files());
+    // a turn whose transcript cannot be written still answers
+    let other = t.new_chat();
+    std::fs::write(&dir, "in the way").unwrap_or_else(|_| {
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, "in the way").unwrap();
+    });
+    t.call("chat_send", json!({ "chat": other, "text": "still answered" })).unwrap();
+    assert_eq!(std::fs::read_to_string(&dir).unwrap(), "in the way");
+}
+
+#[test]
 fn manage_rejects_unowned_bad_unsaved_and_busy_chats_before_the_rpc() {
     let fake = HubFake::new("ok", (0, 1), &[]);
     let t = TestApp::new(&fake.program());

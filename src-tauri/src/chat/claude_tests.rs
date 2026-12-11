@@ -100,7 +100,9 @@ fn send_claude_sync(chats: &Chats, chat: &str, text: &str) -> Result<Answer, Err
     let entry = chats.entry(chat).ok_or_else(|| not_open().in_chat(chat))?;
     let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
     let reserved = Chats::reserve(&entry, turn, text);
-    chats.send_claude_with(chat, &entry, since, turn, reserved, text, |_| {}, |_| {})
+    let answer = chats.send_claude_with(chat, &entry, since, turn, reserved, text, |_| {}, |_| {})?;
+    chats.keep_claude_turn(chat, &entry, text, &answer); // what `send_claude` does once the screen has the answer
+    Ok(answer)
 }
 
 fn write_session(data: &Path, id: &str, body: &str) -> PathBuf {
@@ -327,6 +329,43 @@ fn delete_stops_process_removes_files_allows_missing_blocks_busy_and_works_when_
     assert!(matches!(chats.manage(c3, since, ChatCommand::Delete { archived: false }), Err(CodexError::Unsafe(_))));
     assert!(target.exists(), "symlink target must not be deleted");
     assert!(chats.index.get(c3).unwrap().is_some(), "index must stay when delete fails");
+    chats.close();
+}
+
+#[test]
+fn a_claude_turn_is_kept_in_the_transcript_masked_and_delete_removes_it() {
+    use crate::store::transcript_context::Role as R;
+    let data = new_data_dir("transcript");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let c1 = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    let c2 = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    assert_eq!(chats.transcripts.read(&c1).unwrap(), vec![], "nothing before a turn");
+    let key = concat!("sk-", "proj", "AbCdEfGhIjKlMnOpQrStUv12");
+    let answer = send_claude_sync(&chats, &c1, &format!("remember {key} please")).unwrap();
+    send_claude_sync(&chats, &c1, "second").unwrap();
+    send_claude_sync(&chats, &c2, "other chat").unwrap();
+    let said = chats.transcripts.read(&c1).unwrap();
+    assert_eq!(said.len(), 4, "{said:?}");
+    assert_eq!(said.iter().map(|m| m.role).collect::<Vec<_>>(), [R::User, R::Assistant, R::User, R::Assistant]);
+    assert!(said[0].text.starts_with("remember ") && said[0].text.contains("[redacted]") && !said[0].text.contains(key));
+    assert_eq!(said[1].text, crate::store::transcript_context::for_store(&answer.text));
+    assert_eq!(said[2].text, "second");
+    assert!(said.iter().all(|m| m.engine == EngineId::Claude && m.model.as_deref() == Some("claude-haiku-5-5") && m.segment == 0));
+    let file = data.join("transcripts").join(format!("{c1}.jsonl"));
+    assert!(!std::fs::read_to_string(&file).unwrap().contains(key));
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    // a chat's delete takes its transcript and no other
+    chats.manage(&c1, since, ChatCommand::Delete { archived: false }).unwrap();
+    assert!(!file.exists());
+    assert_eq!(chats.transcripts.read(&c2).unwrap().len(), 2);
+    // a transcript that cannot be written never fails the turn: the folder is a file
+    std::fs::remove_dir_all(data.join("transcripts")).unwrap();
+    std::fs::write(data.join("transcripts"), "in the way").unwrap();
+    send_claude_sync(&chats, &c2, "still answered").unwrap();
+    assert_eq!(std::fs::read_to_string(data.join("transcripts")).unwrap(), "in the way");
     chats.close();
 }
 

@@ -167,7 +167,7 @@ pub struct Preview {
     pub relevant: Vec<Summary>,
     /// Bytes of the `always` notes as stored (the text sent is a little less: no header lines)
     pub always_bytes: u64,
-    /// Bytes of the titles of the `relevant` notes
+    /// Bytes of the titles of the `relevant` notes (each is sent with a short preview too, cut by the context builder)
     pub titles_bytes: u64,
 }
 

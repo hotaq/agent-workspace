@@ -36,7 +36,8 @@ pub enum Mode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
-    /// Only the title goes in; the bot opens the note when it needs it, through the app's own check
+    /// The title and a short preview go in (the context builder cuts an excerpt); the bot opens the note when it needs the
+    /// rest, through the app's own check
     #[default]
     Relevant,
     /// The whole text goes into every new chat, counted against the cap

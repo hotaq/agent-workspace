@@ -1,9 +1,10 @@
 // S18 L3: how the Notes page looks (docs/design/S18-sidebar-memory/spec.md §3; the owner saw notes-new-1200 and
 // notes-access-1200). Display only, like ClaudeLook: every piece takes props and calls back; no state, no invoke, no
 // timers. Dev 2 wires it in NotesPage.tsx. A button shows only when its callback is given, so none stands without a
-// feature. The look is the "S18 notes" part of app.css (tokens only); every word is T.notes.
+// feature. The look is the "S18 notes" part of app.css (tokens only); every word is copy/notes.ts.
 import { useId, type ReactNode } from "react";
 import { T } from "../../copy/strings.ts";
+import { N } from "../../copy/notes.ts";
 import { Chevron, type Engine, EngineIcon, ErrGlyph, Glyph } from "../../ui/icons.tsx";
 
 /** The shapes note_* returns (Dev 2, camelCase) */
@@ -14,7 +15,7 @@ export type Seen = { agent: string; level: Level };
 export type Hit = { note: Summary; snippet: string };
 export type NoteError = { kind: string; message: string };
 
-const N = T.notes;
+// words: copy/notes.ts
 const LEVELS: Level[] = ["always", "relevant", "never"];
 /** 943 → "0.9 KB": every size on the page */
 export const kb = (bytes: number) => `${(bytes / 1024).toFixed(1)} KB`;
@@ -258,6 +259,7 @@ export const AccessView = ({ folder, count, size, bots, levels, sent, onLevel, o
     </table>
     <p className="lead">{N.levelsHelp}</p>
     <p className="lead">{N.newChatsOnly}</p>
+    <p className="lead" data-copy-kept>{N.copyKept}</p>
   </>
 );
 

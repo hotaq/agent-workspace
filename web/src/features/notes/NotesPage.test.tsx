@@ -324,6 +324,24 @@ describe("delete, share and who sees", () => {
     expect(b.count("access_preview")).toBeGreaterThan(0);
   });
 
+  test("the access table says what When relevant sends (title + short preview) and what a Codex chat keeps", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    await click(btn("Choose who sees it"));
+    await flush();
+    const text = host.textContent ?? "";
+    // The context builder (L2a) sends a title and a ~600 B excerpt of a relevant note: the words must not say "titles only"
+    expect(text).toContain("each title and a short preview");
+    expect(text).not.toMatch(/titles only/i);
+    // Security I5: the copy in the Codex chat's history stays after an edit or hide; deleting the chat removes it, archiving does not
+    const kept = $("[data-copy-kept]")!.textContent!;
+    expect(kept).toContain("copied into that chat’s history on this Mac");
+    expect(kept).toContain("Editing or hiding the note doesn’t remove the copy");
+    expect(kept).toContain("deleting the chat does, archiving doesn’t");
+    expect(kept.length).toBeLessThan(200); // two lines at the page's width
+  });
+
   test("Stop sharing is in More, for a shared note only", async () => {
     const b = backend();
     await mount(b.api);

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { Mark } from "../../ui/Brand.tsx";
 import { type Api } from "../chat/chat.ts";
 import { T } from "../../copy/strings.ts";
+import { N } from "../../copy/notes.ts";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
 import { DRAG } from "../../app/titlebar.ts";
 import { foldTitle, NoteMarkdown, type NoteLinks } from "./NoteMarkdown.tsx";
@@ -13,7 +14,7 @@ import {
   type NoteError, NoteHead, NoteList, NoteMenu, NotesEmpty, NotesLoadError, NotesSplit, type Seen, SeenBy, type Summary, UnsharedBanner,
 } from "./NotesLook.tsx";
 
-const N = T.notes;
+// words: copy/notes.ts
 /** A search starts when typing pauses (ms) */
 export const SEARCH_DELAY = 200;
 const encoder = new TextEncoder();
@@ -455,7 +456,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
       if (!p) return [b.agent, "—"];
       const always = p.always.filter((n) => inFolder(n.folder, folder));
       const relevant = p.relevant.filter((n) => inFolder(n.folder, folder));
-      return [b.agent, always.length ? kb(always.reduce((sum, n) => sum + n.size, 0)) : relevant.length ? N.titlesOnly : "—"];
+      return [b.agent, always.length ? kb(always.reduce((sum, n) => sum + n.size, 0)) : relevant.length ? N.titlesPreview : "—"];
     }));
 
   const listPane = loaded && (

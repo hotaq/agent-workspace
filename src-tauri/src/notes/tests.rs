@@ -46,7 +46,7 @@ fn a_new_note_is_seen_by_no_bot_even_in_a_folder_a_bot_sees_and_sharing_opens_it
     assert!(!l.notes.iter().find(|i| i.summary.id == fresh.id).unwrap().shared);
     // what a bot would really get comes from the same decision
     let (acc, v) = (n.access(), n.vault().unwrap());
-    let bot = crate::vault::access::Bot { agent: "default", engine: "codex", chat: None };
+    let bot = crate::vault::access::Bot { agent: "default", engine: "codex", chat: "c0" };
     assert_eq!(v.list(&acc, &bot).iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), [old.id.as_str()]);
     // sharing opens it, and unsharing closes it again
     assert_eq!(n.share(&fresh.id, true).unwrap().seen_by.len(), 1);

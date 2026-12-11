@@ -80,9 +80,9 @@ export const N = {
   levelLabel: (bot: string) => `What ${bot} sees`,
   titlesPreview: "titles + preview",
   levelsHelp: "Always: the notes go into every new chat. When relevant: the bot gets each title and a short preview, and opens a note when it needs the rest. Never: the bot can’t open it, even by name.",
-  /** Security I5 (Lead's words): what a note sent to a Codex chat leaves behind, and how to remove it (thread/delete
+  /** Security I5 (Lead's words): what a note sent to a chat leaves behind, and how to remove it (thread/delete
    *  removes the copy, archive keeps it) */
-  copyKept: "Changes apply to new chats only. A note already sent to a Codex chat stays in that chat’s history on this Mac until you delete the chat (archiving keeps it).",
+  copyKept: "Changes apply to new chats only. A note already sent to a chat stays in that chat's history on this Mac until you delete the chat (archiving keeps it).",
   // empty and load error
   emptyTitle: "No notes yet",
   emptyBody: "Write down what your bots should know: how you like answers, project facts, checklists. Link notes with [[ ]]. A new note is hidden from every bot until you choose who sees it.",

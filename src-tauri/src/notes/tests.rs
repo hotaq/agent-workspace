@@ -203,7 +203,8 @@ fn list_counts_bytes_and_reindex_picks_up_a_file_dropped_in() {
     let file = d.0.join("notes/n_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.md");
     fs::write(&file, "---\ntitle: \"Dropped\"\n---\nhi").unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
-    assert_eq!(n.list(false).unwrap().notes.len(), 1);
+    // since the vault refreshes before every owner list, a plain list and a forced one both see the dropped file
+    assert_eq!(n.list(false).unwrap().notes.len(), 2);
     let l = n.list(true).unwrap();
     assert_eq!(l.notes.len(), 2);
     assert!(l.notes.iter().all(|i| !i.shared && i.seen_by.is_empty()), "a dropped-in file is seen by no bot");

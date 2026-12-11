@@ -343,7 +343,7 @@ describe("delete, share and who sees", () => {
     expect(b.count("access_preview")).toBeGreaterThan(0);
   });
 
-  test("the access table says what When relevant sends (title + short preview) and what a Codex chat keeps", async () => {
+  test("the access table says what When relevant sends (title + short preview) and what a chat keeps", async () => {
     const b = backend();
     await mount(b.api);
     await open("Test commands");
@@ -353,9 +353,13 @@ describe("delete, share and who sees", () => {
     // The context builder (L2a) sends a title and a ~600 B excerpt of a relevant note: the words must not say "titles only"
     expect(text).toContain("each title and a short preview");
     expect(text).not.toMatch(/titles only/i);
-    // Security I5: the copy in the Codex chat's history stays after an edit or hide; deleting the chat removes it, archiving does not
+    // Security I5: the copy in the chat's history stays after an edit or hide; deleting the chat removes it, archiving does not
     const kept = $("[data-copy-kept]")!.textContent!;
-    expect(kept).toBe("Changes apply to new chats only. A note already sent to a Codex chat stays in that chat’s history on this Mac until you delete the chat (archiving keeps it).");
+    expect(kept).toBe("Changes apply to new chats only. A note already sent to a chat stays in that chat's history on this Mac until you delete the chat (archiving keeps it).");
+    expect(kept).toContain("stays in that chat's history on this Mac");
+    expect(kept).toContain("until you delete the chat");
+    expect(kept).toContain("archiving keeps it");
+    expect(kept).not.toContain("Codex");
     expect(kept.length).toBeLessThan(200); // two lines at the page's width
     expect(text).not.toContain("Chats that already read a note keep it");
   });

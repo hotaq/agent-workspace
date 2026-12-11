@@ -17,7 +17,7 @@
 //! Until agents exist (L5) there is one bot, `default`. Nothing here is sent to a model: that is L2, which reads
 //! [`Notes::vault`] and [`Notes::access`] so the app holds one vault.
 
-use crate::chat::ErrorPayload;
+use crate::chat::{ErrorPayload, NoteSource};
 use crate::vault::access::{Access, Kind, Level, Mode, NoteRef, Rule};
 use crate::vault::{Backlinks, Hit, Note, Summary, Vault, VaultError};
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,8 @@ impl NotesError {
             Self::Vault(VaultError::NotFound) => "note_not_found",
             Self::Vault(VaultError::Conflict) => "note_conflict",
             Self::Vault(VaultError::Io) => "note_io",
+            Self::Vault(VaultError::Truncated) => "note_truncated",
+            Self::Vault(VaultError::Indexing) => "note_indexing",
             Self::AccessUnsafe => "access_unsafe",
             Self::Unavailable => "notes_unavailable",
         }
@@ -171,6 +173,21 @@ pub struct Preview {
     pub titles_bytes: u64,
 }
 
+/// [`Notes`] as the chats see it ([`NoteSource`]): a vault that is open, and the rules as they are now
+struct Source {
+    notes: Arc<Notes>,
+    vault: Arc<Vault>,
+}
+
+impl NoteSource for Source {
+    fn vault(&self) -> Arc<Vault> {
+        self.vault.clone()
+    }
+    fn access(&self) -> Access {
+        self.notes.access()
+    }
+}
+
 pub struct Notes {
     data: std::path::PathBuf,
     vault: Option<Arc<Vault>>,
@@ -187,7 +204,16 @@ impl Notes {
     /// The notes in `<data>/notes` and `<data>/access.json`. A vault that cannot be opened leaves the commands answering
     /// `notes_unavailable`; an `access.json` that is refused leaves nobody seeing anything.
     pub fn at(data: &Path) -> Self {
-        let vault = Vault::open(data, None).ok().map(Arc::new);
+        Self::with(data, Vault::open(data, None).ok().map(Arc::new))
+    }
+
+    /// [`Notes::at`] that reads the folder on its own thread (the app's start does not wait for a big vault): until it
+    /// has, the page and the chats answer `note_indexing` / see no note.
+    pub fn in_background(data: &Path) -> Self {
+        Self::with(data, Vault::open_background(data, None).ok())
+    }
+
+    fn with(data: &Path, vault: Option<Arc<Vault>>) -> Self {
         let (access, access_unsafe) = match Access::load(data) {
             Ok(a) => (a, false),
             Err(_) => (Access::default(), true),
@@ -198,6 +224,13 @@ impl Notes {
     /// The vault, for the context builder (L2): one vault in the app
     pub fn vault(&self) -> Option<Arc<Vault>> {
         self.vault.clone()
+    }
+
+    /// What chats read their notes from (L2): this vault and these rules, so the page and the chats never disagree. `None`
+    /// when the vault could not be opened: then no chat gets a note.
+    pub fn source(self: &Arc<Self>) -> Option<Arc<dyn NoteSource>> {
+        let vault = self.vault.clone()?;
+        Some(Arc::new(Source { notes: self.clone(), vault }))
     }
 
     /// The rules as they are now
@@ -222,6 +255,9 @@ impl Notes {
 
     pub fn list(&self, refresh: bool) -> Result<Listing, NotesError> {
         let v = self.v()?;
+        if !v.ready() {
+            return Err(VaultError::Indexing.into());
+        }
         if refresh {
             v.reindex()?;
         }

@@ -1,0 +1,89 @@
+{
+  "$comment": "Extract of definitions.ResponseItem (message) and definitions.ContentItem (input_text) from `codex app-server generate-json-schema`, codex-cli 0.169.0",
+  "title": "ResponseItemMessage",
+  "message": {
+    "properties": {
+      "content": {
+        "items": {
+          "$ref": "#/definitions/ContentItem"
+        },
+        "type": "array"
+      },
+      "encrypted_content": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "internal_chat_message_metadata_passthrough": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/InternalChatMessageMetadataPassthrough"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "phase": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/MessagePhase"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "role": {
+        "type": "string"
+      },
+      "status": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "type": {
+        "enum": [
+          "message"
+        ],
+        "title": "MessageResponseItemType",
+        "type": "string"
+      }
+    },
+    "required": [
+      "content",
+      "role",
+      "type"
+    ],
+    "title": "MessageResponseItem",
+    "type": "object"
+  },
+  "input_text": {
+    "properties": {
+      "text": {
+        "type": "string"
+      },
+      "type": {
+        "enum": [
+          "input_text"
+        ],
+        "title": "InputTextContentItemType",
+        "type": "string"
+      }
+    },
+    "required": [
+      "text",
+      "type"
+    ],
+    "title": "InputTextContentItem",
+    "type": "object"
+  }
+}

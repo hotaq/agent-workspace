@@ -12,11 +12,14 @@
 //!   last index stopped at a cap.
 //! - **Secrets (B4):** a note whose title, tags or text looks like a secret (`memory::looks_secret`) is refused with
 //!   `SecretDetected`, which never carries the text.
+//! - **Search and context (L2):** [`context`] builds what a chat's bot is told of the notes it may see. Lists and context
+//!   first call [`Vault::refresh`], so a file edited outside the app shows its new title and size.
 //! - **Owner side (L3):** [`Vault::delete`], [`Vault::owner_search`] and [`Vault::owner_backlinks`]; the Tauri commands are in
 //!   `crate::notes`. **Not here yet:** the S11 import, moving a note, an outside vault (L6).
 //!   `notesRoot` must lie inside `<app data>` until L6 passes Security.
 
 pub mod access;
+pub mod context;
 
 use crate::memory::looks_secret;
 use access::{Access, Bot, NoteRef};
@@ -28,7 +31,8 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 use unicode_normalization::UnicodeNormalization;
 
 /// One note on disk (B5)
@@ -57,6 +61,11 @@ pub enum VaultError {
     Invalid,
     /// A note over [`NOTE_BYTES`], or the vault would pass [`VAULT_BYTES`] or [`MAX_FILES`]
     TooBig,
+    /// The notes folder is bigger or deeper than the index holds (a cap or the depth limit), so nothing is written until
+    /// the owner has made room (or moved a folder that is too deep or empty) and the notes are read again
+    Truncated,
+    /// The notes are still being read for the first time
+    Indexing,
     /// Another note has this title (NFC, any case): a `[[link]]` to it would be ambiguous
     DuplicateTitle,
     /// No such note, or the asker may not see it (the same answer for both)
@@ -73,6 +82,8 @@ impl std::fmt::Display for VaultError {
             Self::SecretDetected => "the note looks like it holds a secret, so it was not saved",
             Self::Invalid => "the title, tags, folder or text is not allowed",
             Self::TooBig => "the note or the vault is over its size limit",
+            Self::Truncated => "the notes folder is too big, or has a folder nested deeper than 8 levels (even an empty one), so notes cannot be saved until that is fixed",
+            Self::Indexing => "the notes are still being read, try again in a moment",
             Self::DuplicateTitle => "another note already has this title",
             Self::NotFound => "no such note",
             Self::Conflict => "the note changed since it was read",
@@ -126,8 +137,21 @@ pub enum Link {
     Missing,
 }
 
+/// What `fstat` said about a note file when it was indexed: if it is the same later, the file is not read again
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+struct Stamp {
+    mtime: i64,
+    nsec: i64,
+    ino: u64,
+    size: u64,
+}
+
 struct Entry {
     summary: Summary,
+    stamp: Stamp,
+    /// search terms (hashed, sorted) with their counts, and the number of words: what [`context`] ranks by
+    terms: Vec<(u64, u16)>,
+    words: u32,
     /// the folder's names as they are on disk (the NFC form is `summary.folder`)
     dirs: Vec<String>,
     /// `[[…]]` targets in the text, folded
@@ -139,14 +163,16 @@ struct Entry {
 
 #[derive(Default)]
 struct Index {
-    notes: HashMap<String, Entry>,
+    notes: HashMap<String, Arc<Entry>>,
     total: u64,
     truncated: bool,
+    /// raised by every write, so a read of the files that began before it is not swapped in over it
+    epoch: u64,
 }
 
 /// One walk of the vault
 struct Walk {
-    found: Vec<Entry>,
+    found: Vec<Arc<Entry>>,
     bytes: u64,
     truncated: bool,
 }
@@ -162,6 +188,8 @@ pub struct Vault {
     root: OwnedFd,
     index: Mutex<Index>,
     limits: Limits,
+    /// false until the first full read of the folder ends; until then nothing is written and a bot sees nothing
+    ready: AtomicBool,
 }
 
 fn uid() -> u32 {
@@ -173,9 +201,23 @@ pub(crate) fn nfc(s: &str) -> String {
     s.nfc().collect()
 }
 
-/// How titles and `[[links]]` are compared: NFC, trimmed, lower case
+/// A character that shows blank space though it is not white space: the Hangul fillers and the Braille blank
+fn blank(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}')
+}
+
+/// A character that shows nothing, apart from [`hidden`]: the combining grapheme joiner, two Khmer inherent vowels, the
+/// variation selectors
+fn filler(c: char) -> bool {
+    hidden(c) || matches!(c, '\u{34f}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
+}
+
+/// How titles and `[[links]]` are compared: NFC, lower case, every kind of blank one space, nothing for characters that
+/// show nothing, trimmed. Two titles that look the same on screen (a non-breaking space, a zero width character, a
+/// filler) are the same title.
 fn fold(s: &str) -> String {
-    nfc(&nfc(s.trim()).to_lowercase())
+    let spaced: String = nfc(s).chars().map(|c| if blank(c) { ' ' } else { c }).filter(|&c| !filler(c)).collect();
+    nfc(&spaced.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())
 }
 
 fn is_id(s: &str) -> bool {
@@ -319,6 +361,11 @@ pub(crate) fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<(
     write_at(&fd, name, bytes)
 }
 
+fn stamp_of(m: &std::fs::Metadata) -> Stamp {
+    use std::os::unix::fs::MetadataExt;
+    Stamp { mtime: m.mtime(), nsec: m.mtime_nsec(), ino: m.ino(), size: m.size() }
+}
+
 fn rev_of(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
@@ -389,8 +436,12 @@ fn entry(id: &str, dirs: Vec<String>, bytes: &[u8]) -> Option<Entry> {
     let p = parse(std::str::from_utf8(bytes).ok()?)?;
     let folder = dirs.iter().map(|d| nfc(d)).collect::<Vec<_>>().join("/");
     let links = links(&p.body);
-    let secret = looks_secret(&p.title) || p.tags.iter().any(|t| looks_secret(t)) || looks_secret(&p.body) || dirs.iter().any(|d| looks_secret(d));
-    Some(Entry { summary: Summary { id: id.to_owned(), folder, title: p.title, tags: p.tags, size: bytes.len() as u64, rev: rev_of(bytes) }, dirs, links, secret })
+    // a name (a title, a tag, a folder) with an invisible character is not shown to a bot either: it was made outside the app
+    let odd = |s: &String| s.chars().any(hidden);
+    let secret = looks_secret(&p.title) || p.tags.iter().any(|t| looks_secret(t)) || looks_secret(&p.body) || dirs.iter().any(|d| looks_secret(d))
+        || odd(&p.title) || p.tags.iter().any(odd) || dirs.iter().any(odd);
+    let (terms, words) = context::terms(&p.title, &p.tags, &p.body);
+    Some(Entry { summary: Summary { id: id.to_owned(), folder, title: p.title, tags: p.tags, size: bytes.len() as u64, rev: rev_of(bytes) }, stamp: Stamp::default(), terms, words, dirs, links, secret })
 }
 
 /// A control character or an invisible or direction-changing one (Unicode Cf, and the line and paragraph separators):
@@ -447,6 +498,38 @@ impl Vault {
     /// passes Security, a config change cannot move the vault (B3), and it must not name another folder of the app data
     /// (`codex-chats`, `transcripts`). It is opened one level at a time like every other path.
     pub fn open(app_data: &Path, notes_root: Option<&Path>) -> Result<Self, VaultError> {
+        let vault = Self::bare(app_data, notes_root)?;
+        vault.reindex()?;
+        Ok(vault)
+    }
+
+    /// [`Vault::open`] that reads the folder on its own thread (a full vault takes most of a second): until it has,
+    /// [`Vault::ready`] is false, a bot sees no note and nothing can be written (`Indexing`).
+    pub fn open_background(app_data: &Path, notes_root: Option<&Path>) -> Result<Arc<Self>, VaultError> {
+        let vault = Arc::new(Self::bare(app_data, notes_root)?);
+        let reader = vault.clone();
+        std::thread::Builder::new()
+            .name("vault-index".into())
+            .spawn(move || {
+                // a failed read is tried again a little later; until one succeeds the vault stays closed
+                for wait in [0u64, 1, 5, 30] {
+                    std::thread::sleep(std::time::Duration::from_secs(wait));
+                    if reader.reindex().is_ok() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|_| VaultError::Io)?;
+        Ok(vault)
+    }
+
+    /// Whether the notes have been read once (see [`Vault::open_background`])
+    pub fn ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    /// The folder opened and checked, not read yet
+    fn bare(app_data: &Path, notes_root: Option<&Path>) -> Result<Self, VaultError> {
         if notes_root.is_some_and(|p| p != app_data.join("notes")) {
             return Err(VaultError::Unsafe);
         }
@@ -457,9 +540,7 @@ impl Vault {
         if fstat(&root).map_err(|_| VaultError::Unsafe)?.st_mode & 0o077 != 0 {
             return Err(VaultError::Unsafe);
         }
-        let vault = Self { root, index: Mutex::new(Index::default()), limits: Limits { note: NOTE_BYTES, total: VAULT_BYTES, files: MAX_FILES } };
-        vault.reindex()?;
-        Ok(vault)
+        Ok(Self { root, index: Mutex::new(Index::default()), limits: Limits { note: NOTE_BYTES, total: VAULT_BYTES, files: MAX_FILES }, ready: AtomicBool::new(false) })
     }
 
     #[cfg(test)]
@@ -487,29 +568,58 @@ impl Vault {
         }
     }
 
-    /// Builds the index again from the files (the way to pick up changes made outside this app)
+    /// Builds the index again from the files (the way to pick up changes made outside this app). A file whose `fstat`
+    /// (time, size, inode) is what it was is not read again, so this is cheap when little changed. The files are read
+    /// without the write lock; a write that lands meanwhile makes the read start again, and the last try holds the lock.
     pub fn reindex(&self) -> Result<(), VaultError> {
-        let (mut index, _lock) = self.hold()?;
-        let mut walk = Walk { found: vec![], bytes: 0, truncated: false };
-        self.walk(&self.root, &mut vec![], &mut walk).map_err(|_| VaultError::Io)?;
-        // an id on two files is not trusted: both are left out
-        let mut count: HashMap<&str, usize> = HashMap::new();
-        for e in &walk.found {
-            *count.entry(e.summary.id.as_str()).or_default() += 1;
+        for attempt in 0..3 {
+            let last = attempt == 2;
+            let held = if last { Some(self.hold()?) } else { None };
+            let (epoch, cache) = match &held {
+                Some((index, _)) => (index.epoch, index.notes.clone()),
+                None => {
+                    let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+                    (index.epoch, index.notes.clone())
+                }
+            };
+            let mut walk = Walk { found: vec![], bytes: 0, truncated: false };
+            self.walk(&self.root, &mut vec![], &mut walk, &cache).map_err(|_| VaultError::Io)?;
+            // an id on two files is not trusted: both are left out
+            let mut count: HashMap<&str, usize> = HashMap::new();
+            for e in &walk.found {
+                *count.entry(e.summary.id.as_str()).or_default() += 1;
+            }
+            let dup: HashSet<String> = count.into_iter().filter(|(_, n)| *n > 1).map(|(id, _)| id.to_owned()).collect();
+            let (mut index, _lock) = match held {
+                Some(h) => h,
+                None => self.hold()?,
+            };
+            if index.epoch != epoch {
+                continue; // a note was written while the files were read
+            }
+            let mut next = Index { truncated: walk.truncated, epoch, ..Index::default() };
+            for e in walk.found.into_iter().filter(|e| !dup.contains(&e.summary.id)) {
+                next.total += e.summary.size;
+                next.notes.insert(e.summary.id.clone(), e);
+            }
+            *index = next;
+            self.ready.store(true, Ordering::Release);
+            return Ok(());
         }
-        let dup: HashSet<String> = count.into_iter().filter(|(_, n)| *n > 1).map(|(id, _)| id.to_owned()).collect();
-        let mut next = Index { truncated: walk.truncated, ..Index::default() };
-        for e in walk.found.into_iter().filter(|e| !dup.contains(&e.summary.id)) {
-            next.total += e.summary.size;
-            next.notes.insert(e.summary.id.clone(), e);
+        Err(VaultError::Io)
+    }
+
+    /// The index brought up to date with the files, before a list or a context is made from it (a file edited since it
+    /// was indexed shows its new title and size). Does nothing until the first read has ended.
+    pub fn refresh(&self) {
+        if self.ready() {
+            let _ = self.reindex();
         }
-        *index = next;
-        Ok(())
     }
 
     /// Folders and files in name order, so what a cap leaves out is the same every time. Hidden names, links, other
     /// owners, files with more than one link and files that are not `<id>.md` are skipped.
-    fn walk(&self, dir: &OwnedFd, parts: &mut Vec<String>, w: &mut Walk) -> io::Result<()> {
+    fn walk(&self, dir: &OwnedFd, parts: &mut Vec<String>, w: &mut Walk, cache: &HashMap<String, Arc<Entry>>) -> io::Result<()> {
         for (name, kind) in names(dir)? {
             if name.starts_with('.') {
                 continue;
@@ -520,7 +630,7 @@ impl Vault {
                     continue;
                 }
                 parts.push(name);
-                self.walk(&sub, parts, w)?;
+                self.walk(&sub, parts, w, cache)?;
                 parts.pop();
                 continue;
             }
@@ -533,6 +643,16 @@ impl Vault {
                 return Ok(());
             }
             let Ok(file) = file_at(dir.as_raw_fd(), &name, self.limits.note) else { continue };
+            let stamp = file.metadata().map(|m| stamp_of(&m)).unwrap_or_default();
+            if stamp != Stamp::default() && let Some(old) = cache.get(id).filter(|o| o.stamp == stamp && o.dirs == *parts) {
+                if w.bytes + old.summary.size > self.limits.total {
+                    w.truncated = true;
+                    continue;
+                }
+                w.bytes += old.summary.size;
+                w.found.push(old.clone());
+                continue;
+            }
             let mut buf = vec![];
             if file.take(self.limits.note + 1).read_to_end(&mut buf).is_err() || buf.len() as u64 > self.limits.note {
                 continue;
@@ -541,9 +661,10 @@ impl Vault {
                 w.truncated = true;
                 continue;
             }
-            if let Some(e) = entry(id, parts.clone(), &buf) {
+            if let Some(mut e) = entry(id, parts.clone(), &buf) {
+                e.stamp = stamp;
                 w.bytes += e.summary.size;
-                w.found.push(e);
+                w.found.push(Arc::new(e));
             }
         }
         Ok(())
@@ -578,8 +699,11 @@ impl Vault {
     fn check(&self, index: &Index, skip: Option<&str>, title: &str, tags: &[String], body: &str, size: u64) -> Result<(), VaultError> {
         // an index cut at a cap or at the depth limit does not hold every note on disk: its total and its titles are not
         // the vault's, so nothing is written until the owner has made room and reindexed
+        if !self.ready() {
+            return Err(VaultError::Indexing);
+        }
         if index.truncated {
-            return Err(VaultError::TooBig);
+            return Err(VaultError::Truncated);
         }
         let bad = |s: &str| s.chars().any(hidden);
         if title.is_empty() || title.chars().count() > TITLE_CHARS || bad(title) || tags.len() > MAX_TAGS {
@@ -617,7 +741,8 @@ impl Vault {
         let e = entry(&id, parts, text.as_bytes()).ok_or(VaultError::Io)?;
         let summary = e.summary.clone();
         index.total += summary.size;
-        index.notes.insert(id, e);
+        index.epoch += 1;
+        index.notes.insert(id, Arc::new(e));
         Ok(summary)
     }
 
@@ -636,7 +761,8 @@ impl Vault {
         let e = entry(id, dirs, text.as_bytes()).ok_or(VaultError::Io)?;
         let summary = e.summary.clone();
         index.total = index.total - old_size + summary.size;
-        index.notes.insert(id.to_owned(), e);
+        index.epoch += 1;
+        index.notes.insert(id.to_owned(), Arc::new(e));
         Ok(summary)
     }
 
@@ -756,6 +882,7 @@ impl Vault {
 
     /// The owner's own list: every note
     pub fn owner_list(&self) -> Vec<Summary> {
+        self.refresh();
         let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
         let mut all: Vec<Summary> = index.notes.values().map(|e| e.summary.clone()).collect();
         all.sort_by(|a, b| a.folder.cmp(&b.folder).then(fold(&a.title).cmp(&fold(&b.title))).then(a.id.cmp(&b.id)));
@@ -769,6 +896,7 @@ impl Vault {
 
     /// The notes `bot` may see. A bot that may see none gets an empty list.
     pub fn list(&self, access: &Access, bot: &Bot) -> Vec<Summary> {
+        self.refresh();
         let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
         let mut all: Vec<Summary> = index.notes.values().filter(|e| Self::sees(access, bot, e)).map(|e| e.summary.clone()).collect();
         all.sort_by(|a, b| a.folder.cmp(&b.folder).then(fold(&a.title).cmp(&fold(&b.title))).then(a.id.cmp(&b.id)));
@@ -807,6 +935,7 @@ impl Vault {
     /// The notes `bot` may see that link to `id`; nothing if it may not see `id` itself. Computed after `visible()`:
     /// a note it may not see never counts, and its name and number never show.
     pub fn backlinks(&self, access: &Access, bot: &Bot, id: &str) -> Vec<Summary> {
+        self.refresh();
         let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
         let Some(target) = index.notes.get(id).filter(|e| Self::sees(access, bot, e)) else { return vec![] };
         let key = fold(&target.summary.title);

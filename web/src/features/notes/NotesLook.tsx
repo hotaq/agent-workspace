@@ -258,7 +258,6 @@ export const AccessView = ({ folder, count, size, bots, levels, sent, onLevel, o
       })}</tbody>
     </table>
     <p className="lead">{N.levelsHelp}</p>
-    <p className="lead">{N.newChatsOnly}</p>
     <p className="lead" data-copy-kept>{N.copyKept}</p>
   </>
 );
@@ -273,11 +272,11 @@ export const NotesEmpty = ({ onNew }: { onNew?: () => void }) => (
 );
 
 /** The notes couldn't be read */
-export const NotesLoadError = ({ onRetry }: { onRetry?: () => void }) => (
+export const NotesLoadError = ({ onRetry, why }: { onRetry?: () => void; why?: string }) => (
   <div className="notes-empty">
     <div className="err" role="alert">
       <h2><ErrGlyph />{N.loadFailed}</h2>
-      <p>{N.loadFailedBody}</p>
+      <p>{why ?? N.loadFailedBody}</p>
       {onRetry && <button type="button" className="act quiet" onClick={onRetry}>{N.tryAgain}</button>}
     </div>
   </div>

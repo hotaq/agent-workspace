@@ -57,6 +57,12 @@ pub(super) fn turn_start_params(thread_id: &str, text: &str, pick: Option<&crate
     p
 }
 
+/// S18 L2: `thread/inject_items` with one developer message (a raw Responses API item) that is not a turn of the owner
+/// and starts none. The item's shape is checked against the 0.169.0 schema (`ResponseItem` message + `input_text`), not against a real Codex.
+pub(super) fn inject_items_params(thread_id: &str, text: &str) -> Value {
+    json!({ "threadId": thread_id, "items": [{ "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": text }] }] })
+}
+
 pub(super) fn turn_interrupt_params(thread_id: &str, turn_id: &str) -> Value {
     json!({ "threadId": thread_id, "turnId": turn_id })
 }

@@ -102,10 +102,15 @@ pub fn app<R: Runtime>(builder: tauri::Builder<R>, codex: &str) -> tauri::Builde
         let data = app.path().app_data_dir()?;
         let folder = data.join("codex-chats");
         let workspace = workspace::Workspace::new(&codex, &data, &folder).ok();
-        let chats = chat::Chats::with_workspace(&codex, folder, workspace).with_memory(memory::Memory::at(&data));
+        // S18 L3: the notes page; always managed, a vault that cannot open answers `notes_unavailable`. The chats read the
+        // same vault and the same rules (L2): a chat is told of a note only as far as the page lets its bot see it.
+        let notes = std::sync::Arc::new(notes::Notes::in_background(&data));
+        let mut chats = chat::Chats::with_workspace(&codex, folder, workspace).with_memory(memory::Memory::at(&data));
+        if let Some(source) = notes.source() {
+            chats = chats.with_notes(source);
+        }
         app.manage(std::sync::Arc::new(chats));
-        // S18 L3: the notes page; always managed, a vault that cannot open answers `notes_unavailable`
-        app.manage(std::sync::Arc::new(notes::Notes::at(&data)));
+        app.manage(notes);
         Ok(())
     })
 }

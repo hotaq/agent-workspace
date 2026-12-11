@@ -56,7 +56,7 @@ use crate::workspace::{Activity, Workspace};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -69,6 +69,8 @@ mod library;
 mod pick;
 mod commands;
 mod claude;
+mod notes;
+pub use notes::NoteSource;
 pub use payload::*;
 pub use pick::*;
 pub use commands::*;
@@ -139,6 +141,13 @@ pub struct Chats {
     models_applied: Mutex<u64>,
     /// S14: the pick of an archived chat, kept (in memory) until it is opened again; a delete drops it
     parked_picks: Mutex<HashMap<String, Pick>>,
+    /// S18 L2: where chats find the vault and its rules; `None` gives no chat any note
+    notes_from: Option<Arc<dyn NoteSource>>,
+    /// S18 L2: the notes each chat has been sent
+    memo: crate::vault::context::Memo,
+    /// S18 L0b: ids of chats that were deleted. A turn that ends after its chat was deleted keeps nothing (the check and the
+    /// write, and the delete and its removal, each happen under this lock).
+    gone: Mutex<HashSet<String>>,
 }
 
 /// The hub is set to `Starting` before Codex is started, so `chat_close` and app exit can always find the process and
@@ -282,6 +291,9 @@ impl Chats {
             models_ticket: AtomicU64::new(0),
             models_applied: Mutex::new(0),
             parked_picks: Mutex::default(),
+            notes_from: None,
+            memo: Default::default(),
+            gone: Mutex::default(),
         }
     }
 
@@ -295,12 +307,22 @@ impl Chats {
             Record { role: crate::store::transcript_context::Role::User, text: user, engine, model },
             Record { role: crate::store::transcript_context::Role::Assistant, text: answer, engine, model },
         ];
-        drop(self.transcripts.append(chat, &said));
+        // never for a chat that was deleted while its turn ran: the delete has already removed the file
+        let gone = self.gone.lock().unwrap_or_else(|e| e.into_inner());
+        if !gone.contains(chat) {
+            drop(self.transcripts.append(chat, &said));
+        }
     }
 
     /// S18 L0b: forgets a deleted chat's transcript (best effort, like [`Chats::record_turn`]: the chat is gone either way)
     pub(super) fn forget_transcript(&self, chat: &str) {
+        let mut gone = self.gone.lock().unwrap_or_else(|e| e.into_inner());
+        if gone.len() >= 10_000 {
+            gone.clear(); // ids are never reused, and a turn is over long before this many chats are deleted
+        }
+        gone.insert(chat.to_owned());
         drop(self.transcripts.remove(chat));
+        self.forget_notes(chat);
     }
 
     /// [`Chats`] that tell every new chat the owner's saved notes in `memory` (S11)

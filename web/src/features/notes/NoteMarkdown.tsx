@@ -11,8 +11,19 @@ export type NoteLinks = {
   onCreate: (title: string) => void;
 };
 
-/** How note titles and `[[links]]` are compared in Rust (`fold`): NFC, trimmed, lower case */
-export const foldTitle = (s: string) => s.trim().normalize("NFC").toLowerCase().normalize("NFC");
+/** What Rust counts as blank (`vault::blank`): white space, and the Hangul fillers and the Braille blank */
+const BLANK = /[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\u115f\u1160\u2800\u3164\uffa0]/gu;
+/** What Rust counts as showing nothing (`vault::filler` and `hidden`): controls, format characters, joiners, selectors */
+const FILLER =
+  /[\p{Cc}\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\u{110bd}\u{110cd}\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0001}\u{e0020}-\u{e007f}\u034f\u17b4\u17b5\u180b-\u180d\u180f\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu;
+
+/**
+ * How note titles and `[[links]]` are compared: the same steps as `fold` in `vault/mod.rs` (NFC, every blank one space,
+ * nothing for characters that show nothing, one space between words, lower case, NFC). Rust is the one judge of a
+ * duplicate title; this only tells the page which note a link means. `src-tauri/tests/fold-cases.json` is run on both sides.
+ */
+export const foldTitle = (s: string) =>
+  s.normalize("NFC").replace(BLANK, " ").replace(FILLER, "").split(" ").filter(Boolean).join(" ").toLowerCase().normalize("NFC");
 
 const WIKI = /\[\[([^\[\]\n]{1,200}?)\]\]/g;
 const OPENS = new Set(["http:", "https:", "mailto:"]);

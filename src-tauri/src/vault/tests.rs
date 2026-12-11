@@ -5,9 +5,9 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
 /// An app data folder for one test, removed on drop
-struct Data(PathBuf);
+pub(super) struct Data(pub(super) PathBuf);
 impl Data {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let p = std::env::temp_dir().join(format!("s18-vault-{}-{n}", std::process::id()));
@@ -15,10 +15,10 @@ impl Data {
         fs::create_dir_all(&p).unwrap();
         Self(fs::canonicalize(p).unwrap())
     }
-    fn vault(&self) -> Vault {
+    pub(super) fn vault(&self) -> Vault {
         Vault::open(&self.0, None).unwrap()
     }
-    fn notes(&self) -> PathBuf {
+    pub(super) fn notes(&self) -> PathBuf {
         self.0.join("notes")
     }
 }
@@ -28,27 +28,27 @@ impl Drop for Data {
     }
 }
 
-const BOT: Bot = Bot { agent: "a1", engine: "codex", chat: None };
+pub(super) const BOT: Bot = Bot { agent: "a1", engine: "codex", chat: "c0" };
 
-fn rule(agent: &str, kind: Kind, target: &str) -> Rule {
+pub(super) fn rule(agent: &str, kind: Kind, target: &str) -> Rule {
     Rule { subject: format!("agent:{agent}"), kind, target: target.into(), mode: Mode::Read, level: Level::Relevant }
 }
 
-fn access(rules: Vec<Rule>) -> Access {
+pub(super) fn access(rules: Vec<Rule>) -> Access {
     Access { rules, ..Access::default() }
 }
 
 /// `access` with every note of `v` shared: a folder or label rule only reaches shared notes
-fn shared_in(v: &Vault, rules: Vec<Rule>) -> Access {
+pub(super) fn shared_in(v: &Vault, rules: Vec<Rule>) -> Access {
     Access { shared: v.owner_list().into_iter().map(|s| s.id).collect(), ..access(rules) }
 }
 
-fn new(v: &Vault, folder: &str, title: &str, body: &str) -> Summary {
+pub(super) fn new(v: &Vault, folder: &str, title: &str, body: &str) -> Summary {
     v.create(folder, title, &[], body).unwrap()
 }
 
 /// A note file written by hand, as an import or another program would
-fn put(dir: &Path, id: &str, text: &str) -> PathBuf {
+pub(super) fn put(dir: &Path, id: &str, text: &str) -> PathBuf {
     fs::create_dir_all(dir).unwrap();
     let file = dir.join(format!("{id}.md"));
     fs::write(&file, text).unwrap();
@@ -56,14 +56,14 @@ fn put(dir: &Path, id: &str, text: &str) -> PathBuf {
     file
 }
 
-const ID_A: &str = "n_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const ID_B: &str = "n_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+pub(super) const ID_A: &str = "n_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(super) const ID_B: &str = "n_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-fn doc(title: &str, extra: &str, body: &str) -> String {
+pub(super) fn doc(title: &str, extra: &str, body: &str) -> String {
     format!("---\ntitle: \"{title}\"\n{extra}---\n{body}")
 }
 
-fn ids(list: &[Summary]) -> Vec<&str> {
+pub(super) fn ids(list: &[Summary]) -> Vec<&str> {
     list.iter().map(|s| s.id.as_str()).collect()
 }
 
@@ -159,9 +159,9 @@ fn the_engine_ceiling_and_the_chat_only_narrow() {
     // a chat's list narrows; a chat that lists a note nobody granted gets nothing for it
     let other = new(&v, "", "Ungranted", "");
     acc.chat_narrow.insert("c1".into(), vec![n.id.clone(), other.id.clone()]);
-    let chat = Bot { chat: Some("c1"), ..BOT };
+    let chat = Bot { chat: "c1", ..BOT };
     assert_eq!(ids(&v.list(&acc, &chat)), [n.id.as_str()]);
-    assert_eq!(v.list(&acc, &Bot { chat: Some("c2"), ..BOT }).len(), 2, "a chat with no entry is not narrowed");
+    assert_eq!(v.list(&acc, &Bot { chat: "c2", ..BOT }).len(), 2, "a chat with no entry is not narrowed");
     acc.chat_narrow.insert("c1".into(), vec![]);
     assert!(v.list(&acc, &chat).is_empty());
 }
@@ -400,10 +400,10 @@ fn nothing_is_written_while_the_index_is_cut() {
     assert!(v.truncated());
     // the third title is not in the index, so a duplicate could not be seen: every write is refused
     for t in ["T0", "T1", "T2", "New"] {
-        assert_eq!(v.create("", t, &[], "").unwrap_err(), VaultError::TooBig, "{t}");
+        assert_eq!(v.create("", t, &[], "").unwrap_err(), VaultError::Truncated, "{t}");
     }
     let a = &v.owner_list()[0];
-    assert_eq!(v.update(&a.id, &a.rev, &a.title, &[], "").unwrap_err(), VaultError::TooBig);
+    assert_eq!(v.update(&a.id, &a.rev, &a.title, &[], "").unwrap_err(), VaultError::Truncated);
     // room made and reindexed: writes work again
     fs::remove_file(d.notes().join(format!("n_{:032x}.md", 2))).unwrap();
     v.reindex().unwrap();
@@ -713,4 +713,15 @@ fn secret_ids_names_the_notes_no_bot_is_given() {
     v.reindex().unwrap();
     let secret = v.secret_ids();
     assert!(secret.contains(ID_A) && !secret.contains(&ok.id), "{secret:?}");
+}
+
+/// The same cases are run by `web/src/features/notes/foldTitle.test.ts`: the page's `foldTitle` must say what `fold` says
+/// (S18 L3), or a `[[link]]` the page calls missing would be a note Rust calls a duplicate.
+#[test]
+fn fold_gives_the_answers_the_page_expects() {
+    let cases: Vec<(String, String)> = serde_json::from_str(include_str!("../../tests/fold-cases.json")).unwrap();
+    assert!(cases.len() > 30);
+    for (input, want) in cases {
+        assert_eq!(fold(&input), want, "{input:?}");
+    }
 }

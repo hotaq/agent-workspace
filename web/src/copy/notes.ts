@@ -64,6 +64,8 @@ export const N = {
     note_not_found: "This note was deleted somewhere else. Copy your text to keep it.",
     note_io: "The Notes folder can’t be written right now.",
     note_unsafe: "The Notes folder can’t be written right now.",
+    note_truncated: "The Notes folder is too big, or a folder in it is nested more than 8 levels deep, so notes can’t be saved. Remove some notes or flatten the folders, then try again.",
+    note_indexing: "Your notes are still being read. Try again in a moment.",
     access_unsafe: "Who sees what couldn’t be saved.",
   } as Record<string, string>,
   couldntSave: "Couldn’t save.",
@@ -78,9 +80,9 @@ export const N = {
   levelLabel: (bot: string) => `What ${bot} sees`,
   titlesPreview: "titles + preview",
   levelsHelp: "Always: the notes go into every new chat. When relevant: the bot gets each title and a short preview, and opens a note when it needs the rest. Never: the bot can’t open it, even by name.",
-  /** Security I5: what a note sent to a Codex chat leaves behind (thread/delete removes the copy, archive keeps it) */
-  copyKept: "A note sent to a Codex chat is copied into that chat’s history on this Mac. Editing or hiding the note doesn’t remove the copy; deleting the chat does, archiving doesn’t.",
-  newChatsOnly: "Changes apply to new chats only. Chats that already read a note keep it.",
+  /** Security I5 (Lead's words): what a note sent to a Codex chat leaves behind, and how to remove it (thread/delete
+   *  removes the copy, archive keeps it) */
+  copyKept: "Changes apply to new chats only. A note already sent to a Codex chat stays in that chat’s history on this Mac until you delete the chat (archiving keeps it).",
   // empty and load error
   emptyTitle: "No notes yet",
   emptyBody: "Write down what your bots should know: how you like answers, project facts, checklists. Link notes with [[ ]]. A new note is hidden from every bot until you choose who sees it.",

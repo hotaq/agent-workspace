@@ -240,6 +240,15 @@ impl Conversation {
             // read now, after any resume and outside the lock (the source takes the chat's own locks)
             let source = self.turns.state.lock().unwrap().pick.clone();
             let pick = source.and_then(|read| read());
+            // S18 L2: the notes block goes into the thread first, as a developer item. A Codex that refuses it still runs
+            // the turn, just without the notes, and the chat does not count them as sent. Once Codex has taken it, the
+            // thread holds it whatever becomes of the turn, so the chat counts it as sent then.
+            let notes = self.turns.state.lock().unwrap().notes.clone().and_then(|read| read());
+            if let Some(n) = notes
+                && self.proc.request_until("thread/inject_items", inject_items_params(&self.thread_id, &n.text), &until).is_ok()
+            {
+                (n.taken)();
+            }
             let started = self.proc.request_until("turn/start", turn_start_params(&self.thread_id, text, pick.as_ref()), &until)?;
             let turn_id = started["turn"]["id"].as_str().ok_or(CodexError::Protocol("turn/start without turn.id"))?.to_owned();
             let mut t = self.turns.state.lock().unwrap();

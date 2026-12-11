@@ -406,6 +406,16 @@ def handle(req):
         running[tid] = {"turn": tr, "left": 5, "text": "", "item": f"{tr['id']}-m", "say": say,
                         "slow_until": time.monotonic() + (20 if "numb" in text else 2 if "late" in text else 0.6 if "brief" in text else 10) if any(w in text for w in ("slow", "deaf", "numb", "late", "stay", "brief")) else None,
                         "crash": "crash" in text, "deaf": "deaf" in text, "numb": any(w in text for w in ("numb", "late", "brief")), "keep": any(w in text for w in ("late", "stay", "brief"))}
+    elif method == "thread/inject_items":
+        # S18 L2: raw items added to a loaded thread's history, no turn; FAKE_LOG + ".injects" gets one JSON line of the items
+        if p.get("threadId") not in loaded or not isinstance(p.get("items"), list):
+            return error(req, -32600, "thread not found")
+        if mode == "inject_fail":
+            return error(req, -32600, "inject refused")
+        if LOG:
+            with open(LOG + ".injects", "a") as f:
+                f.write(json.dumps(p["items"]) + "\n")
+        reply(req, {})
     elif method == "turn/interrupt":
         r = running.get(p.get("threadId"))
         reply(req, {})

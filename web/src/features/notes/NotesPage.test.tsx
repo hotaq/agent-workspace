@@ -214,6 +214,25 @@ describe("writing", () => {
     expect($(".note-banner")!.textContent).toContain("No bot sees this note yet");
   });
 
+  test("a vault still being read, and a folder too big or too deep, are said with their cause", async () => {
+    const b = backend();
+    b.st.fail.set("note_list", { kind: "note_indexing", message: "x" });
+    await mount(b.api);
+    expect($(".err")!.textContent).toContain("Your notes are still being read. Try again in a moment.");
+    b.st.fail.delete("note_list");
+    await click(btn("Try again"));
+    await flush();
+    await open("Test commands");
+    await click(btn("Edit"));
+    b.st.fail.set("note_update", { kind: "note_truncated", message: "SECRET english" });
+    await click(btn("Save"));
+    await flush();
+    const said = $(".note-banner.bad")!.textContent!;
+    expect(said).toContain("too big, or a folder in it is nested more than 8 levels deep");
+    expect(said).not.toContain("SECRET english");
+    expect(said).not.toContain("can’t be written right now"); // not the generic words
+  });
+
   test("a note that looks like a secret is not saved: said under the text, the text stays", async () => {
     const b = backend();
     await mount(b.api);
@@ -336,10 +355,9 @@ describe("delete, share and who sees", () => {
     expect(text).not.toMatch(/titles only/i);
     // Security I5: the copy in the Codex chat's history stays after an edit or hide; deleting the chat removes it, archiving does not
     const kept = $("[data-copy-kept]")!.textContent!;
-    expect(kept).toContain("copied into that chat’s history on this Mac");
-    expect(kept).toContain("Editing or hiding the note doesn’t remove the copy");
-    expect(kept).toContain("deleting the chat does, archiving doesn’t");
+    expect(kept).toBe("Changes apply to new chats only. A note already sent to a Codex chat stays in that chat’s history on this Mac until you delete the chat (archiving keeps it).");
     expect(kept.length).toBeLessThan(200); // two lines at the page's width
+    expect(text).not.toContain("Chats that already read a note keep it");
   });
 
   test("Stop sharing is in More, for a shared note only", async () => {

@@ -71,6 +71,8 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
 }) {
   const api = useMemo(() => orderedNotesApi(raw), [raw]);
   const [list, setList] = useState<Listing | "failed" | null>(null);
+  /** why the list could not be read, when it has words (`note_indexing`, `note_truncated`) */
+  const [whyFailed, setWhyFailed] = useState<string | null>(null);
   const [access, setAccess] = useState<AccessData | null>(null);
   const [view, setView] = useState<View>({ t: "none" });
   const [full, setFull] = useState<Full | null>(null);
@@ -129,9 +131,13 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
       if (!alive.current || token !== loads.current) return null;
       setList(l);
       setAccess(a);
+      setWhyFailed(null);
       return l;
-    } catch {
-      if (alive.current && token === loads.current) setList((prev) => (prev && prev !== "failed" ? prev : "failed"));
+    } catch (e) {
+      if (alive.current && token === loads.current) {
+        setWhyFailed(asError(e).kind);
+        setList((prev) => (prev && prev !== "failed" ? prev : "failed"));
+      }
       return null;
     }
   }, [api]);
@@ -520,7 +526,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
   }
 
   let body: ReactNode;
-  if (list === "failed") body = <NotesLoadError onRetry={() => void refresh(true)} />;
+  if (list === "failed") body = <NotesLoadError onRetry={() => void refresh(true)} why={whyFailed === "note_indexing" || whyFailed === "note_truncated" ? N.error[whyFailed] : undefined} />;
   else if (loaded === null) body = null;
   else if (empty) body = <NotesEmpty onNew={() => beginNew(false)} />;
   else body = <NotesSplit show={view.t === "none" && !draft ? "list" : "note"} list={listPane}>{detail}</NotesSplit>;

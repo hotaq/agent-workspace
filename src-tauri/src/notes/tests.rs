@@ -228,6 +228,37 @@ fn errors_have_one_kind_each_and_no_text_of_the_note() {
 }
 
 #[test]
+fn a_full_or_too_deep_folder_and_a_vault_still_being_read_each_have_their_own_kind_and_words() {
+    let truncated = ErrorPayload::from(NotesError::from(VaultError::Truncated));
+    assert_eq!(truncated.kind, "note_truncated");
+    assert!(truncated.message.contains("too big") && truncated.message.contains("8 levels"), "{}", truncated.message);
+    let indexing = ErrorPayload::from(NotesError::from(VaultError::Indexing));
+    assert_eq!(indexing.kind, "note_indexing");
+    assert!(indexing.message.contains("still being read"), "{}", indexing.message);
+}
+
+#[test]
+fn the_list_of_a_vault_read_in_the_background_says_indexing_until_it_has_been_read() {
+    let d = Data::new();
+    add(&Notes::at(&d.0), "", "Plan", "x");
+    let n = Notes::in_background(&d.0);
+    let mut listing = None;
+    for _ in 0..500 {
+        match n.list(false) {
+            Ok(l) => {
+                listing = Some(l);
+                break;
+            }
+            Err(e) => {
+                assert_eq!(e.kind(), "note_indexing", "nothing else may come before the first read");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    }
+    assert_eq!(listing.expect("read within five seconds").notes.len(), 1);
+}
+
+#[test]
 fn update_keeps_the_note_id_shares_and_rules() {
     let d = Data::new();
     let n = Notes::at(&d.0);

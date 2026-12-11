@@ -4,6 +4,7 @@ pub mod engine;
 pub mod memory;
 pub mod runtime;
 pub mod store;
+pub mod vault;
 pub mod workspace;
 #[cfg(test)]
 mod testkit;

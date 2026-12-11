@@ -1157,3 +1157,20 @@ fn reopening_fails_closed() {
     assert_eq!(ws2.open_chat(&id, Arc::default(), SHORT, &StartHandle::default()).err().unwrap(), CodexError::Missing);
     assert_eq!(ws2.record().folder_of(&id).unwrap(), Some(root.project()));
 }
+
+/// S18 B3: the vault, `access.json` and the transcripts live in the app data, which no work folder or granted path can reach
+#[test]
+fn the_vault_and_its_access_file_cannot_be_granted_to_codex() {
+    let root = Root::new();
+    let g = root.guard();
+    let data = root.0.join("data");
+    for file in ["notes/n_a.md", "notes/area/n_b.md", "access.json", "transcripts/t.jsonl"] {
+        let path = data.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "x").unwrap();
+        for access in [Access::Read, Access::Write] {
+            assert!(g.path(path.to_str().unwrap(), access).is_none(), "{file}");
+            assert!(g.check_path(path.to_str().unwrap(), access).is_err(), "{file}");
+        }
+    }
+}

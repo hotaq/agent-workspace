@@ -462,6 +462,8 @@ if($m eq "x"){exec($a) or exit 3}"#;
             "home/Library/Application Support/app",
             "home/Library/Application Support/app/acct",
             "home/Library/Application Support/app/acct/tmp",
+            "home/Library/Application Support/app/notes", // S18 B3
+            "home/Library/Application Support/app/transcripts",
             "home/link",
             "home/file",
             "home/missing",

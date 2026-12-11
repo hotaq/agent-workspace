@@ -261,6 +261,11 @@ impl HubFake {
         std::fs::read_to_string(self.dir.join("methods.turns")).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
     }
 
+    /// The items of every `thread/inject_items`, in order (S18 L2)
+    pub fn injects(&self) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(self.dir.join("methods.injects")).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
     /// The `developerInstructions` of every `thread/start`, in order
     pub fn start_instructions(&self) -> Vec<serde_json::Value> {
         std::fs::read_to_string(self.dir.join("methods.starts")).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()

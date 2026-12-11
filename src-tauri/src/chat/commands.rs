@@ -215,6 +215,10 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
             // so a list that failed meanwhile sends nothing.
             let picker = chats.clone();
             guard.set_pick(Arc::new(move || picker.pick_for(chosen.as_ref())));
+            // S18 L2: the notes this chat's bot may have go in with the turn (nothing without a vault)
+            if let Some(source) = chats.note_source(&chat, EngineId::Codex, &text) {
+                guard.set_notes(source);
+            }
             chats.run_folder(
                 &entry,
                 since,

@@ -541,6 +541,7 @@ impl Chats {
                         parts: a.parts.clone(),
                     },
                 ));
+                self.keep_claude_turn(chat, entry, text, &a);
                 Ok(a)
             }
             Err(payload) => {
@@ -550,6 +551,11 @@ impl Chats {
                 Err(payload)
             }
         }
+    }
+
+    /// S18 L0b: a finished turn goes into the chat's transcript, after the screen has the answer (best effort)
+    pub(super) fn keep_claude_turn(&self, chat: &str, entry: &Entry, user: &str, answer: &Answer) {
+        self.record_turn(chat, EngineId::Claude, entry.claude.as_ref().map(|s| s.model()), user, &answer.text);
     }
 
     /// Core Claude send logic (separated from `AppHandle` emission for direct unit tests).
@@ -640,12 +646,7 @@ impl Chats {
             result
         })();
         match outcome {
-            Ok(parts) => {
-                let answer = Answer::new(turn, parts);
-                // S18 L0b: the turn is kept in the transcript under the chat's id (best effort)
-                self.record_turn(chat, EngineId::Claude, entry.claude.as_ref().map(|s| s.model()), text, &answer.text);
-                Ok(answer)
-            }
+            Ok(parts) => Ok(Answer::new(turn, parts)),
             Err(e) => {
                 let payload = match e {
                     CodexError::NotSignedIn => {

@@ -364,3 +364,93 @@ fn context_can_be_built_from_what_was_read() {
     let messages: Vec<Message> = s.read(&chat).unwrap().iter().map(Stored::message).collect();
     assert_eq!(super::super::transcript_context::context(&messages, 1_000).unwrap(), "User: question\nAssistant: answer\n");
 }
+
+/// Security #167 L1: `pwd=abc token:` is one `[redacted]` once it is stored, so what the name is waiting for has to be
+/// decided on the text as it came, and kept: the value in the next message must reach neither the file nor a context
+#[test]
+fn a_secret_name_left_open_masks_the_next_message_in_the_file_and_in_the_context() {
+    for (open, value) in [("pwd=abc token:", "hunter2"), ("password: abc\nand the secret:", "4921"), ("my password:", "correct-horse"), ("{\"password\":", "swordfish"), ("export API_KEY=", "abcd1234")] {
+        for restart in [false, true] {
+            let t = Tmp::new();
+            let chat = id(1);
+            let s = t.store();
+            // one turn ends open, the answer carries the value; a later turn follows
+            s.append(&chat, &[user(open), assistant(&format!("{value}\nthen the rest"))]).unwrap();
+            s.append(&chat, &[user("a plain question"), assistant("a plain answer")]).unwrap();
+            let s = if restart { t.store() } else { s };
+            s.append(&chat, &[user(open)]).unwrap();
+            s.append(&chat, &[assistant("   "), user(&format!("{value}\nmore"))]).unwrap(); // an empty message in between is not a message
+            let raw = std::fs::read_to_string(t.file(&chat)).unwrap();
+            assert!(!raw.contains(value), "{open:?} {value:?} on disk: {raw}");
+            let all = s.read(&chat).unwrap();
+            let messages: Vec<Message> = all.iter().map(Stored::message).collect();
+            let text = super::super::transcript_context::context(&messages, 10_000).unwrap();
+            assert!(!text.contains(value), "{open:?} in the context: {text}");
+            assert!(text.contains("then the rest") && text.contains("a plain answer") && text.contains("more"), "{text}");
+            // only the first line of the one message after it is masked
+            assert_eq!(all.iter().filter(|m| m.open).count(), 2, "{open:?}");
+            assert!(all[0].open && !all[1].open && !all[2].open);
+        }
+    }
+}
+
+#[test]
+fn a_message_that_does_not_end_open_leaves_the_next_one_alone() {
+    let t = Tmp::new();
+    let s = t.store();
+    let chat = id(1);
+    s.append(&chat, &[user("the token: is what we talked about, and the password manager"), assistant("hunter2 is a film")]).unwrap();
+    s.append(&chat, &[user("password"), assistant("a word, no sign")]).unwrap();
+    assert_eq!(texts(&s, &chat)[1], "hunter2 is a film");
+    assert_eq!(texts(&s, &chat)[3], "a word, no sign");
+    assert!(s.read(&chat).unwrap().iter().all(|m| !m.open));
+}
+
+#[test]
+fn the_open_mark_is_only_written_when_true_and_only_true_is_accepted() {
+    let t = Tmp::new();
+    let s = t.store();
+    let chat = id(1);
+    s.append(&chat, &[user("token:"), assistant("x")]).unwrap();
+    let raw = std::fs::read_to_string(t.file(&chat)).unwrap();
+    let lines: Vec<&str> = raw.lines().collect();
+    assert!(lines[0].contains(r#""open":true"#) && !lines[1].contains("open"));
+    for bad in [r#","open":false"#, r#","open":1"#, r#","open":"yes""#] {
+        let content = raw.replacen(r#""open":true"#, &bad[1..], 1);
+        std::fs::write(t.file(&chat), &content).unwrap();
+        assert!(unsafe_err(s.read(&chat).unwrap_err()), "{bad}");
+    }
+}
+
+/// Tester #167: an app that stopped inside a Thai letter (3 bytes) left half of it as the last line; that line is not a
+/// message, and the file is not refused for it
+#[test]
+fn a_last_line_cut_inside_a_thai_letter_is_left_out_and_the_chat_goes_on() {
+    let t = Tmp::new();
+    let s = t.store();
+    let chat = id(1);
+    s.append(&chat, &[user("สวัสดี"), assistant("ดีครับ")]).unwrap();
+    let torn = r#"{"role":"user","text":"ก"#.as_bytes().to_vec();
+    for cut in 1..=2 {
+        let mut half = torn.clone();
+        half.extend_from_slice(&"ก".as_bytes()[..cut]);
+        let mut content = std::fs::read(t.file(&chat)).unwrap();
+        let whole = content.iter().rposition(|&b| b == b'\n').unwrap() + 1;
+        content.truncate(whole);
+        content.extend_from_slice(&half);
+        std::fs::write(t.file(&chat), &content).unwrap();
+        assert!(std::str::from_utf8(&half).is_err());
+        assert_eq!(texts(&s, &chat), ["สวัสดี", "ดีครับ"], "cut {cut}");
+        s.append(&chat, &[user("ต่อ")]).unwrap();
+        assert_eq!(texts(&s, &chat), ["สวัสดี", "ดีครับ", "ต่อ"], "cut {cut}");
+        let again = std::fs::read(t.file(&chat)).unwrap();
+        assert!(std::str::from_utf8(&again).is_ok() && again.ends_with(b"\n"));
+        s.remove(&chat).unwrap();
+        s.append(&chat, &[user("สวัสดี"), assistant("ดีครับ")]).unwrap();
+    }
+    // a complete line with a bad byte inside is still a refused file
+    let mut content = std::fs::read(t.file(&chat)).unwrap();
+    content.splice(0..0, b"\xff\n".iter().copied());
+    std::fs::write(t.file(&chat), &content).unwrap();
+    assert!(unsafe_err(s.read(&chat).unwrap_err()));
+}

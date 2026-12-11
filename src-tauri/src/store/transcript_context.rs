@@ -94,6 +94,15 @@ fn cut(text: &str, limit: usize) -> Option<String> {
     Some(format!("{}{}{}", &text[..head], marker(text.len() - head - tail), &text[text.len() - tail..]))
 }
 
+/// `text` with its first line that has text masked: the value of a secret name that the message before it left open
+/// (`password:` and then the next message `hunter2`)
+pub fn mask_first_line(text: &str) -> String {
+    let start = text.len() - text.trim_start().len();
+    if start >= text.len() { return text.to_owned(); }
+    let end = text[start..].find('\n').map_or(text.len(), |at| start + at);
+    format!("{}{MASK}{}", &text[..start], &text[end..])
+}
+
 pub fn context(messages: &[Message], max_bytes: usize) -> Result<String, ()> {
     // A message that ends with `password:` and no value: the value is the first non-empty line of the next one that
     // has text. Only the end of the earlier message is looked at, raw: redacting it first would hide a name that is
@@ -102,11 +111,7 @@ pub fn context(messages: &[Message], max_bytes: usize) -> Result<String, ()> {
     // redacts one message: only those that can be selected pay for it
     let render = |i: usize| {
         let mut text = redact(&messages[i].text);
-        let start = text.len() - text.trim_start().len();
-        if start < text.len() && open_before(i) {
-            let end = text[start..].find('\n').map_or(text.len(), |at| start + at);
-            text = format!("{}{MASK}{}", &text[..start], &text[end..]);
-        }
+        if open_before(i) { text = mask_first_line(&text); }
         format!("{}: {text}\n", match messages[i].role { Role::User => "User", Role::Assistant => "Assistant" })
     };
     // what a message costs before it is redacted: its text and a label ("Assistant: ", newline)

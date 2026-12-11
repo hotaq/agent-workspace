@@ -16,10 +16,11 @@
 //!   so it is not a message, and the next rewrite leaves it out.
 //! - [`Transcripts::remove`] deletes a chat's file (used when the chat is deleted).
 
-use super::transcript_context::{for_store, Message, Role, MESSAGE_BYTES, TRANSCRIPT_BYTES};
+use super::transcript_context::{for_store, mask_first_line, Message, Role, MESSAGE_BYTES, TRANSCRIPT_BYTES};
 use super::{dir_meta_ok, private_dir_ok, Lock};
 use crate::codex::{valid_id, CodexError};
 use crate::engine::EngineId;
+use crate::memory::ends_open;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -49,6 +50,9 @@ pub struct Stored {
     pub ts: u64,
     /// Which native session of the chat it belongs to (0 until a chat switches engine)
     pub segment: u32,
+    /// The text as it was written ended with a secret's name and no value (`… token:`), so the next message's first line
+    /// is that value and was masked when it was kept (see [`mask_first_line`]). Written only when true.
+    pub open: bool,
 }
 
 fn role_name(role: &Role) -> &'static str {
@@ -64,6 +68,9 @@ impl Stored {
         if let Some(model) = &self.model {
             v["model"] = json!(model);
         }
+        if self.open {
+            v["open"] = json!(true);
+        }
         let mut line = v.to_string();
         line.push('\n');
         line
@@ -73,7 +80,7 @@ impl Stored {
     /// most [`MESSAGE_BYTES`], a model that fits, a time and a segment that are numbers
     fn read(line: &str) -> Option<Self> {
         let v: Value = serde_json::from_str(line).ok()?;
-        let known = ["role", "text", "engine", "model", "ts", "segment"];
+        let known = ["role", "text", "engine", "model", "ts", "segment", "open"];
         if !v.as_object()?.keys().all(|k| known.contains(&k.as_str())) {
             return None;
         }
@@ -90,7 +97,11 @@ impl Stored {
         };
         let ts = v["ts"].as_u64()?;
         let segment = u32::try_from(v["segment"].as_u64()?).ok()?;
-        Some(Self { role, text, engine, model, ts, segment })
+        let open = match v.get("open") {
+            None => false,
+            Some(o) => o.as_bool().filter(|&o| o)?,
+        };
+        Some(Self { role, text, engine, model, ts, segment, open })
     }
 
     /// For [`super::transcript_context::context`]
@@ -193,13 +204,15 @@ impl Transcripts {
     /// The whole file's messages (the file is at most [`TRANSCRIPT_BYTES`], and never read past that). A last line with no
     /// newline is an interrupted write and is not one of them.
     fn load(&self, mut f: &std::fs::File) -> Result<Vec<Stored>, CodexError> {
-        let mut text = String::new();
-        (&mut f).take(TRANSCRIPT_BYTES as u64 + 1).read_to_string(&mut text).map_err(|_| self.bad())?;
-        if text.len() > TRANSCRIPT_BYTES {
+        let mut bytes = Vec::new();
+        (&mut f).take(TRANSCRIPT_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|_| self.bad())?;
+        if bytes.len() > TRANSCRIPT_BYTES {
             return Err(self.bad());
         }
-        let whole = text.rfind('\n').map_or(0, |at| at + 1);
-        text[..whole].lines().map(|line| Stored::read(line).ok_or_else(|| self.bad())).collect()
+        // the whole lines first, then text: an interrupted write can stop inside a character (3 bytes of Thai)
+        let whole = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1);
+        let text = std::str::from_utf8(&bytes[..whole]).map_err(|_| self.bad())?;
+        text.lines().map(|line| Stored::read(line).ok_or_else(|| self.bad())).collect()
     }
 
     /// Every message of `chat`, oldest first (none for a chat that has no file)
@@ -217,20 +230,28 @@ impl Transcripts {
     pub fn append(&self, chat: &str, records: &[Record]) -> Result<(), CodexError> {
         let file = self.file(chat)?;
         let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        let add: Vec<Stored> = records
-            .iter()
-            .filter(|r| !r.text.trim().is_empty())
-            .map(|r| Stored { role: r.role, text: for_store(r.text), engine: r.engine, model: r.model.filter(|m| !m.is_empty() && m.len() <= MODEL_BYTES).map(str::to_owned), ts, segment: 0 })
-            .collect();
-        if add.is_empty() {
+        let records: Vec<&Record> = records.iter().filter(|r| !r.text.trim().is_empty()).collect();
+        if records.is_empty() {
             return Ok(());
         }
-        let new: String = add.iter().map(Stored::line).collect();
         let lock = self.lock(true)?.ok_or_else(|| self.bad())?;
         let mut f = self.open(&file, true)?.ok_or_else(|| self.bad())?;
         let len = f.metadata().map_err(|_| self.bad())?.len() as usize;
         // every message is read and checked first: a file that is not what the app writes is refused here, not added to
         let mut all = if len == 0 { vec![] } else { self.load(&f)? };
+        // A secret's name that the message before ended with and gave no value (`pwd=abc token:`): the first line of the
+        // next one is its value. That is decided on the text as it came (once it is masked the name is not there to see),
+        // and kept with the message (`open`), so it holds for the next turn and after the app was opened again.
+        let mut open = all.last().is_some_and(|m| m.open);
+        let add: Vec<Stored> = records
+            .iter()
+            .map(|r| {
+                let text = if open { for_store(&mask_first_line(r.text)) } else { for_store(r.text) };
+                open = ends_open(r.text);
+                Stored { role: r.role, text, engine: r.engine, model: r.model.filter(|m| !m.is_empty() && m.len() <= MODEL_BYTES).map(str::to_owned), ts, segment: 0, open }
+            })
+            .collect();
+        let new: String = add.iter().map(Stored::line).collect();
         // the cheap way: the file ends at a line end and there is room: the new lines are appended, nothing is rewritten
         if len + new.len() <= TRANSCRIPT_BYTES && (len == 0 || ends_with_newline(&f, len)) {
             return match f.write_all(new.as_bytes()).and_then(|_| f.sync_all()) {

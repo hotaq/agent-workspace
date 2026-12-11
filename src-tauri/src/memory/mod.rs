@@ -147,6 +147,7 @@ pub fn ends_open(text: &str) -> bool {
     let lower = text[from..].to_ascii_lowercase();
     let Some(before) = lower.strip_suffix(['=', ':']) else { return false };
     let before = before.trim_end_matches([' ', '\t']);
+    let before = before.strip_suffix(['"', '\'']).unwrap_or(before); // `{"password":`, `'token': `
     SECRET_NAMES.iter().any(|name| before.strip_suffix(name).is_some_and(|rest| !rest.chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric())))
 }
 
@@ -269,7 +270,8 @@ fn starts_like_key(part: &str) -> bool {
 
 /// A key glued to something before it by `. / + _ -` somewhere in `word`: each part after one of those is looked at, but
 /// only if it starts like a key, and at most [`GLUED_TRIES`] of those, so a word made of nothing but separators and
-/// prefixes costs a little, never the square of its length
+/// prefixes costs a little, never the square of its length. The price: a real key after more than [`GLUED_TRIES`]
+/// look-alikes in one word (`x.sk-x.sk-x…` nine times, then `/ghp_…`) is not seen; no real text is like that.
 fn glued_key(word: &str, tokenish: impl Fn(char) -> bool + Copy) -> bool {
     let mut tries = 0;
     for (at, _) in word.char_indices().filter(|&(_, c)| matches!(c, '.' | '/' | '+' | '_' | '-')) {
@@ -1138,10 +1140,10 @@ mod tests {
     /// Where a text ends in the middle of a secret's name, so the next message is its value (see `ends_open`)
     #[test]
     fn ends_open_sees_a_name_waiting_for_its_value() {
-        for open in ["password:", "my password: ", "pwd=abc token:", "export API_KEY=", "x\nsecret :", "client_secret =\t", "PGPASSWORD="] {
+        for open in ["password:", "my password: ", "pwd=abc token:", "export API_KEY=", "x\nsecret :", "client_secret =\t", "PGPASSWORD=", "{\"password\":", "{'token': "] {
             assert!(ends_open(open), "{open:?}");
         }
-        for closed in ["", "password", "my password is:", "the passwords are in the vault.", "token: abc", "notoken:", "see you at 5:", "a password manager", "secretary:"] {
+        for closed in ["", "password", "my password is:", "the passwords are in the vault.", "token: abc", "notoken:", "see you at 5:", "a password manager", "secretary:", "\"mypassword\":"] {
             assert!(!ends_open(closed), "{closed:?}");
         }
     }

@@ -100,7 +100,9 @@ fn send_claude_sync(chats: &Chats, chat: &str, text: &str) -> Result<Answer, Err
     let entry = chats.entry(chat).ok_or_else(|| not_open().in_chat(chat))?;
     let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
     let reserved = Chats::reserve(&entry, turn, text);
-    chats.send_claude_with(chat, &entry, since, turn, reserved, text, |_| {}, |_| {})
+    let answer = chats.send_claude_with(chat, &entry, since, turn, reserved, text, |_| {}, |_| {})?;
+    chats.keep_claude_turn(chat, &entry, text, &answer); // what `send_claude` does once the screen has the answer
+    Ok(answer)
 }
 
 fn write_session(data: &Path, id: &str, body: &str) -> PathBuf {

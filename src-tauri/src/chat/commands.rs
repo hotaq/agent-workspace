@@ -241,10 +241,11 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
         });
         match result {
             Ok((ref a, ref notes)) => {
-                // S18 L0b: under the chat's current thread (after a restart the screen's id is the thread's)
+                drop(app.emit(DONE, DonePayload { chat: chat.clone(), turn, text: a.text.clone(), parts: a.parts.clone() }));
+                // S18 L0b: kept after the screen has its answer (a few ms, more in a long chat), under the chat's current
+                // thread (after a restart the screen's id is the thread's)
                 let thread = entry.thread.lock().unwrap().clone();
                 chats.record_turn(&thread, EngineId::Codex, model.as_deref(), &text, &a.text);
-                drop(app.emit(DONE, DonePayload { chat: chat.clone(), turn, text: a.text.clone(), parts: a.parts.clone() }));
                 chats.offer(&entry, expiries, &chat, turn, notes.clone(), |s| drop(app.emit(SUGGESTION, s)));
             }
             Err(CodexError::Busy) => {}

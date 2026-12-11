@@ -114,6 +114,8 @@ pub struct Chats {
     workspace: Option<Arc<Workspace>>,
     /// S15 PR 2: the app's chat index, beside the chats folder (in the app data folder)
     index: Arc<crate::store::ChatIndex>,
+    /// S18 L0b: what was said in each chat, beside the index (in the app data folder)
+    transcripts: Arc<crate::store::transcript::Transcripts>,
     /// S10: folder processes being started, so a close can stop them mid-start
     folder_starts: Mutex<Vec<std::sync::Weak<StartHandle>>>,
     /// S17: one new folder chat at a time, for both providers: "no other provider holds this folder" is checked, the
@@ -256,6 +258,7 @@ impl Chats {
     pub fn with_workspace(program: &str, folder: PathBuf, workspace: Option<Workspace>) -> Self {
         // the index lives in the app data folder, the chats folder's parent (never inside the chats folder: Codex's)
         let index = workspace.as_ref().map_or_else(|| Arc::new(crate::store::ChatIndex::at(folder.parent().unwrap_or(Path::new("/")))), |w| w.record().index());
+        let transcripts = Arc::new(crate::store::transcript::Transcripts::at(folder.parent().unwrap_or(Path::new("/"))));
         Self {
             program: program.into(),
             folder,
@@ -266,6 +269,7 @@ impl Chats {
             chats: Mutex::default(),
             opens: Mutex::default(),
             index,
+            transcripts,
             workspace: workspace.map(Arc::new),
             folder_starts: Mutex::default(),
             folder_create: Mutex::new(()),
@@ -279,6 +283,24 @@ impl Chats {
             models_applied: Mutex::new(0),
             parked_picks: Mutex::default(),
         }
+    }
+
+    /// S18 L0b: keeps one finished turn (what the owner sent and what the engine answered) in the chat's transcript.
+    /// Best effort: the answer was already given, so a transcript that cannot be written (a full disk, a file the
+    /// store refuses) never turns a good turn into an error; it is only not kept.
+    pub(super) fn record_turn(&self, chat: &str, engine: EngineId, model: Option<&str>, user: &str, answer: &str) {
+        use crate::store::transcript::Record;
+        let model = model.filter(|m| !m.is_empty() && m.len() <= 256);
+        let said = [
+            Record { role: crate::store::transcript_context::Role::User, text: user, engine, model },
+            Record { role: crate::store::transcript_context::Role::Assistant, text: answer, engine, model },
+        ];
+        drop(self.transcripts.append(chat, &said));
+    }
+
+    /// S18 L0b: forgets a deleted chat's transcript (best effort, like [`Chats::record_turn`]: the chat is gone either way)
+    pub(super) fn forget_transcript(&self, chat: &str) {
+        drop(self.transcripts.remove(chat));
     }
 
     /// [`Chats`] that tell every new chat the owner's saved notes in `memory` (S11)

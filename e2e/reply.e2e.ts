@@ -24,6 +24,9 @@ async function reply(page: Page, question: string, answer: string) {
   await page.locator("textarea").fill(question);
   await page.locator("textarea").press("Enter");
   await settle(page, "chat_send", true, { text: answer, turn: ++turn });
+  // this turn's own ⋯, not the one of the turn before: `.last()` alone was already true before the new reply was drawn,
+  // and a count taken then saw one ⋯ instead of two (the flaky `reply.e2e.ts:33`, CI run 48647587006)
+  await expect(page.locator(".reply .acts")).toHaveCount(turn);
   await expect(page.locator(".reply .acts").last()).toBeVisible();
 }
 const opacity = (page: Page, sel: string) => page.locator(sel).evaluate((e) => getComputedStyle(e).opacity);

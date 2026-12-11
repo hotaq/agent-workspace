@@ -404,6 +404,12 @@ impl Chats {
                     (ChatCommand::Delete { .. }, _) => drop(self.parked_picks.lock().unwrap().remove(&thread)),
                     _ => {}
                 }
+                // S18 L0b: a deleted chat's transcript goes with it (under the thread id it was kept by, and the
+                // screen's id if that was another)
+                if matches!(action, ChatCommand::Delete { .. }) {
+                    self.forget_transcript(&thread);
+                    if key != thread { self.forget_transcript(&key); }
+                }
             }
             // Codex can unload the thread before reporting an archive/delete error. Keep an unsuccessful chat's
             // entry, but drop its stale conversation so the next open/send resumes it.

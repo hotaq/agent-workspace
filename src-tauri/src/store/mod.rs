@@ -28,6 +28,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod transcript;
 pub(crate) mod transcript_context;
 pub(crate) mod transcript_recovery;
 

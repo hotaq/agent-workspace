@@ -208,6 +208,7 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
             return chats.send_claude(&chat, &entry, since, turn, reserved, &text, &app);
         }
         let mut gate = crate::memory::suggest::Gate::default(); // S11: the suggestion block never shows while it streams
+        let model = chosen.as_ref().map(|p| p.model.clone());
         let result = reserved.and_then(|guard| {
             // S14: this turn's model and effort: the chat's pick if the latest list still has it (else the list's default),
             // none without a pick or a list. Read when `turn/start` goes out, after the chat was opened again (resumed),
@@ -240,6 +241,9 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
         });
         match result {
             Ok((ref a, ref notes)) => {
+                // S18 L0b: under the chat's current thread (after a restart the screen's id is the thread's)
+                let thread = entry.thread.lock().unwrap().clone();
+                chats.record_turn(&thread, EngineId::Codex, model.as_deref(), &text, &a.text);
                 drop(app.emit(DONE, DonePayload { chat: chat.clone(), turn, text: a.text.clone(), parts: a.parts.clone() }));
                 chats.offer(&entry, expiries, &chat, turn, notes.clone(), |s| drop(app.emit(SUGGESTION, s)));
             }

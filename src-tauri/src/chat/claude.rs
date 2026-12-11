@@ -640,7 +640,12 @@ impl Chats {
             result
         })();
         match outcome {
-            Ok(parts) => Ok(Answer::new(turn, parts)),
+            Ok(parts) => {
+                let answer = Answer::new(turn, parts);
+                // S18 L0b: the turn is kept in the transcript under the chat's id (best effort)
+                self.record_turn(chat, EngineId::Claude, entry.claude.as_ref().map(|s| s.model()), text, &answer.text);
+                Ok(answer)
+            }
             Err(e) => {
                 let payload = match e {
                     CodexError::NotSignedIn => {
@@ -726,6 +731,7 @@ impl Chats {
                 // the index if unlink fails, so the folder stays held until they are gone.
                 storage::delete_session_for(self.claude_data(), ACCOUNT, indexed.folder.as_deref(), key)?;
                 self.index.remove(key)?;
+                self.forget_transcript(key);
                 retire_entry();
                 Ok(())
             }

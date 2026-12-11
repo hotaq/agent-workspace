@@ -1,6 +1,6 @@
 //! Bounded, plain-text context assembled exclusively from stored chat messages.
 
-use crate::memory::looks_secret;
+use crate::memory::{ends_open, looks_secret};
 
 /// One stored message, after [`for_store`]: longer text is cut (head and tail) to this
 pub const MESSAGE_BYTES: usize = 64 * 1024;
@@ -12,7 +12,11 @@ const MIN_KEPT: usize = 64;
 
 const MASK: &str = "[redacted]";
 
-#[derive(Debug, PartialEq, Eq)]
+/// How many bytes of messages that are too big for the room left [`context`] may still redact, to see whether a private
+/// key block in them makes them small enough (redacting costs about 22 ms a MiB)
+const SHRINK_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role { User, Assistant }
 
 pub struct Message {
@@ -92,15 +96,9 @@ fn cut(text: &str, limit: usize) -> Option<String> {
 
 pub fn context(messages: &[Message], max_bytes: usize) -> Result<String, ()> {
     // A message that ends with `password:` and no value: the value is the first non-empty line of the next one that
-    // has text. Only the last 200 bytes of the earlier message are looked at, so it need not be redacted whole.
-    let open_before = |i: usize| (0..i).rev().find(|&j| !messages[j].text.trim().is_empty()).is_some_and(|j| {
-        let text = messages[j].text.trim_end();
-        let mut from = text.len().saturating_sub(200);
-        while !text.is_char_boundary(from) { from += 1; }
-        let tail = redact(&text[from..]);
-        let tail = tail.trim_end();
-        !looks_secret(tail) && looks_secret(&format!("{tail} x"))
-    });
+    // has text. Only the end of the earlier message is looked at, raw: redacting it first would hide a name that is
+    // still open behind a mask (`pwd=abc token:`).
+    let open_before = |i: usize| (0..i).rev().find(|&j| !messages[j].text.trim().is_empty()).is_some_and(|j| ends_open(&messages[j].text));
     // redacts one message: only those that can be selected pay for it
     let render = |i: usize| {
         let mut text = redact(&messages[i].text);
@@ -127,6 +125,7 @@ pub fn context(messages: &[Message], max_bytes: usize) -> Result<String, ()> {
     let order: Vec<usize> = priority.iter().copied().chain((0..messages.len()).rev().filter(|i| !priority.contains(i))).collect();
     let mut selected = Vec::new();
     let mut size = reserve;
+    let mut shrink_room = SHRINK_BYTES;
     for (rank, index) in order.into_iter().enumerate() {
         let left = max_bytes - size;
         // A priority message (they come first in `order`) that is longer than the room left, less what the
@@ -142,6 +141,11 @@ pub fn context(messages: &[Message], max_bytes: usize) -> Result<String, ()> {
             }
             text
         } else if raw_len(index) <= left {
+            render(index)
+        } else if raw_len(index) <= shrink_room && messages[index].text.contains("-----") {
+            // too big raw, but a private key block (`-----BEGIN … PRIVATE KEY-----`) redacts to a few bytes, so what is
+            // left of it may fit: it is redacted to see, for up to [`SHRINK_BYTES`] of messages in all (about 10 ms)
+            shrink_room -= raw_len(index);
             render(index)
         } else {
             continue; // too big for what is left: not redacted at all
@@ -382,5 +386,47 @@ mod tests {
         assert_eq!(history_budget(16_000, Some(2_000), 2_000, 1, 1), 0);
         assert_eq!(history_budget(999, None, 0, 0, 0), 4_000);
         assert_eq!(history_budget(usize::MAX, None, 0, 0, 0), 65_536);
+    }
+
+    /// Security #125: `pwd=abc token:` is one mask after redaction, but the raw end of the message still shows an open name
+    #[test]
+    fn a_name_left_open_after_another_secret_masks_the_next_messages_value() {
+        for (open, value) in [("pwd=abc token:", "hunter2"), ("password: abc\nand the secret:", "4921"), ("pwd=abc  \n token = ", "hunter2")] {
+            let messages = [msg(Role::User, open), msg(Role::Assistant, ""), msg(Role::Assistant, &format!("{value}\nthen the rest")), msg(Role::User, "ok")];
+            let text = context(&messages, 10_000).unwrap();
+            assert!(!text.contains(value) && !text.contains("abc"), "{open:?}: {text}");
+            assert!(text.contains("then the rest") && text.contains("User: ok"), "{text}");
+        }
+        // and a message that does not end open leaves the next one alone
+        let plain = [msg(Role::User, "the token: is what we talked about in the password manager"), msg(Role::Assistant, "hunter2 is a film")];
+        assert!(context(&plain, 10_000).unwrap().contains("hunter2 is a film"));
+    }
+
+    /// Tester #125: a private key block is too big raw but a few bytes redacted; it is not dropped for being big
+    #[test]
+    fn a_key_block_that_shrinks_after_redaction_is_kept_in_a_small_budget() {
+        let block = format!("-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC".repeat(200));
+        let messages = [msg(Role::User, "first"), msg(Role::Assistant, &block), msg(Role::User, "last question"), msg(Role::Assistant, "last answer")];
+        let text = context(&messages, 1_000).unwrap();
+        assert!(!text.contains("MIIE") && !text.contains("PRIVATE KEY"), "{text}");
+        assert!(text.contains("User: first") && text.contains("User: last question") && text.contains("Assistant: last answer"));
+        assert!(!text.contains("omitted"), "all four are in: {text}");
+        // what shrinking may cost is bounded: many big blocks are not all redacted to look, and the budget holds
+        let many: Vec<Message> = (0..200).map(|i| msg(if i % 2 == 0 { Role::User } else { Role::Assistant }, &block)).collect();
+        let text = context(&many, 1_000).unwrap();
+        assert!(text.len() <= 1_000 && !text.contains("MIIE"));
+    }
+
+    /// Tester #125: a full 8 MiB transcript builds a context in a few milliseconds (a few more in a debug build)
+    #[test]
+    fn a_full_transcript_builds_its_context_fast() {
+        let messages: Vec<Message> = (0..130).map(|i| msg(if i % 2 == 0 { Role::User } else { Role::Assistant }, &format!("m{i} {}", "word ".repeat(12_000)))).collect();
+        assert!(messages.iter().map(|m| m.text.len()).sum::<usize>() > 7 * 1024 * 1024);
+        let started = std::time::Instant::now();
+        let text = context(&messages, 64 * 1024).unwrap();
+        let took = started.elapsed();
+        eprintln!("8 MiB transcript -> {} B context in {took:?}", text.len());
+        assert!(text.len() <= 64 * 1024 && text.contains("User: m0 "), "the first user message is kept");
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
     }
 }

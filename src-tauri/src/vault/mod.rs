@@ -1,0 +1,622 @@
+//! S18 L1: the vault, Thoth's notes. One `.md` file per note under `<app data>/notes/` (0700), named `<id>.md` with an
+//! id the app issued (`n_` and 32 hex digits). The folders are the categories. Nothing here has a UI or a command yet.
+//!
+//! - **Who sees what (B1/B2):** [`access::Access::visible`] is the one decision, made in Rust from `access.json`. Reads
+//!   for a bot ([`Vault::get`], [`Vault::list`], [`Vault::resolve_link`], [`Vault::backlinks`]) go through it, and a note
+//!   a bot may not see is answered exactly like one that does not exist. The `owner_*` reads are the owner's own view.
+//!   A new note has no rule, so no bot sees it.
+//! - **Files (B7):** every level is opened with `openat` (`O_NOFOLLOW`, `O_DIRECTORY` for folders, `O_NONBLOCK` for
+//!   files), and a file must be a regular file of ours with one link (`nlink == 1`) and at most [`NOTE_BYTES`]. A
+//!   symlink, a hard link, a FIFO or a file of another owner is skipped. Names and titles are compared in NFC.
+//! - **Caps (B5):** [`NOTE_BYTES`] a note, [`VAULT_BYTES`] in all, [`MAX_FILES`] files. [`Vault::truncated`] says if the
+//!   last index stopped at a cap.
+//! - **Secrets (B4):** a note whose title, tags or text looks like a secret (`memory::looks_secret`) is refused with
+//!   `SecretDetected`, which never carries the text.
+//! - **Not here yet:** delete and restore, the S11 import, search, the Tauri commands (L2/L3), an outside vault (L6).
+//!   `notesRoot` must lie inside `<app data>` until L6 passes Security.
+
+pub mod access;
+
+use crate::memory::looks_secret;
+use access::{Access, Bot, NoteRef};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::ffi::{CStr, CString};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::path::{Component, Path};
+use std::sync::Mutex;
+use unicode_normalization::UnicodeNormalization;
+
+/// One note on disk (B5)
+pub const NOTE_BYTES: u64 = 128 * 1024;
+/// All notes together (B5)
+pub const VAULT_BYTES: u64 = 32 * 1024 * 1024;
+/// Notes in the vault (B5)
+pub const MAX_FILES: usize = 10_000;
+const MAX_DEPTH: usize = 8;
+const TITLE_CHARS: usize = 200;
+const MAX_TAGS: usize = 32;
+const TAG_CHARS: usize = 40;
+const FOLDER_CHARS: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultError {
+    /// A path, file or folder is not what this module writes (a link, another owner, wrong mode)
+    Unsafe,
+    /// The text looks like a key or token. Never carries the text.
+    SecretDetected,
+    /// A title, tag, folder or text that is empty, too long, or has control characters
+    Invalid,
+    /// A note over [`NOTE_BYTES`], or the vault would pass [`VAULT_BYTES`] or [`MAX_FILES`]
+    TooBig,
+    /// Another note has this title (NFC, any case): a `[[link]]` to it would be ambiguous
+    DuplicateTitle,
+    /// No such note, or the asker may not see it (the same answer for both)
+    NotFound,
+    /// `baseRev` is not the note's current `rev`
+    Conflict,
+    Io,
+}
+
+impl std::fmt::Display for VaultError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unsafe => "a notes path is not one the app wrote, so it was left as it is",
+            Self::SecretDetected => "the note looks like it holds a secret, so it was not saved",
+            Self::Invalid => "the title, tags, folder or text is not allowed",
+            Self::TooBig => "the note or the vault is over its size limit",
+            Self::DuplicateTitle => "another note already has this title",
+            Self::NotFound => "no such note",
+            Self::Conflict => "the note changed since it was read",
+            Self::Io => "the notes could not be read or written",
+        })
+    }
+}
+impl std::error::Error for VaultError {}
+
+/// A note's line in a list (no text)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Summary {
+    pub id: String,
+    pub folder: String,
+    pub title: String,
+    pub tags: Vec<String>,
+    pub size: u64,
+    pub rev: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Note {
+    #[serde(flatten)]
+    pub summary: Summary,
+    pub body: String,
+}
+
+/// What a `[[title]]` points at, among the notes the asker may see
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    Found(String),
+    Ambiguous,
+    Missing,
+}
+
+struct Entry {
+    summary: Summary,
+    /// the folder's names as they are on disk (the NFC form is `summary.folder`)
+    dirs: Vec<String>,
+    /// `[[…]]` targets in the text, folded
+    links: Vec<String>,
+}
+
+#[derive(Default)]
+struct Index {
+    notes: HashMap<String, Entry>,
+    total: u64,
+    truncated: bool,
+}
+
+/// One walk of the vault
+struct Walk {
+    found: Vec<Entry>,
+    bytes: u64,
+    truncated: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Limits {
+    note: u64,
+    total: u64,
+    files: usize,
+}
+
+pub struct Vault {
+    root: OwnedFd,
+    index: Mutex<Index>,
+    limits: Limits,
+}
+
+fn uid() -> u32 {
+    crate::codex::user_id()
+}
+
+/// NFC, so `é` typed two ways is one name
+pub(crate) fn nfc(s: &str) -> String {
+    s.nfc().collect()
+}
+
+/// How titles and `[[links]]` are compared: NFC, trimmed, lower case
+fn fold(s: &str) -> String {
+    nfc(&nfc(s.trim()).to_lowercase())
+}
+
+fn is_id(s: &str) -> bool {
+    s.len() == 34 && s.starts_with("n_") && s[2..].bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn last() -> io::Error {
+    io::Error::last_os_error()
+}
+
+fn cstr(s: &str) -> io::Result<CString> {
+    CString::new(s).map_err(|_| io::ErrorKind::InvalidInput.into())
+}
+
+fn open_at(parent: i32, name: &str, flags: i32, mode: u32) -> io::Result<OwnedFd> {
+    let name = cstr(name)?;
+    // SAFETY: `name` is a NUL-terminated string that outlives the call; `parent` is a descriptor or AT_FDCWD
+    let fd = unsafe { libc::openat(parent, name.as_ptr(), flags | libc::O_CLOEXEC, mode) };
+    if fd < 0 {
+        return Err(last());
+    }
+    // SAFETY: `fd` is new and ours
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn fstat(fd: &OwnedFd) -> io::Result<libc::stat> {
+    // SAFETY: an all-zero `stat` is valid, and fstat fills it for a descriptor we own
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
+        return Err(last());
+    }
+    Ok(st)
+}
+
+/// One folder level, never through a link, and ours
+fn dir_at(parent: i32, name: &str) -> io::Result<OwnedFd> {
+    let fd = open_at(parent, name, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW, 0)?;
+    if fstat(&fd)?.st_uid != uid() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(fd)
+}
+
+/// One note file (B7): a regular file of ours, one link, at most `cap` bytes. Never blocks (a FIFO is refused after the open).
+fn file_at(parent: i32, name: &str, cap: u64) -> io::Result<File> {
+    let fd = open_at(parent, name, libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK, 0)?;
+    let st = fstat(&fd)?;
+    if st.st_mode & libc::S_IFMT != libc::S_IFREG || st.st_uid != uid() || st.st_nlink != 1 || u64::try_from(st.st_size).map_or(true, |n| n > cap) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(File::from(fd))
+}
+
+/// The names in a folder, sorted, with their `d_type`; `.` and `..` and names that are not UTF-8 left out
+fn names(dir: &OwnedFd) -> io::Result<Vec<(String, u8)>> {
+    // SAFETY: dup gives a descriptor of our own that fdopendir then owns (closedir closes it)
+    let fd = unsafe { libc::dup(dir.as_raw_fd()) };
+    if fd < 0 {
+        return Err(last());
+    }
+    let d = unsafe { libc::fdopendir(fd) };
+    if d.is_null() {
+        let e = last();
+        unsafe { libc::close(fd) };
+        return Err(e);
+    }
+    unsafe { libc::rewinddir(d) };
+    let mut out = vec![];
+    loop {
+        // SAFETY: `d` is an open directory stream; the entry is read before the next readdir
+        let e = unsafe { libc::readdir(d) };
+        if e.is_null() {
+            break;
+        }
+        let e = unsafe { &*e };
+        if let Ok(n) = unsafe { CStr::from_ptr(e.d_name.as_ptr()) }.to_str()
+            && n != "."
+            && n != ".."
+        {
+            out.push((n.to_owned(), e.d_type));
+        }
+    }
+    unsafe { libc::closedir(d) };
+    out.sort();
+    Ok(out)
+}
+
+/// The folders `parts` one level at a time from `root` (made 0700 when `create`), as an open descriptor
+fn dirs_at(root: &OwnedFd, parts: &[String], create: bool) -> io::Result<OwnedFd> {
+    let mut cur = root.try_clone()?;
+    for part in parts {
+        if create {
+            let name = cstr(part)?;
+            // SAFETY: `name` is NUL-terminated and outlives the call
+            if unsafe { libc::mkdirat(cur.as_raw_fd(), name.as_ptr(), 0o700) } != 0 && last().kind() != io::ErrorKind::AlreadyExists {
+                return Err(last());
+            }
+        }
+        cur = dir_at(cur.as_raw_fd(), part)?;
+    }
+    Ok(cur)
+}
+
+/// A temp file (0600, new) in `dir`, fsynced, renamed over `name`, then the folder fsynced
+fn write_at(dir: &OwnedFd, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let tmp = format!(".tmp-{}-{}", std::process::id(), crate::workspace::approvals::nonce().ok_or(io::ErrorKind::Other)?);
+    let fd = open_at(dir.as_raw_fd(), &tmp, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW, 0o600)?;
+    let mut out = File::from(fd);
+    let unlink = |e: io::Error| {
+        if let Ok(t) = cstr(&tmp) {
+            // SAFETY: NUL-terminated name, a descriptor we own
+            unsafe { libc::unlinkat(dir.as_raw_fd(), t.as_ptr(), 0) };
+        }
+        e
+    };
+    out.write_all(bytes).and_then(|_| out.sync_all()).map_err(unlink)?;
+    let (from, to) = (cstr(&tmp)?, cstr(name)?);
+    // SAFETY: two NUL-terminated names and a descriptor we own
+    if unsafe { libc::renameat(dir.as_raw_fd(), from.as_ptr(), dir.as_raw_fd(), to.as_ptr()) } != 0 {
+        return Err(unlink(last()));
+    }
+    File::from(dir.try_clone()?).sync_all()
+}
+
+/// [`write_at`] for a folder by path (`access.json` in the app data)
+pub(crate) fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let fd = open_at(libc::AT_FDCWD, &dir.to_string_lossy(), libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
+    write_at(&fd, name, bytes)
+}
+
+fn rev_of(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+struct Parsed {
+    title: String,
+    tags: Vec<String>,
+    body: String,
+}
+
+fn scalar(v: &str) -> String {
+    let v = v.trim();
+    if v.starts_with('"') && let Ok(s) = serde_json::from_str::<String>(v) { s } else { v.to_owned() }
+}
+
+/// `---`, `title: "…"`, `tags: ["…"]`, `---`, then the text. Other lines (an `id:`, `access:`) are ignored: they give no rights.
+fn parse(text: &str) -> Option<Parsed> {
+    let mut lines = text.split_inclusive('\n');
+    let mut used = lines.next().filter(|l| l.trim_end() == "---")?.len();
+    let (mut title, mut tags, mut closed) = (None, vec![], false);
+    for line in lines {
+        used += line.len();
+        let line = line.trim_end();
+        if line == "---" {
+            closed = true;
+            break;
+        }
+        match line.split_once(':') {
+            Some(("title", v)) => title = Some(scalar(v)),
+            Some(("tags", v)) => {
+                let v = v.trim();
+                tags = serde_json::from_str::<Vec<String>>(v).ok().unwrap_or_else(|| {
+                    let inner = v.strip_prefix('[').and_then(|v| v.strip_suffix(']')).unwrap_or("");
+                    inner.split(',').map(scalar).filter(|t| !t.is_empty()).collect()
+                });
+                tags.truncate(MAX_TAGS);
+            }
+            _ => {}
+        }
+    }
+    let title = title.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty() && t.chars().count() <= TITLE_CHARS && !t.chars().any(char::is_control))?;
+    closed.then(|| Parsed { title, tags, body: text[used..].to_owned() })
+}
+
+/// `[[target]]`, `[[target|shown]]`, `[[target#heading]]`: the targets, folded
+fn links(body: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut rest = body;
+    while let Some(i) = rest.find("[[") {
+        let after = &rest[i + 2..];
+        let Some(j) = after.find("]]") else { break };
+        let target = after[..j].split(['|', '#']).next().unwrap_or("");
+        if !target.contains('\n') && !target.trim().is_empty() {
+            out.push(fold(target));
+        }
+        rest = &after[j + 2..];
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn compose(title: &str, tags: &[String], body: &str) -> String {
+    format!("---\ntitle: {}\ntags: {}\n---\n{body}", serde_json::to_string(title).unwrap_or_default(), serde_json::to_string(tags).unwrap_or_default())
+}
+
+fn entry(id: &str, dirs: Vec<String>, bytes: &[u8]) -> Option<Entry> {
+    let p = parse(std::str::from_utf8(bytes).ok()?)?;
+    let folder = dirs.iter().map(|d| nfc(d)).collect::<Vec<_>>().join("/");
+    let links = links(&p.body);
+    Some(Entry { summary: Summary { id: id.to_owned(), folder, title: p.title, tags: p.tags, size: bytes.len() as u64, rev: rev_of(bytes) }, dirs, links })
+}
+
+/// A folder name from the user as NFC parts, or `Invalid`: at most [`MAX_DEPTH`] levels, no empty, hidden or `..` part,
+/// no `/`-like, `:` or control characters
+fn folder_parts(folder: &str) -> Result<Vec<String>, VaultError> {
+    let folder = nfc(folder);
+    let folder = folder.strip_suffix('/').unwrap_or(&folder);
+    if folder.is_empty() {
+        return Ok(vec![]);
+    }
+    let parts: Vec<String> = folder.split('/').map(str::to_owned).collect();
+    let ok = parts.len() <= MAX_DEPTH
+        && parts.iter().all(|p| !p.is_empty() && !p.starts_with('.') && p.chars().count() <= FOLDER_CHARS && !p.chars().any(|c| c.is_control() || matches!(c, '\\' | ':')));
+    if ok { Ok(parts) } else { Err(VaultError::Invalid) }
+}
+
+impl Vault {
+    /// The vault in `<app_data>/notes` (made 0700 if missing). `notes_root` must be `None` or a path inside `app_data`
+    /// (B3: until L6, a config change cannot move the vault out of the app's own folder); it is opened one level at a
+    /// time like every other path.
+    pub fn open(app_data: &Path, notes_root: Option<&Path>) -> Result<Self, VaultError> {
+        let rel = match notes_root {
+            None => vec!["notes".to_owned()],
+            Some(p) => {
+                let rel = p.strip_prefix(app_data).map_err(|_| VaultError::Unsafe)?;
+                let parts: Option<Vec<String>> = rel.components().map(|c| if let Component::Normal(n) = c { n.to_str().map(str::to_owned) } else { None }).collect();
+                parts.filter(|p| !p.is_empty()).ok_or(VaultError::Unsafe)?
+            }
+        };
+        std::fs::create_dir_all(app_data).map_err(|_| VaultError::Unsafe)?;
+        let app = open_at(libc::AT_FDCWD, &app_data.to_string_lossy(), libc::O_RDONLY | libc::O_DIRECTORY, 0).map_err(|_| VaultError::Unsafe)?;
+        let root = dirs_at(&app, &rel, true).map_err(|_| VaultError::Unsafe)?;
+        if fstat(&root).map_err(|_| VaultError::Unsafe)?.st_mode & 0o077 != 0 {
+            return Err(VaultError::Unsafe);
+        }
+        let vault = Self { root, index: Mutex::new(Index::default()), limits: Limits { note: NOTE_BYTES, total: VAULT_BYTES, files: MAX_FILES } };
+        vault.reindex()?;
+        Ok(vault)
+    }
+
+    #[cfg(test)]
+    fn with_limits(mut self, note: u64, total: u64, files: usize) -> Self {
+        self.limits = Limits { note, total, files };
+        self
+    }
+
+    /// Held while the vault is written: the app's lock, and `flock` on `notes/.lock` across apps
+    fn hold(&self) -> Result<(std::sync::MutexGuard<'_, Index>, OwnedFd), VaultError> {
+        let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        let lock = open_at(self.root.as_raw_fd(), ".lock", libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK, 0o600).map_err(|_| VaultError::Unsafe)?;
+        let st = fstat(&lock).map_err(|_| VaultError::Unsafe)?;
+        if st.st_mode & libc::S_IFMT != libc::S_IFREG || st.st_uid != uid() {
+            return Err(VaultError::Unsafe);
+        }
+        loop {
+            // SAFETY: a descriptor we own; flock touches no memory
+            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                return Ok((index, lock));
+            }
+            if last().kind() != io::ErrorKind::Interrupted {
+                return Err(VaultError::Unsafe);
+            }
+        }
+    }
+
+    /// Builds the index again from the files (the way to pick up changes made outside this app)
+    pub fn reindex(&self) -> Result<(), VaultError> {
+        let (mut index, _lock) = self.hold()?;
+        let mut walk = Walk { found: vec![], bytes: 0, truncated: false };
+        self.walk(&self.root, &mut vec![], &mut walk).map_err(|_| VaultError::Io)?;
+        // an id on two files is not trusted: both are left out
+        let mut count: HashMap<&str, usize> = HashMap::new();
+        for e in &walk.found {
+            *count.entry(e.summary.id.as_str()).or_default() += 1;
+        }
+        let dup: HashSet<String> = count.into_iter().filter(|(_, n)| *n > 1).map(|(id, _)| id.to_owned()).collect();
+        let mut next = Index { truncated: walk.truncated, ..Index::default() };
+        for e in walk.found.into_iter().filter(|e| !dup.contains(&e.summary.id)) {
+            next.total += e.summary.size;
+            next.notes.insert(e.summary.id.clone(), e);
+        }
+        *index = next;
+        Ok(())
+    }
+
+    /// Folders and files in name order, so what a cap leaves out is the same every time. Hidden names, links, other
+    /// owners, files with more than one link and files that are not `<id>.md` are skipped.
+    fn walk(&self, dir: &OwnedFd, parts: &mut Vec<String>, w: &mut Walk) -> io::Result<()> {
+        for (name, kind) in names(dir)? {
+            if name.starts_with('.') {
+                continue;
+            }
+            if matches!(kind, libc::DT_DIR | libc::DT_UNKNOWN) && parts.len() < MAX_DEPTH && let Ok(sub) = dir_at(dir.as_raw_fd(), &name) {
+                parts.push(name);
+                self.walk(&sub, parts, w)?;
+                parts.pop();
+                continue;
+            }
+            let Some(id) = name.strip_suffix(".md").filter(|id| is_id(id)) else { continue };
+            if !matches!(kind, libc::DT_REG | libc::DT_UNKNOWN) {
+                continue;
+            }
+            if w.found.len() >= self.limits.files {
+                w.truncated = true;
+                return Ok(());
+            }
+            let Ok(file) = file_at(dir.as_raw_fd(), &name, self.limits.note) else { continue };
+            let mut buf = vec![];
+            if file.take(self.limits.note + 1).read_to_end(&mut buf).is_err() || buf.len() as u64 > self.limits.note {
+                continue;
+            }
+            if w.bytes + buf.len() as u64 > self.limits.total {
+                w.truncated = true;
+                continue;
+            }
+            if let Some(e) = entry(id, parts.clone(), &buf) {
+                w.bytes += e.summary.size;
+                w.found.push(e);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the last index stopped at a cap, so some notes on disk are not in it
+    pub fn truncated(&self) -> bool {
+        self.index.lock().unwrap_or_else(|e| e.into_inner()).truncated
+    }
+
+    /// The note's file read again (never trusting the index), parsed, with its `rev` and size
+    fn read(&self, e: &Entry) -> Result<(Parsed, String, u64), VaultError> {
+        let dir = dirs_at(&self.root, &e.dirs, false).map_err(|_| VaultError::NotFound)?;
+        let mut buf = vec![];
+        file_at(dir.as_raw_fd(), &format!("{}.md", e.summary.id), self.limits.note)
+            .and_then(|f| f.take(self.limits.note + 1).read_to_end(&mut buf))
+            .map_err(|_| VaultError::NotFound)?;
+        let text = std::str::from_utf8(&buf).map_err(|_| VaultError::NotFound)?;
+        Ok((parse(text).ok_or(VaultError::NotFound)?, rev_of(&buf), buf.len() as u64))
+    }
+
+    fn note(&self, e: &Entry) -> Result<Note, VaultError> {
+        let (p, rev, size) = self.read(e)?;
+        Ok(Note { summary: Summary { rev, size, title: p.title, tags: p.tags, ..e.summary.clone() }, body: p.body })
+    }
+
+    /// Checks the text, the title and the caps. `skip` is the note being updated (its title and size are not counted).
+    fn check(&self, index: &Index, skip: Option<&str>, title: &str, tags: &[String], body: &str, size: u64) -> Result<(), VaultError> {
+        let bad = |s: &str| s.chars().any(char::is_control);
+        if title.is_empty() || title.chars().count() > TITLE_CHARS || bad(title) || tags.len() > MAX_TAGS {
+            return Err(VaultError::Invalid);
+        }
+        if tags.iter().any(|t| t.trim().is_empty() || t.chars().count() > TAG_CHARS || bad(t)) || body.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r')) {
+            return Err(VaultError::Invalid);
+        }
+        if looks_secret(title) || tags.iter().any(|t| looks_secret(t)) || looks_secret(body) {
+            return Err(VaultError::SecretDetected);
+        }
+        let key = fold(title);
+        if index.notes.values().any(|e| Some(e.summary.id.as_str()) != skip && fold(&e.summary.title) == key) {
+            return Err(VaultError::DuplicateTitle);
+        }
+        let old = skip.and_then(|id| index.notes.get(id)).map_or(0, |e| e.summary.size);
+        if size > self.limits.note || index.total - old + size > self.limits.total || (skip.is_none() && index.notes.len() >= self.limits.files) {
+            return Err(VaultError::TooBig);
+        }
+        Ok(())
+    }
+
+    /// A new note in `folder` (made if missing). No bot can see it until the owner adds a rule.
+    pub fn create(&self, folder: &str, title: &str, tags: &[String], body: &str) -> Result<Summary, VaultError> {
+        let parts = folder_parts(folder)?;
+        let (mut index, _lock) = self.hold()?;
+        let (title, text) = (title.trim(), compose(title.trim(), tags, body));
+        self.check(&index, None, title, tags, body, text.len() as u64)?;
+        let id = format!("n_{}", crate::workspace::approvals::nonce().ok_or(VaultError::Io)?);
+        let dir = dirs_at(&self.root, &parts, true).map_err(|_| VaultError::Unsafe)?;
+        write_at(&dir, &format!("{id}.md"), text.as_bytes()).map_err(|_| VaultError::Io)?;
+        let e = entry(&id, parts, text.as_bytes()).ok_or(VaultError::Io)?;
+        let summary = e.summary.clone();
+        index.total += summary.size;
+        index.notes.insert(id, e);
+        Ok(summary)
+    }
+
+    /// Replaces a note's title, tags and text; `base_rev` must be the `rev` it was read at
+    pub fn update(&self, id: &str, base_rev: &str, title: &str, tags: &[String], body: &str) -> Result<Summary, VaultError> {
+        let (mut index, _lock) = self.hold()?;
+        let old = index.notes.get(id).ok_or(VaultError::NotFound)?;
+        if self.read(old)?.1 != base_rev {
+            return Err(VaultError::Conflict);
+        }
+        let (dirs, old_size) = (old.dirs.clone(), old.summary.size);
+        let (title, text) = (title.trim(), compose(title.trim(), tags, body));
+        self.check(&index, Some(id), title, tags, body, text.len() as u64)?;
+        let dir = dirs_at(&self.root, &dirs, false).map_err(|_| VaultError::Unsafe)?;
+        write_at(&dir, &format!("{id}.md"), text.as_bytes()).map_err(|_| VaultError::Io)?;
+        let e = entry(id, dirs, text.as_bytes()).ok_or(VaultError::Io)?;
+        let summary = e.summary.clone();
+        index.total = index.total - old_size + summary.size;
+        index.notes.insert(id.to_owned(), e);
+        Ok(summary)
+    }
+
+    fn sees(access: &Access, bot: &Bot, e: &Entry) -> bool {
+        access.visible(bot, &NoteRef { id: &e.summary.id, folder: &e.summary.folder })
+    }
+
+    /// The owner's own list: every note
+    pub fn owner_list(&self) -> Vec<Summary> {
+        let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        let mut all: Vec<Summary> = index.notes.values().map(|e| e.summary.clone()).collect();
+        all.sort_by(|a, b| a.folder.cmp(&b.folder).then(fold(&a.title).cmp(&fold(&b.title))).then(a.id.cmp(&b.id)));
+        all
+    }
+
+    pub fn owner_get(&self, id: &str) -> Result<Note, VaultError> {
+        let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        self.note(index.notes.get(id).ok_or(VaultError::NotFound)?)
+    }
+
+    /// The notes `bot` may see. A bot that may see none gets an empty list.
+    pub fn list(&self, access: &Access, bot: &Bot) -> Vec<Summary> {
+        let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        let mut all: Vec<Summary> = index.notes.values().filter(|e| Self::sees(access, bot, e)).map(|e| e.summary.clone()).collect();
+        all.sort_by(|a, b| a.folder.cmp(&b.folder).then(fold(&a.title).cmp(&fold(&b.title))).then(a.id.cmp(&b.id)));
+        all
+    }
+
+    /// One note, if `bot` may see it. A note it may not see is `NotFound`, like one that does not exist.
+    pub fn get(&self, access: &Access, bot: &Bot, id: &str) -> Result<Note, VaultError> {
+        let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        let e = index.notes.get(id).filter(|e| Self::sees(access, bot, e)).ok_or(VaultError::NotFound)?;
+        self.note(e)
+    }
+
+    /// `[[title]]` among the notes `bot` may see, by title (never by a path on disk). Two notes with the title is
+    /// `Ambiguous` and neither is followed. A note it may not see is not counted, so a hidden twin cannot be detected.
+    pub fn resolve_link(&self, access: &Access, bot: &Bot, text: &str) -> Link {
+        let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        Self::resolve(&index, access, bot, &fold(text))
+    }
+
+    fn resolve(index: &Index, access: &Access, bot: &Bot, key: &str) -> Link {
+        let mut hits = index.notes.values().filter(|e| Self::sees(access, bot, e) && fold(&e.summary.title) == key);
+        match (hits.next(), hits.next()) {
+            (Some(e), None) => Link::Found(e.summary.id.clone()),
+            (Some(_), Some(_)) => Link::Ambiguous,
+            _ => Link::Missing,
+        }
+    }
+
+    /// The notes `bot` may see that link to `id`; nothing if it may not see `id` itself. Computed after `visible()`:
+    /// a note it may not see never counts, and its name and number never show.
+    pub fn backlinks(&self, access: &Access, bot: &Bot, id: &str) -> Vec<Summary> {
+        let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(target) = index.notes.get(id).filter(|e| Self::sees(access, bot, e)) else { return vec![] };
+        let key = fold(&target.summary.title);
+        if Self::resolve(&index, access, bot, &key) != Link::Found(id.to_owned()) {
+            return vec![];
+        }
+        let mut out: Vec<Summary> = index.notes.values().filter(|e| e.summary.id != id && Self::sees(access, bot, e) && e.links.contains(&key)).map(|e| e.summary.clone()).collect();
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests;

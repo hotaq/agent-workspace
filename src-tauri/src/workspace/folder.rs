@@ -407,6 +407,8 @@ mod tests {
             ("home/Library", FolderRefusal::HomeSystem),
             ("home/Applications", FolderRefusal::HomeSystem),
             ("app/data", FolderRefusal::AppData),
+            ("app/data/notes", FolderRefusal::AppData), // S18 B3: the vault, `access.json`, `transcripts`
+            ("app/data/transcripts", FolderRefusal::AppData),
             ("chat-store/chats", FolderRefusal::AppData),
             ("tmp", FolderRefusal::Temporary),
             ("env-temp", FolderRefusal::Temporary),

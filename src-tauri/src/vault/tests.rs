@@ -1,0 +1,460 @@
+use super::access::{Access, Bot, Kind, Mode, Rule};
+use super::*;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::PathBuf;
+
+/// An app data folder for one test, removed on drop
+struct Data(PathBuf);
+impl Data {
+    fn new() -> Self {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("s18-vault-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        Self(fs::canonicalize(p).unwrap())
+    }
+    fn vault(&self) -> Vault {
+        Vault::open(&self.0, None).unwrap()
+    }
+    fn notes(&self) -> PathBuf {
+        self.0.join("notes")
+    }
+}
+impl Drop for Data {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+const BOT: Bot = Bot { agent: "a1", engine: "codex", chat: None };
+
+fn rule(agent: &str, kind: Kind, target: &str) -> Rule {
+    Rule { subject: format!("agent:{agent}"), kind, target: target.into(), mode: Mode::Read }
+}
+
+fn access(rules: Vec<Rule>) -> Access {
+    Access { rules, ..Access::default() }
+}
+
+fn new(v: &Vault, folder: &str, title: &str, body: &str) -> Summary {
+    v.create(folder, title, &[], body).unwrap()
+}
+
+/// A note file written by hand, as an import or another program would
+fn put(dir: &Path, id: &str, text: &str) -> PathBuf {
+    fs::create_dir_all(dir).unwrap();
+    let file = dir.join(format!("{id}.md"));
+    fs::write(&file, text).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    file
+}
+
+const ID_A: &str = "n_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const ID_B: &str = "n_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+fn doc(title: &str, extra: &str, body: &str) -> String {
+    format!("---\ntitle: \"{title}\"\n{extra}---\n{body}")
+}
+
+fn ids(list: &[Summary]) -> Vec<&str> {
+    list.iter().map(|s| s.id.as_str()).collect()
+}
+
+#[test]
+fn a_new_note_is_seen_by_no_bot() {
+    let d = Data::new();
+    let v = d.vault();
+    let a = new(&v, "area3", "Plan", "text [[Other]]");
+    assert!(a.id.starts_with("n_") && a.id.len() == 34);
+    let none = Access::default();
+    assert!(v.list(&none, &BOT).is_empty());
+    assert_eq!(v.get(&none, &BOT, &a.id), Err(VaultError::NotFound));
+    assert_eq!(v.resolve_link(&none, &BOT, "Plan"), Link::Missing);
+    assert!(v.backlinks(&none, &BOT, &a.id).is_empty());
+    // the owner sees it, and it reads back as written
+    assert_eq!(ids(&v.owner_list()), [a.id.as_str()]);
+    let n = v.owner_get(&a.id).unwrap();
+    assert_eq!((n.summary.title.as_str(), n.body.as_str(), n.summary.folder.as_str()), ("Plan", "text [[Other]]", "area3"));
+    // and still after the app starts again
+    assert_eq!(ids(&d.vault().owner_list()), [a.id.as_str()]);
+}
+
+#[test]
+fn each_rule_kind_grants_only_what_it_names() {
+    let d = Data::new();
+    let v = d.vault();
+    let top = new(&v, "", "Top", "");
+    let a = new(&v, "area3", "In area", "");
+    let sub = new(&v, "area3/sub", "In sub", "");
+    let near = new(&v, "area3x", "Near", "");
+    let seen = |acc: &Access, bot: &Bot| {
+        let mut l: Vec<String> = v.list(acc, bot).into_iter().map(|s| s.title).collect();
+        l.sort();
+        l
+    };
+    assert_eq!(seen(&access(vec![rule("a1", Kind::Note, &top.id)]), &BOT), ["Top"]);
+    assert_eq!(seen(&access(vec![rule("a1", Kind::Folder, "area3/")]), &BOT), ["In area", "In sub"]);
+    assert_eq!(seen(&access(vec![rule("a1", Kind::Folder, "area3/sub")]), &BOT), ["In sub"]);
+    // no folder name matches nothing, and a rule for another agent grants nothing
+    for target in ["", "/", "//"] {
+        assert!(seen(&access(vec![rule("a1", Kind::Folder, target)]), &BOT).is_empty(), "{target:?}");
+    }
+    let other = access(vec![rule("a2", Kind::Folder, "area3")]);
+    assert!(seen(&other, &BOT).is_empty());
+    assert_eq!(seen(&other, &Bot { agent: "a2", ..BOT }), ["In area", "In sub"]);
+    // a label comes from `labels`, and an unset label or a work folder rule grants nothing
+    let mut labelled = access(vec![rule("a1", Kind::Label, "infra")]);
+    assert!(seen(&labelled, &BOT).is_empty());
+    labelled.labels.insert(near.id.clone(), vec!["infra".into()]);
+    assert_eq!(seen(&labelled, &BOT), ["Near"]);
+    assert!(seen(&access(vec![rule("a1", Kind::WorkFolder, "/tmp/proj")]), &BOT).is_empty());
+    let _ = (a, sub);
+}
+
+#[test]
+fn nothing_in_a_note_file_grants_rights() {
+    let d = Data::new();
+    let v = d.vault();
+    // a hand-made file claims a label, another note's id and an `access` line
+    let extra = format!("tags: [infra]\nid: {ID_B}\naccess: all\nagent: a1\n");
+    put(&d.notes(), ID_A, &doc("Claimed", &extra, "body"));
+    v.reindex().unwrap();
+    let by_label = access(vec![rule("a1", Kind::Label, "infra")]);
+    assert!(v.list(&by_label, &BOT).is_empty(), "a `tags:` line is not an owner label");
+    // a rule for the id it copied does not reach this file: the file name is the id
+    let by_copied_id = access(vec![rule("a1", Kind::Note, ID_B)]);
+    assert!(v.list(&by_copied_id, &BOT).is_empty());
+    assert_eq!(ids(&v.list(&access(vec![rule("a1", Kind::Note, ID_A)]), &BOT)), [ID_A]);
+    // names that are not an id the app issues are not notes at all
+    put(&d.notes(), "plain-name", &doc("Plain", "", ""));
+    put(&d.notes(), "n_XYZ", &doc("Short", "", ""));
+    v.reindex().unwrap();
+    assert_eq!(v.owner_list().len(), 1);
+}
+
+#[test]
+fn the_engine_ceiling_and_the_chat_only_narrow() {
+    let d = Data::new();
+    let v = d.vault();
+    let n = new(&v, "", "N", "");
+    let m = new(&v, "", "M", "");
+    let mut acc = access(vec![rule("a1", Kind::Folder, "")]); // matches nothing
+    acc.rules = vec![rule("a1", Kind::Note, &n.id), rule("a1", Kind::Note, &m.id)];
+    assert_eq!(v.list(&acc, &BOT).len(), 2);
+    // B11: a ceiling of ["claude"] keeps `codex` out, and an empty ceiling keeps every engine out
+    acc.engines.insert(n.id.clone(), vec!["claude".into()]);
+    acc.engines.insert(m.id.clone(), vec![]);
+    assert!(v.list(&acc, &BOT).is_empty());
+    assert_eq!(ids(&v.list(&acc, &Bot { engine: "claude", ..BOT })), [n.id.as_str()]);
+    acc.engines.clear();
+    // a chat's list narrows; a chat that lists a note nobody granted gets nothing for it
+    let other = new(&v, "", "Ungranted", "");
+    acc.chat_narrow.insert("c1".into(), vec![n.id.clone(), other.id.clone()]);
+    let chat = Bot { chat: Some("c1"), ..BOT };
+    assert_eq!(ids(&v.list(&acc, &chat)), [n.id.as_str()]);
+    assert_eq!(v.list(&acc, &Bot { chat: Some("c2"), ..BOT }).len(), 2, "a chat with no entry is not narrowed");
+    acc.chat_narrow.insert("c1".into(), vec![]);
+    assert!(v.list(&acc, &chat).is_empty());
+}
+
+#[test]
+fn links_and_backlinks_never_show_a_note_the_bot_cannot_see() {
+    let d = Data::new();
+    let v = d.vault();
+    let seen = new(&v, "", "Seen", "points to [[Hidden]] and [[hidden#part]]");
+    let hidden = new(&v, "", "Hidden", "points to [[Seen|the seen one]]");
+    let acc = access(vec![rule("a1", Kind::Note, &seen.id)]);
+    assert_eq!(v.resolve_link(&acc, &BOT, "Hidden"), Link::Missing);
+    assert_eq!(v.resolve_link(&acc, &BOT, "  seen "), Link::Found(seen.id.clone()));
+    assert!(v.backlinks(&acc, &BOT, &seen.id).is_empty(), "the hidden note links to it, but is not counted");
+    assert!(v.backlinks(&acc, &BOT, &hidden.id).is_empty(), "the target itself is not visible");
+    assert_eq!(v.get(&acc, &BOT, &hidden.id), Err(VaultError::NotFound));
+    // once both are granted the link and the backlink show
+    let both = access(vec![rule("a1", Kind::Note, &seen.id), rule("a1", Kind::Note, &hidden.id)]);
+    assert_eq!(ids(&v.backlinks(&both, &BOT, &seen.id)), [hidden.id.as_str()]);
+    assert_eq!(ids(&v.backlinks(&both, &BOT, &hidden.id)), [seen.id.as_str()]);
+    // the answer for "no such note" and "not allowed" is the same one
+    assert_eq!(v.get(&acc, &BOT, &hidden.id), v.get(&acc, &BOT, ID_B));
+}
+
+#[test]
+fn a_title_on_two_notes_is_ambiguous_and_a_hidden_twin_is_not_counted() {
+    let d = Data::new();
+    let v = d.vault();
+    put(&d.notes(), ID_A, &doc("Same", "", "[[Same]]"));
+    put(&d.notes().join("x"), ID_B, &doc("same", "", ""));
+    v.reindex().unwrap();
+    let both = access(vec![rule("a1", Kind::Note, ID_A), rule("a1", Kind::Note, ID_B)]);
+    assert_eq!(v.resolve_link(&both, &BOT, "SAME"), Link::Ambiguous);
+    assert!(v.backlinks(&both, &BOT, ID_A).is_empty(), "an ambiguous title is not followed");
+    // with one twin hidden the bot cannot tell there is a second note
+    let one = access(vec![rule("a1", Kind::Note, ID_A)]);
+    assert_eq!(v.resolve_link(&one, &BOT, "same"), Link::Found(ID_A.into()));
+}
+
+#[test]
+fn titles_differing_in_case_or_normalization_are_duplicates() {
+    let d = Data::new();
+    let v = d.vault();
+    new(&v, "", "Caf\u{e9}", "");
+    for t in ["caf\u{e9}", "Cafe\u{301}", " CAFE\u{301} "] {
+        assert_eq!(v.create("", t, &[], "").unwrap_err(), VaultError::DuplicateTitle, "{t:?}");
+    }
+    assert!(v.create("", "Cafe", &[], "").is_ok());
+    // a title can be changed to itself, but not to another note's
+    let b = new(&v, "", "B", "");
+    assert_eq!(v.update(&b.id, &b.rev, "caf\u{e9}", &[], "").unwrap_err(), VaultError::DuplicateTitle);
+    assert!(v.update(&b.id, &b.rev, "b", &[], "again").is_ok());
+}
+
+#[test]
+fn a_folder_name_in_nfc_and_nfd_is_one_folder_for_a_rule() {
+    let d = Data::new();
+    let v = d.vault();
+    let n = new(&v, "Caf\u{e9}/sub", "N", "");
+    assert_eq!(n.folder, "Caf\u{e9}/sub");
+    assert_eq!(ids(&v.list(&access(vec![rule("a1", Kind::Folder, "Cafe\u{301}")]), &BOT)), [n.id.as_str()]);
+}
+
+#[test]
+fn links_and_odd_files_are_skipped_and_nothing_blocks() {
+    let d = Data::new();
+    let v = d.vault();
+    let ok = new(&v, "real", "Real", "");
+    let elsewhere = Data::new();
+    put(&elsewhere.0, ID_A, &doc("Outside", "", ""));
+    fs::create_dir_all(elsewhere.0.join("dir")).unwrap();
+    put(&elsewhere.0.join("dir"), ID_B, &doc("Outside dir", "", ""));
+    symlink(elsewhere.0.join("dir"), d.notes().join("linked-dir")).unwrap();
+    symlink(elsewhere.0.join(format!("{ID_A}.md")), d.notes().join(format!("{ID_A}.md"))).unwrap();
+    // a hard link: both names have two links, and neither is trusted
+    let twin = put(&d.notes().join("real"), "n_cccccccccccccccccccccccccccccccc", &doc("Twin", "", ""));
+    fs::hard_link(&twin, d.notes().join("n_dddddddddddddddddddddddddddddddd.md")).unwrap();
+    // a FIFO with a note's name must not hang the walk
+    let fifo = d.notes().join("n_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.md");
+    let c = CString::new(fifo.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    // hidden folders and non-markdown files
+    put(&d.notes().join(".hidden"), ID_B, &doc("Hidden folder", "", ""));
+    fs::write(d.notes().join("n_ffffffffffffffffffffffffffffffff.txt"), doc("Text", "", "")).unwrap();
+    v.reindex().unwrap();
+    assert_eq!(ids(&v.owner_list()), [ok.id.as_str()]);
+    // a file swapped for a link after it was indexed is not read through the link
+    let path = d.notes().join("real").join(format!("{}.md", ok.id));
+    fs::remove_file(&path).unwrap();
+    symlink(elsewhere.0.join(format!("{ID_A}.md")), &path).unwrap();
+    assert_eq!(v.owner_get(&ok.id), Err(VaultError::NotFound));
+    // a folder swapped for a link is not entered
+    fs::remove_file(&path).unwrap();
+    fs::rename(d.notes().join("real"), d.notes().join("moved")).unwrap();
+    symlink(d.notes().join("moved"), d.notes().join("real")).unwrap();
+    assert_eq!(v.owner_get(&ok.id), Err(VaultError::NotFound));
+}
+
+#[test]
+fn a_file_of_another_mode_or_two_files_with_one_id_are_not_trusted() {
+    let d = Data::new();
+    let v = d.vault();
+    put(&d.notes().join("one"), ID_A, &doc("First", "", ""));
+    put(&d.notes().join("two"), ID_A, &doc("Second", "", ""));
+    put(&d.notes(), ID_B, &doc("Fine", "", ""));
+    v.reindex().unwrap();
+    assert_eq!(ids(&v.owner_list()), [ID_B], "an id on two files drops both");
+    // not a note: no title, no closing line, not valid text
+    put(&d.notes(), "n_11111111111111111111111111111111", "no front matter");
+    put(&d.notes(), "n_22222222222222222222222222222222", "---\ntitle: \"Open\"\nno end");
+    put(&d.notes(), "n_33333333333333333333333333333333", "---\ntags: [a]\n---\nno title");
+    fs::write(d.notes().join("n_44444444444444444444444444444444.md"), [0xff, 0xfe]).unwrap();
+    v.reindex().unwrap();
+    assert_eq!(v.owner_list().len(), 1);
+}
+
+#[test]
+fn the_caps_hold_on_write_and_on_read() {
+    let d = Data::new();
+    let v = d.vault().with_limits(300, 1000, 3);
+    let big = "x".repeat(300);
+    assert_eq!(v.create("", "Big", &[], &big).unwrap_err(), VaultError::TooBig);
+    new(&v, "", "One", &"y".repeat(100));
+    new(&v, "a", "Two", "");
+    new(&v, "b", "Three", "");
+    assert_eq!(v.create("", "Four", &[], "").unwrap_err(), VaultError::TooBig, "files");
+    // the total: each note is about 160 bytes
+    let w = Data::new();
+    let v2 = w.vault().with_limits(300, 400, 100);
+    let body = "z".repeat(120);
+    v2.create("", "A", &[], &body).unwrap();
+    v2.create("", "B", &[], &body).unwrap();
+    assert_eq!(v2.create("", "C", &[], &body).unwrap_err(), VaultError::TooBig, "total");
+    // an update that grows a note past a cap is refused, one that shrinks it is not
+    let a = &v2.owner_list()[0];
+    assert_eq!(v2.update(&a.id, &a.rev, &a.title, &[], &"q".repeat(250)).unwrap_err(), VaultError::TooBig);
+    assert!(v2.update(&a.id, &a.rev, &a.title, &[], "").is_ok());
+    // on read: a file over the note cap is skipped, and a vault over its caps says it was cut
+    let r = Data::new();
+    let rv = r.vault().with_limits(300, 10_000, 100);
+    put(&r.notes(), ID_A, &doc("Huge", "", &"h".repeat(5000)));
+    put(&r.notes(), ID_B, &doc("Small", "", ""));
+    rv.reindex().unwrap();
+    assert_eq!(ids(&rv.owner_list()), [ID_B]);
+    let many = Data::new();
+    let mv = many.vault().with_limits(300, 10_000, 3);
+    for i in 0..5 {
+        put(&many.notes(), &format!("n_{i:032x}"), &doc(&format!("T{i}"), "", ""));
+    }
+    mv.reindex().unwrap();
+    assert_eq!((mv.owner_list().len(), mv.truncated()), (3, true));
+    let bytes = many.vault().with_limits(300, 100, 100);
+    bytes.reindex().unwrap();
+    assert!(bytes.truncated() && bytes.owner_list().len() < 5);
+    // the real caps are the ones the spec names
+    assert_eq!((NOTE_BYTES, VAULT_BYTES, MAX_FILES), (128 * 1024, 32 * 1024 * 1024, 10_000));
+    assert_eq!(d.vault().create("", "Real big", &[], &"x".repeat(129 * 1024)).unwrap_err(), VaultError::TooBig);
+}
+
+#[test]
+fn a_secret_is_refused_and_never_echoed() {
+    let d = Data::new();
+    let v = d.vault();
+    let key = "sk-proj-Abc123Def456Ghi789Jkl012Mno345";
+    for (title, tags, body) in [(key, vec![], ""), ("T", vec!["password=hunter2abcd".to_string()], ""), ("T", vec![], &format!("see {key}")[..]), ("T", vec![], "-----BEGIN PRIVATE KEY-----\nabc")] {
+        let e = v.create("", title, &tags, body).unwrap_err();
+        assert_eq!(e, VaultError::SecretDetected);
+        assert!(!e.to_string().contains("sk-"));
+    }
+    let a = new(&v, "", "Fine", "");
+    assert_eq!(v.update(&a.id, &a.rev, "Fine", &[], &format!("token: {key}")).unwrap_err(), VaultError::SecretDetected);
+    assert_eq!(v.owner_list().len(), 1);
+    // nothing was written for the refused ones
+    assert_eq!(fs::read_dir(d.notes()).unwrap().filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().ends_with(".md")).count(), 1);
+}
+
+#[test]
+fn bad_text_and_folders_are_refused() {
+    let d = Data::new();
+    let v = d.vault();
+    let long = "t".repeat(201);
+    for title in ["", "   ", "two\nlines", "esc\u{1b}[31m", long.as_str()] {
+        assert_eq!(v.create("", title, &[], "").unwrap_err(), VaultError::Invalid, "{title:?}");
+    }
+    assert_eq!(v.create("", "T", &["a\nb".into()], "").unwrap_err(), VaultError::Invalid);
+    assert_eq!(v.create("", "T", &[" ".into()], "").unwrap_err(), VaultError::Invalid);
+    assert_eq!(v.create("", "T", &vec!["a".to_string(); 33], "").unwrap_err(), VaultError::Invalid);
+    assert_eq!(v.create("", "T", &["t".repeat(41)], "").unwrap_err(), VaultError::Invalid);
+    assert_eq!(v.create("", "T", &[], "bell\u{7}").unwrap_err(), VaultError::Invalid);
+    for folder in ["..", "a/../b", "/abs", "a//b", ".hidden", "a/.git", "a:b", "a\\b", "x\ny", &"d/".repeat(9)] {
+        assert_eq!(v.create(folder, "T", &[], "").unwrap_err(), VaultError::Invalid, "{folder:?}");
+    }
+    // nothing was made on disk for any of them
+    assert_eq!(fs::read_dir(d.notes()).unwrap().filter_map(Result::ok).filter(|e| e.file_name() != ".lock").count(), 0);
+    // a title with quotes and a colon, tags and a front-matter-like body round-trip exactly
+    let tags = vec!["a b".to_string(), "c,d".to_string(), "\"q\"".to_string()];
+    let n = v.create("", "He said: \"hi\" # not a heading", &tags, "---\ntitle: other\n---\n[[x]]").unwrap();
+    let back = d.vault().owner_get(&n.id).unwrap();
+    assert_eq!((back.summary.title.as_str(), &back.summary.tags, back.body.as_str()), ("He said: \"hi\" # not a heading", &tags, "---\ntitle: other\n---\n[[x]]"));
+}
+
+#[test]
+fn an_update_needs_the_current_rev_and_writes_a_whole_file() {
+    let d = Data::new();
+    let v = d.vault();
+    let a = new(&v, "f", "A", "one");
+    let b = v.update(&a.id, &a.rev, "A", &["t".into()], "two").unwrap();
+    assert_ne!(a.rev, b.rev);
+    assert_eq!(v.update(&a.id, &a.rev, "A", &[], "stale").unwrap_err(), VaultError::Conflict);
+    assert_eq!(v.update(ID_B, &b.rev, "A", &[], "").unwrap_err(), VaultError::NotFound);
+    assert_eq!(v.owner_get(&a.id).unwrap().body, "two");
+    // a change made outside the app is seen as a conflict, and by the next index
+    fs::write(d.notes().join("f").join(format!("{}.md", a.id)), doc("Outside", "", "edited")).unwrap();
+    assert_eq!(v.update(&a.id, &b.rev, "A", &[], "mine").unwrap_err(), VaultError::Conflict);
+    v.reindex().unwrap();
+    assert_eq!(v.owner_list()[0].title, "Outside");
+    // no temp file is left, and the file is 0600 in a 0700 folder
+    let files: Vec<_> = fs::read_dir(d.notes().join("f")).unwrap().filter_map(Result::ok).collect();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(fs::metadata(d.notes().join("f")).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(fs::metadata(d.notes()).unwrap().permissions().mode() & 0o777, 0o700);
+}
+
+#[test]
+fn the_vault_stays_inside_the_app_data() {
+    let d = Data::new();
+    let out = Data::new();
+    for root in [out.0.join("notes"), d.0.clone(), d.0.join("../elsewhere"), d.0.join("a/../../x"), PathBuf::from("/tmp/notes"), PathBuf::from("notes")] {
+        assert_eq!(Vault::open(&d.0, Some(&root)).err(), Some(VaultError::Unsafe), "{root:?}");
+    }
+    assert!(Vault::open(&d.0, Some(&d.0.join("my/notes"))).is_ok());
+    assert!(d.0.join("my/notes").is_dir());
+    // a link as the vault folder, a folder others can open, and a link on the way are refused
+    let l = Data::new();
+    symlink(&out.0, l.0.join("notes")).unwrap();
+    assert_eq!(Vault::open(&l.0, None).err(), Some(VaultError::Unsafe));
+    let m = Data::new();
+    fs::create_dir(m.0.join("notes")).unwrap();
+    fs::set_permissions(m.0.join("notes"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(Vault::open(&m.0, None).err(), Some(VaultError::Unsafe));
+    let k = Data::new();
+    symlink(&out.0, k.0.join("my")).unwrap();
+    assert_eq!(Vault::open(&k.0, Some(&k.0.join("my/notes"))).err(), Some(VaultError::Unsafe));
+    assert!(!out.0.join("notes").exists());
+}
+
+#[test]
+fn access_json_is_read_only_when_it_is_exactly_ours() {
+    let d = Data::new();
+    assert_eq!(Access::load(&d.0), Ok(Access::default()), "no file: nobody sees anything");
+    let mut a = access(vec![rule("a1", Kind::Folder, "area3")]);
+    a.labels.insert(ID_A.into(), vec!["infra".into()]);
+    a.engines.insert(ID_A.into(), vec!["codex".into()]);
+    a.chat_narrow.insert("c1".into(), vec![ID_A.into()]);
+    a.save(&d.0).unwrap();
+    let file = d.0.join("access.json");
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(Access::load(&d.0), Ok(a.clone()));
+    let text = fs::read_to_string(&file).unwrap();
+    let write = |t: &str, mode: u32| {
+        fs::remove_file(&file).ok();
+        fs::write(&file, t).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for (what, t, mode) in [
+        ("group readable", text.clone(), 0o640),
+        ("world writable", text.clone(), 0o666),
+        ("unknown field", text.replace("\"rules\"", "\"extra\": 1, \"rules\""), 0o600),
+        ("version", text.replace("\"version\": 1", "\"version\": 2"), 0o600),
+        ("write mode", text.replace("\"read\"", "\"write\""), 0o600),
+        ("subject", text.replace("agent:a1", "a1"), 0o600),
+        ("empty agent", text.replace("agent:a1", "agent:"), 0o600),
+        ("not json", "nope".into(), 0o600),
+        ("too big", " ".repeat((1 << 20) + 1), 0o600),
+    ] {
+        write(&t, mode);
+        assert_eq!(Access::load(&d.0), Err(VaultError::Unsafe), "{what}");
+    }
+    // a link, and a second hard link
+    fs::remove_file(&file).unwrap();
+    write(&text, 0o600);
+    fs::hard_link(&file, d.0.join("copy.json")).unwrap();
+    assert_eq!(Access::load(&d.0), Err(VaultError::Unsafe), "hard link");
+    fs::remove_file(d.0.join("copy.json")).unwrap();
+    fs::rename(&file, d.0.join("real.json")).unwrap();
+    symlink(d.0.join("real.json"), &file).unwrap();
+    assert_eq!(Access::load(&d.0), Err(VaultError::Unsafe), "symlink");
+    // saving again replaces it whole
+    fs::remove_file(&file).unwrap();
+    a.rules.clear();
+    a.save(&d.0).unwrap();
+    a.save(&d.0).unwrap();
+    assert_eq!(Access::load(&d.0), Ok(a));
+}
+
+#[test]
+fn a_fifo_as_access_json_is_refused_and_does_not_block() {
+    let d = Data::new();
+    let c = CString::new(d.0.join("access.json").to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    assert_eq!(Access::load(&d.0), Err(VaultError::Unsafe));
+}

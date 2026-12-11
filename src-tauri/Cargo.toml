@@ -14,6 +14,7 @@ serde = { version = "1", features = ["derive"] } # already in the tree through t
 tauri-plugin-opener = "=2.7.3" # S6: opens http, https and mailto links in the browser (owner approved; scope in capabilities/main.json)
 tauri-plugin-dialog = "=2.9.0" # S10: the native folder dialog for "Choose folder…", from Rust only (owner approved; no capability)
 sha2 = "0.11" # S11: memory file names from a folder's real path; already in the tree (Cargo.lock), no new download
+unicode-normalization = "0.1" # S18 L1: NFC for note names and titles (Security B7); needs tinyvec, already in Cargo.lock
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] } # mock runtime for command tests (no extra crates)

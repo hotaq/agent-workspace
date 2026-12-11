@@ -113,9 +113,9 @@ export const NoteMenu = ({ onDelete, onUnshare }: { onDelete: () => void; onUnsh
   </div>
 );
 
-/** After Delete: the note's text is kept until the page closes, so Undo puts it back */
-export const NoteDeleted = ({ title, onUndo }: { title: string; onUndo?: () => void }) => (
-  <p className="note-gone" role="status">{N.deleted(title)}{onUndo && <button type="button" className="act quiet" onClick={onUndo}>{N.undo}</button>}</p>
+/** After Delete: the note's text is kept until the page closes, so Undo puts it back; Back (narrow window) returns to the list */
+export const NoteDeleted = ({ title, onUndo, onBack }: { title: string; onUndo?: () => void; onBack?: () => void }) => (
+  <p className="note-gone" role="status"><Back onBack={onBack} />{N.deleted(title)}{onUndo && <button type="button" className="act quiet" onClick={onUndo}>{N.undo}</button>}</p>
 );
 
 /** A shared note: which bots read it and how; the rest in one dim chip */
@@ -194,12 +194,13 @@ export const NoteEditor = ({ folder, folders, title, text, size, error, saving, 
       </>}
       <input className="ed-title" value={title} placeholder={N.titleField} aria-label={N.titleField} aria-invalid={onTitleField || undefined}
         aria-describedby={onTitleField ? `${id}e` : undefined} onChange={(e) => onTitle(e.target.value)} />
+      {onTitleField && <p className="field-err" id={`${id}e`} role="alert">{say(error)}</p>}
       <div className="edw">
         <textarea className="ed" value={text} aria-label={N.textField} aria-invalid={onTextField || undefined}
           aria-describedby={onTextField ? `${id}e` : undefined} onChange={(e) => onText(e.target.value)} />
         {picker}
       </div>
-      {error && (onTitleField || onTextField
+      {error && !onTitleField && (onTextField
         ? <p className="field-err" id={`${id}e`} role="alert">{say(error)}</p>
         : <div className="note-banner bad" role="alert">
             <p><b>{N.couldntSave}</b> {say(error)} {N.kept}</p>

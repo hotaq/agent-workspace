@@ -497,7 +497,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
       />
     );
   } else if (view.t === "deleted") {
-    detail = <NoteDeleted title={view.note.title} onUndo={() => void undo(false)} />;
+    detail = <NoteDeleted title={view.note.title} onUndo={() => void undo(false)} onBack={toList} />;
   } else if (view.t === "note" && current) {
     const item = open ?? current;
     detail = (

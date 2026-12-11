@@ -222,7 +222,7 @@ impl Vault {
     /// A note already sent and unchanged is left out. At most [`TURN_BYTES`], and nothing past [`SESSION_BYTES`] in all.
     /// An empty `text` means there is nothing to send.
     pub fn context(&self, access: &Access, bot: &Bot, query: &str, pinned: &[String], seen: &Seen) -> Built {
-        self.refresh();
+        self.refresh_lately();
         if !self.ready() {
             return Built::default();
         }

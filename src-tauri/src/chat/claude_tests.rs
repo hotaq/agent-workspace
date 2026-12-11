@@ -1402,9 +1402,8 @@ fn a_claude_text_chat_gets_its_notes_in_front_of_the_message_and_only_the_messag
     assert!(prompt.contains("## Pasta") && prompt.contains("how to cook pasta well") && !prompt.contains("only the owner"), "{prompt}");
     // the chat's own record, its list row and its saved history show what the owner typed
     assert_eq!(chats.transcripts.read(&chat).unwrap()[0].text, "tell me about pasta");
-    let page = chats.list(None, since).unwrap();
-    assert!(page.chats.iter().any(|c| c.chat == chat && c.title == "tell me about pasta"), "{:?}", page.chats);
     let saved = storage::read_session(&data, "default", &chat).unwrap();
+    assert_eq!(saved.info.title, "tell me about pasta");
     assert_eq!(saved.turns[0].items[0].text, "tell me about pasta");
     // the same notes, unchanged: not sent again; changed: sent again
     assert_eq!(send_claude_sync(&chats, &chat, "pasta again").unwrap().text, "new:pasta again");

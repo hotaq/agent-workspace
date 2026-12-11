@@ -163,7 +163,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
       .sort(([a], [b]) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b)))
       .map(([f, ns]): [string, Summary[]] => [f === "" ? N.unsorted : f, [...ns].sort((a, b) => a.title.localeCompare(b.title))]);
   }, [notes]);
-  const folders = useMemo(() => [...new Set(notes.map((n) => n.folder).filter(Boolean))].sort(), [notes]);
+  const folders = useMemo(() => [...new Set(notes.map((n) => n.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [notes]);
 
   const levelsOf = (folder: string): Record<string, Level> =>
     Object.fromEntries((access?.rules ?? []).filter((r) => r.kind === "folder" && r.target === folder).map((r) => [r.agent, r.level]));

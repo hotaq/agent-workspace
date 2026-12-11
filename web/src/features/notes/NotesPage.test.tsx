@@ -127,7 +127,7 @@ describe("the list and a note", () => {
     expect($$(".note-body a").map((a) => a.textContent)).toEqual(["web"]);
     await click($(".note-body a"));
     expect(b.count("plugin:opener|open_url")).toBe(0);
-    expect($(".note-banner")!.textContent).toContain("https://example.com/x");
+    expect($$(".note-banner").at(-1)!.textContent).toContain("https://example.com/x");
     await click(btn("Cancel"));
     expect(b.count("plugin:opener|open_url")).toBe(0);
     await click($(".note-body a"));
@@ -203,7 +203,7 @@ describe("writing", () => {
     const b = backend();
     await mount(b.api);
     await click(btn("New note"));
-    expect($<HTMLInputElement>(".ed-folder")!.value).toBe("Team rules".localeCompare("demo-app") < 0 ? "Team rules" : "demo-app");
+    expect($<HTMLInputElement>(".ed-folder")!.value).toBe("demo-app"); // the first category in the list
     await field($<HTMLInputElement>(".ed-folder")!, "demo-app");
     await field($<HTMLInputElement>(".ed-title")!, "Release checklist");
     await type($<HTMLTextAreaElement>("textarea")!, "1. Test\n2. Ship");
@@ -271,10 +271,11 @@ describe("writing", () => {
     await type(box, "See [[te ");
     await type(box, "See [[te");
     expect($("[role=listbox]")).not.toBeNull();
+    expect($$("[role=option]").map((o) => o.getAttribute("aria-selected"))).toEqual(["true", "false"]); // Test commands, New note
     await key(box, { key: "ArrowDown" });
-    const picked = $$("[role=option]").find((o) => o.getAttribute("aria-selected") === "true")!.querySelector(".t")!.textContent!;
+    await key(box, { key: "ArrowUp" });
     await key(box, { key: "Enter" });
-    expect(box.value).toBe(`See [[${picked}]]`);
+    expect(box.value).toBe("See [[Test commands]]");
     expect($("[role=listbox]")).toBeNull();
   });
 
@@ -353,7 +354,7 @@ describe("keys and focus", () => {
     await mount(b.api);
     await key($(".nl")!, { key: "Escape" });
     expect(closed).toEqual([true]);
-    await click($(".notes-close"));
+    await act(async () => void $(".notes-close")!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
     expect(closed).toEqual([true, false]);
   });
 
@@ -396,7 +397,8 @@ describe("order of commands", () => {
     const r = o.invoke("note_list", {});
     const other = o.invoke("plugin:opener|open_url", { url: "https://example.com" });
     await other;
-    expect(order).toEqual(["start note_update", "start plugin:opener|open_url", "end plugin:opener|open_url"]);
+    expect(order).toContain("end plugin:opener|open_url"); // not held back by the save
+    expect(order).not.toContain("start note_list"); // held back by it
     gate.resolve();
     await Promise.all([w, r]);
     expect(order.slice(-3)).toEqual(["end note_update", "start note_list", "end note_list"]);

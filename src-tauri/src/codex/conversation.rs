@@ -243,7 +243,8 @@ impl Conversation {
             // S18 L2: the notes block goes into the thread first, as a developer item. A Codex that refuses it still runs
             // the turn, just without the notes, and the chat does not count them as sent. Once Codex has taken it, the
             // thread holds it whatever becomes of the turn, so the chat counts it as sent then.
-            let notes = self.turns.state.lock().unwrap().notes.clone().and_then(|read| read());
+            let source = self.turns.state.lock().unwrap().notes.clone(); // the lock is let go before the block is built
+            let notes = source.and_then(|read| read());
             if let Some(n) = notes
                 && self.proc.request_until("thread/inject_items", inject_items_params(&self.thread_id, &n.text), &until).is_ok()
             {

@@ -438,10 +438,20 @@ fn read_bounded_line(reader: &mut impl BufRead, out: &mut Vec<u8>, limit: usize)
 }
 
 fn extract_user_text(content: &Value) -> Option<String> {
-    if let Some(s) = content.as_str() {
-        return Some(s.to_owned());
+    let text = match content.as_str() {
+        Some(s) => s.to_owned(),
+        None => extract_text_blocks(content)?,
+    };
+    Some(without_notes(text))
+}
+
+/// S18 L2b: a turn that went out with the owner's notes in front (`<thoth_notes>` … `</thoth_notes>`, one block; the vault
+/// text cannot write either tag) shows only what the owner typed, in the chat and in its title
+fn without_notes(text: String) -> String {
+    match text.strip_prefix("<thoth_notes>\n").and_then(|rest| rest.split_once("</thoth_notes>\n")) {
+        Some((_, typed)) => typed.strip_prefix('\n').unwrap_or(typed).to_owned(),
+        None => text,
     }
-    extract_text_blocks(content)
 }
 
 fn extract_assistant_text(content: &Value) -> Option<String> {

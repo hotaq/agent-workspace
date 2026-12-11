@@ -169,6 +169,10 @@ pub struct Vault {
     limits: Limits,
     /// false until the first full read of the folder ends; until then nothing is written and a bot sees nothing
     ready: AtomicBool,
+    /// When a turn's context last brought the index up to date, and how long it trusts that (S18 L2b: the walk costs
+    /// ~0.1 s at 10k notes, and a turn should not pay it every time). A write through the app keeps the index current itself.
+    refreshed: Mutex<Option<std::time::Instant>>,
+    refresh_gap: std::time::Duration,
 }
 
 fn uid() -> u32 {
@@ -494,7 +498,14 @@ impl Vault {
         if fstat(&root).map_err(|_| VaultError::Unsafe)?.st_mode & 0o077 != 0 {
             return Err(VaultError::Unsafe);
         }
-        Ok(Self { root, index: Mutex::new(Index::default()), limits: Limits { note: NOTE_BYTES, total: VAULT_BYTES, files: MAX_FILES }, ready: AtomicBool::new(false) })
+        Ok(Self { root, index: Mutex::new(Index::default()), limits: Limits { note: NOTE_BYTES, total: VAULT_BYTES, files: MAX_FILES }, ready: AtomicBool::new(false),
+            refreshed: Mutex::new(None), refresh_gap: if cfg!(test) { std::time::Duration::ZERO } else { std::time::Duration::from_secs(1) } })
+    }
+
+    #[cfg(test)]
+    fn with_refresh_gap(mut self, gap: std::time::Duration) -> Self {
+        self.refresh_gap = gap;
+        self
     }
 
     #[cfg(test)]
@@ -569,6 +580,17 @@ impl Vault {
         if self.ready() {
             let _ = self.reindex();
         }
+    }
+
+    /// [`refresh`](Self::refresh), but not again within `refresh_gap` of the last time (a file edited outside the app
+    /// reaches a bot's notes at most that late)
+    fn refresh_lately(&self) {
+        let mut last = self.refreshed.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|t| t.elapsed() < self.refresh_gap) {
+            return;
+        }
+        self.refresh();
+        *last = Some(std::time::Instant::now());
     }
 
     /// Folders and files in name order, so what a cap leaves out is the same every time. Hidden names, links, other

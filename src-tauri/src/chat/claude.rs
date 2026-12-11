@@ -4,6 +4,11 @@ use crate::runtime::LoginControl;
 
 const ACCOUNT: &str = "default";
 
+/// S18 B10: a Claude folder chat reads files with the CLI's own tools, inside the sandbox that has to let the CLI use its
+/// account dir, where every chat's turns (notes included) are kept. The judge refuses every path to it, but a link in
+/// the folder that points there is only as safe as the CLI's own check, so notes go to text chats only unless that is proven.
+pub(super) const NOTES_IN_FOLDER_CHATS: bool = false;
+
 #[derive(Default)]
 pub(super) struct Claude {
     engine: Mutex<Option<Arc<ClaudeEngine>>>,
@@ -508,7 +513,7 @@ impl Chats {
     }
 
     pub(super) fn send_claude<R: Runtime>(
-        &self,
+        self: &Arc<Self>,
         chat: &str,
         entry: &Entry,
         since: u64,
@@ -560,7 +565,7 @@ impl Chats {
 
     /// Core Claude send logic (separated from `AppHandle` emission for direct unit tests).
     pub(super) fn send_claude_with(
-        &self,
+        self: &Arc<Self>,
         chat: &str,
         entry: &Entry,
         since: u64,
@@ -582,6 +587,12 @@ impl Chats {
                 return Err(CodexError::Closed);
             }
             let session = entry.claude.as_ref().ok_or(CodexError::ContextLost)?;
+            // S18 L2b: the notes this chat's bot may have go in front of the message (text chats only: see [`NOTES_IN_FOLDER_CHATS`])
+            if session.folder().is_none() || NOTES_IN_FOLDER_CHATS {
+                if let Some(source) = self.note_source(chat, EngineId::Claude, text) {
+                    guard.set_notes(source);
+                }
+            }
             let before_spawn = |resume: bool| -> Result<(), CodexError> {
                 if self.epoch() != since {
                     return Err(CodexError::Closed);

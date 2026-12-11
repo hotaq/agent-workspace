@@ -1025,6 +1025,10 @@ struct FolderSetup {
 
 impl FolderSetup {
     fn new(tag: &str, requests: serde_json::Value) -> Self {
+        Self::with_notes(tag, requests, None)
+    }
+
+    fn with_notes(tag: &str, requests: serde_json::Value, notes: Option<Arc<Fixture>>) -> Self {
         let data = std::fs::canonicalize(new_data_dir(tag)).unwrap();
         let clean = DirCleanup(data.clone());
         std::fs::create_dir_all(data.join("project")).unwrap();
@@ -1033,7 +1037,11 @@ impl FolderSetup {
         let hub = HubFake::new("ok", (1, 0), &[]);
         let folder_fake = crate::testkit::FolderFake::new("ok");
         let ws = Workspace::for_tests(&folder_fake.program(), &data);
-        let chats = Arc::new(Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)));
+        let mut chats = Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws));
+        if let Some(notes) = notes {
+            chats = chats.with_notes(notes);
+        }
+        let chats = Arc::new(chats);
         let spawns = Arc::new(AtomicUsize::new(0));
         let hold = Arc::new(std::sync::Mutex::new(()));
         let spawner: TestSpawnFn = {
@@ -1365,4 +1373,81 @@ fn an_empty_codex_folder_chat_becomes_a_claude_chat_in_its_folder_and_a_chat_wit
     send_claude_sync(&t.chats, &moved.chat, "hello").unwrap();
     assert_eq!(t.chats.replace_empty_with_claude_folder(&moved.chat, &t.folder, since, model, |_| {}).unwrap_err().kind, "chat_not_empty");
     assert!(t.chats.entry(&moved.chat).is_some());
+}
+
+// ---- S18 L2b: the owner's notes in a Claude chat ----
+
+fn notes_chats(data: &Path, fx: &Arc<Fixture>, log: &Arc<SpawnLog>) -> Arc<Chats> {
+    let chats = Arc::new(Chats::new("/nonexistent-codex", data.join("codex-chats")).with_notes(fx.clone()));
+    chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    chats
+}
+
+#[test]
+fn a_claude_text_chat_gets_its_notes_in_front_of_the_message_and_only_the_message_is_shown_back() {
+    let data = new_data_dir("notes");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let fx = Fixture::new();
+    let shown = fx.vault.create("", "Pasta", &[], "how to cook pasta well").unwrap();
+    fx.vault.create("", "Pasta plan", &[], "pasta pasta pasta only the owner may read this").unwrap();
+    fx.grant(&shown.id);
+    let chats = notes_chats(&data, &fx, &log);
+    let since = chats.epoch();
+    let chat = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    // the model gets the block, then a blank line, then the message as typed (the fake CLI echoes what it was sent)
+    let sent = send_claude_sync(&chats, &chat, "tell me about pasta").unwrap().text;
+    let prompt = sent.strip_prefix("new:").unwrap();
+    assert!(prompt.starts_with("<thoth_notes>\n") && prompt.ends_with("</thoth_notes>\n\ntell me about pasta"), "{prompt}");
+    assert!(prompt.contains("## Pasta") && prompt.contains("how to cook pasta well") && !prompt.contains("only the owner"), "{prompt}");
+    // the chat's own record, its list row and its saved history show what the owner typed
+    assert_eq!(chats.transcripts.read(&chat).unwrap()[0].text, "tell me about pasta");
+    let page = chats.list(None, since).unwrap();
+    assert!(page.chats.iter().any(|c| c.chat == chat && c.title == "tell me about pasta"), "{:?}", page.chats);
+    let saved = storage::read_session(&data, "default", &chat).unwrap();
+    assert_eq!(saved.turns[0].items[0].text, "tell me about pasta");
+    // the same notes, unchanged: not sent again; changed: sent again
+    assert_eq!(send_claude_sync(&chats, &chat, "pasta again").unwrap().text, "new:pasta again");
+    fx.vault.update(&shown.id, &shown.rev, "Pasta", &[], "how to cook pasta and rice").unwrap();
+    let again = send_claude_sync(&chats, &chat, "pasta once more").unwrap().text;
+    assert!(again.contains("and rice") && again.ends_with("\n\npasta once more"), "{again}");
+    // another chat has its own memory, and a chat with no rule gets nothing
+    let other = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    assert!(send_claude_sync(&chats, &other, "pasta").unwrap().text.contains("## Pasta"));
+    let narrowed = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    fx.access.lock().unwrap().chat_narrow.insert(narrowed.clone(), vec![]);
+    assert_eq!(send_claude_sync(&chats, &narrowed, "pasta").unwrap().text, "new:pasta");
+    chats.close();
+}
+
+#[test]
+fn a_claude_turn_that_fails_does_not_count_its_notes_as_sent_and_a_message_that_cannot_carry_them_goes_without() {
+    let data = new_data_dir("notes-fail");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let fx = Fixture::new();
+    let n = fx.vault.create("", "Pasta", &[], "pasta").unwrap();
+    fx.grant(&n.id);
+    let chats = notes_chats(&data, &fx, &log);
+    let since = chats.epoch();
+    let chat = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    // a message so long that the block would not fit in the most the CLI is sent: no block, no memory of one
+    let long = "p".repeat(crate::codex::MAX_TEXT_BYTES - 10);
+    assert_eq!(send_claude_sync(&chats, &chat, &long).unwrap().text, format!("new:{long}"));
+    assert_eq!(chats.memo.seen(&chat).bytes, 0);
+    assert!(send_claude_sync(&chats, &chat, "pasta").unwrap().text.contains("## Pasta"));
+    assert!(chats.memo.seen(&chat).bytes > 0);
+    chats.close();
+}
+
+#[test]
+fn a_claude_folder_chat_gets_no_notes_until_the_account_dir_is_proven_out_of_reach() {
+    let fx = Fixture::new();
+    let n = fx.vault.create("", "Pasta", &[], "how to cook pasta well").unwrap();
+    fx.grant(&n.id);
+    let t = FolderSetup::with_notes("folder-notes", serde_json::json!([]), Some(fx));
+    let made = t.new_chat().unwrap();
+    assert_eq!(send_claude_sync(&t.chats, &made.chat, "tell me about pasta").unwrap().text, "folder:tell me about pasta");
+    assert_eq!(t.chats.memo.seen(&made.chat).bytes, 0);
+    assert!(!crate::chat::claude::NOTES_IN_FOLDER_CHATS);
 }

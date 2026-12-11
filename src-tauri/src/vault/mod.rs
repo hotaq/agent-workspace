@@ -372,8 +372,18 @@ fn entry(id: &str, dirs: Vec<String>, bytes: &[u8]) -> Option<Entry> {
     Some(Entry { summary: Summary { id: id.to_owned(), folder, title: p.title, tags: p.tags, size: bytes.len() as u64, rev: rev_of(bytes) }, dirs, links, secret })
 }
 
+/// A control character or an invisible or direction-changing one (Unicode Cf, and the line and paragraph separators):
+/// two titles that look the same must be the same. This also refuses the zero width joiner, so a family emoji is
+/// refused in a title, tag or folder name, and so is the Persian half-space; the text of a note is not checked.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{180e}'
+            | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}')
+}
+
 /// A folder name from the user as NFC parts, or `Invalid`: at most [`MAX_DEPTH`] levels, no empty, hidden or `..` part,
-/// no `/`-like, `:` or control characters
+/// no `/`-like, `:`, control or invisible characters
 fn folder_parts(folder: &str) -> Result<Vec<String>, VaultError> {
     let folder = nfc(folder);
     let folder = folder.strip_suffix('/').unwrap_or(&folder);
@@ -382,7 +392,7 @@ fn folder_parts(folder: &str) -> Result<Vec<String>, VaultError> {
     }
     let parts: Vec<String> = folder.split('/').map(str::to_owned).collect();
     let ok = parts.len() <= MAX_DEPTH
-        && parts.iter().all(|p| !p.is_empty() && !p.starts_with('.') && p.chars().count() <= FOLDER_CHARS && !p.chars().any(|c| c.is_control() || matches!(c, '\\' | ':')));
+        && parts.iter().all(|p| !p.is_empty() && !p.starts_with('.') && p.chars().count() <= FOLDER_CHARS && !p.chars().any(|c| hidden(c) || matches!(c, '\\' | ':')));
     if ok { Ok(parts) } else { Err(VaultError::Invalid) }
 }
 
@@ -458,7 +468,11 @@ impl Vault {
             if name.starts_with('.') {
                 continue;
             }
-            if matches!(kind, libc::DT_DIR | libc::DT_UNKNOWN) && parts.len() < MAX_DEPTH && let Ok(sub) = dir_at(dir.as_raw_fd(), &name) {
+            if matches!(kind, libc::DT_DIR | libc::DT_UNKNOWN) && let Ok(sub) = dir_at(dir.as_raw_fd(), &name) {
+                if parts.len() >= MAX_DEPTH {
+                    w.truncated = true; // a folder below the depth limit is not read
+                    continue;
+                }
                 parts.push(name);
                 self.walk(&sub, parts, w)?;
                 parts.pop();
@@ -512,7 +526,12 @@ impl Vault {
 
     /// Checks the text, the title and the caps. `skip` is the note being updated (its title and size are not counted).
     fn check(&self, index: &Index, skip: Option<&str>, title: &str, tags: &[String], body: &str, size: u64) -> Result<(), VaultError> {
-        let bad = |s: &str| s.chars().any(char::is_control);
+        // an index cut at a cap or at the depth limit does not hold every note on disk: its total and its titles are not
+        // the vault's, so nothing is written until the owner has made room and reindexed
+        if index.truncated {
+            return Err(VaultError::TooBig);
+        }
+        let bad = |s: &str| s.chars().any(hidden);
         if title.is_empty() || title.chars().count() > TITLE_CHARS || bad(title) || tags.len() > MAX_TAGS {
             return Err(VaultError::Invalid);
         }

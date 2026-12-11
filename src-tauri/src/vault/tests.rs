@@ -332,6 +332,57 @@ fn a_secret_is_refused_and_never_echoed() {
 }
 
 #[test]
+fn a_secret_put_in_a_file_is_hidden_from_bots_on_every_path() {
+    let d = Data::new();
+    let v = d.vault();
+    let key = "sk-proj-Abc123Def456Ghi789Jkl012Mno345";
+    let tag = format!("tags: [\"{key}\"]\n");
+    // written to disk by hand, not through `create`, so only the index can catch it (B4)
+    put(&d.notes(), ID_A, &doc("Plain", "", &format!("see {key}")));
+    put(&d.notes(), ID_B, &doc(key, "", ""));
+    put(&d.notes(), "n_cccccccccccccccccccccccccccccccc", &doc("Tagged", &tag, ""));
+    put(&d.notes(), "n_dddddddddddddddddddddddddddddddd", &doc("Fine", "", "links to [[Plain]]"));
+    v.reindex().unwrap();
+    let all = access(["n_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ID_B, "n_cccccccccccccccccccccccccccccccc", "n_dddddddddddddddddddddddddddddddd"].map(|i| rule("a1", Kind::Note, i)).to_vec());
+    assert_eq!(v.owner_list().len(), 4);
+    assert_eq!(ids(&v.list(&all, &BOT)), ["n_dddddddddddddddddddddddddddddddd"]);
+    for id in [ID_A, ID_B, "n_cccccccccccccccccccccccccccccccc"] {
+        assert_eq!(v.get(&all, &BOT, id), Err(VaultError::NotFound), "{id}");
+        assert!(v.backlinks(&all, &BOT, id).is_empty());
+        assert!(v.owner_get(id).is_ok(), "the owner still sees it, to fix it");
+    }
+    assert!(v.backlinks(&all, &BOT, "n_dddddddddddddddddddddddddddddddd").is_empty());
+    assert_eq!(v.resolve_link(&all, &BOT, "Plain"), Link::Missing);
+    // a file edited after the index: `get` scans the text it reads now
+    let file = put(&d.notes(), "n_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", &doc("Late", "", "clean"));
+    v.reindex().unwrap();
+    let late = access(vec![rule("a1", Kind::Note, "n_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")]);
+    assert!(v.get(&late, &BOT, "n_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee").is_ok());
+    fs::write(&file, doc("Late", "", &format!("token: {key}"))).unwrap();
+    assert_eq!(v.get(&late, &BOT, "n_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"), Err(VaultError::NotFound));
+    assert!(v.owner_get("n_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee").is_ok());
+}
+
+#[test]
+fn a_new_note_in_a_folder_named_in_another_case_keeps_the_name_on_disk() {
+    let d = Data::new();
+    let v = d.vault();
+    let first = new(&v, "Work/Sub", "First", "");
+    let typed = new(&v, "work/sub", "Second", "");
+    assert_eq!((first.folder.as_str(), typed.folder.as_str()), ("Work/Sub", "Work/Sub"));
+    assert_eq!(fs::read_dir(d.notes()).unwrap().filter_map(Result::ok).filter(|e| e.path().is_dir()).count(), 1);
+    // a folder rule gives the same answer before and after a reindex
+    let acc = access(vec![rule("a1", Kind::Folder, "Work")]);
+    let before = ids(&v.list(&acc, &BOT)).into_iter().map(str::to_owned).collect::<Vec<_>>();
+    v.reindex().unwrap();
+    assert_eq!(ids(&v.list(&acc, &BOT)), before);
+    assert_eq!(before.len(), 2);
+    assert_eq!(v.owner_get(&typed.id).unwrap().summary.folder, "Work/Sub");
+    // a secret in a folder name is refused, since the folder is shown to the bot (I3)
+    assert_eq!(v.create("sk-proj-Abc123Def456Ghi789Jkl012Mno345", "T", &[], "").unwrap_err(), VaultError::SecretDetected);
+}
+
+#[test]
 fn bad_text_and_folders_are_refused() {
     let d = Data::new();
     let v = d.vault();
@@ -386,8 +437,12 @@ fn the_vault_stays_inside_the_app_data() {
     for root in [out.0.join("notes"), d.0.clone(), d.0.join("../elsewhere"), d.0.join("a/../../x"), PathBuf::from("/tmp/notes"), PathBuf::from("notes")] {
         assert_eq!(Vault::open(&d.0, Some(&root)).err(), Some(VaultError::Unsafe), "{root:?}");
     }
-    assert!(Vault::open(&d.0, Some(&d.0.join("my/notes"))).is_ok());
-    assert!(d.0.join("my/notes").is_dir());
+    // only `<app_data>/notes` itself: no other folder of the app data and none below `notes` (I4)
+    for root in ["my/notes", "codex-chats/x", "transcripts", "notes/area"] {
+        assert_eq!(Vault::open(&d.0, Some(&d.0.join(root))).err(), Some(VaultError::Unsafe), "{root}");
+        assert!(!d.0.join(root).exists(), "{root}");
+    }
+    assert!(Vault::open(&d.0, Some(&d.0.join("notes"))).is_ok());
     // a link as the vault folder, a folder others can open, and a link on the way are refused
     let l = Data::new();
     symlink(&out.0, l.0.join("notes")).unwrap();
@@ -396,9 +451,6 @@ fn the_vault_stays_inside_the_app_data() {
     fs::create_dir(m.0.join("notes")).unwrap();
     fs::set_permissions(m.0.join("notes"), fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(Vault::open(&m.0, None).err(), Some(VaultError::Unsafe));
-    let k = Data::new();
-    symlink(&out.0, k.0.join("my")).unwrap();
-    assert_eq!(Vault::open(&k.0, Some(&k.0.join("my/notes"))).err(), Some(VaultError::Unsafe));
     assert!(!out.0.join("notes").exists());
 }
 

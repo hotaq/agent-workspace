@@ -26,7 +26,7 @@ use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::path::{Component, Path};
+use std::path::Path;
 use std::sync::Mutex;
 use unicode_normalization::UnicodeNormalization;
 
@@ -111,6 +111,9 @@ struct Entry {
     dirs: Vec<String>,
     /// `[[…]]` targets in the text, folded
     links: Vec<String>,
+    /// The title, tags, text or a folder name looks like a secret (B4). A file can be edited outside the app, so this is
+    /// found again on every index and read; a bot never sees such a note, the owner still does (to fix it).
+    secret: bool,
 }
 
 #[derive(Default)]
@@ -255,6 +258,19 @@ fn dirs_at(root: &OwnedFd, parts: &[String], create: bool) -> io::Result<OwnedFd
     Ok(cur)
 }
 
+/// [`dirs_at`] with `create`, for a new note: a folder that exists with the same name in NFC and any case (APFS does not
+/// tell them apart) is used under its name on disk, so the index and a rule see the same name before and after a reindex
+fn make_dirs(root: &OwnedFd, parts: &[String]) -> io::Result<(OwnedFd, Vec<String>)> {
+    let (mut cur, mut disk) = (root.try_clone()?, vec![]);
+    for part in parts {
+        let same = names(&cur)?.into_iter().filter(|(n, k)| matches!(*k, libc::DT_DIR | libc::DT_UNKNOWN) && fold(n) == fold(part)).map(|(n, _)| n);
+        let name = same.min_by_key(|n| nfc(n) != *part).unwrap_or_else(|| part.clone());
+        cur = dirs_at(&cur, std::slice::from_ref(&name), true)?;
+        disk.push(name);
+    }
+    Ok((cur, disk))
+}
+
 /// A temp file (0600, new) in `dir`, fsynced, renamed over `name`, then the folder fsynced
 fn write_at(dir: &OwnedFd, name: &str, bytes: &[u8]) -> io::Result<()> {
     let tmp = format!(".tmp-{}-{}", std::process::id(), crate::workspace::approvals::nonce().ok_or(io::ErrorKind::Other)?);
@@ -352,7 +368,8 @@ fn entry(id: &str, dirs: Vec<String>, bytes: &[u8]) -> Option<Entry> {
     let p = parse(std::str::from_utf8(bytes).ok()?)?;
     let folder = dirs.iter().map(|d| nfc(d)).collect::<Vec<_>>().join("/");
     let links = links(&p.body);
-    Some(Entry { summary: Summary { id: id.to_owned(), folder, title: p.title, tags: p.tags, size: bytes.len() as u64, rev: rev_of(bytes) }, dirs, links })
+    let secret = looks_secret(&p.title) || p.tags.iter().any(|t| looks_secret(t)) || looks_secret(&p.body) || dirs.iter().any(|d| looks_secret(d));
+    Some(Entry { summary: Summary { id: id.to_owned(), folder, title: p.title, tags: p.tags, size: bytes.len() as u64, rev: rev_of(bytes) }, dirs, links, secret })
 }
 
 /// A folder name from the user as NFC parts, or `Invalid`: at most [`MAX_DEPTH`] levels, no empty, hidden or `..` part,
@@ -370,18 +387,14 @@ fn folder_parts(folder: &str) -> Result<Vec<String>, VaultError> {
 }
 
 impl Vault {
-    /// The vault in `<app_data>/notes` (made 0700 if missing). `notes_root` must be `None` or a path inside `app_data`
-    /// (B3: until L6, a config change cannot move the vault out of the app's own folder); it is opened one level at a
-    /// time like every other path.
+    /// The vault in `<app_data>/notes` (made 0700 if missing). `notes_root` must be `None` or exactly that path: until L6
+    /// passes Security, a config change cannot move the vault (B3), and it must not name another folder of the app data
+    /// (`codex-chats`, `transcripts`). It is opened one level at a time like every other path.
     pub fn open(app_data: &Path, notes_root: Option<&Path>) -> Result<Self, VaultError> {
-        let rel = match notes_root {
-            None => vec!["notes".to_owned()],
-            Some(p) => {
-                let rel = p.strip_prefix(app_data).map_err(|_| VaultError::Unsafe)?;
-                let parts: Option<Vec<String>> = rel.components().map(|c| if let Component::Normal(n) = c { n.to_str().map(str::to_owned) } else { None }).collect();
-                parts.filter(|p| !p.is_empty()).ok_or(VaultError::Unsafe)?
-            }
-        };
+        if notes_root.is_some_and(|p| p != app_data.join("notes")) {
+            return Err(VaultError::Unsafe);
+        }
+        let rel = ["notes".to_owned()];
         std::fs::create_dir_all(app_data).map_err(|_| VaultError::Unsafe)?;
         let app = open_at(libc::AT_FDCWD, &app_data.to_string_lossy(), libc::O_RDONLY | libc::O_DIRECTORY, 0).map_err(|_| VaultError::Unsafe)?;
         let root = dirs_at(&app, &rel, true).map_err(|_| VaultError::Unsafe)?;
@@ -523,11 +536,14 @@ impl Vault {
     /// A new note in `folder` (made if missing). No bot can see it until the owner adds a rule.
     pub fn create(&self, folder: &str, title: &str, tags: &[String], body: &str) -> Result<Summary, VaultError> {
         let parts = folder_parts(folder)?;
+        if parts.iter().any(|p| looks_secret(p)) {
+            return Err(VaultError::SecretDetected);
+        }
         let (mut index, _lock) = self.hold()?;
         let (title, text) = (title.trim(), compose(title.trim(), tags, body));
         self.check(&index, None, title, tags, body, text.len() as u64)?;
         let id = format!("n_{}", crate::workspace::approvals::nonce().ok_or(VaultError::Io)?);
-        let dir = dirs_at(&self.root, &parts, true).map_err(|_| VaultError::Unsafe)?;
+        let (dir, parts) = make_dirs(&self.root, &parts).map_err(|_| VaultError::Unsafe)?;
         write_at(&dir, &format!("{id}.md"), text.as_bytes()).map_err(|_| VaultError::Io)?;
         let e = entry(&id, parts, text.as_bytes()).ok_or(VaultError::Io)?;
         let summary = e.summary.clone();
@@ -556,7 +572,7 @@ impl Vault {
     }
 
     fn sees(access: &Access, bot: &Bot, e: &Entry) -> bool {
-        access.visible(bot, &NoteRef { id: &e.summary.id, folder: &e.summary.folder })
+        !e.secret && access.visible(bot, &NoteRef { id: &e.summary.id, folder: &e.summary.folder })
     }
 
     /// The owner's own list: every note
@@ -584,7 +600,13 @@ impl Vault {
     pub fn get(&self, access: &Access, bot: &Bot, id: &str) -> Result<Note, VaultError> {
         let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
         let e = index.notes.get(id).filter(|e| Self::sees(access, bot, e)).ok_or(VaultError::NotFound)?;
-        self.note(e)
+        // the file may have changed since the index: the text read now is scanned again before it is returned (B4)
+        let note = self.note(e)?;
+        let s = &note.summary;
+        if looks_secret(&s.title) || s.tags.iter().any(|t| looks_secret(t)) || looks_secret(&note.body) {
+            return Err(VaultError::NotFound);
+        }
+        Ok(note)
     }
 
     /// `[[title]]` among the notes `bot` may see, by title (never by a path on disk). Two notes with the title is

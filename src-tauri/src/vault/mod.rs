@@ -526,6 +526,11 @@ impl Vault {
 
     /// Checks the text, the title and the caps. `skip` is the note being updated (its title and size are not counted).
     fn check(&self, index: &Index, skip: Option<&str>, title: &str, tags: &[String], body: &str, size: u64) -> Result<(), VaultError> {
+        // an index cut at a cap or at the depth limit does not hold every note on disk: its total and its titles are not
+        // the vault's, so nothing is written until the owner has made room and reindexed
+        if index.truncated {
+            return Err(VaultError::TooBig);
+        }
         let bad = |s: &str| s.chars().any(hidden);
         if title.is_empty() || title.chars().count() > TITLE_CHARS || bad(title) || tags.len() > MAX_TAGS {
             return Err(VaultError::Invalid);
@@ -539,11 +544,6 @@ impl Vault {
         let key = fold(title);
         if index.notes.values().any(|e| Some(e.summary.id.as_str()) != skip && fold(&e.summary.title) == key) {
             return Err(VaultError::DuplicateTitle);
-        }
-        // an index cut at a cap or at the depth limit does not hold every note on disk: its total and its titles are not
-        // the vault's, so nothing is written until the owner has made room and reindexed
-        if index.truncated {
-            return Err(VaultError::TooBig);
         }
         let old = skip.and_then(|id| index.notes.get(id)).map_or(0, |e| e.summary.size);
         if size > self.limits.note || index.total - old + size > self.limits.total || (skip.is_none() && index.notes.len() >= self.limits.files) {

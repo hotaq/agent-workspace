@@ -611,6 +611,8 @@ impl ClaudeSession {
             // S18 L2b: the owner's notes go in front of the message, read now (after the spawn, right before the send);
             // the chat counts them as sent only when the turn came back whole. The CLI keeps no system-prompt channel
             // that is neither in `ps` nor lost on a restart, so this is the prompt, and `storage` hides it again.
+            // the turn's text and its cards both go to the one `on_event`, never at the same time
+            let on_event = std::cell::RefCell::new(&mut *on_event);
             let notes = turn
                 .notes_source()
                 .and_then(|read| read())

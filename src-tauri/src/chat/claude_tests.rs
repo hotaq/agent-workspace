@@ -95,7 +95,7 @@ fn make_chats(program: &str, data: &Path, status: ClaudeStatus, idle: Duration, 
     chats
 }
 
-fn send_claude_sync(chats: &Chats, chat: &str, text: &str) -> Result<Answer, ErrorPayload> {
+fn send_claude_sync(chats: &Arc<Chats>, chat: &str, text: &str) -> Result<Answer, ErrorPayload> {
     let since = chats.epoch();
     let entry = chats.entry(chat).ok_or_else(|| not_open().in_chat(chat))?;
     let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;

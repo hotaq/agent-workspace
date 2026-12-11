@@ -16,7 +16,10 @@ pub(crate) fn is_allowed_model(model: &str) -> bool {
 
 // The pinned CLI also loads optional product plugins without user settings.
 // Managed policy may still load plugins, in which case the init gate refuses the session.
+// `autoMemoryEnabled: false` (name read from the pinned CLI 2.1.332: "false, Claude will not read or write the
+// auto-memory directory") keeps the CLI from saving what a chat says, notes included, into its own memory (S18 B8).
 const TEXT_SETTINGS: &str = r#"{
+    "autoMemoryEnabled": false,
     "cleanupPeriodDays": 36500,
     "disableClaudeAiConnectors": true,
     "syncClaudeAiPlugins": false,
@@ -585,6 +588,7 @@ mod tests {
         }
         let settings = args.iter().position(|arg| arg == "--settings").unwrap();
         let settings: Value = serde_json::from_str(&args[settings + 1]).unwrap();
+        assert_eq!(settings["autoMemoryEnabled"], false);
         assert_eq!(settings["cleanupPeriodDays"], 36500);
         assert_eq!(settings["disableClaudeAiConnectors"], true);
         assert_eq!(settings["syncClaudeAiPlugins"], false);
@@ -753,6 +757,7 @@ mod tests {
             assert!(rules.contains(&format!("{tool}(//data/account/**)").as_str()), "{tool}");
         }
         assert_eq!(settings["disableClaudeAiConnectors"], true);
+        assert_eq!(settings["autoMemoryEnabled"], false);
         for bad in ["/a(b", "/a*b", "/a]b", "/a{b", "/a\\b", "/a\nb", "relative", ""] {
             assert!(folder_settings(&[PathBuf::from(bad)]).is_err(), "{bad:?}");
         }

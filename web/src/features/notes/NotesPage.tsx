@@ -7,7 +7,7 @@ import { type Api } from "../chat/chat.ts";
 import { T } from "../../copy/strings.ts";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
 import { DRAG } from "../../app/titlebar.ts";
-import { foldTitle, NoteMarkdown, type NoteLinks } from "../../ui/markdown.tsx";
+import { foldTitle, NoteMarkdown, type NoteLinks } from "./NoteMarkdown.tsx";
 import {
   AccessView, Backlinks, type Bot, type Hit, kb, LinkConfirm, LinkPicker, type Level, NoteBody, NoteCrumb, NoteDeleted, NoteEditor,
   type NoteError, NoteHead, NoteList, NoteMenu, NotesEmpty, NotesLoadError, NotesSplit, type Seen, SeenBy, type Summary, UnsharedBanner,

@@ -2,7 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { MAX_MARKDOWN, NoteMarkdown, type NoteLinks } from "./markdown.tsx";
+import { MAX_MARKDOWN } from "../../ui/markdown.tsx";
+import { NoteMarkdown, type NoteLinks } from "./NoteMarkdown.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

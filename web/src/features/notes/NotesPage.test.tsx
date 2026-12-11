@@ -405,10 +405,17 @@ describe("order of commands", () => {
   });
 });
 
+/** The page is a lazy chunk: wait until it has loaded and asked for its notes */
+async function chunkLoaded(hub: { has: (cmd: string) => boolean }) {
+  for (let i = 0; i < 200 && !hub.has("note_list"); i++) await act(async () => void (await new Promise((r) => setTimeout(r, 10))));
+  expect(hub.has("note_list")).toBe(true);
+}
+
 describe("in the app", () => {
   test("the Notes icon opens the page, closes Memory, and Close returns focus to the icon", async () => {
     const { $, hub } = await shell();
     await click($(".notes-entry"));
+    await chunkLoaded(hub);
     await hub.resolve("note_list", undefined, { notes: [], bots: [BOT], bytes: 0, limit: 1000, truncated: false, accessUnsafe: false });
     await hub.resolve("access_get", undefined, { bots: [BOT], rules: [], accessUnsafe: false });
     expect($("section.notes-pane")).not.toBeNull();

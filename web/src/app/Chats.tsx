@@ -2,19 +2,21 @@
 // Each pane is today's S4/S7 chat, unchanged, given an Api scoped to its chat: so every rule of S4/S7 runs in
 // one chat only, and a piece for another chat never reaches it. The list learns from the panes through hooks;
 // no hook reads which chat is open (only drawing and focus do), see "Screen state" in docs/stories/S8-saved-chats.md.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ChatPane, type Phase } from "./ChatPane.tsx";
 import { ManagedChatRow, archivedChats, type EditChat } from "../features/chats/ManageChat.tsx";
 import { Chevron, Glyph } from "../ui/icons.tsx";
 import { MemoryPage, orderedMemoryApi } from "../features/memory/MemoryPage.tsx";
-import { NotesPage } from "../features/notes/NotesPage.tsx";
 import { DRAG } from "./titlebar.ts";
 import { focusWithDeferredRing } from "../ui/focus.ts";
 import { type FolderList, type FolderRow, placeFolderChats } from "../features/folder/folder.ts";
 import { type Api, type ChatRow, type ErrorPayload, chatGroup, titleOf } from "../features/chat/chat.ts";
 import { type GroupKey, T } from "../copy/strings.ts";
 import { FAILED_NOTE, LOADING_NOTE, type Paging, fieldKey, noMatchNote, searchKey, searchView, wantsPage } from "../features/chats/search.ts";
+
+/** The Notes page is its own chunk (S18 L3): the window loads it when the Notes button is first pressed */
+const NotesPage = lazy(() => import("../features/notes/NotesPage.tsx").then((m) => ({ default: m.NotesPage })));
 
 /** The screen keeps the turns of at most this many chats (S8 "Screen cap") */
 export const MAX_PANES = 5;
@@ -992,7 +994,11 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
       ))}
       {memory && <MemoryPage key={memory.folder ?? ""} api={memoryApi} folder={memory.folder}
         toolbar={toolbar} behind={narrow && listShown} onClose={closeMemory} />}
-      {notesOpen && <NotesPage api={api} toolbar={toolbar} behind={narrow && listShown} onClose={closeNotes} />}
+      {notesOpen && (
+        <Suspense fallback={null}>
+          <NotesPage api={api} toolbar={toolbar} behind={narrow && listShown} onClose={closeNotes} />
+        </Suspense>
+      )}
     </div>
   );
 }

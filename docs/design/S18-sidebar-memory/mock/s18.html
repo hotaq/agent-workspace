@@ -126,10 +126,9 @@ function chat() {
 }
 // B8: the model can only suggest; nothing is saved and nobody sees it until the owner accepts
 function suggestCard() {
-  const who = V === "A" ? "this folder’s chats" : V === "B" ? "Claude" : "Builder";
   return `<div class="sug" role="group" aria-label="Suggested note">
     <h4>${lg("claude", "s")} Claude suggests a note</h4>
-    <p class="meta">New note in demo-app · 0.2 KB · not saved yet. After you accept, only ${who} sees it; change that in Notes.</p>
+    <p class="meta">New note in demo-app · 0.2 KB · not saved yet. After you accept, no bot sees it until you choose who does.</p>
     <pre>## Week numbers
 Use ISO weeks (Monday first). 29 Dec 2025 is week 1 of 2026.
 See [[Test commands]].</pre>
@@ -218,7 +217,7 @@ function access() {
   return `<div class="nv"><div class="in">
     <div class="crumb"><button class="ib sm back" aria-label="All notes">${I.back}</button>Category</div>
     <h2>Who sees demo-app</h2>
-    <p style="margin:0;color:var(--ink-2);line-height:1.5">3 notes · 2.9 KB. Notes in this category follow these settings unless a note says otherwise.</p>
+    <p style="margin:0;color:var(--ink-2);line-height:1.5">3 notes · 2.9 KB. Shared notes in this category follow these settings. A new note stays hidden from every bot until you share it.</p>
     <table class="tbl"><thead><tr><th>Bot</th><th>Sees</th>${narrow ? "" : "<th>Sent each chat</th>"}</tr></thead><tbody>
     ${rows.map(([m, n, l, kb]) => `<tr><td><span class="who2"><span class="mono">${m}</span>${n}</span></td><td>${lv(l)}</td>${narrow ? "" : `<td style="color:var(--ink-2)">${kb}</td>`}</tr>`).join("")}
     </tbody></table>
@@ -245,19 +244,19 @@ Reply in Thai unless I write in English. Show the command first.
 A small notes app for iPad (Tauri 2 + React) …</pre></div>
   </div></div>`;
 }
-// a new note: no bot sees it until the owner picks (Security's suggested default; the owner decides)
+// a new note: no bot sees it until the owner picks (owner's decision 2026-12-11: deny by default)
 function newNote() {
   return `<div class="nv"><div class="in">
     <div class="crumb"><button class="ib sm back" aria-label="All notes">${I.back}</button>demo-app ${I.right} <span>New note</span></div>
     <h2>Release checklist</h2>
     <div class="acts"><button class="act quiet">${I.pen.replace("<svg", '<svg class="ico"')}Edit</button><span style="flex:1"></span><button class="ib" aria-label="More">${I.more}</button></div>
-    <div class="banner" style="box-shadow:inset 0 0 0 1px var(--rule)"><p><b style="color:var(--ink)">No bot sees this note yet.</b> New notes stay private until you choose. demo-app is seen by Builder (always) and Reviewer (when relevant).</p><button class="act">Who sees it</button></div>
+    <div class="banner" style="box-shadow:inset 0 0 0 1px var(--rule)"><p><b style="color:var(--ink)">No bot sees this note yet.</b> A new note stays hidden from every bot until you choose, even in a category bots can see. demo-app’s bots: Builder (always), Reviewer (when relevant).</p><button class="act">Choose who sees it</button></div>
     <div class="body"><ol><li>Run the steps in <a class="wl">Test commands</a>.</li><li>Bump the version.</li><li>Write release notes.</li></ol></div>
     <div class="sec"><h3>Linked from 1 note</h3><a class="bl"><b>demo-app overview</b><span>… follow <mark>Release checklist</mark> …</span></a></div>
   </div></div>`;
 }
 function empty() {
-  return `<div class="nv"><div class="empty"><h2>No notes yet</h2><p>Write down what your bots should know: how you like answers, project facts, checklists. Link notes with [[ ]] and choose which bot sees each category.</p><button class="act">${I.plus.replace("<svg", '<svg class="ico"')}New note</button></div></div>`;
+  return `<div class="nv"><div class="empty"><h2>No notes yet</h2><p>Write down what your bots should know: how you like answers, project facts, checklists. Link notes with [[ ]]. A new note is hidden from every bot until you choose who sees it.</p><button class="act">${I.plus.replace("<svg", '<svg class="ico"')}New note</button></div></div>`;
 }
 function notesPage() {
   const detail = S === "edit" || S === "link" || S === "refused" || S === "error" ? noteEdit(S) : S === "access" ? access() : S === "sees" ? sees() : S === "new" ? newNote() : noteView();

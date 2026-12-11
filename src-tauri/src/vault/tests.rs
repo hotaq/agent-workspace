@@ -1,4 +1,4 @@
-use super::access::{Access, Bot, Kind, Mode, Rule};
+use super::access::{Access, Bot, Kind, Level, Mode, Rule};
 use super::*;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -31,11 +31,16 @@ impl Drop for Data {
 const BOT: Bot = Bot { agent: "a1", engine: "codex", chat: None };
 
 fn rule(agent: &str, kind: Kind, target: &str) -> Rule {
-    Rule { subject: format!("agent:{agent}"), kind, target: target.into(), mode: Mode::Read }
+    Rule { subject: format!("agent:{agent}"), kind, target: target.into(), mode: Mode::Read, level: Level::Relevant }
 }
 
 fn access(rules: Vec<Rule>) -> Access {
     Access { rules, ..Access::default() }
+}
+
+/// `access` with every note of `v` shared: a folder or label rule only reaches shared notes
+fn shared_in(v: &Vault, rules: Vec<Rule>) -> Access {
+    Access { shared: v.owner_list().into_iter().map(|s| s.id).collect(), ..access(rules) }
 }
 
 fn new(v: &Vault, folder: &str, title: &str, body: &str) -> Summary {
@@ -90,7 +95,9 @@ fn each_rule_kind_grants_only_what_it_names() {
     let sub = new(&v, "area3/sub", "In sub", "");
     let near = new(&v, "area3x", "Near", "");
     let seen = |acc: &Access, bot: &Bot| {
-        let mut l: Vec<String> = v.list(acc, bot).into_iter().map(|s| s.title).collect();
+        let mut acc = acc.clone();
+        acc.shared = v.owner_list().into_iter().map(|s| s.id).collect();
+        let mut l: Vec<String> = v.list(&acc, bot).into_iter().map(|s| s.title).collect();
         l.sort();
         l
     };
@@ -215,7 +222,7 @@ fn a_folder_name_in_nfc_and_nfd_is_one_folder_for_a_rule() {
     let v = d.vault();
     let n = new(&v, "Caf\u{e9}/sub", "N", "");
     assert_eq!(n.folder, "Caf\u{e9}/sub");
-    assert_eq!(ids(&v.list(&access(vec![rule("a1", Kind::Folder, "Cafe\u{301}")]), &BOT)), [n.id.as_str()]);
+    assert_eq!(ids(&v.list(&shared_in(&v, vec![rule("a1", Kind::Folder, "Cafe\u{301}")]), &BOT)), [n.id.as_str()]);
 }
 
 #[test]
@@ -372,7 +379,7 @@ fn a_new_note_in_a_folder_named_in_another_case_keeps_the_name_on_disk() {
     assert_eq!((first.folder.as_str(), typed.folder.as_str()), ("Work/Sub", "Work/Sub"));
     assert_eq!(fs::read_dir(d.notes()).unwrap().filter_map(Result::ok).filter(|e| e.path().is_dir()).count(), 1);
     // a folder rule gives the same answer before and after a reindex
-    let acc = access(vec![rule("a1", Kind::Folder, "Work")]);
+    let acc = shared_in(&v, vec![rule("a1", Kind::Folder, "Work")]);
     let before = ids(&v.list(&acc, &BOT)).into_iter().map(str::to_owned).collect::<Vec<_>>();
     v.reindex().unwrap();
     assert_eq!(ids(&v.list(&acc, &BOT)), before);
@@ -513,6 +520,8 @@ fn access_json_is_read_only_when_it_is_exactly_ours() {
     a.labels.insert(ID_A.into(), vec!["infra".into()]);
     a.engines.insert(ID_A.into(), vec!["codex".into()]);
     a.chat_narrow.insert("c1".into(), vec![ID_A.into()]);
+    a.rules.push(Rule { level: Level::Always, ..rule("a1", Kind::Note, ID_B) });
+    a.shared.insert(ID_A.into());
     a.save(&d.0).unwrap();
     let file = d.0.join("access.json");
     assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
@@ -560,4 +569,148 @@ fn a_fifo_as_access_json_is_refused_and_does_not_block() {
     let c = CString::new(d.0.join("access.json").to_str().unwrap()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
     assert_eq!(Access::load(&d.0), Err(VaultError::Unsafe));
+}
+
+// ---- S18 L3: levels, sharing, and the owner's own view ----
+
+#[test]
+fn a_folder_rule_reaches_only_shared_notes_and_a_note_rule_needs_no_share() {
+    let d = Data::new();
+    let v = d.vault();
+    let (a, b) = (new(&v, "area3", "Shared one", "x"), new(&v, "area3", "New one", "y"));
+    let acc = Access { shared: [a.id.clone()].into(), ..access(vec![rule("a1", Kind::Folder, "area3")]) };
+    assert_eq!(ids(&v.list(&acc, &BOT)), [a.id.as_str()], "a new note in a shared folder is seen by no bot");
+    assert_eq!(v.get(&acc, &BOT, &b.id), Err(VaultError::NotFound));
+    // a note rule names the note itself
+    let acc = access(vec![rule("a1", Kind::Note, &b.id)]);
+    assert_eq!(ids(&v.list(&acc, &BOT)), [b.id.as_str()]);
+    // a label rule is gated the same way
+    let mut acc = access(vec![rule("a1", Kind::Label, "infra")]);
+    acc.labels.insert(a.id.clone(), vec!["infra".into()]);
+    assert!(v.list(&acc, &BOT).is_empty());
+    acc.shared.insert(a.id.clone());
+    assert_eq!(ids(&v.list(&acc, &BOT)), [a.id.as_str()]);
+}
+
+#[test]
+fn the_larger_level_wins_and_a_rule_without_one_is_the_smaller() {
+    let n = NoteRef { id: ID_A, folder: "area3" };
+    let always = |kind, target: &str| Rule { level: Level::Always, ..rule("a1", kind, target) };
+    let acc = Access { shared: [ID_A.to_owned()].into(), rules: vec![rule("a1", Kind::Folder, "area3"), always(Kind::Note, ID_A)], ..Access::default() };
+    assert_eq!(acc.rule_level("a1", &n), Some(Level::Always));
+    assert_eq!(acc.level(&BOT, &n), Some(Level::Always));
+    assert_eq!(acc.rule_level("a2", &n), None, "another agent");
+    let acc = Access { rules: vec![rule("a1", Kind::Note, ID_A)], ..Access::default() };
+    assert_eq!(acc.rule_level("a1", &n), Some(Level::Relevant));
+    // an old file with no `level` or `shared` reads as the smaller level and nothing shared
+    let d = Data::new();
+    let old = r#"{"version":1,"rules":[{"subject":"agent:a1","kind":"folder","target":"x","mode":"read"}]}"#;
+    let file = d.0.join("access.json");
+    fs::write(&file, old).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let loaded = Access::load(&d.0).unwrap();
+    assert_eq!((loaded.rules[0].level, loaded.shared.len()), (Level::Relevant, 0));
+}
+
+#[test]
+fn delete_unlinks_the_file_and_gives_the_text_back() {
+    let d = Data::new();
+    let v = d.vault();
+    let a = v.create("area3", "Plan", &["t".into()], "the text").unwrap();
+    let keep = new(&v, "", "Keep", "k");
+    let gone = v.delete(&a.id).unwrap();
+    assert_eq!((gone.summary.title.as_str(), gone.body.as_str(), gone.summary.tags.clone()), ("Plan", "the text", vec!["t".to_string()]));
+    assert!(!d.notes().join("area3").join(format!("{}.md", a.id)).exists());
+    assert_eq!(ids(&v.owner_list()), [keep.id.as_str()]);
+    assert_eq!(v.delete(&a.id), Err(VaultError::NotFound));
+    assert_eq!(ids(&d.vault().owner_list()), [keep.id.as_str()], "and after a restart");
+    // the title is free again, and a restore is a new note
+    let back = v.create("area3", &gone.summary.title, &gone.summary.tags, &gone.body).unwrap();
+    assert_ne!(back.id, a.id);
+    // deleting makes room under the total cap
+    assert_eq!(v.delete("../etc/passwd"), Err(VaultError::NotFound));
+}
+
+#[test]
+fn the_owner_search_ranks_titles_then_tags_then_text_and_cuts_a_snippet() {
+    let d = Data::new();
+    let v = d.vault();
+    let inside = new(&v, "", "My plan b", "nothing");
+    let exact = new(&v, "", "plan", "nothing");
+    let start = new(&v, "", "Planning day", "nothing");
+    let tagged = v.create("", "Other", &["Plans".into()], "nothing").unwrap();
+    let long = format!("{} the PLAN is here {}", "a".repeat(100), "b".repeat(100));
+    let text = new(&v, "", "Third", &long);
+    let hits = v.owner_search("  PLAN ");
+    assert_eq!(hits.iter().map(|h| h.note.id.as_str()).collect::<Vec<_>>(), [exact.id.as_str(), start.id.as_str(), inside.id.as_str(), tagged.id.as_str(), text.id.as_str()]);
+    let snip = &hits[4].snippet;
+    assert!(snip.contains("the PLAN is here") && snip.starts_with('…') && snip.ends_with('…') && snip.chars().count() < 120, "{snip}");
+    assert!(hits[0].snippet.is_empty(), "a title hit has no snippet");
+    assert!(v.owner_search("").is_empty() && v.owner_search("   ").is_empty());
+    assert!(v.owner_search("zzzz").is_empty());
+    // a query is cut at 100 letters, a hostile text is scanned once
+    assert!(v.owner_search(&"p".repeat(10_000)).is_empty());
+    let hostile = "a".repeat(100_000);
+    new(&v, "", "Hostile", &hostile);
+    let t = std::time::Instant::now();
+    assert!(v.owner_search(&format!("{}b", "a".repeat(90))).is_empty());
+    assert!(t.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn the_owner_search_stops_at_fifty_notes() {
+    let d = Data::new();
+    let v = d.vault();
+    for i in 0..60 {
+        new(&v, "", &format!("Item {i}"), "x");
+    }
+    assert_eq!(v.owner_search("item").len(), HITS);
+}
+
+#[test]
+fn owner_backlinks_split_links_from_plain_mentions() {
+    let d = Data::new();
+    let v = d.vault();
+    let target = new(&v, "", "Deploy guide", "how");
+    let linked = new(&v, "a", "Runbook", "see [[deploy GUIDE]] first");
+    let said = new(&v, "b", "Notes", "I read the Deploy Guide yesterday");
+    new(&v, "", "Unrelated", "nothing");
+    let b = v.owner_backlinks(&target.id).unwrap();
+    assert_eq!(b.linked.iter().map(|h| h.note.id.as_str()).collect::<Vec<_>>(), [linked.id.as_str()]);
+    assert_eq!(b.mentions.iter().map(|h| h.note.id.as_str()).collect::<Vec<_>>(), [said.id.as_str()]);
+    assert!(b.linked[0].snippet.contains("[[deploy GUIDE]]"));
+    // a note that links is not also a mention, and the target never points at itself
+    assert!(v.owner_backlinks(&linked.id).unwrap().linked.is_empty());
+    assert_eq!(v.owner_backlinks("n_00000000000000000000000000000000"), Err(VaultError::NotFound));
+}
+
+#[test]
+fn owner_backlinks_skip_a_short_title_and_an_ambiguous_one() {
+    let d = Data::new();
+    let v = d.vault();
+    let short = new(&v, "", "Go", "x");
+    let user = new(&v, "", "User", "we go there, see [[go]]");
+    new(&v, "", "Other", "go go go");
+    let b = v.owner_backlinks(&short.id).unwrap();
+    assert_eq!(b.linked.len(), 1, "a [[link]] counts for any length");
+    assert!(b.mentions.is_empty(), "a title under three letters is not searched as text");
+    // two files with one title: a link is ambiguous, so nothing points at either
+    put(&d.notes(), ID_A, &doc("User", "", "dup"));
+    v.reindex().unwrap();
+    let ids_user: Vec<_> = v.owner_list().into_iter().filter(|s| s.title == "User").map(|s| s.id).collect();
+    assert_eq!(ids_user.len(), 2, "{ids_user:?} {}", user.id);
+    for id in ids_user {
+        assert_eq!(v.owner_backlinks(&id).unwrap(), Backlinks { linked: vec![], mentions: vec![] });
+    }
+}
+
+#[test]
+fn secret_ids_names_the_notes_no_bot_is_given() {
+    let d = Data::new();
+    let v = d.vault();
+    let ok = new(&v, "", "Fine", "x");
+    put(&d.notes(), ID_A, &doc("Odd", "", "sk-proj-Abc123Def456Ghi789Jkl012Mno345"));
+    v.reindex().unwrap();
+    let secret = v.secret_ids();
+    assert!(secret.contains(ID_A) && !secret.contains(&ok.id), "{secret:?}");
 }

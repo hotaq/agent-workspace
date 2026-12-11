@@ -4,7 +4,7 @@
 
 use super::{VaultError, nfc, write_atomic};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::Path;
 
@@ -31,6 +31,18 @@ pub enum Mode {
     Read,
 }
 
+/// How much of a note a bot gets (S18 L3). Both levels mean the bot may see the note ([`Access::visible`]); "never" is
+/// no rule at all. Declared in order, so the larger one wins when two rules reach the same note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    /// Only the title goes in; the bot opens the note when it needs it, through the app's own check
+    #[default]
+    Relevant,
+    /// The whole text goes into every new chat, counted against the cap
+    Always,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
@@ -39,6 +51,9 @@ pub struct Rule {
     pub kind: Kind,
     pub target: String,
     pub mode: Mode,
+    /// A rule without one gives the smaller level, so an old file never sends more than before
+    #[serde(default)]
+    pub level: Level,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +71,11 @@ pub struct Access {
     /// chat -> the only note ids that chat may use: narrows, never adds
     #[serde(default)]
     pub chat_narrow: HashMap<String, Vec<String>>,
+    /// Notes the owner has chosen to share (S18 L3). A `folder` or `label` rule reaches a note only if its id is here, so
+    /// a new note, or a file dropped into the folder, is seen by no bot until the owner shares it. A `note` rule needs
+    /// no entry: it names the note itself.
+    #[serde(default)]
+    pub shared: BTreeSet<String>,
 }
 
 /// The bot asking. It comes from the chat's record in Rust, never from the UI or the model (B2).
@@ -76,32 +96,49 @@ pub struct NoteRef<'a> {
 impl Default for Access {
     /// Nothing is visible to any bot
     fn default() -> Self {
-        Self { version: 1, rules: vec![], labels: HashMap::new(), engines: HashMap::new(), chat_narrow: HashMap::new() }
+        Self { version: 1, rules: vec![], labels: HashMap::new(), engines: HashMap::new(), chat_narrow: HashMap::new(), shared: BTreeSet::new() }
     }
 }
 
 impl Access {
-    /// The one decision. Order: the note's engine ceiling, the chat's narrowing, then a rule for this agent. No rule: no.
+    /// The one decision: may `bot` see `note` at all? It is [`Access::level`] being something.
     pub fn visible(&self, bot: &Bot, note: &NoteRef) -> bool {
+        self.level(bot, note).is_some()
+    }
+
+    /// What `bot` gets of `note`, or `None`. Order: the note's engine ceiling, the chat's narrowing, then the rules for
+    /// this agent ([`Access::rule_level`]). No rule: no.
+    pub fn level(&self, bot: &Bot, note: &NoteRef) -> Option<Level> {
         if self.engines.get(note.id).is_some_and(|e| !e.iter().any(|x| x == bot.engine)) {
-            return false;
+            return None;
         }
         if let Some(ids) = bot.chat.and_then(|c| self.chat_narrow.get(c))
             && !ids.iter().any(|i| i == note.id)
         {
-            return false;
+            return None;
         }
-        let subject = format!("agent:{}", bot.agent);
-        self.rules.iter().any(|r| {
-            r.subject == subject
-                && r.mode == Mode::Read
-                && match r.kind {
-                    Kind::Note => r.target == note.id,
-                    Kind::Folder => in_folder(note.folder, &r.target),
-                    Kind::Label => self.labels.get(note.id).is_some_and(|l| l.contains(&r.target)),
-                    Kind::WorkFolder => false,
-                }
-        })
+        self.rule_level(bot.agent, note)
+    }
+
+    /// The rules alone, for one agent (the owner's settings screen shows this without an engine or a chat). The larger
+    /// level wins when several rules reach the note.
+    pub fn rule_level(&self, agent: &str, note: &NoteRef) -> Option<Level> {
+        let subject = format!("agent:{agent}");
+        let shared = self.shared.contains(note.id);
+        self.rules
+            .iter()
+            .filter(|r| {
+                r.subject == subject
+                    && r.mode == Mode::Read
+                    && match r.kind {
+                        Kind::Note => r.target == note.id,
+                        Kind::Folder => shared && in_folder(note.folder, &r.target),
+                        Kind::Label => shared && self.labels.get(note.id).is_some_and(|l| l.contains(&r.target)),
+                        Kind::WorkFolder => false,
+                    }
+            })
+            .map(|r| r.level)
+            .max()
     }
 
     /// `access.json` in `app_data`. A missing file is the default (nobody sees anything). A file that is not exactly
@@ -121,7 +158,7 @@ impl Access {
         let mut text = String::new();
         file.take(MAX_FILE + 1).read_to_string(&mut text).map_err(|_| VaultError::Unsafe)?;
         let access: Self = serde_json::from_str(&text).map_err(|_| VaultError::Unsafe)?;
-        let ok = access.version == 1 && access.rules.len() <= MAX_RULES && access.rules.iter().all(|r| r.subject.starts_with("agent:") && r.subject.len() > 6);
+        let ok = access.version == 1 && access.rules.len() <= MAX_RULES && access.shared.len() <= MAX_RULES && access.rules.iter().all(|r| r.subject.starts_with("agent:") && r.subject.len() > 6);
         if ok { Ok(access) } else { Err(VaultError::Unsafe) }
     }
 

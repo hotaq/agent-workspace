@@ -1,5 +1,5 @@
 //! S18 L1: the vault, Thoth's notes. One `.md` file per note under `<app data>/notes/` (0700), named `<id>.md` with an
-//! id the app issued (`n_` and 32 hex digits). The folders are the categories. Nothing here has a UI or a command yet.
+//! id the app issued (`n_` and 32 hex digits). The folders are the categories.
 //!
 //! - **Who sees what (B1/B2):** [`access::Access::visible`] is the one decision, made in Rust from `access.json`. Reads
 //!   for a bot ([`Vault::get`], [`Vault::list`], [`Vault::resolve_link`], [`Vault::backlinks`]) go through it, and a note
@@ -12,7 +12,8 @@
 //!   last index stopped at a cap.
 //! - **Secrets (B4):** a note whose title, tags or text looks like a secret (`memory::looks_secret`) is refused with
 //!   `SecretDetected`, which never carries the text.
-//! - **Not here yet:** delete and restore, the S11 import, search, the Tauri commands (L2/L3), an outside vault (L6).
+//! - **Owner side (L3):** [`Vault::delete`], [`Vault::owner_search`] and [`Vault::owner_backlinks`]; the Tauri commands are in
+//!   `crate::notes`. **Not here yet:** the S11 import, moving a note, an outside vault (L6).
 //!   `notesRoot` must lie inside `<app data>` until L6 passes Security.
 
 pub mod access;
@@ -41,6 +42,10 @@ const TITLE_CHARS: usize = 200;
 const MAX_TAGS: usize = 32;
 const TAG_CHARS: usize = 40;
 const FOLDER_CHARS: usize = 64;
+const SNIPPET_CHARS: usize = 40;
+/// Results of a search or a backlink list (the screen shows a page, not the vault)
+pub const HITS: usize = 50;
+const QUERY_CHARS: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VaultError {
@@ -95,6 +100,22 @@ pub struct Note {
     #[serde(flatten)]
     pub summary: Summary,
     pub body: String,
+}
+
+/// A note with the words around what was found (S18 L3): one line, at most about [`SNIPPET_CHARS`] each side
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hit {
+    pub note: Summary,
+    pub snippet: String,
+}
+
+/// The owner's view of what points at a note: `[[links]]` to it, and notes that only write its title
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Backlinks {
+    pub linked: Vec<Hit>,
+    pub mentions: Vec<Hit>,
 }
 
 /// What a `[[title]]` points at, among the notes the asker may see
@@ -396,6 +417,31 @@ fn folder_parts(folder: &str) -> Result<Vec<String>, VaultError> {
     if ok { Ok(parts) } else { Err(VaultError::Invalid) }
 }
 
+/// Where `needle` (already folded) is in `body` (NFC), ignoring case: the byte range of the match. The body is lowered
+/// once and searched with `str::find`, so a text made to be slow is not slow; where lowering changes a letter's length
+/// the range can sit a letter off, which only moves the snippet.
+fn find_ci(body: &str, needle: &str) -> Option<(usize, usize)> {
+    let lower = body.to_lowercase();
+    let at = lower.find(needle).filter(|_| !needle.is_empty())?;
+    let (from, len) = (lower[..at].chars().count(), needle.chars().count());
+    let byte = |n: usize| body.char_indices().nth(n).map_or(body.len(), |(i, _)| i);
+    Some((byte(from), byte(from + len)))
+}
+
+/// One line with the words around the match at `at` (a byte range of `body`), with `…` where it was cut
+fn snippet(body: &str, at: (usize, usize)) -> String {
+    let start = body[..at.0].char_indices().rev().nth(SNIPPET_CHARS - 1).map_or(0, |(i, _)| i);
+    let end = body[at.1..].char_indices().nth(SNIPPET_CHARS).map_or(body.len(), |(i, _)| at.1 + i);
+    let mut line = body[start..end].split_whitespace().collect::<Vec<_>>().join(" ");
+    if start > 0 {
+        line.insert(0, '…');
+    }
+    if end < body.len() {
+        line.push('…');
+    }
+    line
+}
+
 impl Vault {
     /// The vault in `<app_data>/notes` (made 0700 if missing). `notes_root` must be `None` or exactly that path: until L6
     /// passes Security, a config change cannot move the vault (B3), and it must not name another folder of the app data
@@ -510,9 +556,13 @@ impl Vault {
 
     /// The note's file read again (never trusting the index), parsed, with its `rev` and size
     fn read(&self, e: &Entry) -> Result<(Parsed, String, u64), VaultError> {
-        let dir = dirs_at(&self.root, &e.dirs, false).map_err(|_| VaultError::NotFound)?;
+        self.read_file(&e.dirs, &e.summary.id)
+    }
+
+    fn read_file(&self, dirs: &[String], id: &str) -> Result<(Parsed, String, u64), VaultError> {
+        let dir = dirs_at(&self.root, dirs, false).map_err(|_| VaultError::NotFound)?;
         let mut buf = vec![];
-        file_at(dir.as_raw_fd(), &format!("{}.md", e.summary.id), self.limits.note)
+        file_at(dir.as_raw_fd(), &format!("{id}.md"), self.limits.note)
             .and_then(|f| f.take(self.limits.note + 1).read_to_end(&mut buf))
             .map_err(|_| VaultError::NotFound)?;
         let text = std::str::from_utf8(&buf).map_err(|_| VaultError::NotFound)?;
@@ -588,6 +638,116 @@ impl Vault {
         index.total = index.total - old_size + summary.size;
         index.notes.insert(id.to_owned(), e);
         Ok(summary)
+    }
+
+    /// Removes a note: its file is unlinked, and the text is returned so the screen can offer to undo (a restored note is
+    /// a new note, with a new id, and is shared with nobody). Allowed on a cut index: it makes room.
+    pub fn delete(&self, id: &str) -> Result<Note, VaultError> {
+        let (mut index, _lock) = self.hold()?;
+        let e = index.notes.get(id).ok_or(VaultError::NotFound)?;
+        let (note, size) = (self.note(e)?, e.summary.size);
+        let dir = dirs_at(&self.root, &e.dirs, false).map_err(|_| VaultError::Unsafe)?;
+        let name = cstr(&format!("{id}.md")).map_err(|_| VaultError::Io)?;
+        // SAFETY: a NUL-terminated name and a descriptor we own
+        if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+            return Err(VaultError::Io);
+        }
+        if let Ok(d) = dir.try_clone() {
+            let _ = File::from(d).sync_all();
+        }
+        index.total = index.total.saturating_sub(size);
+        index.notes.remove(id);
+        Ok(note)
+    }
+
+    /// One note's line, for the owner
+    pub fn owner_summary(&self, id: &str) -> Result<Summary, VaultError> {
+        let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        index.notes.get(id).map(|e| e.summary.clone()).ok_or(VaultError::NotFound)
+    }
+
+    /// The notes whose title, tags or text look like a secret (B4): no bot is given one, whatever the rules say. The
+    /// owner's screen says so, so a note is not shown as "seen" by a bot that never gets it.
+    pub fn secret_ids(&self) -> HashSet<String> {
+        let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        index.notes.values().filter(|e| e.secret).map(|e| e.summary.id.clone()).collect()
+    }
+
+    /// Every note with the folders as they are on disk, in the owner's list order
+    fn listing(&self) -> Vec<(Summary, Vec<String>)> {
+        let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        let mut all: Vec<(Summary, Vec<String>)> = index.notes.values().map(|e| (e.summary.clone(), e.dirs.clone())).collect();
+        all.sort_by(|a, b| a.0.folder.cmp(&b.0.folder).then(fold(&a.0.title).cmp(&fold(&b.0.title))).then(a.0.id.cmp(&b.0.id)));
+        all
+    }
+
+    /// The owner's search: titles first (the whole title, then its start, then inside it), then tags, then the text.
+    /// Up to [`HITS`] notes. The text of each is read from its file now, off the index lock; a note that changed on disk
+    /// since the index is read as it is. A query is cut at [`QUERY_CHARS`] letters.
+    pub fn owner_search(&self, query: &str) -> Vec<Hit> {
+        let q = fold(&query.chars().take(QUERY_CHARS).collect::<String>());
+        if q.is_empty() {
+            return vec![];
+        }
+        let mut hits: Vec<(u8, Hit)> = vec![];
+        let mut rest = vec![];
+        for (s, dirs) in self.listing() {
+            let (title, tags) = (fold(&s.title), s.tags.iter().any(|t| fold(t).contains(&q)));
+            let rank = if title == q { Some(0) } else if title.starts_with(&q) { Some(1) } else if title.contains(&q) { Some(2) } else if tags { Some(3) } else { None };
+            match rank {
+                Some(r) => hits.push((r, Hit { note: s, snippet: String::new() })),
+                None => rest.push((s, dirs)),
+            }
+        }
+        hits.sort_by_key(|(r, _)| *r);
+        hits.truncate(HITS);
+        for (s, dirs) in rest {
+            if hits.len() >= HITS {
+                break;
+            }
+            let Ok((p, ..)) = self.read_file(&dirs, &s.id) else { continue };
+            let body = nfc(&p.body);
+            if let Some(at) = find_ci(&body, &q) {
+                hits.push((4, Hit { snippet: snippet(&body, at), note: s }));
+            }
+        }
+        hits.into_iter().map(|(_, h)| h).collect()
+    }
+
+    /// The owner's view of what points at `id`: the notes with a `[[link]]` to its title, and (apart) the notes that
+    /// write the title without one. Neither is limited by who a bot may see. Nothing when two notes have the title
+    /// (a link to it is ambiguous), or when the title is under three letters (it would match everything).
+    pub fn owner_backlinks(&self, id: &str) -> Result<Backlinks, VaultError> {
+        let (key, others) = {
+            let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+            let target = index.notes.get(id).ok_or(VaultError::NotFound)?;
+            let key = fold(&target.summary.title);
+            if index.notes.values().filter(|e| fold(&e.summary.title) == key).count() != 1 {
+                return Ok(Backlinks { linked: vec![], mentions: vec![] });
+            }
+            let mut others: Vec<(Summary, Vec<String>, bool)> =
+                index.notes.values().filter(|e| e.summary.id != id).map(|e| (e.summary.clone(), e.dirs.clone(), e.links.contains(&key))).collect();
+            others.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+            (key, others)
+        };
+        let (mut linked, mut mentions) = (vec![], vec![]);
+        let long = key.chars().count() >= 3;
+        for (s, dirs, links) in others {
+            if (!links && !long) || (linked.len() >= HITS && mentions.len() >= HITS) {
+                continue;
+            }
+            let Ok((p, ..)) = self.read_file(&dirs, &s.id) else { continue };
+            let body = nfc(&p.body);
+            if links {
+                if linked.len() < HITS {
+                    let at = find_ci(&body, &format!("[[{key}")).unwrap_or((0, 0));
+                    linked.push(Hit { snippet: snippet(&body, at), note: s });
+                }
+            } else if mentions.len() < HITS && let Some(at) = find_ci(&body, &key) {
+                mentions.push(Hit { snippet: snippet(&body, at), note: s });
+            }
+        }
+        Ok(Backlinks { linked, mentions })
     }
 
     fn sees(access: &Access, bot: &Bot, e: &Entry) -> bool {

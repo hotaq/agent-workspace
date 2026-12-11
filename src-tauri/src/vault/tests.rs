@@ -383,6 +383,57 @@ fn a_new_note_in_a_folder_named_in_another_case_keeps_the_name_on_disk() {
 }
 
 #[test]
+fn nothing_is_written_while_the_index_is_cut() {
+    let d = Data::new();
+    let v = d.vault().with_limits(300, 10_000, 2);
+    for i in 0..3 {
+        put(&d.notes(), &format!("n_{i:032x}"), &doc(&format!("T{i}"), "", ""));
+    }
+    v.reindex().unwrap();
+    assert!(v.truncated());
+    // the third title is not in the index, so a duplicate could not be seen: every write is refused
+    for t in ["T0", "T1", "T2", "New"] {
+        assert_eq!(v.create("", t, &[], "").unwrap_err(), VaultError::TooBig, "{t}");
+    }
+    let a = &v.owner_list()[0];
+    assert_eq!(v.update(&a.id, &a.rev, &a.title, &[], "").unwrap_err(), VaultError::TooBig);
+    // room made and reindexed: writes work again
+    fs::remove_file(d.notes().join(format!("n_{:032x}.md", 2))).unwrap();
+    v.reindex().unwrap();
+    assert!(!v.truncated() && v.update(&a.id, &a.rev, &a.title, &[], "x").is_ok());
+}
+
+#[test]
+fn a_folder_below_the_depth_limit_says_the_index_was_cut() {
+    let d = Data::new();
+    let v = d.vault();
+    let deep = |n: usize| d.notes().join(vec!["f"; n].join("/"));
+    put(&deep(MAX_DEPTH), ID_A, &doc("Level eight", "", ""));
+    v.reindex().unwrap();
+    assert_eq!((v.owner_list().len(), v.truncated()), (1, false));
+    put(&deep(MAX_DEPTH + 1), ID_B, &doc("Level nine", "", ""));
+    v.reindex().unwrap();
+    assert_eq!((ids(&v.owner_list()), v.truncated()), ([ID_A].to_vec(), true));
+}
+
+#[test]
+fn invisible_and_reversing_characters_are_refused_in_titles_tags_and_folders() {
+    let d = Data::new();
+    let v = d.vault();
+    for c in ['\u{200b}', '\u{200c}', '\u{200d}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}', '\u{feff}', '\u{ad}', '\u{2028}', '\u{e0041}', '\u{7f}'] {
+        let t = format!("a{c}b");
+        assert_eq!(v.create("", &t, &[], "").unwrap_err(), VaultError::Invalid, "title {c:?}");
+        assert_eq!(v.create("", "T", &[t.clone()], "").unwrap_err(), VaultError::Invalid, "tag {c:?}");
+        assert_eq!(v.create(&t, "T", &[], "").unwrap_err(), VaultError::Invalid, "folder {c:?}");
+    }
+    let n = new(&v, "", "Fine", "");
+    assert_eq!(v.update(&n.id, &n.rev, "a\u{202e}b", &[], "").unwrap_err(), VaultError::Invalid);
+    // what people write is still accepted: Thai, accents, emoji with a skin tone, and these characters in the text
+    v.create("", "\u{e01}\u{e32}\u{e41}\u{e1f}", &["caf\u{e9}".into(), "\u{1f44d}\u{1f3fd}".into()], "a\u{200b}b").unwrap();
+    assert!(v.owner_list().len() == 2);
+}
+
+#[test]
 fn bad_text_and_folders_are_refused() {
     let d = Data::new();
     let v = d.vault();

@@ -8,7 +8,7 @@ import { Chevron, type Engine, EngineIcon, ErrGlyph, Glyph } from "../../ui/icon
 
 /** The shapes note_* returns (Dev 2, camelCase) */
 export type Level = "always" | "relevant" | "never";
-export type Summary = { id: string; folder: string; title: string; tags: string[]; size: number; rev: number };
+export type Summary = { id: string; folder: string; title: string; tags: string[]; size: number; rev: string };
 export type Bot = { agent: string; label: string };
 export type Seen = { agent: string; level: Level };
 export type Hit = { note: Summary; snippet: string };
@@ -38,8 +38,10 @@ export const NotesSplit = ({ show, list, children }: { show: "list" | "note"; li
 );
 
 /** The list: search, then each category's notes; `hits` (a search) replaces the categories, [] says nothing matched */
-export const NoteList = ({ folders, total, current, query, hits, onQuery, onOpen, onNew, onFolder }: {
+export const NoteList = ({ folders, total, current, query, hits, plain, onQuery, onOpen, onNew, onFolder }: {
   folders: [string, Summary[]][]; total: number; current?: string; query: string; hits?: Hit[] | null;
+  /** the group that is not a category (notes at the top of the folder): no "who sees" button */
+  plain?: string;
   onQuery: (q: string) => void; onOpen: (id: string) => void; onNew?: () => void; onFolder?: (folder: string) => void;
 }) => (
   <>
@@ -62,7 +64,7 @@ export const NoteList = ({ folders, total, current, query, hits, onQuery, onOpen
           <section key={name} aria-label={name}>
             <h3 className="cat">
               <span className="g-name">{name}</span>
-              {onFolder && <button type="button" className="icon" aria-label={N.whoSees(name)} title={N.whoSees(name)} onClick={() => onFolder(name)}><Glyph name="more" /></button>}
+              {onFolder && name !== plain && <button type="button" className="icon" aria-label={N.whoSees(name)} title={N.whoSees(name)} onClick={() => onFolder(name)}><Glyph name="more" /></button>}
             </h3>
             <ul>{notes.map((n) => (
               <li key={n.id}><button type="button" className="nrow" aria-current={n.id === current || undefined} onClick={() => onOpen(n.id)}>
@@ -102,9 +104,10 @@ export const NoteHead = ({ folder, where, title, onBack, onEdit, onAccess, onMor
   </>
 );
 
-/** More's menu: Delete only this round (moving a note waits for link rewriting) */
-export const NoteMenu = ({ onDelete }: { onDelete: () => void }) => (
+/** More's menu: Stop sharing (a shared note only) and Delete this round (moving a note waits for link rewriting) */
+export const NoteMenu = ({ onDelete, onUnshare }: { onDelete: () => void; onUnshare?: () => void }) => (
   <div className="menu" role="menu" aria-label={N.more}>
+    {onUnshare && <button type="button" className="mi" role="menuitem" onClick={onUnshare}>{N.unshare}</button>}
     <button type="button" className="mi bad" role="menuitem" onClick={onDelete}>{N.delete}</button>
   </div>
 );
@@ -148,8 +151,17 @@ export const WikiLink = ({ title, missing, onOpen, onCreate }: { title: string; 
 /** B9: a link that runs code: its text, crossed out, and why it can't open */
 export const UnsafeLink = ({ text }: { text: string }) => <><span className="unsafe">{text}</span><span className="why-tag">{N.unsafeLink}</span></>;
 
+/** B9: a web link asks before it leaves the app: the address, then Open or Cancel */
+export const LinkConfirm = ({ url, onOpen, onCancel }: { url: string; onOpen: () => void; onCancel: () => void }) => (
+  <div className="note-banner" role="status">
+    <p>{N.openAsk(url)}</p>
+    <button type="button" className="act quiet" onClick={onCancel}>{N.cancel}</button>
+    <button type="button" className="act" onClick={onOpen}>{N.open}</button>
+  </div>
+);
+
 /** B9: an image from the web, not loaded; the address says which */
-export const BlockedImage = ({ src }: { src: string }) => <div className="blocked" role="note"><Glyph name="image" />{N.blockedImage(src)}</div>;
+export const BlockedImage = ({ src }: { src: string }) => <span className="blocked" role="note"><Glyph name="image" />{N.blockedImage(src)}</span>;
 
 /** Notes that link here, then notes that only say this title */
 export const Backlinks = ({ title, linked, mentions, onOpen }: { title: string; linked: Hit[]; mentions: Hit[]; onOpen: (id: string) => void }) => {
@@ -164,7 +176,9 @@ export const Backlinks = ({ title, linked, mentions, onOpen }: { title: string; 
 
 /** Writing a note. `error`: the last save's kind; a field kind is said under its field, any other in a banner that
  *  says the text is kept (Try again when `onRetry` is given: not for a conflict). `picker`: the open LinkPicker */
-export const NoteEditor = ({ title, text, size, error, saving, picker, onTitle, onText, onCancel, onSave, onRetry }: {
+export const NoteEditor = ({ folder, folders, title, text, size, error, saving, picker, onFolder, onTitle, onText, onCancel, onSave, onRetry }: {
+  /** a new note's category (the field shows only when `onFolder` is given); `folders`: the categories there are */
+  folder?: string; folders?: string[]; onFolder?: (v: string) => void;
   title: string; text: string; size: number; error?: NoteError | null; saving?: boolean; picker?: ReactNode;
   onTitle: (v: string) => void; onText: (v: string) => void; onCancel: () => void; onSave: () => void; onRetry?: () => void;
 }) => {
@@ -173,6 +187,10 @@ export const NoteEditor = ({ title, text, size, error, saving, picker, onTitle, 
   const onTextField = !!error && TEXT_ERRORS.includes(error.kind);
   return (
     <>
+      {onFolder && <>
+        <input className="ed-folder" value={folder ?? ""} list={`${id}f`} placeholder={N.folderField} aria-label={N.folderField} onChange={(e) => onFolder(e.target.value)} />
+        <datalist id={`${id}f`}>{(folders ?? []).map((f) => <option key={f} value={f} />)}</datalist>
+      </>}
       <input className="ed-title" value={title} placeholder={N.titleField} aria-label={N.titleField} aria-invalid={onTitleField || undefined}
         aria-describedby={onTitleField ? `${id}e` : undefined} onChange={(e) => onTitle(e.target.value)} />
       <div className="edw">

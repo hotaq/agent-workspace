@@ -1,0 +1,423 @@
+// S18 L3: the Notes page's state, keys and focus against a small in-memory stand-in for the Rust note_* commands.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { Api } from "../chat/chat.ts";
+import { click, key, shell, type } from "../../lib/test/chat-harness.tsx";
+import { NotesPage, orderedNotesApi, SEARCH_DELAY } from "./NotesPage.tsx";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+type N = { id: string; folder: string; title: string; tags: string[]; body: string; shared: boolean; rev: number };
+const BODY_C = "Run [[Test commands]] and [[Nowhere]].\n\n[bad](javascript:alert(1)) [web](https://example.com/x)";
+const seed = (): N[] => [
+  { id: "a", folder: "Team rules", title: "Reply style", tags: [], body: "Answer briefly.", shared: true, rev: 1 },
+  { id: "c", folder: "demo-app", title: "demo-app overview", tags: [], body: BODY_C, shared: false, rev: 1 },
+  { id: "d", folder: "demo-app", title: "Test commands", tags: [], body: "npm test", shared: false, rev: 1 },
+];
+const BOT = { agent: "default", label: "Default" };
+
+function backend(initial = seed()) {
+  const calls: [string, Record<string, unknown>][] = [];
+  const st = { notes: initial, rules: [] as { agent: string; kind: string; target: string; level: string }[], fail: new Map<string, unknown>(), unsafe: false, next: 100 };
+  const summary = (n: N) => ({ id: n.id, folder: n.folder, title: n.title, tags: n.tags, size: n.body.length, rev: String(n.rev) });
+  const level = (n: N) => st.rules.find((r) => r.kind === "folder" && r.target === n.folder)?.level;
+  const item = (n: N) => ({ ...summary(n), shared: n.shared, flagged: false, seenBy: n.shared && level(n) ? [{ agent: "default", level: level(n) }] : [] });
+  const api: Api = {
+    listen: async () => () => {},
+    invoke: async <T,>(cmd: string, args: Record<string, unknown> = {}): Promise<T> => {
+      calls.push([cmd, args]);
+      if (st.fail.has(cmd)) throw st.fail.get(cmd);
+      const find = () => st.notes.find((n) => n.id === args.id)!;
+      switch (cmd) {
+        case "note_list": return { notes: st.notes.map(item), bots: [BOT], bytes: 1, limit: 1000, truncated: false, accessUnsafe: st.unsafe } as T;
+        case "access_get": return { bots: [BOT], rules: st.rules, accessUnsafe: st.unsafe } as T;
+        case "note_get": return { ...item(find()), body: find().body } as T;
+        case "note_backlinks": return { linked: [], mentions: [] } as T;
+        case "note_search": return st.notes.filter((n) => (n.title + n.body).toLowerCase().includes(String(args.query).toLowerCase())).map((n) => ({ note: summary(n), snippet: n.body.slice(0, 20) })) as T;
+        case "note_create": case "note_restore": {
+          const n: N = { id: `n${st.next++}`, folder: String(args.folder), title: String(args.title), tags: [], body: String(args.body), shared: false, rev: 1 };
+          st.notes.push(n);
+          return summary(n) as T;
+        }
+        case "note_update": {
+          const n = find();
+          if (String(n.rev) !== args.baseRev) throw { kind: "note_conflict", message: "x" };
+          Object.assign(n, { title: args.title, body: args.body, rev: n.rev + 1 });
+          return summary(n) as T;
+        }
+        case "note_delete": { const n = find(); st.notes = st.notes.filter((x) => x !== n); return { ...summary(n), body: n.body } as T; }
+        case "note_share": { find().shared = args.shared as boolean; return item(find()) as T; }
+        case "access_set": {
+          st.rules = st.rules.filter((r) => !(r.target === args.target && r.agent === args.agent));
+          if (args.level !== "never") st.rules.push({ agent: String(args.agent), kind: "folder", target: String(args.target), level: String(args.level) });
+          return { bots: [BOT], rules: st.rules, accessUnsafe: false } as T;
+        }
+        case "access_preview": return { always: [], relevant: [] } as T;
+        default: return undefined as T;
+      }
+    },
+  };
+  return { api, calls, st, count: (cmd: string) => calls.filter(([c]) => c === cmd).length, last: (cmd: string) => calls.filter(([c]) => c === cmd).at(-1)?.[1] };
+}
+
+let root: Root;
+let host: HTMLDivElement;
+let closed: boolean[];
+const $ = <T extends Element = HTMLElement>(sel: string) => host.querySelector<T>(sel);
+const $$ = (sel: string) => [...host.querySelectorAll<HTMLElement>(sel)];
+const btn = (label: string) => $$("button").find((b) => b.textContent === label || b.getAttribute("aria-label") === label) ?? null;
+const flush = async () => { for (let i = 0; i < 4; i++) await act(async () => {}); };
+async function mount(api: Api) {
+  await act(async () => root.render(<NotesPage api={api} behind={false} onClose={(r) => void closed.push(r)} />));
+  await flush();
+}
+async function open(title: string) {
+  await click($$(".nrow").find((b) => b.querySelector(".t")?.textContent === title) ?? null);
+  await flush();
+}
+async function field(el: HTMLInputElement, value: string) {
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => { set.call(el, value); el.dispatchEvent(new Event("input", { bubbles: true })); });
+}
+
+beforeEach(() => {
+  closed = [];
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  vi.useRealTimers();
+});
+
+describe("the list and a note", () => {
+  test("lists notes by category and opens one with its text, [[links]] and the not-shared banner", async () => {
+    const b = backend();
+    await mount(b.api);
+    expect($$(".cat .g-name").map((e) => e.textContent)).toEqual(["Team rules", "demo-app"].sort((x, y) => x.localeCompare(y)));
+    await open("demo-app overview");
+    expect($("h2")!.textContent).toBe("demo-app overview");
+    expect($(".note-body button.wl")!.textContent).toBe("Test commands");
+    expect($(".note-body .wl.missing")!.textContent).toBe("Nowhere");
+    expect($(".note-banner")!.textContent).toContain("No bot sees this note yet");
+    expect(b.last("note_get")).toEqual({ id: "c" });
+  });
+
+  test("a [[link]] opens that note in the app; a shared note says who sees it", async () => {
+    const b = backend();
+    b.st.rules.push({ agent: "default", kind: "folder", target: "Team rules", level: "always" });
+    await mount(b.api);
+    await open("demo-app overview");
+    await click($(".note-body button.wl"));
+    await flush();
+    expect($("h2")!.textContent).toBe("Test commands");
+    await open("Reply style");
+    expect($(".seen")!.textContent).toContain("Default · always");
+    expect($(".note-banner")).toBeNull();
+  });
+
+  test("a link that runs code is shown dead; a web link asks, then opens only on Open", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("demo-app overview");
+    expect($(".note-body .unsafe")!.textContent).toBe("bad");
+    expect($$(".note-body a").map((a) => a.textContent)).toEqual(["web"]);
+    await click($(".note-body a"));
+    expect(b.count("plugin:opener|open_url")).toBe(0);
+    expect($(".note-banner")!.textContent).toContain("https://example.com/x");
+    await click(btn("Cancel"));
+    expect(b.count("plugin:opener|open_url")).toBe(0);
+    await click($(".note-body a"));
+    await click(btn("Open"));
+    expect(b.last("plugin:opener|open_url")).toEqual({ url: "https://example.com/x" });
+  });
+
+  test("the notes can't be read: a load error with Try again, then the list", async () => {
+    const b = backend();
+    b.st.fail.set("note_list", { kind: "notes_unavailable", message: "x" });
+    await mount(b.api);
+    expect($(".err")!.textContent).toContain("Couldn’t open your notes");
+    b.st.fail.delete("note_list");
+    await click(btn("Try again"));
+    await flush();
+    expect($$(".nrow")).toHaveLength(3);
+  });
+
+  test("no notes: the empty page; New note opens the editor", async () => {
+    const b = backend([]);
+    await mount(b.api);
+    expect($(".notes-empty h2")!.textContent).toBe("No notes yet");
+    await click($(".notes-empty .act"));
+    expect($("textarea")).not.toBeNull();
+    expect($<HTMLInputElement>(".ed-folder")!.value).toBe("Notes");
+  });
+
+  test("a refused access file is said on the page", async () => {
+    const b = backend();
+    b.st.unsafe = true;
+    await mount(b.api);
+    expect($(".nl .note-banner.bad")!.textContent).toContain("can’t be read");
+  });
+});
+
+describe("search", () => {
+  test("waits for typing to pause, sends the trimmed words once, says when nothing matches", async () => {
+    vi.useFakeTimers();
+    const b = backend();
+    await mount(b.api);
+    const box = $<HTMLInputElement>('input[type="search"]')!;
+    await field(box, " te");
+    await field(box, " test ");
+    expect(b.count("note_search")).toBe(0);
+    await act(async () => void vi.advanceTimersByTime(SEARCH_DELAY + 20));
+    await flush();
+    expect(b.count("note_search")).toBe(1);
+    expect(b.last("note_search")).toEqual({ query: "test" });
+    expect($$(".nrow.hit .t").map((e) => e.textContent)).toContain("Test commands");
+    await field(box, "kubernetes");
+    await act(async () => void vi.advanceTimersByTime(SEARCH_DELAY + 20));
+    await flush();
+    expect($(".nl-note")!.textContent).toContain("kubernetes");
+    await field(box, "");
+    expect($$(".cat")).not.toHaveLength(0);
+  });
+
+  test("Esc in a filled search box clears it and does not close the page", async () => {
+    const b = backend();
+    await mount(b.api);
+    const box = $<HTMLInputElement>('input[type="search"]')!;
+    await field(box, "x");
+    await key(box, { key: "Escape" });
+    expect(box.value).toBe("");
+    expect(closed).toEqual([]);
+    await key(box, { key: "Escape" });
+    expect(closed).toEqual([true]);
+  });
+});
+
+describe("writing", () => {
+  test("a new note goes in the Category field's category, then shows, hidden from every bot", async () => {
+    const b = backend();
+    await mount(b.api);
+    await click(btn("New note"));
+    expect($<HTMLInputElement>(".ed-folder")!.value).toBe("Team rules".localeCompare("demo-app") < 0 ? "Team rules" : "demo-app");
+    await field($<HTMLInputElement>(".ed-folder")!, "demo-app");
+    await field($<HTMLInputElement>(".ed-title")!, "Release checklist");
+    await type($<HTMLTextAreaElement>("textarea")!, "1. Test\n2. Ship");
+    await click(btn("Save"));
+    await flush();
+    expect(b.last("note_create")).toEqual({ folder: "demo-app", title: "Release checklist", tags: [], body: "1. Test\n2. Ship" });
+    expect($("h2")!.textContent).toBe("Release checklist");
+    expect($(".note-banner")!.textContent).toContain("No bot sees this note yet");
+  });
+
+  test("a note that looks like a secret is not saved: said under the text, the text stays", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    await click(btn("Edit"));
+    await type($<HTMLTextAreaElement>("textarea")!, "token sample-not-a-real-token-0000");
+    b.st.fail.set("note_update", { kind: "note_secret_detected", message: "SECRET english" });
+    await click(btn("Save"));
+    await flush();
+    expect($(".field-err")!.textContent).toContain("looks like a key or token");
+    expect($(".field-err")!.textContent).not.toContain("SECRET english");
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("token sample-not-a-real-token-0000");
+  });
+
+  test("a save over a changed note says so and offers no Try again; an other failure offers it", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    await click(btn("Edit"));
+    b.st.notes.find((n) => n.id === "d")!.rev = 5; // changed somewhere else
+    await click(btn("Save"));
+    await flush();
+    expect($(".note-banner.bad")!.textContent).toContain("changed somewhere else");
+    expect(btn("Try again")).toBeNull();
+    b.st.fail.set("note_update", { kind: "note_io", message: "x" });
+    await click(btn("Save"));
+    await flush();
+    expect(btn("Try again")).not.toBeNull();
+  });
+
+  test("Esc inside the editor never closes the page; Cmd+Enter saves", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    await click(btn("Edit"));
+    await key($<HTMLTextAreaElement>("textarea")!, { key: "Escape" });
+    expect(closed).toEqual([]);
+    expect($("textarea")).not.toBeNull();
+    await key($<HTMLTextAreaElement>("textarea")!, { key: "Enter", metaKey: true });
+    await flush();
+    expect(b.count("note_update")).toBe(1);
+  });
+
+  test("[[ opens the picker; the arrow keys and Enter link a note; Esc closes only the picker", async () => {
+    const b = backend();
+    await mount(b.api);
+    await click(btn("New note"));
+    const box = $<HTMLTextAreaElement>("textarea")!;
+    await type(box, "See [[te");
+    expect($("[role=listbox]")).not.toBeNull();
+    expect($$("[role=option]").map((o) => o.querySelector(".t")?.textContent)).toContain("Test commands");
+    await key(box, { key: "Escape" });
+    expect($("[role=listbox]")).toBeNull();
+    expect(closed).toEqual([]);
+    await type(box, "See [[te ");
+    await type(box, "See [[te");
+    expect($("[role=listbox]")).not.toBeNull();
+    await key(box, { key: "ArrowDown" });
+    const picked = $$("[role=option]").find((o) => o.getAttribute("aria-selected") === "true")!.querySelector(".t")!.textContent!;
+    await key(box, { key: "Enter" });
+    expect(box.value).toBe(`See [[${picked}]]`);
+    expect($("[role=listbox]")).toBeNull();
+  });
+
+  test("New note in the picker writes an empty note first, then links it", async () => {
+    const b = backend();
+    await mount(b.api);
+    await click(btn("New note"));
+    await field($<HTMLInputElement>(".ed-folder")!, "demo-app");
+    const box = $<HTMLTextAreaElement>("textarea")!;
+    await type(box, "[[Brand new");
+    await click($$("[role=option]").at(-1)!);
+    await flush();
+    expect(b.last("note_create")).toEqual({ folder: "demo-app", title: "Brand new", tags: [], body: "" });
+    expect(box.value).toBe("[[Brand new]]");
+  });
+});
+
+describe("delete, share and who sees", () => {
+  test("Delete keeps the text for Undo, which writes it back as a new note", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    await click(btn("More for this note"));
+    await click(btn("Delete note"));
+    await flush();
+    expect(b.last("note_delete")).toEqual({ id: "d" });
+    expect($(".note-gone")!.textContent).toContain("“Test commands” deleted.");
+    await click(btn("Undo"));
+    await flush();
+    expect(b.last("note_restore")).toEqual({ folder: "demo-app", title: "Test commands", tags: [], body: "npm test" });
+    expect($("h2")!.textContent).toBe("Test commands");
+  });
+
+  test("Choose who sees it shares the note, then opens its category's table; a level change is sent", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    await click(btn("Choose who sees it"));
+    await flush();
+    expect(b.last("note_share")).toEqual({ id: "d", shared: true });
+    expect($("h2")!.textContent).toBe("Who sees demo-app");
+    await click($$(".lvl button").find((x) => x.textContent === "Always")!);
+    await flush();
+    expect(b.last("access_set")).toEqual({ agent: "default", kind: "folder", target: "demo-app", level: "always" });
+    expect($$(".lvl button").find((x) => x.getAttribute("aria-pressed") === "true")!.textContent).toBe("Always");
+    expect(b.count("access_preview")).toBeGreaterThan(0);
+  });
+
+  test("Stop sharing is in More, for a shared note only", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Reply style");
+    await click(btn("More for this note"));
+    await click(btn("Stop sharing with bots"));
+    await flush();
+    expect(b.last("note_share")).toEqual({ id: "a", shared: false });
+    await click(btn("More for this note"));
+    expect(btn("Stop sharing with bots")).toBeNull();
+  });
+
+  test("a failed action is said in fixed words, never the raw message", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    b.st.fail.set("note_share", { kind: "access_unsafe", message: "SECRET english" });
+    await click(btn("Choose who sees it"));
+    await flush();
+    expect($(".notes-pane > .note-banner.bad")!.textContent).toContain("Who sees what couldn’t be saved.");
+    expect(host.textContent).not.toContain("SECRET english");
+  });
+});
+
+describe("keys and focus", () => {
+  test("Esc closes the page (with the ring); the close button does so with the pointer's choice", async () => {
+    const b = backend();
+    await mount(b.api);
+    await key($(".nl")!, { key: "Escape" });
+    expect(closed).toEqual([true]);
+    await click($(".notes-close"));
+    expect(closed).toEqual([true, false]);
+  });
+
+  test("opening a note moves focus to its title; Back on a narrow window shows the list", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    expect(document.activeElement).toBe($("h2"));
+    await click($(".crumb .back"));
+    expect($(".notes-split")!.getAttribute("data-show")).toBe("list");
+  });
+
+  test("More's menu closes on Esc without closing the page", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    await click(btn("More for this note"));
+    expect($(".menu")).not.toBeNull();
+    await key($(".menu .mi")!, { key: "Escape" });
+    expect($(".menu")).toBeNull();
+    expect(closed).toEqual([]);
+  });
+});
+
+describe("order of commands", () => {
+  test("a list asked after a save waits for the save", async () => {
+    const order: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    const api: Api = {
+      listen: async () => () => {},
+      invoke: async <T,>(cmd: string) => {
+        order.push(`start ${cmd}`);
+        if (cmd === "note_update") await gate.promise;
+        order.push(`end ${cmd}`);
+        return undefined as T;
+      },
+    };
+    const o = orderedNotesApi(api);
+    const w = o.invoke("note_update", {});
+    const r = o.invoke("note_list", {});
+    const other = o.invoke("plugin:opener|open_url", { url: "https://example.com" });
+    await other;
+    expect(order).toEqual(["start note_update", "start plugin:opener|open_url", "end plugin:opener|open_url"]);
+    gate.resolve();
+    await Promise.all([w, r]);
+    expect(order.slice(-3)).toEqual(["end note_update", "start note_list", "end note_list"]);
+  });
+});
+
+describe("in the app", () => {
+  test("the Notes icon opens the page, closes Memory, and Close returns focus to the icon", async () => {
+    const { $, hub } = await shell();
+    await click($(".notes-entry"));
+    await hub.resolve("note_list", undefined, { notes: [], bots: [BOT], bytes: 0, limit: 1000, truncated: false, accessUnsafe: false });
+    await hub.resolve("access_get", undefined, { bots: [BOT], rules: [], accessUnsafe: false });
+    expect($("section.notes-pane")).not.toBeNull();
+    expect($(".notes-entry")!.getAttribute("aria-current")).toBe("page");
+    await click($(".memory-entry:not(.notes-entry)"));
+    expect($("section.notes-pane")).toBeNull();
+    expect($("section.mem")).not.toBeNull();
+    await click($(".notes-entry"));
+    expect($("section.mem")).toBeNull();
+    await click($(".notes-close"));
+    expect($("section.notes-pane")).toBeNull();
+    expect(document.activeElement).toBe($(".notes-entry"));
+  });
+});

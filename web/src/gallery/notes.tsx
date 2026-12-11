@@ -12,7 +12,7 @@ import {
 } from "../features/notes/NotesLook.tsx";
 
 const no = () => {};
-const s = (id: string, folder: string, title: string, size: number): Summary => ({ id, folder, title, tags: [], size, rev: 1 });
+const s = (id: string, folder: string, title: string, size: number): Summary => ({ id, folder, title, tags: [], size, rev: "1" });
 const NOTES = [
   s("a", "Team rules", "Reply style", 410), s("b", "Team rules", "Review rules", 620),
   s("c", "demo-app", "demo-app overview", 930), s("d", "demo-app", "Test commands", 820), s("e", "demo-app", "Data model", 1230),

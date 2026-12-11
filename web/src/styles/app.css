@@ -627,6 +627,10 @@ pre.diff .d-at { color: var(--ink-2); }
 /* the editor */
 .ed-title { width: 100%; margin: var(--s1) 0 0; padding: 0 var(--s2); height: 44px; border: 0; border-radius: var(--r-action); background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--rule); font: var(--title-weight) var(--title-size) / var(--title-leading) var(--font-display); font-stretch: var(--title-stretch); outline: none; }
 .ed-title:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
+/* a new note's category: one quiet line above the title */
+.ed-folder { width: 100%; height: var(--control); padding: 0 var(--s2); border: 0; border-radius: var(--r-action); background: transparent; color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--rule); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); outline: none; }
+.ed-folder:hover { box-shadow: inset 0 0 0 1px var(--edge); }
+.ed-folder:focus { box-shadow: inset 0 0 0 1px var(--field-focus); color: var(--ink); }
 .edw { position: relative; }
 textarea.ed { display: block; width: 100%; min-height: 280px; margin: var(--s3) 0 0; padding: var(--s3); border: 0; border-radius: var(--r-m); background: var(--bg); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rule); font: var(--w-regular) var(--text-code) / 1.6 var(--font-mono); resize: vertical; outline: none; }
 textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
@@ -671,3 +675,5 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
   .notes-empty { margin-top: 10vh; padding: 0 var(--side-narrow); }
 }
 .notes-pane header .notes-close { order: 3; margin-left: auto; } /* Close at the end, as on the Memory page */
+.notes-pane > .note-banner { flex: none; margin: var(--s2) var(--side) 0; } /* a refused action, above the list and the note */
+.nl > .note-banner { margin: 0 0 var(--s2); }

@@ -7,6 +7,7 @@ import { memo, type ReactNode } from "react";
 import { Lexer, Tokenizer, type Token, type Tokens } from "marked";
 import { CodeCopy } from "./Copy.tsx";
 import { paragraphs } from "../features/chat/chat.ts";
+import { BlockedImage, UnsafeLink, WikiLink } from "../features/notes/NotesLook.tsx";
 
 /** Longer answers are shown as plain paragraphs: the lexer runs on every piece while streaming */
 export const MAX_MARKDOWN = 100_000;
@@ -57,7 +58,64 @@ function decode(text: string): string {
   });
 }
 
-type Ctx = { onOpen: (url: string) => void };
+/** What a note's text may point at (S18 L3, B9): other notes of the app, by title, and nothing else */
+export type NoteLinks = {
+  /** the id of the one note with this title, or why there is none */
+  resolve: (title: string) => string | "missing" | "ambiguous";
+  onNote: (id: string) => void;
+  onCreate: (title: string) => void;
+};
+
+type Ctx = { onOpen: (url: string) => void; notes?: NoteLinks };
+
+/** How note titles and `[[links]]` are compared in Rust (`fold`): NFC, trimmed, lower case */
+export const foldTitle = (s: string) => s.trim().normalize("NFC").toLowerCase().normalize("NFC");
+
+const WIKI = /\[\[([^\[\]\n]{1,200}?)\]\]/g;
+
+/** `[[Title]]`, `[[Title|shown]]`, `[[Title#heading]]` in a text, as links to notes in the app. Nothing else is made a link. */
+function wiki(text: string, ctx: Ctx, key: number): ReactNode {
+  const notes = ctx.notes;
+  if (!notes || !text.includes("[[")) return text;
+  const out: ReactNode[] = [];
+  let last = 0;
+  for (const m of text.matchAll(WIKI)) {
+    const [raw, inner] = m;
+    const at = m.index ?? 0;
+    if (at > last) out.push(text.slice(last, at));
+    const bar = inner.indexOf("|");
+    const target = inner.split(/[|#]/)[0].trim();
+    const shown = (bar >= 0 ? inner.slice(bar + 1) : target).trim() || target;
+    last = at + raw.length;
+    if (!target) {
+      out.push(raw);
+      continue;
+    }
+    const found = notes.resolve(target);
+    const k = `${key}-${at}`;
+    if (found === "missing") out.push(<WikiLink key={k} title={shown} missing onCreate={() => notes.onCreate(target)} />);
+    else if (found === "ambiguous") out.push(<WikiLink key={k} title={shown} missing />);
+    else out.push(<WikiLink key={k} title={shown} onOpen={() => notes.onNote(found)} />);
+  }
+  if (out.length === 0) return text;
+  if (last < text.length) out.push(text.slice(last));
+  return <span key={key}>{out}</span>;
+}
+
+/** The text of inline tokens, no marks (an unsafe link shows its words, not its address) */
+function words(tokens: Token[] | undefined): string {
+  return plainInline(tokens);
+}
+
+/** The scheme of a link that is a URL but not one the app opens (`javascript:`, `data:`, `file:` …), else null */
+function unsafeScheme(href: string): string | null {
+  try {
+    const url = new URL(href);
+    return SCHEMES.has(url.protocol) ? null : url.protocol;
+  } catch {
+    return null;
+  }
+}
 
 /** One answer. Re-renders only when its text or streaming state changes (finished turns never re-parse). */
 export const Markdown = memo(function Markdown({ text, streaming, onOpen }: { text: string; streaming: boolean; onOpen: (url: string) => void }) {
@@ -73,6 +131,17 @@ export const Markdown = memo(function Markdown({ text, streaming, onOpen }: { te
     );
   }
   return <div className="md">{blocks(tokens, ctx, streaming, streaming)}</div>;
+});
+
+/**
+ * A note's text (S18 L3, B9). The same tokens and the same rules as an answer, plus: `[[Title]]` opens that note in the
+ * app (or says it is not written); a link that runs code (`javascript:`, `data:` …) is shown struck through and cannot
+ * be clicked; an image is never loaded (its address is said); a web link goes to `onOpen` only, which asks first.
+ */
+export const NoteMarkdown = memo(function NoteMarkdown({ text, notes, onOpen }: { text: string; notes: NoteLinks; onOpen: (url: string) => void }) {
+  const tokens = lex(text);
+  if (!tokens) return <>{paragraphs(text).map((p, i) => <p key={i}>{p}</p>)}</>;
+  return <>{blocks(tokens, { onOpen, notes }, false, false)}</>;
 });
 
 function lex(text: string): Token[] | null {
@@ -273,7 +342,7 @@ function span(t: Token, key: number, ctx: Ctx): ReactNode {
   switch (t.type) {
     case "text": {
       const x = t as Tokens.Text;
-      return x.tokens ? <span key={key}>{inline(x.tokens, ctx)}</span> : decode(x.text);
+      return x.tokens ? <span key={key}>{inline(x.tokens, ctx)}</span> : wiki(decode(x.text), ctx, key);
     }
     case "escape":
       return (t as Tokens.Escape).text;
@@ -289,11 +358,14 @@ function span(t: Token, key: number, ctx: Ctx): ReactNode {
       return <br key={key} />;
     case "link": {
       const l = t as Tokens.Link;
+      if (ctx.notes && unsafeScheme(l.href)) return <UnsafeLink key={key} text={words(l.tokens)} />;
       return <Link key={key} href={l.href} ctx={ctx}>{inline(l.tokens, ctx)}</Link>;
     }
     case "image": {
-      const img = t as Tokens.Image; // never loaded: its alt text, as a link
-      return <Link key={key} href={img.href} ctx={ctx}>{decode(img.text)}</Link>;
+      const img = t as Tokens.Image;
+      // a note's image is never loaded: a box says so, with the address
+      if (ctx.notes) return <BlockedImage key={key} src={img.href} />;
+      return <Link key={key} href={img.href} ctx={ctx}>{decode(img.text)}</Link>; // never loaded: its alt text, as a link
     }
     case "checkbox":
       return (t as Tokens.Checkbox).checked ? "[x] " : "[ ] ";

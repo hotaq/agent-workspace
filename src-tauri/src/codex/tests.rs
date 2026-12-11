@@ -784,6 +784,14 @@ fn requests_match_schema() {
     assert_fits(&turns, &schema("v2/ThreadTurnsListParams.json"));
     assert!(enums(&schema("v2/ThreadTurnsListParams.json")["definitions"]["TurnItemsView"]).contains(&"full".into()));
     assert_fits(&json!({ "threadId": "t1" }), &schema("v2/ThreadUnsubscribeParams.json"));
+    // S18 L2: the params are in the schema, and its item is a `message` ResponseItem with an `input_text` ContentItem
+    let inject = inject_items_params("t1", "notes");
+    assert_fits(&inject, &schema("v2/ThreadInjectItemsParams.json"));
+    let shapes = schema("v2/ResponseItemMessage.json");
+    assert_fits(&inject["items"][0], &shapes["message"]);
+    assert_fits(&inject["items"][0]["content"][0], &shapes["input_text"]);
+    assert_eq!(shapes["message"]["properties"]["type"]["enum"][0], inject["items"][0]["type"]);
+    assert_eq!(shapes["input_text"]["properties"]["type"]["enum"][0], inject["items"][0]["content"][0]["type"]);
     // S10 PR 4: the MCP list, and each status McpServer::read names is one Codex has
     let mcp = schema("v2/ListMcpServerStatusParams.json");
     assert_fits(&mcp_list_params("t1", Some("c1")), &mcp);

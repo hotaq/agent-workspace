@@ -2760,3 +2760,180 @@ fn chat_new_replace_is_only_for_a_text_chat_and_an_open_claude_chat() {
     assert_eq!(app.call("chat_new", json!({ "replace": "gone", "engine": "claude", "model": "claude-haiku-5-5" })).unwrap_err()["kind"], "not_open");
     assert_eq!(app.call("chat_new", json!({ "replace": "gone" })).unwrap_err()["kind"], "not_open");
 }
+
+// ---- S18 L2: the owner's notes in a chat ----
+
+use crate::vault::Vault;
+use crate::vault::access::{Access, Kind, Mode, Rule};
+
+/// A vault and its rules in a temp folder, handed to the chats the way `Notes` (L3) will
+struct Fixture {
+    vault: Arc<Vault>,
+    access: Mutex<Access>,
+    dir: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Arc<Self> {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!("aw-notes-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(dir).unwrap();
+        Arc::new(Self { vault: Arc::new(Vault::open(&dir, None).unwrap()), access: Mutex::default(), dir })
+    }
+
+    fn grant(&self, id: &str) {
+        self.access.lock().unwrap().rules.push(Rule { subject: "agent:Default".into(), kind: Kind::Note, target: id.into(), mode: Mode::Read });
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl NoteSource for Fixture {
+    fn vault(&self) -> Arc<Vault> {
+        self.vault.clone()
+    }
+    fn access(&self) -> Access {
+        self.access.lock().unwrap().clone()
+    }
+}
+
+fn notes_app(fake: &HubFake, fx: &Arc<Fixture>) -> TestApp {
+    let (program, fx) = (fake.program(), fx.clone());
+    TestApp::build(move |data| crate::app_with(mock_builder(), Chats::new(&program, data.join("chats")).with_notes(fx)))
+}
+
+fn say(t: &TestApp, chat: &str, text: &str) {
+    t.call("chat_send", json!({ "chat": chat, "text": text })).unwrap();
+}
+
+#[test]
+fn a_chat_gets_the_notes_its_bot_may_see_before_the_turn_and_again_only_when_one_changed() {
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let fx = Fixture::new();
+    let shown = fx.vault.create("", "Pasta", &[], "how to cook pasta well").unwrap();
+    fx.vault.create("", "Pasta plan", &[], "pasta pasta pasta only the owner may read this").unwrap();
+    fx.grant(&shown.id);
+    let t = notes_app(&fake, &fx);
+    let chat = t.new_chat();
+    say(&t, &chat, "tell me about pasta");
+    let injects = fake.injects();
+    assert_eq!(injects.len(), 1, "{injects:?}");
+    let item = &injects[0][0];
+    assert!(item["type"] == "message" && item["role"] == "developer" && item["content"][0]["type"] == "input_text", "{item}");
+    let text = item["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("## Pasta") && text.contains("how to cook pasta well"), "{text}");
+    assert!(!text.contains("only the owner"), "{text}");
+    // the item goes in right before the turn, and the owner's message is sent as it was typed
+    let methods = fake.methods();
+    let at = methods.iter().position(|m| m == "thread/inject_items").unwrap();
+    assert_eq!(methods[at + 1], "turn/start");
+    // the same note, unchanged: not sent again, in this chat
+    say(&t, &chat, "pasta again");
+    assert_eq!(fake.injects().len(), 1);
+    // changed: sent again
+    fx.vault.update(&shown.id, &shown.rev, "Pasta", &[], "how to cook pasta and rice").unwrap();
+    say(&t, &chat, "pasta once more");
+    let injects = fake.injects();
+    assert_eq!(injects.len(), 2);
+    assert!(injects[1][0]["content"][0]["text"].as_str().unwrap().contains("and rice"));
+    // another chat has its own memory
+    let other = t.new_chat();
+    say(&t, &other, "pasta");
+    assert_eq!(fake.injects().len(), 3);
+}
+
+#[test]
+fn no_rule_a_narrowed_chat_or_an_engine_ceiling_means_no_note() {
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let fx = Fixture::new();
+    let n = fx.vault.create("", "Pasta", &[], "pasta").unwrap();
+    let t = notes_app(&fake, &fx);
+    let (a, b, c) = (t.new_chat(), t.new_chat(), t.new_chat());
+    say(&t, &a, "pasta"); // no rule at all
+    fx.grant(&n.id);
+    fx.access.lock().unwrap().chat_narrow.insert(b.clone(), vec![]);
+    say(&t, &b, "pasta"); // this chat may use none
+    fx.access.lock().unwrap().engines.insert(n.id.clone(), vec!["claude".into()]);
+    say(&t, &c, "pasta"); // the note may not go to Codex
+    assert!(fake.injects().is_empty() && !fake.methods().iter().any(|m| m == "thread/inject_items"));
+    fx.access.lock().unwrap().engines.clear();
+    say(&t, &c, "pasta");
+    assert_eq!(fake.injects().len(), 1);
+}
+
+#[test]
+fn a_codex_that_refuses_the_item_still_answers_and_the_notes_are_not_counted_as_sent() {
+    let fake = HubFake::new("inject_fail", (1, 0), &[]);
+    let fx = Fixture::new();
+    let n = fx.vault.create("", "Pasta", &[], "pasta").unwrap();
+    fx.grant(&n.id);
+    let t = notes_app(&fake, &fx);
+    let chat = t.new_chat();
+    say(&t, &chat, "pasta");
+    assert!(fake.methods().iter().any(|m| m == "turn/start"));
+    let chats = t.app.state::<Arc<Chats>>();
+    assert_eq!(chats.memo.seen(&chat).bytes, 0);
+}
+
+#[test]
+fn a_turn_that_ends_after_its_chat_was_deleted_keeps_nothing() {
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let chat = t.new_chat();
+    say(&t, &chat, "hello");
+    let files = || std::fs::read_dir(t.data.join("transcripts")).map(|d| d.flatten().count()).unwrap_or(0);
+    assert_eq!(files(), 1);
+    t.call("chat_delete", json!({ "chat": chat })).unwrap();
+    assert_eq!(files(), 0);
+    // the turn's own write, a moment after its DONE and after the delete
+    let chats = t.app.state::<Arc<Chats>>();
+    chats.record_turn(&chat, EngineId::Codex, None, "late question", "late answer");
+    assert_eq!(files(), 0, "no file comes back for a deleted chat");
+}
+
+#[test]
+fn chat_code_reaches_the_vault_only_through_the_context_door() {
+    // I1: no command or event of a chat can list, read or write notes for the screen. The chat sources never name an
+    // owner read or a write, and only `notes.rs` names the vault at all.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut checked = 0;
+    for sub in ["chat", "engine", "codex"] {
+        let mut stack = vec![dir.join(sub)];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if !name.ends_with(".rs") || name.contains("tests") || name == "notes.rs" {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let code = text.split("#[cfg(test)]").next().unwrap();
+                for banned in ["owner_", "vault::", "Vault", "NoteSource"] {
+                    // the field and builder in chat/mod.rs name the trait; nothing else may
+                    if banned == "NoteSource" && name == "mod.rs" && sub == "chat" {
+                        continue;
+                    }
+                    assert!(!code.contains(banned), "{} names {banned}", path.display());
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 20, "{checked} files looked at");
+    let notes = std::fs::read_to_string(dir.join("chat/notes.rs")).unwrap();
+    let code = notes.split("#[cfg(test)]").next().unwrap();
+    assert!(!code.contains("owner_") && !code.contains(".create(") && !code.contains(".update(") && !code.contains(".get(") && !code.contains(".list("));
+    assert!(code.contains(".context("), "the one vault call");
+    // and the app registers no command that returns a note
+    let lib = std::fs::read_to_string(dir.join("lib.rs")).unwrap();
+    assert!(!lib.contains("vault::") || !lib.contains("generate_handler") || !lib.split("generate_handler").nth(1).unwrap().contains("vault"));
+}

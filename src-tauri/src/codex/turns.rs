@@ -80,6 +80,9 @@ pub(super) struct TurnState {
     /// S14: where the running turn's `turn/start` reads its model and effort, at the moment it goes out
     /// ([`TurnGuard::set_pick`]); none: Codex keeps what the thread has
     pub(super) pick: Option<PickSource>,
+    /// S18 L2: where the running turn reads the notes block that goes into the thread before `turn/start`
+    /// ([`TurnGuard::set_notes`]); none: nothing is added
+    pub(super) notes: Option<NotesSource>,
 }
 
 impl TurnState {
@@ -135,6 +138,7 @@ impl Turns {
         t.id = None;
         t.route = None;
         t.pick = None;
+        t.notes = None;
         // a Stop for this turn came in before it began: it begins stopped and nothing is sent
         t.stop_asked = label != 0 && label <= t.stop_upto;
         t.ending = false;
@@ -294,6 +298,16 @@ impl Drop for ChatChange<'_> {
 /// the chat was being opened again (resumed) is the list that decides (S14, Tester #105)
 pub type PickSource = Arc<dyn Fn() -> Option<crate::codex::models::Pick> + Send + Sync>;
 
+/// S18 L2: text for the model to have as background before this turn's message (the owner's notes the chat may use),
+/// and what to run once Codex has taken it (so the chat only remembers what was really sent)
+pub struct NotesBlock {
+    pub text: String,
+    pub taken: Box<dyn FnOnce() + Send>,
+}
+
+/// Asked once, right before `turn/start` goes out; `None` sends nothing
+pub type NotesSource = Arc<dyn Fn() -> Option<NotesBlock> + Send + Sync>;
+
 /// The turn that has begun ([`Turns::begin`]); dropping it ends the turn (idle again), however it ended.
 pub struct TurnGuard {
     pub(super) turns: Arc<Turns>,
@@ -312,6 +326,13 @@ impl TurnGuard {
     }
     /// S14: where this turn's `turn/start` reads its model and effort. Set before the turn runs ([`Conversation::run`]);
     /// a turn that already sent keeps what it started with.
+    pub fn set_notes(&self, source: NotesSource) {
+        let mut t = self.turns.state.lock().unwrap();
+        if t.running == self.number && !t.sent {
+            t.notes = Some(source);
+        }
+    }
+
     pub fn set_pick(&self, source: PickSource) {
         let mut t = self.turns.state.lock().unwrap();
         if t.running == self.number && !t.sent {
@@ -336,6 +357,7 @@ impl Drop for TurnGuard {
             t.id = None;
             t.route = None;
             t.pick = None;
+            t.notes = None;
             t.stop_asked = false;
             t.ending = false;
             t.deadline = None;

@@ -58,12 +58,13 @@ pub struct Access {
     pub chat_narrow: HashMap<String, Vec<String>>,
 }
 
-/// The bot asking. It comes from the chat's record in Rust, never from the UI or the model (B2).
+/// The bot asking. It comes from the chat's record in Rust, never from the UI or the model (B2). It always names the
+/// chat, so the chat's narrowing can never be skipped (a path that has no chat has no bot); an empty chat sees nothing.
 #[derive(Debug, Clone, Copy)]
 pub struct Bot<'a> {
     pub agent: &'a str,
     pub engine: &'a str,
-    pub chat: Option<&'a str>,
+    pub chat: &'a str,
 }
 
 /// A note as the rules see it: the app's id and its folder (NFC, `a/b`, empty at the top)
@@ -86,7 +87,10 @@ impl Access {
         if self.engines.get(note.id).is_some_and(|e| !e.iter().any(|x| x == bot.engine)) {
             return false;
         }
-        if let Some(ids) = bot.chat.and_then(|c| self.chat_narrow.get(c))
+        if bot.chat.is_empty() {
+            return false;
+        }
+        if let Some(ids) = self.chat_narrow.get(bot.chat)
             && !ids.iter().any(|i| i == note.id)
         {
             return false;

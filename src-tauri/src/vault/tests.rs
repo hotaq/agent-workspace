@@ -306,7 +306,7 @@ fn the_caps_hold_on_write_and_on_read() {
     }
     mv.reindex().unwrap();
     assert_eq!((mv.owner_list().len(), mv.truncated()), (3, true));
-    let bytes = many.vault().with_limits(300, 100, 100);
+    let bytes = many.vault().with_limits(300, 50, 100);
     bytes.reindex().unwrap();
     assert!(bytes.truncated() && bytes.owner_list().len() < 5);
     // the real caps are the ones the spec names

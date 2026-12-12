@@ -27,9 +27,8 @@ type Rule = { agent: string; kind: "folder" | "note"; target: string; level: "al
 type AccessData = { bots: Bot[]; rules: Rule[]; accessUnsafe: boolean };
 type Preview = { always: Summary[]; relevant: Summary[] };
 type Links = { linked: Hit[]; mentions: Hit[] };
-type Draft = { id: string | null; rev: string; folder: string; title: string; tags: string[]; text: string; /** what the editor held when it opened: a draft that still equals it has nothing to lose */ orig: string };
-/** Unsaved drafts, kept in memory only (never written anywhere) so that leaving the editor does not lose the text: by note id, "" for a
- * new note. `open`: the draft that was on screen when the page closed, which opens again with the page. The parent owns it, so it outlives the page */
+type Draft = { id: string | null; rev: string; folder: string; title: string; tags: string[]; text: string; /** its place on the shelf: the note's id; a new note's is "", or the title it started with */ slot: string; /** what the editor held when it opened: a draft that still equals it has nothing to lose */ orig: string };
+/** Unsaved drafts, kept in memory only (never written anywhere) so that leaving the editor does not lose the text: by `Draft.slot`. `open`: the draft that was on screen when the page closed, which opens again with the page. The parent owns it, so it outlives the page */
 export type Shelf = { drafts: Map<string, Draft>; open: string | null };
 export const newShelf = (): Shelf => ({ drafts: new Map(), open: null });
 const snap = (d: { folder: string; title: string; text: string }) => JSON.stringify([d.folder, d.title, d.text]);
@@ -116,7 +115,8 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     shelf.open = null;
     return () => {
       const d = latest.current;
-      if (d && snap(d) !== d.orig) { shelf.drafts.set(d.id ?? "", d); shelf.open = d.id ?? ""; }
+      // a draft whose Save is on its way is not put away: the Save decides what becomes of it (it would come back and be saved twice)
+      if (d && !busy.current && snap(d) !== d.orig) { shelf.drafts.set(d.slot, d); shelf.open = d.slot; }
     };
   }, [shelf]);
 
@@ -259,9 +259,11 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     setPick(null);
     setMenu(false);
     const at = where || first;
-    const back = title ? undefined : shelf.drafts.get(""); // a note started before and left: it comes back
-    shelf.drafts.delete("");
-    setDraft(back ?? { id: null, rev: "", folder: at, title, tags: [], text: "", orig: snap({ folder: at, title, text: "" }) });
+    // a note started before and left comes back; a new note that starts from a title has its own place, so it never takes another's
+    const slot = title ? "\0" + title : "";
+    const back = shelf.drafts.get(slot);
+    if (back) shelf.drafts.delete(slot);
+    setDraft(back ?? { id: null, slot, rev: "", folder: at, title, tags: [], text: "", orig: snap({ folder: at, title, text: "" }) });
     focusSel(title ? "textarea" : ".ed-title", ring);
   };
   const beginEdit = (note: Full, ring: boolean) => {
@@ -270,13 +272,13 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     setMenu(false);
     const back = shelf.drafts.get(note.id);
     shelf.drafts.delete(note.id);
-    setDraft(back && back.rev === note.rev ? back : { id: note.id, rev: note.rev, folder: note.folder, title: note.title, tags: note.tags, text: note.body, orig: snap({ folder: note.folder, title: note.title, text: note.body }) });
+    setDraft(back && back.rev === note.rev ? back : { id: note.id, slot: note.id, rev: note.rev, folder: note.folder, title: note.title, tags: note.tags, text: note.body, orig: snap({ folder: note.folder, title: note.title, text: note.body }) });
     focusSel("textarea", ring);
   };
   /** Runs `then` (which leaves the editor) after putting a draft with changes on the shelf: nothing is asked, nothing is lost */
   const leaving = (then: () => void) => {
     if (busy.current) return;
-    if (draft && snap(draft) !== draft.orig) shelf.drafts.set(draft.id ?? "", draft);
+    if (draft && snap(draft) !== draft.orig) shelf.drafts.set(draft.slot, draft);
     setDraft(null);
     setPick(null);
     setSaveError(null);
@@ -298,7 +300,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       const s = d.id === null
         ? await api.invoke<Summary>("note_create", { folder: d.folder.trim(), title: d.title, tags: d.tags, body: d.text })
         : await api.invoke<Summary>("note_update", { id: d.id, baseRev: d.rev, title: d.title, tags: d.tags, body: d.text });
-      shelf.drafts.delete(d.id ?? "");
+      if (shelf.drafts.get(d.slot) === d) shelf.drafts.delete(d.slot);
       if (!alive.current) return;
       setDraft(null);
       setPick(null);
@@ -306,6 +308,8 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       void openNote(s.id, false);
     } catch (e) {
       if (alive.current) setSaveError(asError(e));
+      // the page closed while it saved and the Save failed: the text was not saved, so it is put away after all (unless a newer draft has the place)
+      else if (snap(d) !== d.orig && !shelf.drafts.has(d.slot)) shelf.drafts.set(d.slot, d);
     } finally {
       busy.current = false;
       if (alive.current) setSaving(false);

@@ -404,6 +404,105 @@ describe("a draft is not lost, the picker's Enter, Cancel's focus (#176)", () =>
     expect(shelf.open).toBeNull();
   });
 
+  /** The same backend, but a note_create waits until `release()` and then answers (or fails when `fail` is set) */
+  function slow(b: ReturnType<typeof backend>) {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let fail = false;
+    const api: Api = {
+      listen: b.api.listen,
+      invoke: async <T,>(cmd: string, args: Record<string, unknown> = {}): Promise<T> => {
+        if (cmd !== "note_create") return b.api.invoke<T>(cmd, args);
+        await gate;
+        if (fail) throw { kind: "notes_unavailable", message: "x" };
+        return b.api.invoke<T>(cmd, args);
+      },
+    };
+    return { api, release: () => release(), failIt: () => { fail = true; } };
+  }
+
+  test("the page closes while a new note saves: the draft does not come back, and is not saved twice", async () => {
+    const b = backend();
+    const s = slow(b);
+    const shelf = newShelf();
+    await mount(s.api, shelf);
+    await click(btn("New note"));
+    await field($<HTMLInputElement>(".ed-title")!, "Once");
+    await type($<HTMLTextAreaElement>("textarea")!, "body");
+    await click(btn("Save")); // waits
+    await act(async () => root.render(<div />)); // the page closes
+    expect(shelf.drafts.size).toBe(0);
+    expect(shelf.open).toBeNull();
+    await mount(s.api, shelf); // opened again while the save is still on its way
+    expect($("textarea")).toBeNull();
+    await act(async () => { s.release(); });
+    await flush();
+    expect(b.count("note_create")).toBe(1);
+    expect(shelf.drafts.size).toBe(0);
+    await act(async () => root.render(<div />));
+    await mount(s.api, shelf);
+    expect($("textarea")).toBeNull();
+    await click(btn("New note"));
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("");
+    expect(b.count("note_create")).toBe(1);
+  });
+
+  test("the page closes while a note saves and the save fails: the text is put away, once", async () => {
+    const b = backend();
+    const s = slow(b);
+    const shelf = newShelf();
+    await mount(s.api, shelf);
+    await click(btn("New note"));
+    await type($<HTMLTextAreaElement>("textarea")!, "keep me");
+    await click(btn("Save"));
+    await act(async () => root.render(<div />));
+    s.failIt();
+    await act(async () => { s.release(); });
+    await flush();
+    expect(shelf.drafts.get("")?.text).toBe("keep me");
+    expect(shelf.open).toBeNull(); // it does not open by itself: it is there for New note
+    await mount(s.api, shelf);
+    expect($("textarea")).toBeNull();
+    await click(btn("New note"));
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("keep me");
+    expect(shelf.drafts.size).toBe(0);
+  });
+
+  test("a new note that came back from the shelf saves once, then is gone", async () => {
+    const b = backend();
+    const shelf = newShelf();
+    await mount(b.api, shelf);
+    await click(btn("New note"));
+    await field($<HTMLInputElement>(".ed-title")!, "Back");
+    await type($<HTMLTextAreaElement>("textarea")!, "again");
+    await click(btn("Cancel"));
+    await click(btn("New note"));
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("again");
+    await click(btn("Save"));
+    await flush();
+    expect(b.count("note_create")).toBe(1);
+    expect(shelf.drafts.size).toBe(0);
+    await click(btn("New note"));
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("");
+  });
+
+  test("a kept new note stays kept when a note is made from a [[missing link]] and the owner comes back", async () => {
+    const b = backend();
+    const shelf = newShelf();
+    await mount(b.api, shelf);
+    await click(btn("New note"));
+    await type($<HTMLTextAreaElement>("textarea")!, "first draft");
+    await click(btn("Cancel"));
+    await open("demo-app overview");
+    await click($(".note-body button.inline"));
+    await flush();
+    expect(b.last("note_create")).toMatchObject({ title: "Nowhere", body: "" });
+    expect($("h2")!.textContent).toBe("Nowhere");
+    expect(shelf.drafts.get("")?.text).toBe("first draft");
+    await click(btn("New note"));
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("first draft");
+  });
+
   test("a draft nobody changed is not kept", async () => {
     const b = backend();
     const shelf = newShelf();

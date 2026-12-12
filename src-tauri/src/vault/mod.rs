@@ -190,8 +190,9 @@ pub struct Vault {
     limits: Limits,
     /// false until the first full read of the folder ends; until then nothing is written and a bot sees nothing
     ready: AtomicBool,
-    /// When a turn's context last brought the index up to date, and how long it trusts that (S18 L2b: the walk costs
-    /// ~0.1 s at 10k notes, and a turn should not pay it every time). A write through the app keeps the index current itself.
+    /// When a full read of the folder last ended (a turn's context, the owner's list or Refresh), and how long a turn or the
+    /// owner's list trusts that (the walk costs ~0.1 s at 10k notes, so it is not paid again at once). A write through the
+    /// app keeps the index current itself.
     refreshed: Mutex<Option<std::time::Instant>>,
     refresh_gap: std::time::Duration,
 }
@@ -615,6 +616,7 @@ impl Vault {
             }
             *index = next;
             self.ready.store(true, Ordering::Release);
+            *self.refreshed.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
             return Ok(());
         }
         Err(VaultError::Io)
@@ -631,12 +633,10 @@ impl Vault {
     /// [`refresh`](Self::refresh), but not again within `refresh_gap` of the last time (a file edited outside the app
     /// reaches a bot's notes at most that late)
     fn refresh_lately(&self) {
-        let mut last = self.refreshed.lock().unwrap_or_else(|e| e.into_inner());
-        if last.is_some_and(|t| t.elapsed() < self.refresh_gap) {
-            return;
+        let fresh = self.refreshed.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < self.refresh_gap);
+        if !fresh {
+            self.refresh(); // a full read stamps `refreshed` itself, so one made by the owner's Refresh counts too
         }
-        self.refresh();
-        *last = Some(std::time::Instant::now());
     }
 
     /// Folders and files in name order, so what a cap leaves out is the same every time. Hidden names, links, other
@@ -902,9 +902,9 @@ impl Vault {
         !e.secret && access.visible(bot, &NoteRef { id: &e.summary.id, folder: &e.summary.folder })
     }
 
-    /// The owner's own list: every note
+    /// The owner's own list: every note. A file edited outside the app shows within `refresh_gap`, or at once on Refresh.
     pub fn owner_list(&self) -> Vec<Summary> {
-        self.refresh();
+        self.refresh_lately();
         let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
         let mut all: Vec<Summary> = index.notes.values().map(|e| e.summary.clone()).collect();
         all.sort_by(|a, b| a.folder.cmp(&b.folder).then(fold(&a.title).cmp(&fold(&b.title))).then(a.id.cmp(&b.id)));

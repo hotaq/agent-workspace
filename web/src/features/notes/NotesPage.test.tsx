@@ -19,7 +19,7 @@ const BOT = { agent: "default", label: "Default" };
 
 function backend(initial = seed()) {
   const calls: [string, Record<string, unknown>][] = [];
-  const st = { notes: initial, rules: [] as { agent: string; kind: string; target: string; level: string }[], fail: new Map<string, unknown>(), unsafe: false, next: 100 };
+  const st = { notes: initial, rules: [] as { agent: string; kind: string; target: string; level: string }[], fail: new Map<string, unknown>(), unsafe: false, truncated: false, next: 100 };
   const summary = (n: N) => ({ id: n.id, folder: n.folder, title: n.title, tags: n.tags, size: n.body.length, rev: String(n.rev) });
   const level = (n: N) => st.rules.find((r) => r.kind === "folder" && r.target === n.folder)?.level;
   const item = (n: N) => ({ ...summary(n), shared: n.shared, flagged: false, seenBy: n.shared && level(n) ? [{ agent: "default", level: level(n) }] : [] });
@@ -30,7 +30,7 @@ function backend(initial = seed()) {
       if (st.fail.has(cmd)) throw st.fail.get(cmd);
       const find = () => st.notes.find((n) => n.id === args.id)!;
       switch (cmd) {
-        case "note_list": return { notes: st.notes.map(item), bots: [BOT], bytes: 1, limit: 1000, truncated: false, accessUnsafe: st.unsafe } as T;
+        case "note_list": return { notes: st.notes.map(item), bots: [BOT], bytes: 1, limit: 1000, truncated: st.truncated, accessUnsafe: st.unsafe } as T;
         case "access_get": return { bots: [BOT], rules: st.rules, accessUnsafe: st.unsafe } as T;
         case "note_get": return { ...item(find()), body: find().body } as T;
         case "note_backlinks": return { linked: [], mentions: [] } as T;
@@ -160,6 +160,15 @@ describe("the list and a note", () => {
     b.st.unsafe = true;
     await mount(b.api);
     expect($(".nl .note-banner.bad")!.textContent).toContain("can’t be read");
+  });
+
+  test("a cut list says both causes: too many notes, or a folder nested more than 8 levels deep", async () => {
+    const b = backend();
+    b.st.truncated = true;
+    await mount(b.api);
+    const said = $(".nl .note-banner")!.textContent!;
+    expect(said).toContain("holds more than this page reads");
+    expect(said).toContain("nested more than 8 levels deep");
   });
 });
 

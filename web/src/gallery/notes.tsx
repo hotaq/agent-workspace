@@ -86,7 +86,7 @@ function Page() {
   const hits = state === "search" ? [{ note: by("f"), snippet: "Run the steps before each release" }, { note: by("c"), snippet: "… Before a release, follow Release checklist …" }] : state === "nomatch" ? [] : null;
   const current = state === "new" ? "f" : state.startsWith("access") || state === "deleted" ? undefined : "c";
   const body = state === "empty" ? <NotesEmpty onNew={no} />
-    : state === "loaderror" ? <NotesLoadError onRetry={no} />
+    : state === "loaderror" || state === "indexing" ? <NotesLoadError onRetry={no} why={state === "indexing" ? N.error.note_indexing : undefined} />
     : <NotesSplit show={state === "list" || state === "search" || state === "nomatch" ? "list" : "note"}
         list={<NoteList folders={FOLDERS} total={NOTES.length} current={current} query={search} hits={hits} onQuery={no} onOpen={no} onNew={no} onFolder={no} />}>
         <Detail />

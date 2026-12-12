@@ -58,7 +58,7 @@ export const N = {
   error: {
     note_secret_detected: "This looks like a key or token, so the note wasn’t saved. Bots read notes, so keep secrets out. Remove that line to save.",
     note_too_big: "A note is at most 128 KB. Split it into two notes to save.",
-    note_duplicate_title: "Another note in this category has this title. Pick a different title to save.",
+    note_duplicate_title: "Another note already has this title. Pick a different title to save.",
     note_invalid: "A note needs a title. Add one to save.",
     note_conflict: "This note changed somewhere else since you opened it. Copy your text, then reopen the note.",
     note_not_found: "This note was deleted somewhere else. Copy your text to keep it.",

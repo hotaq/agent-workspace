@@ -3,6 +3,7 @@
 //! of the first message after the switch, in the same place the owner's notes go ([`Chats::note_source`]).
 
 use super::*;
+use std::borrow::Cow;
 use crate::codex::{HANDOFF_CLOSE, HANDOFF_OPEN, NotesBlock, NotesSource};
 use crate::memory::ends_open;
 use crate::store::transcript_context::{context, cut_safe, for_store, mask_first_line, Message, Role};
@@ -12,6 +13,13 @@ use crate::store::transcript_context::{context, cut_safe, for_store, mask_first_
 pub(super) const HANDOFF_BYTES: usize = 6 * 1024;
 /// An older message keeps this much (head and tail) in the summary
 const SHORT_BYTES: usize = HANDOFF_BYTES / 20;
+
+/// Like transcript::append, check the original text before masking or cutting can hide an open name.
+fn mask_pending<'a>(text: &'a str, open: &mut bool) -> Cow<'a, str> {
+    let pending = *open;
+    *open = ends_open(text);
+    if pending { Cow::Owned(mask_first_line(text)) } else { Cow::Borrowed(text) }
+}
 
 /// The record of `messages` for Claude: older ones shortened, the newest ones whole, redacted and made safe to quote.
 /// `None` when there is nothing to say.
@@ -24,14 +32,22 @@ pub(super) fn build(messages: &[Message]) -> Option<String> {
         size += messages[split - 1].text.len() + 12;
         split -= 1;
     }
-    let mut kept: Vec<Message> = messages[split..].iter().map(|m| Message { role: m.role, text: m.text.clone() }).collect();
-    // `context` masks the value of a secret name that the message before it left open (`password:` and then `hunter2`); it
-    // cannot see across the two calls here, so the first newest message is masked when the last older one ended open
-    if split > 0 && ends_open(&messages[split - 1].text) {
-        kept[0].text = mask_first_line(&kept[0].text);
+    // Follow the original messages across cuts and the summary boundary. A cut can hide the
+    // open name or drop its message altogether. Never cut a pending value before masking it.
+    let mut open = false;
+    let mut older = Vec::new();
+    let mut kept = Vec::new();
+    for (i, m) in messages.iter().enumerate() {
+        let text = mask_pending(&m.text, &mut open);
+        if i < split {
+            if let Some(text) = cut_safe(&text, SHORT_BYTES) {
+                older.push(Message { role: m.role, text });
+            }
+        } else {
+            kept.push(Message { role: m.role, text: text.into_owned() });
+        }
     }
     let newest = context(&kept, HANDOFF_BYTES).ok()?;
-    let older: Vec<Message> = messages[..split].iter().filter_map(|m| Some(Message { role: m.role, text: cut_safe(&m.text, SHORT_BYTES)? })).collect();
     let summary = if older.is_empty() { String::new() } else { context(&older, HANDOFF_BYTES).ok()? };
     let body = match summary.is_empty() {
         true => newest,
@@ -50,6 +66,22 @@ fn quoted(text: &str) -> String {
     text.chars().filter(|c| !hidden(*c)).collect::<String>().replace("<thoth_", "< thoth_").replace("</thoth_", "</ thoth_")
 }
 
+fn from_history<'a>(items: impl IntoIterator<Item = &'a crate::codex::HistoryItem>) -> Vec<Message> {
+    let mut open = false;
+    items.into_iter()
+        .filter_map(|i| {
+            let role = match i.kind {
+                "user" | "steer" => Role::User,
+                "answer" => Role::Assistant,
+                _ => return None,
+            };
+            if i.text.trim().is_empty() { return None; }
+            let text = for_store(&mask_pending(&i.text, &mut open));
+            Some(Message { role, text })
+        })
+        .collect()
+}
+
 impl Chats {
     /// What was said in the chat so far, oldest first: its transcript, else (a chat from before the transcript, or one it
     /// could not keep) what Codex has of its thread. Redacted already. Empty when neither says anything.
@@ -61,15 +93,7 @@ impl Chats {
         }
         let Ok(hub) = self.hub(since) else { return vec![] };
         let Ok(turns) = hub.history(thread, Instant::now() + DEFAULT_TIMEOUT) else { return vec![] };
-        turns
-            .iter()
-            .flat_map(|t| &t.items)
-            .filter_map(|i| match i.kind {
-                "user" | "steer" => Some(Message { role: Role::User, text: for_store(&i.text) }),
-                "answer" => Some(Message { role: Role::Assistant, text: for_store(&i.text) }),
-                _ => None,
-            })
-            .collect()
+        from_history(turns.iter().flat_map(|t| &t.items))
     }
 
     /// The block `chat` is to be sent with its next message, if the move to Claude has not sent it yet
@@ -128,6 +152,33 @@ mod tests {
 
     fn said(role: Role, text: &str) -> Message {
         Message { role, text: text.to_owned() }
+    }
+
+    #[test]
+    fn codex_history_masks_a_split_value_before_redaction_hides_the_open_name() {
+        let item = |kind, text: &str| crate::codex::HistoryItem { kind, text: text.into(), step: None };
+        let talk = from_history(&[
+            item("user", "pwd=abc token:"), item("step", "ignored"), item("steer", "  "),
+            item("answer", "split_value\nvisible"),
+        ]);
+        let block = build(&talk).unwrap();
+        assert!(!block.contains("split_value"));
+        assert!(block.contains("visible"));
+    }
+
+    #[test]
+    fn a_dropped_older_message_still_masks_the_next_value() {
+        // Cutting off the x exposes pwd=1. Redacting it grows the tail past SHORT_BYTES.
+        let dropped = format!("{}xpwd=1\n{} token:", "a".repeat(300), "b".repeat(132));
+        assert!(cut_safe(&dropped, SHORT_BYTES).is_none());
+        assert!(ends_open(&dropped));
+        let talk = [
+            said(Role::User, &dropped), said(Role::Assistant, "split_value\nvisible"),
+            said(Role::User, &"z".repeat(HANDOFF_BYTES)), said(Role::Assistant, "ok"),
+        ];
+        let block = build(&talk).unwrap();
+        assert!(!block.contains("split_value"));
+        assert!(block.contains("visible"));
     }
 
     #[test]

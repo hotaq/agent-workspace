@@ -31,6 +31,8 @@ type Draft = { id: string | null; rev: string; folder: string; title: string; ta
 /** Unsaved drafts, kept in memory only (never written anywhere) so that leaving the editor does not lose the text: by `Draft.slot`. `open`: the draft that was on screen when the page closed, which opens again with the page. The parent owns it, so it outlives the page */
 export type Shelf = { drafts: Map<string, Draft>; open: string | null };
 export const newShelf = (): Shelf => ({ drafts: new Map(), open: null });
+/** Where a draft waits: a note's id; a new note's is "", or "\0" and the title it started with (no id has a NUL, so no two collide) */
+export const slotFor = (id: string | null, title: string) => id ?? (title ? "\0" + title : "");
 const snap = (d: { folder: string; title: string; text: string }) => JSON.stringify([d.folder, d.title, d.text]);
 type View = { t: "none" } | { t: "note"; id: string } | { t: "access"; folder: string } | { t: "deleted"; note: Gone };
 type Pick = { start: number; query: string; active: number };
@@ -260,7 +262,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     setMenu(false);
     const at = where || first;
     // a note started before and left comes back; a new note that starts from a title has its own place, so it never takes another's
-    const slot = title ? "\0" + title : "";
+    const slot = slotFor(null, title);
     const back = shelf.drafts.get(slot);
     if (back) shelf.drafts.delete(slot);
     setDraft(back ?? { id: null, slot, rev: "", folder: at, title, tags: [], text: "", orig: snap({ folder: at, title, text: "" }) });
@@ -272,7 +274,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     setMenu(false);
     const back = shelf.drafts.get(note.id);
     shelf.drafts.delete(note.id);
-    setDraft(back && back.rev === note.rev ? back : { id: note.id, slot: note.id, rev: note.rev, folder: note.folder, title: note.title, tags: note.tags, text: note.body, orig: snap({ folder: note.folder, title: note.title, text: note.body }) });
+    setDraft(back && back.rev === note.rev ? back : { id: note.id, slot: slotFor(note.id, note.title), rev: note.rev, folder: note.folder, title: note.title, tags: note.tags, text: note.body, orig: snap({ folder: note.folder, title: note.title, text: note.body }) });
     focusSel("textarea", ring);
   };
   /** Runs `then` (which leaves the editor) after putting a draft with changes on the shelf: nothing is asked, nothing is lost */

@@ -100,6 +100,8 @@ pub(super) struct Transport {
     /// Every `tool_use_id` that asked in this process: it asks once (a second request for it is refused)
     used: std::collections::HashSet<String>,
     closed: bool,
+    /// The last turn's message was written to the CLI whole (S18 L2c: what went in with it is in the CLI's own record, whatever the turn became)
+    taken: bool,
 }
 impl Transport {
     /// Child is owned by this transport and must lead a private process group.
@@ -197,6 +199,7 @@ impl Transport {
                 judge,
                 used: Default::default(),
                 closed: false,
+                taken: false,
             }),
             Err(e) => {
                 unsafe {
@@ -244,6 +247,9 @@ impl Transport {
     ) -> Result<String, CodexError> {
         self.turn_asking(prompt, timeout, before_send, on_event, &mut |_, _, _| None)
     }
+    pub(super) fn taken(&self) -> bool {
+        self.taken
+    }
     /// [`Transport::turn_with_hook`] for a folder chat whose writes ask the owner through `ask`. While a card waits, the
     /// turn's own clock stands still (the card has its own timer), and a Stop ends the wait.
     pub(super) fn turn_asking(
@@ -254,6 +260,7 @@ impl Transport {
         mut on_event: impl FnMut(Message),
         ask: Asker<'_>,
     ) -> Result<String, CodexError> {
+        self.taken = false;
         if self.closed {
             return Err(CodexError::ContextLost);
         }
@@ -345,6 +352,7 @@ impl Transport {
                 self.stop.store(false, Ordering::SeqCst);
             }
             sent?;
+            self.taken = true;
             let mut gate = self.initialized;
             let mut events = 0usize;
             let mut total = 0usize;

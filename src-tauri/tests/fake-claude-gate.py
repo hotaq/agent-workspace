@@ -50,6 +50,11 @@ if mode == "saved-session":
         append_session({"type": "api-request", "timestamp": ts, "params": {"model": model}})
         if turn == 1:
             init()
+        fail = os.environ.get("FAKE_FAIL_FILE")
+        if fail and os.path.exists(fail):
+            # the message is in the CLI's record, and the turn ends without an answer
+            emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["x"]})
+            continue
         reply = f"{'resumed' if resumed else 'new'}:{text}"
         emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": reply}}})
         hold = os.environ.get("FAKE_HOLD_FILE")

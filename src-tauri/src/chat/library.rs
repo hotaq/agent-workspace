@@ -318,6 +318,7 @@ impl Chats {
             record.map(|r| r.location(&thread)).transpose().map(Option::flatten)
         };
         let hub = (!matches!(&location, Ok(Some(_))) || live.is_none()).then(|| self.hub(since)).transpose()?;
+        let mut home_gone = false;
         let location = match location {
             Ok(Some(location)) => Some(location),
             other => {
@@ -332,6 +333,14 @@ impl Chats {
                     // is active and ours. Not asked, not answered or not listed is "not ours", and nothing is sent.
                     match hub.lists(&codex::app_folder(&self.folder)?, &thread, false, deadline) {
                         Ok(true) => true,
+                        // S18 L4: our own row with later sessions, and the thread is in neither list: it was deleted already.
+                        // That step is done; the later sessions and the row still go, so a retry carries on.
+                        Ok(false) if indexed.as_ref().is_some_and(|r| !r.later.is_empty())
+                            && matches!(hub.lists(&codex::app_folder(&self.folder)?, &thread, true, deadline), Ok(false)) =>
+                        {
+                            home_gone = true;
+                            true
+                        }
                         Ok(false) => {
                             self.index.drop_stale(&thread); // Codex says it is not an active chat of the app: not believed again
                             false
@@ -368,6 +377,9 @@ impl Chats {
         let mutate = || {
             let (method, params) = action.rpc(&thread);
             attempted.set(true);
+            if home_gone {
+                return Ok(());
+            }
             request(method, params).map(drop)
         };
         let mut result = match (record, location, &action) {

@@ -333,6 +333,12 @@ impl TurnGuard {
         }
     }
 
+    /// S18 L2b: the notes source of this turn, if it has not sent yet (a Claude turn puts the block in front of its message)
+    pub(crate) fn notes_source(&self) -> Option<NotesSource> {
+        let t = self.turns.state.lock().unwrap();
+        if t.running == self.number && !t.sent { t.notes.clone() } else { None }
+    }
+
     pub fn set_pick(&self, source: PickSource) {
         let mut t = self.turns.state.lock().unwrap();
         if t.running == self.number && !t.sent {

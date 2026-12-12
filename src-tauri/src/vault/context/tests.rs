@@ -241,6 +241,19 @@ fn names_made_outside_the_app_with_invisible_characters_are_hidden_from_bots() {
 }
 
 #[test]
+fn a_turn_does_not_walk_the_folder_again_within_the_refresh_gap() {
+    let d = Data::new();
+    let v = d.vault().with_refresh_gap(std::time::Duration::from_secs(3600));
+    v.reindex().unwrap();
+    let acc = access(vec![rule("a1", Kind::Note, ID_A)]);
+    assert!(build(&v, &acc, "outside").text.is_empty());
+    put(&d.notes(), ID_A, &doc("Made outside", "", "outside note"));
+    assert!(build(&v, &acc, "outside").text.is_empty(), "the walk ran a moment ago, so the new file is not looked for yet");
+    v.reindex().unwrap();
+    assert_eq!(build(&v, &acc, "outside").sent.len(), 1);
+}
+
+#[test]
 fn titles_that_look_the_same_are_the_same_title() {
     let d = Data::new();
     let v = d.vault();

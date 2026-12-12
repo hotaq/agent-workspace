@@ -608,10 +608,18 @@ impl ClaudeSession {
                 .ok_or(CodexError::Timeout)?;
             let mut slot = self.live.lock().unwrap();
             let live = slot.as_mut().ok_or(CodexError::Closed)?;
+            // S18 L2b: the owner's notes go in front of the message, read now (after the spawn, right before the send);
+            // the chat counts them as sent only when the turn came back whole. The CLI keeps no system-prompt channel
+            // that is neither in `ps` nor lost on a restart, so this is the prompt, and `storage` hides it again.
             // the turn's text and its cards both go to the one `on_event`, never at the same time
             let on_event = std::cell::RefCell::new(&mut *on_event);
+            let notes = turn
+                .notes_source()
+                .and_then(|read| read())
+                .filter(|n| n.text.len() + 1 + text.len() <= crate::codex::MAX_TEXT_BYTES);
+            let prompt = notes.as_ref().map(|n| format!("{}\n{text}", n.text));
             let result = live.transport.turn_asking(
-                text,
+                prompt.as_deref().unwrap_or(text),
                 timeout,
                 before_send,
                 |event| {
@@ -663,6 +671,9 @@ impl ClaudeSession {
             if self.closed.load(Ordering::SeqCst) {
                 Err(CodexError::Closed)
             } else {
+                if let (Ok(_), Some(n)) = (&result, notes) {
+                    (n.taken)();
+                }
                 result.map(|s| vec![s])
             }
         })();

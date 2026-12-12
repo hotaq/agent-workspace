@@ -558,4 +558,58 @@ mod tests {
         // a request that names a path outside is refused whole
         assert_eq!(judge.verdict("Read", &serde_json::json!({ "file_path": at("home/proj/a.txt"), "path": at("other") })), OUTSIDE);
     }
+
+    /// S18 B10: the account dir keeps every chat's turns, notes included. No file tool of a folder chat gets there, in any
+    /// spelling: the full path, `~`, `../`, a glob, or a link in the folder (a file link, a folder link, a link to a link,
+    /// a relative link from a subfolder).
+    #[test]
+    fn read_grep_and_glob_never_reach_the_account_dir_however_the_path_is_written() {
+        let t = Tree::new("b10");
+        let acct = t.p("home/Library/Application Support/app/acct");
+        fs::write(acct.join("projects/s.jsonl"), "<thoth_notes>").unwrap();
+        let proj = t.folder();
+        symlink(&acct, proj.join("acct_link")).unwrap();
+        symlink(acct.join("projects/s.jsonl"), proj.join("acct_file_link")).unwrap();
+        symlink(proj.join("acct_link"), proj.join("chain")).unwrap();
+        symlink("../Library/Application Support/app/acct", proj.join("rel_link")).unwrap();
+        symlink("../../Library/Application Support/app/acct", proj.join("sub/deep_link")).unwrap();
+        let judge = Judge::new(proj, t.deny());
+        let a = acct.display().to_string();
+        let protected = Verdict::Deny("This place is protected and cannot be used.");
+        // a path as written: every tool that takes one
+        for raw in [
+            a.clone(),
+            format!("{a}/projects/s.jsonl"),
+            format!("{a}/.credentials.json"),
+            format!("{a}/projects/../tmp"),
+            "../Library/Application Support/app/acct/projects/s.jsonl".to_owned(),
+            "sub/../../Library/Application Support/app/acct".to_owned(),
+            "acct_link".to_owned(),
+            "acct_link/projects/s.jsonl".to_owned(),
+            "acct_file_link".to_owned(),
+            "chain/projects".to_owned(),
+            "rel_link/projects/s.jsonl".to_owned(),
+            "sub/deep_link/projects".to_owned(),
+            "./sub/../acct_link/projects".to_owned(),
+        ] {
+            assert_eq!(judge.verdict("Read", &serde_json::json!({ "file_path": raw })), protected, "Read {raw}");
+            assert_eq!(judge.verdict("Grep", &serde_json::json!({ "pattern": "notes", "path": raw })), protected, "Grep {raw}");
+            assert_eq!(judge.verdict("Grep", &serde_json::json!({ "pattern": "notes", "file_path": raw })), protected, "Grep {raw}");
+            assert_eq!(judge.verdict("Glob", &serde_json::json!({ "pattern": "*", "path": raw })), protected, "Glob {raw}");
+        }
+        // `~` is never expanded: refused as outside, with or without a pattern
+        for raw in ["~/Library/Application Support/app/acct", "~", "~/Library/Application Support/app/acct/projects/s.jsonl"] {
+            for (tool, input) in [("Read", serde_json::json!({ "file_path": raw })), ("Grep", serde_json::json!({ "pattern": "x", "path": raw })), ("Glob", serde_json::json!({ "pattern": raw }))] {
+                assert!(matches!(judge.verdict(tool, &input), Verdict::Deny(_)), "{tool} {raw}");
+            }
+        }
+        // a glob that names the place (absolute or climbing out) is judged by its literal folder
+        for pattern in [format!("{a}/**/*.jsonl"), format!("{a}/projects/*"), "../Library/Application Support/app/acct/**".to_owned(), "sub/../../Library/**".to_owned()] {
+            assert_eq!(judge.verdict("Glob", &serde_json::json!({ "pattern": pattern })), protected, "Glob {pattern}");
+        }
+        // a glob inside the folder, and a search of it, never name the account at all (ripgrep does not follow links)
+        for pattern in ["acct_link/**/*.jsonl", "**/*.jsonl", "chain/*"] {
+            assert!(matches!(judge.verdict("Glob", &serde_json::json!({ "pattern": pattern })), Verdict::Deny(_)), "{pattern}");
+        }
+    }
 }

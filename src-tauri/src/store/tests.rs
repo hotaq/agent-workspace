@@ -194,6 +194,9 @@ fn a_session_belongs_to_one_chat_and_what_an_engine_lists_of_it_is_not_a_chat_of
     assert_eq!(chats(&i), [id(1), id(6)], "nothing was written");
     // the same chat again (a change of its row) is fine
     i.put(Entry { archived: true, ..moved }).unwrap();
+    // a later session that is the row's own first session is the same session twice
+    assert!(i.put(Entry { later: vec![seg(EngineId::Claude, &id(4))], ..Entry::claude_text(&id(4)) }).is_err());
+    assert_eq!(chats(&i), [id(6), id(1)], "nothing was written");
     // a file that has one session twice is refused whole
     let file = t.file();
     let doc = format!(

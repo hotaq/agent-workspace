@@ -2880,6 +2880,9 @@ impl NoteSource for Fixture {
     fn access(&self) -> Access {
         self.access.lock().unwrap().clone()
     }
+    fn title(&self, id: &str) -> Option<String> {
+        self.vault.owner_summary(id).ok().map(|s| s.title)
+    }
 }
 
 fn notes_app(fake: &HubFake, fx: &Arc<Fixture>) -> TestApp {

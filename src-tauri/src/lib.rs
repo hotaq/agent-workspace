@@ -58,6 +58,8 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             chat::chat_unarchive,
             chat::chat_delete,
             chat::chat_open,
+            chat::chat_engine_switch,
+            chat::chat_engine_options,
             chat::chat_send,
             chat::chat_steer,
             chat::chat_stop,

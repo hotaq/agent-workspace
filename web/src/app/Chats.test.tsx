@@ -58,6 +58,25 @@ describe("S12 saved chat management", () => {
     expect(remove.textContent).toBe("Delete");
   });
 
+  test("S18 L4: a chat that moved to Claude shows both logos in its row", async () => {
+    const screen = await shell([{ ...row("a", 0, "Moved chat"), now: "claude" }, row("b", 1, "Plain chat")]);
+    const marks = (title: string) => [...screen.rowOf(title)!.querySelectorAll("svg[data-engine]")].map((m) => m.getAttribute("data-engine"));
+    expect(marks("Moved chat")).toEqual(["codex", "claude"]);
+    expect(marks("Plain chat")).toEqual(["codex"]);
+  });
+
+  test("S18 L4 (I7): a delete that Codex did not list a part of still removes the row, and the list says so", async () => {
+    const screen = await shell([row("a", 0, "One chat"), row("b", 1, "Next chat")]);
+    const a = screen.rowOf("One chat")!;
+    a.focus();
+    await key(a, { key: "Backspace", metaKey: true });
+    const [, remove] = screen.$('[role="alertdialog"]')!.querySelectorAll("button");
+    await click(remove);
+    await screen.hub.reject("chat_delete", "a", "not_listed");
+    expect(screen.rowOf("One chat")).toBeNull();
+    expect(screen.$('[role="status"].list-note')!.textContent).toBe(T.manage.notListed);
+  });
+
   test("F2 renames the open chat, then Archive and Unarchive move the row between lists", async () => {
     const screen = await shell([row("a", 0, "Old name")]);
     const a = screen.rowOf("Old name")!;

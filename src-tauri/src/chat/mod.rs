@@ -85,6 +85,8 @@ pub const APPROVAL_CLOSED: &str = "chat://approval-closed";
 pub const FOLDER_RESTARTED: &str = "chat://folder-restarted";
 pub const SUGGESTION: &str = "chat://suggestion";
 pub const CONTEXT: &str = "chat://context";
+/// A chat moved to another engine (`chat_engine_switch`)
+pub const ENGINE: &str = "chat://engine";
 
 /// More open suggestions than this in one chat: the oldest expire
 const MAX_OPEN_SUGGESTIONS: usize = 9;
@@ -463,7 +465,9 @@ impl Chats {
             return Err(CodexError::ContextLost);
         }
         let thread = entry.thread.lock().unwrap().clone();
-        let lock = self.open_lock(&thread);
+        // the one lock a delete and an open of this chat take: its home thread (S18 L4)
+        let key = self.chats.lock().unwrap().iter().find(|(_, e)| std::ptr::eq(Arc::as_ptr(e), entry)).map(|(k, _)| k.clone());
+        let lock = self.open_lock(&key.map_or_else(|| thread.clone(), |k| self.lock_thread(&k, &thread)));
         let _one = lock.lock().unwrap();
         if let Some(conv) = entry.live_since(since)? {
             return Ok(conv); // opened while this waited

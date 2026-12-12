@@ -2,6 +2,7 @@
 // markup, no copy. The model menu (ModelPicker.tsx) draws what this gives it; ChatPane passes in what it knows.
 // To add a provider: one entry in `providersFor` (and its models); the rules below do not change.
 import type { Phase } from "../../app/ChatPane.tsx";
+import type { SwitchOptions } from "../chat/chat.ts";
 
 export type ProviderId = "codex" | "claude";
 
@@ -19,7 +20,7 @@ export const CLAUDE_MODELS = [
 export const claudeModelName = (id: string | null | undefined): string | null => CLAUDE_MODELS.find(([m]) => m === id)?.[1] ?? null;
 
 /** Why this chat cannot move to a provider: it has started (it stays with its engine). A new chat in a folder may take Claude (S17) */
-export type LockWhy = "started";
+export type LockWhy = "started" | "folder" | "note";
 
 /** What a provider shows in place of models while it cannot list them */
 export type SetupKind = "download" | "sign_in" | "failed" | "downloading" | "signing_in" | "checking" | "unsupported";
@@ -53,7 +54,10 @@ export type ProviderView = {
 export type Providers = {
   list: ProviderView[];
   current: ProviderId;
-  lock: { why: LockWhy; provider: ProviderId } | null;
+  lock: { why: LockWhy; provider: ProviderId; note: string | null } | null;
+  /** S18 L4: a chat with talk in it can move to Claude from this menu: "now" says it moves from the next message, "wait" that
+   *  it waits for the reply that is coming */
+  switching: "now" | "wait" | null;
   /** Another provider can be picked in this chat now: the menu is worth opening even with no Codex list */
   canSwitch: boolean;
 };
@@ -75,6 +79,12 @@ export type ProvidersInput = {
   claudeStatus: ClaudeStatus | null;
   /** The chat is being moved (a folder or a provider): nothing can be picked meanwhile */
   refolding: boolean;
+  /** S18 L4: what Rust says about moving this chat to Claude (`chat_engine_options`); null: not asked yet */
+  switchInfo?: SwitchOptions | null;
+  /** A chat with talk in it takes Claude (Rust moves it; no new chat) */
+  onSwitchClaude?: (modelId: string, name: string) => void;
+  /** The menu opened on a Codex chat: ask Rust again whether it can move */
+  onOpenCodex?: () => void;
   names: Record<ProviderId, string>;
   onChooseClaude: (modelId: string, name: string) => void;
   /** An empty Claude chat goes back to Codex (a new Codex chat in the same pane) */
@@ -98,12 +108,26 @@ export function claudeSetup(status: ClaudeStatus | null): SetupKind | null {
   }
 }
 
-type LockInput = Pick<ProvidersInput, "opening" | "turns" | "folder" | "claude" | "phase">;
+type LockInput = Pick<ProvidersInput, "opening" | "turns" | "folder" | "claude" | "phase" | "switchInfo">;
+
+/** S18 L4: the switch to Claude is off until the handoff (PR 3) is in: off, a chat with talk in it stays on its engine as before */
+export const flags = { engineSwitch: false };
+
+/** A Codex chat that has talk in it may move to Claude (S18 L4) when Rust says so. `opening` is the saved chat's name for
+ *  as long as the pane shows it, so a saved chat counts from the moment it has opened (ready or answering). */
+const moves = (i: LockInput): boolean => flags.engineSwitch && !i.claude && i.turns > 0 && (i.phase === "ready" || i.phase === "working");
 
 /** Why this chat cannot move to `id`, or null when it can (or is on it already). "busy": nothing starting or running may be left.
  *  A Claude chat with no turn yet may go back to Codex (Rust lets an empty one go); once it has started it stays with Claude. */
 export function lockReason(i: LockInput, id: ProviderId): LockWhy | "busy" | null {
   if (id === (i.claude ? "claude" : "codex")) return null;
+  if (id === "claude" && moves(i)) {
+    const o = i.switchInfo;
+    if (!o) return "started";
+    // Claude not set up is shown by the menu itself (download / sign in), as for a new chat
+    if (o.claude || o.why === "claude_not_ready") return null;
+    return o.why === "folder" || o.why === "note" ? o.why : "started";
+  }
   if (i.opening || i.turns > 0) return "started";
   if (i.phase !== "ready" && i.phase !== "start_error") return "busy";
   return null;
@@ -118,7 +142,7 @@ export function providersFor(i: ProvidersInput): Providers {
   const list: ProviderView[] = [];
   const codexWhy = why("codex");
   const back = i.claude && codexWhy === null ? i.onChooseCodex ?? null : null;
-  list.push({ id: "codex", name: i.names.codex, status: "ready", locked: codexWhy !== null || (i.claude && back === null), models: null, selected: null, choose: null, switchTo: back, setup: null, disabled: i.refolding });
+  list.push({ id: "codex", name: i.names.codex, status: "ready", locked: codexWhy !== null || (i.claude && back === null), models: null, selected: null, choose: null, switchTo: back, setup: null, disabled: i.refolding, onOpen: i.claude ? undefined : i.onOpenCodex });
   if (i.allowClaude) {
     const claudeWhy = why("claude");
     const kind = claudeSetup(i.claudeStatus);
@@ -132,7 +156,7 @@ export function providersFor(i: ProvidersInput): Providers {
       selected: i.claude ? CLAUDE_MODELS.find(([, name]) => name === i.claudeModel)?.[0] ?? null : null,
       // a Claude chat takes another Claude model while it is empty (same rule as going back to Codex); once it has
       // started, its model is the one it started with
-      choose: kind === null && (!i.claude || codexWhy === null) ? (id) => i.onChooseClaude(id, claudeModelName(id) ?? id) : null,
+      choose: kind === null && (!i.claude || codexWhy === null) ? (id) => (moves(i) ? i.onSwitchClaude ?? i.onChooseClaude : i.onChooseClaude)(id, claudeModelName(id) ?? id) : null,
       switchTo: null,
       setup: kind === null ? null : { kind, act },
       disabled: i.refolding,
@@ -142,12 +166,13 @@ export function providersFor(i: ProvidersInput): Providers {
   }
   const reasons = list.flatMap((p) => {
     const w = why(p.id);
-    return w === "started" ? [{ why: w, provider: p.id }] : [];
+    return w === "started" || w === "folder" || w === "note" ? [{ why: w, provider: p.id, note: w === "note" ? i.switchInfo?.note ?? null : null }] : [];
   });
   return {
     list,
     current,
     lock: reasons.find((r) => r.why === "started") ?? reasons[0] ?? null,
+    switching: moves(i) && why("claude") === null ? (i.phase === "working" ? "wait" : "now") : null,
     canSwitch: list.some((p) => p.id !== current && !p.locked),
   };
 }

@@ -507,6 +507,35 @@ impl ChatIndex {
         Ok(())
     }
 
+    /// S18 L4: the chat changed engine. Adds `seg` as its newest session if `from` is still the one it is in (so two
+    /// changes cannot both win), and drops a row of its own that an engine listed for the same session. One edit: the
+    /// session is never a chat and a session of the chat at the same time. `NotOurs` if the chat is not a text chat that
+    /// is in `from`.
+    pub fn add_segment(&self, chat: &str, from: (EngineId, &str), seg: Segment) -> Result<(), CodexError> {
+        let mut found = false;
+        let mut clash = false;
+        self.edit(|all| {
+            let ours = |e: &Entry| e.chat == chat && e.folder.is_none() && !e.archived && e.active() == from;
+            if !all.iter().any(ours) {
+                return false;
+            }
+            found = true;
+            all.retain(|e| !(e.chat == seg.native && e.chat != chat && e.engine == seg.engine && e.later.is_empty()));
+            let row = all.iter_mut().find(|e| ours(e)).expect("checked above");
+            row.later.push(seg);
+            clash = !row.valid() || !sessions_apart(all);
+            !clash
+        })?;
+        if clash {
+            return Err(CodexError::Protocol("a session that cannot be added to the chat")); // nothing was written
+        }
+        if !found {
+            return Err(CodexError::NotOurs);
+        }
+        self.trust_again([chat.to_owned()]);
+        Ok(())
+    }
+
     /// Chats an engine says it has: each one not here is added (newest last), and a text chat's archived flag follows the
     /// engine. Nothing else changes, nothing is reordered, and nothing is written when nothing changed.
     pub fn observe(&self, seen: &[Entry]) -> Result<(), CodexError> {

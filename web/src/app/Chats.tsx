@@ -184,6 +184,8 @@ const nowSec = () => Math.floor(Date.now() / 1000);
 export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: Api; maxPanes?: number; allowClaude?: boolean }) {
   const [rows, setRows] = useState<ChatRow[]>([]);
   const [archives, setArchives] = useState<ChatRow[]>([]);
+  /** A deleted chat had a part Codex did not list (it may still be in Codex) */
+  const [deleteNote, setDeleteNote] = useState(false);
   const [archiveView, setArchiveView] = useState(false);
   const [archiveState, setArchiveState] = useState<"loading" | "ready" | "partial">("loading");
   const archiveRequest = useRef(0);
@@ -489,6 +491,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
   useEffect(() => () => { archiveRequest.current++; archiveStarted.current = false; }, [api]);
 
   const editChat = async (row: ChatRow, action: EditChat, archived: boolean) => {
+    setDeleteNote(false);
     const args = { chat: row.chat };
     if (action.kind === "rename") {
       const title = await api.invoke<string>("chat_rename", { ...args, name: action.name });
@@ -496,7 +499,13 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
       setRows((list) => list.map((r) => r.chat === row.chat ? { ...r, title } : r));
       return;
     }
-    await api.invoke(`chat_${action.kind}`, action.kind === "delete" ? { ...args, archived } : args);
+    try {
+      await api.invoke(`chat_${action.kind}`, action.kind === "delete" ? { ...args, archived } : args);
+    } catch (e) {
+      // S18 L4 (I7): Rust removed the chat here, but Codex did not list a part of it: the chat goes, and the list says so
+      if (action.kind !== "delete" || (e as ErrorPayload | null)?.kind !== "not_listed") throw e;
+      setDeleteNote(true);
+    }
     if (archiveViewRef.current === archived) {
       const buttons = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-managed-chat]") ?? [])];
       const index = buttons.findIndex((b) => b.dataset.managedChat === row.chat);
@@ -730,6 +739,10 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
     onFolder: (folder: string | null) => setPane(key, { folder }),
     onWaiting: (waiting: boolean) => setPane(key, { waiting }),
     onClaudeSetup: (claudeSetup: boolean) => setPane(key, { claudeSetup }),
+    onEngine: () => {
+      const chat = paneOf(key)?.chat;
+      if (chat) setRows((rs) => rs.map((r) => (r.chat === chat ? { ...r, now: "claude" as const } : r)));
+    },
     onQuiet: (q: boolean) => setQuiet((qs) => ({ ...qs, [key]: q })),
     onIdle: (q: boolean) => setIdle((qs) => ({ ...qs, [key]: q })),
     onStopping: (q: boolean) => setHalting((qs) => ({ ...qs, [key]: q })),
@@ -895,6 +908,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
               {PANEL_ICON}
             </button>
           </div>
+          {deleteNote && <p className="list-note" role="status">{T.manage.notListed}</p>}
           {!archiveView && <>
           {listState === "loading" && rows.length === 0 && <p className="list-note">{T.list.loading}</p>}
           {typeof listState === "object" && (
@@ -929,7 +943,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
                   const mark = markOf(r.chat);
                   return (
                     <ManagedChatRow key={`${archiveView}-${r.chat}`} row={r} archived={archiveView} selected={!page && !archiveView && r.chat === openId}
-                      claude={r.engine === "claude"} busy={working} open={() => show(r.chat, r.title)} edit={(action) => editChat(r, action, archiveView)}
+                      claude={r.engine === "claude"} now={r.now === "claude"} busy={working} open={() => show(r.chat, r.title)} edit={(action) => editChat(r, action, archiveView)}
                       end={archiveView ? null : <RowEnd state={working ? (pane && halting[pane.key] ? "stopping" : "working") : mark} />} />
                   );
                 })}

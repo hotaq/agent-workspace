@@ -4,7 +4,7 @@ import type { ActivityPayload } from "../folder/folder.ts";
 
 /** `chat_*` commands reject with this (S3 `ErrorPayload`); `message` is English for logs and never shown.
  *  `turn` is set when it ended a `chat_send`. */
-export type ErrorPayload = { kind: string; message: string; turn?: number; chat?: string; path?: string; why?: string };
+export type ErrorPayload = { kind: string; message: string; turn?: number; chat?: string; path?: string; why?: string; note?: string };
 /** Each `chat_send` gets the next turn number from Rust (1, 2, …); its result and all its events carry it */
 export type PiecePayload = { turn: number; item: string; text: string };
 /** What `chat_send` resolves with: `parts` are the turn's agent messages in order (S7: more than one after a
@@ -186,11 +186,15 @@ export function queueLines(a: QueuePart[], b: QueuePart[]): QueuePart[] {
 
 /** Saved chats (S8) */
 /** `folder`: a saved folder chat's folder (S10, from `chat_folders`); `engine`: missing means Codex */
-export type ChatRow = { chat: string; title: string; createdAt: number; updatedAt: number; folder?: string; engine?: "codex" | "claude" };
+export type ChatRow = { chat: string; title: string; createdAt: number; updatedAt: number; folder?: string; engine?: "codex" | "claude"; now?: "codex" | "claude" };
 /** S10: a saved folder chat's steps come back as `step` items, each the activity its live end sent */
 export type HistoryTurn = { status: string; items: ({ kind: "user" | "steer" | "answer"; text: string } | { kind: "step"; text: string; step: Omit<ActivityPayload, "chat" | "turn"> })[] };
 /** `folder`: a folder chat's folder (S10); `engine` and `model`: a saved Claude chat's */
-export type Opened = { chat: string; loaded: boolean; turns: HistoryTurn[]; lastTurn: number; folder?: string; engine?: "codex" | "claude"; model?: string };
+export type Opened = { chat: string; loaded: boolean; turns: HistoryTurn[]; lastTurn: number; folder?: string; engine?: "codex" | "claude"; model?: string; earlier?: { engine: "codex" | "claude"; turns: HistoryTurn[] }[] };
+/** S18 L4 `chat_engine_options`: may the chat move to Claude now, and if not why (`note`: the title of the note) */
+export type SwitchOptions = { claude: boolean; why?: string; note?: string; busy: boolean };
+/** S18 L4 `chat_engine_switch` */
+export type Switched = { chat: string; engine: "codex" | "claude"; model: string; changed: boolean };
 export const NOT_SAVED = T.notSaved;
 export const RESTARTED = T.restarted;
 

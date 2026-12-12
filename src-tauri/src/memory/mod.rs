@@ -720,11 +720,11 @@ pub(crate) fn payload(e: &MemoryError) -> ErrorPayload {
         MemoryError::Unsafe(p) => Some(p.to_string_lossy().into_owned()),
         _ => None,
     };
-    ErrorPayload { kind: e.kind(), message: e.message().into(), turn: None, chat: None, path, why: None }
+    ErrorPayload { kind: e.kind(), message: e.message().into(), turn: None, chat: None, path, why: None, note: None }
 }
 
 pub(crate) fn unavailable() -> ErrorPayload {
-    ErrorPayload { kind: "memory_unavailable", message: "memory is not available".into(), turn: None, chat: None, path: None, why: None }
+    ErrorPayload { kind: "memory_unavailable", message: "memory is not available".into(), turn: None, chat: None, path: None, why: None, note: None }
 }
 
 /// `work` on the store in `folder`'s scope, off the async runtime (it reads and writes files)

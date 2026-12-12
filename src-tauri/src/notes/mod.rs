@@ -75,7 +75,7 @@ impl NotesError {
 
 impl From<NotesError> for ErrorPayload {
     fn from(e: NotesError) -> Self {
-        ErrorPayload { kind: e.kind(), message: e.message(), turn: None, chat: None, path: None, why: None }
+        ErrorPayload { kind: e.kind(), message: e.message(), turn: None, chat: None, path: None, why: None, note: None }
     }
 }
 
@@ -185,6 +185,9 @@ impl NoteSource for Source {
     }
     fn access(&self) -> Access {
         self.notes.access()
+    }
+    fn title(&self, id: &str) -> Option<String> {
+        self.vault.owner_summary(id).ok().map(|s| s.title)
     }
 }
 

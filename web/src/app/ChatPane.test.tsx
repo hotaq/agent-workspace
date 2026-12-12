@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { flags } from "../features/model-picker/providers.ts";
 import { readFileSync } from "node:fs";
 import { ChatPane as App } from "./ChatPane.tsx";
 import { type Api, type Seg, type BoxState, PIECE, emptyBox, putBack, edited, queueLines, waitingText, startingText, restartingText, errorCopy, paragraphs, addPiece, applyParts, answerParts, answerText, joinBack } from "../features/chat/chat.ts";
@@ -2173,6 +2174,105 @@ describe("Claude text chat", () => {
     await tauri.reject("chat_send", "stopped");
     expect(answers()).toHaveLength(2);
     expect(answers()[1]).toContain("Claude: Partial");
+  });
+
+  describe("S18 L4: a Codex chat with talk in it moves to Claude from the menu", () => {
+    beforeEach(() => { flags.engineSwitch = true; });
+    afterEach(() => { flags.engineSwitch = false; });
+    const options = async (value: unknown) => {
+      while (tauri.pending["chat_engine_options"]?.length) await tauri.resolve("chat_engine_options", value);
+    };
+    async function talked() {
+      await ready(true);
+      await sendText("Seed the table");
+      await tauri.piece("a", "Done");
+      await tauri.resolve("chat_send", "Done");
+    }
+    async function openMenu(options_: unknown) {
+      await options(options_);
+      await click(modelButton());
+      await options(options_);
+      await tauri.resolve("claude_status", "ready");
+      await click($('[role="tab"][data-provider="claude"]'));
+    }
+    const dividers = () => [...host.querySelectorAll('[role="separator"]')].map((d) => d.textContent);
+
+    test("with the flag off the pane never asks Rust about a switch and shows no menu", async () => {
+      flags.engineSwitch = false;
+      await talked();
+      expect(tauri.calls.some(([c]) => c === "chat_engine_options")).toBe(false);
+      expect(modelButton()).toBeNull(); // nothing to pick: no menu, so no Claude section either
+    });
+
+    test("the menu asks Rust, then one tap moves the chat: no new chat, a divider, Claude answers the next message", async () => {
+      await talked();
+      expect(tauri.calls.some(([c]) => c === "chat_engine_options")).toBe(true);
+      await openMenu({ claude: true, busy: false });
+      expect($(".eng-note")!.textContent).toContain(T.model.switchNow);
+      await click(chooseHaiku());
+      expect(tauri.calls.at(-1)).toEqual(["chat_engine_switch", { engine: "claude", model: "claude-haiku-5-5" }]);
+      await tauri.resolve("chat_engine_switch", { chat: "c", engine: "claude", model: "claude-haiku-5-5", changed: true });
+      expect(tauri.count("chat_new_claude")).toBe(0);
+      expect(status()).toContain("Claude ·");
+      expect(dividers()).toEqual([T.switched.divider("Claude")]);
+      expect(answers()).toEqual(["Codex: Done"]); // the talk so far is still Codex's
+      await sendText("More");
+      await tauri.piece("b", "Added");
+      expect(answers()).toEqual(["Codex: Done", "Claude: Added"]);
+      expect(dividers()).toEqual([T.switched.divider("Claude")]); // one divider, between the two
+    });
+
+    test("a move Rust refuses leaves the chat on Codex and says why under the talk", async () => {
+      await talked();
+      await openMenu({ claude: true, busy: false });
+      await click(chooseHaiku());
+      await tauri.reject("chat_engine_switch", "engine_not_allowed");
+      expect(status()).toContain("Codex ·");
+      expect(dividers()).toEqual([]);
+      expect(alerts().map((a) => a.textContent)).toContain(T.switched.failed);
+    });
+
+    test("while Codex answers the move waits for the reply, then runs once", async () => {
+      await talked();
+      await options({ claude: true, busy: false });
+      await sendText("More");
+      await tauri.piece("b", "Part");
+      await click(modelButton());
+      await options({ claude: true, busy: true });
+      await tauri.resolve("claude_status", "ready");
+      await click($('[role="tab"][data-provider="claude"]'));
+      expect($(".eng-note")!.textContent).toBe(T.model.switchWait);
+      await click(chooseHaiku());
+      expect(tauri.count("chat_engine_switch")).toBe(0); // Codex is still answering
+      await tauri.resolve("chat_send", "Part and the rest");
+      expect(tauri.calls.filter(([c]) => c === "chat_engine_switch")).toEqual([["chat_engine_switch", { engine: "claude", model: "claude-haiku-5-5" }]]);
+      await tauri.resolve("chat_engine_switch", { chat: "c", engine: "claude", model: "claude-haiku-5-5", changed: true });
+      expect(status()).toContain("Claude ·");
+      expect(tauri.count("chat_engine_switch")).toBe(1);
+    });
+
+    test("a saved chat from the list (its name stays on the pane) asks once it has opened", async () => {
+      tauri = fakeTauri();
+      host = document.createElement("div");
+      document.body.append(host);
+      root = createRoot(host);
+      mounted = true;
+      await act(async () => root.render(<App api={tauri.api} allowClaude opening="A saved chat" />));
+      expect(tauri.count("chat_engine_options")).toBe(0); // still opening
+      await tauri.resolve("chat_start", { chat: "c", loaded: true, lastTurn: 1, turns: [{ status: "completed", items: [{ kind: "user", text: "Seed" }, { kind: "answer", text: "Seeded" }] }] });
+      expect(tauri.count("chat_engine_options")).toBe(1);
+    });
+
+    test("a chat that moved opens whole: its earlier talk first, then a divider, then Claude's", async () => {
+      await mount(true);
+      await tauri.resolve("chat_start", {
+        chat: "c", loaded: true, lastTurn: 1, engine: "claude", model: "claude-haiku-5-5",
+        earlier: [{ engine: "codex", turns: [{ status: "completed", items: [{ kind: "user", text: "Seed" }, { kind: "answer", text: "Seeded" }] }] }],
+        turns: [{ status: "completed", items: [{ kind: "user", text: "Add a column" }, { kind: "answer", text: "Added" }] }],
+      });
+      expect(answers()).toEqual(["Codex: Seeded", "Claude: Added"]);
+      expect(dividers()).toEqual([T.switched.divider("Claude")]);
+    });
   });
 
   const codexMark = () => $('[role="tab"][data-provider="codex"]');

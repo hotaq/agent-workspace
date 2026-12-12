@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Api } from "../chat/chat.ts";
 import { click, key, shell, type } from "../../lib/test/chat-harness.tsx";
-import { type KeptDraft, NotesPage, orderedNotesApi, SEARCH_DELAY } from "./NotesPage.tsx";
+import { newShelf, NotesPage, orderedNotesApi, type Shelf, SEARCH_DELAY } from "./NotesPage.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -68,8 +68,8 @@ const $ = <T extends Element = HTMLElement>(sel: string) => host.querySelector<T
 const $$ = (sel: string) => [...host.querySelectorAll<HTMLElement>(sel)];
 const btn = (label: string) => $$("button").find((b) => b.textContent === label || b.getAttribute("aria-label") === label) ?? null;
 const flush = async () => { for (let i = 0; i < 4; i++) await act(async () => {}); };
-async function mount(api: Api, kept?: KeptDraft) {
-  await act(async () => root.render(<NotesPage api={api} behind={false} onClose={(r) => void closed.push(r)} kept={kept} />));
+async function mount(api: Api, shelf?: Shelf) {
+  await act(async () => root.render(<NotesPage api={api} behind={false} onClose={(r) => void closed.push(r)} shelf={shelf} />));
   await flush();
 }
 async function open(title: string) {
@@ -341,79 +341,77 @@ describe("a draft is not lost, the picker's Enter, Cancel's focus (#176)", () =>
     expect(box.value).toBe("[[Test commands]]");
   });
 
-  test("Cancel on a new note that has nothing in it just closes the editor", async () => {
+  test("Cancel keeps what was written: New note brings it back, and nothing is asked", async () => {
     const b = backend();
     await mount(b.api);
     await click(btn("New note"));
+    await type($<HTMLTextAreaElement>("textarea")!, "half a thought");
     await click(btn("Cancel"));
     expect($("textarea")).toBeNull();
-    expect($(".discard-ask")).toBeNull();
-  });
-
-  test("Cancel with changes asks first; Keep editing leaves the text, Discard drops it", async () => {
-    const b = backend();
-    await mount(b.api);
-    await click(btn("New note"));
-    const box = $<HTMLTextAreaElement>("textarea")!;
-    await type(box, "half a thought");
-    await click(btn("Cancel"));
-    expect($(".discard-ask")!.textContent).toContain("aren’t saved");
-    expect(document.activeElement?.textContent).toBe("Keep editing");
-    await click(btn("Keep editing"));
-    expect($(".discard-ask")).toBeNull();
-    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("half a thought");
-    await click(btn("Cancel"));
-    await click(btn("Discard"));
-    expect($("textarea")).toBeNull();
+    expect($(".note-banner")).toBeNull();
     expect(b.count("note_create")).toBe(0);
+    await click(btn("New note"));
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("half a thought");
   });
 
-  test("Esc on the question keeps editing; the page stays open", async () => {
+  test("a new note with nothing in it is not kept", async () => {
     const b = backend();
     await mount(b.api);
     await click(btn("New note"));
-    await type($<HTMLTextAreaElement>("textarea")!, "x");
     await click(btn("Cancel"));
-    await key($(".discard-ask .act")!, { key: "Escape" });
-    expect($(".discard-ask")).toBeNull();
-    expect($("textarea")).not.toBeNull();
-    expect(closed).toEqual([]);
+    await click(btn("New note"));
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("");
   });
 
-  test("opening another note or New note with changes asks too", async () => {
+  test("opening another note with changes keeps them: the note's Edit brings the text back", async () => {
     const b = backend();
     await mount(b.api);
-    await click(btn("New note"));
-    await type($<HTMLTextAreaElement>("textarea")!, "mine");
     await open("demo-app overview");
-    expect($(".discard-ask")).not.toBeNull();
-    expect($("textarea")).not.toBeNull();
-    await click(btn("Discard"));
-    await flush();
+    await click(btn("Edit"));
+    const box = $<HTMLTextAreaElement>("textarea")!;
+    await type(box, box.value + " plus mine");
+    const mine = box.value;
+    await open("Test commands");
     expect($("textarea")).toBeNull();
-    expect($(".nv h2")!.textContent).toBe("demo-app overview");
+    expect($(".nv h2")!.textContent).toBe("Test commands");
+    await open("demo-app overview");
+    await click(btn("Edit"));
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe(mine);
+  });
+
+  test("a saved note's kept draft is gone", async () => {
+    const b = backend();
+    const shelf = newShelf();
+    await mount(b.api, shelf);
+    await click(btn("New note"));
+    await field($<HTMLInputElement>(".ed-title")!, "Fresh");
+    await type($<HTMLTextAreaElement>("textarea")!, "body");
+    await click(btn("Save"));
+    await flush();
+    expect(b.count("note_create")).toBe(1);
+    expect(shelf.drafts.size).toBe(0);
   });
 
   test("closing the page with a draft keeps it for the next time the page opens", async () => {
     const b = backend();
-    const kept: KeptDraft = { current: null };
-    await mount(b.api, kept);
+    const shelf = newShelf();
+    await mount(b.api, shelf);
     await click(btn("New note"));
     await type($<HTMLTextAreaElement>("textarea")!, "not done yet");
     await act(async () => root.render(<div />));
-    expect(kept.current?.text).toBe("not done yet");
-    await mount(b.api, kept);
+    await mount(b.api, shelf);
     expect($<HTMLTextAreaElement>("textarea")!.value).toBe("not done yet");
-    expect(kept.current).toBeNull();
+    expect(shelf.open).toBeNull();
   });
 
   test("a draft nobody changed is not kept", async () => {
     const b = backend();
-    const kept: KeptDraft = { current: null };
-    await mount(b.api, kept);
+    const shelf = newShelf();
+    await mount(b.api, shelf);
     await click(btn("New note"));
     await act(async () => root.render(<div />));
-    expect(kept.current).toBeNull();
+    expect(shelf.drafts.size).toBe(0);
+    expect(shelf.open).toBeNull();
   });
 
   test("Cancel on the empty page puts the focus back on its New note button", async () => {

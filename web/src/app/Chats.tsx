@@ -8,7 +8,7 @@ import { ChatPane, type Phase } from "./ChatPane.tsx";
 import { ManagedChatRow, archivedChats, type EditChat } from "../features/chats/ManageChat.tsx";
 import { Chevron, Glyph } from "../ui/icons.tsx";
 import { MemoryPage, orderedMemoryApi } from "../features/memory/MemoryPage.tsx";
-import type { KeptDraft } from "../features/notes/NotesPage.tsx";
+import type { Shelf } from "../features/notes/NotesPage.tsx";
 import { DRAG } from "./titlebar.ts";
 import { focusWithDeferredRing } from "../ui/focus.ts";
 import { type FolderList, type FolderRow, placeFolderChats } from "../features/folder/folder.ts";
@@ -231,8 +231,8 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
   const memoryReturn = useRef<boolean | null>(null);
   /** S18 L3: the Notes page, the other page beside Memory (one of the two at a time) */
   const [notesOpen, setNotesOpen] = useState(false);
-  /** a note being written when the page closes waits here, so opening Notes again brings it back (type only: the page stays a lazy chunk) */
-  const keptNote = useRef<KeptDraft["current"]>(null);
+  /** notes being written, kept in memory when the Notes page closes so they are there when it opens again (type import only: the page stays a lazy chunk) */
+  const [noteShelf] = useState<Shelf>(() => ({ drafts: new Map(), open: null }));
   const notesButton = useRef<HTMLButtonElement>(null);
   const notesReturn = useRef<boolean | null>(null);
   const page = memory !== null || notesOpen;
@@ -999,7 +999,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
         toolbar={toolbar} behind={narrow && listShown} onClose={closeMemory} />}
       {notesOpen && (
         <Suspense fallback={null}>
-          <NotesPage api={api} toolbar={toolbar} behind={narrow && listShown} onClose={closeNotes} kept={keptNote} />
+          <NotesPage api={api} toolbar={toolbar} behind={narrow && listShown} onClose={closeNotes} shelf={noteShelf} />
         </Suspense>
       )}
     </div>

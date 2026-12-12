@@ -10,7 +10,7 @@ import { focusWithDeferredRing } from "../../ui/focus.ts";
 import { DRAG } from "../../app/titlebar.ts";
 import { foldTitle, NoteMarkdown, type NoteLinks } from "./NoteMarkdown.tsx";
 import {
-  AccessView, Backlinks, type Bot, type Hit, DiscardConfirm, kb, LinkConfirm, LinkPicker, type Level, NoteBody, NoteCrumb, NoteDeleted, NoteEditor,
+  AccessView, Backlinks, type Bot, type Hit, kb, LinkConfirm, LinkPicker, type Level, NoteBody, NoteCrumb, NoteDeleted, NoteEditor,
   type NoteError, NoteHead, NoteList, NoteMenu, NotesEmpty, NotesLoadError, NotesSplit, type Seen, SeenBy, type Summary, UnsharedBanner,
 } from "./NotesLook.tsx";
 
@@ -28,8 +28,10 @@ type AccessData = { bots: Bot[]; rules: Rule[]; accessUnsafe: boolean };
 type Preview = { always: Summary[]; relevant: Summary[] };
 type Links = { linked: Hit[]; mentions: Hit[] };
 type Draft = { id: string | null; rev: string; folder: string; title: string; tags: string[]; text: string; /** what the editor held when it opened: a draft that still equals it has nothing to lose */ orig: string };
-/** Where the page leaves an unsaved draft when it closes (the chat list, a new chat, Memory), so opening it again brings the draft back */
-export type KeptDraft = { current: Draft | null };
+/** Unsaved drafts, kept in memory only (never written anywhere) so that leaving the editor does not lose the text: by note id, "" for a
+ * new note. `open`: the draft that was on screen when the page closed, which opens again with the page. The parent owns it, so it outlives the page */
+export type Shelf = { drafts: Map<string, Draft>; open: string | null };
+export const newShelf = (): Shelf => ({ drafts: new Map(), open: null });
 const snap = (d: { folder: string; title: string; text: string }) => JSON.stringify([d.folder, d.title, d.text]);
 type View = { t: "none" } | { t: "note"; id: string } | { t: "access"; folder: string } | { t: "deleted"; note: Gone };
 type Pick = { start: number; query: string; active: number };
@@ -66,12 +68,12 @@ function detect(text: string, caret: number): { start: number; query: string } |
 
 const CloseIcon = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
 
-export function NotesPage({ api: raw, toolbar, behind, onClose, kept }: {
+export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: {
   api: Api;
   toolbar?: ReactNode;
   behind: boolean;
   onClose: (showRing: boolean) => void;
-  kept?: KeptDraft;
+  shelf?: Shelf;
 }) {
   const api = useMemo(() => orderedNotesApi(raw), [raw]);
   const [list, setList] = useState<Listing | "failed" | null>(null);
@@ -83,9 +85,9 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, kept }: {
   const [links, setLinks] = useState<Links | null>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<Hit[] | null>(null);
-  const [draft, setDraft] = useState<Draft | null>(() => kept?.current ?? null);
-  /** what to do once the owner says to throw the unsaved draft away (asked before any step that would lose it) */
-  const [discard, setDiscard] = useState<(() => void) | null>(null);
+  const own = useRef<Shelf | null>(null);
+  const shelf = (given ?? (own.current ??= newShelf()));
+  const [draft, setDraft] = useState<Draft | null>(() => (shelf.open === null ? undefined : shelf.drafts.get(shelf.open)) ?? null);
   const [saveError, setSaveError] = useState<NoteError | null>(null);
   const [saving, setSaving] = useState(false);
   const [pick, setPick] = useState<Pick | null>(null);
@@ -110,12 +112,13 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, kept }: {
   const latest = useRef(draft);
   latest.current = draft;
   useEffect(() => {
-    if (kept) kept.current = null;
+    if (shelf.open !== null) shelf.drafts.delete(shelf.open); // it is on screen now, the shelf is for drafts that are not
+    shelf.open = null;
     return () => {
       const d = latest.current;
-      if (kept) kept.current = d && snap(d) !== d.orig ? d : null;
+      if (d && snap(d) !== d.orig) { shelf.drafts.set(d.id ?? "", d); shelf.open = d.id ?? ""; }
     };
-  }, [kept]);
+  }, [shelf]);
 
   const focusOn = (find: () => HTMLElement | null, ring: boolean) => { focus.current = { find, ring }; };
   const focusSel = (selector: string, ring: boolean) => focusOn(() => root.current?.querySelector<HTMLElement>(selector) ?? null, ring);
@@ -256,29 +259,28 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, kept }: {
     setPick(null);
     setMenu(false);
     const at = where || first;
-    setDraft({ id: null, rev: "", folder: at, title, tags: [], text: "", orig: snap({ folder: at, title, text: "" }) });
+    const back = title ? undefined : shelf.drafts.get(""); // a note started before and left: it comes back
+    shelf.drafts.delete("");
+    setDraft(back ?? { id: null, rev: "", folder: at, title, tags: [], text: "", orig: snap({ folder: at, title, text: "" }) });
     focusSel(title ? "textarea" : ".ed-title", ring);
   };
   const beginEdit = (note: Full, ring: boolean) => {
     setSaveError(null);
     setPick(null);
     setMenu(false);
-    setDraft({ id: note.id, rev: note.rev, folder: note.folder, title: note.title, tags: note.tags, text: note.body, orig: snap({ folder: note.folder, title: note.title, text: note.body }) });
+    const back = shelf.drafts.get(note.id);
+    shelf.drafts.delete(note.id);
+    setDraft(back && back.rev === note.rev ? back : { id: note.id, rev: note.rev, folder: note.folder, title: note.title, tags: note.tags, text: note.body, orig: snap({ folder: note.folder, title: note.title, text: note.body }) });
     focusSel("textarea", ring);
   };
-  const dirty = !!draft && snap(draft) !== draft.orig;
-  const drop = () => {
+  /** Runs `then` (which leaves the editor) after putting a draft with changes on the shelf: nothing is asked, nothing is lost */
+  const leaving = (then: () => void) => {
+    if (busy.current) return;
+    if (draft && snap(draft) !== draft.orig) shelf.drafts.set(draft.id ?? "", draft);
     setDraft(null);
     setPick(null);
     setSaveError(null);
-    setDiscard(null);
-  };
-  /** Runs `then` (which leaves the editor) at once when nothing would be lost, else after the owner says Discard */
-  const leaving = (then: () => void) => {
-    if (busy.current) return;
-    if (!draft || !dirty) { drop(); then(); return; }
-    setDiscard(() => () => { drop(); then(); });
-    focusSel(".discard-ask .quiet", false);
+    then();
   };
   const cancel = (ring: boolean) => leaving(() => {
     // a note being edited goes back to its page; a new one back to the control that made it (the list's New note, or the empty page's)
@@ -296,6 +298,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, kept }: {
       const s = d.id === null
         ? await api.invoke<Summary>("note_create", { folder: d.folder.trim(), title: d.title, tags: d.tags, body: d.text })
         : await api.invoke<Summary>("note_update", { id: d.id, baseRev: d.rev, title: d.title, tags: d.tags, body: d.text });
+      shelf.drafts.delete(d.id ?? "");
       if (!alive.current) return;
       setDraft(null);
       setPick(null);
@@ -366,6 +369,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, kept }: {
     setMenu(false);
     try {
       const gone = await api.invoke<Gone>("note_delete", { id: view.id });
+      shelf.drafts.delete(view.id);
       if (!alive.current) return;
       nav.current++;
       setView({ t: "deleted", note: gone });
@@ -513,7 +517,6 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, kept }: {
     detail = (
       <div style={{ display: "contents" }} onKeyDown={editorKeys} onKeyUp={moved} onClick={moved}>
         <NoteCrumb folder={draft.folder.trim() || N.unsorted} where={where} onBack={() => cancel(false)} />
-        {discard && <DiscardConfirm onKeep={() => { setDiscard(null); focusSel("textarea", false); }} onDiscard={discard} />}
         <NoteEditor
           folder={draft.id === null ? draft.folder : undefined} folders={folders} onFolder={draft.id === null ? (v) => setDraft({ ...draft, folder: v }) : undefined}
           title={draft.title} text={draft.text} size={bytesOf(draft.text)} error={saveError} saving={saving}
@@ -574,10 +577,6 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, kept }: {
           e.stopPropagation();
           setMenu(false);
           focusSel("button[aria-haspopup='menu']", true);
-        } else if (discard) {
-          e.stopPropagation();
-          setDiscard(null);
-          focusSel("textarea", false);
         } else if (ask) {
           e.stopPropagation();
           setAsk(null);

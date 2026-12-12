@@ -907,7 +907,8 @@ impl Vault {
         self.refresh_lately();
         let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
         let mut all: Vec<Summary> = index.notes.values().map(|e| e.summary.clone()).collect();
-        all.sort_by(|a, b| a.folder.cmp(&b.folder).then(fold(&a.title).cmp(&fold(&b.title))).then(a.id.cmp(&b.id)));
+        // the folded title is made once per note, not on every comparison (10k notes: ~270k folds otherwise)
+        all.sort_by_cached_key(|s| (s.folder.clone(), fold(&s.title), s.id.clone()));
         all
     }
 
@@ -921,7 +922,8 @@ impl Vault {
         self.refresh();
         let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
         let mut all: Vec<Summary> = index.notes.values().filter(|e| Self::sees(access, bot, e)).map(|e| e.summary.clone()).collect();
-        all.sort_by(|a, b| a.folder.cmp(&b.folder).then(fold(&a.title).cmp(&fold(&b.title))).then(a.id.cmp(&b.id)));
+        // the folded title is made once per note, not on every comparison (10k notes: ~270k folds otherwise)
+        all.sort_by_cached_key(|s| (s.folder.clone(), fold(&s.title), s.id.clone()));
         all
     }
 

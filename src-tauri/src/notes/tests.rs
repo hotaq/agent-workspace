@@ -1,0 +1,340 @@
+use super::*;
+use serde_json::{Value, json};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use tauri::Manager;
+use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
+
+/// An app data folder for one test, removed on drop
+struct Data(PathBuf);
+impl Data {
+    fn new() -> Self {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let p = std::env::temp_dir().join(format!("s18-notes-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        Self(fs::canonicalize(p).unwrap())
+    }
+}
+impl Drop for Data {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn add(n: &Notes, folder: &str, title: &str, body: &str) -> Summary {
+    n.create(folder, title, &[], body).unwrap()
+}
+
+fn seen(n: &Notes, id: &str) -> Vec<(String, Level)> {
+    n.get(id).unwrap().item.seen_by.into_iter().map(|s| (s.agent, s.level)).collect()
+}
+
+#[test]
+fn a_new_note_is_seen_by_no_bot_even_in_a_folder_a_bot_sees_and_sharing_opens_it() {
+    let d = Data::new();
+    let n = Notes::at(&d.0);
+    let old = add(&n, "work", "Old", "x");
+    n.share(&old.id, true).unwrap();
+    n.access_set("default", SetKind::Folder, "work", Setting::Relevant).unwrap();
+    let fresh = add(&n, "work", "Fresh", "y");
+    assert_eq!(seen(&n, &old.id), [("default".to_owned(), Level::Relevant)]);
+    assert!(seen(&n, &fresh.id).is_empty(), "new: no bot, though the folder is seen");
+    let l = n.list(false).unwrap();
+    assert_eq!(l.notes.len(), 2);
+    assert!(!l.notes.iter().find(|i| i.summary.id == fresh.id).unwrap().shared);
+    // what a bot would really get comes from the same decision
+    let (acc, v) = (n.access(), n.vault().unwrap());
+    let bot = crate::vault::access::Bot { agent: "default", engine: "codex", chat: "c0" };
+    assert_eq!(v.list(&acc, &bot).iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), [old.id.as_str()]);
+    // sharing opens it, and unsharing closes it again
+    assert_eq!(n.share(&fresh.id, true).unwrap().seen_by.len(), 1);
+    assert_eq!(v.list(&n.access(), &bot).len(), 2);
+    assert!(n.share(&fresh.id, false).unwrap().seen_by.is_empty());
+    assert_eq!(v.list(&n.access(), &bot).len(), 1);
+    assert_eq!(n.share("n_00000000000000000000000000000000", true).unwrap_err(), NotesError::Vault(VaultError::NotFound));
+}
+
+#[test]
+fn levels_never_and_the_two_kinds_of_rule() {
+    let d = Data::new();
+    let n = Notes::at(&d.0);
+    let a = add(&n, "work/deep", "A", "x");
+    let b = add(&n, "other", "B", "y");
+    n.share(&a.id, true).unwrap();
+    n.access_set("default", SetKind::Folder, "work", Setting::Relevant).unwrap();
+    assert_eq!(seen(&n, &a.id), [("default".to_owned(), Level::Relevant)], "a rule on a folder reaches the folders under it");
+    n.access_set("default", SetKind::Note, &a.id, Setting::Always).unwrap();
+    assert_eq!(seen(&n, &a.id), [("default".to_owned(), Level::Always)], "the larger level wins");
+    n.access_set("default", SetKind::Note, &b.id, Setting::Relevant).unwrap();
+    let p = n.access_preview("default").unwrap();
+    assert_eq!((p.always.len(), p.relevant.len(), p.always_bytes, p.titles_bytes), (1, 1, a.size, 1));
+    // never removes the rule, and only that one
+    let v = n.access_set("default", SetKind::Note, &a.id, Setting::Never).unwrap();
+    assert_eq!(seen(&n, &a.id), [("default".to_owned(), Level::Relevant)], "the folder rule is still there");
+    assert_eq!(v.rules.len(), 2);
+    n.access_set("default", SetKind::Folder, "work", Setting::Never).unwrap();
+    assert!(seen(&n, &a.id).is_empty());
+    // setting the same level twice writes one rule
+    for _ in 0..3 {
+        n.access_set("default", SetKind::Note, &b.id, Setting::Always).unwrap();
+    }
+    assert_eq!(n.access_get().rules, [RuleView { agent: "default".into(), kind: Kind::Note, target: b.id.clone(), level: Level::Always }]);
+    // and it is on disk, 0600, and read again after a restart
+    let file = d.0.join("access.json");
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(Notes::at(&d.0).access_get(), n.access_get());
+}
+
+#[test]
+fn a_rule_must_name_a_real_bot_folder_or_note() {
+    let d = Data::new();
+    let n = Notes::at(&d.0);
+    let a = add(&n, "work", "A", "x");
+    for (agent, kind, target) in [
+        ("nobody", SetKind::Folder, "work"),
+        ("default", SetKind::Folder, "nope"),
+        ("default", SetKind::Folder, ""),
+        ("default", SetKind::Folder, "/"),
+        ("default", SetKind::Folder, "wor"),
+        ("default", SetKind::Note, "n_00000000000000000000000000000000"),
+        ("default", SetKind::Note, "work"),
+    ] {
+        assert!(n.access_set(agent, kind, target, Setting::Always).is_err(), "{agent} {target}");
+    }
+    assert!(n.access_get().rules.is_empty());
+    assert!(!d.0.join("access.json").exists(), "a refused rule writes nothing");
+    assert_eq!(n.access_preview("nobody").unwrap_err(), NotesError::Invalid);
+    n.access_set("default", SetKind::Folder, "WORK", Setting::Relevant).unwrap_err();
+    n.access_set("default", SetKind::Folder, "/work/", Setting::Relevant).unwrap();
+    assert_eq!(n.access_get().rules[0].target, "work");
+    assert_eq!(n.get(&a.id).unwrap().item.seen_by.len(), 0, "not shared yet");
+}
+
+#[test]
+fn a_flagged_note_is_shown_as_seen_by_nobody() {
+    let d = Data::new();
+    let notes = d.0.join("notes");
+    fs::create_dir_all(&notes).unwrap();
+    fs::set_permissions(&notes, fs::Permissions::from_mode(0o700)).unwrap();
+    let id = "n_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let file = notes.join(format!("{id}.md"));
+    fs::write(&file, "---\ntitle: \"Odd\"\n---\nsk-proj-Abc123Def456Ghi789Jkl012Mno345").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let n = Notes::at(&d.0);
+    n.access_set("default", SetKind::Note, id, Setting::Always).unwrap();
+    let item = n.get(id).unwrap().item;
+    assert!(item.flagged && item.seen_by.is_empty());
+    assert!(n.access_preview("default").unwrap().always.is_empty());
+}
+
+#[test]
+fn delete_drops_every_rule_share_and_label_that_named_the_note_and_restore_is_new() {
+    let d = Data::new();
+    let n = Notes::at(&d.0);
+    let a = n.create("work", "Plan", &["t".into()], "the text").unwrap();
+    let keep = add(&n, "work", "Keep", "k");
+    n.share(&a.id, true).unwrap();
+    n.share(&keep.id, true).unwrap();
+    n.access_set("default", SetKind::Note, &a.id, Setting::Always).unwrap();
+    n.access_set("default", SetKind::Note, &keep.id, Setting::Relevant).unwrap();
+    let mut acc = n.access();
+    acc.labels.insert(a.id.clone(), vec!["x".into()]);
+    acc.engines.insert(a.id.clone(), vec!["codex".into()]);
+    acc.chat_narrow.insert("c1".into(), vec![a.id.clone(), keep.id.clone()]);
+    acc.save(&d.0).unwrap();
+    let n = Notes::at(&d.0);
+    let gone = n.delete(&a.id).unwrap();
+    assert_eq!((gone.summary.title.as_str(), gone.body.as_str()), ("Plan", "the text"));
+    for acc in [n.access(), Access::load(&d.0).unwrap()] {
+        assert!(!acc.shared.contains(&a.id) && acc.shared.contains(&keep.id));
+        assert!(acc.rules.iter().all(|r| r.target != a.id) && acc.rules.len() == 1);
+        assert!(acc.labels.is_empty() && acc.engines.is_empty());
+        assert_eq!(acc.chat_narrow["c1"], [keep.id.clone()]);
+    }
+    assert_eq!(n.get(&a.id).unwrap_err(), NotesError::Vault(VaultError::NotFound));
+    assert_eq!(n.delete(&a.id).unwrap_err(), NotesError::Vault(VaultError::NotFound));
+    // the undo is a create: a new id, nobody sees it, the old rule does not come back
+    let back = n.create(&gone.summary.folder, &gone.summary.title, &gone.summary.tags, &gone.body).unwrap();
+    assert_ne!(back.id, a.id);
+    let item = n.get(&back.id).unwrap().item;
+    assert!(!item.shared && item.seen_by.is_empty());
+}
+
+#[test]
+fn a_refused_access_file_shows_nobody_and_is_never_written_over() {
+    let d = Data::new();
+    let file = d.0.join("access.json");
+    fs::write(&file, r#"{"version":1,"rules":[],"extra":1}"#).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let before = fs::read(&file).unwrap();
+    let n = Notes::at(&d.0);
+    let a = add(&n, "work", "A", "x");
+    assert!(n.list(false).unwrap().access_unsafe && n.access_get().access_unsafe);
+    assert_eq!(n.share(&a.id, true).unwrap_err(), NotesError::AccessUnsafe);
+    assert_eq!(n.access_set("default", SetKind::Note, &a.id, Setting::Always).unwrap_err(), NotesError::AccessUnsafe);
+    assert!(n.access().rules.is_empty() && n.access().shared.is_empty());
+    // the owner can still edit and delete notes; the file stays as it was
+    n.delete(&a.id).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), before);
+    assert_eq!(NotesError::AccessUnsafe.kind(), "access_unsafe");
+}
+
+#[test]
+fn a_vault_that_cannot_open_says_so_and_never_panics() {
+    let d = Data::new();
+    fs::write(d.0.join("notes"), "a file where the folder goes").unwrap();
+    let n = Notes::at(&d.0);
+    assert!(n.vault().is_none());
+    assert_eq!(n.list(false).unwrap_err(), NotesError::Unavailable);
+    assert_eq!(n.search("x").unwrap_err().kind(), "notes_unavailable");
+    assert_eq!(n.delete("n_00000000000000000000000000000000").unwrap_err(), NotesError::Unavailable);
+}
+
+#[test]
+fn list_counts_bytes_and_reindex_picks_up_a_file_dropped_in() {
+    let d = Data::new();
+    let n = Notes::at(&d.0);
+    let a = add(&n, "", "A", "x");
+    let l = n.list(false).unwrap();
+    assert_eq!((l.bytes, l.limit, l.truncated, l.access_unsafe), (a.size, 32 * 1024 * 1024, false, false));
+    assert_eq!(l.bots, [BotInfo { agent: "default".into(), label: "Default".into() }]);
+    let file = d.0.join("notes/n_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.md");
+    fs::write(&file, "---\ntitle: \"Dropped\"\n---\nhi").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    // since the vault refreshes before every owner list, a plain list and a forced one both see the dropped file
+    assert_eq!(n.list(false).unwrap().notes.len(), 2);
+    let l = n.list(true).unwrap();
+    assert_eq!(l.notes.len(), 2);
+    assert!(l.notes.iter().all(|i| !i.shared && i.seen_by.is_empty()), "a dropped-in file is seen by no bot");
+}
+
+#[test]
+fn errors_have_one_kind_each_and_no_text_of_the_note() {
+    let d = Data::new();
+    let n = Notes::at(&d.0);
+    let key = "sk-proj-Abc123Def456Ghi789Jkl012Mno345";
+    let e = n.create("", "T", &[], key).unwrap_err();
+    assert_eq!(e.kind(), "note_secret_detected");
+    assert!(!ErrorPayload::from(e).message.contains("sk-"));
+    let a = add(&n, "", "A", "x");
+    assert_eq!(n.create("", "a", &[], "").unwrap_err().kind(), "note_duplicate_title");
+    assert_eq!(n.update(&a.id, "stale", "A", &[], "y").unwrap_err().kind(), "note_conflict");
+    assert_eq!(n.create("", "", &[], "").unwrap_err().kind(), "note_invalid");
+    assert_eq!(n.create("", "Big", &[], &"x".repeat(200_000)).unwrap_err().kind(), "note_too_big");
+    assert_eq!(n.get("nope").unwrap_err().kind(), "note_not_found");
+    let kinds = [VaultError::Unsafe, VaultError::Io].map(|e| NotesError::from(e).kind());
+    assert_eq!(kinds, ["note_unsafe", "note_io"]);
+}
+
+#[test]
+fn a_full_or_too_deep_folder_and_a_vault_still_being_read_each_have_their_own_kind_and_words() {
+    let truncated = ErrorPayload::from(NotesError::from(VaultError::Truncated));
+    assert_eq!(truncated.kind, "note_truncated");
+    assert!(truncated.message.contains("too big") && truncated.message.contains("8 levels"), "{}", truncated.message);
+    let indexing = ErrorPayload::from(NotesError::from(VaultError::Indexing));
+    assert_eq!(indexing.kind, "note_indexing");
+    assert!(indexing.message.contains("still being read"), "{}", indexing.message);
+}
+
+#[test]
+fn the_list_of_a_vault_read_in_the_background_says_indexing_until_it_has_been_read() {
+    let d = Data::new();
+    add(&Notes::at(&d.0), "", "Plan", "x");
+    let n = Notes::in_background(&d.0);
+    let mut listing = None;
+    for _ in 0..500 {
+        match n.list(false) {
+            Ok(l) => {
+                listing = Some(l);
+                break;
+            }
+            Err(e) => {
+                assert_eq!(e.kind(), "note_indexing", "nothing else may come before the first read");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    }
+    assert_eq!(listing.expect("read within five seconds").notes.len(), 1);
+}
+
+#[test]
+fn update_keeps_the_note_id_shares_and_rules() {
+    let d = Data::new();
+    let n = Notes::at(&d.0);
+    let a = add(&n, "work", "A", "x");
+    n.share(&a.id, true).unwrap();
+    n.access_set("default", SetKind::Note, &a.id, Setting::Always).unwrap();
+    let b = n.update(&a.id, &a.rev, "A2", &["t".into()], "y [[Other]]").unwrap();
+    assert_eq!((b.id.as_str(), b.title.as_str()), (a.id.as_str(), "A2"));
+    let item = n.get(&a.id).unwrap();
+    assert!(item.item.shared && item.item.seen_by.len() == 1 && item.body == "y [[Other]]");
+    assert_eq!(n.search("A2").unwrap().len(), 1);
+}
+
+// ---- the commands, through Tauri's own IPC ----
+
+struct App {
+    app: tauri::App<MockRuntime>,
+    webview: tauri::WebviewWindow<MockRuntime>,
+    data: Data,
+}
+
+impl App {
+    fn new() -> Self {
+        let data = Data::new();
+        let notes = Arc::new(Notes::at(&data.0));
+        let app = crate::with_commands(mock_builder()).manage(notes).build(mock_context(noop_assets())).unwrap();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        Self { app, webview, data }
+    }
+
+    fn call(&self, cmd: &str, body: Value) -> Result<Value, Value> {
+        let request = tauri::webview::InvokeRequest {
+            cmd: cmd.into(),
+            callback: tauri::ipc::CallbackFn(0),
+            error: tauri::ipc::CallbackFn(1),
+            url: "tauri://localhost".parse().unwrap(),
+            body: tauri::ipc::InvokeBody::Json(body),
+            headers: Default::default(),
+            invoke_key: tauri::test::INVOKE_KEY.into(),
+        };
+        tauri::test::get_ipc_response(&self.webview, request).map(|b| b.deserialize::<Value>().unwrap())
+    }
+}
+
+#[test]
+fn the_commands_exist_and_answer_in_the_shape_the_screen_reads() {
+    let t = App::new();
+    let made = t.call("note_create", json!({ "folder": "work", "title": "Plan", "tags": ["a"], "body": "see [[Other]]" })).unwrap();
+    let id = made["id"].as_str().unwrap().to_owned();
+    assert_eq!((made["folder"].as_str(), made["title"].as_str(), made["tags"].clone()), (Some("work"), Some("Plan"), json!(["a"])));
+    let list = t.call("note_list", json!({})).unwrap();
+    assert_eq!(list["bots"], json!([{ "agent": "default", "label": "Default" }]));
+    assert_eq!((list["truncated"].clone(), list["accessUnsafe"].clone(), list["limit"].clone()), (json!(false), json!(false), json!(33_554_432)));
+    let item = &list["notes"][0];
+    assert_eq!((item["id"].as_str(), item["shared"].clone(), item["flagged"].clone(), item["seenBy"].clone()), (Some(id.as_str()), json!(false), json!(false), json!([])));
+    let got = t.call("note_get", json!({ "id": id })).unwrap();
+    assert_eq!(got["body"], "see [[Other]]");
+    let upd = t.call("note_update", json!({ "id": id, "baseRev": got["rev"], "title": "Plan", "tags": [], "body": "new" })).unwrap();
+    assert_ne!(upd["rev"], got["rev"]);
+    assert_eq!(t.call("note_update", json!({ "id": id, "baseRev": got["rev"], "title": "Plan", "tags": [], "body": "x" })).unwrap_err()["kind"], "note_conflict");
+    assert_eq!(t.call("note_search", json!({ "query": "new" })).unwrap()[0]["note"]["id"], id.as_str());
+    assert_eq!(t.call("note_backlinks", json!({ "id": id })).unwrap(), json!({ "linked": [], "mentions": [] }));
+    assert_eq!(t.call("note_share", json!({ "id": id, "shared": true })).unwrap()["shared"], true);
+    t.call("access_set", json!({ "agent": "default", "kind": "folder", "target": "work", "level": "always" })).unwrap();
+    let access = t.call("access_get", json!({})).unwrap();
+    assert_eq!(access["rules"], json!([{ "agent": "default", "kind": "folder", "target": "work", "level": "always" }]));
+    let preview = t.call("access_preview", json!({ "agent": "default" })).unwrap();
+    assert_eq!(preview["always"][0]["id"], id.as_str());
+    assert_eq!(preview["relevant"], json!([]));
+    assert!(t.call("access_set", json!({ "agent": "default", "kind": "folder", "target": "work", "level": "sometimes" })).is_err());
+    let deleted = t.call("note_delete", json!({ "id": id })).unwrap();
+    assert_eq!(deleted["body"], "new");
+    let restored = t.call("note_restore", json!({ "folder": "work", "title": "Plan", "tags": [], "body": deleted["body"] })).unwrap();
+    assert_ne!(restored["id"], id.as_str());
+    assert_eq!(t.call("note_get", json!({ "id": id })).unwrap_err()["kind"], "note_not_found");
+    assert!(t.app.try_state::<Arc<Notes>>().is_some());
+    assert!(t.data.0.join("notes").is_dir());
+}

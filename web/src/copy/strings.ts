@@ -418,6 +418,10 @@ export const T = {
     emptyTitle: "Ask Claude anything",
     emptyTextOnly: "Claude replies with text only. It can’t run commands or read files on this Mac.",
   },
+
+  /** S18 L3: the Notes page (docs/design/S18-sidebar-memory/spec.md §3; owner saw notes-new, notes-access) */
+  /** The Notes page keeps the rest of its words in `notes.ts` (a lazy chunk); only the button is here */
+  notes: { page: "Notes" },
 } as const;
 
 export type GroupKey = keyof typeof T.list.group;

@@ -57,7 +57,17 @@ function decode(text: string): string {
   });
 }
 
-type Ctx = { onOpen: (url: string) => void };
+/**
+ * Hooks for a page that shows its own kind of text through the same renderer (the Notes page, a lazy chunk): what to
+ * make of plain text, of a link, of an image. Each answers null/undefined to leave the default.
+ */
+export type Extra = {
+  text?: (text: string, key: number) => ReactNode;
+  link?: (href: string, label: string, key: number) => ReactNode | null;
+  image?: (src: string, key: number) => ReactNode;
+};
+
+type Ctx = { onOpen: (url: string) => void; extra?: Extra };
 
 /** One answer. Re-renders only when its text or streaming state changes (finished turns never re-parse). */
 export const Markdown = memo(function Markdown({ text, streaming, onOpen }: { text: string; streaming: boolean; onOpen: (url: string) => void }) {
@@ -74,6 +84,13 @@ export const Markdown = memo(function Markdown({ text, streaming, onOpen }: { te
   }
   return <div className="md">{blocks(tokens, ctx, streaming, streaming)}</div>;
 });
+
+/** Text as blocks with a page's own hooks (see `Extra`); the same tokens and rules as an answer */
+export function renderMarkdown(text: string, onOpen: (url: string) => void, extra: Extra): ReactNode {
+  const tokens = lex(text);
+  if (!tokens) return <>{paragraphs(text).map((p, i) => <p key={i}>{p}</p>)}</>;
+  return <>{blocks(tokens, { onOpen, extra }, false, false)}</>;
+}
 
 function lex(text: string): Token[] | null {
   if (text.length > MAX_MARKDOWN) return null;
@@ -273,7 +290,7 @@ function span(t: Token, key: number, ctx: Ctx): ReactNode {
   switch (t.type) {
     case "text": {
       const x = t as Tokens.Text;
-      return x.tokens ? <span key={key}>{inline(x.tokens, ctx)}</span> : decode(x.text);
+      return x.tokens ? <span key={key}>{inline(x.tokens, ctx)}</span> : ctx.extra?.text ? ctx.extra.text(decode(x.text), key) : decode(x.text);
     }
     case "escape":
       return (t as Tokens.Escape).text;
@@ -289,11 +306,14 @@ function span(t: Token, key: number, ctx: Ctx): ReactNode {
       return <br key={key} />;
     case "link": {
       const l = t as Tokens.Link;
+      const own = ctx.extra?.link ? ctx.extra.link(l.href, plainInline(l.tokens), key) : null;
+      if (own) return own;
       return <Link key={key} href={l.href} ctx={ctx}>{inline(l.tokens, ctx)}</Link>;
     }
     case "image": {
-      const img = t as Tokens.Image; // never loaded: its alt text, as a link
-      return <Link key={key} href={img.href} ctx={ctx}>{decode(img.text)}</Link>;
+      const img = t as Tokens.Image;
+      if (ctx.extra?.image) return ctx.extra.image(img.href, key);
+      return <Link key={key} href={img.href} ctx={ctx}>{decode(img.text)}</Link>; // never loaded: its alt text, as a link
     }
     case "checkbox":
       return (t as Tokens.Checkbox).checked ? "[x] " : "[ ] ";

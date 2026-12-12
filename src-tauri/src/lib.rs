@@ -2,6 +2,7 @@ pub mod chat;
 pub mod codex;
 pub mod engine;
 pub mod memory;
+pub mod notes;
 pub mod runtime;
 pub mod store;
 pub mod vault;
@@ -76,7 +77,19 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             memory::memory_restore,
             memory::memory_preview,
             chat::memory_suggestion_save,
-            chat::memory_suggestion_dismiss
+            chat::memory_suggestion_dismiss,
+            notes::note_list,
+            notes::note_get,
+            notes::note_create,
+            notes::note_restore,
+            notes::note_update,
+            notes::note_delete,
+            notes::note_search,
+            notes::note_backlinks,
+            notes::note_share,
+            notes::access_get,
+            notes::access_set,
+            notes::access_preview
         ])
 }
 
@@ -89,8 +102,15 @@ pub fn app<R: Runtime>(builder: tauri::Builder<R>, codex: &str) -> tauri::Builde
         let data = app.path().app_data_dir()?;
         let folder = data.join("codex-chats");
         let workspace = workspace::Workspace::new(&codex, &data, &folder).ok();
-        let chats = chat::Chats::with_workspace(&codex, folder, workspace).with_memory(memory::Memory::at(&data));
+        // S18 L3: the notes page; always managed, a vault that cannot open answers `notes_unavailable`. The chats read the
+        // same vault and the same rules (L2): a chat is told of a note only as far as the page lets its bot see it.
+        let notes = std::sync::Arc::new(notes::Notes::in_background(&data));
+        let mut chats = chat::Chats::with_workspace(&codex, folder, workspace).with_memory(memory::Memory::at(&data));
+        if let Some(source) = notes.source() {
+            chats = chats.with_notes(source);
+        }
         app.manage(std::sync::Arc::new(chats));
+        app.manage(notes);
         Ok(())
     })
 }

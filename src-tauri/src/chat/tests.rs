@@ -2764,7 +2764,7 @@ fn chat_new_replace_is_only_for_a_text_chat_and_an_open_claude_chat() {
 // ---- S18 L2: the owner's notes in a chat ----
 
 use crate::vault::Vault;
-use crate::vault::access::{Access, Kind, Mode, Rule};
+use crate::vault::access::{Access, Kind, Level, Mode, Rule};
 
 /// A vault and its rules in a temp folder, handed to the chats the way `Notes` (L3) will
 struct Fixture {
@@ -2783,7 +2783,7 @@ impl Fixture {
     }
 
     fn grant(&self, id: &str) {
-        self.access.lock().unwrap().rules.push(Rule { subject: "agent:Default".into(), kind: Kind::Note, target: id.into(), mode: Mode::Read });
+        self.access.lock().unwrap().rules.push(Rule { subject: "agent:Default".into(), kind: Kind::Note, target: id.into(), mode: Mode::Read, level: Level::Relevant });
     }
 }
 

@@ -2,7 +2,7 @@
 // Each pane is today's S4/S7 chat, unchanged, given an Api scoped to its chat: so every rule of S4/S7 runs in
 // one chat only, and a piece for another chat never reaches it. The list learns from the panes through hooks;
 // no hook reads which chat is open (only drawing and focus do), see "Screen state" in docs/stories/S8-saved-chats.md.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ChatPane, type Phase } from "./ChatPane.tsx";
 import { ManagedChatRow, archivedChats, type EditChat } from "../features/chats/ManageChat.tsx";
@@ -14,6 +14,9 @@ import { type FolderList, type FolderRow, placeFolderChats } from "../features/f
 import { type Api, type ChatRow, type ErrorPayload, chatGroup, titleOf } from "../features/chat/chat.ts";
 import { type GroupKey, T } from "../copy/strings.ts";
 import { FAILED_NOTE, LOADING_NOTE, type Paging, fieldKey, noMatchNote, searchKey, searchView, wantsPage } from "../features/chats/search.ts";
+
+/** The Notes page is its own chunk (S18 L3): the window loads it when the Notes button is first pressed */
+const NotesPage = lazy(() => import("../features/notes/NotesPage.tsx").then((m) => ({ default: m.NotesPage })));
 
 /** The screen keeps the turns of at most this many chats (S8 "Screen cap") */
 export const MAX_PANES = 5;
@@ -225,7 +228,25 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
   const memoryApi = useMemo(() => orderedMemoryApi(api), [api]);
   const memoryButton = useRef<HTMLButtonElement>(null);
   const memoryReturn = useRef<boolean | null>(null);
+  /** S18 L3: the Notes page, the other page beside Memory (one of the two at a time) */
+  const [notesOpen, setNotesOpen] = useState(false);
+  const notesButton = useRef<HTMLButtonElement>(null);
+  const notesReturn = useRef<boolean | null>(null);
+  const page = memory !== null || notesOpen;
+  const openNotes = () => {
+    setMemory(null);
+    setNotesOpen(true);
+    closeSearch();
+    if (narrow) setListShown(false);
+  };
+  const closeNotes = (showRing: boolean) => {
+    notesReturn.current = showRing;
+    closeSearch();
+    setListShown(true);
+    setNotesOpen(false);
+  };
   const openMemory = (folder: string | null) => {
+    setNotesOpen(false);
     setMemory({ folder });
     closeSearch();
     if (narrow) setListShown(false);
@@ -390,7 +411,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
   };
   /** Opens `chat` (a row) or a new chat (`null`) */
   const show = (chat: string | null, title?: string, keepDrawer = false) => {
-    if (!keepDrawer) setMemory(null);
+    if (!keepDrawer) { setMemory(null); setNotesOpen(false); }
     let list = panesRef.current;
     // one new chat Codex has not saved at a time (S9, Engineering Lead): ✎ or ⌘N goes back to it, as its row does
     const unsaved = list.find((p) => !p.saved && p.opening === undefined);
@@ -637,7 +658,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
 
   // Drawing the open chat after a new ending: it was seen (the only place, with `show`, that reads `open`)
   const openId = (() => {
-    if (memory) return null;
+    if (page) return null;
     const p = panes.find((x) => x.key === open);
     return p ? idOf(p) : null;
   })();
@@ -656,15 +677,15 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
 
   // On ordinary drawer opens use the active row.
   useEffect(() => {
-    if (!narrow || !listShown || memoryReturn.current !== null) return;
+    if (!narrow || !listShown || memoryReturn.current !== null || notesReturn.current !== null) return;
     const nav = listRef.current;
-    const target = nav?.querySelector<HTMLElement>(memory ? "[aria-current='page']" : "[aria-current='true']")
+    const target = nav?.querySelector<HTMLElement>(page ? "[aria-current='page']" : "[aria-current='true']")
       ?? nav?.querySelector<HTMLElement>("button");
     if (target) {
-      if (memory) return focusWithDeferredRing(target);
+      if (page) return focusWithDeferredRing(target);
       target.focus();
     }
-  }, [memory, narrow, listShown]);
+  }, [page, narrow, listShown]);
 
   // The Memory icon is drawn again once Search is closed.
   useEffect(() => {
@@ -673,6 +694,12 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
     memoryReturn.current = null;
     return focusWithDeferredRing(memoryButton.current, { showRing });
   }, [memory, listShown, searchOpen]);
+  useEffect(() => {
+    if (searchOpen || !listShown || notesReturn.current === null || !notesButton.current) return;
+    const showRing = notesReturn.current;
+    notesReturn.current = null;
+    return focusWithDeferredRing(notesButton.current, { showRing });
+  }, [notesOpen, listShown, searchOpen]);
 
   // ⌘F: the field, once the list is drawn (after the drawer's own focus above)
   useEffect(() => {
@@ -821,6 +848,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
     else if (what === "clear") clearSearch();
     else if (what === "leave") {
       if (memory) returnToMemoryIcon(true);
+      else if (notesOpen) closeNotes(true);
       else {
         closeSearch();
         closeDrawerNow(); // the drawer would cover the box
@@ -840,7 +868,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
           {anyMark && <span className="dot" aria-hidden="true" />}
         </button>
       )}
-      {!memory && !listShown && !narrow && <span className="chat-name">{rows.find((r) => r.chat === openPane?.chat)?.title ?? openPane?.opening ?? T.list.newChat}</span>}
+      {!page && !listShown && !narrow && <span className="chat-name">{rows.find((r) => r.chat === openPane?.chat)?.title ?? openPane?.opening ?? T.list.newChat}</span>}
     </>
   );
 
@@ -897,7 +925,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
                   const working = pane ? phases[pane.key] === "working" : false;
                   const mark = markOf(r.chat);
                   return (
-                    <ManagedChatRow key={`${archiveView}-${r.chat}`} row={r} archived={archiveView} selected={!memory && !archiveView && r.chat === openId}
+                    <ManagedChatRow key={`${archiveView}-${r.chat}`} row={r} archived={archiveView} selected={!page && !archiveView && r.chat === openId}
                       claude={r.engine === "claude"} busy={working} open={() => show(r.chat, r.title)} edit={(action) => editChat(r, action, archiveView)}
                       end={archiveView ? null : <RowEnd state={working ? (pane && halting[pane.key] ? "stopping" : "working") : mark} />} />
                   );
@@ -939,7 +967,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
             ) : (
               <>
                 {/* new chat, and the new chat Codex has not saved yet (one at a time): its marks show here */}
-                <button type="button" className="row new-row" aria-current={!memory && fresh && fresh.key === open ? "true" : undefined} title={T.list.newChatTitle} onClick={() => { setArchiveView(false); show(null); }}>
+                <button type="button" className="row new-row" aria-current={!page && fresh && fresh.key === open ? "true" : undefined} title={T.list.newChatTitle} onClick={() => { setArchiveView(false); show(null); }}>
                   <span className="pen" aria-hidden="true">{PEN_ICON}</span>
                   <span className="title">{NEW_ROW}</span>
                   <span className="keys" aria-hidden="true">{T.list.newChatKeys}</span>
@@ -948,6 +976,10 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
                 <button type="button" ref={memoryButton} className="icon memory-entry" aria-label="Memory" title="Memory"
                   aria-current={memory ? "page" : undefined} onClick={() => openMemory(openPane?.folder ?? null)}>
                   <Glyph name="file" />
+                </button>
+                <button type="button" ref={notesButton} className="icon memory-entry notes-entry" aria-label={T.notes.page} title={T.notes.page}
+                  aria-current={notesOpen ? "page" : undefined} onClick={openNotes}>
+                  <Glyph name="note" />
                 </button>
                 <button type="button" ref={findRef} className="icon find" aria-label={T.search.open} title={T.search.openTitle} onMouseDown={keepFocus} onClick={() => { setArchiveView(false); openSearch(); }}>
                   {SEARCH_ICON}
@@ -958,10 +990,15 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
         </nav>
       )}
       {panes.map((p) => (
-        <PaneHost allowClaude={allowClaude} key={p.key} api={api} pane={p} active={!memory && p.key === open} behind={narrow && listShown} released={letGo(p)} toolbar={!memory && p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
+        <PaneHost allowClaude={allowClaude} key={p.key} api={api} pane={p} active={!page && p.key === open} behind={narrow && listShown} released={letGo(p)} toolbar={!page && p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
       ))}
       {memory && <MemoryPage key={memory.folder ?? ""} api={memoryApi} folder={memory.folder}
         toolbar={toolbar} behind={narrow && listShown} onClose={closeMemory} />}
+      {notesOpen && (
+        <Suspense fallback={null}>
+          <NotesPage api={api} toolbar={toolbar} behind={narrow && listShown} onClose={closeNotes} />
+        </Suspense>
+      )}
     </div>
   );
 }

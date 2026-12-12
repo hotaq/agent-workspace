@@ -2298,3 +2298,32 @@ fn a_switched_chat_whose_home_thread_is_on_a_later_page_of_codexs_list_is_not_li
     assert!(page.next.is_some() && page.chats.iter().all(|c| c.chat != home), "it is on page two, once, and not made up here");
     chats.close();
 }
+
+#[test]
+fn listing_the_lost_switched_chats_reads_each_list_of_codex_once_however_many_there_are() {
+    let data = new_data_dir("lost-cost");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (250, 0), &[]); // three pages; the oldest seeded threads are on the last one
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let reads = |chats: &Arc<Chats>| {
+        let before = fake.methods().iter().filter(|m| *m == "thread/list").count();
+        chats.list(None, since).unwrap();
+        fake.methods().iter().filter(|m| *m == "thread/list").count() - before
+    };
+    let switch = |i: u128| {
+        let mut row = crate::store::Entry::codex_text(&crate::testkit::hub_seed_id(i));
+        row.later.push(crate::store::Segment { engine: EngineId::Claude, native: crate::testkit::hub_seed_id(1000 + i) });
+        chats.index.put(row).unwrap();
+    };
+    assert_eq!(reads(&chats), 1, "no switched chat: the first page only");
+    switch(0);
+    let one = reads(&chats);
+    for i in 1..5 {
+        switch(i);
+    }
+    assert_eq!(reads(&chats), one, "five switched chats off the first page cost what one does");
+    assert_eq!(one, 1 + 3 + 1, "the first page, then each list once (three active pages, one archived)");
+    chats.close();
+}

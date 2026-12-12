@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Api } from "../chat/chat.ts";
 import { click, key, shell, type } from "../../lib/test/chat-harness.tsx";
-import { newShelf, NotesPage, orderedNotesApi, type Shelf, SEARCH_DELAY } from "./NotesPage.tsx";
+import { newShelf, NotesPage, orderedNotesApi, slotFor, type Shelf, SEARCH_DELAY } from "./NotesPage.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -501,6 +501,72 @@ describe("a draft is not lost, the picker's Enter, Cancel's focus (#176)", () =>
     expect(shelf.drafts.get("")?.text).toBe("first draft");
     await click(btn("New note"));
     expect($<HTMLTextAreaElement>("textarea")!.value).toBe("first draft");
+  });
+
+  test("each kind of draft has its own place on the shelf", () => {
+    expect(slotFor("c", "demo-app overview")).toBe("c"); // a note being edited: its id, whatever its title
+    expect(slotFor(null, "")).toBe(""); // a new note
+    expect(slotFor(null, "Nowhere")).toBe("\0Nowhere"); // a new note that began from a title
+    const all = [slotFor("c", "x"), slotFor(null, ""), slotFor(null, "c"), slotFor(null, "x")];
+    expect(new Set(all).size).toBe(4); // a title never lands on an id or on the plain new note
+  });
+
+  test("a Save that ends after the page closed removes only its own draft from the shelf", async () => {
+    const b = backend();
+    const s = slow(b);
+    const shelf = newShelf();
+    await mount(s.api, shelf);
+    await click(btn("New note"));
+    await field($<HTMLInputElement>(".ed-title")!, "First");
+    await click(btn("Save")); // waits
+    await act(async () => root.render(<div />));
+    await mount(b.api, shelf); // the page opens again and the owner starts another new note, then leaves it
+    await click(btn("New note"));
+    await type($<HTMLTextAreaElement>("textarea")!, "second draft");
+    await click(btn("Cancel"));
+    expect(shelf.drafts.get("")?.text).toBe("second draft");
+    await act(async () => { s.release(); });
+    await flush();
+    expect(shelf.drafts.get("")?.text).toBe("second draft"); // the first save's end did not take it away
+  });
+
+  test("a Save that fails after the page closed does not push a newer draft off its place", async () => {
+    const b = backend();
+    const s = slow(b);
+    const shelf = newShelf();
+    await mount(s.api, shelf);
+    await click(btn("New note"));
+    await type($<HTMLTextAreaElement>("textarea")!, "older");
+    await click(btn("Save"));
+    await act(async () => root.render(<div />));
+    await mount(b.api, shelf);
+    await click(btn("New note"));
+    await type($<HTMLTextAreaElement>("textarea")!, "newer");
+    await click(btn("Cancel"));
+    s.failIt();
+    await act(async () => { s.release(); });
+    await flush();
+    expect(shelf.drafts.get("")?.text).toBe("newer");
+    expect(shelf.drafts.size).toBe(1);
+  });
+
+  test("a note being edited and a new note are kept apart and both come back", async () => {
+    const b = backend();
+    await mount(b.api);
+    await click(btn("New note"));
+    await type($<HTMLTextAreaElement>("textarea")!, "new one");
+    await click(btn("Cancel"));
+    await open("demo-app overview");
+    await click(btn("Edit"));
+    const box = $<HTMLTextAreaElement>("textarea")!;
+    await type(box, box.value + " edited");
+    const edited = box.value;
+    await click(btn("Cancel"));
+    await click(btn("New note"));
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("new one");
+    await click(btn("Cancel"));
+    await click(btn("Edit"));
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe(edited);
   });
 
   test("a draft nobody changed is not kept", async () => {

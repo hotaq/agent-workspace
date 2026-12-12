@@ -27,7 +27,11 @@ type Rule = { agent: string; kind: "folder" | "note"; target: string; level: "al
 type AccessData = { bots: Bot[]; rules: Rule[]; accessUnsafe: boolean };
 type Preview = { always: Summary[]; relevant: Summary[] };
 type Links = { linked: Hit[]; mentions: Hit[] };
-type Draft = { id: string | null; rev: string; folder: string; title: string; tags: string[]; text: string };
+type Draft = { id: string | null; rev: string; folder: string; title: string; tags: string[]; text: string; /** its place on the shelf: the note's id; a new note's is "", or the title it started with */ slot: string; /** what the editor held when it opened: a draft that still equals it has nothing to lose */ orig: string };
+/** Unsaved drafts, kept in memory only (never written anywhere) so that leaving the editor does not lose the text: by `Draft.slot`. `open`: the draft that was on screen when the page closed, which opens again with the page. The parent owns it, so it outlives the page */
+export type Shelf = { drafts: Map<string, Draft>; open: string | null };
+export const newShelf = (): Shelf => ({ drafts: new Map(), open: null });
+const snap = (d: { folder: string; title: string; text: string }) => JSON.stringify([d.folder, d.title, d.text]);
 type View = { t: "none" } | { t: "note"; id: string } | { t: "access"; folder: string } | { t: "deleted"; note: Gone };
 type Pick = { start: number; query: string; active: number };
 
@@ -63,11 +67,12 @@ function detect(text: string, caret: number): { start: number; query: string } |
 
 const CloseIcon = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
 
-export function NotesPage({ api: raw, toolbar, behind, onClose }: {
+export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: {
   api: Api;
   toolbar?: ReactNode;
   behind: boolean;
   onClose: (showRing: boolean) => void;
+  shelf?: Shelf;
 }) {
   const api = useMemo(() => orderedNotesApi(raw), [raw]);
   const [list, setList] = useState<Listing | "failed" | null>(null);
@@ -79,7 +84,9 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
   const [links, setLinks] = useState<Links | null>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<Hit[] | null>(null);
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const own = useRef<Shelf | null>(null);
+  const shelf = (given ?? (own.current ??= newShelf()));
+  const [draft, setDraft] = useState<Draft | null>(() => (shelf.open === null ? undefined : shelf.drafts.get(shelf.open)) ?? null);
   const [saveError, setSaveError] = useState<NoteError | null>(null);
   const [saving, setSaving] = useState(false);
   const [pick, setPick] = useState<Pick | null>(null);
@@ -101,8 +108,21 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
     return () => { alive.current = false; };
   }, []);
 
+  const latest = useRef(draft);
+  latest.current = draft;
+  useEffect(() => {
+    if (shelf.open !== null) shelf.drafts.delete(shelf.open); // it is on screen now, the shelf is for drafts that are not
+    shelf.open = null;
+    return () => {
+      const d = latest.current;
+      // a draft whose Save is on its way is not put away: the Save decides what becomes of it (it would come back and be saved twice)
+      if (d && !busy.current && snap(d) !== d.orig) { shelf.drafts.set(d.slot, d); shelf.open = d.slot; }
+    };
+  }, [shelf]);
+
   const focusOn = (find: () => HTMLElement | null, ring: boolean) => { focus.current = { find, ring }; };
   const focusSel = (selector: string, ring: boolean) => focusOn(() => root.current?.querySelector<HTMLElement>(selector) ?? null, ring);
+  useLayoutEffect(() => { if (draft) focusSel("textarea", false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     if (caret.current !== null) {
       const box = root.current?.querySelector("textarea");
@@ -238,25 +258,37 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
     setSaveError(null);
     setPick(null);
     setMenu(false);
-    setDraft({ id: null, rev: "", folder: where || first, title, tags: [], text: "" });
+    const at = where || first;
+    // a note started before and left comes back; a new note that starts from a title has its own place, so it never takes another's
+    const slot = title ? "\0" + title : "";
+    const back = shelf.drafts.get(slot);
+    if (back) shelf.drafts.delete(slot);
+    setDraft(back ?? { id: null, slot, rev: "", folder: at, title, tags: [], text: "", orig: snap({ folder: at, title, text: "" }) });
     focusSel(title ? "textarea" : ".ed-title", ring);
   };
   const beginEdit = (note: Full, ring: boolean) => {
     setSaveError(null);
     setPick(null);
     setMenu(false);
-    setDraft({ id: note.id, rev: note.rev, folder: note.folder, title: note.title, tags: note.tags, text: note.body });
+    const back = shelf.drafts.get(note.id);
+    shelf.drafts.delete(note.id);
+    setDraft(back && back.rev === note.rev ? back : { id: note.id, slot: note.id, rev: note.rev, folder: note.folder, title: note.title, tags: note.tags, text: note.body, orig: snap({ folder: note.folder, title: note.title, text: note.body }) });
     focusSel("textarea", ring);
   };
-  const cancel = (ring: boolean) => {
+  /** Runs `then` (which leaves the editor) after putting a draft with changes on the shelf: nothing is asked, nothing is lost */
+  const leaving = (then: () => void) => {
     if (busy.current) return;
-    const was = draft;
+    if (draft && snap(draft) !== draft.orig) shelf.drafts.set(draft.slot, draft);
     setDraft(null);
     setPick(null);
     setSaveError(null);
-    if (was?.id) focusSel(".nv h2", ring);
-    else focusSel("button[aria-label='" + N.newNote + "']", ring);
+    then();
   };
+  const cancel = (ring: boolean) => leaving(() => {
+    // a note being edited goes back to its page; a new one back to the control that made it (the list's New note, or the empty page's)
+    if (draft?.id) focusSel(".nv h2", ring);
+    else focusSel(`button[aria-label='${N.newNote}'], .notes-empty .act`, ring);
+  });
 
   const save = async () => {
     if (!draft || busy.current) return;
@@ -268,6 +300,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
       const s = d.id === null
         ? await api.invoke<Summary>("note_create", { folder: d.folder.trim(), title: d.title, tags: d.tags, body: d.text })
         : await api.invoke<Summary>("note_update", { id: d.id, baseRev: d.rev, title: d.title, tags: d.tags, body: d.text });
+      if (shelf.drafts.get(d.slot) === d) shelf.drafts.delete(d.slot);
       if (!alive.current) return;
       setDraft(null);
       setPick(null);
@@ -275,6 +308,8 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
       void openNote(s.id, false);
     } catch (e) {
       if (alive.current) setSaveError(asError(e));
+      // the page closed while it saved and the Save failed: the text was not saved, so it is put away after all (unless a newer draft has the place)
+      else if (snap(d) !== d.orig && !shelf.drafts.has(d.slot)) shelf.drafts.set(d.slot, d);
     } finally {
       busy.current = false;
       if (alive.current) setSaving(false);
@@ -338,6 +373,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
     setMenu(false);
     try {
       const gone = await api.invoke<Gone>("note_delete", { id: view.id });
+      shelf.drafts.delete(view.id);
       if (!alive.current) return;
       nav.current++;
       setView({ t: "deleted", note: gone });
@@ -389,7 +425,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
     setDraft((d) => (d ? { ...d, text } : d));
     const box = root.current?.querySelector("textarea");
     const at = detect(text, box?.selectionStart ?? text.length);
-    setPick((p) => (at ? { ...at, active: p && p.start === at.start ? Math.min(p.active, 8) : 0 } : null));
+    setPick((p) => (at ? { ...at, active: p && p.start === at.start ? p.active : 0 } : null));
   };
   const insertLink = (title: string) => {
     if (!draft || !pick) return;
@@ -422,18 +458,20 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
     }
     if (!pick || !(e.target instanceof HTMLTextAreaElement)) return;
     const count = pickItems.length + (showNew ? 1 : 0);
+    // the list can be shorter than when the row was chosen (typing narrows it): the row is the last one there is
+    const row = Math.min(pick.active, Math.max(count - 1, 0));
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       setPick(null);
     } else if (count > 0 && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       e.preventDefault();
-      setPick({ ...pick, active: (pick.active + (e.key === "ArrowDown" ? 1 : count - 1)) % count });
+      setPick({ ...pick, active: (row + (e.key === "ArrowDown" ? 1 : count - 1)) % count });
     } else if (count > 0 && e.key === "Enter") {
       e.preventDefault();
-      const chosen = pickItems[pick.active];
+      const chosen = pickItems[row];
       if (chosen) insertLink(chosen.title);
-      else void pickNew();
+      else if (showNew && row === pickItems.length) void pickNew();
     }
   };
   const moved = (e: React.SyntheticEvent) => {
@@ -471,8 +509,8 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
       {loaded.truncated && <div className="note-banner" role="status"><p>{N.truncated}</p></div>}
       <NoteList
         folders={groups} total={notes.length} current={view.t === "note" ? view.id : undefined} query={query} hits={hits}
-        plain={N.unsorted} onQuery={setQuery} onOpen={(id) => void openNote(id, false)} onNew={() => beginNew(false)}
-        onFolder={(folder) => openAccess(folder, false)}
+        plain={N.unsorted} onQuery={setQuery} onOpen={(id) => leaving(() => void openNote(id, false))} onNew={() => leaving(() => beginNew(false))}
+        onFolder={(folder) => leaving(() => openAccess(folder, false))}
       />
     </>
   );
@@ -489,7 +527,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
           onTitle={(v) => setDraft({ ...draft, title: v })} onText={setText} onCancel={() => cancel(false)} onSave={() => void save()}
           onRetry={saveError && saveError.kind !== "note_conflict" ? () => void save() : undefined}
           picker={pick && (pickItems.length > 0 || showNew) ? (
-            <LinkPicker query={pick.query} items={pickItems} active={pick.active} onPick={(n) => insertLink(n.title)} onNew={showNew ? () => void pickNew() : undefined} />
+            <LinkPicker query={pick.query} items={pickItems} active={Math.min(pick.active, Math.max(pickItems.length + (showNew ? 1 : 0) - 1, 0))} onPick={(n) => insertLink(n.title)} onNew={showNew ? () => void pickNew() : undefined} />
           ) : undefined}
         />
       </div>

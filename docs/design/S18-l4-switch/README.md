@@ -1,39 +1,28 @@
 # S18 L4: switch a chat to another engine, and "Show what it got"
 
-Mockups only (WebKit on the built app with the fake Tauri bridge, sample data). No app code changed.
+Owner picked direction A on 2026-12-12: switch at once from the model menu. No confirm step, no undo bar.
+Mockup only (WebKit on the built app with the fake Tauri bridge, sample data). No app code changed. The 2c build follows this look, and the owner checks real-app shots before merge.
 
-Rules every direction follows:
+## Behaviour
 
-- Text chats only. A folder chat shows Claude disabled with the reason.
-- If the chat used a note the target engine may not see (B11), the switch is refused and names the note.
-- While a reply streams, the switch waits for it to end.
-- After a switch: header, placeholder and picker show Claude; a divider says what Claude got.
+| State | What the user sees |
+|---|---|
+| Menu, text chat | Claude tab is live. Picking a Claude model switches at once. Note: "This chat moves to Claude from your next message. Claude gets a summary of the talk above and the same notes." |
+| Folder chat | Claude tab stays disabled. Note: "This chat works in a folder, so it stays on Codex. Folder chats can’t switch." |
+| Note not allowed for Claude (B11) | Claude tab disabled, shown before the tap. Note: "Claude can’t join this chat: it used the note “{note}”, which only Codex may see. Allow it for Claude in Notes, or start a new chat." |
+| Reply still streaming | Pick is allowed; the switch waits. Note: "Codex is still answering. Claude takes over when the reply ends." |
+| After the switch | Header "Claude · Ready", placeholder "Ask Claude", picker shows Claude, the chat row shows both logos. A divider in the chat: "Now on Claude · it got a summary of the talk above" + "Show what it got". |
+| Show what it got | Opens in place under the divider: "What Claude got · {size}", the handoff text (max 160 px tall, scrolls), and "Claude can read older messages of this chat when it needs them." The link reads "Hide what it got". |
 
-## Directions
+## Sizes and access
 
-| | A · Switch in the menu, at once | B · Confirm, dialog for what it got | C · Pending until you send |
-|---|---|---|---|
-| Steps to switch | 1 (pick a Claude model) | 2 (pick, then "Switch to Claude") | 1, undo until you send |
-| B11 shown | Up front, logo dimmed | After the attempt | Up front, logo dimmed |
-| Divider | Centered line + "Show what it got" inline | Row with logos + button, opens dialog | Tag under the message + inline |
-| New controls | 1 text button | 3 buttons + dialog | 1 bar with ×, 1 text button |
-
-Recommendation: A. It keeps the S16 model menu as the one place to pick an engine, adds the fewest controls, and states B11 before the user tries.
-
-## Open questions for the owner
-
-1. B11: say it up front in the menu (A, C), or only after the user tries (B)?
-2. Is undo before sending (C) worth an extra bar?
-3. Divider style: centered line (A), row with button (B), or tag under the message (C)?
-
-## Self-check
-
-- Menu rows and tabs 32 px, `.act` 28 px (the app's small control), "Show what it got" link 24 px tall: below 32 px. If A wins, make it 32 px in the build.
-- Group spacing uses `--s3`/`--s4` (12/16 px). Focus ring shown on the active row and the link.
+- "Show what it got" is a text button 32 px tall (`--control`), with `aria-expanded`.
+- Divider has `role="separator"`; the opened box is `role="region"` named "What Claude got".
+- Spacing uses `--s3`/`--s4` (12/16 px). Under 560 px the side lines drop and one rule sits above the words.
 - Bundle: no change (mock files only).
 
 ## Files
 
 - `mock/l4.css`: mock-only styles, app tokens only.
 - `mock/draw.e2e.ts.txt`: the draw script. Copy to `e2e/` as `*.e2e.ts` to run, then delete.
-- Shots: `~/OpenBot/Shared/team/agent-workspace/S18/l4-mock/` (outside the repo).
+- Shots: `~/OpenBot/Shared/team/agent-workspace/S18/l4-mock/A/` (outside the repo).

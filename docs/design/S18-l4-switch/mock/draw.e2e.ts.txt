@@ -1,4 +1,4 @@
-// S18 L4: switch Codex ↔ Claude mid-chat, three directions drawn on the real built page (fake Tauri, sample data only).
+// S18 L4: switch Codex ↔ Claude mid-chat, direction A (owner pick 2026-12-12) drawn on the real built page (fake Tauri, sample data only).
 // Not a check: shots only. Run: copy to e2e/zz-l4.e2e.ts, `SHOTS_DIR=… E2E_PORT=… npx playwright test e2e/zz-l4.e2e.ts --project webkit`.
 import { expect, test, type Page } from "@playwright/test";
 import { fakeTauri, settle } from "./fake-tauri.ts";
@@ -48,20 +48,12 @@ async function openMenu(page: Page) {
   await page.waitForTimeout(250);
 }
 
-type Dir = "A" | "B" | "C";
-type State = "menu" | "folder" | "b11" | "streaming" | "pending" | "divider" | "got";
-const STATES: Record<Dir, State[]> = {
-  A: ["menu", "folder", "b11", "streaming", "divider", "got"],
-  B: ["menu", "folder", "b11", "streaming", "divider", "got"],
-  C: ["menu", "pending", "folder", "b11", "streaming", "divider", "got"],
-};
+type State = "menu" | "folder" | "b11" | "streaming" | "divider" | "got";
+const STATES: State[] = ["menu", "folder", "b11", "streaming", "divider", "got"];
 
 // runs in the page
-function draw({ dir, state, CLAUDE_D }: { dir: Dir; state: State; CLAUDE_D: string }) {
+function draw({ state, CLAUDE_D }: { state: State; CLAUDE_D: string }) {
   const P = document.querySelector("section.pane:not([hidden])")!;
-  const svg = (e: "codex" | "claude") => (document.querySelector(`svg.eng[data-engine=${e}]`) as SVGElement | null)?.outerHTML
-    ?? (document.querySelector(`.eng-pv[data-provider=${e}] svg`) as SVGElement).outerHTML;
-  const codexSvg = svg("codex");
   const claudeSvg = `<svg class="ico eng" viewBox="0 0 24 24" aria-hidden="true" data-engine="claude"><path fill="currentColor" d="${CLAUDE_D}"/></svg>`;
   const NOTE = "Release checklist";
   const GOT = "Continue this chat. Earlier talk (summary):\n\nYou: Seed the demo table with ten sample rows\nCodex: Here are ten sample rows for the demo table (sample reply). Each row has a name, a city and a date.\n\nNotes it can use: Test commands, Data model (the same as before the switch)";
@@ -77,42 +69,22 @@ function draw({ dir, state, CLAUDE_D }: { dir: Dir; state: State; CLAUDE_D: stri
   }
   const claudeList = (note: string) => {
     const list = menu!.querySelector(".pick-list")!;
-    const ok = list.querySelector(".ck")!.outerHTML;
     list.setAttribute("aria-label", "Claude");
     list.innerHTML = '<div class="menu-label" aria-hidden="true">Claude</div>' +
       [["Claude Opus 5.5", "Sample: deeper answers"], ["Claude Sonnet 5.5", "Sample: balanced"], ["Claude Haiku 5.5", "Sample: quick answers"]]
-        .map(([n, d], i) => `<button class="mi two${i === 1 && dir !== "B" ? " mock-focus" : ""}" type="button" role="menuitemradio" aria-checked="false" tabindex="-1"><span class="txt">${n}<small>${d}</small></span>${i === 1 && dir === "B" ? ok : ""}</button>`).join("") + note;
+        .map(([n, d], i) => `<button class="mi two${i === 1 ? " mock-focus" : ""}" type="button" role="menuitemradio" aria-checked="false" tabindex="-1"><span class="txt">${n}<small>${d}</small></span></button>`).join("") + note;
     const tabs = menu!.querySelectorAll(".eng-pv");
     tabs[0].setAttribute("aria-selected", "false");
     tabs[1].setAttribute("aria-selected", "true"); tabs[1].removeAttribute("aria-disabled"); tabs[1].setAttribute("data-mock-on", "");
   };
-  const lockNote = (html: string, cls = "why") => {
+  const lockNote = (html: string) => {
     const list = menu!.querySelector(".pick-list")!;
     list.querySelector(".eng-note")?.remove();
-    list.insertAdjacentHTML("beforeend", `<p class="eng-note ${cls}">${html}</p>`);
+    list.insertAdjacentHTML("beforeend", `<p class="eng-note why">${html}</p>`);
   };
-  if (state === "menu" || state === "streaming") {
-    if (dir === "A") claudeList(`<p class="eng-note">${streaming ? "Codex is still answering. Claude takes over when the reply ends." : "This chat moves to Claude from your next message. Claude gets a summary of the talk above and the same notes."}</p>`);
-    if (dir === "C") claudeList(`<p class="eng-note">${streaming ? "Codex is still answering. Claude takes over after this reply." : "Pick a model: your next message goes to Claude. You can undo until you send."}</p>`);
-    if (dir === "B") {
-      claudeList("");
-      const list = menu!.querySelector(".pick-list")!;
-      list.insertAdjacentHTML("beforeend", `<div class="sw-confirm" role="group" aria-label="Switch to Claude"><h4>Continue this chat on Claude?</h4><p>Claude gets a summary of the talk above (0.3 KB) and the same notes.</p>${streaming ? "<p>Codex is still answering. The switch waits for the reply to end.</p>" : ""}<div class="btns"><button class="act quiet" type="button">Cancel</button><button class="act mock-focus" type="button">${streaming ? "Switch after this reply" : "Switch to Claude"}</button></div></div>`);
-      list.querySelectorAll(".mi").forEach((m, i) => { if (i !== 1) (m as HTMLElement).style.display = "none"; });
-    }
-  }
+  if (state === "menu" || state === "streaming") claudeList(`<p class="eng-note">${streaming ? "Codex is still answering. Claude takes over when the reply ends." : "This chat moves to Claude from your next message. Claude gets a summary of the talk above and the same notes."}</p>`);
   if (state === "folder") lockNote("This chat works in a folder, so it stays on Codex. Folder chats can’t switch.");
-  if (state === "b11") {
-    if (dir === "B") {
-      claudeList("");
-      const list = menu!.querySelector(".pick-list")!;
-      list.querySelectorAll(".mi").forEach((m, i) => { if (i !== 1) (m as HTMLElement).style.display = "none"; });
-      list.insertAdjacentHTML("beforeend", `<div class="sw-confirm" role="alert"><h4>Couldn’t switch to Claude</h4><p class="bad">This chat used the note <b>“${NOTE}”</b>, and Claude isn’t allowed to see it. Allow it for Claude in Notes, or start a new chat.</p><div class="btns"><button class="act quiet mock-focus" type="button">Back</button></div></div>`);
-    } else lockNote(`Claude can’t join this chat: it used the note <b>“${NOTE}”</b>, which only Codex may see. Allow it for Claude in Notes, or start a new chat.`);
-  }
-  if (state === "pending") {
-    P.querySelector(".box")!.insertAdjacentHTML("beforebegin", `<div class="queued sw-pending" role="group" aria-label="Engine switch"><span class="q-edit">${claudeSvg}<span><span class="q-label">Next message goes to </span>Claude Sonnet 5.5</span></span><button class="q-x" type="button" aria-label="Undo: stay on Codex" title="Undo: stay on Codex"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.8"/></svg></button></div>`);
-  }
+  if (state === "b11") lockNote(`Claude can’t join this chat: it used the note <b>“${NOTE}”</b>, which only Codex may see. Allow it for Claude in Notes, or start a new chat.`);
   if (state === "divider" || state === "got") {
     // after the switch: the chat is Claude's, the row shows both logos
     const st = P.querySelector("header .status"); if (st) st.textContent = "Claude · Ready";
@@ -128,24 +100,19 @@ function draw({ dir, state, CLAUDE_D }: { dir: Dir; state: State; CLAUDE_D: stri
     const ans = '<div class="reply latest"><div class="codex"><span class="sr">Claude: </span><div class="md"><p>Added a <code>signup_year</code> column to the ten sample rows (sample reply).</p></div></div></div>';
     const open = state === "got";
     const got = `<div class="sw-got" role="region" aria-label="What Claude got"><h5>What Claude got · 0.3 KB</h5><pre>${GOT}</pre><p>Claude can read older messages of this chat when it needs them.</p></div>`;
-    if (dir === "A") col.insertAdjacentHTML("beforeend", `<div class="sw-div" role="separator"><span class="mid">${claudeSvg}<span>Now on Claude · it got a summary of the talk above</span><button class="sw-link${open ? "" : " mock-focus"}" type="button" aria-expanded="${open}">${open ? "Hide what it got" : "Show what it got"}</button></span></div>${open ? got : ""}${you}${ans}`);
-    if (dir === "B") {
-      col.insertAdjacentHTML("beforeend", `<div class="sw-row" role="separator">${codexSvg.replace('class="ico eng"', 'class="ico eng" style="width:14px;height:14px"')}<span class="arrow">→</span>${claudeSvg}<span>Switched to Claude · 10:42</span><button class="act quiet" type="button" aria-haspopup="dialog">Show what it got</button></div>${you}${ans}`);
-      if (open) P.insertAdjacentHTML("beforeend", `<div class="scrim"></div><div class="sw-dialog" role="dialog" aria-modal="true" aria-label="What Claude got"><h3>What Claude got</h3><p class="meta">0.3 KB · a summary of 2 messages, plus the same notes. Claude can read older messages when it needs them.</p><pre>${GOT}</pre><div class="btns"><button class="act quiet mock-focus" type="button">Close</button></div></div>`);
-    }
-    if (dir === "C") col.insertAdjacentHTML("beforeend", `${you}<div class="sw-tag">${claudeSvg}<span>Sent to Claude, it got a summary</span><button class="sw-link${open ? "" : " mock-focus"}" type="button" aria-expanded="${open}">${open ? "Hide" : "Show what it got"}</button></div>${open ? got : ""}${ans}`);
+    col.insertAdjacentHTML("beforeend", `<div class="sw-div" role="separator"><span class="mid">${claudeSvg}<span>Now on Claude · it got a summary of the talk above</span><button class="sw-link${open ? "" : " mock-focus"}" type="button" aria-expanded="${open}">${open ? "Hide what it got" : "Show what it got"}</button></span></div>${open ? got : ""}${you}${ans}`);
     (P.querySelector("main") as HTMLElement).scrollTop = 0;
   }
 }
 
-for (const dir of ["A", "B", "C"] as Dir[]) for (const width of [1200, 420]) for (const state of STATES[dir]) {
-  test(`L4 ${dir} ${width} ${state}`, async ({ page }) => {
+for (const width of [1200, 420]) for (const state of STATES) {
+  test(`L4 A ${width} ${state}`, async ({ page }) => {
     await setup(page, width, state === "folder");
     const withMenu = ["menu", "folder", "b11", "streaming"].includes(state);
     if (withMenu) await openMenu(page);
-    await page.evaluate(draw, { dir, state, CLAUDE_D });
+    await page.evaluate(draw, { state, CLAUDE_D });
     await page.mouse.move(0, 699);
     await page.waitForTimeout(450);
-    await page.screenshot({ path: `${OUT}/${dir}-${width}-${state}.png` });
+    await page.screenshot({ path: `${OUT}/A-${width}-${state}.png` });
   });
 }

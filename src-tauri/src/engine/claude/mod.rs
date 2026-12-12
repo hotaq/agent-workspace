@@ -523,13 +523,13 @@ impl ClaudeSession {
 
     /// Runs a turn on this session, lazily starting (`--session-id` or `--resume`) if no process is live.
     /// `before_spawn(resume)` runs only when a new process must be started (e.g. auth & index checks).
-    /// `before_send()` runs right after `initialize` succeeds and immediately before writing the prompt.
+    /// `before_send(note_ids)` runs right after `initialize` succeeds and immediately before writing the prompt.
     pub(crate) fn run_with_hooks(
         self: &Arc<Self>,
         turn: &TurnGuard,
         text: &str,
         before_spawn: impl FnOnce(bool) -> Result<(), CodexError>,
-        before_send: impl FnOnce() -> Result<(), CodexError>,
+        before_send: impl FnOnce(&[String]) -> Result<(), CodexError>,
         on_event: &mut dyn FnMut(Event),
     ) -> Result<Vec<String>, CodexError> {
         let deadline =
@@ -626,7 +626,7 @@ impl ClaudeSession {
             let result = live.transport.turn_asking(
                 prompt.as_deref().unwrap_or(text),
                 timeout,
-                before_send,
+                || before_send(notes.as_ref().map_or(&[], |n| n.ids.as_slice())),
                 |event| {
                     if self.closed.load(Ordering::SeqCst) || self.stopped.load(Ordering::SeqCst) {
                         return;
@@ -1201,7 +1201,7 @@ mod tests {
         let turn1 = session.turns.begin(1, Duration::from_secs(2)).unwrap();
         assert_eq!(
             session
-                .run_with_hooks(&turn1, "first", |_| Ok(()), || Ok(()), &mut |_| {})
+                .run_with_hooks(&turn1, "first", |_| Ok(()), |_| Ok(()), &mut |_| {})
                 .unwrap(),
             ["hello-1"]
         );
@@ -1223,7 +1223,7 @@ mod tests {
                         resumed = is_resume;
                         Ok(())
                     },
-                    || Ok(()),
+                    |_| Ok(()),
                     &mut |_| {}
                 )
                 .unwrap(),
@@ -1482,7 +1482,7 @@ mod tests {
 
     fn ask_folder_with(session: &Arc<ClaudeSession>, text: &str, on_event: &mut dyn FnMut(Event<'_>)) -> Result<Vec<String>, CodexError> {
         let turn = session.turns.begin(1, Duration::from_secs(10)).unwrap();
-        session.run_with_hooks(&turn, text, |_| Ok(()), || Ok(()), on_event)
+        session.run_with_hooks(&turn, text, |_| Ok(()), |_| Ok(()), on_event)
     }
 
     fn answers(log: &Path) -> Vec<serde_json::Value> {

@@ -2473,7 +2473,7 @@ fn the_index_learns_the_chats_the_app_makes_and_lists_and_then_needs_no_walk_thr
     let t = TestApp::new(&fake.program());
     let index = index_of(&t);
     let created = t.new_chat();
-    assert_eq!(index.get(&created).unwrap(), Some(Entry::codex_text(&created)), "a new chat is in the index before its first message");
+    assert_eq!(index.get(&created).unwrap(), Some(Entry::codex_text(&created).tracked()), "a new chat has an empty note record before its first message");
     assert_eq!(index.get(&created).unwrap().unwrap().engine, EngineId::Codex);
     let seeds: Vec<String> = (0..3).map(hub_seed_id).collect();
     assert!(index.get(&seeds[0]).unwrap().is_none(), "not seen yet");

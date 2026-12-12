@@ -230,7 +230,7 @@ fn fold(s: &str) -> String {
     nfc(&spaced.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())
 }
 
-fn is_id(s: &str) -> bool {
+pub(crate) fn is_id(s: &str) -> bool {
     s.len() == 34 && s.starts_with("n_") && s[2..].bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 

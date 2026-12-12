@@ -99,13 +99,13 @@ impl Chats {
         let (me, chat) = (self.clone(), chat.to_owned());
         Some(Arc::new(move || {
             let inner = notes.as_ref().and_then(|read| read());
-            let (text, taken) = match inner {
-                Some(n) => (format!("{block}{}", n.text), Some(n.taken)),
-                None => (block.clone(), None),
+            let (text, ids, taken) = match inner {
+                Some(n) => (format!("{block}{}", n.text), n.ids, Some(n.taken)),
+                None => (block.clone(), vec![], None),
             };
             let (me, chat) = (me.clone(), chat.clone());
             Some(NotesBlock {
-                text,
+                text, ids,
                 taken: Box::new(move || {
                     if let Some(taken) = taken {
                         taken();

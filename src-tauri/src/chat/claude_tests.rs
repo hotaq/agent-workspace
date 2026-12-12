@@ -1618,6 +1618,7 @@ fn a_claude_text_chat_gets_its_notes_in_front_of_the_message_and_only_the_messag
     let chat = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
     // the model gets the block, then a blank line, then the message as typed (the fake CLI echoes what it was sent)
     let sent = send_claude_sync(&chats, &chat, "tell me about pasta").unwrap().text;
+    assert!(chats.index.get(&chat).unwrap().unwrap().note_ids().unwrap().contains(&shown.id));
     let prompt = sent.strip_prefix("new:").unwrap();
     assert!(prompt.starts_with("<thoth_notes>\n") && prompt.ends_with("</thoth_notes>\n\ntell me about pasta"), "{prompt}");
     assert!(prompt.contains("## Pasta") && prompt.contains("how to cook pasta well") && !prompt.contains("only the owner"), "{prompt}");
@@ -1694,7 +1695,7 @@ fn open_tracked_codex_chat(chats: &Arc<Chats>) -> (String, usize) {
     let home = crate::testkit::hub_seed_id(0);
     chats.list(None, since).unwrap(); // the hub puts its chats in the index
     let turns = chats.open(&home, since).unwrap().turns.len();
-    chats.memo.track(&home); // seeded turns stand in for a chat made in this run
+    chats.index.put(crate::store::Entry::codex_text(&home).tracked()).unwrap(); // a tracked fixture
     (home, turns)
 }
 
@@ -1811,7 +1812,7 @@ fn a_chat_that_was_sent_a_note_only_codex_may_see_cannot_move_and_the_note_is_na
     let since = chats.epoch();
     let (home, _) = open_tracked_codex_chat(&chats);
     // the note was sent to this chat's Codex bot; then the owner let only Codex see it
-    chats.memo.commit(&home, &crate::vault::context::Built { text: String::new(), sent: vec![(note.id.clone(), note.rev.clone())], bytes: 1 });
+    chats.index.remember_notes(&home, std::slice::from_ref(&note.id)).unwrap();
     fx.access.lock().unwrap().engines.insert(note.id.clone(), vec!["codex".into()]);
     let options = chats.switch_options(&home);
     assert_eq!((options.claude, options.why, options.note.as_deref()), (false, Some("note"), Some("Pasta plan")));
@@ -1819,12 +1820,9 @@ fn a_chat_that_was_sent_a_note_only_codex_may_see_cannot_move_and_the_note_is_na
     assert_eq!((refused.kind, refused.note.as_deref()), ("engine_not_allowed", Some("Pasta plan")));
     assert_eq!(chats.entry(&home).unwrap().engine, EngineId::Codex);
     assert!(log.last().is_none(), "no Claude process was started");
-    // the same ceiling for a note that was not sent to this chat does not matter
+    // Eviction cannot erase a durable restriction. Once Claude is allowed, it gets fresh notes.
     chats.memo.forget(&home);
-    chats.memo.track(&home); // (a chat of this run: all it was sent is known)
-    assert!(chats.switch_options(&home).claude);
-    // the owner allows Claude: it moves, and Claude is sent the notes as if it had none (what Codex was sent is not what Claude was)
-    chats.memo.commit(&home, &crate::vault::context::Built { text: String::new(), sent: vec![(note.id.clone(), note.rev.clone())], bytes: 1 });
+    assert!(!chats.switch_options(&home).claude);
     fx.access.lock().unwrap().engines.insert(note.id.clone(), vec!["codex".into(), "claude".into()]);
     assert!(chats.switch_to_claude(&home, since, HAIKU).unwrap().changed);
     assert!(chats.memo.seen(&home).sent.is_empty());
@@ -1833,42 +1831,86 @@ fn a_chat_that_was_sent_a_note_only_codex_may_see_cannot_move_and_the_note_is_na
 }
 
 #[test]
-fn a_restart_or_eviction_refuses_handoff_even_without_an_engine_ceiling() {
-    let data = new_data_dir("switch-b11-closed");
+fn restart_uses_stored_note_ids_and_current_permissions_even_after_eviction() {
+    let data = new_data_dir("switch-restart");
     let _clean = DirCleanup(data.clone());
-    let fake = HubFake::new("ok", (1, 0), &[]);
+    let fake = HubFake::new("ok", (0, 0), &[]);
     let log = Arc::new(SpawnLog::default());
     let fx = Fixture::new();
     let note = fx.vault.create("", "Pasta plan", &[], "pasta pasta pasta").unwrap();
     fx.grant(&note.id);
-    let chats = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).with_notes(fx.clone()));
-    chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
-    let (home, _) = open_tracked_codex_chat(&chats);
-    let sent = crate::vault::context::Built { text: String::new(), sent: vec![(note.id.clone(), note.rev.clone())], bytes: 1 };
-    chats.memo.commit(&home, &sent);
-    chats.record_turn(&home, EngineId::Codex, None, "plan?", "pasta pasta pasta");
-    assert!(chats.switch_options(&home).claude);
+    let start = || {
+        let chats = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).with_notes(fx.clone()));
+        chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+        chats
+    };
+    let chats = start();
+    let home = chats.new_chat(chats.epoch()).unwrap().chat;
+    let entry = chats.entry(&home).unwrap();
+    let turn = Chats::reserve(&entry, 1, "pasta").unwrap();
+    turn.set_notes(chats.note_source(&home, EngineId::Codex, "pasta").unwrap());
+    chats.run(&entry, chats.epoch(), &turn, "pasta", |_| {}).unwrap();
+    drop(turn);
+    assert_eq!(fake.injects().len(), 1);
+    assert!(chats.memo.seen(&home).sent.contains_key(&note.id));
+    chats.record_turn(&home, EngineId::Codex, None, "pasta", "pasta pasta pasta");
     chats.memo.forget(&home);
-    assert_eq!(chats.switch_options(&home).why, Some("note_history_unknown"));
-    chats.memo.commit(&home, &sent);
-    assert!(!chats.switch_options(&home).claude, "a later send cannot restore missing history");
+    assert!(chats.switch_options(&home).claude);
     chats.close();
     drop(chats);
 
-    fx.access.lock().unwrap().rules.clear();
-    let restarted = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).with_notes(fx));
-    restarted.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let restarted = start();
+    restarted.list(None, restarted.epoch()).unwrap();
     restarted.open(&home, restarted.epoch()).unwrap();
-    let options = restarted.switch_options(&home);
-    assert!(!options.claude && options.note.is_none());
-    assert_eq!(options.why, Some("note_history_unknown"));
-    assert_eq!(restarted.switch_to_claude(&home, restarted.epoch(), HAIKU).unwrap_err().kind, "note_history_unknown");
+    assert!(restarted.memo.seen(&home).sent.is_empty());
+    assert!(restarted.switch_options(&home).claude);
+    fx.access.lock().unwrap().rules.clear();
+    assert_eq!(restarted.switch_options(&home).why, Some("note"));
+    assert_eq!(restarted.switch_to_claude(&home, restarted.epoch(), HAIKU).unwrap_err().kind, "engine_not_allowed");
     assert!(restarted.pending_handoff(&home).is_none() && log.last().is_none());
+    fx.grant(&note.id);
+    // A grant alone is not enough if the owner has since marked the note secret.
+    let path = fx.dir.join("notes").join(format!("{}.md", note.id));
+    let original = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{original}\npassphrase=fixture")).unwrap();
+    fx.vault.reindex().unwrap();
+    assert_eq!(restarted.switch_to_claude(&home, restarted.epoch(), HAIKU).unwrap_err().kind, "engine_not_allowed");
+    std::fs::write(&path, original).unwrap();
+    fx.vault.reindex().unwrap();
+    assert!(restarted.switch_to_claude(&home, restarted.epoch(), HAIKU).unwrap().changed);
     restarted.close();
-    let unavailable = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
-    unavailable.open(&home, unavailable.epoch()).unwrap();
-    assert_eq!(unavailable.switch_options(&home).why, Some("note_history_unknown"));
-    unavailable.close();
+}
+
+#[test]
+fn legacy_missing_and_corrupt_note_history_cannot_authorize_a_switch() {
+    let data = new_data_dir("switch-unknown");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let home = crate::testkit::hub_seed_id(0);
+    let since = chats.epoch();
+    chats.list(None, since).unwrap();
+    chats.open(&home, since).unwrap();
+    let refused = || {
+        assert_eq!(chats.switch_options(&home).why, Some("note_history_unknown"));
+        assert_eq!(chats.switch_to_claude(&home, since, HAIKU).unwrap_err().kind, "note_history_unknown");
+        assert!(chats.pending_handoff(&home).is_none() && log.last().is_none());
+    };
+    refused(); // a legacy row discovered by listing
+    let id = format!("n_{}", "a".repeat(32));
+    chats.index.remember_notes(&home, std::slice::from_ref(&id)).unwrap();
+    refused(); // a later send cannot fill in the missing history
+    chats.index.put(crate::store::Entry::codex_text(&home).tracked()).unwrap();
+    chats.index.remember_notes(&home, &[id]).unwrap();
+    let mut row = chats.index.get(&home).unwrap().unwrap();
+    row.sent_notes.as_mut().unwrap()["ids"] = serde_json::json!([]);
+    chats.index.put(row).unwrap();
+    refused(); // well-formed but missing an id
+    chats.index.remove(&home).unwrap();
+    chats.memo.forget(&home);
+    refused();
+    chats.close();
 }
 
 #[test]
@@ -1926,7 +1968,7 @@ fn a_move_hands_over_what_codex_has_when_the_app_kept_no_transcript_and_refuses_
     // a transcript with nothing from before Claude to say: the chat does not move, and nothing about it changes
     let other = crate::testkit::hub_seed_id(1);
     chats.open(&other, since).unwrap();
-    chats.memo.track(&other);
+    chats.index.put(crate::store::Entry::codex_text(&other).tracked()).unwrap();
     chats.record_turn(&other, EngineId::Claude, None, "from a Claude session", "an answer");
     let refused = chats.switch_to_claude(&other, since, HAIKU).unwrap_err();
     assert_eq!(refused.kind, "handoff_failed");
@@ -1954,6 +1996,7 @@ fn the_talk_so_far_comes_before_the_notes_and_both_are_hidden_from_the_saved_his
     let (talk, notes) = (got.find("<thoth_handoff>").unwrap(), got.find("<thoth_notes>").unwrap());
     assert!(talk < notes && got.contains("## Pasta plan") && got.ends_with("</thoth_notes>\n\npasta"), "{got}");
     assert!(chats.pending_handoff(&home).is_none() && chats.memo.seen(&home).sent.contains_key(&note.id));
+    assert!(chats.index.get(&home).unwrap().unwrap().note_ids().unwrap().contains(&note.id));
     chats.close();
 }
 
@@ -1970,7 +2013,7 @@ fn a_chat_that_was_sent_a_note_nobody_may_see_now_cannot_move() {
     chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
     let since = chats.epoch();
     let (home, _) = open_tracked_codex_chat(&chats);
-    chats.memo.commit(&home, &crate::vault::context::Built { text: String::new(), sent: vec![(note.id.clone(), note.rev.clone())], bytes: 1 });
+    chats.index.remember_notes(&home, std::slice::from_ref(&note.id)).unwrap();
     // still shared with the agent: it may move (no ceiling is set)
     assert!(chats.switch_options(&home).claude);
     // the owner takes the note back (no rule shows it to Claude, or to anyone): the talk may hold it, so the chat stays
@@ -2007,10 +2050,16 @@ fn a_chat_made_in_this_run_and_sent_a_turn_can_still_move_while_a_note_only_code
     let entry = chats.entry(&made).unwrap();
     let answer = chats.send(&entry, since, 1, "hello there", |_| {}).unwrap();
     chats.record_turn(&made, EngineId::Codex, None, "hello there", &answer.join(""));
-    assert!(chats.memo.seen(&made).complete);
+    assert!(chats.index.get(&made).unwrap().unwrap().note_ids().unwrap().is_empty());
     assert!(chats.switch_options(&made).claude, "nothing it was sent is held back from Claude");
-    assert!(chats.switch_to_claude(&made, since, HAIKU).unwrap().changed);
     chats.close();
+    drop(chats);
+    let restarted = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).with_notes(fx));
+    restarted.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    restarted.open(&made, restarted.epoch()).unwrap();
+    assert!(restarted.switch_options(&made).claude);
+    assert!(restarted.switch_to_claude(&made, restarted.epoch(), HAIKU).unwrap().changed);
+    restarted.close();
 }
 
 #[test]

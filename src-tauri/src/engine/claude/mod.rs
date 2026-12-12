@@ -345,6 +345,11 @@ impl ClaudeSession {
         })
     }
 
+    /// Its Claude session id
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
     pub(crate) fn model(&self) -> &str {
         &self.model
     }

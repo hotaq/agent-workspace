@@ -2616,6 +2616,33 @@ fn deletes(fake: &HubFake) -> usize {
 }
 
 #[test]
+fn a_chat_that_began_in_claude_and_changed_to_codex_lists_once_opens_its_thread_and_a_delete_takes_the_thread() {
+    let fake = HubFake::new("ok", (2, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let index = index_of(&t);
+    let (stays, thread) = (hub_seed_id(0), hub_seed_id(1));
+    let home = hub_seed_id(7);
+    t.call("chat_list", json!({})).unwrap(); // the hub puts both threads in the index
+    // the chat began in Claude and is now in the Codex thread (an engine change makes the row; this one is written by hand)
+    index.remove(&thread).unwrap();
+    let mut row = crate::store::Entry::claude_text(&home);
+    row.later.push(crate::store::Segment { engine: EngineId::Codex, native: thread.clone() });
+    index.put(row).unwrap();
+    // the thread is not a chat of its own: Codex lists it, and the index and the screen's list leave it out
+    let listed = t.call("chat_list", json!({})).unwrap();
+    let ids: Vec<&str> = listed["chats"].as_array().unwrap().iter().filter_map(|c| c["chat"].as_str()).collect();
+    assert!(ids.contains(&stays.as_str()) && !ids.contains(&thread.as_str()), "{ids:?}");
+    assert!(index.get(&thread).unwrap().is_none());
+    // it opens in the thread it is in now, under the id the screen knows
+    assert_eq!(t.call("chat_open", json!({ "chat": home })).unwrap()["chat"], home.as_str());
+    // a delete takes the thread and the row
+    t.call("chat_delete", json!({ "chat": home })).unwrap();
+    assert_eq!(deletes(&fake), 1);
+    assert!(fake.store().get(&thread).is_none() && fake.store().get(&stays).is_some());
+    assert!(index.get(&home).unwrap().is_none());
+}
+
+#[test]
 fn a_delete_from_the_active_list_is_never_sent_for_a_chat_codex_does_not_list_as_active_and_ours() {
     let fake = HubFake::new("ok", (3, 0), &[]);
     let t = TestApp::new(&fake.program());

@@ -363,6 +363,84 @@ fn deleting_a_claude_chat_deletes_every_claude_session_it_had() {
 }
 
 #[test]
+fn a_codex_chat_that_changed_to_claude_opens_and_resumes_the_claude_session_and_a_delete_takes_both() {
+    let data = new_data_dir("codex-home");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let home = crate::testkit::hub_seed_id(0);
+    chats.list(None, since).unwrap(); // the hub puts its chats in the index
+    // the chat began in Codex and is now in a Claude session (an engine change makes the row; this one is written by hand)
+    let session = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &session, "what the Claude session said").unwrap();
+    chats.index.remove(&session).unwrap();
+    let mut row = chats.index.get(&home).unwrap().unwrap();
+    row.later.push(crate::store::Segment { engine: EngineId::Claude, native: session.clone() });
+    chats.index.put(row).unwrap();
+    // a session of the chat is not a chat of its own, not even when its engine says it has it
+    assert!(chats.index.observe(&[crate::store::Entry::claude_text(&session)]).is_ok());
+    assert_eq!(chats.index.all().unwrap().len(), 1);
+    chats.close();
+
+    // after a restart the chat opens in the session it is in now, under the id the screen knows, and a send resumes that session
+    let log2 = Arc::new(SpawnLog::default());
+    let chats2 = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log2);
+    let since2 = chats2.epoch();
+    assert!(chats2.is_claude_chat(&home));
+    let opened = chats2.open(&home, since2).unwrap();
+    assert_eq!((opened.chat.as_str(), opened.engine), (home.as_str(), Some(EngineId::Claude)));
+    assert_eq!(opened.turns[0].items[0].text, "what the Claude session said");
+    let answer = send_claude_sync(&chats2, &home, "What word?").unwrap();
+    assert_eq!(answer.text, "resumed:What word?");
+    assert_eq!(log2.last(), Some((session.clone(), "claude-haiku-5-5".into(), true)));
+    assert_eq!(chats2.transcripts.read(&home).unwrap().len(), 2, "kept under the chat's own id");
+
+    // a delete takes the Codex thread and the Claude session, and the row
+    let file = storage::test_session_path(&data, "default", &session);
+    assert!(file.exists());
+    // a Claude session that cannot be deleted stops the delete before the Codex thread goes: nothing is lost and a retry works
+    let kept = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(chats2.manage(&home, since2, ChatCommand::Delete { archived: false }).is_err());
+    assert!(chats2.index.get(&home).unwrap().is_some());
+    assert!(!fake.methods().iter().any(|m| m == "thread/delete"), "the home thread is still there");
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, kept).unwrap();
+    chats2.manage(&home, since2, ChatCommand::Delete { archived: false }).unwrap();
+    assert!(!file.exists() && chats2.index.get(&home).unwrap().is_none());
+    assert_eq!(fake.methods().iter().filter(|m| *m == "thread/delete").count(), 1);
+    chats2.close();
+}
+
+#[test]
+fn a_delete_retried_after_the_home_thread_is_already_gone_still_takes_the_later_sessions_and_the_row() {
+    let data = new_data_dir("home-gone");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let home = crate::testkit::hub_seed_id(0);
+    chats.list(None, since).unwrap();
+    let session = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &session, "said").unwrap();
+    chats.index.remove(&session).unwrap();
+    let mut row = chats.index.get(&home).unwrap().unwrap();
+    row.later.push(crate::store::Segment { engine: EngineId::Claude, native: session.clone() });
+    chats.index.put(row).unwrap();
+    let file = storage::test_session_path(&data, "default", &session);
+    // the home thread is gone (an earlier delete took it, and its clean-up did not finish)
+    chats.hub(since).unwrap().request("thread/delete", serde_json::json!({ "threadId": home })).unwrap();
+    chats.manage(&home, since, ChatCommand::Delete { archived: false }).unwrap();
+    assert!(!file.exists() && chats.index.get(&home).unwrap().is_none());
+    // a chat that never had a later session is still "not ours" once its thread is gone
+    chats.close();
+}
+
+#[test]
 fn a_claude_turn_is_kept_in_the_transcript_masked_and_delete_removes_it() {
     use crate::store::transcript_context::Role as R;
     let data = new_data_dir("transcript");

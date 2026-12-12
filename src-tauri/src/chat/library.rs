@@ -510,13 +510,63 @@ impl Chats {
             }
         }
         if cursor.is_none() {
-            let claude = self.claude_list_rows(archived);
-            if !claude.is_empty() {
-                list.extend(claude);
+            let mut more = self.claude_list_rows(archived);
+            if !archived {
+                more.extend(self.unlisted_homes(&*hub, &list));
+            }
+            if !more.is_empty() {
+                list.extend(more);
                 list.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
             }
         }
         Ok(ChatPage { chats: list, next })
+    }
+
+    /// S18 L4 (#187): a chat that began in Codex and changed engine, and whose home thread is in neither of Codex's lists of
+    /// the app any more (deleted outside the app, moved to another folder or account, or Codex is signed in as another one).
+    /// Its sessions and its row were the app's own and stay on disk, and the chat would be nowhere on the screen to delete.
+    /// So it is listed, from the session it is in now, and a delete of it ends it as ever (`manage`, which says the home thread
+    /// was not listed). Only listed: nothing is deleted, no thread is asked for anything, and a list that does not answer shows
+    /// nothing (the chat is not said to be gone). `listed` is the first page of the Codex list: a chat on it is not asked about.
+    fn unlisted_homes(&self, hub: &dyn Engine, listed: &[ChatInfo]) -> Vec<ChatInfo> {
+        let Ok(rows) = self.index.all() else { return Vec::new() };
+        let Ok(folder) = codex::app_folder(&self.folder) else { return Vec::new() };
+        let deadline = Instant::now() + DEFAULT_TIMEOUT;
+        let find = |id: &str, archived: bool| -> Result<Option<ChatInfo>, CodexError> {
+            let mut cursor: Option<String> = None;
+            loop {
+                let left = deadline.checked_duration_since(Instant::now()).ok_or(CodexError::Timeout)?;
+                let (page, next) = hub.list_filtered(&folder, cursor.as_deref(), archived, left)?;
+                if let Some(found) = page.into_iter().find(|c| c.chat == id) {
+                    return Ok(Some(found));
+                }
+                match next {
+                    Some(next) if Some(&next) != cursor.as_ref() => cursor = Some(next),
+                    _ => return Ok(None),
+                }
+            }
+        };
+        let mut out = Vec::new();
+        for row in rows.iter().filter(|r| r.engine == EngineId::Codex && r.folder.is_none() && !r.later.is_empty()) {
+            if listed.iter().any(|c| c.chat == row.chat) {
+                continue;
+            }
+            if !matches!((find(&row.chat, false), find(&row.chat, true)), (Ok(None), Ok(None))) {
+                continue; // listed, or Codex did not say
+            }
+            let (engine, native) = row.active();
+            let summary = match engine {
+                EngineId::Claude => self.claude_text_summary(native),
+                EngineId::Codex => find(native, false).ok().flatten(),
+            };
+            // a session that cannot be read is still listed, with no title: the chat must stay deletable
+            let mut info = summary.unwrap_or(ChatInfo { chat: String::new(), title: String::new(), created_at: 0, updated_at: 0, engine: EngineId::Codex, now: None });
+            info.chat.clone_from(&row.chat);
+            info.engine = EngineId::Codex;
+            info.now = Some(engine);
+            out.push(info);
+        }
+        out
     }
 
     /// Opens a saved chat. One thread is opened by one command at a time (also through the id of a chat it stands

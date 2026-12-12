@@ -213,6 +213,12 @@ impl Chats {
             .collect()
     }
 
+    /// The summary of a saved Claude text chat's session `id`, if its file can be read
+    pub(super) fn claude_text_summary(&self, id: &str) -> Option<ChatInfo> {
+        let dir = storage::open_project_dir(self.claude_data(), ACCOUNT).ok().flatten()?;
+        storage::read_summary_in(&dir, id).ok()
+    }
+
     /// S17: the saved Claude folder chats matching `archived`, with their folder: only those whose folder passes rule 3
     /// again as it is (not moved, not a link), each read from its own folder's session directory
     pub(super) fn claude_folder_rows(&self, archived: bool) -> Vec<FolderChatInfo> {
@@ -829,8 +835,8 @@ impl Chats {
 
     /// S18 L4: the sessions a chat had after it changed engine go with it: a Claude one is its file, a Codex one its
     /// thread. Codex deletes an archived thread as readily as an active one and a delete cannot be taken back, so only a
-    /// thread its list of the app's active chats has is deleted (one not there is already gone).
-    /// Whether a Codex thread of it was in neither list of Codex's (`true`: it cannot be said to be gone).
+    /// thread its list of the app's active chats has is deleted (one not there is not touched).
+    /// Whether a Codex thread of it was not in that list (`true`: it may still be in Codex).
     pub(super) fn delete_later_sessions(&self, row: &crate::store::Entry, since: u64) -> Result<bool, CodexError> {
         let mut unlisted = false;
         for (engine, native) in row.segments().skip(1) {
@@ -841,8 +847,11 @@ impl Chats {
                 if hub.lists(&codex::app_folder(&self.folder)?, native, false, Instant::now() + DEFAULT_TIMEOUT)? {
                     hub.request("thread/delete", json!({ "threadId": native }))?;
                     hub.forget(native);
-                } else if !hub.lists(&codex::app_folder(&self.folder)?, native, true, Instant::now() + DEFAULT_TIMEOUT)? {
-                    unlisted = true; // gone, or moved to another folder or account: Codex cannot say which
+                } else {
+                    // Not active: gone, moved to another folder or account, or archived outside the app (#186). Codex cannot
+                    // say which of the first two, and an archived thread was put away by its owner, not by the app: it is not
+                    // deleted, and the chat goes with the part left in Codex said so.
+                    unlisted = true;
                 }
             }
         }

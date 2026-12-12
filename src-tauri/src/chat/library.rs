@@ -207,6 +207,7 @@ impl Chats {
             folder: entry.folder.as_ref().map(|(f, _)| f.to_string_lossy().into_owned()),
             engine: None,
             model: None,
+            earlier: vec![],
         };
         let lock = self.open_lock(chat);
         let _one = lock.lock().unwrap();
@@ -245,7 +246,7 @@ impl Chats {
                 0
             }
         };
-        Ok(Opened { chat: chat.to_owned(), loaded: false, turns, last_turn, folder: Some(shown), engine: None, model: None })
+        Ok(Opened { chat: chat.to_owned(), loaded: false, turns, last_turn, folder: Some(shown), engine: None, model: None, earlier: vec![] })
     }
 
     /// The folder picked in the dialog, if it passes rule 3: its real path (`None`: nothing picked)
@@ -373,11 +374,12 @@ impl Chats {
         let text_chat = location.is_none(); // not a folder chat: its place in the index follows Codex's answer
         // S18 L4: the later sessions go before the home one, so a failure leaves the chat as it was and a retry finishes it
         // (each step is safe to repeat; after the home is gone the chat would be "not ours" and they would stay for good)
+        let mut unlisted = false;
         if text_chat && matches!(action, ChatCommand::Delete { .. }) && let Some(row) = &indexed {
             if let Some(session) = entry.as_ref().and_then(|e| e.claude.as_ref()) {
                 session.close(); // a session of this chat that is open must not be running while its file goes
             }
-            self.delete_later_sessions(row, since)?;
+            unlisted = self.delete_later_sessions(row, since)?;
         }
         let attempted = std::cell::Cell::new(false);
         let mutate = || {
@@ -449,12 +451,14 @@ impl Chats {
                 }
             }
         }
+        // everything of ours is gone, but a Codex thread of it was in neither list: say so, not "done"
+        if result.is_ok() && (home_gone || unlisted) { return Err(CodexError::NotListed); }
         result
     }
 
     /// The thread whose lock orders the commands of `key`: the home thread of a Codex-home chat that changed engine (S18 L4),
     /// else `thread`
-    fn lock_thread(&self, key: &str, thread: &str) -> String {
+    pub(super) fn lock_thread(&self, key: &str, thread: &str) -> String {
         match self.index.get(key).ok().flatten() {
             Some(row) if row.engine == EngineId::Codex && !row.later.is_empty() => row.native,
             _ => thread.to_owned(),
@@ -484,6 +488,9 @@ impl Chats {
         if let Ok(rows) = self.index.all() {
             let later: HashSet<&str> = rows.iter().flat_map(|e| e.later.iter()).filter(|s| s.engine == EngineId::Codex).map(|s| s.native.as_str()).collect();
             list.retain(|c| !later.contains(c.chat.as_str()));
+            for c in &mut list {
+                c.now = rows.iter().find(|e| e.chat == c.chat && !e.later.is_empty()).map(|e| e.active().0);
+            }
         }
         // a chat that stands in for another (see `Entry`) shows under the id the screen knows
         let stand_ins: HashMap<String, String> = self
@@ -524,7 +531,7 @@ impl Chats {
         if self.is_claude_chat(&key) {
             return self.open_claude(&key, since, emit);
         }
-        let loaded = |entry: &Entry| Opened { chat: key.clone(), loaded: true, turns: vec![], last_turn: entry.turns.load(Ordering::SeqCst), folder: None, engine: None, model: None };
+        let loaded = |entry: &Entry| Opened { chat: key.clone(), loaded: true, turns: vec![], last_turn: entry.turns.load(Ordering::SeqCst), folder: None, engine: None, model: None, earlier: vec![] };
         let open_in = |entry: &Entry| entry.live_since(since).map_err(|e| ErrorPayload::from(&e).in_chat(&key)).map(|c| c.is_some());
         let thread = self.entry(&key).map_or_else(|| self.codex_native(&key), |e| e.thread.lock().unwrap().clone());
         // one lock for the chat, the same a delete takes (`manage`): its home thread, whichever session is open now
@@ -556,6 +563,6 @@ impl Chats {
                 0
             }
         };
-        Ok(Opened { chat: key, loaded: false, turns, last_turn, folder: None, engine: None, model: None })
+        Ok(Opened { chat: key, loaded: false, turns, last_turn, folder: None, engine: None, model: None, earlier: vec![] })
     }
 }

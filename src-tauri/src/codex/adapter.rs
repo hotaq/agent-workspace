@@ -62,6 +62,10 @@ impl Engine for Hub {
         Hub::forget(self, id)
     }
 
+    fn history(&self, id: &str, deadline: Instant) -> Result<Vec<HistoryTurn>, CodexError> {
+        Hub::history(self, id, deadline)
+    }
+
     fn owns(&self, id: &str, deadline: Instant) -> Result<bool, CodexError> {
         Hub::owns(self, id, deadline)
     }

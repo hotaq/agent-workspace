@@ -687,3 +687,38 @@ fn claude_title_and_archive_persist_atomically_and_fail_closed() {
     assert_eq!(i.set_title(&id(900_000), &"T".repeat(512)), Err(CodexError::IndexFull));
     assert_eq!(std::fs::read(t.file()).unwrap(), full_before);
 }
+
+#[test]
+fn a_chat_that_changes_engine_gets_its_new_session_in_one_edit_that_takes_the_listed_row_and_only_from_where_it_is() {
+    let t = Tmp::new();
+    let i = t.index();
+    let seg = |engine, native: &str| Segment { engine, native: native.to_owned() };
+    i.put(Entry::codex_text(&id(1))).unwrap();
+    i.put(Entry::codex_text(&id(2))).unwrap();
+    // an engine had listed the new session as a chat of its own
+    i.put(Entry::claude_text(&id(7))).unwrap();
+    i.add_segment(&id(1), (EngineId::Codex, &id(1)), seg(EngineId::Claude, &id(7))).unwrap();
+    assert_eq!(chats(&i), [id(1), id(2)], "its place in the list is kept");
+    assert_eq!(i.get(&id(1)).unwrap().unwrap().active(), (EngineId::Claude, id(7).as_str()));
+    // only from where the chat is now: a second change that started from the first session finds it moved
+    assert!(matches!(i.add_segment(&id(1), (EngineId::Codex, &id(1)), seg(EngineId::Claude, &id(8))), Err(CodexError::NotOurs)));
+    // a folder chat, an archived chat and a chat that is not here keep their row, and nothing else is touched
+    i.put(Entry::codex_folder(&id(3), Path::new("/w"))).unwrap();
+    i.put(Entry { archived: true, ..Entry::codex_text(&id(4)) }).unwrap();
+    i.put(Entry::claude_text(&id(9))).unwrap();
+    for chat in [id(3), id(4), id(5)] {
+        assert!(i.add_segment(&chat, (EngineId::Codex, &chat), seg(EngineId::Claude, &id(9))).is_err());
+    }
+    assert!(i.get(&id(9)).unwrap().is_some(), "the listed row stays when the change is refused");
+    // a session another chat has is refused, and nothing is written
+    assert!(i.add_segment(&id(2), (EngineId::Codex, &id(2)), seg(EngineId::Claude, &id(7))).is_err());
+    assert!(i.get(&id(2)).unwrap().unwrap().later.is_empty());
+    // the most a chat holds
+    let mut row = i.get(&id(2)).unwrap().unwrap();
+    for n in 0..MAX_SEGMENTS - 1 {
+        row.later.push(seg(EngineId::Claude, &id(100 + n)));
+    }
+    i.put(row).unwrap();
+    let last = id(100 + MAX_SEGMENTS - 2);
+    assert!(i.add_segment(&id(2), (EngineId::Claude, &last), seg(EngineId::Codex, &id(300))).is_err());
+}

@@ -434,7 +434,8 @@ fn a_delete_retried_after_the_home_thread_is_already_gone_still_takes_the_later_
     let file = storage::test_session_path(&data, "default", &session);
     // the home thread is gone (an earlier delete took it, and its clean-up did not finish)
     chats.hub(since).unwrap().request("thread/delete", serde_json::json!({ "threadId": home })).unwrap();
-    chats.manage(&home, since, ChatCommand::Delete { archived: false }).unwrap();
+    // everything of ours goes, but it is not said to be done: the thread may be somewhere Codex did not look
+    assert_eq!(chats.manage(&home, since, ChatCommand::Delete { archived: false }), Err(CodexError::NotListed));
     assert!(!file.exists() && chats.index.get(&home).unwrap().is_none());
     // a chat that never had a later session is still "not ours" once its thread is gone
     chats.close();
@@ -1618,4 +1619,226 @@ fn a_claude_folder_chat_gets_no_notes_until_the_account_dir_is_proven_out_of_rea
     assert_eq!(send_claude_sync(&t.chats, &made.chat, "tell me about pasta").unwrap().text, "folder:tell me about pasta");
     assert_eq!(t.chats.memo.seen(&made.chat).bytes, 0);
     assert!(!crate::chat::claude::NOTES_IN_FOLDER_CHATS);
+}
+
+// ---- S18 L4: a chat moves from Codex to Claude ----
+
+const HAIKU: Option<&str> = Some("claude-haiku-5-5");
+
+/// A saved Codex chat of the fake hub, opened (a chat the screen has open)
+fn open_codex_chat(chats: &Arc<Chats>) -> (String, usize) {
+    let since = chats.epoch();
+    let home = crate::testkit::hub_seed_id(0);
+    chats.list(None, since).unwrap(); // the hub puts its chats in the index
+    let turns = chats.open(&home, since).unwrap().turns.len();
+    (home, turns)
+}
+
+#[test]
+fn a_codex_chat_moves_to_claude_keeps_its_id_and_joins_the_record_with_its_first_message_and_reopens_whole() {
+    let data = new_data_dir("switch");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let (home, codex_turns) = open_codex_chat(&chats);
+    assert!(codex_turns > 0);
+    assert!(chats.switch_options(&home).claude, "a saved text chat may move");
+
+    let moved = chats.switch_to_claude(&home, since, HAIKU).unwrap();
+    assert_eq!((moved.chat.as_str(), moved.engine, moved.changed), (home.as_str(), EngineId::Claude, true));
+    // the chat is in Claude now; the record keeps the Codex session until a message goes out (a switch nobody sends into leaves nothing)
+    assert!(chats.is_claude_chat(&home));
+    assert!(chats.index.get(&home).unwrap().unwrap().later.is_empty());
+    assert_eq!(chats.switch_to_claude(&home, since, HAIKU).unwrap().changed, false, "already there: nothing to do");
+    // reopened before it has sent: the whole chat is the Codex part
+    chats.release(&home);
+    let reopened = chats.open(&home, since).unwrap();
+    assert_eq!((reopened.engine, reopened.turns.len(), reopened.earlier.len()), (Some(EngineId::Claude), 0, 1));
+    assert_eq!((reopened.earlier[0].engine, reopened.earlier[0].turns.len()), (EngineId::Codex, codex_turns));
+
+    // the first message goes to a new Claude session; it joins the chat, not the list
+    assert_eq!(send_claude_sync(&chats, &home, "Hello Claude").unwrap().text, "new:Hello Claude");
+    let row = chats.index.get(&home).unwrap().unwrap();
+    assert_eq!((row.engine, row.later.len(), row.active().0), (EngineId::Codex, 1, EngineId::Claude));
+    assert_eq!(chats.index.all().unwrap().len(), 1);
+    assert_eq!(chats.transcripts.read(&home).unwrap().len(), 2);
+    let page = chats.list(None, since).unwrap();
+    let shown = page.chats.iter().find(|c| c.chat == home).unwrap();
+    assert_eq!((shown.engine, shown.now), (EngineId::Codex, Some(EngineId::Claude)));
+    chats.close();
+
+    // after a restart it opens whole: what Codex said, then what Claude said, and the next message resumes Claude's session
+    let log2 = Arc::new(SpawnLog::default());
+    let chats2 = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log2);
+    let since2 = chats2.epoch();
+    let opened = chats2.open(&home, since2).unwrap();
+    assert_eq!((opened.engine, opened.turns.len(), opened.earlier.len()), (Some(EngineId::Claude), 1, 1));
+    assert_eq!(opened.turns[0].items[0].text, "Hello Claude");
+    assert_eq!((opened.earlier[0].engine, opened.earlier[0].turns.len()), (EngineId::Codex, codex_turns));
+    assert_eq!(send_claude_sync(&chats2, &home, "Again").unwrap().text, "resumed:Again");
+    chats2.close();
+}
+
+#[test]
+fn a_chat_that_cannot_move_stays_exactly_as_it_was_and_the_screen_is_told_why() {
+    let data = new_data_dir("switch-no");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let (home, _) = open_codex_chat(&chats);
+    let kind = |r: Result<Switched, ErrorPayload>| r.unwrap_err().kind;
+    let unchanged = |chats: &Arc<Chats>| {
+        assert!(!chats.is_claude_chat(&home));
+        assert_eq!(chats.entry(&home).unwrap().engine, EngineId::Codex);
+        assert!(chats.index.get(&home).unwrap().unwrap().later.is_empty());
+    };
+    // a model that is not Claude's, a chat that is not open
+    assert_eq!(kind(chats.switch_to_claude(&home, since, Some("gpt-x"))), "bad_model");
+    assert_eq!(kind(chats.switch_to_claude(&home, since, None)), "bad_model");
+    assert_eq!(kind(chats.switch_to_claude(&crate::testkit::hub_seed_id(1), since, HAIKU)), "not_open");
+    // a reply is coming: busy, and the menu says so; once it ends the switch works
+    let entry = chats.entry(&home).unwrap();
+    let running = Chats::reserve(&entry, 1, "go").unwrap();
+    assert_eq!(kind(chats.switch_to_claude(&home, since, HAIKU)), "busy");
+    assert!(chats.switch_options(&home).busy);
+    unchanged(&chats);
+    drop(running);
+    // an empty chat has nothing to carry: it is changed with a new chat
+    let empty = chats.new_chat(since).unwrap().chat;
+    assert_eq!(kind(chats.switch_to_claude(&empty, since, HAIKU)), "chat_empty");
+    assert_eq!(chats.switch_options(&empty).why, Some("empty"));
+    // Claude not ready
+    chats.set_claude_test(ClaudeStatus::SignedOut, Duration::from_secs(60), log.spawner());
+    assert_eq!(kind(chats.switch_to_claude(&home, since, HAIKU)), "claude_not_ready");
+    assert_eq!(chats.switch_options(&home).why, Some("claude_not_ready"));
+    unchanged(&chats);
+    chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    assert!(log.last().is_none(), "no Claude process was started by any of this");
+    chats.close();
+}
+
+#[test]
+fn a_folder_chat_keeps_its_engine_and_the_menu_says_so() {
+    let t = FolderSetup::new("switch-folder", serde_json::json!([]));
+    let since = t.chats.epoch();
+    let made = t.chats.new_folder_chat(&t.folder, since, |_| {}).unwrap();
+    assert_eq!(t.chats.switch_to_claude(&made.chat, since, HAIKU).unwrap_err().kind, "claude_text_only");
+    assert_eq!(t.chats.switch_options(&made.chat).why, Some("folder"));
+    assert_eq!(t.chats.entry(&made.chat).unwrap().engine, EngineId::Codex);
+    assert_eq!(t.spawns.load(Ordering::SeqCst), 0, "no Claude process was started");
+}
+
+#[test]
+fn a_chat_that_was_sent_a_note_only_codex_may_see_cannot_move_and_the_note_is_named() {
+    let data = new_data_dir("switch-b11");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let fx = Fixture::new();
+    let note = fx.vault.create("", "Pasta plan", &[], "pasta pasta pasta").unwrap();
+    fx.grant(&note.id);
+    let chats = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).with_notes(fx.clone()));
+    chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let since = chats.epoch();
+    let (home, _) = open_codex_chat(&chats);
+    // the note was sent to this chat's Codex bot; then the owner let only Codex see it
+    chats.memo.commit(&home, &crate::vault::context::Built { text: String::new(), sent: vec![(note.id.clone(), note.rev.clone())], bytes: 1 });
+    fx.access.lock().unwrap().engines.insert(note.id.clone(), vec!["codex".into()]);
+    let options = chats.switch_options(&home);
+    assert_eq!((options.claude, options.why, options.note.as_deref()), (false, Some("note"), Some("Pasta plan")));
+    let refused = chats.switch_to_claude(&home, since, HAIKU).unwrap_err();
+    assert_eq!((refused.kind, refused.note.as_deref()), ("engine_not_allowed", Some("Pasta plan")));
+    assert_eq!(chats.entry(&home).unwrap().engine, EngineId::Codex);
+    assert!(log.last().is_none(), "no Claude process was started");
+    // the same ceiling for a note that was not sent to this chat does not matter
+    chats.memo.forget(&home);
+    assert!(chats.switch_options(&home).claude);
+    // the owner allows Claude: it moves, and Claude is sent the notes as if it had none (what Codex was sent is not what Claude was)
+    chats.memo.commit(&home, &crate::vault::context::Built { text: String::new(), sent: vec![(note.id.clone(), note.rev.clone())], bytes: 1 });
+    fx.access.lock().unwrap().engines.insert(note.id.clone(), vec!["codex".into(), "claude".into()]);
+    assert!(chats.switch_to_claude(&home, since, HAIKU).unwrap().changed);
+    assert!(chats.memo.seen(&home).sent.is_empty());
+    assert!(send_claude_sync(&chats, &home, "pasta").unwrap().text.contains("## Pasta plan"));
+    chats.close();
+}
+
+#[test]
+fn a_delete_that_cannot_tell_a_gone_thread_from_an_archived_one_changes_nothing() {
+    let data = new_data_dir("archived-list");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("archived_list_down", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let home = crate::testkit::hub_seed_id(0);
+    chats.list(None, since).unwrap();
+    let session = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &session, "said").unwrap();
+    chats.index.remove(&session).unwrap();
+    let mut row = chats.index.get(&home).unwrap().unwrap();
+    row.later.push(crate::store::Segment { engine: EngineId::Claude, native: session.clone() });
+    chats.index.put(row).unwrap();
+    let file = storage::test_session_path(&data, "default", &session);
+    chats.hub(since).unwrap().request("thread/delete", serde_json::json!({ "threadId": home })).unwrap();
+    // gone from the active list, and the archived list does not answer: it may be archived, so nothing is deleted
+    assert!(chats.manage(&home, since, ChatCommand::Delete { archived: false }).is_err());
+    assert!(file.exists() && chats.index.get(&home).unwrap().is_some());
+    chats.close();
+}
+
+#[test]
+fn a_delete_of_a_codex_chat_closes_the_claude_session_it_has_open_before_the_file_goes() {
+    let data = new_data_dir("close-claude");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let home = crate::testkit::hub_seed_id(0);
+    chats.list(None, since).unwrap();
+    let session = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &session, "said").unwrap();
+    chats.index.remove(&session).unwrap();
+    let mut row = chats.index.get(&home).unwrap().unwrap();
+    row.later.push(crate::store::Segment { engine: EngineId::Claude, native: session.clone() });
+    chats.index.put(row).unwrap();
+    chats.open(&home, since).unwrap(); // the chat is in its Claude session now
+    send_claude_sync(&chats, &home, "more").unwrap(); // (a session starts its process at its first message)
+    let open = chats.entry(&home).unwrap().claude.clone().expect("the Claude session is open");
+    assert!(open.alive());
+    chats.manage(&home, since, ChatCommand::Delete { archived: false }).unwrap();
+    assert!(!open.alive(), "a session must not run while its file is deleted");
+    assert!(chats.index.get(&home).unwrap().is_none());
+    chats.close();
+}
+
+#[test]
+fn a_delete_of_a_claude_chat_closes_the_codex_conversation_of_its_later_thread_before_the_thread_goes() {
+    let data = new_data_dir("close-codex");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (2, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let later = crate::testkit::hub_seed_id(0);
+    chats.list(None, since).unwrap();
+    chats.index.remove(&later).unwrap();
+    let home = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &home, "said").unwrap();
+    let mut row = chats.index.get(&home).unwrap().unwrap();
+    row.later.push(crate::store::Segment { engine: EngineId::Codex, native: later.clone() });
+    chats.index.put(row).unwrap();
+    chats.chats.lock().unwrap().remove(&home); // (as after a restart)
+    chats.open(&home, since).unwrap(); // the chat is in its Codex thread now
+    let conv = chats.entry(&home).unwrap().conv.lock().unwrap().as_ref().map(|c| c.0.clone()).expect("the Codex conversation is open");
+    assert!(conv.alive());
+    chats.manage(&home, since, ChatCommand::Delete { archived: false }).unwrap();
+    assert!(!conv.alive(), "a conversation must not run while its thread is deleted");
+    assert_eq!(fake.methods().iter().filter(|m| *m == "thread/delete").count(), 1);
+    assert!(chats.index.get(&home).unwrap().is_none());
+    chats.close();
 }

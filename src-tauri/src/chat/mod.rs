@@ -85,6 +85,8 @@ pub const APPROVAL_CLOSED: &str = "chat://approval-closed";
 pub const FOLDER_RESTARTED: &str = "chat://folder-restarted";
 pub const SUGGESTION: &str = "chat://suggestion";
 pub const CONTEXT: &str = "chat://context";
+/// A chat moved to another engine (`chat_engine_switch`)
+pub const ENGINE: &str = "chat://engine";
 
 /// More open suggestions than this in one chat: the oldest expire
 const MAX_OPEN_SUGGESTIONS: usize = 9;

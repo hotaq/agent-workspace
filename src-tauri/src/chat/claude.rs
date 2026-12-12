@@ -41,7 +41,16 @@ pub enum ClaudeStatus {
 }
 
 pub(super) fn error(kind: &'static str, message: &str) -> ErrorPayload {
-    ErrorPayload { kind, message: message.into(), turn: None, chat: None, path: None, why: None }
+    ErrorPayload { kind, message: message.into(), turn: None, chat: None, path: None, why: None, note: None }
+}
+
+/// What a Claude session that could not start tells the screen
+fn start_error(e: CodexError) -> ErrorPayload {
+    match e {
+        CodexError::Busy => error("claude_max_chats", "Three Claude sessions are answering right now. Try again when one finishes."),
+        CodexError::Closed => ErrorPayload::from(&e),
+        _ => error("claude_start_failed", "Claude couldn't start"),
+    }
 }
 
 impl Claude {
@@ -248,14 +257,7 @@ impl Chats {
         self.index.check_room_claude().map_err(fail)?;
         let engine = self.claude_engine(since).map_err(fail)?;
         let turn = Arc::new(Turns::default());
-        let session = engine.new_session(model, turn.clone()).map_err(|e| match e {
-            CodexError::Busy => error(
-                "claude_max_chats",
-                "Three Claude sessions are answering right now. Try again when one finishes.",
-            ),
-            CodexError::Closed => fail(e),
-            _ => error("claude_start_failed", "Claude couldn't start"),
-        })?;
+        let session = engine.new_session(model, turn.clone()).map_err(start_error)?;
         let chat = session.thread_id().to_owned();
         let mut entries = self.chats.lock().unwrap();
         if self.epoch() != since {
@@ -417,6 +419,110 @@ impl Chats {
         Ok(made)
     }
 
+    /// S18 L4: the text chat `chat` (Codex, with messages) goes on in a Claude session of `model` from its next message. The
+    /// chat keeps its id and its first session; the new session joins the index with the first message (a switch nobody
+    /// sends into leaves nothing behind). A running reply makes it `busy`; a note this chat was sent that Claude may not see
+    /// makes it `engine_not_allowed` (B11). Nothing changes unless every check passes.
+    pub(super) fn switch_to_claude(&self, chat: &str, since: u64, model: Option<&str>) -> Result<Switched, ErrorPayload> {
+        let model = protocol::MODELS.into_iter().find(|name| Some(*name) == model).ok_or_else(|| error("bad_model", "Choose a supported Claude model"))?;
+        let key = self.key_of(chat);
+        let entry = self.entry(&key).ok_or_else(|| not_open().in_chat(&key))?;
+        if let Some(session) = entry.claude.as_ref().filter(|_| entry.engine == EngineId::Claude) {
+            return Ok(Switched { chat: key, engine: EngineId::Claude, model: session.model().to_owned(), changed: false });
+        }
+        let in_chat = |e: ErrorPayload| e.in_chat(&key);
+        let thread = entry.thread.lock().unwrap().clone();
+        let lock = self.open_lock(&self.lock_thread(&key, &thread));
+        let _one = lock.lock().unwrap();
+        if self.epoch() != since {
+            return Err(in_chat(ErrorPayload::from(&CodexError::Closed)));
+        }
+        if !self.entry(&key).is_some_and(|now| Arc::ptr_eq(&now, &entry)) {
+            return Err(in_chat(not_open())); // changed while this waited
+        }
+        if entry.folder.is_some() {
+            return Err(in_chat(error("claude_text_only", "A folder chat keeps its engine")));
+        }
+        let row = self.index.get(&thread).map_err(|e| in_chat(ErrorPayload::from(&e)))?.filter(|r| r.folder.is_none() && !r.archived && r.active() == (EngineId::Codex, thread.as_str()));
+        let row = row.ok_or_else(|| in_chat(ErrorPayload::from(&CodexError::NotOurs)))?;
+        if row.later.len() + 1 >= crate::store::MAX_SEGMENTS {
+            return Err(in_chat(error("switch_limit", "This chat has changed engine too many times")));
+        }
+        if self.claude_status() != ClaudeStatus::Ready {
+            return Err(in_chat(error("claude_not_ready", "Set up and sign in to Claude first")));
+        }
+        // a reply that is running, or a chat nothing was sent in yet (an empty chat is changed with `chat_new`)
+        let change = entry.turn.change().map_err(|e| {
+            in_chat(match e {
+                CodexError::Missing => error("chat_empty", "Send a message first, or start a new chat in Claude"),
+                e => ErrorPayload::from(&e),
+            })
+        })?;
+        if let Some(note) = self.note_blocking(&[&key, &row.chat], EngineId::Claude) {
+            return Err(in_chat(ErrorPayload { note: Some(note), ..error("engine_not_allowed", "Claude may not see a note this chat used") }));
+        }
+        let engine = self.claude_engine(since).map_err(|e| in_chat(ErrorPayload::from(&e)))?;
+        let turn = Arc::new(Turns::default());
+        let session = engine.new_session(model, turn.clone()).map_err(|e| in_chat(start_error(e)))?;
+        let mut map = self.chats.lock().unwrap();
+        if self.epoch() != since {
+            session.close();
+            return Err(in_chat(ErrorPayload::from(&CodexError::Closed)));
+        }
+        change.retire();
+        map.remove(&key);
+        map.insert(row.chat.clone(), Entry::new_claude(&row.chat, session, turn));
+        drop(map);
+        // the old conversation lets go (best effort: the thread stays in Codex as the chat's first session), and what this chat
+        // was sent is not what Claude was sent
+        if let Some((conv, _)) = entry.conv.lock().unwrap().take() {
+            conv.release();
+        }
+        entry.expire_suggestions();
+        self.forget_notes(&key);
+        self.forget_notes(&row.chat);
+        Ok(Switched { chat: row.chat, engine: EngineId::Claude, model: model.to_owned(), changed: true })
+    }
+
+    /// What the model menu may show for `chat` before a tap (see [`SwitchOptions`]); decides nothing: `chat_engine_switch` checks again
+    pub(super) fn switch_options(&self, chat: &str) -> SwitchOptions {
+        let key = self.key_of(chat);
+        let no = |why| SwitchOptions { claude: false, why: Some(why), note: None, busy: false };
+        let Some(entry) = self.entry(&key) else { return no("not_open") };
+        if entry.folder.is_some() {
+            return no("folder");
+        }
+        if entry.engine == EngineId::Claude {
+            return no("claude");
+        }
+        if self.claude_status() != ClaudeStatus::Ready {
+            return no("claude_not_ready");
+        }
+        if !entry.turn.saved() {
+            return no("empty");
+        }
+        let thread = entry.thread.lock().unwrap().clone();
+        if let Some(note) = self.note_blocking(&[&key, &thread], EngineId::Claude) {
+            return SwitchOptions { note: Some(note), ..no("note") };
+        }
+        SwitchOptions { claude: true, why: None, note: None, busy: entry.turn.phase() != codex::Phase::Idle }
+    }
+
+    /// The sessions of `chat` before the one it is in now (`upto`: its id; a session not in the record yet ends nothing, so all
+    /// of them are before it), as the screen shows them above this one. A session that cannot be read now is left out.
+    fn earlier_parts(&self, chat: &str, upto: &str, since: u64) -> Vec<Earlier> {
+        let Some(row) = self.index.get(chat).ok().flatten() else { return vec![] };
+        let mut out = vec![];
+        for (engine, native) in row.segments().take_while(|(_, n)| *n != upto) {
+            let turns = match engine {
+                EngineId::Claude => storage::read_session_for(self.claude_data(), ACCOUNT, row.folder.as_deref(), native).map(|s| s.turns).ok(),
+                EngineId::Codex => self.hub(since).and_then(|hub| hub.history(native, Instant::now() + DEFAULT_TIMEOUT)).ok(),
+            };
+            out.extend(turns.map(|turns| Earlier { engine, turns }));
+        }
+        out
+    }
+
     /// Opens a saved Claude chat without starting a process (works signed out).
     pub(super) fn open_claude(&self, chat: &str, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<Opened, ErrorPayload> {
         let in_chat = |e: CodexError| {
@@ -446,6 +552,7 @@ impl Chats {
                     last_turn: entry.turns.load(Ordering::SeqCst),
                     folder: session.folder().map(|f| f.to_string_lossy().into_owned()),
                     engine: Some(EngineId::Claude),
+                    earlier: vec![],
                     model: Some(session.model().to_owned()),
                 });
             }
@@ -458,6 +565,7 @@ impl Chats {
                     last_turn: entry.turns.load(Ordering::SeqCst),
                     folder: session.folder().map(|f| f.to_string_lossy().into_owned()),
                     engine: Some(EngineId::Claude),
+                    earlier: self.earlier_parts(chat, session.id(), since), // a chat that changed engine and has not sent yet
                     model: Some(session.model().to_owned()),
                 });
             }
@@ -468,6 +576,7 @@ impl Chats {
         };
         // S18 L4: the session it is in now (the chat's own id, unless it changed engine)
         let native = indexed.active().1.to_owned();
+        let earlier = self.earlier_parts(chat, &native, since);
         let folder = indexed.folder;
         if let Some(folder) = &folder {
             self.claude_folder_still(folder).map_err(in_chat)?;
@@ -511,6 +620,7 @@ impl Chats {
             folder: folder.map(|f| f.to_string_lossy().into_owned()),
             engine: Some(EngineId::Claude),
             model: Some(saved.model),
+            earlier,
         })
     }
 
@@ -629,10 +739,14 @@ impl Chats {
                     self.claude_folder_still(folder)?;
                 }
                 if !entry.turn.saved() {
-                    self.index.put(match session.folder() {
-                        Some(folder) => crate::store::Entry::claude_folder(chat, folder),
-                        None => crate::store::Entry::claude_text(chat),
-                    })?;
+                    match self.index.get(chat)? {
+                        // S18 L4: the chat is in the record already, so it changed engine: this session is its newest
+                        Some(row) => self.index.add_segment(chat, row.active(), crate::store::Segment { engine: EngineId::Claude, native: session.id().to_owned() })?,
+                        None => self.index.put(match session.folder() {
+                            Some(folder) => crate::store::Entry::claude_folder(chat, folder),
+                            None => crate::store::Entry::claude_text(chat),
+                        })?,
+                    }
                     entry.turn.mark_saved();
                     session.mark_saved();
                 }
@@ -707,7 +821,9 @@ impl Chats {
     /// S18 L4: the sessions a chat had after it changed engine go with it: a Claude one is its file, a Codex one its
     /// thread. Codex deletes an archived thread as readily as an active one and a delete cannot be taken back, so only a
     /// thread its list of the app's active chats has is deleted (one not there is already gone).
-    pub(super) fn delete_later_sessions(&self, row: &crate::store::Entry, since: u64) -> Result<(), CodexError> {
+    /// Whether a Codex thread of it was in neither list of Codex's (`true`: it cannot be said to be gone).
+    pub(super) fn delete_later_sessions(&self, row: &crate::store::Entry, since: u64) -> Result<bool, CodexError> {
+        let mut unlisted = false;
         for (engine, native) in row.segments().skip(1) {
             if engine == EngineId::Claude {
                 storage::delete_session_for(self.claude_data(), ACCOUNT, row.folder.as_deref(), native)?;
@@ -716,10 +832,12 @@ impl Chats {
                 if hub.lists(&codex::app_folder(&self.folder)?, native, false, Instant::now() + DEFAULT_TIMEOUT)? {
                     hub.request("thread/delete", json!({ "threadId": native }))?;
                     hub.forget(native);
+                } else if !hub.lists(&codex::app_folder(&self.folder)?, native, true, Instant::now() + DEFAULT_TIMEOUT)? {
+                    unlisted = true; // gone, or moved to another folder or account: Codex cannot say which
                 }
             }
         }
-        Ok(())
+        Ok(unlisted)
     }
 
     /// Handles rename, archive, unarchive, and delete for a Claude chat under `open_lock` without needing login or a running process.
@@ -742,6 +860,12 @@ impl Chats {
             {
                 session.close();
             }
+            // S18 L4: a later Codex thread may be open under this key: its conversation must not run while the thread goes
+            if let Some(entry) = &entry
+                && let Some((conv, _)) = entry.conv.lock().unwrap().take()
+            {
+                conv.close();
+            }
         };
         let retire_entry = || {
             if let Some(change) = &change {
@@ -763,12 +887,12 @@ impl Chats {
                 // Delete only this chat's session file(s) (a folder chat's are in its folder's directory); refuse to drop
                 // the index if unlink fails, so the folder stays held until they are gone.
                 // S18 L4: the sessions it had after it changed engine go first: if they cannot (Codex not signed in), nothing is lost
-                self.delete_later_sessions(&indexed, since)?;
+                let unlisted = self.delete_later_sessions(&indexed, since)?;
                 storage::delete_session_for(self.claude_data(), ACCOUNT, indexed.folder.as_deref(), key)?;
                 self.index.remove(key)?;
                 self.forget_transcript(key);
                 retire_entry();
-                Ok(())
+                if unlisted { Err(CodexError::NotListed) } else { Ok(()) }
             }
         }
     }

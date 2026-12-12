@@ -799,6 +799,9 @@ impl Engine for ClaudeEngine {
         Err(unsupported())
     }
     fn forget(&self, _: &str) {}
+    fn history(&self, _: &str, _: Instant) -> Result<Vec<HistoryTurn>, CodexError> {
+        Err(CodexError::Missing)
+    }
     fn owns(&self, _: &str, _: Instant) -> Result<bool, CodexError> {
         Ok(false)
     }

@@ -29,7 +29,7 @@ have is refused; FAKE_LOG + ".turns" gets one JSON line of the `model`/`effort` 
 FAKE_MODE: usage | usage_nowindow | usage_early | usage_stale (as ok, and each turn reports `thread/tokenUsage/updated` before it
 completes, as Codex 0.169.0 does: last.totalTokens 12000 + 500 per turn of the thread, modelContextWindow 475000 or null;
 early: once, before the first piece, none at the end; stale: a report of another turn comes first) |
-ok | unsafe_resume (resume answers approval "on-request") | list_fail (page 2 of thread/list fails) |
+ok | archived_list_down (only the archived list fails) | unsafe_resume (resume answers approval "on-request") | list_fail (page 2 of thread/list fails) |
 list_slow (pages after the first answer after 8 s) | start_slow (initialize answers after 3 s) |
 resume_wait (`thread/resume` makes FAKE_LOG + ".resume" and waits, up to 20 s, for FAKE_LOG + ".go" to exist: a chat that is being
 opened again, held; it blocks the fake, as everything here is one thread) |
@@ -274,6 +274,8 @@ def handle(req):
         cwds = p.get("cwd")
         cwds = [cwds] if isinstance(cwds, str) else cwds
         if mode == "list_down":
+            return error(req, -32603, "list failed")
+        if mode == "archived_list_down" and p.get("archived"):
             return error(req, -32603, "list failed")
         if mode == "list_fail" and p.get("cursor"):
             return error(req, -32603, "list failed")

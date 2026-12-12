@@ -15,6 +15,9 @@ pub struct ChatInfo {
     #[serde(rename = "updatedAt")]
     pub updated_at: i64,
     pub engine: crate::engine::EngineId,
+    /// S18 L4: the engine the chat is in now, when it changed since it began (`engine` is the one it began in)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub now: Option<crate::engine::EngineId>,
 }
 
 /// One saved turn of a chat that was opened again
@@ -238,7 +241,7 @@ impl Hub {
                 let id = t["id"].as_str().filter(|id| valid_id(id))?;
                 let title = ["name", "preview"].into_iter().filter_map(|field| t[field].as_str())
                     .flat_map(str::lines).map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_owned();
-                Some(ChatInfo { chat: id.into(), title, created_at: t["createdAt"].as_i64().unwrap_or(0), updated_at: t["updatedAt"].as_i64().unwrap_or(0), engine: crate::engine::EngineId::Codex })
+                Some(ChatInfo { chat: id.into(), title, created_at: t["createdAt"].as_i64().unwrap_or(0), updated_at: t["updatedAt"].as_i64().unwrap_or(0), engine: crate::engine::EngineId::Codex, now: None })
             })
             .collect::<Vec<ChatInfo>>();
         if folder == self.folder {
@@ -365,7 +368,7 @@ impl Hub {
     }
 
     /// The chat's latest turns (at most [`HISTORY_TURNS`]), oldest first
-    pub(super) fn history(&self, id: &str, deadline: Instant) -> Result<Vec<HistoryTurn>, CodexError> {
+    pub(crate) fn history(&self, id: &str, deadline: Instant) -> Result<Vec<HistoryTurn>, CodexError> {
         history_of(&self.proc, id, deadline)
     }
 }

@@ -109,6 +109,8 @@ pub trait Engine: Send + Sync {
     fn list(&self, cursor: Option<&str>, timeout: Duration) -> Result<(Vec<ChatInfo>, Option<String>), CodexError>;
     fn archived(&self, cursor: Option<&str>, timeout: Duration) -> Result<(Vec<ChatInfo>, Option<String>), CodexError>;
     fn list_filtered(&self, folder: &Path, cursor: Option<&str>, archived: bool, timeout: Duration) -> Result<(Vec<ChatInfo>, Option<String>), CodexError>;
+    /// The latest turns of the saved chat `id`, read without opening it
+    fn history(&self, id: &str, deadline: Instant) -> Result<Vec<HistoryTurn>, CodexError>;
     /// One metadata request (rename, archive, delete) on the engine's process
     fn request(&self, method: &'static str, params: Value) -> Result<Value, CodexError>;
     /// A chat that is deleted is forgotten

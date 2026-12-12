@@ -152,6 +152,42 @@ pub struct Opened {
     /// Present on Claude chats (one of the 3 allowed Claude models)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// S18 L4: a chat that changed engine shows what it said before, oldest session first; `turns` are the session it is in now
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<Earlier>,
+}
+
+/// One session of a chat that changed engine, before the one it is in now
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Earlier {
+    pub engine: EngineId,
+    pub turns: Vec<HistoryTurn>,
+}
+
+/// `chat_engine_switch`: the chat after it moved to another engine. `chat` is the id the screen uses from now on
+/// (it can differ from the one it asked with: a new chat's pane id).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Switched {
+    pub chat: String,
+    pub engine: EngineId,
+    pub model: String,
+    /// False when the chat was already in that engine (nothing was done)
+    pub changed: bool,
+}
+
+/// `chat_engine_options`: what the model menu shows for a chat before the owner taps
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct SwitchOptions {
+    /// May the chat move to Claude now?
+    pub claude: bool,
+    /// Why not: `folder` (a folder chat keeps its engine), `note` (see `note`), `claude_not_ready`, `empty` (an empty chat is changed with `chat_new`), `too_many`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<&'static str>,
+    /// `why` is `note`: the title of the note only Codex may see
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// A reply is still coming: the screen waits for `chat://done`, then switches
+    pub busy: bool,
 }
 
 /// `kind` is stable (see [`CodexError::kind`], plus `not_started`, `not_open`); `message` is for people and never
@@ -172,6 +208,9 @@ pub struct ErrorPayload {
     /// `folder_refused`: which rule refused it ([`FolderRefusal::code`]; the screen has the words)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<&'static str>,
+    /// `engine_not_allowed`: the title of the note that keeps the chat from the other engine (B11)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl From<&CodexError> for ErrorPayload {
@@ -184,7 +223,7 @@ impl From<&CodexError> for ErrorPayload {
             CodexError::FolderRefused(why) => Some(why.code()),
             _ => None,
         };
-        Self { kind: e.kind(), message: e.to_string(), turn: None, chat: None, path, why }
+        Self { kind: e.kind(), message: e.to_string(), turn: None, chat: None, path, why, note: None }
     }
 }
 
@@ -201,19 +240,19 @@ impl ErrorPayload {
 }
 
 pub(super) fn suggestion_gone() -> ErrorPayload {
-    ErrorPayload { kind: "suggestion_gone", message: "this suggestion is no longer open".into(), turn: None, chat: None, path: None, why: None }
+    ErrorPayload { kind: "suggestion_gone", message: "this suggestion is no longer open".into(), turn: None, chat: None, path: None, why: None, note: None }
 }
 
 pub(super) fn not_open() -> ErrorPayload {
-    ErrorPayload { kind: "not_open", message: "open or start that chat first".into(), turn: None, chat: None, path: None, why: None }
+    ErrorPayload { kind: "not_open", message: "open or start that chat first".into(), turn: None, chat: None, path: None, why: None, note: None }
 }
 
 pub(super) fn worker_failed() -> ErrorPayload {
-    ErrorPayload { kind: "internal", message: "the chat worker stopped unexpectedly".into(), turn: None, chat: None, path: None, why: None }
+    ErrorPayload { kind: "internal", message: "the chat worker stopped unexpectedly".into(), turn: None, chat: None, path: None, why: None, note: None }
 }
 
 pub(super) fn not_waiting() -> ErrorPayload {
-    ErrorPayload { kind: "not_waiting", message: "that request no longer waits for an answer".into(), turn: None, chat: None, path: None, why: None }
+    ErrorPayload { kind: "not_waiting", message: "that request no longer waits for an answer".into(), turn: None, chat: None, path: None, why: None, note: None }
 }
 
 pub(super) fn no_folder_chats() -> CodexError {

@@ -24,7 +24,7 @@ pub struct ChatModel {
 }
 
 pub(super) fn bad_model() -> ErrorPayload {
-    ErrorPayload { kind: "bad_model", message: "that model or thinking effort is not in the list Codex gave".into(), turn: None, chat: None, path: None, why: None }
+    ErrorPayload { kind: "bad_model", message: "that model or thinking effort is not in the list Codex gave".into(), turn: None, chat: None, path: None, why: None, note: None }
 }
 
 impl Chats {

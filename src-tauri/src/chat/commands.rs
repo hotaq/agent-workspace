@@ -93,6 +93,28 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
     .await
 }
 
+/// S18 L4: the open text chat `chat` goes on in Claude `model` from its next message. See [`Chats::switch_to_claude`].
+#[tauri::command]
+pub async fn chat_engine_switch<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, chat: String, engine: String, model: Option<String>) -> Result<Switched, ErrorPayload> {
+    let chats = chats(&state);
+    let since = chats.epoch();
+    if engine != "claude" {
+        return Err(claude::error("bad_model", "A chat can only move to Claude"));
+    }
+    let done = work(move || chats.switch_to_claude(&chat, since, model.as_deref())).await?;
+    if done.changed {
+        drop(app.emit(ENGINE, &done));
+    }
+    Ok(done)
+}
+
+/// What the model menu shows for `chat` before the owner taps (see [`SwitchOptions`])
+#[tauri::command]
+pub async fn chat_engine_options(state: State<'_, Arc<Chats>>, chat: String) -> Result<SwitchOptions, ErrorPayload> {
+    let chats = chats(&state);
+    work(move || Ok(chats.switch_options(&chat))).await
+}
+
 /// Resolves the startup sign-in check for this exact live session without opening or resuming a chat.
 #[tauri::command]
 pub async fn chat_check_account(state: State<'_, Arc<Chats>>, chat: String) -> Result<(), ErrorPayload> {

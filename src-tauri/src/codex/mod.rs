@@ -115,6 +115,9 @@ pub enum CodexError {
     Missing,
     BadTitle,
     RecordUpdate,
+    /// S18 L4: a delete took the chat out of the app, but a Codex thread of it was in neither of Codex's lists (moved to
+    /// another folder or account, or deleted outside the app): it cannot be said to be gone
+    NotListed,
     /// The app's chat index has no room for one more chat that cannot be dropped (a folder chat), so it was not made
     IndexFull,
     /// S10: the work folder may not be used (security rule 3)
@@ -150,6 +153,7 @@ impl std::fmt::Display for CodexError {
             Self::Missing => write!(f, "the saved chat could not be found"),
             Self::BadTitle => write!(f, "enter a single-line title of at most 512 bytes"),
             Self::RecordUpdate => write!(f, "Codex changed the chat, but the app could not update the folder record"),
+            Self::NotListed => write!(f, "the chat is removed from the app, but Codex did not list a part of it, so that part may still be in Codex"),
             Self::IndexFull => write!(f, "the app's chat list is full of work-folder chats: delete some before starting a new one"),
             Self::FolderRefused(why) => write!(f, "{why}"),
         }
@@ -185,6 +189,7 @@ impl CodexError {
             Self::Missing => "missing",
             Self::BadTitle => "bad_title",
             Self::RecordUpdate => "record_update",
+            Self::NotListed => "not_listed",
             Self::IndexFull => "index_full",
             Self::FolderRefused(_) => "folder_refused",
         }

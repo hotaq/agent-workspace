@@ -2318,8 +2318,14 @@ fn listing_the_lost_switched_chats_reads_each_list_of_codex_once_however_many_th
         chats.index.put(row).unwrap();
     };
     assert_eq!(reads(&chats), 1, "no switched chat: the first page only");
+    // a chat that never changed engine and is not in Codex's lists is not one of these, and asks for no list
+    let plain = crate::testkit::hub_seed_id(500);
+    chats.index.put(crate::store::Entry::codex_text(&plain)).unwrap();
+    assert_eq!(reads(&chats), 1);
+    assert!(rows_of(&chats, since, &plain).is_empty());
     switch(0);
     let one = reads(&chats);
+    assert!(rows_of(&chats, since, &plain).is_empty(), "still not listed once a switched chat makes the lists be read");
     for i in 1..5 {
         switch(i);
     }

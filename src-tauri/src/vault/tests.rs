@@ -705,6 +705,30 @@ fn owner_backlinks_skip_a_short_title_and_an_ambiguous_one() {
 }
 
 #[test]
+fn first_hidden_names_the_first_note_a_bot_may_not_see_and_fails_closed() {
+    use std::collections::BTreeSet;
+    let d = Data::new();
+    let v = d.vault();
+    let seen = new(&v, "", "Seen", "x");
+    let hidden = new(&v, "", "Hidden", "x");
+    let mut acc = access(vec![rule("a1", Kind::Note, &seen.id)]);
+    let set = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<BTreeSet<String>>();
+    assert_eq!(v.first_hidden(&acc, &BOT, &set(&[&seen.id])), None);
+    assert_eq!(v.first_hidden(&acc, &BOT, &set(&[&seen.id, &hidden.id])), Some(hidden.id.clone()), "a note no rule grants");
+    // a note that is gone is no reason by itself, but is one when the engine ceiling kept this bot out of it
+    let gone = "n_cccccccccccccccccccccccccccccccc";
+    assert_eq!(v.first_hidden(&acc, &BOT, &set(&[gone])), None);
+    acc.engines.insert(gone.into(), vec!["claude".into()]);
+    assert_eq!(v.first_hidden(&acc, &BOT, &set(&[gone])), Some(gone.into()));
+    acc.engines.insert(gone.into(), vec!["codex".into()]);
+    assert_eq!(v.first_hidden(&acc, &BOT, &set(&[gone])), None);
+    // a vault that has not read its folder yet hides all of them
+    let cold = Vault::bare(&d.0, None).unwrap();
+    assert!(!cold.ready());
+    assert_eq!(cold.first_hidden(&acc, &BOT, &set(&[&seen.id])), Some(seen.id.clone()));
+}
+
+#[test]
 fn secret_ids_names_the_notes_no_bot_is_given() {
     let d = Data::new();
     let v = d.vault();

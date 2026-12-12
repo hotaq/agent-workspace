@@ -4,7 +4,8 @@
 
 use super::*;
 use crate::codex::{HANDOFF_CLOSE, HANDOFF_OPEN, NotesBlock, NotesSource};
-use crate::store::transcript_context::{context, cut_safe, for_store, Message, Role};
+use crate::memory::ends_open;
+use crate::store::transcript_context::{context, cut_safe, for_store, mask_first_line, Message, Role};
 
 /// The one setting: how many bytes the older talk is shortened into, and how many bytes of the newest messages are kept in
 /// full. The block is at most about twice this, far under the 64 KiB a message may have.
@@ -23,8 +24,13 @@ pub(super) fn build(messages: &[Message]) -> Option<String> {
         size += messages[split - 1].text.len() + 12;
         split -= 1;
     }
-    let own = |m: &&Message| Message { role: m.role, text: m.text.clone() };
-    let newest = context(&messages[split..].iter().map(own).collect::<Vec<_>>(), HANDOFF_BYTES).ok()?;
+    let mut kept: Vec<Message> = messages[split..].iter().map(|m| Message { role: m.role, text: m.text.clone() }).collect();
+    // `context` masks the value of a secret name that the message before it left open (`password:` and then `hunter2`); it
+    // cannot see across the two calls here, so the first newest message is masked when the last older one ended open
+    if split > 0 && ends_open(&messages[split - 1].text) {
+        kept[0].text = mask_first_line(&kept[0].text);
+    }
+    let newest = context(&kept, HANDOFF_BYTES).ok()?;
     let older: Vec<Message> = messages[..split].iter().filter_map(|m| Some(Message { role: m.role, text: cut_safe(&m.text, SHORT_BYTES)? })).collect();
     let summary = if older.is_empty() { String::new() } else { context(&older, HANDOFF_BYTES).ok()? };
     let body = match summary.is_empty() {
@@ -129,6 +135,20 @@ mod tests {
         assert!(build(&[]).is_none() && build(&[said(Role::User, "  \n")]).is_none());
         let block = build(&[said(Role::User, "hi"), said(Role::Assistant, "hello")]).unwrap();
         assert_eq!(block, format!("{HANDOFF_OPEN}User: hi\nAssistant: hello\n{HANDOFF_CLOSE}"));
+    }
+
+    #[test]
+    fn a_secret_left_open_by_the_last_older_message_is_masked_in_the_first_newest_one() {
+        let talk = vec![
+            said(Role::User, &format!("{} and my wifi password:", "long words ".repeat(700))),
+            said(Role::User, "Hunter2Blue"),
+            said(Role::Assistant, "ok"),
+        ];
+        assert!(!context(&talk, 64 * 1024).unwrap().contains("Hunter2Blue"), "the whole talk masks it");
+        let block = build(&talk).unwrap();
+        assert!(block.contains("Earlier, shortened:") && block.contains("\nNewest:\n"), "the split is there");
+        assert!(!block.contains("Hunter2Blue"), "{block}");
+        assert!(block.contains("ok"));
     }
 
     #[test]

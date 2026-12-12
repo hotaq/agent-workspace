@@ -187,7 +187,9 @@ impl Hub {
     pub fn new_chat_in(&self, turns: Arc<Turns>, timeout: Duration, notes: &str) -> Result<Conversation, CodexError> {
         let chat = Conversation::new_thread(&self.proc, &self.folder, false, Instant::now() + timeout, turns, notes)?;
         self.made.lock().unwrap().insert(chat.thread_id.clone());
-        self.note(std::iter::once((chat.thread_id.clone(), false)));
+        if let Some(index) = &self.index {
+            let _ = index.observe(&[crate::store::Entry::codex_text(&chat.thread_id).tracked()]);
+        }
         Ok(chat)
     }
 

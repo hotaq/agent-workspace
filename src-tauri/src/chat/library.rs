@@ -11,7 +11,6 @@ impl Chats {
         let entry = Entry::new(&chat, Some((conv, since)), turn);
         self.inherit_pick(&entry);
         self.chats.lock().unwrap().insert(chat.clone(), entry);
-        self.memo.track(&chat);
         Ok(NewChat { chat, folder: None })
     }
 

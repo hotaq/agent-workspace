@@ -1,7 +1,7 @@
 //! S18 L2: the owner's notes in a chat. A chat asks the vault for the block its bot may have ([`Chats::note_source`]); the
 //! engine adds it to the thread before the message (Codex: `thread/inject_items`), and the chat remembers which notes it
 //! has been sent, so a note comes again only when it changed. Nothing here lists, reads or writes notes for the screen:
-//! the only vault call is [`Vault::context`], which sees only what `Access::visible` allows (B1).
+//! [`Vault::context`] supplies notes, [`Vault::first_hidden`] rechecks visibility before a switch.
 
 use super::*;
 use crate::codex::{NotesBlock, NotesSource};
@@ -20,6 +20,14 @@ pub trait NoteSource: Send + Sync {
     fn title(&self, _id: &str) -> Option<String> {
         None
     }
+}
+
+/// Use the same quoting rules for both kinds of reference text. The turn renderer
+/// supplies the final newline, so a trailing empty line also needs a prefix.
+pub(super) fn quote_message(text: &str) -> String {
+    let mut quoted = crate::vault::context::quote(text, true);
+    if quoted.is_empty() || quoted.ends_with('\n') { quoted.push_str("> "); }
+    quoted
 }
 
 impl Chats {
@@ -43,37 +51,36 @@ impl Chats {
             }
             let text = built.text.clone();
             let (me, chat) = (me.clone(), chat.clone());
-            Some(NotesBlock { text, taken: Box::new(move || me.memo.commit(&chat, &built)) })
+            let ids = built.sent.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+            if engine == EngineId::Codex {
+                // An unsaved pane can have acquired a replacement thread during resume.
+                let thread = me.entry(&chat)?.thread.lock().unwrap().clone();
+                me.index.remember_notes(&thread, &ids).ok()?;
+            }
+            Some(NotesBlock { text, ids, taken: Box::new(move || me.memo.commit(&chat, &built)) })
         }))
     }
 
-    /// S18 L4 (B11, I10): the title of a note this chat was already sent that `engine` may not see now, so the chat cannot move
-    /// to it (the other engine would be handed a summary of it). "May not see" is the whole rule: the engine ceiling, the
-    /// folder and label rules, the chat's narrowing and `secret`. The chat is known by each id the screen or the record has
-    /// for it; the first note by id decides when there are several. `None`: nothing stands in the way (also without a vault).
-    pub(super) fn note_blocking(&self, chats: &[&str], engine: EngineId) -> Option<String> {
-        let notes = self.notes_from.as_ref()?;
-        let access = notes.access();
-        let seen: Vec<_> = chats.iter().map(|c| self.memo.seen(c)).collect();
-        let sent: std::collections::BTreeSet<String> = seen.iter().flat_map(|s| s.sent.keys().cloned()).collect();
-        let refuses = |id: &String| access.engines.iter().any(|(k, e)| k == id && !e.iter().any(|x| x == engine.as_str()));
-        let hidden = |ids: &std::collections::BTreeSet<String>| {
-            let bot = Bot { agent: AGENT, engine: engine.as_str(), chat: chats.first().copied().unwrap_or("") };
-            // the chat's narrowing is by the id the screen knows, the first one
-            notes.vault().first_hidden(&access, &bot, ids)
-        };
-        // fail closed: when the memo cannot say what this chat was sent (after a restart, or past MAX_CHATS), a note that
-        // `engine` may not see could be among it, so any such note stands in the way (the first by id, to be stable)
-        let id = hidden(&sent).or_else(|| {
-            let known = seen.iter().any(|s| s.complete);
-            (!known).then(|| access.engines.keys().filter(|id| refuses(id)).min().cloned()).flatten()
-        })?;
-        // the owner's own screen names it; a note that is gone is still a reason (the engine list outlived it)
-        Some(notes.title(&id).unwrap_or_else(|| "a note that was deleted".to_owned()))
+    /// The command rechecks this after reserving the turn. Memory is just
+    /// a revision cache for avoiding repeat sends, not proof of visibility.
+    pub(super) fn check_handoff_notes(&self, chat: &str, row: &crate::store::Entry, engine: EngineId) -> Result<(), ErrorPayload> {
+        let sent = row.note_ids().ok_or_else(unknown_history)?;
+        if sent.is_empty() { return Ok(()); }
+        let notes = self.notes_from.as_ref().ok_or_else(unknown_history)?;
+        let bot = Bot { agent: AGENT, engine: engine.as_str(), chat };
+        if let Some(id) = notes.vault().first_hidden(&notes.access(), &bot, &sent) {
+            let title = notes.title(&id).unwrap_or_else(|| "a note that was deleted".to_owned());
+            return Err(ErrorPayload { note: Some(title), ..claude::error("engine_not_allowed", "Claude may not see a note this chat used") });
+        }
+        Ok(())
     }
 
     /// Forgets what a deleted chat was sent
     pub(super) fn forget_notes(&self, chat: &str) {
         self.memo.forget(chat);
     }
+}
+
+pub(super) fn unknown_history() -> ErrorPayload {
+    claude::error("note_history_unknown", "Cannot verify which notes this chat received")
 }

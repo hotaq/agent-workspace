@@ -136,9 +136,6 @@ fn rank(docs: &[&Arc<Entry>], query: &[u64]) -> Vec<(usize, f64)> {
 pub struct Seen {
     pub sent: HashMap<String, String>,
     pub bytes: usize,
-    /// Every turn of the chat went through this memo (a chat made in this run), so `sent` is all it was ever sent. A chat
-    /// opened from the list, or one the memo let go (MAX_CHATS), is not: `sent` may miss notes.
-    pub complete: bool,
 }
 
 /// A block to hand to a bot, and what to remember once it has really been handed over
@@ -158,13 +155,6 @@ pub struct Memo {
 impl Memo {
     pub fn seen(&self, chat: &str) -> Seen {
         self.chats.lock().unwrap_or_else(|e| e.into_inner()).get(chat).cloned().unwrap_or_default()
-    }
-
-    /// A new chat of this run: from its first turn on, what it was sent is all here
-    pub fn track(&self, chat: &str) {
-        let mut chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
-        Self::room(&mut chats, chat);
-        chats.entry(chat.to_owned()).or_default().complete = true;
     }
 
     fn room(chats: &mut HashMap<String, Seen>, chat: &str) {
@@ -191,7 +181,7 @@ impl Memo {
 /// `text` made safe to show inside the block (M1): invisible and control characters dropped (a body keeps its line
 /// breaks, a name becomes one line), every angle bracket, ASCII or look-alike, turned into `‹` or `›`, so nothing in a
 /// note can write a tag; with `lines` each line starts with `> `, so none can start a heading or a code fence.
-fn quote(text: &str, lines: bool) -> String {
+pub(crate) fn quote(text: &str, lines: bool) -> String {
     let mut out = String::with_capacity(text.len() + 16);
     let mut start = lines;
     for c in text.chars() {

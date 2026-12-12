@@ -3,7 +3,7 @@
 //! One file, `<app data>/chat-index/chats.json` (a private folder, 0700, and a private file, 0600), says for every chat
 //! the app knows: the chat's id on the screen, its engine (`codex` or `claude`), the engine's own session id
 //! ([`Entry::native`]), for a folder chat its folder, whether it is archived, and an optional user-set title for
-//! engines without native rename (Claude). It holds **no message text and no time**: those stay with the engine.
+//! engines without native rename (Claude), and the ids of notes reserved for delivery. It holds **no message text and no time**: those stay with the engine.
 //!
 //! - A Codex chat's id on the screen is its Codex thread id (`chat == native`), so nothing the screen knows changes.
 //! - Who is the app's: a folder chat is the app's only if it is here (rule 2). A text chat is the app's if it is here, or
@@ -25,7 +25,7 @@
 use crate::codex::{valid_id, CodexError};
 use crate::engine::EngineId;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 pub(crate) mod transcript;
@@ -65,9 +65,37 @@ pub struct Entry {
     /// S18 L4: the sessions after the first, oldest first (`engine` and `native` above are the first one). Empty for a
     /// chat that never changed engine, and for every row an older app wrote.
     pub later: Vec<Segment>,
+    /// Absent on legacy and rediscovered chats. Preserve a malformed record verbatim,
+    /// but never trust it. Verify only when adding notes or checking a handoff.
+    pub(crate) sent_notes: Option<Value>,
 }
 
 impl Entry {
+    /// Only at creation, never when Codex lists or resumes an existing thread.
+    pub(crate) fn tracked(mut self) -> Self {
+        self.sent_notes = Some(self.note_record(&BTreeSet::new()));
+        self
+    }
+
+    // Bind the checksum to this chat. A missing id or a record copied from another
+    // row must not silently turn into permission to send the history.
+    fn note_record(&self, ids: &BTreeSet<String>) -> Value {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(self.chat.as_bytes());
+        for id in ids { hash.update(id.as_bytes()); }
+        let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        json!({ "ids": ids, "sha256": digest })
+    }
+
+    pub(crate) fn note_ids(&self) -> Option<BTreeSet<String>> {
+        let record = self.sent_notes.as_ref()?;
+        let ids = record["ids"].as_array()?.iter()
+            .map(|v| v.as_str().filter(|id| crate::vault::is_id(id)).map(str::to_owned))
+            .collect::<Option<BTreeSet<_>>>()?;
+        (self.note_record(&ids) == *record).then_some(ids)
+    }
+
     /// Every session the chat has had, the first one first. A delete takes all of them.
     pub fn segments(&self) -> impl Iterator<Item = (EngineId, &str)> {
         std::iter::once((self.engine, self.native.as_str())).chain(self.later.iter().map(|s| (s.engine, s.native.as_str())))
@@ -80,7 +108,7 @@ impl Entry {
 
     /// A Codex text chat
     pub fn codex_text(thread: &str) -> Self {
-        Self { chat: thread.to_owned(), engine: EngineId::Codex, native: thread.to_owned(), folder: None, archived: false, title: None, later: vec![] }
+        Self { chat: thread.to_owned(), engine: EngineId::Codex, native: thread.to_owned(), folder: None, archived: false, title: None, later: vec![], sent_notes: None }
     }
 
     /// A Codex folder chat
@@ -90,7 +118,7 @@ impl Entry {
 
     /// A Claude text chat
     pub fn claude_text(session: &str) -> Self {
-        Self { chat: session.to_owned(), engine: EngineId::Claude, native: session.to_owned(), folder: None, archived: false, title: None, later: vec![] }
+        Self { chat: session.to_owned(), engine: EngineId::Claude, native: session.to_owned(), folder: None, archived: false, title: None, later: vec![], sent_notes: None }
     }
 
     /// A Claude read-only folder chat (`folder` is a real path)
@@ -128,6 +156,9 @@ impl Entry {
         if let Some(title) = &self.title {
             v["title"] = json!(title);
         }
+        if let Some(record) = &self.sent_notes {
+            v["sentNotes"] = record.clone();
+        }
         if !self.later.is_empty() {
             v["later"] = json!(self.later.iter().map(|s| json!({ "engine": s.engine.as_str(), "native": s.native })).collect::<Vec<_>>());
         }
@@ -136,7 +167,7 @@ impl Entry {
 
     /// An entry exactly as the app writes it, or `None`
     fn read(v: &Value) -> Option<Self> {
-        let known = ["chat", "engine", "native", "folder", "archived", "title", "later"];
+        let known = ["chat", "engine", "native", "folder", "archived", "title", "later", "sentNotes"];
         if !v.as_object()?.keys().all(|k| known.contains(&k.as_str())) {
             return None; // a field this version does not know would be lost on the next write
         }
@@ -168,7 +199,7 @@ impl Entry {
                 })
                 .collect::<Option<Vec<_>>>()?,
         };
-        let entry = Self { chat, engine, native, folder, archived, title, later };
+        let entry = Self { chat, engine, native, folder, archived, title, later, sent_notes: v.get("sentNotes").cloned() };
         // the app writes `later` only when it has a session in it, and only ones that are valid
         if v.get("later").is_some() && (entry.later.is_empty() || !entry.valid()) {
             return None;
@@ -505,6 +536,25 @@ impl ChatIndex {
         }
         self.trust_again([chat]);
         Ok(())
+    }
+
+    /// Reserve ids before handing notes to a process. A crash or ambiguous transport
+    /// failure can overcount, never undercount. Unknown histories must stay unknown.
+    pub(crate) fn remember_notes(&self, chat: &str, ids: &[String]) -> Result<(), CodexError> {
+        if ids.is_empty() { return Ok(()); }
+        if !ids.iter().all(|id| crate::vault::is_id(id)) {
+            return Err(CodexError::Protocol("invalid note id"));
+        }
+        // Never evict a chat to make room for note ids. A failed write prevents delivery.
+        let lock = self.lock()?;
+        let mut all = self.read(&lock)?;
+        let Some(row) = all.iter_mut().find(|e| e.chat == chat) else { return Ok(()) };
+        let Some(mut sent) = row.note_ids() else { return Ok(()) };
+        let count = sent.len();
+        sent.extend(ids.iter().cloned());
+        if sent.len() == count { return Ok(()); }
+        row.sent_notes = Some(row.note_record(&sent));
+        self.commit(&lock, &self.stage(&lock, &all)?)
     }
 
     /// S18 L4: the chat changed engine. Adds `seg` as its newest session if `from` is still the one it is in (so two

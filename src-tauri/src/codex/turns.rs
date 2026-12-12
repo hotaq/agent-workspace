@@ -311,6 +311,7 @@ pub const HANDOFF_CLOSE: &str = "</thoth_handoff>\n";
 /// S18 L2: text for the model to have as background before this turn's message (the owner's notes the chat may use),
 /// and what to run once Codex has taken it (so the chat only remembers what was really sent)
 pub struct NotesBlock {
+    pub ids: Vec<String>,
     pub text: String,
     pub taken: Box<dyn FnOnce() + Send>,
 }

@@ -446,11 +446,6 @@ impl Chats {
         if entry.folder.is_some() {
             return Err(in_chat(error("claude_text_only", "A folder chat keeps its engine")));
         }
-        let row = self.index.get(&thread).map_err(|e| in_chat(ErrorPayload::from(&e)))?.filter(|r| r.folder.is_none() && !r.archived && r.active() == (EngineId::Codex, thread.as_str()));
-        let row = row.ok_or_else(|| in_chat(ErrorPayload::from(&CodexError::NotOurs)))?;
-        if row.later.len() + 1 >= crate::store::MAX_SEGMENTS {
-            return Err(in_chat(error("switch_limit", "This chat has changed engine too many times")));
-        }
         if self.claude_status() != ClaudeStatus::Ready {
             return Err(in_chat(error("claude_not_ready", "Set up and sign in to Claude first")));
         }
@@ -461,9 +456,14 @@ impl Chats {
                 e => ErrorPayload::from(&e),
             })
         })?;
-        if let Some(note) = self.note_blocking(&[&key, &row.chat], EngineId::Claude) {
-            return Err(in_chat(ErrorPayload { note: Some(note), ..error("engine_not_allowed", "Claude may not see a note this chat used") }));
+        let row = self.index.get(&thread).map_err(|_| in_chat(notes::unknown_history()))?.ok_or_else(|| in_chat(notes::unknown_history()))?;
+        if row.folder.is_some() || row.archived || row.active() != (EngineId::Codex, thread.as_str()) {
+            return Err(in_chat(ErrorPayload::from(&CodexError::NotOurs)));
         }
+        if row.later.len() + 1 >= crate::store::MAX_SEGMENTS {
+            return Err(in_chat(error("switch_limit", "This chat has changed engine too many times")));
+        }
+        self.check_handoff_notes(&key, &row, EngineId::Claude).map_err(in_chat)?;
         // what Claude is handed with the first message; a chat whose talk cannot be told does not move (the divider says it did)
         let block = handoff::build(&self.said(&row.chat, &thread, since)).ok_or_else(|| in_chat(error("handoff_failed", "The talk so far could not be collected for Claude")))?;
         let engine = self.claude_engine(since).map_err(|e| in_chat(ErrorPayload::from(&e)))?;
@@ -511,8 +511,10 @@ impl Chats {
             return no("empty");
         }
         let thread = entry.thread.lock().unwrap().clone();
-        if let Some(note) = self.note_blocking(&[&key, &thread], EngineId::Claude) {
-            return SwitchOptions { note: Some(note), ..no("note") };
+        let Some(row) = self.index.get(&thread).ok().flatten() else { return no("note_history_unknown") };
+        if let Err(e) = self.check_handoff_notes(&key, &row, EngineId::Claude) {
+            let why = if e.note.is_some() { "note" } else { "note_history_unknown" };
+            return SwitchOptions { note: e.note, ..no(why) };
         }
         SwitchOptions { claude: true, why: None, note: None, busy: entry.turn.phase() != codex::Phase::Idle }
     }
@@ -740,7 +742,7 @@ impl Chats {
                 }
                 Ok(())
             };
-            let before_send = || -> Result<(), CodexError> {
+            let before_send = |ids: &[String]| -> Result<(), CodexError> {
                 if self.epoch() != since {
                     return Err(CodexError::Closed);
                 }
@@ -753,13 +755,13 @@ impl Chats {
                         Some(row) => self.index.add_segment(chat, row.active(), crate::store::Segment { engine: EngineId::Claude, native: session.id().to_owned() })?,
                         None => self.index.put(match session.folder() {
                             Some(folder) => crate::store::Entry::claude_folder(chat, folder),
-                            None => crate::store::Entry::claude_text(chat),
+                            None => crate::store::Entry::claude_text(chat).tracked(),
                         })?,
                     }
                     entry.turn.mark_saved();
                     session.mark_saved();
                 }
-                Ok(())
+                self.index.remember_notes(chat, ids)
             };
             let cards = entry.approvals().zip(self.workspace.as_ref());
             let none = HashMap::new();

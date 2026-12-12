@@ -73,6 +73,11 @@ impl Entry {
         std::iter::once((self.engine, self.native.as_str())).chain(self.later.iter().map(|s| (s.engine, s.native.as_str())))
     }
 
+    /// The session the chat is in now: the last one (a chat that never changed engine is in its first)
+    pub fn active(&self) -> (EngineId, &str) {
+        self.segments().last().expect("a chat has its first session")
+    }
+
     /// A Codex text chat
     pub fn codex_text(thread: &str) -> Self {
         Self { chat: thread.to_owned(), engine: EngineId::Codex, native: thread.to_owned(), folder: None, archived: false, title: None, later: vec![] }
@@ -181,6 +186,12 @@ pub fn valid_title(title: &str) -> bool {
 }
 
 /// A native session id: short, and plain enough to be a file or JSON-RPC value
+/// No session (an engine's id) belongs to two chats, or twice to one
+fn sessions_apart(entries: &[Entry]) -> bool {
+    let mut seen = HashSet::new();
+    entries.iter().flat_map(Entry::segments).all(|(e, n)| seen.insert((e.as_str(), n)))
+}
+
 fn native_ok(n: &str) -> bool {
     !n.is_empty() && n.len() <= 128 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
 }
@@ -302,7 +313,7 @@ impl ChatIndex {
         // file is written next); one chat once
         let entries = chats.iter().map(Entry::read).collect::<Option<Vec<_>>>().ok_or_else(|| self.unsafe_file())?;
         let mut seen = HashSet::new();
-        if entries.len() > MAX_ENTRIES || !entries.iter().all(|e| seen.insert(e.chat.clone())) {
+        if entries.len() > MAX_ENTRIES || !entries.iter().all(|e| seen.insert(e.chat.clone())) || !sessions_apart(&entries) {
             return Err(self.unsafe_file());
         }
         Ok(entries)
@@ -480,11 +491,16 @@ impl ChatIndex {
             return Err(CodexError::Protocol("a chat that cannot be kept in the index"));
         }
         let chat = entry.chat.clone();
+        let mut clash = false;
         self.edit(|all| {
             all.retain(|e| e.chat != entry.chat);
             all.push(entry);
-            true
+            clash = !sessions_apart(all);
+            !clash
         })?;
+        if clash {
+            return Err(CodexError::Protocol("a session that another chat has")); // nothing was written
+        }
         self.trust_again([chat]);
         Ok(())
     }
@@ -498,7 +514,10 @@ impl ChatIndex {
         self.edit(|all| {
             let mut changed = false;
             for s in seen {
+                // a session a chat that changed engine has is not a chat of its own
+                let owned = all.iter().any(|e| e.segments().any(|(en, n)| en == s.engine && n == s.native));
                 match all.iter_mut().find(|e| e.chat == s.chat) {
+                    None if owned => {}
                     None => {
                         all.push(s.clone());
                         changed = true;

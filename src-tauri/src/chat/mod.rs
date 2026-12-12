@@ -314,6 +314,13 @@ impl Chats {
         }
     }
 
+    /// The transcript a Codex turn belongs to: the chat's own id when its thread is a later session of it (S18 L4), else
+    /// the thread's
+    pub(super) fn transcript_key(&self, chat: &str, thread: &str) -> String {
+        let later = self.index.get(chat).ok().flatten().is_some_and(|e| e.later.iter().any(|s| s.native == thread));
+        if later { chat.to_owned() } else { thread.to_owned() }
+    }
+
     /// S18 L0b: forgets a deleted chat's transcript (best effort, like [`Chats::record_turn`]: the chat is gone either way)
     pub(super) fn forget_transcript(&self, chat: &str) {
         let mut gone = self.gone.lock().unwrap_or_else(|e| e.into_inner());

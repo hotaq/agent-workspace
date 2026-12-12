@@ -173,7 +173,7 @@ impl Chats {
                 .get(chat)
                 .ok()
                 .flatten()
-                .is_some_and(|e| e.engine == EngineId::Claude)
+                .is_some_and(|e| e.active().0 == EngineId::Claude)
     }
 
     /// Reads summaries of saved Claude chats matching `archived` (skipped if unreadable/missing), preferring any custom index title.
@@ -463,14 +463,16 @@ impl Chats {
             }
         }
         let indexed = self.index.get(chat).map_err(in_chat)?;
-        let Some(indexed) = indexed.filter(|e| e.engine == EngineId::Claude && !e.archived) else {
+        let Some(indexed) = indexed.filter(|e| e.active().0 == EngineId::Claude && !e.archived) else {
             return Err(in_chat(CodexError::NotOurs));
         };
+        // S18 L4: the session it is in now (the chat's own id, unless it changed engine)
+        let native = indexed.active().1.to_owned();
         let folder = indexed.folder;
         if let Some(folder) = &folder {
             self.claude_folder_still(folder).map_err(in_chat)?;
         }
-        let saved = storage::read_session_for(self.claude_data(), ACCOUNT, folder.as_deref(), chat).map_err(|e| match e {
+        let saved = storage::read_session_for(self.claude_data(), ACCOUNT, folder.as_deref(), &native).map_err(|e| match e {
             CodexError::Protocol("unsupported Claude model") => {
                 error("bad_model", "Unsupported Claude model").in_chat(chat)
             }
@@ -491,7 +493,7 @@ impl Chats {
                 let turn = Arc::new(Turns::default());
                 turn.mark_saved();
                 let session = engine
-                    .open_lazy_session(chat, &saved.model, folder.as_deref(), turn.clone())
+                    .open_lazy_session(&native, &saved.model, folder.as_deref(), turn.clone())
                     .map_err(in_chat)?;
                 let entry = match &folder {
                     Some(_) => Entry::new_claude_folder(chat, session, turn, self.claude_approvals_for(chat, emit)),
@@ -601,13 +603,13 @@ impl Chats {
                     return Err(CodexError::NotSignedIn);
                 }
                 if resume {
-                    if !codex::valid_id(chat) || !protocol::is_allowed_model(session.model()) {
+                    if !codex::valid_id(session.id()) || !protocol::is_allowed_model(session.model()) {
                         return Err(CodexError::NotOurs);
                     }
                     let owned = self
                         .index
                         .get(chat)?
-                        .is_some_and(|e| e.engine == EngineId::Claude && e.folder.as_deref() == session.folder() && !e.archived);
+                        .is_some_and(|e| e.active() == (EngineId::Claude, session.id()) && e.folder.as_deref() == session.folder() && !e.archived);
                     if !owned {
                         return Err(CodexError::NotOurs);
                     }
@@ -702,6 +704,24 @@ impl Chats {
         Ok(())
     }
 
+    /// S18 L4: the sessions a chat had after it changed engine go with it: a Claude one is its file, a Codex one its
+    /// thread. Codex deletes an archived thread as readily as an active one and a delete cannot be taken back, so only a
+    /// thread its list of the app's active chats has is deleted (one not there is already gone).
+    pub(super) fn delete_later_sessions(&self, row: &crate::store::Entry, since: u64) -> Result<(), CodexError> {
+        for (engine, native) in row.segments().skip(1) {
+            if engine == EngineId::Claude {
+                storage::delete_session_for(self.claude_data(), ACCOUNT, row.folder.as_deref(), native)?;
+            } else {
+                let hub = self.hub(since)?;
+                if hub.lists(&codex::app_folder(&self.folder)?, native, false, Instant::now() + DEFAULT_TIMEOUT)? {
+                    hub.request("thread/delete", json!({ "threadId": native }))?;
+                    hub.forget(native);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Handles rename, archive, unarchive, and delete for a Claude chat under `open_lock` without needing login or a running process.
     pub(super) fn manage_claude(
         &self,
@@ -709,6 +729,7 @@ impl Chats {
         entry: Option<Arc<Entry>>,
         indexed: Option<crate::store::Entry>,
         action: ChatCommand,
+        since: u64,
     ) -> Result<(), CodexError> {
         let expect_archived = action.archived();
         let Some(indexed) = indexed.filter(|e| e.engine == EngineId::Claude && e.archived == expect_archived) else {
@@ -742,10 +763,7 @@ impl Chats {
                 // Delete only this chat's session file(s) (a folder chat's are in its folder's directory); refuse to drop
                 // the index if unlink fails, so the folder stays held until they are gone.
                 storage::delete_session_for(self.claude_data(), ACCOUNT, indexed.folder.as_deref(), key)?;
-                // S18 L4: and the Claude sessions the chat had after it changed engine (a Codex one goes with a Codex delete)
-                for (_, native) in indexed.segments().skip(1).filter(|(e, _)| *e == EngineId::Claude) {
-                    storage::delete_session_for(self.claude_data(), ACCOUNT, indexed.folder.as_deref(), native)?;
-                }
+                self.delete_later_sessions(&indexed, since)?; // S18 L4: and the sessions it had after it changed engine
                 self.index.remove(key)?;
                 self.forget_transcript(key);
                 retire_entry();

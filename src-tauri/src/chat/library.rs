@@ -296,14 +296,14 @@ impl Chats {
             return Err(CodexError::Closed);
         }
         let entry = self.entry(&key);
-        let indexed_claude = self
-            .index
-            .get(&key)
-            .ok()
-            .flatten()
-            .filter(|e| e.engine == EngineId::Claude);
-        if entry.as_ref().is_some_and(|e| e.engine == EngineId::Claude) || indexed_claude.is_some() {
-            return self.manage_claude(&key, entry, indexed_claude, action);
+        let indexed = self.index.get(&key).ok().flatten();
+        // S18 L4: the engine a chat began in owns it (list, archive, rename, delete), whichever engine it is in now
+        let home_claude = match &indexed {
+            Some(row) => row.engine == EngineId::Claude,
+            None => entry.as_ref().is_some_and(|e| e.engine == EngineId::Claude),
+        };
+        if home_claude {
+            return self.manage_claude(&key, entry, indexed.filter(|e| e.engine == EngineId::Claude), action, since);
         }
         let change = entry.as_ref().map(|e| e.turn.change()).transpose()?;
         if entry.as_ref().is_some_and(|e| *e.thread.lock().unwrap() != thread) {
@@ -365,13 +365,15 @@ impl Chats {
             request(method, params).map(drop)
         };
         let text_chat = location.is_none(); // not a folder chat: its place in the index follows Codex's answer
-        let result = match (record, location, &action) {
+        let mut result = match (record, location, &action) {
             (Some(record), Some(_), ChatCommand::Archive) => record.change_after(&thread, Some(true), mutate),
             (Some(record), Some(_), ChatCommand::Unarchive) => record.change_after(&thread, Some(false), mutate),
             (Some(record), Some(_), ChatCommand::Delete { .. }) => record.change_after(&thread, None, mutate),
             _ => mutate(),
         };
-        let mut result = result;
+        if text_chat && result.is_ok() && matches!(action, ChatCommand::Delete { .. }) && let Some(row) = &indexed {
+            result = self.delete_later_sessions(row, since); // S18 L4
+        }
         if text_chat && result.is_ok() {
             // the index follows what Codex now says. If it cannot be updated, its entry is not believed again until an
             // update of it works (it would answer "ours" and "active" from before this change)
@@ -398,6 +400,9 @@ impl Chats {
                 if let Some(change) = &change { change.retire(); }
                 if let Some(hub) = &hub { hub.forget(&thread); }
                 let gone = self.chats.lock().unwrap().remove(&key);
+                if let Some(claude) = gone.as_ref().and_then(|g| g.claude.as_ref()) {
+                    claude.close(); // S18 L4: a Codex chat that changed engine may be in a Claude session
+                }
                 match (&action, &gone) {
                     // under Codex's own thread id: the screen's id may be one of a chat that a new thread stands in for
                     (ChatCommand::Archive, Some(gone)) => self.park_pick(&thread, gone),
@@ -427,6 +432,14 @@ impl Chats {
         result
     }
 
+    /// The Codex thread a saved chat is in now: its own id, unless it began in another engine and changed back (S18 L4)
+    fn codex_native(&self, key: &str) -> String {
+        match self.index.get(key).ok().flatten() {
+            Some(row) if row.active().0 == EngineId::Codex => row.active().1.to_owned(),
+            _ => key.to_owned(),
+        }
+    }
+
     pub(super) fn list(&self, cursor: Option<&str>, since: u64) -> Result<ChatPage, ErrorPayload> {
         self.list_filtered(cursor, since, false)
     }
@@ -438,6 +451,11 @@ impl Chats {
         } else {
             hub.list(cursor, DEFAULT_TIMEOUT)
         }.map_err(|e| ErrorPayload::from(&e))?;
+        // S18 L4: a thread that is a later session of a chat that began in another engine is that chat, not one of its own
+        if let Ok(rows) = self.index.all() {
+            let later: HashSet<&str> = rows.iter().flat_map(|e| e.later.iter()).filter(|s| s.engine == EngineId::Codex).map(|s| s.native.as_str()).collect();
+            list.retain(|c| !later.contains(c.chat.as_str()));
+        }
         // a chat that stands in for another (see `Entry`) shows under the id the screen knows
         let stand_ins: HashMap<String, String> = self
             .chats
@@ -479,7 +497,7 @@ impl Chats {
         }
         let loaded = |entry: &Entry| Opened { chat: key.clone(), loaded: true, turns: vec![], last_turn: entry.turns.load(Ordering::SeqCst), folder: None, engine: None, model: None };
         let open_in = |entry: &Entry| entry.live_since(since).map_err(|e| ErrorPayload::from(&e).in_chat(&key)).map(|c| c.is_some());
-        let thread = self.entry(&key).map_or_else(|| key.clone(), |e| e.thread.lock().unwrap().clone());
+        let thread = self.entry(&key).map_or_else(|| self.codex_native(&key), |e| e.thread.lock().unwrap().clone());
         let lock = self.open_lock(&thread);
         let _one = lock.lock().unwrap();
         if let Some(entry) = self.entry(&key)

@@ -363,6 +363,50 @@ fn deleting_a_claude_chat_deletes_every_claude_session_it_had() {
 }
 
 #[test]
+fn a_codex_chat_that_changed_to_claude_opens_and_resumes_the_claude_session_and_a_delete_takes_both() {
+    let data = new_data_dir("codex-home");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let home = crate::testkit::hub_seed_id(0);
+    chats.list(None, since).unwrap(); // the hub puts its chats in the index
+    // the chat began in Codex and is now in a Claude session (an engine change makes the row; this one is written by hand)
+    let session = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &session, "what the Claude session said").unwrap();
+    chats.index.remove(&session).unwrap();
+    let mut row = chats.index.get(&home).unwrap().unwrap();
+    row.later.push(crate::store::Segment { engine: EngineId::Claude, native: session.clone() });
+    chats.index.put(row).unwrap();
+    // a session of the chat is not a chat of its own, not even when its engine says it has it
+    assert!(chats.index.observe(&[crate::store::Entry::claude_text(&session)]).is_ok());
+    assert_eq!(chats.index.all().unwrap().len(), 1);
+    chats.close();
+
+    // after a restart the chat opens in the session it is in now, under the id the screen knows, and a send resumes that session
+    let log2 = Arc::new(SpawnLog::default());
+    let chats2 = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log2);
+    let since2 = chats2.epoch();
+    assert!(chats2.is_claude_chat(&home));
+    let opened = chats2.open(&home, since2).unwrap();
+    assert_eq!((opened.chat.as_str(), opened.engine), (home.as_str(), Some(EngineId::Claude)));
+    assert_eq!(opened.turns[0].items[0].text, "what the Claude session said");
+    let answer = send_claude_sync(&chats2, &home, "What word?").unwrap();
+    assert_eq!(answer.text, "resumed:What word?");
+    assert_eq!(log2.last(), Some((session.clone(), "claude-haiku-5-5".into(), true)));
+    assert_eq!(chats2.transcripts.read(&home).unwrap().len(), 2, "kept under the chat's own id");
+
+    // a delete takes the Codex thread and the Claude session, and the row
+    let file = storage::test_session_path(&data, "default", &session);
+    assert!(file.exists());
+    chats2.manage(&home, since2, ChatCommand::Delete { archived: false }).unwrap();
+    assert!(!file.exists() && chats2.index.get(&home).unwrap().is_none());
+    assert!(fake.methods().iter().any(|m| m == "thread/delete"));
+    chats2.close();
+}
+
+#[test]
 fn a_claude_turn_is_kept_in_the_transcript_masked_and_delete_removes_it() {
     use crate::store::transcript_context::Role as R;
     let data = new_data_dir("transcript");

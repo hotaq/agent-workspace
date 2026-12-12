@@ -607,7 +607,8 @@ mod tests {
         for pattern in [format!("{a}/**/*.jsonl"), format!("{a}/projects/*"), "../Library/Application Support/app/acct/**".to_owned(), "sub/../../Library/**".to_owned()] {
             assert_eq!(judge.verdict("Glob", &serde_json::json!({ "pattern": pattern })), protected, "Glob {pattern}");
         }
-        // a glob inside the folder, and a search of it, never name the account at all (ripgrep does not follow links)
+        // a glob with no path (or none that names a place) is not judged by a folder at all: it is simply not allowed without an
+        // approval. This checks only that refusal, not what the CLI's own search would follow through a link
         for pattern in ["acct_link/**/*.jsonl", "**/*.jsonl", "chain/*"] {
             assert!(matches!(judge.verdict("Glob", &serde_json::json!({ "pattern": pattern })), Verdict::Deny(_)), "{pattern}");
         }

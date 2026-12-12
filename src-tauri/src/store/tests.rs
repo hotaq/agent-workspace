@@ -177,6 +177,35 @@ fn a_chat_that_changed_engine_keeps_its_later_sessions_an_old_row_is_one_session
 }
 
 #[test]
+fn a_session_belongs_to_one_chat_and_what_an_engine_lists_of_it_is_not_a_chat_of_its_own() {
+    let t = Tmp::new();
+    let i = t.index();
+    let seg = |engine, native: &str| Segment { engine, native: native.to_owned() };
+    let moved = Entry { later: vec![seg(EngineId::Codex, &id(5))], ..Entry::claude_text(&id(1)) };
+    assert_eq!(moved.active(), (EngineId::Codex, id(5).as_str()));
+    assert_eq!(Entry::codex_text(&id(2)).active(), (EngineId::Codex, id(2).as_str()));
+    i.put(moved.clone()).unwrap();
+    // Codex lists its thread: the thread is the chat's session, not a new chat
+    i.observe(&[Entry::codex_text(&id(5)), Entry::codex_text(&id(6))]).unwrap();
+    assert_eq!(chats(&i), [id(1), id(6)]);
+    // no other chat may have it, as its own chat or as a later session
+    assert!(i.put(Entry::codex_text(&id(5))).is_err());
+    assert!(i.put(Entry { later: vec![seg(EngineId::Codex, &id(5))], ..Entry::codex_text(&id(2)) }).is_err());
+    assert_eq!(chats(&i), [id(1), id(6)], "nothing was written");
+    // the same chat again (a change of its row) is fine
+    i.put(Entry { archived: true, ..moved }).unwrap();
+    // a file that has one session twice is refused whole
+    let file = t.file();
+    let doc = format!(
+        r#"{{"version": 1, "chats": [{{"chat": "{0}", "engine": "claude", "native": "s-1", "later": [{{"engine": "codex", "native": "{2}"}}]}}, {{"chat": "{1}", "engine": "codex", "native": "{1}"}}]}}"#,
+        id(1), id(2), id(2)
+    );
+    write_private(&file, &doc);
+    assert!(i.all().is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), doc, "left as it was");
+}
+
+#[test]
 fn the_index_folder_must_be_private() {
     let t = Tmp::new();
     let dir = t.0.join("chat-index");

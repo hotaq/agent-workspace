@@ -39,10 +39,12 @@ export async function archivedChats(api: Api): Promise<{ rows: ChatRow[]; partia
 type Mode = "menu" | "rename" | "confirm" | null;
 type Failure = { action: EditChat; reason: string };
 
-export function ManagedChatRow({ row, claude = false, archived, selected, busy, end, open, edit }: {
+export function ManagedChatRow({ row, claude = false, now = false, archived, selected, busy, end, open, edit }: {
   row: ChatRow;
   /** True for Claude chats (shown via the engine icon and label) */
   claude?: boolean;
+  /** S18 L4: the chat moved to Claude after it began on Codex: the row shows both logos */
+  now?: boolean;
   archived: boolean;
   selected: boolean;
   busy: boolean;
@@ -201,6 +203,7 @@ export function ManagedChatRow({ row, claude = false, archived, selected, busy, 
             }
           }}>
           <EngineIcon engine={claude ? "claude" : "codex"} name={claude ? T.engine.claude : T.engine.codex} />
+          {now && !claude && <EngineIcon engine="claude" name={T.engine.claude} />}
           <span className="title">{title}</span>{end}
         </button>
         <button type="button" ref={more} className="ib row-more" aria-label={words.more(title)} aria-haspopup="menu"

@@ -127,16 +127,71 @@ describe("providersFor", () => {
     });
   });
 
+  describe("S18 L4: a Codex chat with talk in it may move to Claude when Rust says so", () => {
+    const talk = (over: Partial<ProvidersInput> = {}) => base({ turns: 2, ...over });
+    it("until Rust has answered it stays locked as started", () => {
+      expect(providersFor(talk()).lock).toEqual({ why: "started", provider: "claude", note: null });
+      expect(providersFor(talk({ switchInfo: null })).switching).toBeNull();
+    });
+    it("claude: true opens Claude, and picking a model moves the chat (not a new chat)", () => {
+      const onSwitchClaude = vi.fn();
+      const onChooseClaude = vi.fn();
+      const p = providersFor(talk({ switchInfo: { claude: true, busy: false }, onSwitchClaude, onChooseClaude }));
+      expect(p.lock).toBeNull();
+      expect(p.canSwitch).toBe(true);
+      expect(p.switching).toBe("now");
+      p.list[1]!.choose!("claude-haiku-5-5");
+      expect(onSwitchClaude).toHaveBeenCalledWith("claude-haiku-5-5", "Claude Haiku 5.5");
+      expect(onChooseClaude).not.toHaveBeenCalled();
+    });
+    it("while Codex answers the pick is still allowed and the menu says the move waits", () => {
+      const p = providersFor(talk({ phase: "working", switchInfo: { claude: false, why: "busy", busy: true } as never }));
+      expect(p.switching).toBeNull(); // not told it can move
+      const q = providersFor(talk({ phase: "working", switchInfo: { claude: true, busy: true } }));
+      expect(q.switching).toBe("wait");
+      expect(q.list[1]!.locked).toBe(false);
+    });
+    it("Claude not set up shows the setup (download or sign in) as for a new chat, not a lock", () => {
+      const p = providersFor(talk({ switchInfo: { claude: false, why: "claude_not_ready", busy: false }, claudeStatus: "signed_out" }));
+      expect(p.lock).toBeNull();
+      expect(p.list[1]!.setup?.kind).toBe("sign_in");
+    });
+    it("a folder chat says folder, before the tap", () => {
+      const p = providersFor(talk({ folder: true, switchInfo: { claude: false, why: "folder", busy: false } }));
+      expect(p.list[1]!.locked).toBe(true);
+      expect(p.lock).toEqual({ why: "folder", provider: "claude", note: null });
+      expect(p.switching).toBeNull();
+    });
+    it("a note only Codex may see names the note, before the tap", () => {
+      const p = providersFor(talk({ switchInfo: { claude: false, why: "note", note: "Roadmap", busy: false } }));
+      expect(p.list[1]!.locked).toBe(true);
+      expect(p.lock).toEqual({ why: "note", provider: "claude", note: "Roadmap" });
+    });
+    it("any other reason reads as started", () => {
+      expect(providersFor(talk({ switchInfo: { claude: false, why: "empty", busy: false } })).lock?.why).toBe("started");
+    });
+    it("a Claude chat and a saved chat still opening do not use it", () => {
+      expect(providersFor(talk({ claude: true, switchInfo: { claude: true, busy: false } })).switching).toBeNull();
+      expect(lockReason(talk({ opening: true, phase: "starting", switchInfo: { claude: true, busy: false } }), "claude")).toBe("started");
+      expect(lockReason(talk({ opening: true, switchInfo: { claude: true, busy: false } }), "claude")).toBeNull(); // a saved chat that has opened
+    });
+    it("the Codex entry asks Rust again when the menu opens", () => {
+      const onOpenCodex = vi.fn();
+      expect(providersFor(talk({ onOpenCodex })).list[0]!.onOpen).toBe(onOpenCodex);
+      expect(providersFor(talk({ claude: true, onOpenCodex })).list[0]!.onOpen).toBeUndefined();
+    });
+  });
+
   describe("a started chat is locked to its engine", () => {
     it("a Codex chat with turns: Claude locked, says started, cannot switch", () => {
       const p = providersFor(base({ turns: 2 }));
       expect(p.list[1]!.locked).toBe(true);
       expect(p.list[0]!.locked).toBe(false);
-      expect(p.lock).toEqual({ why: "started", provider: "claude" });
+      expect(p.lock).toEqual({ why: "started", provider: "claude", note: null });
       expect(p.canSwitch).toBe(false);
     });
     it("a saved chat opening is locked the same way", () => {
-      expect(providersFor(base({ opening: true })).lock).toEqual({ why: "started", provider: "claude" });
+      expect(providersFor(base({ opening: true })).lock).toEqual({ why: "started", provider: "claude", note: null });
     });
     it("an empty Claude chat: Codex is open (its mark moves the chat back), Claude is current and keeps its model", () => {
       const onChooseCodex = vi.fn();
@@ -177,7 +232,7 @@ describe("providersFor", () => {
       const p = providersFor(base({ claude: true, turns: 1, onChooseCodex: vi.fn() }));
       expect(p.list[0]!.locked).toBe(true);
       expect(p.list[0]!.switchTo).toBeNull();
-      expect(p.lock).toEqual({ why: "started", provider: "codex" });
+      expect(p.lock).toEqual({ why: "started", provider: "codex", note: null });
       expect(p.canSwitch).toBe(false);
     });
     it("a Codex chat never gets a way back to Codex", () => {

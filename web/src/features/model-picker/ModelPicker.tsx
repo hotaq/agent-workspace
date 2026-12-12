@@ -11,6 +11,16 @@ import { type ProviderId, type ProviderView, type Providers } from "./providers.
 import { ClaudeStateRow } from "../claude/ClaudeLook.tsx";
 import { Thinking } from "./Thinking.tsx";
 
+/** One line under the list: why this chat can't move to a provider (S18 L4: a folder, or a note only Codex may see) */
+function LockNote({ lock, provider }: { lock: NonNullable<Providers["lock"]>; provider: string }) {
+  const L = T.model.lock;
+  if (lock.why === "note") {
+    const [before, after] = L.note(provider);
+    return <p className="eng-note why">{before}<b>“{lock.note ?? "a note"}”</b>{after}</p>;
+  }
+  return <p className={lock.why === "folder" ? "eng-note why" : "eng-note"}>{lock.why === "folder" ? L.folder : L.started(provider)}</p>;
+}
+
 export function ModelPicker({ view, onChoose, onDone, providers }: {
   view: PickView;
   /** A model with its effort: Rust saves it per chat and sends it with the next message */
@@ -232,7 +242,8 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
       {pv.id === "codex"
         ? codexRows
         : <div className="pick-rows" onClick={(e) => { if ((e.target as Element).closest("button:not(:disabled)")) setOpen(false); }}>{otherRows(pv)}</div>}
-      {many && providers.lock && <p className="eng-note">{M.lock[providers.lock.why](nameOf(providers.lock.provider))}</p>}
+      {many && providers.lock && <LockNote lock={providers.lock} provider={nameOf(providers.lock.provider)} />}
+      {many && pv.id === "claude" && providers.switching !== null && <p className="eng-note">{providers.switching === "wait" ? M.switchWait : M.switchNow}</p>}
     </div>
   );
 

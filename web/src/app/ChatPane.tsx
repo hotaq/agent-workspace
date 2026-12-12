@@ -1,10 +1,10 @@
 // The chat screen (spec.md, direction "1 thread"). The state machine is in docs/stories/S4-chat-screen.md;
 // queue and steer while Codex answers (S7, option B) in docs/stories/S7-queue-steer.md.
 // Codex text is always rendered as React text, never as HTML.
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { T } from "../copy/strings.ts";
 import { DRAG, NO_DRAG } from "./titlebar.ts";
-import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
+import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, type SwitchOptions, type Switched, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
 import { ClaudeEmpty, ClosedCard, SignInCard, type SignInPhase } from "../features/claude/ClaudeLook.tsx";
 import { Mark } from "../ui/Brand.tsx";
 import { EngineIcon, ErrGlyph } from "../ui/icons.tsx";
@@ -45,7 +45,18 @@ export type Turn = {
   rustTurn?: number;
   /** S10: how it ended, for its steps (a step's end that comes later is closed the same way if it is not one) */
   end?: TurnEnd;
+  /** S18 L4: the engine that answered it, set once the chat has used two (missing: the engine the chat is on now) */
+  engine?: "codex" | "claude";
 };
+
+/** S18 L4: the divider the chat shows where it moved from one engine to the other */
+function EngineDivider({ engine }: { engine: "codex" | "claude" }) {
+  return (
+    <div className="sw-div" role="separator">
+      <span className="mid"><EngineIcon engine={engine} /><span>{T.switched.divider(engine === "claude" ? T.engine.claude : T.engine.codex)}</span></span>
+    </div>
+  );
+}
 
 /** S10: a turn that ended: steps still running end as they stand, and its waiting cards close (Rust declined them) */
 function wrapUp(t: Turn, how: TurnEnd, folder: string, done: Set<string>): Turn {
@@ -97,6 +108,8 @@ export type PaneHooks = {
   /** Whether it may go away now with nothing lost but its box text (kept by `onKeep`): idle, no queue, no steer
    *  waiting for its result, no text held to give back, and its last turn did not end in an error */
   onQuiet?: (quiet: boolean) => void;
+  /** S18 L4: this chat moved to Claude (the list shows both logos) */
+  onEngine?: (engine: "claude") => void;
   /** It could not be opened */
   onOpenError?: (kind: string) => void;
 };
@@ -138,6 +151,11 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const [claudeStartError, setClaudeStartError] = useState<ClaudeStartError>(null);
   /** Going back to Codex failed (the empty Claude chat stays): what to say */
   const [backError, setBackError] = useState<string | null>(null);
+  /** S18 L4: what Rust says about moving this Codex chat to Claude, and why a move failed (shown under the turns) */
+  const [switchInfo, setSwitchInfo] = useState<SwitchOptions | null>(null);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+  /** A move to Claude picked while Codex answers: it runs when the reply ends */
+  const switchWait = useRef<{ id: string; name: string } | null>(null);
   const [signIn, setSignInPhase] = useState<SignInPhase | null>(null);
   const claudeSetup = useRef<ClaudeSetupCommand | "canceling" | null>(null);
   const cancelClaudeSignIn = () => {
@@ -325,7 +343,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const flushQueue = () => {
     const q = queueRef.current;
     const last = ended.current;
-    if (q === null || !last?.done || phaseRef.current !== "ready") return;
+    if (q === null || !last?.done || phaseRef.current !== "ready" || switchWait.current !== null) return; // a move to Claude waits: the queue goes back in the box then
     if (inFlight(last.id)) return;
     const parts = queueParts.current;
     clearQueue();
@@ -364,8 +382,14 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     setNow(Date.now());
     api.invoke<Opened | null>("chat_start", retrySignIn ? { retrySignIn: true } : undefined).then(
       (opened) => {
-        if (opened && Array.isArray(opened.turns) && opened.turns.length > 0) {
-          const saved = fromHistory(opened.turns);
+        const earlier = Array.isArray(opened?.earlier) ? opened!.earlier : [];
+        if (opened && Array.isArray(opened.turns) && opened.turns.length + earlier.length > 0) {
+          // S18 L4: a chat that moved shows its earlier talk first, each turn marked with the engine that answered it
+          const saved = earlier.length === 0
+            ? fromHistory(opened.turns)
+            : [...earlier.map((e) => [e.engine, fromHistory(e.turns)] as const), [opened.engine ?? "codex", fromHistory(opened.turns)] as const]
+              .flatMap(([engine, part]) => part.map((t) => ({ ...t, engine })))
+              .map((t, i) => ({ ...t, id: i + 1 }));
           // the saved turns, unless this chat already shows turns (Codex was started again for it)
           setTurns((ts) => (ts.length > 0 ? ts : saved));
           nextId.current = Math.max(nextId.current, saved.length);
@@ -1155,6 +1179,67 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     }
   };
 
+  /** S18 L4: ask Rust whether this Codex chat can move to Claude (the menu shows the answer before the tap) */
+  const refreshSwitch = () => {
+    if (claude || !allowClaude || turnsRef.current.length === 0 || (phaseRef.current !== "ready" && phaseRef.current !== "working")) return;
+    void api.invoke<SwitchOptions>("chat_engine_options").then(
+      (o) => {
+        if (unmounted.current) return;
+        setSwitchInfo(o);
+        if (o.claude && claudeStatus === null) refreshClaude(); // the menu did not ask while Claude was shut: ask now that it is open
+      },
+      () => {},
+    );
+  };
+  /** S18 L4: this Codex chat takes Claude, once, from the model menu. Rust keeps the chat's id and lists; from the next
+   *  message on, Claude answers. While Codex still answers, the move waits for the reply to end. */
+  const runSwitch = async (id: string, name: string) => {
+    if (refoldingRef.current) return;
+    refoldingRef.current = true;
+    setRefolding(true);
+    setSwitchError(null);
+    try {
+      await api.invoke<Switched>("chat_engine_switch", { engine: "claude", model: id });
+      if (unmounted.current) return;
+      ++accountCheck.current;
+      setTurns((ts) => ts.map((t) => (t.engine ? t : { ...t, engine: "codex" as const })));
+      setClaudeModel(name);
+      setSwitchInfo(null);
+      hooksRef.current?.onEngine?.("claude");
+      requestAnimationFrame(() => box.current?.focus());
+    } catch (e) {
+      const err = e as ErrorPayload;
+      if (err?.kind === "engine_not_allowed") setSwitchInfo({ claude: false, why: "note", ...(err.note !== undefined && { note: err.note }), busy: false });
+      setSwitchError(err?.kind === "engine_not_allowed" && err.note ? T.switched.note(err.note) : err?.kind === "busy" ? T.switched.busy : err?.kind === "switch_limit" ? T.switched.limit : T.switched.failed);
+    } finally {
+      refoldingRef.current = false;
+      setRefolding(false);
+      // what was queued for Codex goes back in the box: Claude has no queue
+      if (queueRef.current !== null) {
+        const parts = queueParts.current;
+        clearQueue();
+        queueToBox(parts);
+      }
+    }
+  };
+  const switchToClaude = (id: string, name: string) => {
+    if (claude || switchWait.current !== null) return;
+    if (phaseRef.current === "working") switchWait.current = { id, name };
+    else if (phaseRef.current === "ready") void runSwitch(id, name);
+  };
+  useEffect(() => {
+    const w = switchWait.current;
+    if (w === null) return;
+    if (phase === "ready") {
+      switchWait.current = null;
+      void runSwitch(w.id, w.name);
+    } else if (phase === "start_error") switchWait.current = null;
+  }, [phase]); // eslint-disable-line react-hooks/exhaustive-deps -- reads the latest handlers through refs
+  // a Codex chat with talk in it asks Rust whether it can move to Claude when it is ready or ends a reply
+  useEffect(() => {
+    if (phase === "ready") refreshSwitch();
+  }, [phase, turns.length, allowClaude, claude]); // eslint-disable-line react-hooks/exhaustive-deps -- reads the latest handlers through refs
+
   /** Which engines this chat may use, and why not (providers.ts): the picker only draws it */
   const providers = providersFor({
     allowClaude,
@@ -1166,6 +1251,9 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     phase,
     claudeStatus,
     refolding,
+    switchInfo,
+    onSwitchClaude: switchToClaude,
+    onOpenCodex: refreshSwitch,
     names: { codex: T.engine.codex, claude: T.engine.claude },
     onChooseClaude: (id, name) => void chooseClaude(id, name),
     onChooseCodex: () => void chooseCodex(),
@@ -1251,6 +1339,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const startError = phase === "start_error" && (
     <ErrorBox kind={startKind} path={startPath} why={startWhy} canAct start opening={opening !== undefined} onAct={() => latest.current.start()} actionRef={startAction} />
   );
+  const engineOf = (t: Turn): "codex" | "claude" => t.engine ?? (claude ? "claude" : "codex");
   const blank = turns.length === 0 && pending === null;
   const shown: Turn[] = pending === null ? turns : [...turns, { id: -1, you: pending.text, segs: [], state: "waiting", sentAt: pending.at }];
   /** S10: a card waits in the running turn */
@@ -1302,11 +1391,16 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         ) : (
           <div className="col">
             {shown.map((t, i) => (
-              <TurnView key={t.id} claude={claude} turn={t} latest={i === shown.length - 1} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} folder={folderName} folderPath={folder} focusCard={focusCard} onAnswer={onAnswer}
+              <Fragment key={t.id}>
+              {i > 0 && engineOf(t) !== engineOf(shown[i - 1]!) && <EngineDivider engine={engineOf(t)} />}
+              <TurnView claude={engineOf(t) === "claude"} turn={t} latest={i === shown.length - 1} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} folder={folderName} folderPath={folder} focusCard={focusCard} onAnswer={onAnswer}
                 sug={top !== undefined && t.rustTurn === top.turn ? top : undefined} sugMore={top !== undefined && t.rustTurn === top.turn ? sugs.length - 1 : 0}
                 sugFocus={top !== undefined && t.rustTurn === top.turn && focusCard && follow}
                 sugLines={t.rustTurn === undefined ? NONE : linesOf.get(t.rustTurn) ?? NONE} onSaveSuggestion={onSaveSuggestion} onEndSuggestion={onEndSuggestion} />
+              </Fragment>
             ))}
+            {pending === null && turns.length > 0 && engineOf(turns.at(-1)!) !== (claude ? "claude" : "codex") && <EngineDivider engine={claude ? "claude" : "codex"} />}
+            {switchError !== null && <p role="alert">{switchError}</p>}
             {phase === "starting" && turns.length > 0 && <p className="after starting">{restartingText(now - startedAt)}</p>}
             {startError}
             {signIn && <SignInCard phase={signIn} onSignIn={() => void setupClaude("claude_sign_in")} onCancel={cancelClaudeSignIn} />}

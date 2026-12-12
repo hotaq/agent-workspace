@@ -664,6 +664,50 @@ describe("the engine groups in the menu (S16, #139)", () => {
     expect(tauri.count("claude_status")).toBe(0);
   });
 
+  describe("S18 L4: a chat with talk in it asks Rust whether it may move to Claude", () => {
+    async function talked(options: unknown) {
+      await withClaude();
+      await type("go");
+      await key(box(), "Enter");
+      await tauri.resolve("chat_send", "done");
+      await tauri.resolveAll("chat_engine_options", options);
+    }
+    test("a folder chat: the Claude mark is off, and the line says it stays on Codex, before any tap", async () => {
+      await talked({ claude: false, why: "folder", busy: false });
+      await click(picker());
+      expect(claudeMark()!.getAttribute("aria-disabled")).toBe("true");
+      await click(claudeMark());
+      expect($(".pick-menu .eng-note")!.textContent).toBe(T.model.lock.folder);
+    });
+    test("a note only Codex may see: the line names the note", async () => {
+      await talked({ claude: false, why: "note", note: "Roadmap", busy: false });
+      await click(picker());
+      expect(claudeMark()!.getAttribute("aria-disabled")).toBe("true");
+      await click(claudeMark());
+      const note = $(".pick-menu .eng-note")!;
+      expect(note.textContent).toBe(T.model.lock.note("Claude").join("“Roadmap”"));
+      expect(note.querySelector("b")!.textContent).toContain("Roadmap");
+    });
+    test("while Codex still answers: the mark is open and the line says the move waits for the reply", async () => {
+      await withClaude();
+      await type("go");
+      await key(box(), "Enter");
+      await click(picker());
+      await tauri.resolveAll("chat_engine_options", { claude: true, busy: true }); // the menu asked as it opened
+      await tauri.resolve("claude_status", "ready"); // and Claude's state, as it was shut before
+      await click(claudeMark());
+      expect($(".pick-menu .eng-note")!.textContent).toBe(T.model.switchWait);
+    });
+    test("when Rust says it can move: the Claude mark is open, with the line that it moves from the next message", async () => {
+      await talked({ claude: true, busy: false });
+      await click(picker());
+      expect(claudeMark()!.getAttribute("aria-disabled")).toBeNull();
+      await tauri.resolve("claude_status", "ready");
+      await click(claudeMark());
+      expect($(".pick-menu .eng-note")!.textContent).toBe(T.model.switchNow);
+    });
+  });
+
   test("reopening after viewing Claude starts on Codex with focus inside the menu", async () => {
     await withClaude();
     await click(picker());

@@ -158,6 +158,8 @@ export const T = {
     unavailable: "This chat is no longer available.",
     wait: "Codex didn’t answer.",
     recordUpdate: "Codex changed the chat, but the app couldn’t save the folder record.",
+    /** S18 L4: the chat is gone from the app, but a part of it was in neither of Codex's lists, so it can't be called deleted there */
+    notListed: "Deleted here. Codex didn’t list a part of this chat (moved to another folder or account?), so that part may still be in Codex.",
     couldNot: (action: string, why: string) => `Couldn’t ${action} it: ${why}`,
   },
 
@@ -209,7 +211,23 @@ export const T = {
     /** One line under the list: why this chat can't move to a provider */
     lock: {
       started: (provider: string) => `To use ${provider}, start a new chat.`,
+      /** S18 L4: a chat that works in a folder keeps its engine */
+      folder: "This chat works in a folder, so it stays on Codex. Folder chats can’t switch.",
+      /** S18 L4 (B11): a note it was sent that only Codex may see; the note's name sits between the two parts, in bold */
+      note: (provider: string) => [`${provider} can’t join this chat: it used the note `, `, which only Codex may see. Allow it for ${provider} in Notes, or start a new chat.`] as const,
     },
+    /** S18 L4: under Claude's models, in a chat that already has talk in it (look A: one tap, no confirm step). The summary
+     *  of the talk comes with PR 3, so this says what is true now */
+    switchNow: "This chat moves to Claude from your next message. Claude starts without the talk so far and sees the same notes.",
+    switchWait: "Codex is still answering. Claude takes over when the reply ends.",
+  },
+  /** S18 L4: the line where the chat changed engine, and what the chat could not do */
+  switched: {
+    divider: (provider: string) => `Now on ${provider} · it starts without the talk above`,
+    failed: "Couldn’t move this chat to Claude. It stays on Codex.",
+    note: (note: string) => `Claude can’t join this chat: it used the note “${note}”, which only Codex may see.`,
+    busy: "Codex is still answering. Try again when the reply ends.",
+    limit: "This chat has moved engines too many times. Start a new chat.",
   },
 
   // S10: the work folder (UX/UI mock A, Shared/Transfers/s10-work-folder/, owner pick 2026-12-05)

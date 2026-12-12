@@ -12,7 +12,7 @@ Mockup only (WebKit on the built app with the fake Tauri bridge, sample data). N
 | Note not allowed for Claude (B11) | Claude tab disabled, shown before the tap. Note: "Claude can’t join this chat: it used the note “{note}”, which only Codex may see. Allow it for Claude in Notes, or start a new chat." |
 | Reply still streaming | Pick is allowed; the switch waits. Note: "Codex is still answering. Claude takes over when the reply ends." |
 | After the switch | Header "Claude · Ready", placeholder "Ask Claude", picker shows Claude, the chat row shows both logos. A divider in the chat: "Now on Claude · it got a summary of the talk above" + "Show what it got". |
-| Show what it got | Opens in place under the divider: "What Claude got · {size}", the handoff text (max 160 px tall, scrolls), and "Claude can read older messages of this chat when it needs them." The link reads "Hide what it got". |
+| Show what it got | Opens in place under the divider: "What Claude got · {size}", the handoff text (max 160 px tall, scrolls). (The mock's sentence "Claude can read older messages of this chat when it needs them." is not in PR 3: no tool lets Claude read older messages, so it would not be true.) The link reads "Hide what it got". |
 
 ## Sizes and access
 

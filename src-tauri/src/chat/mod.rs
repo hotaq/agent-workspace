@@ -70,6 +70,7 @@ mod pick;
 mod commands;
 mod claude;
 mod notes;
+mod handoff;
 pub use notes::NoteSource;
 pub use payload::*;
 pub use pick::*;
@@ -150,6 +151,10 @@ pub struct Chats {
     /// S18 L0b: ids of chats that were deleted. A turn that ends after its chat was deleted keeps nothing (the check and the
     /// write, and the delete and its removal, each happen under this lock).
     gone: Mutex<HashSet<String>>,
+    /// S18 L4 PR 3: a chat that moved to Claude -> the record of its talk, until Claude has been sent it with the first message
+    handoffs: Mutex<HashMap<String, String>>,
+    /// S18 L4 (I13): a chat may change engine. The screen has its own switch; this one is checked where the change is made.
+    engine_switch: bool,
 }
 
 /// The hub is set to `Starting` before Codex is started, so `chat_close` and app exit can always find the process and
@@ -296,6 +301,8 @@ impl Chats {
             notes_from: None,
             memo: Default::default(),
             gone: Mutex::default(),
+            handoffs: Mutex::default(),
+            engine_switch: true,
         }
     }
 
@@ -331,7 +338,15 @@ impl Chats {
         }
         gone.insert(chat.to_owned());
         drop(self.transcripts.remove(chat));
+        self.handoffs.lock().unwrap_or_else(|e| e.into_inner()).remove(chat);
         self.forget_notes(chat);
+    }
+
+    /// [`Chats`] that refuse every change of a chat's engine (the screen's switch is off)
+    #[cfg(test)]
+    pub(super) fn without_switch(mut self) -> Self {
+        self.engine_switch = false;
+        self
     }
 
     /// [`Chats`] that tell every new chat the owner's saved notes in `memory` (S11)

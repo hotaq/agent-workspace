@@ -216,14 +216,18 @@ export const T = {
       /** S18 L4 (B11): a note it was sent that only Codex may see; the note's name sits between the two parts, in bold */
       note: (provider: string) => [`${provider} can’t join this chat: it used the note `, `, which only Codex may see. Allow it for ${provider} in Notes, or start a new chat.`] as const,
     },
-    /** S18 L4: under Claude's models, in a chat that already has talk in it (look A: one tap, no confirm step). The summary
-     *  of the talk comes with PR 3, so this says what is true now */
-    switchNow: "This chat moves to Claude from your next message. Claude starts without the talk so far and sees the same notes.",
+    /** S18 L4: under Claude's models, in a chat that already has talk in it (look A: one tap, no confirm step) */
+    switchNow: "This chat moves to Claude from your next message. Claude gets a summary of the talk above and sees the same notes.",
     switchWait: "Codex is still answering. Claude takes over when the reply ends.",
   },
   /** S18 L4: the line where the chat changed engine, and what the chat could not do */
   switched: {
-    divider: (provider: string) => `Now on ${provider} · it starts without the talk above`,
+    divider: (provider: string) => `Now on ${provider} · it got a summary of the talk above`,
+    show: "Show what it got",
+    hide: "Hide what it got",
+    got: "What Claude got",
+    gotSize: (bytes: number) => (bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`),
+    gotFailed: "Couldn’t read what Claude got.",
     failed: "Couldn’t move this chat to Claude. It stays on Codex.",
     note: (note: string) => `Claude can’t join this chat: it used the note “${note}”, which only Codex may see.`,
     busy: "Codex is still answering. Try again when the reply ends.",

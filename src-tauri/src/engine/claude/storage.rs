@@ -450,7 +450,13 @@ fn extract_user_text(content: &Value) -> Option<String> {
 /// title. Only the block the app builds is cut (its exact opening, which the owner never sees, up to the first closing tag
 /// the vault text cannot write): a `<thoth_notes>` the owner typed or pasted stays.
 fn without_notes(text: String) -> String {
-    use crate::codex::{NOTES_CLOSE, NOTES_OPEN};
+    use crate::codex::{HANDOFF_CLOSE, HANDOFF_OPEN, NOTES_CLOSE, NOTES_OPEN};
+    // S18 L4 PR 3: the record of the talk before the chat moved here comes first, then the notes
+    let text = match text.strip_prefix(HANDOFF_OPEN).and_then(|rest| rest.split_once(HANDOFF_CLOSE)) {
+        Some((_, rest)) if rest.starts_with(NOTES_OPEN) => rest.to_owned(),
+        Some((_, typed)) => return typed.strip_prefix('\n').unwrap_or(typed).to_owned(),
+        None => text,
+    };
     match text.strip_prefix(NOTES_OPEN).and_then(|rest| rest.split_once(NOTES_CLOSE)) {
         Some((_, typed)) => typed.strip_prefix('\n').unwrap_or(typed).to_owned(),
         None => text,
@@ -684,6 +690,24 @@ mod tests {
         assert_eq!(shown(&fake_open), fake_open);
         // an opening with no closing is left as it is
         let open_only = format!("{OPEN}## x\nhi");
+        assert_eq!(shown(&open_only), open_only);
+    }
+
+    #[test]
+    fn the_record_of_an_earlier_engine_is_cut_before_the_notes_and_only_when_the_app_added_it() {
+        use crate::codex::{HANDOFF_CLOSE, HANDOFF_OPEN, NOTES_CLOSE, NOTES_OPEN};
+        let talk = format!("{HANDOFF_OPEN}User: hi\n{HANDOFF_CLOSE}");
+        let notes = format!("{NOTES_OPEN}## Pasta\n{NOTES_CLOSE}");
+        let shown = |text: &str| extract_user_text(&serde_json::json!(text)).unwrap();
+        assert_eq!(shown(&format!("{talk}\nhello")), "hello");
+        assert_eq!(shown(&format!("{talk}{notes}\nhello")), "hello");
+        // a record or a notes block the owner typed stays, with or without a real one in front
+        let pasted = "<thoth_handoff>\nUser: x\n</thoth_handoff>\nwhat is this?";
+        assert_eq!(shown(pasted), pasted);
+        assert_eq!(shown(&format!("{talk}\n{pasted}")), pasted);
+        let typed_notes = "<thoth_notes>\nmine\n</thoth_notes>\nhi";
+        assert_eq!(shown(&format!("{talk}\n{typed_notes}")), typed_notes);
+        let open_only = format!("{HANDOFF_OPEN}User: hi\nhello");
         assert_eq!(shown(&open_only), open_only);
     }
 

@@ -2178,7 +2178,7 @@ describe("Claude text chat", () => {
 
   describe("S18 L4: a Codex chat with talk in it moves to Claude from the menu", () => {
     beforeEach(() => { flags.engineSwitch = true; });
-    afterEach(() => { flags.engineSwitch = false; });
+    afterEach(() => { flags.engineSwitch = true; });
     const options = async (value: unknown) => {
       while (tauri.pending["chat_engine_options"]?.length) await tauri.resolve("chat_engine_options", value);
     };
@@ -2195,7 +2195,7 @@ describe("Claude text chat", () => {
       await tauri.resolve("claude_status", "ready");
       await click($('[role="tab"][data-provider="claude"]'));
     }
-    const dividers = () => [...host.querySelectorAll('[role="separator"]')].map((d) => d.textContent);
+    const dividers = () => [...host.querySelectorAll('[role="separator"]')].map((d) => d.querySelector(".mid > span")?.textContent);
 
     test("with the flag off the pane never asks Rust about a switch and shows no menu", async () => {
       flags.engineSwitch = false;
@@ -2220,6 +2220,34 @@ describe("Claude text chat", () => {
       await tauri.piece("b", "Added");
       expect(answers()).toEqual(["Codex: Done", "Claude: Added"]);
       expect(dividers()).toEqual([T.switched.divider("Claude")]); // one divider, between the two
+    });
+
+    test("the divider's link shows what Claude got, asks Rust each time it opens, and hides it again", async () => {
+      await talked();
+      await openMenu({ claude: true, busy: false });
+      await click(chooseHaiku());
+      await tauri.resolve("chat_engine_switch", { chat: "c", engine: "claude", model: "claude-haiku-5-5", changed: true });
+      const link = () => $(".sw-link") as HTMLButtonElement;
+      expect(link().textContent).toBe(T.switched.show);
+      expect(link().getAttribute("aria-expanded")).toBe("false");
+      expect($(".sw-got")).toBeNull();
+      expect(tauri.count("chat_handoff")).toBe(0); // nothing is asked until the owner asks to see it
+      await click(link());
+      expect(tauri.calls.at(-1)).toEqual(["chat_handoff", undefined]);
+      await tauri.resolve("chat_handoff", { text: "<thoth_handoff>\nUser: Seed the table\n</thoth_handoff>\n", bytes: 2048 });
+      expect(link().textContent).toBe(T.switched.hide);
+      expect(link().getAttribute("aria-expanded")).toBe("true");
+      const got = $('.sw-got[role="region"]')!;
+      expect(got.getAttribute("aria-label")).toBe(T.switched.got);
+      expect(got.querySelector("h5")!.textContent).toBe("What Claude got · 2.0 KB");
+      expect(got.querySelector("pre")!.textContent).toContain("User: Seed the table");
+      await click(link());
+      expect($(".sw-got")).toBeNull();
+      expect(link().getAttribute("aria-expanded")).toBe("false");
+      // opened again: Rust is asked again, and a failure says so in the region
+      await click(link());
+      await tauri.reject("chat_handoff", "handoff_failed");
+      expect($(".sw-got [role=\"alert\"]")!.textContent).toBe(T.switched.gotFailed);
     });
 
     test("a move Rust refuses leaves the chat on Codex and says why under the talk", async () => {

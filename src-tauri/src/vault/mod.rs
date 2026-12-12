@@ -918,6 +918,23 @@ impl Vault {
         !e.secret && access.visible(bot, &NoteRef { id: &e.summary.id, folder: &e.summary.folder })
     }
 
+    /// S18 L4 (B11): the first of `ids` (by id) that `bot` may not see now: a note it is not shown by the rules, the chat's
+    /// narrowing or the engine ceiling, or one marked secret. A note that is gone is no reason, unless the ceiling kept `bot`
+    /// out of it; a vault that has not read its folder yet hides all of them.
+    pub fn first_hidden(&self, access: &Access, bot: &Bot, ids: &std::collections::BTreeSet<String>) -> Option<String> {
+        if !self.ready() {
+            return ids.iter().next().cloned();
+        }
+        self.refresh();
+        let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        ids.iter()
+            .find(|id| match index.notes.get(*id) {
+                Some(e) => !Self::sees(access, bot, e),
+                None => access.engines.get(*id).is_some_and(|e| !e.iter().any(|x| x == bot.engine)),
+            })
+            .cloned()
+    }
+
     /// The owner's own list: every note. A file edited outside the app shows within `refresh_gap`, or at once on Refresh.
     pub fn owner_list(&self) -> Vec<Summary> {
         self.refresh_lately();

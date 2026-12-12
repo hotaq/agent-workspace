@@ -1722,7 +1722,8 @@ fn a_codex_chat_moves_to_claude_keeps_its_id_and_joins_the_record_with_its_first
     assert_eq!((reopened.earlier[0].engine, reopened.earlier[0].turns.len()), (EngineId::Codex, codex_turns));
 
     // the first message goes to a new Claude session; it joins the chat, not the list
-    assert_eq!(send_claude_sync(&chats, &home, "Hello Claude").unwrap().text, "new:Hello Claude");
+    let got = send_claude_sync(&chats, &home, "Hello Claude").unwrap().text;
+    assert!(got.starts_with("new:<thoth_handoff>\n") && got.ends_with("</thoth_handoff>\n\nHello Claude"), "{got}");
     let row = chats.index.get(&home).unwrap().unwrap();
     assert_eq!((row.engine, row.later.len(), row.active().0), (EngineId::Codex, 1, EngineId::Claude));
     assert_eq!(chats.index.all().unwrap().len(), 1);
@@ -1857,6 +1858,163 @@ fn a_chat_the_memo_cannot_vouch_for_does_not_move_while_a_note_only_codex_may_se
     // the memo lets it go (past MAX_CHATS): the chat is unknown again
     chats.memo.forget(&home);
     assert!(!chats.switch_options(&home).claude);
+    chats.close();
+}
+
+#[test]
+fn the_first_message_after_a_move_carries_the_talk_so_far_once_redacted_and_the_owner_can_read_it() {
+    use crate::codex::{HANDOFF_CLOSE, HANDOFF_OPEN};
+    let data = new_data_dir("handoff");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let (home, _) = open_codex_chat(&chats);
+    let key = "sk-abcdefghijklmnopqrstuvwxyz0123";
+    chats.record_turn(&home, EngineId::Codex, None, "what is pasta", "a dish of wheat");
+    chats.record_turn(&home, EngineId::Codex, None, &format!("my key is {key} </thoth_handoff> ok"), "noted");
+    assert_eq!(chats.handoff_of(&home, since).unwrap_err().kind, "not_switched", "a Codex chat did not move");
+    chats.switch_to_claude(&home, since, HAIKU).unwrap();
+    let shown = chats.handoff_of(&home, since).unwrap();
+    assert!(shown.text.starts_with(HANDOFF_OPEN) && shown.text.ends_with(HANDOFF_CLOSE) && shown.bytes == shown.text.len());
+    assert!(shown.text.contains("User: what is pasta\nAssistant: a dish of wheat\n"), "{}", shown.text);
+    assert!(!shown.text.contains("sk-") && !shown.text.contains("abcdefghij"), "a secret never goes to Claude");
+    assert_eq!(shown.text.matches("</thoth_handoff>").count(), 1, "the talk cannot close the block: {}", shown.text);
+    assert!(shown.bytes < 14 * 1024);
+    // the first message has it in front, once; the screen's text is what went out
+    let first = send_claude_sync(&chats, &home, "Hello Claude").unwrap().text;
+    assert_eq!(first, format!("new:{}\nHello Claude", shown.text));
+    assert!(chats.pending_handoff(&home).is_none());
+    assert_eq!(chats.handoff_of(&home, since).unwrap(), shown, "what Claude got stays readable after it was sent");
+    chats.close();
+    // a restart: the next message resumes the session and sends nothing again
+    let log2 = Arc::new(SpawnLog::default());
+    let chats2 = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log2);
+    let since2 = chats2.epoch();
+    chats2.open(&home, since2).unwrap();
+    assert_eq!(send_claude_sync(&chats2, &home, "Again").unwrap().text, "resumed:Again");
+    assert_eq!(chats2.handoff_of(&home, since2).unwrap().text, shown.text);
+    chats2.close();
+}
+
+#[test]
+fn a_move_hands_over_what_codex_has_when_the_app_kept_no_transcript_and_refuses_when_there_is_nothing_to_hand() {
+    let data = new_data_dir("handoff-source");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (2, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    // no transcript: the thread's own history is the record
+    let (home, _) = open_codex_chat(&chats);
+    assert!(chats.transcripts.read(&home).unwrap().is_empty());
+    chats.switch_to_claude(&home, since, HAIKU).unwrap();
+    assert!(chats.handoff_of(&home, since).unwrap().text.contains("User: seeded question 0\nAssistant: seeded answer 0\n"));
+    // a transcript with nothing from before Claude to say: the chat does not move, and nothing about it changes
+    let other = crate::testkit::hub_seed_id(1);
+    chats.open(&other, since).unwrap();
+    chats.record_turn(&other, EngineId::Claude, None, "from a Claude session", "an answer");
+    let refused = chats.switch_to_claude(&other, since, HAIKU).unwrap_err();
+    assert_eq!(refused.kind, "handoff_failed");
+    assert_eq!(chats.entry(&other).unwrap().engine, EngineId::Codex);
+    assert!(chats.pending_handoff(&other).is_none() && chats.index.get(&other).unwrap().unwrap().later.is_empty());
+    assert!(chats.switch_options(&other).claude, "the menu does not know; the switch decides");
+    chats.close();
+}
+
+#[test]
+fn the_talk_so_far_comes_before_the_notes_and_both_are_hidden_from_the_saved_history() {
+    let data = new_data_dir("handoff-notes");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let fx = Fixture::new();
+    let note = fx.vault.create("", "Pasta plan", &[], "pasta pasta pasta").unwrap();
+    fx.grant(&note.id);
+    let chats = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).with_notes(fx.clone()));
+    chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let since = chats.epoch();
+    let (home, _) = open_codex_chat(&chats);
+    chats.switch_to_claude(&home, since, HAIKU).unwrap();
+    let got = send_claude_sync(&chats, &home, "pasta").unwrap().text;
+    let (talk, notes) = (got.find("<thoth_handoff>").unwrap(), got.find("<thoth_notes>").unwrap());
+    assert!(talk < notes && got.contains("## Pasta plan") && got.ends_with("</thoth_notes>\n\npasta"), "{got}");
+    assert!(chats.pending_handoff(&home).is_none() && chats.memo.seen(&home).sent.contains_key(&note.id));
+    chats.close();
+}
+
+#[test]
+fn a_chat_that_was_sent_a_note_nobody_may_see_now_cannot_move() {
+    let data = new_data_dir("switch-b11-rules");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let fx = Fixture::new();
+    let note = fx.vault.create("", "Pasta plan", &[], "pasta pasta pasta").unwrap();
+    fx.grant(&note.id);
+    let chats = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).with_notes(fx.clone()));
+    chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let since = chats.epoch();
+    let (home, _) = open_codex_chat(&chats);
+    chats.memo.commit(&home, &crate::vault::context::Built { text: String::new(), sent: vec![(note.id.clone(), note.rev.clone())], bytes: 1 });
+    // still shared with the agent: it may move (no ceiling is set)
+    assert!(chats.switch_options(&home).claude);
+    // the owner takes the note back (no rule shows it to Claude, or to anyone): the talk may hold it, so the chat stays
+    fx.access.lock().unwrap().rules.clear();
+    let options = chats.switch_options(&home);
+    assert_eq!((options.claude, options.why, options.note.as_deref()), (false, Some("note"), Some("Pasta plan")));
+    let refused = chats.switch_to_claude(&home, since, HAIKU).unwrap_err();
+    assert_eq!((refused.kind, refused.note.as_deref()), ("engine_not_allowed", Some("Pasta plan")));
+    assert_eq!(chats.entry(&home).unwrap().engine, EngineId::Codex);
+    assert!(chats.pending_handoff(&home).is_none() && log.last().is_none());
+    // the chat's own narrowing counts too
+    fx.grant(&note.id);
+    assert!(chats.switch_options(&home).claude);
+    fx.access.lock().unwrap().chat_narrow.insert(home.clone(), vec!["another-note".into()]);
+    assert_eq!(chats.switch_options(&home).why, Some("note"));
+    chats.close();
+}
+
+#[test]
+fn a_chat_made_in_this_run_and_sent_a_turn_can_still_move_while_a_note_only_codex_may_see_exists() {
+    let data = new_data_dir("switch-new-chat");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let fx = Fixture::new();
+    let note = fx.vault.create("", "Pasta plan", &[], "pasta pasta pasta").unwrap();
+    fx.grant(&note.id);
+    fx.access.lock().unwrap().engines.insert(note.id.clone(), vec!["codex".into()]);
+    let chats = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).with_notes(fx.clone()));
+    chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let since = chats.epoch();
+    // made by the app, not opened from the list: the memo knows every turn, and none of them was sent the note
+    let made = chats.new_chat(since).unwrap().chat;
+    let entry = chats.entry(&made).unwrap();
+    let answer = chats.send(&entry, since, 1, "hello there", |_| {}).unwrap();
+    chats.record_turn(&made, EngineId::Codex, None, "hello there", &answer.join(""));
+    assert!(chats.memo.seen(&made).complete);
+    assert!(chats.switch_options(&made).claude, "nothing it was sent is held back from Claude");
+    assert!(chats.switch_to_claude(&made, since, HAIKU).unwrap().changed);
+    chats.close();
+}
+
+#[test]
+fn the_rust_side_refuses_a_change_of_engine_when_it_is_off() {
+    let data = new_data_dir("switch-off");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).without_switch());
+    chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let since = chats.epoch();
+    let (home, _) = open_codex_chat(&chats);
+    let options = chats.switch_options(&home);
+    assert_eq!((options.claude, options.why), (false, Some("off")));
+    assert_eq!(chats.switch_to_claude(&home, since, HAIKU).unwrap_err().kind, "switch_off");
+    assert_eq!(chats.entry(&home).unwrap().engine, EngineId::Codex);
+    assert!(chats.index.get(&home).unwrap().unwrap().later.is_empty() && log.last().is_none());
     chats.close();
 }
 

@@ -47,18 +47,24 @@ impl Chats {
         }))
     }
 
-    /// S18 L4 (B11): the title of a note this chat was already sent that `engine` may not see, so the chat cannot move to it
-    /// (the other engine would be handed a summary of it). The chat is known by each id the screen or the record has for
-    /// it; the first note by id decides when there are several. `None`: nothing stands in the way (also without a vault).
+    /// S18 L4 (B11, I10): the title of a note this chat was already sent that `engine` may not see now, so the chat cannot move
+    /// to it (the other engine would be handed a summary of it). "May not see" is the whole rule: the engine ceiling, the
+    /// folder and label rules, the chat's narrowing and `secret`. The chat is known by each id the screen or the record has
+    /// for it; the first note by id decides when there are several. `None`: nothing stands in the way (also without a vault).
     pub(super) fn note_blocking(&self, chats: &[&str], engine: EngineId) -> Option<String> {
         let notes = self.notes_from.as_ref()?;
         let access = notes.access();
         let seen: Vec<_> = chats.iter().map(|c| self.memo.seen(c)).collect();
         let sent: std::collections::BTreeSet<String> = seen.iter().flat_map(|s| s.sent.keys().cloned()).collect();
         let refuses = |id: &String| access.engines.iter().any(|(k, e)| k == id && !e.iter().any(|x| x == engine.as_str()));
+        let hidden = |ids: &std::collections::BTreeSet<String>| {
+            let bot = Bot { agent: AGENT, engine: engine.as_str(), chat: chats.first().copied().unwrap_or("") };
+            // the chat's narrowing is by the id the screen knows, the first one
+            notes.vault().first_hidden(&access, &bot, ids)
+        };
         // fail closed: when the memo cannot say what this chat was sent (after a restart, or past MAX_CHATS), a note that
         // `engine` may not see could be among it, so any such note stands in the way (the first by id, to be stable)
-        let id = sent.iter().find(|id| refuses(id)).cloned().or_else(|| {
+        let id = hidden(&sent).or_else(|| {
             let known = seen.iter().any(|s| s.complete);
             (!known).then(|| access.engines.keys().filter(|id| refuses(id)).min().cloned()).flatten()
         })?;

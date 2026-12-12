@@ -102,7 +102,7 @@ impl Entry {
             && self.folder.as_ref().is_none_or(|f| f.to_str().is_some_and(|f| f.starts_with('/')))
             && self.title.as_deref().is_none_or(|t| self.engine != EngineId::Codex && valid_title(t))
             && self.later.len() < MAX_SEGMENTS
-            && self.later.iter().all(|s| native_ok(&s.native) && (s.engine != EngineId::Codex || valid_id(&s.native)))
+            && self.later.iter().all(|s| valid_id(&s.native))
             && self.segments().map(|(e, n)| (e.as_str(), n)).collect::<HashSet<_>>().len() == 1 + self.later.len()
     }
 

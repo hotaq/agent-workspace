@@ -140,11 +140,11 @@ fn a_chat_that_changed_engine_keeps_its_later_sessions_an_old_row_is_one_session
     assert_eq!(i.get(&id(1)).unwrap().unwrap().segments().collect::<Vec<_>>(), [(EngineId::Claude, id(1).as_str())]);
     assert!(!std::fs::read_to_string(t.file()).unwrap().contains("later"), "nothing new on disk until a chat changes engine");
     // a chat with later sessions reads back whole, oldest first, and counts every one
-    let moved = Entry { later: vec![seg(EngineId::Codex, &id(5)), seg(EngineId::Claude, "s-2")], ..one };
+    let moved = Entry { later: vec![seg(EngineId::Codex, &id(5)), seg(EngineId::Claude, &id(6))], ..one };
     i.put(moved.clone()).unwrap();
     i.put(Entry::codex_text(&id(2))).unwrap();
     assert_eq!(i.get(&id(1)).unwrap(), Some(moved.clone()));
-    assert_eq!(moved.segments().map(|(_, n)| n.to_owned()).collect::<Vec<_>>(), [id(1), id(5), "s-2".to_owned()]);
+    assert_eq!(moved.segments().map(|(_, n)| n.to_owned()).collect::<Vec<_>>(), [id(1), id(5), id(6)]);
     // a delete takes the chat with every session in one step, and leaves the others
     i.remove(&id(1)).unwrap();
     assert_eq!(chats(&i), [id(2)]);
@@ -155,13 +155,14 @@ fn a_chat_that_changed_engine_keeps_its_later_sessions_an_old_row_is_one_session
         r#""later": []"#.to_owned(),
         r#""later": {}"#.to_owned(),
         r#""later": [{"engine": "codex"}]"#.to_owned(),
-        r#""later": [{"engine": "gpt", "native": "s-2"}]"#.to_owned(),
+        format!(r#""later": [{{"engine": "gpt", "native": "{}"}}]"#, id(6)),
         r#""later": [{"engine": "claude", "native": "a/b"}]"#.to_owned(),
-        r#""later": [{"engine": "claude", "native": "s-2", "x": 1}]"#.to_owned(),
+        r#""later": [{"engine": "claude", "native": "s-2"}]"#.to_owned(), // fine for a first session, but a delete would refuse it
+        format!(r#""later": [{{"engine": "claude", "native": "{}", "x": 1}}]"#, id(6)),
         r#""later": [{"engine": "codex", "native": "not-an-id"}]"#.to_owned(),
         r#""later": [{"engine": "claude", "native": "s-1"}]"#.to_owned(), // the first session twice
-        r#""later": [{"engine": "claude", "native": "s-2"}, {"engine": "claude", "native": "s-2"}]"#.to_owned(),
-        format!(r#""later": [{}]"#, (0..MAX_SEGMENTS).map(|n| format!(r#"{{"engine": "claude", "native": "s-{n}"}}"#)).collect::<Vec<_>>().join(", ")),
+        format!(r#""later": [{{"engine": "claude", "native": "{0}"}}, {{"engine": "claude", "native": "{0}"}}]"#, id(6)),
+        format!(r#""later": [{}]"#, (10..10 + MAX_SEGMENTS).map(|n| format!(r#"{{"engine": "claude", "native": "{}"}}"#, id(n))).collect::<Vec<_>>().join(", ")),
     ] {
         let doc = format!(r#"{{"version": 1, "chats": [{good}, {later}}}]}}"#);
         write_private(&file, &doc);
@@ -169,9 +170,10 @@ fn a_chat_that_changed_engine_keeps_its_later_sessions_an_old_row_is_one_session
         assert_eq!(std::fs::read_to_string(&file).unwrap(), doc, "left as it was");
     }
     // and the app never writes one: too many sessions, or a session that is not valid
-    let many = (0..MAX_SEGMENTS).map(|n| seg(EngineId::Claude, &format!("s-{n}"))).collect();
+    let many = (10..10 + MAX_SEGMENTS).map(|n| seg(EngineId::Claude, &id(n))).collect();
     assert!(i.put(Entry { later: many, ..Entry::claude_text(&id(3)) }).is_err());
     assert!(i.put(Entry { later: vec![seg(EngineId::Claude, "a/b")], ..Entry::claude_text(&id(3)) }).is_err());
+    assert!(i.put(Entry { later: vec![seg(EngineId::Claude, "s-2")], ..Entry::claude_text(&id(3)) }).is_err());
 }
 
 #[test]

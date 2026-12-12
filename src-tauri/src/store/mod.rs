@@ -39,6 +39,16 @@ pub const MAX_ENTRIES: usize = 20_000;
 /// write (at most 10,000 chats) moves in whole with the keys the index adds (about 64 bytes a chat).
 pub const MAX_BYTES: usize = 16 << 20;
 
+/// Most sessions one chat may have had (the first one, and the later ones after each change of engine; S18 L4)
+pub const MAX_SEGMENTS: usize = 16;
+
+/// A later session of a chat that changed engine: the engine, and its own session id
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Segment {
+    pub engine: EngineId,
+    pub native: String,
+}
+
 /// One chat of the app
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -52,12 +62,20 @@ pub struct Entry {
     pub archived: bool,
     /// User-assigned title for engines without native rename (Claude).
     pub title: Option<String>,
+    /// S18 L4: the sessions after the first, oldest first (`engine` and `native` above are the first one). Empty for a
+    /// chat that never changed engine, and for every row an older app wrote.
+    pub later: Vec<Segment>,
 }
 
 impl Entry {
+    /// Every session the chat has had, the first one first. A delete takes all of them.
+    pub fn segments(&self) -> impl Iterator<Item = (EngineId, &str)> {
+        std::iter::once((self.engine, self.native.as_str())).chain(self.later.iter().map(|s| (s.engine, s.native.as_str())))
+    }
+
     /// A Codex text chat
     pub fn codex_text(thread: &str) -> Self {
-        Self { chat: thread.to_owned(), engine: EngineId::Codex, native: thread.to_owned(), folder: None, archived: false, title: None }
+        Self { chat: thread.to_owned(), engine: EngineId::Codex, native: thread.to_owned(), folder: None, archived: false, title: None, later: vec![] }
     }
 
     /// A Codex folder chat
@@ -67,7 +85,7 @@ impl Entry {
 
     /// A Claude text chat
     pub fn claude_text(session: &str) -> Self {
-        Self { chat: session.to_owned(), engine: EngineId::Claude, native: session.to_owned(), folder: None, archived: false, title: None }
+        Self { chat: session.to_owned(), engine: EngineId::Claude, native: session.to_owned(), folder: None, archived: false, title: None, later: vec![] }
     }
 
     /// A Claude read-only folder chat (`folder` is a real path)
@@ -83,6 +101,9 @@ impl Entry {
             && (self.engine != EngineId::Codex || self.native == self.chat)
             && self.folder.as_ref().is_none_or(|f| f.to_str().is_some_and(|f| f.starts_with('/')))
             && self.title.as_deref().is_none_or(|t| self.engine != EngineId::Codex && valid_title(t))
+            && self.later.len() < MAX_SEGMENTS
+            && self.later.iter().all(|s| valid_id(&s.native))
+            && self.segments().map(|(e, n)| (e.as_str(), n)).collect::<HashSet<_>>().len() == 1 + self.later.len()
     }
 
     /// What a Codex list can bring back, so it is the first to go when the file is full
@@ -101,12 +122,15 @@ impl Entry {
         if let Some(title) = &self.title {
             v["title"] = json!(title);
         }
+        if !self.later.is_empty() {
+            v["later"] = json!(self.later.iter().map(|s| json!({ "engine": s.engine.as_str(), "native": s.native })).collect::<Vec<_>>());
+        }
         v
     }
 
     /// An entry exactly as the app writes it, or `None`
     fn read(v: &Value) -> Option<Self> {
-        let known = ["chat", "engine", "native", "folder", "archived", "title"];
+        let known = ["chat", "engine", "native", "folder", "archived", "title", "later"];
         if !v.as_object()?.keys().all(|k| known.contains(&k.as_str())) {
             return None; // a field this version does not know would be lost on the next write
         }
@@ -125,7 +149,25 @@ impl Entry {
             None => None,
             Some(t) => Some(t.as_str().filter(|t| engine != EngineId::Codex && valid_title(t))?.to_owned()),
         };
-        Some(Self { chat, engine, native, folder, archived, title })
+        let later = match v.get("later") {
+            None => vec![],
+            Some(l) => l
+                .as_array()?
+                .iter()
+                .map(|s| {
+                    if !s.as_object()?.keys().all(|k| k == "engine" || k == "native") {
+                        return None;
+                    }
+                    Some(Segment { engine: EngineId::parse(s["engine"].as_str()?)?, native: s["native"].as_str()?.to_owned() })
+                })
+                .collect::<Option<Vec<_>>>()?,
+        };
+        let entry = Self { chat, engine, native, folder, archived, title, later };
+        // the app writes `later` only when it has a session in it, and only ones that are valid
+        if v.get("later").is_some() && (entry.later.is_empty() || !entry.valid()) {
+            return None;
+        }
+        Some(entry)
     }
 }
 

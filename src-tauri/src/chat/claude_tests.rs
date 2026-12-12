@@ -400,9 +400,18 @@ fn a_codex_chat_that_changed_to_claude_opens_and_resumes_the_claude_session_and_
     // a delete takes the Codex thread and the Claude session, and the row
     let file = storage::test_session_path(&data, "default", &session);
     assert!(file.exists());
+    // a Claude session that cannot be deleted stops the delete before the Codex thread goes: nothing is lost and a retry works
+    let kept = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(chats2.manage(&home, since2, ChatCommand::Delete { archived: false }).is_err());
+    assert!(chats2.index.get(&home).unwrap().is_some());
+    assert!(!fake.methods().iter().any(|m| m == "thread/delete"), "the home thread is still there");
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, kept).unwrap();
     chats2.manage(&home, since2, ChatCommand::Delete { archived: false }).unwrap();
     assert!(!file.exists() && chats2.index.get(&home).unwrap().is_none());
-    assert!(fake.methods().iter().any(|m| m == "thread/delete"));
+    assert_eq!(fake.methods().iter().filter(|m| *m == "thread/delete").count(), 1);
     chats2.close();
 }
 

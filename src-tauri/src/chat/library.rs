@@ -358,22 +358,24 @@ impl Chats {
                 return Err(CodexError::NotOurs);
             }
         }
+        let text_chat = location.is_none(); // not a folder chat: its place in the index follows Codex's answer
+        // S18 L4: the later sessions go before the home one, so a failure leaves the chat as it was and a retry finishes it
+        // (each step is safe to repeat; after the home is gone the chat would be "not ours" and they would stay for good)
+        if text_chat && matches!(action, ChatCommand::Delete { .. }) && let Some(row) = &indexed {
+            self.delete_later_sessions(row, since)?;
+        }
         let attempted = std::cell::Cell::new(false);
         let mutate = || {
             let (method, params) = action.rpc(&thread);
             attempted.set(true);
             request(method, params).map(drop)
         };
-        let text_chat = location.is_none(); // not a folder chat: its place in the index follows Codex's answer
         let mut result = match (record, location, &action) {
             (Some(record), Some(_), ChatCommand::Archive) => record.change_after(&thread, Some(true), mutate),
             (Some(record), Some(_), ChatCommand::Unarchive) => record.change_after(&thread, Some(false), mutate),
             (Some(record), Some(_), ChatCommand::Delete { .. }) => record.change_after(&thread, None, mutate),
             _ => mutate(),
         };
-        if text_chat && result.is_ok() && matches!(action, ChatCommand::Delete { .. }) && let Some(row) = &indexed {
-            result = self.delete_later_sessions(row, since); // S18 L4
-        }
         if text_chat && result.is_ok() {
             // the index follows what Codex now says. If it cannot be updated, its entry is not believed again until an
             // update of it works (it would answer "ours" and "active" from before this change)

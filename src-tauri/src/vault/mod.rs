@@ -195,6 +195,11 @@ pub struct Vault {
     /// app keeps the index current itself.
     refreshed: Mutex<Option<std::time::Instant>>,
     refresh_gap: std::time::Duration,
+    /// tests only: how many times the folder was walked, and a switch that makes the next walks fail
+    #[cfg(test)]
+    walks: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    walk_fails: AtomicBool,
 }
 
 fn uid() -> u32 {
@@ -546,7 +551,11 @@ impl Vault {
             return Err(VaultError::Unsafe);
         }
         Ok(Self { root, index: Mutex::new(Index::default()), limits: Limits { note: NOTE_BYTES, total: VAULT_BYTES, files: MAX_FILES }, ready: AtomicBool::new(false),
-            refreshed: Mutex::new(None), refresh_gap: if cfg!(test) { std::time::Duration::ZERO } else { std::time::Duration::from_secs(1) } })
+            refreshed: Mutex::new(None), refresh_gap: if cfg!(test) { std::time::Duration::ZERO } else { std::time::Duration::from_secs(1) },
+            #[cfg(test)]
+            walks: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            walk_fails: AtomicBool::new(false) })
     }
 
     #[cfg(test)]
@@ -595,6 +604,13 @@ impl Vault {
                 }
             };
             let mut walk = Walk { found: vec![], bytes: 0, truncated: false };
+            #[cfg(test)]
+            {
+                self.walks.fetch_add(1, Ordering::Relaxed);
+                if self.walk_fails.load(Ordering::Relaxed) {
+                    return Err(VaultError::Io);
+                }
+            }
             self.walk(&self.root, &mut vec![], &mut walk, &cache).map_err(|_| VaultError::Io)?;
             // an id on two files is not trusted: both are left out
             let mut count: HashMap<&str, usize> = HashMap::new();

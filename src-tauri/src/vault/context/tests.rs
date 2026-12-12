@@ -275,6 +275,29 @@ fn the_owners_list_does_not_walk_the_folder_again_right_after_a_full_read() {
     assert_eq!(eager.owner_list().len(), 3);
 }
 
+fn walks(v: &Vault) -> usize {
+    v.walks.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[test]
+fn a_walk_that_fails_is_not_stamped_so_the_next_list_tries_again() {
+    let d = Data::new();
+    let v = d.vault().with_refresh_gap(std::time::Duration::from_secs(3600));
+    *v.refreshed.lock().unwrap() = None;
+    v.walk_fails.store(true, std::sync::atomic::Ordering::Relaxed);
+    let before = walks(&v);
+    v.owner_list();
+    v.owner_list();
+    assert_eq!(walks(&v) - before, 2, "each list tried the walk, since the failed one left no stamp");
+    assert!(v.refreshed.lock().unwrap().is_none());
+    v.walk_fails.store(false, std::sync::atomic::Ordering::Relaxed);
+    v.owner_list();
+    assert!(v.refreshed.lock().unwrap().is_some(), "a walk that ended is stamped");
+    let after = walks(&v);
+    v.owner_list();
+    assert_eq!(walks(&v), after, "and inside the gap the next list walks no more");
+}
+
 #[test]
 fn ten_thousand_notes_the_owners_list_after_a_full_read_costs_no_walk() {
     let d = Data::new();
@@ -286,19 +309,22 @@ fn ten_thousand_notes_the_owners_list_after_a_full_read_costs_no_walk() {
     let t = std::time::Instant::now();
     v.reindex().unwrap();
     let walk = t.elapsed();
-    v.owner_list(); // the first call makes the sort's memory; the one that is timed comes after it
+    let before = walks(&v);
     let t = std::time::Instant::now();
     let n = v.owner_list().len();
     let cached = t.elapsed();
+    let again = v.owner_list().len();
+    assert_eq!((n, again), (10_000, 10_000));
+    assert_eq!(walks(&v), before, "no walk after a full read, however slow the machine");
+    // no gap: every list walks once
     let eager = d.vault().with_refresh_gap(std::time::Duration::ZERO);
-    eager.reindex().unwrap();
-    eager.owner_list();
+    let before = walks(&eager);
     let t = std::time::Instant::now();
     eager.owner_list();
     let walked = t.elapsed();
+    assert_eq!(walks(&eager) - before, 1);
+    // the times are for the log (a run with --nocapture); nothing here depends on them
     eprintln!("10000 notes: full read {walk:?}, owner list after it {cached:?}, owner list that walks again {walked:?}");
-    assert_eq!(n, 10_000);
-    assert!(cached < walked, "{cached:?} (no walk) vs {walked:?} (walk)");
 }
 
 #[test]

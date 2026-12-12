@@ -289,14 +289,16 @@ impl Chats {
             return Err(CodexError::BadId);
         }
         let key = self.key_of(chat);
-        let thread = self.entry(&key).map_or_else(|| key.clone(), |e| e.thread.lock().unwrap().clone());
+        let indexed = self.index.get(&key).ok().flatten();
+        // S18 L4: a Codex-home chat that changed engine is managed by its home thread, whichever session is open now
+        let home = indexed.as_ref().filter(|r| r.engine == EngineId::Codex && !r.later.is_empty()).map(|r| r.native.clone());
+        let thread = home.clone().unwrap_or_else(|| self.entry(&key).map_or_else(|| key.clone(), |e| e.thread.lock().unwrap().clone()));
         let lock = self.open_lock(&thread);
         let _one = lock.lock().unwrap();
         if self.epoch() != since {
             return Err(CodexError::Closed);
         }
         let entry = self.entry(&key);
-        let indexed = self.index.get(&key).ok().flatten();
         // S18 L4: the engine a chat began in owns it (list, archive, rename, delete), whichever engine it is in now
         let home_claude = match &indexed {
             Some(row) => row.engine == EngineId::Claude,
@@ -306,10 +308,11 @@ impl Chats {
             return self.manage_claude(&key, entry, indexed.filter(|e| e.engine == EngineId::Claude), action, since);
         }
         let change = entry.as_ref().map(|e| e.turn.change()).transpose()?;
-        if entry.as_ref().is_some_and(|e| *e.thread.lock().unwrap() != thread) {
+        let apart = entry.as_ref().is_some_and(|e| *e.thread.lock().unwrap() != thread);
+        if apart && home.is_none() {
             return Err(CodexError::Busy); // a stand-in changed while this was waiting
         }
-        let live = entry.as_ref().map(|e| e.live_since(since)).transpose()?.flatten();
+        let live = entry.as_ref().filter(|_| !apart).map(|e| e.live_since(since)).transpose()?.flatten(); // not the open session's
         let record = self.workspace.as_ref().map(|ws| ws.record());
         let known_folder = entry.as_ref().is_some_and(|e| e.folder.is_some());
         let location = if entry.is_some() && !known_folder {
@@ -335,11 +338,11 @@ impl Chats {
                         Ok(true) => true,
                         // S18 L4: our own row with later sessions, and the thread is in neither list: it was deleted already.
                         // That step is done; the later sessions and the row still go, so a retry carries on.
-                        Ok(false) if indexed.as_ref().is_some_and(|r| !r.later.is_empty())
-                            && matches!(hub.lists(&codex::app_folder(&self.folder)?, &thread, true, deadline), Ok(false)) =>
-                        {
-                            home_gone = true;
-                            true
+                        Ok(false) if indexed.as_ref().is_some_and(|r| !r.later.is_empty()) => {
+                            // gone from both lists: done. Archived outside the app, or not answered: the row stays (it is the
+                            // only way left to delete its sessions) and the command can be repeated.
+                            home_gone = !hub.lists(&codex::app_folder(&self.folder)?, &thread, true, deadline)?;
+                            home_gone
                         }
                         Ok(false) => {
                             self.index.drop_stale(&thread); // Codex says it is not an active chat of the app: not believed again
@@ -371,6 +374,9 @@ impl Chats {
         // S18 L4: the later sessions go before the home one, so a failure leaves the chat as it was and a retry finishes it
         // (each step is safe to repeat; after the home is gone the chat would be "not ours" and they would stay for good)
         if text_chat && matches!(action, ChatCommand::Delete { .. }) && let Some(row) = &indexed {
+            if let Some(session) = entry.as_ref().and_then(|e| e.claude.as_ref()) {
+                session.close(); // a session of this chat that is open must not be running while its file goes
+            }
             self.delete_later_sessions(row, since)?;
         }
         let attempted = std::cell::Cell::new(false);
@@ -404,7 +410,7 @@ impl Chats {
             // Codex refused: the chat may not be what the index believed (archived or moved outside the app). Codex's
             // own list says, and the chat is `NotOurs` if it is not there.
             if let Ok(false) = hub.lists(&codex::app_folder(&self.folder)?, &thread, action.archived(), Instant::now() + DEFAULT_TIMEOUT) {
-                self.index.drop_stale(&thread);
+                self.index.drop_stale(&thread); // (not a row with later sessions)
                 result = Err(CodexError::NotOurs);
             }
         }
@@ -444,6 +450,15 @@ impl Chats {
             }
         }
         result
+    }
+
+    /// The thread whose lock orders the commands of `key`: the home thread of a Codex-home chat that changed engine (S18 L4),
+    /// else `thread`
+    fn lock_thread(&self, key: &str, thread: &str) -> String {
+        match self.index.get(key).ok().flatten() {
+            Some(row) if row.engine == EngineId::Codex && !row.later.is_empty() => row.native,
+            _ => thread.to_owned(),
+        }
     }
 
     /// The Codex thread a saved chat is in now: its own id, unless it began in another engine and changed back (S18 L4)
@@ -512,7 +527,8 @@ impl Chats {
         let loaded = |entry: &Entry| Opened { chat: key.clone(), loaded: true, turns: vec![], last_turn: entry.turns.load(Ordering::SeqCst), folder: None, engine: None, model: None };
         let open_in = |entry: &Entry| entry.live_since(since).map_err(|e| ErrorPayload::from(&e).in_chat(&key)).map(|c| c.is_some());
         let thread = self.entry(&key).map_or_else(|| self.codex_native(&key), |e| e.thread.lock().unwrap().clone());
-        let lock = self.open_lock(&thread);
+        // one lock for the chat, the same a delete takes (`manage`): its home thread, whichever session is open now
+        let lock = self.open_lock(&self.lock_thread(&key, &thread));
         let _one = lock.lock().unwrap();
         if let Some(entry) = self.entry(&key)
             && open_in(&entry)?

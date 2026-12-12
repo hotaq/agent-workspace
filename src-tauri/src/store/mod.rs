@@ -107,6 +107,7 @@ impl Entry {
             && self.folder.as_ref().is_none_or(|f| f.to_str().is_some_and(|f| f.starts_with('/')))
             && self.title.as_deref().is_none_or(|t| self.engine != EngineId::Codex && valid_title(t))
             && self.later.len() < MAX_SEGMENTS
+            && (self.later.is_empty() || self.folder.is_none()) // a folder chat keeps the one engine
             && self.later.iter().all(|s| valid_id(&s.native))
             && self.segments().map(|(e, n)| (e.as_str(), n)).collect::<HashSet<_>>().len() == 1 + self.later.len()
     }
@@ -231,8 +232,9 @@ impl ChatIndex {
 
     /// `chat` is not an active text chat of the app any more (the engine says so): its entry goes, if it is a text chat's.
     /// If it cannot be removed, it is not believed again until an update of it works.
+    /// A chat with later sessions stays: its row is the only way left to delete them.
     pub fn drop_stale(&self, chat: &str) {
-        if self.get(chat).ok().flatten().is_some_and(|e| e.folder.is_none()) && self.remove(chat).is_err() {
+        if self.get(chat).ok().flatten().is_some_and(|e| e.folder.is_none() && e.later.is_empty()) && self.remove(chat).is_err() {
             self.distrust(chat);
         }
     }

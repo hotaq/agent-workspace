@@ -2643,6 +2643,59 @@ fn a_chat_that_began_in_claude_and_changed_to_codex_lists_once_opens_its_thread_
 }
 
 #[test]
+fn a_codex_chat_open_in_a_later_thread_is_deleted_by_its_home_thread_and_one_archived_outside_the_app_keeps_its_row() {
+    let fake = HubFake::new("ok", (2, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let index = index_of(&t);
+    let (home, later) = (hub_seed_id(0), hub_seed_id(1));
+    t.call("chat_list", json!({})).unwrap();
+    index.remove(&later).unwrap();
+    let mut row = index.get(&home).unwrap().unwrap();
+    row.later.push(crate::store::Segment { engine: EngineId::Codex, native: later.clone() });
+    index.put(row).unwrap();
+    // open in the later thread: the delete is still of the home thread (and then the later one)
+    assert_eq!(t.call("chat_open", json!({ "chat": home })).unwrap()["chat"], home.as_str());
+    // home archived outside the app: not ours, nothing is sent, and the row (the only way to its later session) stays
+    t.call("chat_close", json!({})).unwrap();
+    let mut store = fake.store();
+    store[&home]["archived"] = json!(true);
+    fake.set_store(&store);
+    assert_eq!(t.call("chat_delete", json!({ "chat": home })).unwrap_err()["kind"], "not_ours");
+    assert_eq!(deletes(&fake), 0);
+    assert!(index.get(&home).unwrap().is_some_and(|r| r.later.len() == 1));
+    // back in the app: the delete takes both threads and the row
+    t.call("chat_close", json!({})).unwrap();
+    let mut store = fake.store();
+    store[&home]["archived"] = json!(false);
+    fake.set_store(&store);
+    t.call("chat_delete", json!({ "chat": home })).unwrap();
+    assert_eq!(deletes(&fake), 2);
+    assert!(fake.store().get(&home).is_none() && fake.store().get(&later).is_none());
+    assert!(index.get(&home).unwrap().is_none());
+}
+
+#[test]
+fn a_codex_chat_whose_later_thread_is_live_is_deleted_with_it_open() {
+    let fake = HubFake::new("ok", (2, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let index = index_of(&t);
+    let (home, later) = (hub_seed_id(0), hub_seed_id(1));
+    t.call("chat_list", json!({})).unwrap();
+    index.remove(&later).unwrap();
+    let mut row = index.get(&home).unwrap().unwrap();
+    row.later.push(crate::store::Segment { engine: EngineId::Codex, native: later.clone() });
+    index.put(row).unwrap();
+    // open in the later thread and keep it open: no chat_close before the delete
+    assert_eq!(t.call("chat_open", json!({ "chat": home })).unwrap()["chat"], home.as_str());
+    t.call("chat_delete", json!({ "chat": home })).unwrap();
+    assert_eq!(deletes(&fake), 2);
+    assert!(fake.store().get(&home).is_none() && fake.store().get(&later).is_none());
+    assert!(index.get(&home).unwrap().is_none());
+    // and the screen's id is not open any more
+    assert_eq!(t.call("chat_send", json!({ "chat": home, "text": "hi" })).unwrap_err()["kind"], "not_open");
+}
+
+#[test]
 fn a_delete_from_the_active_list_is_never_sent_for_a_chat_codex_does_not_list_as_active_and_ours() {
     let fake = HubFake::new("ok", (3, 0), &[]);
     let t = TestApp::new(&fake.program());

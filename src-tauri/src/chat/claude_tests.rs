@@ -12,6 +12,8 @@ struct SpawnLog {
     calls: Mutex<Vec<(String, String, bool)>>,
     init_delay: Mutex<Option<Duration>>,
     hold_file: Mutex<Option<PathBuf>>,
+    /// While this file exists, the fake CLI takes a message and fails the turn
+    fail_file: Mutex<Option<PathBuf>>,
     spawn_gate: Mutex<Option<Arc<(Mutex<bool>, std::sync::Condvar)>>>,
     fail_spawn: Mutex<bool>,
 }
@@ -55,6 +57,9 @@ impl SpawnLog {
             }
             if let Some(hold) = log.hold_file.lock().unwrap().clone() {
                 cmd.env("FAKE_HOLD_FILE", hold);
+            }
+            if let Some(fail) = log.fail_file.lock().unwrap().clone() {
+                cmd.env("FAKE_FAIL_FILE", fail);
             }
             let child = cmd.spawn().map_err(|_| CodexError::ProcessDied)?;
             Ok((child, cwd))
@@ -1420,7 +1425,7 @@ fn a_claude_text_chat_gets_its_notes_in_front_of_the_message_and_only_the_messag
 }
 
 #[test]
-fn a_claude_turn_that_fails_does_not_count_its_notes_as_sent_and_a_message_that_cannot_carry_them_goes_without() {
+fn a_claude_turn_that_fails_after_the_cli_took_its_message_counts_the_notes_as_sent_and_one_that_never_went_out_does_not() {
     let data = new_data_dir("notes-fail");
     let _clean = DirCleanup(data.clone());
     let log = Arc::new(SpawnLog::default());
@@ -1429,13 +1434,25 @@ fn a_claude_turn_that_fails_does_not_count_its_notes_as_sent_and_a_message_that_
     fx.grant(&n.id);
     let chats = notes_chats(&data, &fx, &log);
     let since = chats.epoch();
+    // the fake CLI reads this at its start, and fails a turn only while the file exists
+    let fail = data.join("fail-the-turn");
+    *log.fail_file.lock().unwrap() = Some(fail.clone());
     let chat = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
     // a message so long that the block would not fit in the most the CLI is sent: no block, no memory of one
     let long = "p".repeat(crate::codex::MAX_TEXT_BYTES - 10);
     assert_eq!(send_claude_sync(&chats, &chat, &long).unwrap().text, format!("new:{long}"));
     assert_eq!(chats.memo.seen(&chat).bytes, 0);
-    assert!(send_claude_sync(&chats, &chat, "pasta").unwrap().text.contains("## Pasta"));
-    assert!(chats.memo.seen(&chat).bytes > 0);
+    // the CLI takes the message, with the block, and the turn fails: the block is in its record, so it is counted
+    std::fs::write(&fail, "").unwrap();
+    assert!(send_claude_sync(&chats, &chat, "pasta please").is_err());
+    let counted = chats.memo.seen(&chat).bytes;
+    assert!(counted > 0);
+    let record = std::fs::read_to_string(storage::test_session_path(&data, "default", &chat)).unwrap();
+    assert_eq!(record.matches("<thoth_notes>").count(), 1, "the CLI's record holds the block once");
+    // the next turn does not send it again, and counts nothing more
+    std::fs::remove_file(&fail).unwrap();
+    assert_eq!(send_claude_sync(&chats, &chat, "pasta again").unwrap().text, "resumed:pasta again");
+    assert_eq!(chats.memo.seen(&chat).bytes, counted);
     chats.close();
 }
 

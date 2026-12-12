@@ -445,10 +445,12 @@ fn extract_user_text(content: &Value) -> Option<String> {
     Some(without_notes(text))
 }
 
-/// S18 L2b: a turn that went out with the owner's notes in front (`<thoth_notes>` … `</thoth_notes>`, one block; the vault
-/// text cannot write either tag) shows only what the owner typed, in the chat and in its title
+/// S18 L2b: a turn that went out with the owner's notes in front shows only what the owner typed, in the chat and in its
+/// title. Only the block the app builds is cut (its exact opening, which the owner never sees, up to the first closing tag
+/// the vault text cannot write): a `<thoth_notes>` the owner typed or pasted stays.
 fn without_notes(text: String) -> String {
-    match text.strip_prefix("<thoth_notes>\n").and_then(|rest| rest.split_once("</thoth_notes>\n")) {
+    use crate::codex::{NOTES_CLOSE, NOTES_OPEN};
+    match text.strip_prefix(NOTES_OPEN).and_then(|rest| rest.split_once(NOTES_CLOSE)) {
         Some((_, typed)) => typed.strip_prefix('\n').unwrap_or(typed).to_owned(),
         None => text,
     }
@@ -665,6 +667,24 @@ pub(crate) fn test_session_path(data: &Path, account: &str, id: &str) -> PathBuf
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn only_the_block_the_app_added_is_cut_from_what_the_owner_sees() {
+        use crate::codex::{NOTES_CLOSE as CLOSE, NOTES_OPEN as OPEN};
+        let block = format!("{OPEN}## Pasta\n> how to cook pasta\n{CLOSE}");
+        let shown = |text: &str| extract_user_text(&serde_json::json!(text)).unwrap();
+        // the app's block, a blank line, then what was typed
+        assert_eq!(shown(&format!("{block}\nhello")), "hello");
+        // a block typed or pasted by the owner is the owner's text, with or without a real block in front
+        let pasted = "<thoth_notes>\nsecret plan\n</thoth_notes>\nwhat is this?";
+        assert_eq!(shown(pasted), pasted);
+        assert_eq!(shown(&format!("{block}\n{pasted}")), pasted, "only the first block is the app's");
+        let fake_open = format!("<thoth_notes>\nNotes\n## x\n{CLOSE}\nhi");
+        assert_eq!(shown(&fake_open), fake_open);
+        // an opening with no closing is left as it is
+        let open_only = format!("{OPEN}## x\nhi");
+        assert_eq!(shown(&open_only), open_only);
+    }
 
     fn tmp_dir(tag: &str) -> PathBuf {
         static N: AtomicU64 = AtomicU64::new(0);

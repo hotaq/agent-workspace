@@ -195,6 +195,8 @@ export type Opened = { chat: string; loaded: boolean; turns: HistoryTurn[]; last
 export type SwitchOptions = { claude: boolean; why?: string; note?: string; busy: boolean };
 /** S18 L4 `chat_engine_switch` */
 export type Switched = { chat: string; engine: "codex" | "claude"; model: string; changed: boolean };
+/** S18 L4 `chat_handoff`: what Claude was handed when the chat moved to it, and its size in bytes */
+export type Handoff = { text: string; bytes: number };
 export const NOT_SAVED = T.notSaved;
 export const RESTARTED = T.restarted;
 

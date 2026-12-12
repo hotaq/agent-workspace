@@ -164,6 +164,13 @@ pub struct Earlier {
     pub turns: Vec<HistoryTurn>,
 }
 
+/// `chat_handoff`: what Claude was handed when the chat moved to it
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Handoff {
+    pub text: String,
+    pub bytes: usize,
+}
+
 /// `chat_engine_switch`: the chat after it moved to another engine. `chat` is the id the screen uses from now on
 /// (it can differ from the one it asked with: a new chat's pane id).
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -180,7 +187,7 @@ pub struct Switched {
 pub struct SwitchOptions {
     /// May the chat move to Claude now?
     pub claude: bool,
-    /// Why not: `folder` (a folder chat keeps its engine), `note` (see `note`), `claude_not_ready`, `empty` (an empty chat is changed with `chat_new`), `claude` (it is on Claude already), `not_open`. The limit of switches is not told here: `chat_engine_switch` answers `switch_limit`
+    /// Why not: `folder` (a folder chat keeps its engine), `note` (see `note`), `claude_not_ready`, `empty` (an empty chat is changed with `chat_new`), `claude` (it is on Claude already), `not_open`, `off` (changing engine is off). The limit of switches is not told here: `chat_engine_switch` answers `switch_limit`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<&'static str>,
     /// `why` is `note`: the title of the note only Codex may see

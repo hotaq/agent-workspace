@@ -424,6 +424,9 @@ impl Chats {
     /// sends into leaves nothing behind). A running reply makes it `busy`; a note this chat was sent that Claude may not see
     /// makes it `engine_not_allowed` (B11). Nothing changes unless every check passes.
     pub(super) fn switch_to_claude(&self, chat: &str, since: u64, model: Option<&str>) -> Result<Switched, ErrorPayload> {
+        if !self.engine_switch {
+            return Err(error("switch_off", "Changing a chat's engine is off").in_chat(chat));
+        }
         let model = protocol::MODELS.into_iter().find(|name| Some(*name) == model).ok_or_else(|| error("bad_model", "Choose a supported Claude model"))?;
         let key = self.key_of(chat);
         let entry = self.entry(&key).ok_or_else(|| not_open().in_chat(&key))?;
@@ -461,6 +464,8 @@ impl Chats {
         if let Some(note) = self.note_blocking(&[&key, &row.chat], EngineId::Claude) {
             return Err(in_chat(ErrorPayload { note: Some(note), ..error("engine_not_allowed", "Claude may not see a note this chat used") }));
         }
+        // what Claude is handed with the first message; a chat whose talk cannot be told does not move (the divider says it did)
+        let block = handoff::build(&self.said(&row.chat, &thread, since)).ok_or_else(|| in_chat(error("handoff_failed", "The talk so far could not be collected for Claude")))?;
         let engine = self.claude_engine(since).map_err(|e| in_chat(ErrorPayload::from(&e)))?;
         let turn = Arc::new(Turns::default());
         let session = engine.new_session(model, turn.clone()).map_err(|e| in_chat(start_error(e)))?;
@@ -471,6 +476,7 @@ impl Chats {
         }
         change.retire();
         map.remove(&key);
+        self.handoffs.lock().unwrap_or_else(|e| e.into_inner()).insert(row.chat.clone(), block);
         map.insert(row.chat.clone(), Entry::new_claude(&row.chat, session, turn));
         drop(map);
         // the old conversation lets go (best effort: the thread stays in Codex as the chat's first session), and what this chat
@@ -488,6 +494,9 @@ impl Chats {
     pub(super) fn switch_options(&self, chat: &str) -> SwitchOptions {
         let key = self.key_of(chat);
         let no = |why| SwitchOptions { claude: false, why: Some(why), note: None, busy: false };
+        if !self.engine_switch {
+            return no("off");
+        }
         let Some(entry) = self.entry(&key) else { return no("not_open") };
         if entry.folder.is_some() {
             return no("folder");
@@ -700,10 +709,10 @@ impl Chats {
             }
             let session = entry.claude.as_ref().ok_or(CodexError::ContextLost)?;
             // S18 L2b: the notes this chat's bot may have go in front of the message (text chats only: see [`NOTES_IN_FOLDER_CHATS`])
-            if session.folder().is_none() || NOTES_IN_FOLDER_CHATS {
-                if let Some(source) = self.note_source(chat, EngineId::Claude, text) {
-                    guard.set_notes(source);
-                }
+            let notes = (session.folder().is_none() || NOTES_IN_FOLDER_CHATS).then(|| self.note_source(chat, EngineId::Claude, text)).flatten();
+            // S18 L4 PR 3: a chat that just moved here has the record of its talk in front of its first message
+            if let Some(source) = self.with_handoff(chat, notes) {
+                guard.set_notes(source);
             }
             let before_spawn = |resume: bool| -> Result<(), CodexError> {
                 if self.epoch() != since {

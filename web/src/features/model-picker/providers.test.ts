@@ -129,7 +129,7 @@ describe("providersFor", () => {
 
   describe("S18 L4: a Codex chat with talk in it may move to Claude when Rust says so", () => {
     beforeEach(() => { flags.engineSwitch = true; });
-    afterEach(() => { flags.engineSwitch = false; });
+    afterEach(() => { flags.engineSwitch = true; });
     const talk = (over: Partial<ProvidersInput> = {}) => base({ turns: 2, ...over });
     it("with the flag off (the default until the handoff is in) a chat with talk stays on its engine, whatever Rust says", () => {
       flags.engineSwitch = false;

@@ -4,7 +4,7 @@
 import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { T } from "../copy/strings.ts";
 import { DRAG, NO_DRAG } from "./titlebar.ts";
-import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, type SwitchOptions, type Switched, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
+import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, type SwitchOptions, type Switched, type Handoff, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
 import { ClaudeEmpty, ClosedCard, SignInCard, type SignInPhase } from "../features/claude/ClaudeLook.tsx";
 import { Mark } from "../ui/Brand.tsx";
 import { EngineIcon, ErrGlyph } from "../ui/icons.tsx";
@@ -49,12 +49,38 @@ export type Turn = {
   engine?: "codex" | "claude";
 };
 
-/** S18 L4: the divider the chat shows where it moved from one engine to the other */
-function EngineDivider({ engine }: { engine: "codex" | "claude" }) {
+/** S18 L4: the divider the chat shows where it moved from one engine to the other. For Claude it has a link that shows what
+ *  Claude got (`load` asks Rust each time it opens, so it is what the chat has now). */
+function EngineDivider({ engine, load }: { engine: "codex" | "claude"; load: () => Promise<Handoff> }) {
+  const [open, setOpen] = useState(false);
+  const [got, setGot] = useState<Handoff | "failed" | null>(null);
+  const region = useId();
+  const toggle = () => {
+    if (open) return setOpen(false);
+    setOpen(true);
+    setGot(null);
+    load().then(setGot, () => setGot("failed"));
+  };
   return (
-    <div className="sw-div" role="separator">
-      <span className="mid"><EngineIcon engine={engine} /><span>{T.switched.divider(engine === "claude" ? T.engine.claude : T.engine.codex)}</span></span>
-    </div>
+    <>
+      <div className="sw-div" role="separator">
+        <span className="mid">
+          <EngineIcon engine={engine} />
+          <span>{T.switched.divider(engine === "claude" ? T.engine.claude : T.engine.codex)}</span>
+          {engine === "claude" && <button className="sw-link" type="button" aria-expanded={open} aria-controls={region} onClick={toggle}>{open ? T.switched.hide : T.switched.show}</button>}
+        </span>
+      </div>
+      {open && (
+        <div className="sw-got" id={region} role="region" aria-label={T.switched.got}>
+          {got === "failed" ? <p role="alert">{T.switched.gotFailed}</p> : got === null ? <p>…</p> : (
+            <>
+              <h5>{`${T.switched.got} · ${T.switched.gotSize(got.bytes)}`}</h5>
+              <pre>{got.text}</pre>
+            </>
+          )}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -1191,6 +1217,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       () => {},
     );
   };
+  /** S18 L4 PR 3: what Claude was handed when this chat moved to it, for the divider's "Show what it got" */
+  const loadHandoff = () => api.invoke<Handoff>("chat_handoff");
   /** S18 L4: this Codex chat takes Claude, once, from the model menu. Rust keeps the chat's id and lists; from the next
    *  message on, Claude answers. While Codex still answers, the move waits for the reply to end. */
   const runSwitch = async (id: string, name: string) => {
@@ -1392,14 +1420,14 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
           <div className="col">
             {shown.map((t, i) => (
               <Fragment key={t.id}>
-              {flags.engineSwitch && i > 0 && engineOf(t) !== engineOf(shown[i - 1]!) && <EngineDivider engine={engineOf(t)} />}
+              {flags.engineSwitch && i > 0 && engineOf(t) !== engineOf(shown[i - 1]!) && <EngineDivider engine={engineOf(t)} load={loadHandoff} />}
               <TurnView claude={engineOf(t) === "claude"} turn={t} latest={i === shown.length - 1} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} folder={folderName} folderPath={folder} focusCard={focusCard} onAnswer={onAnswer}
                 sug={top !== undefined && t.rustTurn === top.turn ? top : undefined} sugMore={top !== undefined && t.rustTurn === top.turn ? sugs.length - 1 : 0}
                 sugFocus={top !== undefined && t.rustTurn === top.turn && focusCard && follow}
                 sugLines={t.rustTurn === undefined ? NONE : linesOf.get(t.rustTurn) ?? NONE} onSaveSuggestion={onSaveSuggestion} onEndSuggestion={onEndSuggestion} />
               </Fragment>
             ))}
-            {flags.engineSwitch && pending === null && turns.length > 0 && engineOf(turns.at(-1)!) !== (claude ? "claude" : "codex") && <EngineDivider engine={claude ? "claude" : "codex"} />}
+            {flags.engineSwitch && pending === null && turns.length > 0 && engineOf(turns.at(-1)!) !== (claude ? "claude" : "codex") && <EngineDivider engine={claude ? "claude" : "codex"} load={loadHandoff} />}
             {switchError !== null && <p role="alert">{switchError}</p>}
             {phase === "starting" && turns.length > 0 && <p className="after starting">{restartingText(now - startedAt)}</p>}
             {startError}

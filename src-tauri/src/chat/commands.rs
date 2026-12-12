@@ -108,6 +108,14 @@ pub async fn chat_engine_switch<R: Runtime>(app: AppHandle<R>, state: State<'_, 
     Ok(done)
 }
 
+/// S18 L4 PR 3: what Claude was handed when `chat` moved to it (the owner's "Show what it got")
+#[tauri::command]
+pub async fn chat_handoff(state: State<'_, Arc<Chats>>, chat: String) -> Result<Handoff, ErrorPayload> {
+    let chats = chats(&state);
+    let since = chats.epoch();
+    work(move || chats.handoff_of(&chat, since)).await
+}
+
 /// What the model menu shows for `chat` before the owner taps (see [`SwitchOptions`])
 #[tauri::command]
 pub async fn chat_engine_options(state: State<'_, Arc<Chats>>, chat: String) -> Result<SwitchOptions, ErrorPayload> {

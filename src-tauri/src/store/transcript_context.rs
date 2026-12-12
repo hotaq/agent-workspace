@@ -77,7 +77,7 @@ pub fn for_store(text: &str) -> String {
 
 /// [`cut`], then [`redact`] again: a cut can make a secret out of what was not one (`xsk-…` cut after the `x` is a
 /// key). `None` when it still does not fit `limit` (redacting can add a few bytes).
-fn cut_safe(text: &str, limit: usize) -> Option<String> {
+pub(crate) fn cut_safe(text: &str, limit: usize) -> Option<String> {
     let short = redact(&cut(text, limit)?);
     (short.len() <= limit).then_some(short)
 }

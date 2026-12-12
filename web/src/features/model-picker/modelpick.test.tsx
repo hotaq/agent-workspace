@@ -667,7 +667,7 @@ describe("the engine groups in the menu (S16, #139)", () => {
 
   describe("S18 L4: a chat with talk in it asks Rust whether it may move to Claude", () => {
     beforeEach(() => { flags.engineSwitch = true; });
-    afterEach(() => { flags.engineSwitch = false; });
+    afterEach(() => { flags.engineSwitch = true; });
     async function talked(options: unknown) {
       await withClaude();
       await type("go");

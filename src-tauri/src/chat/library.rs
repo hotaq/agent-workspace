@@ -11,6 +11,7 @@ impl Chats {
         let entry = Entry::new(&chat, Some((conv, since)), turn);
         self.inherit_pick(&entry);
         self.chats.lock().unwrap().insert(chat.clone(), entry);
+        self.memo.track(&chat);
         Ok(NewChat { chat, folder: None })
     }
 
@@ -294,7 +295,7 @@ impl Chats {
         // S18 L4: a Codex-home chat that changed engine is managed by its home thread, whichever session is open now
         let home = indexed.as_ref().filter(|r| r.engine == EngineId::Codex && !r.later.is_empty()).map(|r| r.native.clone());
         let thread = home.clone().unwrap_or_else(|| self.entry(&key).map_or_else(|| key.clone(), |e| e.thread.lock().unwrap().clone()));
-        let lock = self.open_lock(&thread);
+        let lock = self.open_lock(&self.lock_thread(&key, &thread));
         let _one = lock.lock().unwrap();
         if self.epoch() != since {
             return Err(CodexError::Closed);
@@ -456,11 +457,11 @@ impl Chats {
         result
     }
 
-    /// The thread whose lock orders the commands of `key`: the home thread of a Codex-home chat that changed engine (S18 L4),
+    /// The thread whose lock orders the commands of `key`: the home thread of a chat that changed engine (S18 L4), either engine,
     /// else `thread`
     pub(super) fn lock_thread(&self, key: &str, thread: &str) -> String {
         match self.index.get(key).ok().flatten() {
-            Some(row) if row.engine == EngineId::Codex && !row.later.is_empty() => row.native,
+            Some(row) if !row.later.is_empty() => row.native,
             _ => thread.to_owned(),
         }
     }

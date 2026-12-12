@@ -136,6 +136,9 @@ fn rank(docs: &[&Arc<Entry>], query: &[u64]) -> Vec<(usize, f64)> {
 pub struct Seen {
     pub sent: HashMap<String, String>,
     pub bytes: usize,
+    /// Every turn of the chat went through this memo (a chat made in this run), so `sent` is all it was ever sent. A chat
+    /// opened from the list, or one the memo let go (MAX_CHATS), is not: `sent` may miss notes.
+    pub complete: bool,
 }
 
 /// A block to hand to a bot, and what to remember once it has really been handed over
@@ -157,11 +160,22 @@ impl Memo {
         self.chats.lock().unwrap_or_else(|e| e.into_inner()).get(chat).cloned().unwrap_or_default()
     }
 
-    pub fn commit(&self, chat: &str, built: &Built) {
+    /// A new chat of this run: from its first turn on, what it was sent is all here
+    pub fn track(&self, chat: &str) {
         let mut chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+        Self::room(&mut chats, chat);
+        chats.entry(chat.to_owned()).or_default().complete = true;
+    }
+
+    fn room(chats: &mut HashMap<String, Seen>, chat: &str) {
         if !chats.contains_key(chat) && chats.len() >= MAX_CHATS && let Some(k) = chats.keys().next().cloned() {
             chats.remove(&k);
         }
+    }
+
+    pub fn commit(&self, chat: &str, built: &Built) {
+        let mut chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
+        Self::room(&mut chats, chat);
         let seen = chats.entry(chat.to_owned()).or_default();
         for (id, rev) in &built.sent {
             seen.sent.insert(id.clone(), rev.clone());

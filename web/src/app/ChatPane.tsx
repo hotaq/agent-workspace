@@ -14,7 +14,7 @@ import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type Clo
 import { Steps } from "../features/folder/Steps.tsx";
 import { AskCard } from "../features/folder/AskCard.tsx";
 import { ModelPicker } from "../features/model-picker/ModelPicker.tsx";
-import { CLAUDE_MODELS, type ClaudeStatus, claudeModelName, providersFor } from "../features/model-picker/providers.ts";
+import { CLAUDE_MODELS, type ClaudeStatus, claudeModelName, flags, providersFor } from "../features/model-picker/providers.ts";
 import { useModelPick } from "../features/model-picker/modelpick.ts";
 import { CONTEXT, ContextRing, contextOf, type ContextUse } from "../features/chat/ContextRing.tsx";
 import { SUGGESTION, SuggestCard, type Suggestion, type SuggestionEnd } from "../features/memory/SuggestCard.tsx";
@@ -1181,7 +1181,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
 
   /** S18 L4: ask Rust whether this Codex chat can move to Claude (the menu shows the answer before the tap) */
   const refreshSwitch = () => {
-    if (claude || !allowClaude || turnsRef.current.length === 0 || (phaseRef.current !== "ready" && phaseRef.current !== "working")) return;
+    if (!flags.engineSwitch || claude || !allowClaude || turnsRef.current.length === 0 || (phaseRef.current !== "ready" && phaseRef.current !== "working")) return;
     void api.invoke<SwitchOptions>("chat_engine_options").then(
       (o) => {
         if (unmounted.current) return;
@@ -1392,14 +1392,14 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
           <div className="col">
             {shown.map((t, i) => (
               <Fragment key={t.id}>
-              {i > 0 && engineOf(t) !== engineOf(shown[i - 1]!) && <EngineDivider engine={engineOf(t)} />}
+              {flags.engineSwitch && i > 0 && engineOf(t) !== engineOf(shown[i - 1]!) && <EngineDivider engine={engineOf(t)} />}
               <TurnView claude={engineOf(t) === "claude"} turn={t} latest={i === shown.length - 1} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} folder={folderName} folderPath={folder} focusCard={focusCard} onAnswer={onAnswer}
                 sug={top !== undefined && t.rustTurn === top.turn ? top : undefined} sugMore={top !== undefined && t.rustTurn === top.turn ? sugs.length - 1 : 0}
                 sugFocus={top !== undefined && t.rustTurn === top.turn && focusCard && follow}
                 sugLines={t.rustTurn === undefined ? NONE : linesOf.get(t.rustTurn) ?? NONE} onSaveSuggestion={onSaveSuggestion} onEndSuggestion={onEndSuggestion} />
               </Fragment>
             ))}
-            {pending === null && turns.length > 0 && engineOf(turns.at(-1)!) !== (claude ? "claude" : "codex") && <EngineDivider engine={claude ? "claude" : "codex"} />}
+            {flags.engineSwitch && pending === null && turns.length > 0 && engineOf(turns.at(-1)!) !== (claude ? "claude" : "codex") && <EngineDivider engine={claude ? "claude" : "codex"} />}
             {switchError !== null && <p role="alert">{switchError}</p>}
             {phase === "starting" && turns.length > 0 && <p className="after starting">{restartingText(now - startedAt)}</p>}
             {startError}

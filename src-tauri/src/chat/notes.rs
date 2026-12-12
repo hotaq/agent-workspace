@@ -53,8 +53,15 @@ impl Chats {
     pub(super) fn note_blocking(&self, chats: &[&str], engine: EngineId) -> Option<String> {
         let notes = self.notes_from.as_ref()?;
         let access = notes.access();
-        let sent: std::collections::BTreeSet<String> = chats.iter().flat_map(|c| self.memo.seen(c).sent.into_keys()).collect();
-        let id = sent.into_iter().find(|id| access.engines.iter().any(|(k, e)| k == id && !e.iter().any(|x| x == engine.as_str())))?;
+        let seen: Vec<_> = chats.iter().map(|c| self.memo.seen(c)).collect();
+        let sent: std::collections::BTreeSet<String> = seen.iter().flat_map(|s| s.sent.keys().cloned()).collect();
+        let refuses = |id: &String| access.engines.iter().any(|(k, e)| k == id && !e.iter().any(|x| x == engine.as_str()));
+        // fail closed: when the memo cannot say what this chat was sent (after a restart, or past MAX_CHATS), a note that
+        // `engine` may not see could be among it, so any such note stands in the way (the first by id, to be stable)
+        let id = sent.iter().find(|id| refuses(id)).cloned().or_else(|| {
+            let known = seen.iter().any(|s| s.complete);
+            (!known).then(|| access.engines.keys().filter(|id| refuses(id)).min().cloned()).flatten()
+        })?;
         // the owner's own screen names it; a note that is gone is still a reason (the engine list outlived it)
         Some(notes.title(&id).unwrap_or_else(|| "a note that was deleted".to_owned()))
     }

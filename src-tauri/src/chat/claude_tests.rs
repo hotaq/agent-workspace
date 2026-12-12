@@ -491,6 +491,69 @@ fn opening_a_codex_chat_that_is_in_a_later_thread_waits_for_the_lock_a_delete_ta
 }
 
 #[test]
+fn opening_a_claude_chat_that_is_in_a_codex_thread_waits_for_the_lock_a_delete_takes() {
+    let data = new_data_dir("open-lock-claude-home");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (2, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let later = crate::testkit::hub_seed_id(0);
+    chats.list(None, since).unwrap();
+    chats.index.remove(&later).unwrap();
+    let home = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &home, "said").unwrap();
+    let mut row = chats.index.get(&home).unwrap().unwrap();
+    row.later.push(crate::store::Segment { engine: EngineId::Codex, native: later });
+    chats.index.put(row).unwrap();
+    chats.chats.lock().unwrap().remove(&home); // (as after a restart)
+    // a delete holds the home session's lock: an open of the chat (its Codex thread is the active one) waits for it
+    let held = chats.open_lock(&home);
+    let delete_in_progress = held.lock().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let opener = {
+        let (chats, home) = (chats.clone(), home.clone());
+        std::thread::spawn(move || tx.send(chats.open(&home, since).is_ok()).unwrap())
+    };
+    assert!(rx.recv_timeout(Duration::from_millis(400)).is_err(), "the open ran while a delete held the lock");
+    drop(delete_in_progress);
+    assert!(rx.recv_timeout(Duration::from_secs(10)).unwrap());
+    opener.join().unwrap();
+    chats.close();
+}
+
+#[test]
+fn a_codex_chat_in_a_later_thread_resumes_under_the_home_lock_a_delete_takes() {
+    let data = new_data_dir("resume-lock");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (2, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let (home, later) = (crate::testkit::hub_seed_id(0), crate::testkit::hub_seed_id(1));
+    chats.list(None, since).unwrap();
+    chats.index.remove(&later).unwrap();
+    let mut row = chats.index.get(&home).unwrap().unwrap();
+    row.later.push(crate::store::Segment { engine: EngineId::Codex, native: later });
+    chats.index.put(row).unwrap();
+    chats.open(&home, since).unwrap();
+    let entry = chats.entry(&home).unwrap();
+    *entry.conv.lock().unwrap() = None; // (Codex stopped)
+    let held = chats.open_lock(&home);
+    let delete_in_progress = held.lock().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let resumer = {
+        let chats = chats.clone();
+        std::thread::spawn(move || tx.send(chats.conversation(&entry, since).is_ok()).unwrap())
+    };
+    assert!(rx.recv_timeout(Duration::from_millis(400)).is_err(), "the resume ran while a delete held the lock");
+    drop(delete_in_progress);
+    assert!(rx.recv_timeout(Duration::from_secs(10)).unwrap());
+    resumer.join().unwrap();
+    chats.close();
+}
+
+#[test]
 fn a_claude_turn_is_kept_in_the_transcript_masked_and_delete_removes_it() {
     use crate::store::transcript_context::Role as R;
     let data = new_data_dir("transcript");
@@ -1756,6 +1819,7 @@ fn a_chat_that_was_sent_a_note_only_codex_may_see_cannot_move_and_the_note_is_na
     assert!(log.last().is_none(), "no Claude process was started");
     // the same ceiling for a note that was not sent to this chat does not matter
     chats.memo.forget(&home);
+    chats.memo.track(&home); // (a chat of this run: all it was sent is known)
     assert!(chats.switch_options(&home).claude);
     // the owner allows Claude: it moves, and Claude is sent the notes as if it had none (what Codex was sent is not what Claude was)
     chats.memo.commit(&home, &crate::vault::context::Built { text: String::new(), sent: vec![(note.id.clone(), note.rev.clone())], bytes: 1 });
@@ -1763,6 +1827,60 @@ fn a_chat_that_was_sent_a_note_only_codex_may_see_cannot_move_and_the_note_is_na
     assert!(chats.switch_to_claude(&home, since, HAIKU).unwrap().changed);
     assert!(chats.memo.seen(&home).sent.is_empty());
     assert!(send_claude_sync(&chats, &home, "pasta").unwrap().text.contains("## Pasta plan"));
+    chats.close();
+}
+
+#[test]
+fn a_chat_the_memo_cannot_vouch_for_does_not_move_while_a_note_only_codex_may_see_exists() {
+    let data = new_data_dir("switch-b11-closed");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let fx = Fixture::new();
+    let note = fx.vault.create("", "Pasta plan", &[], "pasta pasta pasta").unwrap();
+    fx.grant(&note.id);
+    let chats = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).with_notes(fx.clone()));
+    chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let since = chats.epoch();
+    // a saved chat opened from the list (as after a restart): the memo has nothing, and that is not "nothing was sent"
+    let (home, _) = open_codex_chat(&chats);
+    assert!(chats.switch_options(&home).claude, "no note is held back from Claude: nothing to protect");
+    fx.access.lock().unwrap().engines.insert(note.id.clone(), vec!["codex".into()]);
+    let options = chats.switch_options(&home);
+    assert_eq!((options.claude, options.why, options.note.as_deref()), (false, Some("note"), Some("Pasta plan")));
+    let refused = chats.switch_to_claude(&home, since, HAIKU).unwrap_err();
+    assert_eq!((refused.kind, refused.note.as_deref()), ("engine_not_allowed", Some("Pasta plan")));
+    assert!(log.last().is_none(), "no Claude process was started");
+    // a chat made in this run is known from its first turn: nothing was sent, so it may move
+    chats.memo.track(&home);
+    assert!(chats.switch_options(&home).claude);
+    // the memo lets it go (past MAX_CHATS): the chat is unknown again
+    chats.memo.forget(&home);
+    assert!(!chats.switch_options(&home).claude);
+    chats.close();
+}
+
+#[test]
+fn a_delete_of_a_claude_chat_whose_later_codex_thread_is_in_neither_list_takes_the_rest_and_says_it_is_not_confirmed() {
+    let data = new_data_dir("later-unlisted");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let later = crate::testkit::hub_seed_id(0);
+    chats.list(None, since).unwrap();
+    chats.index.remove(&later).unwrap();
+    let home = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &home, "said").unwrap();
+    let mut row = chats.index.get(&home).unwrap().unwrap();
+    row.later.push(crate::store::Segment { engine: EngineId::Codex, native: later.clone() });
+    chats.index.put(row).unwrap();
+    let file = storage::test_session_path(&data, "default", &home);
+    // the later thread is gone from Codex (deleted outside the app, or moved to another folder or account)
+    chats.hub(since).unwrap().request("thread/delete", serde_json::json!({ "threadId": later })).unwrap();
+    assert_eq!(chats.manage(&home, since, ChatCommand::Delete { archived: false }), Err(CodexError::NotListed));
+    assert!(!file.exists() && chats.index.get(&home).unwrap().is_none(), "everything of ours still goes");
     chats.close();
 }
 

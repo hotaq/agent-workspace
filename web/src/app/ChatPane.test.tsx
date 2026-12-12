@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { flags } from "../features/model-picker/providers.ts";
 import { readFileSync } from "node:fs";
 import { ChatPane as App } from "./ChatPane.tsx";
 import { type Api, type Seg, type BoxState, PIECE, emptyBox, putBack, edited, queueLines, waitingText, startingText, restartingText, errorCopy, paragraphs, addPiece, applyParts, answerParts, answerText, joinBack } from "../features/chat/chat.ts";
@@ -2176,6 +2177,8 @@ describe("Claude text chat", () => {
   });
 
   describe("S18 L4: a Codex chat with talk in it moves to Claude from the menu", () => {
+    beforeEach(() => { flags.engineSwitch = true; });
+    afterEach(() => { flags.engineSwitch = false; });
     const options = async (value: unknown) => {
       while (tauri.pending["chat_engine_options"]?.length) await tauri.resolve("chat_engine_options", value);
     };
@@ -2193,6 +2196,13 @@ describe("Claude text chat", () => {
       await click($('[role="tab"][data-provider="claude"]'));
     }
     const dividers = () => [...host.querySelectorAll('[role="separator"]')].map((d) => d.textContent);
+
+    test("with the flag off the pane never asks Rust about a switch and shows no menu", async () => {
+      flags.engineSwitch = false;
+      await talked();
+      expect(tauri.calls.some(([c]) => c === "chat_engine_options")).toBe(false);
+      expect(modelButton()).toBeNull(); // nothing to pick: no menu, so no Claude section either
+    });
 
     test("the menu asks Rust, then one tap moves the chat: no new chat, a divider, Claude answers the next message", async () => {
       await talked();

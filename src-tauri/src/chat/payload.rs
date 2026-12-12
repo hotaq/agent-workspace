@@ -180,7 +180,7 @@ pub struct Switched {
 pub struct SwitchOptions {
     /// May the chat move to Claude now?
     pub claude: bool,
-    /// Why not: `folder` (a folder chat keeps its engine), `note` (see `note`), `claude_not_ready`, `empty` (an empty chat is changed with `chat_new`), `too_many`
+    /// Why not: `folder` (a folder chat keeps its engine), `note` (see `note`), `claude_not_ready`, `empty` (an empty chat is changed with `chat_new`), `claude` (it is on Claude already), `not_open`. The limit of switches is not told here: `chat_engine_switch` answers `switch_limit`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<&'static str>,
     /// `why` is `note`: the title of the note only Codex may see

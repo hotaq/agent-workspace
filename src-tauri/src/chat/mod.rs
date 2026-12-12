@@ -465,7 +465,9 @@ impl Chats {
             return Err(CodexError::ContextLost);
         }
         let thread = entry.thread.lock().unwrap().clone();
-        let lock = self.open_lock(&thread);
+        // the one lock a delete and an open of this chat take: its home thread (S18 L4)
+        let key = self.chats.lock().unwrap().iter().find(|(_, e)| std::ptr::eq(Arc::as_ptr(e), entry)).map(|(k, _)| k.clone());
+        let lock = self.open_lock(&key.map_or_else(|| thread.clone(), |k| self.lock_thread(&k, &thread)));
         let _one = lock.lock().unwrap();
         if let Some(conv) = entry.live_since(since)? {
             return Ok(conv); // opened while this waited

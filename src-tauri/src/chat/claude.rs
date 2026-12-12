@@ -742,6 +742,10 @@ impl Chats {
                 // Delete only this chat's session file(s) (a folder chat's are in its folder's directory); refuse to drop
                 // the index if unlink fails, so the folder stays held until they are gone.
                 storage::delete_session_for(self.claude_data(), ACCOUNT, indexed.folder.as_deref(), key)?;
+                // S18 L4: and the Claude sessions the chat had after it changed engine (a Codex one goes with a Codex delete)
+                for (_, native) in indexed.segments().skip(1).filter(|(e, _)| *e == EngineId::Claude) {
+                    storage::delete_session_for(self.claude_data(), ACCOUNT, indexed.folder.as_deref(), native)?;
+                }
                 self.index.remove(key)?;
                 self.forget_transcript(key);
                 retire_entry();

@@ -50,7 +50,7 @@ fn the_index_keeps_every_engines_chats_privately_and_in_order() {
     let i = t.index();
     assert_eq!(i.all().unwrap(), vec![], "none yet, and nothing written to say so");
     assert!(!t.file().exists());
-    let claude = Entry { chat: id(3), engine: EngineId::Claude, native: "sess_01-AbC.x".into(), folder: None, archived: false, title: None };
+    let claude = Entry { chat: id(3), engine: EngineId::Claude, native: "sess_01-AbC.x".into(), folder: None, archived: false, title: None, later: vec![] };
     i.put(Entry::codex_text(&id(1))).unwrap();
     i.put(Entry::codex_folder(&id(2), Path::new("/work/a"))).unwrap();
     i.put(claude.clone()).unwrap();
@@ -125,7 +125,53 @@ fn an_unsafe_or_odd_index_file_is_refused_whole_and_never_overwritten() {
     }
     // an older index without "title" and one with a Claude custom title both read back cleanly
     write_private(&file, &format!(r#"{{"version": 1, "chats": [{good}, {{"chat": "{0}", "engine": "claude", "native": "s-1", "archived": true, "title": "Saved Claude"}}]}}"#, id(2)));
-    assert_eq!(i.all().unwrap()[1], Entry { chat: id(2), engine: EngineId::Claude, native: "s-1".into(), folder: None, archived: true, title: Some("Saved Claude".into()) });
+    assert_eq!(i.all().unwrap()[1], Entry { chat: id(2), engine: EngineId::Claude, native: "s-1".into(), folder: None, archived: true, title: Some("Saved Claude".into()), later: vec![] });
+}
+
+#[test]
+fn a_chat_that_changed_engine_keeps_its_later_sessions_an_old_row_is_one_session_and_a_remove_takes_them_all() {
+    let t = Tmp::new();
+    let i = t.index();
+    let seg = |engine, native: &str| Segment { engine, native: native.to_owned() };
+    // a row an older app wrote has no `later`: one session, and the app writes it back the same
+    i.put(Entry::claude_text("s-1")).unwrap_err(); // not an id the screen knows
+    let one = Entry::claude_text(&id(1));
+    i.put(one.clone()).unwrap();
+    assert_eq!(i.get(&id(1)).unwrap().unwrap().segments().collect::<Vec<_>>(), [(EngineId::Claude, id(1).as_str())]);
+    assert!(!std::fs::read_to_string(t.file()).unwrap().contains("later"), "nothing new on disk until a chat changes engine");
+    // a chat with later sessions reads back whole, oldest first, and counts every one
+    let moved = Entry { later: vec![seg(EngineId::Codex, &id(5)), seg(EngineId::Claude, "s-2")], ..one };
+    i.put(moved.clone()).unwrap();
+    i.put(Entry::codex_text(&id(2))).unwrap();
+    assert_eq!(i.get(&id(1)).unwrap(), Some(moved.clone()));
+    assert_eq!(moved.segments().map(|(_, n)| n.to_owned()).collect::<Vec<_>>(), [id(1), id(5), "s-2".to_owned()]);
+    // a delete takes the chat with every session in one step, and leaves the others
+    i.remove(&id(1)).unwrap();
+    assert_eq!(chats(&i), [id(2)]);
+    // what the app does not write is refused whole, and the file is left as it was
+    let file = t.file();
+    let good = format!(r#"{{"chat": "{}", "engine": "claude", "native": "s-1""#, id(1));
+    for later in [
+        r#""later": []"#.to_owned(),
+        r#""later": {}"#.to_owned(),
+        r#""later": [{"engine": "codex"}]"#.to_owned(),
+        r#""later": [{"engine": "gpt", "native": "s-2"}]"#.to_owned(),
+        r#""later": [{"engine": "claude", "native": "a/b"}]"#.to_owned(),
+        r#""later": [{"engine": "claude", "native": "s-2", "x": 1}]"#.to_owned(),
+        r#""later": [{"engine": "codex", "native": "not-an-id"}]"#.to_owned(),
+        r#""later": [{"engine": "claude", "native": "s-1"}]"#.to_owned(), // the first session twice
+        r#""later": [{"engine": "claude", "native": "s-2"}, {"engine": "claude", "native": "s-2"}]"#.to_owned(),
+        format!(r#""later": [{}]"#, (0..MAX_SEGMENTS).map(|n| format!(r#"{{"engine": "claude", "native": "s-{n}"}}"#)).collect::<Vec<_>>().join(", ")),
+    ] {
+        let doc = format!(r#"{{"version": 1, "chats": [{good}, {later}}}]}}"#);
+        write_private(&file, &doc);
+        assert!(i.all().is_err() && i.remove(&id(1)).is_err(), "{doc}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), doc, "left as it was");
+    }
+    // and the app never writes one: too many sessions, or a session that is not valid
+    let many = (0..MAX_SEGMENTS).map(|n| seg(EngineId::Claude, &format!("s-{n}"))).collect();
+    assert!(i.put(Entry { later: many, ..Entry::claude_text(&id(3)) }).is_err());
+    assert!(i.put(Entry { later: vec![seg(EngineId::Claude, "a/b")], ..Entry::claude_text(&id(3)) }).is_err());
 }
 
 #[test]
@@ -273,7 +319,7 @@ fn a_full_file_drops_only_text_chats_a_list_can_bring_back_and_refuses_what_it_c
     assert!(std::fs::metadata(t.file()).unwrap().len() <= MAX_BYTES as u64);
 
     // only chats that cannot be dropped are left (folder chats, and one of another engine): nothing is dropped, ever
-    let claude = Entry { chat: id(900_000), engine: EngineId::Claude, native: "sess-1".into(), folder: None, archived: false, title: None };
+    let claude = Entry { chat: id(900_000), engine: EngineId::Claude, native: "sess-1".into(), folder: None, archived: false, title: None, later: vec![] };
     let mut all = vec![claude.clone()];
     all.extend(nearly_full(0, &long));
     ChatIndex::fill_to_the_brim(&mut all); // not even a short one fits any more

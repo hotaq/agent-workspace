@@ -333,6 +333,31 @@ fn delete_stops_process_removes_files_allows_missing_blocks_busy_and_works_when_
 }
 
 #[test]
+fn deleting_a_claude_chat_deletes_every_claude_session_it_had() {
+    let data = new_data_dir("segments");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let chat = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &chat, "first session").unwrap();
+    // the chat later had a second Claude session (an engine change makes one; this one is written by hand)
+    let later = "44444444-4444-4444-8444-444444444444";
+    let other = "55555555-5555-4555-8555-555555555555";
+    let mut entry = chats.index.get(&chat).unwrap().unwrap();
+    entry.later.push(crate::store::Segment { engine: crate::engine::EngineId::Claude, native: later.into() });
+    chats.index.put(entry).unwrap();
+    let p1 = storage::test_session_path(&data, "default", &chat);
+    let p2 = write_session(&data, later, r#"{"type":"user","message":{"role":"user","content":"second"}}"#);
+    let p3 = write_session(&data, other, r#"{"type":"user","message":{"role":"user","content":"not this chat's"}}"#);
+    chats.manage(&chat, since, ChatCommand::Delete { archived: false }).unwrap();
+    assert!(!p1.exists() && !p2.exists(), "every session of the chat is gone");
+    assert!(p3.exists(), "a session of another chat is not");
+    assert!(chats.index.get(&chat).unwrap().is_none());
+    chats.close();
+}
+
+#[test]
 fn a_claude_turn_is_kept_in_the_transcript_masked_and_delete_removes_it() {
     use crate::store::transcript_context::Role as R;
     let data = new_data_dir("transcript");

@@ -1,0 +1,22 @@
+/* S18 L4 switch mid-chat (mock only, direction A picked by the owner 2026-12-12). Tokens only, no new colours. */
+.eng-pv[data-mock-on] { opacity: 1; cursor: pointer; }
+.eng-note.why { color: var(--ink-2); }
+.eng-note b { color: var(--ink); font-weight: var(--w-regular); }
+
+/* the divider, a rule through the middle with the words on it */
+.sw-div { margin: var(--gap-answer) 0; display: flex; align-items: center; gap: var(--s3); color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); }
+.sw-div::before, .sw-div::after { content: ""; flex: 1 1 var(--s4); height: 1px; background: var(--rule); }
+.sw-div .mid { display: inline-flex; align-items: center; gap: var(--s1); flex: 0 1 auto; min-width: 0; text-align: center; flex-wrap: wrap; justify-content: center; }
+.sw-div .ico.eng { width: 14px; height: 14px; flex: none; color: var(--ink); }
+.sw-link { padding: 0 var(--s2); min-height: var(--control); border-radius: var(--r-s); background: transparent; color: var(--ink); text-decoration: underline; text-underline-offset: 2px; font: inherit; }
+.sw-link:hover { background: var(--hover-strong); }
+
+/* what Claude got, opened in place under the divider */
+.sw-got { margin: calc(-1 * var(--s3)) 0 var(--gap-answer); padding: var(--s3) var(--s4); border-radius: var(--r-control); background: var(--surface); color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); }
+.sw-got h5 { margin: 0 0 var(--s2); font: var(--w-bold) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink); }
+.sw-got pre { margin: 0; max-height: 160px; overflow: auto; white-space: pre-wrap; font: var(--w-regular) var(--text-code) / 1.5 var(--font-mono); color: var(--ink); }
+.sw-got p { margin: var(--s2) 0 0; }
+
+.mock-focus { outline: 1px solid var(--focus); outline-offset: -1px; }
+/* narrow: the words wrap, so the rule sits above them instead of beside */
+@media (max-width: 560px) { .sw-div { padding-top: var(--s3); border-top: 1px solid var(--rule); } .sw-div::before, .sw-div::after { display: none; } }

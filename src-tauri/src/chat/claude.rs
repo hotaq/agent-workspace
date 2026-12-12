@@ -461,9 +461,7 @@ impl Chats {
                 e => ErrorPayload::from(&e),
             })
         })?;
-        if let Some(note) = self.note_blocking(&[&key, &row.chat], EngineId::Claude) {
-            return Err(in_chat(ErrorPayload { note: Some(note), ..error("engine_not_allowed", "Claude may not see a note this chat used") }));
-        }
+        self.check_handoff_notes(&[&key, &row.chat], EngineId::Claude).map_err(in_chat)?;
         // what Claude is handed with the first message; a chat whose talk cannot be told does not move (the divider says it did)
         let block = handoff::build(&self.said(&row.chat, &thread, since)).ok_or_else(|| in_chat(error("handoff_failed", "The talk so far could not be collected for Claude")))?;
         let engine = self.claude_engine(since).map_err(|e| in_chat(ErrorPayload::from(&e)))?;
@@ -511,8 +509,9 @@ impl Chats {
             return no("empty");
         }
         let thread = entry.thread.lock().unwrap().clone();
-        if let Some(note) = self.note_blocking(&[&key, &thread], EngineId::Claude) {
-            return SwitchOptions { note: Some(note), ..no("note") };
+        if let Err(e) = self.check_handoff_notes(&[&key, &thread], EngineId::Claude) {
+            let why = if e.note.is_some() { "note" } else { "note_history_unknown" };
+            return SwitchOptions { note: e.note, ..no(why) };
         }
         SwitchOptions { claude: true, why: None, note: None, busy: entry.turn.phase() != codex::Phase::Idle }
     }

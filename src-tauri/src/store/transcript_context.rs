@@ -78,15 +78,19 @@ pub fn for_store(text: &str) -> String {
 /// [`cut`], then [`redact`] again: a cut can make a secret out of what was not one (`xsk-…` cut after the `x` is a
 /// key). `None` when it still does not fit `limit` (redacting can add a few bytes).
 pub(crate) fn cut_safe(text: &str, limit: usize) -> Option<String> {
-    let short = redact(&cut(text, limit)?);
+    cut_safe_with(text, limit, "")
+}
+
+fn cut_safe_with(text: &str, limit: usize, prefix: &str) -> Option<String> {
+    let short = redact(&cut(text, limit, prefix)?);
     (short.len() <= limit).then_some(short)
 }
 
 /// Keeps the head and tail of `text` in at most `limit` bytes (on char boundaries), with a marker.
 /// `text` itself when it already fits. `None` when less than [`MIN_KEPT`] bytes of the text would stay: a bare marker helps nobody.
-fn cut(text: &str, limit: usize) -> Option<String> {
+fn cut(text: &str, limit: usize, prefix: &str) -> Option<String> {
     if text.len() <= limit { return Some(text.to_owned()); }
-    let marker = |n: usize| format!("\n[{n} bytes cut]\n");
+    let marker = |n: usize| format!("\n{prefix}[{n} bytes cut]\n{prefix}");
     let room = limit.checked_sub(marker(text.len()).len()).filter(|&room| room >= MIN_KEPT)?;
     let (mut head, mut tail) = (room / 2, room - room / 2);
     while !text.is_char_boundary(head) { head -= 1; }
@@ -104,6 +108,13 @@ pub fn mask_first_line(text: &str) -> String {
 }
 
 pub fn context(messages: &[Message], max_bytes: usize) -> Result<String, ()> {
+    context_with(messages, max_bytes, None)
+}
+
+/// Quote message content separately from trusted role labels. Even a cut inside a line
+/// must prefix the new tail so it cannot become a role label.
+pub(crate) fn context_with(messages: &[Message], max_bytes: usize, quote: Option<fn(&str) -> String>) -> Result<String, ()> {
+    let prefix = if quote.is_some() { "> " } else { "" };
     // A message that ends with `password:` and no value: the value is the first non-empty line of the next one that
     // has text. Only the end of the earlier message is looked at, raw: redacting it first would hide a name that is
     // still open behind a mask (`pwd=abc token:`).
@@ -112,6 +123,7 @@ pub fn context(messages: &[Message], max_bytes: usize) -> Result<String, ()> {
     let render = |i: usize| {
         let mut text = redact(&messages[i].text);
         if open_before(i) { text = mask_first_line(&text); }
+        if let Some(quote) = quote { text = quote(&text); }
         format!("{}: {text}\n", match messages[i].role { Role::User => "User", Role::Assistant => "Assistant" })
     };
     // what a message costs before it is redacted: its text and a label ("Assistant: ", newline)
@@ -142,7 +154,7 @@ pub fn context(messages: &[Message], max_bytes: usize) -> Result<String, ()> {
             let mut text = render(index);
             if text.len() > cap {
                 // a cut that does not fit `cap` (a quarter-budget share) may still fit `left`: never drop the message for that
-                if let Some(short) = cut_safe(&text, cap).or_else(|| cut_safe(&text, left)) { text = short; }
+                if let Some(short) = cut_safe_with(&text, cap, prefix).or_else(|| cut_safe_with(&text, left, prefix)) { text = short; }
             }
             text
         } else if raw_len(index) <= left {
@@ -295,7 +307,7 @@ mod tests {
             let text = format!("{}{glue}{key} {}", "A ".repeat(200), "B".repeat(10));
             if looks_secret(&text) { continue; }
             for limit in 0..400 {
-                if cut(&text, limit).is_some_and(|short| looks_secret(&short)) { hit += 1; }
+                if cut(&text, limit, "").is_some_and(|short| looks_secret(&short)) { hit += 1; }
                 if let Some(short) = cut_safe(&text, limit) { assert!(!looks_secret(&short) && short.len() <= limit, "{glue} {limit}"); }
             }
         }
@@ -307,7 +319,7 @@ mod tests {
         // Security's edge ("h"x76 + "xpwd=1 " + "y"x26 at 81) no longer grows: the rest of the line is masked too, so the
         // growth case needs the token alone on its line
         let text = format!("{}xpwd=1\n{}", "h".repeat(76), "y".repeat(26));
-        let grown = (0..200).filter(|&limit| cut(&text, limit).is_some_and(|raw| redact(&raw).len() > limit) && cut_safe(&text, limit).is_none()).count();
+        let grown = (0..200).filter(|&limit| cut(&text, limit, "").is_some_and(|raw| redact(&raw).len() > limit) && cut_safe(&text, limit).is_none()).count();
         assert!(grown > 0);
         let messages = [msg(Role::User, &text), msg(Role::Assistant, &"z".repeat(500))];
         for budget in 0..400 {
@@ -328,7 +340,7 @@ mod tests {
         assert!(!looks_secret(&text));
         let (mut grew, mut kept) = (0, 0);
         for limit in 0..600 {
-            let raw = cut(&text, limit);
+            let raw = cut(&text, limit, "");
             match cut_safe(&text, limit) {
                 Some(short) => { kept += 1; assert!(short.len() <= limit && !looks_secret(&short), "{limit}"); }
                 None => if raw.is_some_and(|r| redact(&r).len() > limit) { grew += 1; },
@@ -369,9 +381,9 @@ mod tests {
     fn cut_respects_char_boundaries_and_tiny_limits() {
         let text = "ก".repeat(100);
         for limit in 0..text.len() {
-            if let Some(short) = cut(&text, limit) { assert!(short.len() <= limit); }
+            if let Some(short) = cut(&text, limit, "") { assert!(short.len() <= limit); }
         }
-        assert!(cut(&text, 10).is_none());
+        assert!(cut(&text, 10, "").is_none());
     }
 
     #[test]

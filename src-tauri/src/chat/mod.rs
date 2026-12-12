@@ -153,7 +153,7 @@ pub struct Chats {
     gone: Mutex<HashSet<String>>,
     /// S18 L4 PR 3: a chat that moved to Claude -> the record of its talk, until Claude has been sent it with the first message
     handoffs: Mutex<HashMap<String, String>>,
-    /// S18 L4 (I13): a chat may change engine. The screen has its own switch; this one is checked where the change is made.
+    /// S18 L4 (I13): a chat may change engine. The menu and the command both check this gate.
     engine_switch: bool,
 }
 
@@ -342,7 +342,7 @@ impl Chats {
         self.forget_notes(chat);
     }
 
-    /// [`Chats`] that refuse every change of a chat's engine (the screen's switch is off)
+    /// [`Chats`] that refuse every change of a chat's engine
     #[cfg(test)]
     pub(super) fn without_switch(mut self) -> Self {
         self.engine_switch = false;

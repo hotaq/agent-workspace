@@ -110,12 +110,9 @@ export function claudeSetup(status: ClaudeStatus | null): SetupKind | null {
 
 type LockInput = Pick<ProvidersInput, "opening" | "turns" | "folder" | "claude" | "phase" | "switchInfo">;
 
-/** S18 L4: the switch to Claude, on now that the handoff (PR 3) is in. Off: a chat with talk in it stays on its engine as before. Rust has its own gate and says `off`. */
-export const flags = { engineSwitch: true };
-
 /** A Codex chat that has talk in it may move to Claude (S18 L4) when Rust says so. `opening` is the saved chat's name for
  *  as long as the pane shows it, so a saved chat counts from the moment it has opened (ready or answering). */
-const moves = (i: LockInput): boolean => flags.engineSwitch && !i.claude && i.turns > 0 && (i.phase === "ready" || i.phase === "working");
+const moves = (i: LockInput): boolean => !i.claude && i.turns > 0 && (i.phase === "ready" || i.phase === "working");
 
 /** Why this chat cannot move to `id`, or null when it can (or is on it already). "busy": nothing starting or running may be left.
  *  A Claude chat with no turn yet may go back to Codex (Rust lets an empty one go); once it has started it stays with Claude. */

@@ -3,7 +3,6 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { flags } from "./providers.ts";
 import { ChatPane } from "../../app/ChatPane.tsx";
 import { type Api } from "../chat/chat.ts";
 import { T } from "../../copy/strings.ts";
@@ -666,8 +665,6 @@ describe("the engine groups in the menu (S16, #139)", () => {
   });
 
   describe("S18 L4: a chat with talk in it asks Rust whether it may move to Claude", () => {
-    beforeEach(() => { flags.engineSwitch = true; });
-    afterEach(() => { flags.engineSwitch = true; });
     async function talked(options: unknown) {
       await withClaude();
       await type("go");

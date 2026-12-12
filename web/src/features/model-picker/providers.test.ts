@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type ClaudeStatus, CLAUDE_MODELS, type ProvidersInput, canMoveToClaude, claudeModelName, claudeSetup, flags, lockReason, providersFor } from "./providers.ts";
+import { describe, expect, it, vi } from "vitest";
+import { type ClaudeStatus, CLAUDE_MODELS, type ProvidersInput, canMoveToClaude, claudeModelName, claudeSetup, lockReason, providersFor } from "./providers.ts";
 
 const names = { codex: "Codex", claude: "Claude" };
 /** A new, empty Codex chat that is ready, Claude allowed and signed in */
@@ -128,12 +128,9 @@ describe("providersFor", () => {
   });
 
   describe("S18 L4: a Codex chat with talk in it may move to Claude when Rust says so", () => {
-    beforeEach(() => { flags.engineSwitch = true; });
-    afterEach(() => { flags.engineSwitch = true; });
     const talk = (over: Partial<ProvidersInput> = {}) => base({ turns: 2, ...over });
-    it("with the flag off (the default until the handoff is in) a chat with talk stays on its engine, whatever Rust says", () => {
-      flags.engineSwitch = false;
-      const p = providersFor(talk({ switchInfo: { claude: true, busy: false } }));
+    it("when Rust disables switching a started chat stays on its engine", () => {
+      const p = providersFor(talk({ switchInfo: { claude: false, why: "off", busy: false } }));
       expect(p.lock).toEqual({ why: "started", provider: "claude", note: null });
       expect(p.switching).toBeNull();
       expect(p.canSwitch).toBe(false);

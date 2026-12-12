@@ -135,7 +135,7 @@ pub fn clean(text: &str) -> Result<String, MemoryError> {
 }
 
 /// Names that make what follows `=` or `:` a secret (see [`looks_secret`])
-const SECRET_NAMES: [&str; 13] = ["password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "api-key", "access_key", "private_key", "client_secret", "auth", "pgpassword"];
+const SECRET_NAMES: [&str; 14] = ["passphrase", "password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "api-key", "access_key", "private_key", "client_secret", "auth", "pgpassword"];
 
 /// `text` ends with a secret name and its `=` or `:` and no value yet (`… token:`): the value is what comes next, in the
 /// next message. Looks at the end of the text only, and at the raw text: a line that is redacted already (`pwd=abc token:`

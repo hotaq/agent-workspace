@@ -461,6 +461,35 @@ fn a_claude_chat_with_a_codex_session_loses_nothing_when_a_delete_cannot_reach_c
 }
 
 #[test]
+fn opening_a_codex_chat_that_is_in_a_later_thread_waits_for_the_lock_a_delete_takes() {
+    let data = new_data_dir("open-lock");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (2, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let (home, later) = (crate::testkit::hub_seed_id(0), crate::testkit::hub_seed_id(1));
+    chats.list(None, since).unwrap();
+    chats.index.remove(&later).unwrap();
+    let mut row = chats.index.get(&home).unwrap().unwrap();
+    row.later.push(crate::store::Segment { engine: EngineId::Codex, native: later });
+    chats.index.put(row).unwrap();
+    // a delete holds the home thread's lock: an open of the chat (its later thread is the active one) waits for it
+    let held = chats.open_lock(&home);
+    let delete_in_progress = held.lock().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let opener = {
+        let (chats, home) = (chats.clone(), home.clone());
+        std::thread::spawn(move || tx.send(chats.open(&home, since).is_ok()).unwrap())
+    };
+    assert!(rx.recv_timeout(Duration::from_millis(400)).is_err(), "the open ran while a delete held the lock");
+    drop(delete_in_progress);
+    assert!(rx.recv_timeout(Duration::from_secs(10)).unwrap());
+    opener.join().unwrap();
+    chats.close();
+}
+
+#[test]
 fn a_claude_turn_is_kept_in_the_transcript_masked_and_delete_removes_it() {
     use crate::store::transcript_context::Role as R;
     let data = new_data_dir("transcript");

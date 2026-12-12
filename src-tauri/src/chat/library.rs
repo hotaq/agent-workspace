@@ -452,6 +452,15 @@ impl Chats {
         result
     }
 
+    /// The thread whose lock orders the commands of `key`: the home thread of a Codex-home chat that changed engine (S18 L4),
+    /// else `thread`
+    fn lock_thread(&self, key: &str, thread: &str) -> String {
+        match self.index.get(key).ok().flatten() {
+            Some(row) if row.engine == EngineId::Codex && !row.later.is_empty() => row.native,
+            _ => thread.to_owned(),
+        }
+    }
+
     /// The Codex thread a saved chat is in now: its own id, unless it began in another engine and changed back (S18 L4)
     fn codex_native(&self, key: &str) -> String {
         match self.index.get(key).ok().flatten() {
@@ -518,7 +527,8 @@ impl Chats {
         let loaded = |entry: &Entry| Opened { chat: key.clone(), loaded: true, turns: vec![], last_turn: entry.turns.load(Ordering::SeqCst), folder: None, engine: None, model: None };
         let open_in = |entry: &Entry| entry.live_since(since).map_err(|e| ErrorPayload::from(&e).in_chat(&key)).map(|c| c.is_some());
         let thread = self.entry(&key).map_or_else(|| self.codex_native(&key), |e| e.thread.lock().unwrap().clone());
-        let lock = self.open_lock(&thread);
+        // one lock for the chat, the same a delete takes (`manage`): its home thread, whichever session is open now
+        let lock = self.open_lock(&self.lock_thread(&key, &thread));
         let _one = lock.lock().unwrap();
         if let Some(entry) = self.entry(&key)
             && open_in(&entry)?

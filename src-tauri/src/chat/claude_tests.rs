@@ -2180,3 +2180,218 @@ fn a_delete_of_a_claude_chat_closes_the_codex_conversation_of_its_later_thread_b
     assert!(chats.index.get(&home).unwrap().is_none());
     chats.close();
 }
+
+/// A Codex chat switched to Claude (the usual `row.later` is made by hand, as the tests around it do): its Codex thread is `home`
+fn switched_to_claude(chats: &Arc<Chats>, since: u64) -> (String, String) {
+    let home = crate::testkit::hub_seed_id(0);
+    chats.list(None, since).unwrap();
+    let session = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    send_claude_sync(chats, &session, "said").unwrap();
+    chats.index.remove(&session).unwrap();
+    let mut row = chats.index.get(&home).unwrap().unwrap();
+    row.later.push(crate::store::Segment { engine: EngineId::Claude, native: session.clone() });
+    chats.index.put(row).unwrap();
+    (home, session)
+}
+
+fn rows_of(chats: &Arc<Chats>, since: u64, chat: &str) -> Vec<crate::codex::ChatInfo> {
+    chats.list(None, since).unwrap().chats.into_iter().filter(|c| c.chat == chat).collect()
+}
+
+#[test]
+fn a_switched_chat_whose_home_thread_was_deleted_outside_the_app_is_listed_and_a_delete_ends_it() {
+    let data = new_data_dir("home-lost-listed");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let (home, session) = switched_to_claude(&chats, since);
+    let file = storage::test_session_path(&data, "default", &session);
+    // a plain row whose thread is gone is not this: only a chat with a session after the first one is listed
+    let plain = crate::testkit::hub_seed_id(9);
+    chats.index.put(crate::store::Entry::codex_text(&plain)).unwrap();
+    // while Codex lists the home thread, the chat is that one row
+    let asked = fake.methods().iter().filter(|m| *m == "thread/list").count();
+    let before = rows_of(&chats, since, &home);
+    assert_eq!((before.len(), before[0].now), (1, Some(EngineId::Claude)));
+    assert_eq!(fake.methods().iter().filter(|m| *m == "thread/list").count() - asked, 1, "a chat on the first page costs no more lists");
+    // deleted in Codex itself
+    chats.hub(since).unwrap().request("thread/delete", serde_json::json!({ "threadId": home })).unwrap();
+    let asked = fake.methods().len();
+    let lost = rows_of(&chats, since, &home);
+    assert_eq!(lost.len(), 1, "the chat is still on the screen, once");
+    assert_eq!((lost[0].engine, lost[0].now), (EngineId::Codex, Some(EngineId::Claude)));
+    assert_eq!(lost[0].title, "said", "named by the session it is in");
+    assert!(rows_of(&chats, since, &plain).is_empty());
+    assert!(fake.methods()[asked..].iter().all(|m| m == "thread/list"), "listing only reads: {:?}", &fake.methods()[asked..]);
+    assert!(file.exists() && chats.index.get(&home).unwrap().is_some(), "nothing was deleted by listing it");
+    // the archive view is not asked about it
+    let archive = chats.list_filtered(None, since, true).unwrap();
+    assert!(archive.chats.iter().all(|c| c.chat != home));
+    // a delete that stops half way keeps the chat on the screen, and the next one finishes it
+    let kept = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(chats.manage(&home, since, ChatCommand::Delete { archived: false }).is_err());
+    assert_eq!(rows_of(&chats, since, &home).len(), 1);
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, kept).unwrap();
+    assert_eq!(chats.manage(&home, since, ChatCommand::Delete { archived: false }), Err(CodexError::NotListed));
+    assert!(!file.exists() && chats.index.get(&home).unwrap().is_none());
+    assert!(rows_of(&chats, since, &home).is_empty());
+    assert_eq!(fake.methods().iter().filter(|m| *m == "thread/delete").count(), 1, "only the owner's own delete reached Codex");
+    chats.close();
+}
+
+#[test]
+fn a_switched_chat_whose_home_thread_is_archived_or_whose_lists_do_not_answer_is_not_listed_as_lost() {
+    let data = new_data_dir("home-not-lost");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let (home, _) = switched_to_claude(&chats, since);
+    // archived outside the app: Codex still has it, so it is not lost (and it is not on the active list)
+    chats.hub(since).unwrap().request("thread/archive", serde_json::json!({ "threadId": home })).unwrap();
+    assert!(rows_of(&chats, since, &home).is_empty());
+    chats.close();
+
+    // the archived list does not answer: gone cannot be told from archived, so nothing is shown
+    let data = new_data_dir("home-list-down");
+    let _clean2 = DirCleanup(data.clone());
+    let fake = HubFake::new("archived_list_down", (1, 0), &[]);
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let (home, _) = switched_to_claude(&chats, since);
+    chats.hub(since).unwrap().request("thread/delete", serde_json::json!({ "threadId": home })).unwrap();
+    assert!(rows_of(&chats, since, &home).is_empty());
+    chats.close();
+}
+
+#[test]
+fn a_switched_chat_whose_home_thread_is_lost_and_that_is_in_a_later_codex_thread_is_listed_by_that_thread() {
+    let data = new_data_dir("home-lost-later-codex");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (2, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let (home, later) = (crate::testkit::hub_seed_id(0), crate::testkit::hub_seed_id(1));
+    chats.list(None, since).unwrap();
+    chats.index.remove(&later).unwrap();
+    let mut row = chats.index.get(&home).unwrap().unwrap();
+    row.later.push(crate::store::Segment { engine: EngineId::Codex, native: later.clone() });
+    chats.index.put(row).unwrap();
+    chats.hub(since).unwrap().request("thread/delete", serde_json::json!({ "threadId": home })).unwrap();
+    let page = chats.list(None, since).unwrap();
+    assert!(page.chats.iter().all(|c| c.chat != later), "the later thread is not a chat of its own");
+    let lost: Vec<_> = page.chats.iter().filter(|c| c.chat == home).collect();
+    assert_eq!((lost.len(), lost[0].now), (1, Some(EngineId::Codex)));
+    assert!(chats.index.get(&home).unwrap().is_some_and(|r| r.later.len() == 1));
+    // the delete takes the later thread (it is listed) and says the home one was not
+    assert_eq!(chats.manage(&home, since, ChatCommand::Delete { archived: false }), Err(CodexError::NotListed));
+    assert!(fake.store().get(&later).is_none() && chats.index.get(&home).unwrap().is_none());
+    chats.close();
+}
+
+#[test]
+fn a_lost_chat_whose_session_cannot_be_read_is_still_listed_so_it_can_be_deleted() {
+    let data = new_data_dir("home-lost-unreadable");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let (home, session) = switched_to_claude(&chats, since);
+    chats.hub(since).unwrap().request("thread/delete", serde_json::json!({ "threadId": home })).unwrap();
+    std::fs::remove_file(storage::test_session_path(&data, "default", &session)).unwrap();
+    let lost = rows_of(&chats, since, &home);
+    assert_eq!((lost.len(), lost[0].title.as_str()), (1, ""));
+    assert_eq!(chats.manage(&home, since, ChatCommand::Delete { archived: false }), Err(CodexError::NotListed));
+    assert!(chats.index.get(&home).unwrap().is_none());
+    chats.close();
+}
+
+#[test]
+fn a_later_codex_thread_archived_outside_the_app_stays_in_codex_and_the_delete_says_so() {
+    let data = new_data_dir("later-archived");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let later = crate::testkit::hub_seed_id(0);
+    chats.list(None, since).unwrap();
+    chats.index.remove(&later).unwrap();
+    let home = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &home, "said").unwrap();
+    let mut row = chats.index.get(&home).unwrap().unwrap();
+    row.later.push(crate::store::Segment { engine: EngineId::Codex, native: later.clone() });
+    chats.index.put(row).unwrap();
+    let file = storage::test_session_path(&data, "default", &home);
+    chats.hub(since).unwrap().request("thread/archive", serde_json::json!({ "threadId": later })).unwrap();
+    // the owner put it away in Codex: the app does not delete it, and does not call the delete done
+    assert_eq!(chats.manage(&home, since, ChatCommand::Delete { archived: false }), Err(CodexError::NotListed));
+    assert!(!file.exists() && chats.index.get(&home).unwrap().is_none(), "everything of ours still goes");
+    assert!(fake.methods().iter().all(|m| m != "thread/delete"), "nothing of the owner's was deleted");
+    assert!(chats.hub(since).unwrap().lists(&codex::app_folder(&chats.folder).unwrap(), &later, true, Instant::now() + Duration::from_secs(5)).unwrap(), "still in Codex's archive");
+    chats.close();
+}
+
+#[test]
+fn a_switched_chat_whose_home_thread_is_on_a_later_page_of_codexs_list_is_not_listed_as_lost() {
+    let data = new_data_dir("home-page-two");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (102, 0), &[]); // the oldest (the first seeded) is on the second page
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let session = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &session, "said").unwrap();
+    let home = crate::testkit::hub_seed_id(0);
+    chats.list(None, since).unwrap();
+    chats.index.remove(&session).unwrap();
+    let mut row = crate::store::Entry::codex_text(&home); // (page one never brought it into the index)
+    row.later.push(crate::store::Segment { engine: EngineId::Claude, native: session });
+    chats.index.put(row).unwrap();
+    let page = chats.list(None, since).unwrap();
+    assert!(page.next.is_some() && page.chats.iter().all(|c| c.chat != home), "it is on page two, once, and not made up here");
+    chats.close();
+}
+
+#[test]
+fn listing_the_lost_switched_chats_reads_each_list_of_codex_once_however_many_there_are() {
+    let data = new_data_dir("lost-cost");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (250, 0), &[]); // three pages; the oldest seeded threads are on the last one
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let reads = |chats: &Arc<Chats>| {
+        let before = fake.methods().iter().filter(|m| *m == "thread/list").count();
+        chats.list(None, since).unwrap();
+        fake.methods().iter().filter(|m| *m == "thread/list").count() - before
+    };
+    let switch = |i: u128| {
+        let mut row = crate::store::Entry::codex_text(&crate::testkit::hub_seed_id(i));
+        row.later.push(crate::store::Segment { engine: EngineId::Claude, native: crate::testkit::hub_seed_id(1000 + i) });
+        chats.index.put(row).unwrap();
+    };
+    assert_eq!(reads(&chats), 1, "no switched chat: the first page only");
+    // a chat that never changed engine and is not in Codex's lists is not one of these, and asks for no list
+    let plain = crate::testkit::hub_seed_id(500);
+    chats.index.put(crate::store::Entry::codex_text(&plain)).unwrap();
+    assert_eq!(reads(&chats), 1);
+    assert!(rows_of(&chats, since, &plain).is_empty());
+    switch(0);
+    let one = reads(&chats);
+    assert!(rows_of(&chats, since, &plain).is_empty(), "still not listed once a switched chat makes the lists be read");
+    for i in 1..5 {
+        switch(i);
+    }
+    assert_eq!(reads(&chats), one, "five switched chats off the first page cost what one does");
+    assert_eq!(one, 1 + 3 + 1, "the first page, then each list once (three active pages, one archived)");
+    chats.close();
+}

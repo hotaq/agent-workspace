@@ -209,6 +209,22 @@ fn a_session_belongs_to_one_chat_and_what_an_engine_lists_of_it_is_not_a_chat_of
 }
 
 #[test]
+fn a_folder_chat_keeps_one_engine_and_a_stale_answer_never_drops_a_chat_that_has_later_sessions() {
+    let t = Tmp::new();
+    let i = t.index();
+    let seg = |engine, native: &str| Segment { engine, native: native.to_owned() };
+    // a folder chat cannot have a later session
+    assert!(i.put(Entry { later: vec![seg(EngineId::Codex, &id(5))], ..Entry::claude_folder(&id(1), Path::new("/work")) }).is_err());
+    assert!(i.all().unwrap().is_empty());
+    // the engine saying "not an active chat of the app" removes a chat without later sessions, not one with
+    i.put(Entry { later: vec![seg(EngineId::Claude, &id(5))], ..Entry::codex_text(&id(2)) }).unwrap();
+    i.put(Entry::codex_text(&id(3))).unwrap();
+    i.drop_stale(&id(2));
+    i.drop_stale(&id(3));
+    assert_eq!(chats(&i), [id(2)]);
+}
+
+#[test]
 fn the_index_folder_must_be_private() {
     let t = Tmp::new();
     let dir = t.0.join("chat-index");

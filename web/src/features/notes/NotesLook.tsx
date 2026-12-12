@@ -161,6 +161,15 @@ export const LinkConfirm = ({ url, onOpen, onCancel }: { url: string; onOpen: ()
   </div>
 );
 
+/** Leaving the editor with changes that are not saved: say so first; Keep editing is the default */
+export const DiscardConfirm = ({ onKeep, onDiscard }: { onKeep: () => void; onDiscard: () => void }) => (
+  <div className="note-banner discard-ask" role="status">
+    <p>{N.discardAsk}</p>
+    <button type="button" className="act quiet" onClick={onKeep}>{N.keepEditing}</button>
+    <button type="button" className="act" onClick={onDiscard}>{N.discard}</button>
+  </div>
+);
+
 /** B9: an image from the web, not loaded; the address says which */
 export const BlockedImage = ({ src }: { src: string }) => <span className="blocked" role="note"><Glyph name="image" />{N.blockedImage(src)}</span>;
 

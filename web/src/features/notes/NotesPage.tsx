@@ -10,7 +10,7 @@ import { focusWithDeferredRing } from "../../ui/focus.ts";
 import { DRAG } from "../../app/titlebar.ts";
 import { foldTitle, NoteMarkdown, type NoteLinks } from "./NoteMarkdown.tsx";
 import {
-  AccessView, Backlinks, type Bot, type Hit, kb, LinkConfirm, LinkPicker, type Level, NoteBody, NoteCrumb, NoteDeleted, NoteEditor,
+  AccessView, Backlinks, type Bot, type Hit, DiscardConfirm, kb, LinkConfirm, LinkPicker, type Level, NoteBody, NoteCrumb, NoteDeleted, NoteEditor,
   type NoteError, NoteHead, NoteList, NoteMenu, NotesEmpty, NotesLoadError, NotesSplit, type Seen, SeenBy, type Summary, UnsharedBanner,
 } from "./NotesLook.tsx";
 
@@ -27,7 +27,10 @@ type Rule = { agent: string; kind: "folder" | "note"; target: string; level: "al
 type AccessData = { bots: Bot[]; rules: Rule[]; accessUnsafe: boolean };
 type Preview = { always: Summary[]; relevant: Summary[] };
 type Links = { linked: Hit[]; mentions: Hit[] };
-type Draft = { id: string | null; rev: string; folder: string; title: string; tags: string[]; text: string };
+type Draft = { id: string | null; rev: string; folder: string; title: string; tags: string[]; text: string; /** what the editor held when it opened: a draft that still equals it has nothing to lose */ orig: string };
+/** Where the page leaves an unsaved draft when it closes (the chat list, a new chat, Memory), so opening it again brings the draft back */
+export type KeptDraft = { current: Draft | null };
+const snap = (d: { folder: string; title: string; text: string }) => JSON.stringify([d.folder, d.title, d.text]);
 type View = { t: "none" } | { t: "note"; id: string } | { t: "access"; folder: string } | { t: "deleted"; note: Gone };
 type Pick = { start: number; query: string; active: number };
 
@@ -63,11 +66,12 @@ function detect(text: string, caret: number): { start: number; query: string } |
 
 const CloseIcon = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
 
-export function NotesPage({ api: raw, toolbar, behind, onClose }: {
+export function NotesPage({ api: raw, toolbar, behind, onClose, kept }: {
   api: Api;
   toolbar?: ReactNode;
   behind: boolean;
   onClose: (showRing: boolean) => void;
+  kept?: KeptDraft;
 }) {
   const api = useMemo(() => orderedNotesApi(raw), [raw]);
   const [list, setList] = useState<Listing | "failed" | null>(null);
@@ -79,7 +83,9 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
   const [links, setLinks] = useState<Links | null>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<Hit[] | null>(null);
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(() => kept?.current ?? null);
+  /** what to do once the owner says to throw the unsaved draft away (asked before any step that would lose it) */
+  const [discard, setDiscard] = useState<(() => void) | null>(null);
   const [saveError, setSaveError] = useState<NoteError | null>(null);
   const [saving, setSaving] = useState(false);
   const [pick, setPick] = useState<Pick | null>(null);
@@ -101,8 +107,19 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
     return () => { alive.current = false; };
   }, []);
 
+  const latest = useRef(draft);
+  latest.current = draft;
+  useEffect(() => {
+    if (kept) kept.current = null;
+    return () => {
+      const d = latest.current;
+      if (kept) kept.current = d && snap(d) !== d.orig ? d : null;
+    };
+  }, [kept]);
+
   const focusOn = (find: () => HTMLElement | null, ring: boolean) => { focus.current = { find, ring }; };
   const focusSel = (selector: string, ring: boolean) => focusOn(() => root.current?.querySelector<HTMLElement>(selector) ?? null, ring);
+  useLayoutEffect(() => { if (draft) focusSel("textarea", false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     if (caret.current !== null) {
       const box = root.current?.querySelector("textarea");
@@ -238,25 +255,36 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
     setSaveError(null);
     setPick(null);
     setMenu(false);
-    setDraft({ id: null, rev: "", folder: where || first, title, tags: [], text: "" });
+    const at = where || first;
+    setDraft({ id: null, rev: "", folder: at, title, tags: [], text: "", orig: snap({ folder: at, title, text: "" }) });
     focusSel(title ? "textarea" : ".ed-title", ring);
   };
   const beginEdit = (note: Full, ring: boolean) => {
     setSaveError(null);
     setPick(null);
     setMenu(false);
-    setDraft({ id: note.id, rev: note.rev, folder: note.folder, title: note.title, tags: note.tags, text: note.body });
+    setDraft({ id: note.id, rev: note.rev, folder: note.folder, title: note.title, tags: note.tags, text: note.body, orig: snap({ folder: note.folder, title: note.title, text: note.body }) });
     focusSel("textarea", ring);
   };
-  const cancel = (ring: boolean) => {
-    if (busy.current) return;
-    const was = draft;
+  const dirty = !!draft && snap(draft) !== draft.orig;
+  const drop = () => {
     setDraft(null);
     setPick(null);
     setSaveError(null);
-    if (was?.id) focusSel(".nv h2", ring);
-    else focusSel("button[aria-label='" + N.newNote + "']", ring);
+    setDiscard(null);
   };
+  /** Runs `then` (which leaves the editor) at once when nothing would be lost, else after the owner says Discard */
+  const leaving = (then: () => void) => {
+    if (busy.current) return;
+    if (!draft || !dirty) { drop(); then(); return; }
+    setDiscard(() => () => { drop(); then(); });
+    focusSel(".discard-ask .quiet", false);
+  };
+  const cancel = (ring: boolean) => leaving(() => {
+    // a note being edited goes back to its page; a new one back to the control that made it (the list's New note, or the empty page's)
+    if (draft?.id) focusSel(".nv h2", ring);
+    else focusSel(`button[aria-label='${N.newNote}'], .notes-empty .act`, ring);
+  });
 
   const save = async () => {
     if (!draft || busy.current) return;
@@ -389,7 +417,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
     setDraft((d) => (d ? { ...d, text } : d));
     const box = root.current?.querySelector("textarea");
     const at = detect(text, box?.selectionStart ?? text.length);
-    setPick((p) => (at ? { ...at, active: p && p.start === at.start ? Math.min(p.active, 8) : 0 } : null));
+    setPick((p) => (at ? { ...at, active: p && p.start === at.start ? p.active : 0 } : null));
   };
   const insertLink = (title: string) => {
     if (!draft || !pick) return;
@@ -422,18 +450,20 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
     }
     if (!pick || !(e.target instanceof HTMLTextAreaElement)) return;
     const count = pickItems.length + (showNew ? 1 : 0);
+    // the list can be shorter than when the row was chosen (typing narrows it): the row is the last one there is
+    const row = Math.min(pick.active, Math.max(count - 1, 0));
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       setPick(null);
     } else if (count > 0 && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       e.preventDefault();
-      setPick({ ...pick, active: (pick.active + (e.key === "ArrowDown" ? 1 : count - 1)) % count });
+      setPick({ ...pick, active: (row + (e.key === "ArrowDown" ? 1 : count - 1)) % count });
     } else if (count > 0 && e.key === "Enter") {
       e.preventDefault();
-      const chosen = pickItems[pick.active];
+      const chosen = pickItems[row];
       if (chosen) insertLink(chosen.title);
-      else void pickNew();
+      else if (showNew && row === pickItems.length) void pickNew();
     }
   };
   const moved = (e: React.SyntheticEvent) => {
@@ -471,8 +501,8 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
       {loaded.truncated && <div className="note-banner" role="status"><p>{N.truncated}</p></div>}
       <NoteList
         folders={groups} total={notes.length} current={view.t === "note" ? view.id : undefined} query={query} hits={hits}
-        plain={N.unsorted} onQuery={setQuery} onOpen={(id) => void openNote(id, false)} onNew={() => beginNew(false)}
-        onFolder={(folder) => openAccess(folder, false)}
+        plain={N.unsorted} onQuery={setQuery} onOpen={(id) => leaving(() => void openNote(id, false))} onNew={() => leaving(() => beginNew(false))}
+        onFolder={(folder) => leaving(() => openAccess(folder, false))}
       />
     </>
   );
@@ -483,13 +513,14 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
     detail = (
       <div style={{ display: "contents" }} onKeyDown={editorKeys} onKeyUp={moved} onClick={moved}>
         <NoteCrumb folder={draft.folder.trim() || N.unsorted} where={where} onBack={() => cancel(false)} />
+        {discard && <DiscardConfirm onKeep={() => { setDiscard(null); focusSel("textarea", false); }} onDiscard={discard} />}
         <NoteEditor
           folder={draft.id === null ? draft.folder : undefined} folders={folders} onFolder={draft.id === null ? (v) => setDraft({ ...draft, folder: v }) : undefined}
           title={draft.title} text={draft.text} size={bytesOf(draft.text)} error={saveError} saving={saving}
           onTitle={(v) => setDraft({ ...draft, title: v })} onText={setText} onCancel={() => cancel(false)} onSave={() => void save()}
           onRetry={saveError && saveError.kind !== "note_conflict" ? () => void save() : undefined}
           picker={pick && (pickItems.length > 0 || showNew) ? (
-            <LinkPicker query={pick.query} items={pickItems} active={pick.active} onPick={(n) => insertLink(n.title)} onNew={showNew ? () => void pickNew() : undefined} />
+            <LinkPicker query={pick.query} items={pickItems} active={Math.min(pick.active, Math.max(pickItems.length + (showNew ? 1 : 0) - 1, 0))} onPick={(n) => insertLink(n.title)} onNew={showNew ? () => void pickNew() : undefined} />
           ) : undefined}
         />
       </div>
@@ -543,6 +574,10 @@ export function NotesPage({ api: raw, toolbar, behind, onClose }: {
           e.stopPropagation();
           setMenu(false);
           focusSel("button[aria-haspopup='menu']", true);
+        } else if (discard) {
+          e.stopPropagation();
+          setDiscard(null);
+          focusSel("textarea", false);
         } else if (ask) {
           e.stopPropagation();
           setAsk(null);

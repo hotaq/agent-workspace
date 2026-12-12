@@ -24,7 +24,7 @@ export const N = {
   defaultFolder: "Notes",
   whoFolder: (folder: string, bots: string) => `${folder}’s bots: ${bots}.`,
   accessUnsafe: "The file that says who sees what can’t be read, so no bot sees any note. Nothing was changed.",
-  truncated: "Some notes aren’t listed: the Notes folder holds more than this page reads.",
+  truncated: "Some notes aren’t listed: the Notes folder holds more than this page reads, or a folder is nested more than 8 levels deep.",
   openAsk: (url: string) => `Open ${url} in your browser?`,
   open: "Open",
   deleted: (title: string) => `“${title}” deleted.`,

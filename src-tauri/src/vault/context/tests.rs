@@ -254,6 +254,54 @@ fn a_turn_does_not_walk_the_folder_again_within_the_refresh_gap() {
 }
 
 #[test]
+fn the_owners_list_does_not_walk_the_folder_again_right_after_a_full_read() {
+    let d = Data::new();
+    let v = d.vault().with_refresh_gap(std::time::Duration::from_secs(3600));
+    v.reindex().unwrap();
+    assert!(v.owner_list().is_empty());
+    put(&d.notes(), ID_A, &doc("Made outside", "", "outside note"));
+    assert!(v.owner_list().is_empty(), "the folder was read a moment ago, so a plain list does not read it again");
+    // Refresh (a full read) shows it, and a list right after it does not walk a second time
+    v.reindex().unwrap();
+    assert_eq!(v.owner_list().len(), 1);
+    put(&d.notes(), ID_B, &doc("Second outside", "", "more"));
+    assert_eq!(v.owner_list().len(), 1, "still inside the gap");
+    // a write through the app is in the list at once, with no walk
+    let made = v.create("", "Made inside", &[], "x").unwrap();
+    assert!(v.owner_list().iter().any(|s| s.id == made.id));
+    // no gap (as in the app's tests): a plain list reads the folder
+    let eager = d.vault().with_refresh_gap(std::time::Duration::ZERO);
+    eager.reindex().unwrap();
+    assert_eq!(eager.owner_list().len(), 3);
+}
+
+#[test]
+fn ten_thousand_notes_the_owners_list_after_a_full_read_costs_no_walk() {
+    let d = Data::new();
+    let v = d.vault().with_refresh_gap(std::time::Duration::from_secs(3600));
+    let dir = d.notes().join("many");
+    for i in 0..10_000u32 {
+        put(&dir, &format!("n_{i:032x}"), &doc(&format!("note {i}"), "", "x"));
+    }
+    let t = std::time::Instant::now();
+    v.reindex().unwrap();
+    let walk = t.elapsed();
+    v.owner_list(); // the first call makes the sort's memory; the one that is timed comes after it
+    let t = std::time::Instant::now();
+    let n = v.owner_list().len();
+    let cached = t.elapsed();
+    let eager = d.vault().with_refresh_gap(std::time::Duration::ZERO);
+    eager.reindex().unwrap();
+    eager.owner_list();
+    let t = std::time::Instant::now();
+    eager.owner_list();
+    let walked = t.elapsed();
+    eprintln!("10000 notes: full read {walk:?}, owner list after it {cached:?}, owner list that walks again {walked:?}");
+    assert_eq!(n, 10_000);
+    assert!(cached < walked, "{cached:?} (no walk) vs {walked:?} (walk)");
+}
+
+#[test]
 fn titles_that_look_the_same_are_the_same_title() {
     let d = Data::new();
     let v = d.vault();

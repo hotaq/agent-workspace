@@ -79,6 +79,7 @@ export const T = {
     steer_back: "Couldn’t add it to the reply. Your message is back in the box.",
     // S19: the box's `/compact` (copy: UX/UI, S19-slash-menu)
     compact_claude: "/compact isn’t available in Claude chats yet. Nothing was sent.",
+    slash_claude: "Slash commands aren’t available in Claude chats. Nothing was sent.", // any other /word (copy: UX/UI); no "yet": only /compact is planned
     compact_not_ready: "/compact isn’t ready yet. Nothing was sent.",
     compact_failed: "Couldn’t compact the context. Your messages are unchanged. Type /compact to try again.",
   },

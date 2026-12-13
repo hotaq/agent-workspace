@@ -7,13 +7,13 @@ const claude: Where = { claude: true, phase: "ready" };
 
 describe("parseSlash", () => {
   it("opens for / and for the start of a command", () => {
-    expect(parseSlash("/")).toEqual({ typed: "", matches: ["compact"], run: null, lead: null });
+    expect(parseSlash("/")).toEqual({ typed: "", matches: ["compact"], run: null, lead: null, any: false });
     expect(parseSlash("/c").matches).toEqual(["compact"]);
     expect(parseSlash("/com").typed).toBe("com");
     expect(parseSlash("/COM").matches).toEqual(["compact"]);
   });
   it("the bare command is both a match and a run", () => {
-    expect(parseSlash("/compact")).toEqual({ typed: "compact", matches: ["compact"], run: { name: "compact", args: "" }, lead: "compact" });
+    expect(parseSlash("/compact")).toEqual({ typed: "compact", matches: ["compact"], run: { name: "compact", args: "" }, lead: "compact", any: true });
     expect(parseSlash("/Compact").run).toEqual({ name: "compact", args: "" });
   });
   it("trailing space or newline still runs; arguments are kept apart and close the menu", () => {
@@ -32,6 +32,10 @@ describe("parseSlash", () => {
       expect([s.typed, s.matches, s.run], t).toEqual([null, [], null]);
     }
   });
+  it("any: the same table as Rust's only_a_command_shaped_first_word_is_a_slash_command (claude_tests.rs)", () => {
+    for (const t of ["/compact", " /Compact now", "\n/COMPACT\nx", "/clear", "/plugin:cmd arg", "/a", "/model opus", "/add-dir ../x", "/x_1.y"]) expect(parseSlash(t).any, t).toBe(true);
+    for (const t of ["please /compact", "", "/", "/ clear", "//", "/usr/bin/x", "/1st", "/.hidden", "text\n/clear", "/คำ", "/clear,", "/é"]) expect(parseSlash(t).any, t).toBe(false);
+  });
   it("no match closes the menu and is no command", () => {
     for (const t of ["/x", "/compactx", "/co mpact", "/usr/bin/env ls", "/usr", "/compact-foo", "/compact.", "/c0"]) {
       const s = parseSlash(t);
@@ -46,7 +50,7 @@ describe("parseSlash", () => {
     }
   });
   it("Thai or other letters after / are plain text", () => {
-    expect(parseSlash("/คำสั่ง")).toEqual({ typed: null, matches: [], run: null, lead: null });
+    expect(parseSlash("/คำสั่ง")).toEqual({ typed: null, matches: [], run: null, lead: null, any: false });
   });
   it("menuOpen: a match and not dismissed", () => {
     expect(menuOpen(parseSlash("/c"), false)).toBe(true);
@@ -98,7 +102,28 @@ describe("onEnter", () => {
       expect(onEnter(parseSlash(t), null, claude).kind, t).toBe("note");
       expect(onEnter(parseSlash(t), null, codex).kind, t).toBe("send");
     }
-    expect(onEnter(parseSlash(" /compacted"), null, claude).kind).toBe("send");
+    expect(onEnter(parseSlash(" /compacted"), null, claude)).toEqual({ kind: "note", name: null }); // another word: the general line, not the /compact one
+  });
+  it("invisible characters before the / (NBSP, U+FEFF, U+200B, U+2060) are skipped like Rust does: still a command, in Claude chats only", () => {
+    for (const c of ["\u00a0", "\ufeff", "\u200b", "\u2060"]) {
+      for (const t of [`${c}/model opus`, `${c}/add-dir x`, ` ${c}/clear`]) {
+        expect(parseSlash(t).any, t).toBe(true);
+        expect(onEnter(parseSlash(t), null, claude), t).toEqual({ kind: "note", name: null });
+        expect(onEnter(parseSlash(t), null, codex).kind, t).toBe("send");
+      }
+      expect(onEnter(parseSlash(`${c}/compact`), null, claude), c).toEqual({ kind: "note", name: "compact" });
+      expect(parseSlash(`${c}/usr/bin/x`).any, c).toBe(false);
+      expect(parseSlash(`${c}hello /clear`).any, c).toBe(false);
+    }
+  });
+  it("Claude: any other command-shaped first word is stopped with the general note; a path or ordinary text is sent", () => {
+    for (const t of ["/clear", "/model opus", " /model opus", "\n/clear", "/add-dir ../x", "/a"]) {
+      expect(onEnter(parseSlash(t), null, claude), t).toEqual({ kind: "note", name: null });
+      expect(onEnter(parseSlash(t), null, { claude: true, phase: "busy" }), t).toEqual({ kind: "note", name: null });
+      expect(onEnter(parseSlash(t), null, codex).kind, t).toBe("send"); // Codex chats are unchanged
+    }
+    for (const t of ["/usr/bin/x", "//", "/1st", "please /clear", "hello"]) expect(onEnter(parseSlash(t), null, claude).kind, t).toBe("send");
+    expect(onEnter(parseSlash(" /compact"), null, claude)).toEqual({ kind: "note", name: "compact" }); // /compact keeps its own line
   });
   it("busy: the command does nothing and is not sent", () => {
     expect(onEnter(parseSlash("/"), "compact", busy).kind).toBe("hold");

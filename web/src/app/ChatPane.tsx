@@ -1345,7 +1345,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     if (!r.ok) setNotice(r.kind === "failed" ? "compact_failed" : "compact_not_ready");
   };
   const doSlash = (a: Enter) => {
-    if (a.kind === "note") setNotice("compact_claude"); // Claude: nothing is sent, the text stays
+    if (a.kind === "note") setNotice(a.name === null ? "slash_claude" : "compact_claude"); // Claude: nothing is sent, the text stays
     else if (a.kind === "run") void compact();
   };
   /** True when the text is a command and so is NOT sent as a message (Enter, the send button, Tab). `viaMenu`: Enter or a click on the row, which runs the chosen row */
@@ -1548,7 +1548,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             onChange={(e) => {
               setBoxState(edited(boxState.current, e.target.value));
               setSlashAt(0);
-              if (notice?.startsWith("compact_")) setNotice(null);
+              if (notice?.startsWith("compact_") || notice === "slash_claude") setNotice(null);
             }}
             onKeyDown={onKeyDown}
           />

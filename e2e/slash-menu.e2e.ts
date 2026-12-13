@@ -155,5 +155,19 @@ for (const width of [1200, 420]) {
     await expect(box(page)).toHaveValue("/compact");
     expect(await calls(page, "chat_send")).toBe(0);
     await shot(page, "A-claude-notice", width);
+    // any other /command (#216: the CLI would run it): the same line and look, a shorter text, nothing sent, the text stays
+    await box(page).fill("/model opus");
+    await expect(page.locator(`${pane} .hint`)).not.toContainText("Nothing was sent");
+    await box(page).press("Enter");
+    await expect(page.locator(`${pane} .hint`)).toHaveText("Slash commands aren’t available in Claude chats. Nothing was sent.");
+    await expect(box(page)).toHaveValue("/model opus");
+    expect(await calls(page, "chat_send")).toBe(0);
+    await shot(page, "B-claude-slash-notice", width);
+    await box(page).fill("\n/clear");
+    await box(page).press("Enter");
+    await expect(page.locator(`${pane} .hint`)).toContainText("Slash commands aren’t available in Claude chats.");
+    expect(await calls(page, "chat_send")).toBe(0);
+    await box(page).fill("/usr/bin/x");
+    await expect(page.locator(`${pane} .hint`)).not.toContainText("Nothing was sent");
   });
 }

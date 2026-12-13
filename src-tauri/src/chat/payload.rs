@@ -64,6 +64,14 @@ pub struct ContextPayload {
     pub window: Option<u64>,
 }
 
+/// `chat://compacted`: Codex compacted the chat's context during turn `turn` (S19). Only while the chat is open: it is
+/// not kept, and nothing from Codex but the fact is sent.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct CompactedPayload {
+    pub chat: String,
+    pub turn: u64,
+}
+
 /// `chat://suggestion`: one note Codex proposes for the chat's own scope (S11). `folder` is a folder chat's folder
 /// name for the card's title; absent in a text-only chat (all chats).
 #[derive(Serialize, Clone, Debug, PartialEq)]

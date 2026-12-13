@@ -11,8 +11,10 @@ export type PiecePayload = { turn: number; item: string; text: string };
  *  steer); `text` is the last one */
 export type Answer = { turn: number; text: string; parts?: string[] };
 
-/** A turn's content in order: one answer part per Codex agent message (`item`), and your steers where you sent them */
-export type Seg = { kind: "answer"; item: string; text: string } | { kind: "steer"; key: number; text: string; pending: boolean; after?: number };
+/** A turn's content in order: one answer part per Codex agent message (`item`), and your steers where you sent them;
+ *  S19: `compact` is where Codex compacted the context (live only, never saved) */
+export type Seg = { kind: "answer"; item: string; text: string } | { kind: "steer"; key: number; text: string; pending: boolean; after?: number } | { kind: "compact"; key: number; text: "" };
+export const COMPACTED = "chat://compacted";
 
 /** A piece is a delta of its item; a new item starts a new part */
 export function addPiece(segs: Seg[], item: string, text: string): Seg[] {
@@ -31,7 +33,7 @@ export function applyParts(segs: Seg[], parts: string[]): Seg[] {
   let shown = 0;
   for (const s of segs) {
     if (s.kind === "answer") shown += s.text === "" ? 0 : 1;
-    else steers.push({ s, at: Math.min(s.after ?? shown, parts.length) });
+    else steers.push({ s, at: Math.min(s.kind === "steer" ? (s.after ?? shown) : shown, parts.length) });
   }
   const out: Seg[] = [];
   for (let i = 0; i <= parts.length; i++) {

@@ -79,7 +79,7 @@ impl TestApp {
         let app = make(&data).build(mock_context(noop_assets())).unwrap();
         let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
         let events: Events = Default::default();
-        for name in [PIECE, DONE, ERROR, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, SUGGESTION, CONTEXT] {
+        for name in [PIECE, DONE, ERROR, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, SUGGESTION, CONTEXT, COMPACTED] {
             let events = events.clone();
             app.listen_any(name, move |e| events.lock().unwrap().push((name, serde_json::from_str(e.payload()).unwrap())));
         }
@@ -1732,6 +1732,84 @@ fn each_turn_reports_the_context_it_used_and_the_window_before_done() {
     assert_eq!(order, [CONTEXT, DONE, CONTEXT, DONE]);
 }
 
+// ---- S19: the notice that the context was compacted ----
+
+fn compacted(t: &TestApp) -> Vec<Value> {
+    events_named(t, COMPACTED)
+}
+
+#[test]
+fn a_compaction_of_the_running_turn_is_sent_once_before_done_and_nothing_is_kept() {
+    let hub = HubFake::new("compact", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+    t.call("chat_send", json!({ "chat": chat, "text": "two" })).unwrap();
+    assert_eq!(compacted(&t), [json!({ "chat": chat, "turn": 1 }), json!({ "chat": chat, "turn": 2 })], "one per turn, with the turn's number");
+    let order: Vec<_> = t.events.lock().unwrap().iter().filter(|(n, _)| [DONE, COMPACTED].contains(n)).map(|(n, _)| *n).collect();
+    assert_eq!(order, [COMPACTED, DONE, COMPACTED, DONE]);
+}
+
+#[test]
+fn a_compaction_of_another_turn_and_a_chat_that_never_compacts_send_nothing() {
+    let hub = HubFake::new("compact_stale", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+    assert_eq!(compacted(&t), [json!({ "chat": chat, "turn": 1 })], "the older turn's item is not this turn's");
+    let plain = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&plain.program());
+    let chat = t.new_chat();
+    t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+    assert!(compacted(&t).is_empty());
+}
+
+#[test]
+fn a_manual_compaction_sends_the_notice_and_the_new_context_and_takes_no_turn_number() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+    assert_eq!(t.call("chat_compact", json!({ "chat": chat })).unwrap(), json!(null));
+    assert_eq!(compacted(&t), [json!({ "chat": chat, "turn": 1 })]);
+    assert_eq!(contexts(&t).last().unwrap(), &json!({ "chat": chat, "turn": 1, "used": 4000, "window": 475000 }));
+    let again = t.call("chat_send", json!({ "chat": chat, "text": "two" })).unwrap();
+    assert_eq!(again["turn"], 2, "the compaction did not use a turn number");
+}
+
+#[test]
+fn a_refused_or_failed_compaction_is_an_error_and_the_chat_stays_usable() {
+    for (mode, kind) in [("compact_refused", "rpc"), ("compact_failed", "turn_failed")] {
+        let hub = HubFake::new(mode, (0, 0), &[]);
+        let t = TestApp::new(&hub.program());
+        let chat = t.new_chat();
+        t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+        let err = t.call("chat_compact", json!({ "chat": chat })).unwrap_err();
+        assert_eq!((&err["kind"], &err["chat"]), (&json!(kind), &json!(chat)), "{mode}");
+        assert!(compacted(&t).is_empty(), "{mode}: no notice without a compaction");
+        t.call("chat_send", json!({ "chat": chat, "text": "two" })).unwrap();
+    }
+}
+
+#[test]
+fn a_compaction_while_a_turn_runs_is_busy_and_an_unknown_chat_is_not_open() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    let slow = t.send_in_background(&chat, "stay");
+    wait_for(&t.events, |e| e.iter().any(|(n, _)| *n == PIECE));
+    assert_eq!(t.call("chat_compact", json!({ "chat": chat })).unwrap_err()["kind"], "busy");
+    assert!(!hub.methods().iter().any(|m| m == "thread/compact/start"), "a busy chat sends nothing");
+    t.call("chat_stop", json!({ "chat": chat })).unwrap();
+    assert_eq!(slow.join().unwrap().unwrap_err()["kind"], "stopped", "the refused compaction did not take the running turn's guard");
+    assert!(compacted(&t).is_empty());
+    // the turn's guard is free again: the compaction now runs, and a send after it is not busy
+    t.call("chat_compact", json!({ "chat": chat })).unwrap();
+    assert_eq!(compacted(&t).len(), 1);
+    t.call("chat_send", json!({ "chat": chat, "text": "next" })).unwrap();
+    assert_eq!(t.call("chat_compact", json!({ "chat": "nope" })).unwrap_err()["kind"], "not_open");
+}
+
 #[test]
 fn no_window_from_codex_is_sent_as_none_and_a_fake_without_usage_sends_no_event() {
     let hub = HubFake::new("usage_nowindow", (0, 0), &[]);
@@ -2446,7 +2524,7 @@ fn a_turn_reports_typed_events_text_pieces_then_the_context_it_used_and_nothing_
                 usage.push(c);
                 order.push("usage");
             }
-            Event::Activity(_) | Event::FileChange { .. } | Event::Request { .. } => other += 1,
+            Event::Activity(_) | Event::FileChange { .. } | Event::Request { .. } | Event::Compacted => other += 1,
         })
         .unwrap();
     assert!(!answers.is_empty() && pieces > 0, "the answer comes as text events");

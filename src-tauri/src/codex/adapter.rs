@@ -113,6 +113,9 @@ impl Session for Conversation {
                 {
                     report(Event::FileChange { id: id.to_owned(), changes: changes_of(&item["changes"]) });
                 }
+                if msg["method"] == "item/completed" && item["type"] == "contextCompaction" {
+                    report(Event::Compacted);
+                }
                 if let Some(activity) = Activity::read(msg) {
                     report(Event::Activity(activity));
                 }
@@ -125,6 +128,17 @@ impl Session for Conversation {
                 (events.borrow_mut())(Event::Request { request, responder, this_turn })
             },
         )
+    }
+
+    fn compact_dyn(&self, turn: &TurnGuard, on_event: &mut dyn FnMut(Event)) -> Result<(), CodexError> {
+        Conversation::compact(self, turn, |msg| {
+            if msg["method"] == "item/completed" && msg["params"]["item"]["type"] == "contextCompaction" {
+                on_event(Event::Compacted);
+            }
+            if let Some(usage) = ContextUse::read(msg) {
+                on_event(Event::Usage(usage));
+            }
+        })
     }
 
     fn send_turn_dyn(&self, label: u64, text: &str, timeout: Duration, on_piece: &mut dyn FnMut(&Piece)) -> Result<Vec<String>, CodexError> {

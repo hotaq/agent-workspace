@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { ChatPane as App } from "../../app/ChatPane.tsx";
-import { type Api } from "./chat.ts";
+import { type Api, COMPACTED, PIECE } from "./chat.ts";
 import { T } from "../../copy/strings.ts";
 import { CONTEXT, HIGH, contextOf, isHigh, percent, tokens } from "./ContextRing.tsx";
 
@@ -34,7 +34,7 @@ function fakeTauri() {
     resolve: async (cmd: string, value: unknown = null) => {
       const next = pending[cmd]?.shift();
       if (!next) throw new Error(`no pending ${cmd}`);
-      if (next.turn !== undefined) value = { turn: next.turn, text: value, parts: [value] };
+      if (next.turn !== undefined) value = Array.isArray(value) ? { turn: next.turn, text: value.at(-1), parts: value } : { turn: next.turn, text: value, parts: [value] };
       await act(async () => next.resolve(value));
     },
     emit: async (event: string, payload: unknown) => act(async () => (handlers[event] ?? []).forEach((h) => h({ payload }))),
@@ -291,5 +291,62 @@ describe("the style", () => {
     // the steps' small spinner still turns: it needs `@keyframes spin` (Tester, #97)
     expect(css).toMatch(/\.spin-s \{[^}]*animation: spin 1s linear infinite;/);
     expect(css).toMatch(/@keyframes spin \{ to \{ transform: rotate\(1turn\); \} \}/);
+  });
+});
+
+// S19: Codex compacted the chat's context: a divider where it happened, and no ring until the new count comes
+describe("compaction", () => {
+  const compacted = (turn = tauri.turn) => tauri.emit(COMPACTED, { chat: "c", turn });
+  const piece = (turn: number, item: string, text: string) => tauri.emit(PIECE, { turn, item, text });
+  const divider = () => [...host.querySelectorAll(".compacted")].map((e) => e.textContent);
+  const order = () => [...$(".codex")!.children].map((e) => (e.classList.contains("compacted") ? "—" : (e.textContent ?? "")));
+
+  test("in a running turn it sits between the messages, clears the ring, and stays after the turn ends", async () => {
+    await working();
+    await ctx(1, 100_000, 258_000);
+    await piece(1, "m1", "before");
+    await compacted();
+    await piece(1, "m2", "after");
+    expect($(".ctx")).toBeNull(); // the old 39 % is gone and nothing is guessed in its place
+    expect(divider()).toEqual([T.compacted]);
+    await ctx(1, 20_000, 258_000);
+    expect($(".ctx")!.getAttribute("aria-label")).toBe("Context 8% used · 20k of 258k tokens");
+    await tauri.resolve("chat_send", ["before", "after"]);
+    expect(divider()).toEqual([T.compacted]);
+    expect(order().join("|")).toMatch(/before.*\|—\|.*after/);
+  });
+
+  test("after a turn it ended: a line under that turn, no ring, and the new count brings the ring back", async () => {
+    await working();
+    await ctx(1, 100_000, 258_000);
+    await piece(1, "m1", "answer");
+    await tauri.resolve("chat_send", ["answer"]);
+    expect($(".ctx")).not.toBeNull();
+    await compacted(1);
+    expect(divider()).toEqual([T.compacted]);
+    expect($(".ctx")).toBeNull();
+    await ctx(1, 9_000, 258_000);
+    expect($(".ctx")).not.toBeNull();
+  });
+
+  test("a chat opened from the saved list: a compaction of its last turn (Rust counts from 0) shows under the last message", async () => {
+    tauri = fakeTauri();
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    mounted = true;
+    await act(async () => root.render(<App api={tauri.api} />));
+    await tauri.resolve("chat_start", { chat: "c", loaded: false, turns: [{ items: [{ kind: "user", text: "hi" }, { kind: "answer", text: "old" }] }], lastTurn: 1 });
+    await tauri.emit(COMPACTED, { chat: "c", turn: 1 });
+    expect(divider()).toEqual([T.compacted]);
+  });
+
+  test("a compaction event of a turn older than the ring's state, or without a turn number, shows nothing", async () => {
+    await working();
+    await ctx(1);
+    await tauri.emit(COMPACTED, { chat: "c" });
+    await tauri.emit(COMPACTED, { chat: "c", turn: "1" });
+    expect(divider()).toEqual([]);
+    expect($(".ctx")).not.toBeNull();
   });
 });

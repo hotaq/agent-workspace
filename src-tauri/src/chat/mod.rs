@@ -86,6 +86,7 @@ pub const APPROVAL_CLOSED: &str = "chat://approval-closed";
 pub const FOLDER_RESTARTED: &str = "chat://folder-restarted";
 pub const SUGGESTION: &str = "chat://suggestion";
 pub const CONTEXT: &str = "chat://context";
+pub const COMPACTED: &str = "chat://compacted";
 /// A chat moved to another engine (`chat_engine_switch`)
 pub const ENGINE: &str = "chat://engine";
 
@@ -567,7 +568,7 @@ impl Chats {
     /// Runs the reserved `turn` in `entry`, for a command that came in at `since` (blocking)
     #[cfg(test)]
     fn run(&self, entry: &Entry, since: u64, turn: &TurnGuard, text: &str, on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
-        self.run_folder(entry, since, turn, 0, text, on_piece, |_| {}, |_| {}, |_| {}, || {})
+        self.run_folder(entry, since, turn, 0, text, on_piece, |_| {}, |_| {}, || {}, |_| {}, || {})
     }
 
     /// [`Chats::run`] that also passes a folder chat's activity and cards on (`label`: the `chat_send` turn). Every
@@ -583,6 +584,7 @@ impl Chats {
         on_piece: impl FnMut(&Piece),
         on_activity: impl FnMut(Activity),
         mut on_context: impl FnMut(ContextUse),
+        mut on_compacted: impl FnMut(),
         mut on_card: impl FnMut(Card),
         on_restart: impl FnOnce(),
     ) -> Result<Vec<String>, CodexError> {
@@ -597,6 +599,7 @@ impl Chats {
             return conv.run_dyn(turn, text, &mut |event| match event {
                 Event::Text(piece) => on_piece(piece),
                 Event::Usage(c) => on_context(c),
+                Event::Compacted => on_compacted(),
                 Event::Request { responder, .. } => responder.answer(approval::Answer::No),
                 Event::Activity(_) | Event::FileChange { .. } => {}
             });
@@ -616,6 +619,7 @@ impl Chats {
             }
             Event::Activity(activity) => (on_activity.borrow_mut())(activity),
             Event::Usage(c) => on_context(c), // S13: now, with this turn's number, not when the turn is over
+            Event::Compacted => on_compacted(), // S19: live only, nothing kept
             Event::Request { request, responder, this_turn } => {
                 if !this_turn || conv.turns().phase() == codex::Phase::Stopping {
                     return responder.answer(approval::Answer::No); // a request of another turn (one that ended), or after a Stop
@@ -638,6 +642,23 @@ impl Chats {
         });
         approvals.end_turn(label);
         result
+    }
+
+    /// S19: compacts `entry`'s Codex context as a turn of its own (label 0: the chat's turn numbers are the screen's, so
+    /// this one takes none). `Busy` while a turn runs; a Claude chat has no such request.
+    pub(crate) fn compact(&self, entry: &Entry, since: u64, mut on_context: impl FnMut(ContextUse), mut on_compacted: impl FnMut()) -> Result<(), CodexError> {
+        if entry.engine == EngineId::Claude {
+            return Err(CodexError::Unsupported);
+        }
+        let turn = entry.turn.begin(0, DEFAULT_TIMEOUT)?;
+        if self.epoch() != since {
+            return Err(CodexError::Closed);
+        }
+        self.conversation(entry, since)?.compact_dyn(&turn, &mut |event| match event {
+            Event::Usage(c) => on_context(c),
+            Event::Compacted => on_compacted(),
+            _ => {}
+        })
     }
 
     /// [`Chats::reserve`] and [`Chats::run`] at once

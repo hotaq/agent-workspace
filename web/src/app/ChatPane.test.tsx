@@ -120,7 +120,7 @@ afterEach(async () => {
 describe("start", () => {
   test("starting: listens for pieces first, then chat_start; you can type while it starts", async () => {
     await mount();
-    expect(tauri.listened).toEqual([PIECE, "chat://activity", "chat://approval", "chat://approval-closed", "chat://folder-restarted", "chat://suggestion", "chat://context"]);
+    expect(tauri.listened).toEqual([PIECE, "chat://activity", "chat://approval", "chat://approval-closed", "chat://folder-restarted", "chat://suggestion", "chat://context", "chat://compacted"]);
     expect(tauri.calls).toEqual([["chat_start", undefined]]);
     expect(status()).toBe(`Codex · ${T.status.starting}`);
     expect($("main h2")!.textContent).toBe(T.startingTitle);

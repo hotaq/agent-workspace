@@ -85,6 +85,8 @@ pub enum Event<'a> {
     Text(&'a Piece),
     /// The context the turn used so far (S13)
     Usage(ContextUse),
+    /// Codex finished compacting this chat's context (S19), automatically or on request
+    Compacted,
     /// What a folder chat's turn did (S10), as plain text
     Activity(Activity),
     /// The file changes of an item of the turn, by its id: an approval of a patch shows the real diff of its item
@@ -136,6 +138,11 @@ pub trait Session: Send + Sync {
     fn run_dyn(&self, turn: &TurnGuard, text: &str, on_event: &mut dyn FnMut(Event)) -> Result<Vec<String>, CodexError>;
     /// Begins a turn numbered `label` and runs it
     fn send_turn_dyn(&self, label: u64, text: &str, timeout: Duration, on_piece: &mut dyn FnMut(&Piece)) -> Result<Vec<String>, CodexError>;
+    /// S19: compacts this chat's context as the turn that has begun (`turn`); `on_event` gets the compaction and the new
+    /// context use. Engines that cannot say so
+    fn compact_dyn(&self, _turn: &TurnGuard, _on_event: &mut dyn FnMut(Event)) -> Result<(), CodexError> {
+        Err(CodexError::Unsupported)
+    }
     /// Adds `text` to the running turn
     fn steer(&self, turn_label: u64, text: &str, timeout: Duration) -> Result<Steered, CodexError>;
     /// Ends the running turn soon

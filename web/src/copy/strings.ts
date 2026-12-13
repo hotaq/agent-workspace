@@ -30,6 +30,7 @@ export const T = {
   you: "You: ",
   youSteered: "You added: ",
   steerLabel: "Added during reply",
+  compacted: "Context compacted", // S19: the line between the messages before and after Codex compacted the chat
   stopped: "Stopped",
   stoppedKept: "Stopped. The partial reply is kept.",
   notSaved: "Reply not saved because this turn stopped before it finished.",

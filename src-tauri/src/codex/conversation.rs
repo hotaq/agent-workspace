@@ -202,10 +202,66 @@ impl Conversation {
         mut on_activity: impl FnMut(&Value),
         mut on_request: impl FnMut(&Value, bool),
     ) -> Result<Vec<String>, CodexError> {
-        debug_assert!(Arc::ptr_eq(&turn.turns, &self.turns));
         if text.len() > MAX_TEXT_BYTES {
             return Err(CodexError::TextTooLong);
         }
+        self.drive(turn, |lane, until| {
+            // read now, after any resume and outside the lock (the source takes the chat's own locks)
+            let source = self.turns.state.lock().unwrap().pick.clone();
+            let pick = source.and_then(|read| read());
+            // S18 L2: the notes block goes into the thread first, as a developer item. A Codex that refuses it still runs
+            // the turn, just without the notes, and the chat does not count them as sent. Once Codex has taken it, the
+            // thread holds it whatever becomes of the turn, so the chat counts it as sent then.
+            let source = self.turns.state.lock().unwrap().notes.clone(); // the lock is let go before the block is built
+            let notes = source.and_then(|read| read());
+            if let Some(n) = notes
+                && self.proc.request_until("thread/inject_items", inject_items_params(&self.thread_id, &n.text), until).is_ok()
+            {
+                (n.taken)();
+            }
+            let started = self.proc.request_until("turn/start", turn_start_params(&self.thread_id, text, pick.as_ref()), until)?;
+            let turn_id = started["turn"]["id"].as_str().ok_or(CodexError::Protocol("turn/start without turn.id"))?.to_owned();
+            let mut t = self.turns.state.lock().unwrap();
+            t.id = Some(turn_id.clone());
+            t.saved = true; // Codex saves a thread from its first turn on
+            if t.stop_asked {
+                self.interrupt(&turn_id); // stop came while turn/start was on its way
+            }
+            drop(t);
+            self.turns.changed.notify_all(); // a steer may be waiting for the id
+            let mut shown = |client_id: &str, after: usize| {
+                self.turns.state.lock().unwrap().shown.insert(client_id.to_owned(), after);
+                self.turns.changed.notify_all();
+            };
+            lane.answer(&turn_id, until, &mut on_piece, &mut shown, &mut on_activity, &mut on_request)
+        })
+    }
+
+    /// S19: asks Codex to compact this chat's context (`thread/compact/start`) as the turn `turn` and waits until that
+    /// turn ends; `on_msg` gets each message of that turn. Refused with [`CodexError::Rpc`] when Codex
+    /// will not (a turn is running there, or the chat is empty); [`CodexError::Busy`] comes from [`Turns::begin`] when
+    /// a turn of this chat runs. Codex 0.169.0's events for this request are read from its schema and source, not seen
+    /// on a real run (docs/probes/S19-compaction.md): a Codex that never ends the turn ends it here by the deadline.
+    pub fn compact(&self, turn: &TurnGuard, mut on_msg: impl FnMut(&Value)) -> Result<(), CodexError> {
+        self.drive(turn, |lane, until| {
+            self.proc.request_until("thread/compact/start", json!({ "threadId": self.thread_id }), until)?;
+            let mut known = |id: &str| {
+                let mut t = self.turns.state.lock().unwrap();
+                t.id = Some(id.to_owned());
+                if t.stop_asked {
+                    self.interrupt(id); // a Stop that came while the request was on its way
+                }
+                drop(t);
+                self.turns.changed.notify_all();
+            };
+            lane.compaction(until, &mut known, &mut on_msg, &mut |req, _| self.decline_request(req))
+        })
+    }
+
+    /// The turn that has begun (`turn`), through the checks, the route and the end every turn shares: `work` sends it
+    /// to Codex and reads the lane until Codex says it ended. An end that Codex did not confirm is handled here.
+    fn drive<R>(&self, turn: &TurnGuard, work: impl FnOnce(&mut Lane, &dyn Fn() -> Option<Instant>) -> Result<R, CodexError>) -> Result<R, CodexError> {
+        debug_assert!(Arc::ptr_eq(&turn.turns, &self.turns));
         self.proc.check_account_until(|| {
             let state = self.turns.state.lock().unwrap();
             if state.open != self.serial { return Err(CodexError::Closed); }
@@ -236,36 +292,7 @@ impl Conversation {
             }
         }
         let until = || self.turns.until();
-        let result = (|| {
-            // read now, after any resume and outside the lock (the source takes the chat's own locks)
-            let source = self.turns.state.lock().unwrap().pick.clone();
-            let pick = source.and_then(|read| read());
-            // S18 L2: the notes block goes into the thread first, as a developer item. A Codex that refuses it still runs
-            // the turn, just without the notes, and the chat does not count them as sent. Once Codex has taken it, the
-            // thread holds it whatever becomes of the turn, so the chat counts it as sent then.
-            let source = self.turns.state.lock().unwrap().notes.clone(); // the lock is let go before the block is built
-            let notes = source.and_then(|read| read());
-            if let Some(n) = notes
-                && self.proc.request_until("thread/inject_items", inject_items_params(&self.thread_id, &n.text), &until).is_ok()
-            {
-                (n.taken)();
-            }
-            let started = self.proc.request_until("turn/start", turn_start_params(&self.thread_id, text, pick.as_ref()), &until)?;
-            let turn_id = started["turn"]["id"].as_str().ok_or(CodexError::Protocol("turn/start without turn.id"))?.to_owned();
-            let mut t = self.turns.state.lock().unwrap();
-            t.id = Some(turn_id.clone());
-            t.saved = true; // Codex saves a thread from its first turn on
-            if t.stop_asked {
-                self.interrupt(&turn_id); // stop came while turn/start was on its way
-            }
-            drop(t);
-            self.turns.changed.notify_all(); // a steer may be waiting for the id
-            let mut shown = |client_id: &str, after: usize| {
-                self.turns.state.lock().unwrap().shown.insert(client_id.to_owned(), after);
-                self.turns.changed.notify_all();
-            };
-            lane.answer(&turn_id, &until, &mut on_piece, &mut shown, &mut on_activity, &mut on_request)
-        })();
+        let result = work(&mut lane, &until);
         let (turn_id, stop_asked, owner_closed) = {
             let t = self.turns.state.lock().unwrap();
             (t.id.clone(), t.stop_asked, t.open != self.serial)
@@ -302,6 +329,7 @@ impl Conversation {
         self.turns.changed.notify_all();
         Err(if owner_closed { CodexError::Closed } else { CodexError::ProcessDied })
     }
+
 
     /// Ends the running turn soon (its `send` returns [`CodexError::Stopped`] once Codex confirms it, or
     /// [`CodexError::NotSent`] at once when `turn/start` has not gone out yet); the conversation stays usable. If Codex does not confirm:

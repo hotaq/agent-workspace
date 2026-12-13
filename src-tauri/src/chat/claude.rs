@@ -711,6 +711,10 @@ impl Chats {
             }
             Err(e) => return Err(ErrorPayload::from(&e).in_turn(turn).in_chat(chat)),
         };
+        // S19: Claude has its own `/compact`; it is never sent as text, whatever the screen did (Tester, #208)
+        if is_compact_command(text) {
+            return Err(ErrorPayload::from(&CodexError::Unsupported).in_turn(turn).in_chat(chat));
+        }
         let outcome = (|| {
             if self.epoch() != since {
                 return Err(CodexError::Closed);
@@ -986,4 +990,9 @@ pub fn claude_cancel_sign_in(state: State<'_, Arc<Chats>>) {
     if let Some(cancel) = state.claude.setup.lock().unwrap().signing_in.as_ref() {
         cancel.cancel();
     }
+}
+
+/// S19: a message that is the `/compact` command: the word first, in any case, with or without spaces or arguments
+pub(super) fn is_compact_command(text: &str) -> bool {
+    text.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("/compact"))
 }

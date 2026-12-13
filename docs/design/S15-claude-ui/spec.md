@@ -96,7 +96,7 @@ Rust runs the pinned CLI's `auth login` with the account's own `CLAUDE_CONFIG_DI
   - The card isn't saved in the chat.
 
 **Its states:**
-- **Ready:** title "Sign in to Claude". Body: "Thoth uses your own Claude account. Sign in once in your browser." In a chat with messages, the body adds: "Until then this chat stays on Codex." The button is **"Sign in with browser"** (`.act`).
+- **Ready:** title "Sign in to Claude". Body: "Thoth uses your own Claude account. If you’re signed in to claude.ai in your browser, just click Authorize there. No password to type." In a chat with messages, the body adds: "Until then this chat stays on Codex." The button is **"Sign in with browser"** (`.act`).
 - **Waiting:** the body says "Finish signing in in your browser. This page updates by itself." The button becomes "Waiting for the browser…" (`aria-disabled="true"`), with a quiet **"Cancel"** beside it.
 - **Done:** the card goes away. The Claude model you clicked "Sign in" for becomes the pick (the first Claude model if the list has no default), and §5 applies. Focus goes to the text box.
 - **Failed or cancelled:** the card goes back to Ready, with one line under the body in `--err`: "Sign-in didn’t finish. Try again." Never the CLI's own text.
@@ -187,7 +187,7 @@ Every chat row starts with a 16 px icon (`.ico`, `--ink-2`) showing the chat's *
 - `"Couldn’t download Claude"` / `"Check the connection, then click to try again"`
 - `"Not in folder chats yet"` / `"Claude chats are text only for now. Start a chat without a folder to use Claude."`
 - `"Ask Claude"`, `"Ask Claude anything"`, `"Claude replies with text only. It can’t run commands or read files on this Mac."`
-- `"Sign in to Claude"`, `"Thoth uses your own Claude account. Sign in once in your browser."`, `"Until then this chat stays on Codex."`, `"Sign in with browser"`, `"Not now"`, `"Finish signing in in your browser. This page updates by itself."`, `"Waiting for the browser…"`, `"Cancel"`, `"Sign-in didn’t finish. Try again."`, `"Sign in to Claude to send"`
+- `"Sign in to Claude"`, `"Thoth uses your own Claude account. If you’re signed in to claude.ai in your browser, just click Authorize there. No password to type."`, `"Until then this chat stays on Codex."`, `"Sign in with browser"`, `"Not now"`, `"Finish signing in in your browser. This page updates by itself."`, `"Waiting for the browser…"`, `"Cancel"`, `"Sign-in didn’t finish. Try again."`, `"Sign in to Claude to send"`
 - `(engine, model) => "Switched to ${engine} · ${model}"`, `(engine, model) => "${engine} · ${model}"`
 - `(engine) => "Your next message also sends this chat’s text to ${engine}, so it uses more of your ${engine} usage."`
 - The four cards in the §3 table, and `"Claude restarted · history resent"`

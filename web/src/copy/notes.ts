@@ -73,6 +73,16 @@ export const N = {
   } as Record<string, string>,
   couldntSave: "Couldn’t save.",
   kept: "Your text is still here; nothing was lost.",
+  /** #183 I4: Edit found a draft left on the shelf for an older version of the note (its rev changed somewhere else).
+   *  A banner over the editor, which holds the new version; the draft stays until Discard (docs/design/S18-notes-stale-draft) */
+  stale: {
+    title: "Your unsaved draft is older than this note.",
+    body: "The note changed somewhere else after you left it, so you’re editing the new version. Copy your draft to keep what you wrote.",
+    copy: "Copy draft",
+    discard: "Discard draft",
+    copied: "Draft copied. Paste it here, or anywhere you keep it.",
+    copyFailed: "Couldn’t copy the draft. It stays here until you discard it.",
+  },
   // who sees a category
   category: "Category",
   folderLead: (n: number, size: string) => `${n} note${n === 1 ? "" : "s"} · ${size}. Shared notes in this category follow these settings. A new note stays hidden from every bot until you share it.`,

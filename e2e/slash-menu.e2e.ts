@@ -35,6 +35,24 @@ async function placed(page: Page, width: number) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 }
 
+/** An empty chat's text is never cut or half hidden by the menu: every part of it that the menu covers is hidden (and the space stays) */
+async function emptyClear(page: Page, hidden: boolean) {
+  const r = await page.locator(`${pane} .col.blank`).evaluate((col) => {
+    const m = document.querySelector("section.pane:not([hidden]) .slash-pick")?.getBoundingClientRect();
+    return [...col.children].map((c) => {
+      const b = c.getBoundingClientRect();
+      const hit = !!m && b.left < m.right && b.right > m.left && b.top < m.bottom && b.bottom > m.top;
+      return { tag: c.tagName, hit, hidden: getComputedStyle(c).visibility === "hidden", h: b.height };
+    });
+  });
+  expect(r.length).toBeGreaterThan(0);
+  for (const c of r) {
+    expect(c.hidden, `${c.tag} hidden=${c.hidden}`).toBe(hidden);
+    if (hidden) expect(c.h, `${c.tag} keeps its space`).toBeGreaterThan(0);
+  }
+  return r;
+}
+
 for (const width of [1200, 420]) {
   test(`${width} px: Codex: closed, open, filtered, no match, Esc, a path, focus stays in the box on click`, async ({ page }) => {
     await open(page, width);
@@ -48,6 +66,7 @@ for (const width of [1200, 420]) {
     await expect(menu(page).getByRole("option", { name: /compact/ })).toHaveAttribute("aria-selected", "true");
     await expect(box(page)).toHaveAttribute("aria-activedescendant", /compact/);
     await placed(page, width);
+    await emptyClear(page, true);
     await shot(page, "A-open", width);
 
     await box(page).pressSequentially("com");
@@ -73,6 +92,7 @@ for (const width of [1200, 420]) {
     await expect(menu(page)).toBeVisible();
     await box(page).press("Escape");
     await expect(menu(page)).toHaveCount(0);
+    await emptyClear(page, false); // the menu is gone: the text is back where it was
     await expect(box(page)).toHaveValue("/co");
     await expect(box(page)).toBeFocused();
     await box(page).fill("");
@@ -122,6 +142,7 @@ for (const width of [1200, 420]) {
     const row = menu(page).getByRole("option", { name: /compact/ });
     await expect(row).toHaveAttribute("aria-disabled", "true");
     await expect(row).toContainText("Not available in Claude chats yet");
+    await emptyClear(page, true);
     // a dimmed row looks dimmed all the way: the typed part has no underline and the row's colour
     const mark = await row.locator("mark").evaluate((m) => ({ deco: getComputedStyle(m).textDecorationLine, color: getComputedStyle(m).color, row: getComputedStyle(m.closest(".mi")!).color }));
     expect(mark.deco).toBe("none");

@@ -45,6 +45,8 @@ main { flex: 1; position: relative; overflow-y: auto; padding: var(--s5) var(--s
 .col.blank { min-height: 100%; display: flex; flex-direction: column; justify-content: flex-end; padding-bottom: 8px; }
 .blank > h2 { font: var(--title-weight) var(--title-size) / var(--title-leading) var(--font-display); font-stretch: var(--title-stretch); margin: 0 0 12px; }
 .blank > p { margin: 0 0 4px; font-size: var(--text-meta); color: var(--ink-2); }
+/* S19: while the "/" menu is open it sits over an empty chat's text: hide that text (the space stays, so nothing jumps when the menu closes) */
+section.pane:has(.slash-pick) .col.blank > * { visibility: hidden; }
 
 .you { margin: 0 0 var(--gap-you) auto; width: fit-content; max-width: var(--you-width); background: var(--you-bg); color: var(--you-ink); padding: calc(var(--s2) + var(--nudge-text)) var(--s3) calc(var(--s2) - var(--nudge-text)); line-height: var(--lh-1); border-radius: var(--r-write); white-space: pre-wrap; overflow-wrap: anywhere; }
 .codex { margin: 0 0 var(--gap-answer); }

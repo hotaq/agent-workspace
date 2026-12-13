@@ -50,3 +50,19 @@ Thoth ตรึง runtime ที่ `src-tauri/src/runtime/manifest.json:3-5` �
 1. **Codex:** Rust แปลง `contextCompaction` completed เป็น event แบบชั่วคราว ส่งผ่าน chat พร้อม chat/turn และ UI แสดงบรรทัดเฉพาะขณะเปิด; ใช้ usage/window จริงจาก event เดิม ไม่ประดิษฐ์ค่าหลังย่อ เพิ่ม fixture ทดสอบลำดับและ event ที่ไม่มี usage
 2. **Claude:** พิสูจน์แหล่ง window และจับคู่ model ก่อน จากนั้น Rust รับ boundary สำเร็จและ usage/window ส่งผ่าน callback chat ไป UI พร้อมกันใน PR เดียวตามเงื่อนไขเจ้าของ; ทดสอบไม่มี window, model เปลี่ยน, usage มาช้า, event ซ้ำ และ turn เก่า โดยใช้ fixture/fake เท่านั้น หากไม่มีข้อมูลที่ยืนยันได้ให้ซ่อนวงและไม่ปล่อยบรรทัด Claude จนแก้ครบ
 3. ทั้งสองทางใช้รูปแบบ UI ร่วมกันได้เมื่อมีสเปก UX/UI; ไม่เพิ่ม persistence หรือ replay และไม่เรียก engine จริงในการทดสอบอัตโนมัติ
+
+## สำรวจเพิ่ม: คำสั่ง /compact และแผน PR ฉบับเจ้าของตัดสิน (2026-12-13)
+
+**การตัดสินใจ:** ใช้แนว A เส้นคั่นจาก `Shared/team/agent-workspace/S19-compaction/` ไม่มีปุ่ม Compact now; ผู้ใช้พิมพ์ `/compact` แทน. Codex ใช้ `thread/compact/start`. Claude เริ่มต้นเป็นไม่รองรับ และแอปต้องดักคำสั่งนี้เสมอ ห้ามส่งเป็นข้อความปกติไป Claude แม้เกิด error หรือสถานะใดก็ตาม. นี่แทนแผน PR ในหัวข้อก่อนหน้า
+
+**หลักฐาน runtime Claude:** ตรวจแพ็กเกจ `@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.309` ตาม `src-tauri/src/runtime/manifest.json:2-7`; SHA-256 archive `f9617f96503f735c5d6172648d0829aff391bf8d6b6fe3ad4cc3144e7acedbbe`, binary `5eadc0009cdcdbc0d06e58110d7b2baf88ced6088b1c33a60a21217fe410619c` ตรง manifest. อ่าน strings ใน `package/claude` เท่านั้น ไม่ execute:
+
+- พบ command definition `name:"compact"`, `type:"local"`, `supportsNonInteractive:!0`, และ `thinClientDispatch:"post-text"`; พบข้อความ `/compact` และ `compact_boundary`. นี่เป็นหลักฐานว่ามีคำสั่งและระบุรองรับ noninteractive ใน binary แต่ **ยังไม่พิสูจน์** ว่า user message ของ `--input-format stream-json` ภายใต้ flags ของ Thoth จะ dispatch คำสั่งนี้ได้หรือไม่ หรือมีผลเหมือนโหมดอื่น; code ที่เห็นถูก bundle/minify และยังตรวจเส้นทาง dispatch ถึงปลายทางไม่ได้
+- ยังไม่พบหลักฐานชัดว่ามี control request สำหรับสั่ง compact โดยเฉพาะ: SDK 0.3.309 `sdk.d.ts` ระบุ `Query` และ request หลายชนิด แต่ type ที่ตรวจและ strings ไม่พิสูจน์ว่าไม่มีวิธีอื่น. **ไม่ทราบ** ทั้งสองทาง ต้องตรวจ implementation ของ binary ที่แยก bundle ได้และ trace การรับ stream-json/dispatch หรือภายหลังใช้ fixture/บัญชีแยกที่ได้รับอนุญาต; ห้ามสรุปจากชื่อ string หรือเรียก engine จริงในงานนี้
+
+**แผน PR ที่เสนอ** (ทุก PR มี fake/fixture และไม่มี engine จริง):
+
+1. **Slash parser แบบ logic ล้วน:** แยก `/compact` และข้อความปกติ รวมช่องว่าง/อาร์กิวเมนต์/คำสั่งไม่รู้จักตามสเปก UX/UI พร้อมเทสต์; เส้นทาง Claude ดักก่อนส่งและแสดงว่าไม่รองรับแม้ error. **ผู้ใช้เห็น:** Claude ไม่ส่ง `/compact` เป็นข้อความสนทนาและได้รับเหตุผลที่เหมาะสม; ไม่มีปุ่มใหม่. ระบุพฤติกรรม Codex ที่ยังไม่ต่อ backend ให้ชัด ไม่แสร้งว่าทำสำเร็จ
+2. **Codex backend และการแจ้ง:** เชื่อม parser กับ `thread/compact/start` ที่ Rust, ทดสอบ request/response, failure, busy และ event ด้วย fake server; ส่ง `contextCompaction` completed ผ่าน chat ไป UI เป็นเส้นคั่นแนว A สำหรับแชตที่เปิดอยู่ และใช้ context usage จริงเมื่อได้รับ. **ผู้ใช้เห็น:** พิมพ์ `/compact` เพื่อขอย่อ Codex, เห็นผลผิดพลาดเมื่อทำไม่ได้ และเห็นเส้นคั่นเมื่อย่อสำเร็จ รวมการย่ออัตโนมัติ; วงแหวนอัปเดตเมื่อมี usage ที่เชื่อถือได้
+3. **Claude boundary และวงแหวน:** ยืนยันแหล่ง window/การจับคู่ model ก่อน แล้วส่ง event ผ่าน Rust → chat → UI และปล่อยเส้นคั่นพร้อมวงแหวนใน PR เดียว; ทดสอบ model เปลี่ยน, ไม่มี window, usage มาช้า, event ซ้ำและ turn เก่า. **ผู้ใช้เห็น:** เมื่อข้อมูลครบ วงแหวน Claude และเส้นคั่นหลังย่อ; หากพิสูจน์ window ไม่ได้ยังไม่ปล่อยเส้นคั่น Claude และ `/compact` ยังคงไม่รองรับ
+4. หากภายหลังพิสูจน์วิธี manual ของ Claude ได้ ค่อยเปิด PR แยกเพิ่ม capability พร้อม fixture/fake และพิจารณาความปลอดภัย. **ผู้ใช้เห็น:** `/compact` ฝั่ง Claude ใช้ได้เฉพาะเมื่อรองรับจริง. ทุก PR รักษากฎไม่เก็บหรือแสดงเส้นคั่นย้อนหลัง

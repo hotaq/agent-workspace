@@ -1801,7 +1801,12 @@ fn a_compaction_while_a_turn_runs_is_busy_and_an_unknown_chat_is_not_open() {
     assert_eq!(t.call("chat_compact", json!({ "chat": chat })).unwrap_err()["kind"], "busy");
     assert!(!hub.methods().iter().any(|m| m == "thread/compact/start"), "a busy chat sends nothing");
     t.call("chat_stop", json!({ "chat": chat })).unwrap();
-    assert_eq!(slow.join().unwrap().unwrap_err()["kind"], "stopped");
+    assert_eq!(slow.join().unwrap().unwrap_err()["kind"], "stopped", "the refused compaction did not take the running turn's guard");
+    assert!(compacted(&t).is_empty());
+    // the turn's guard is free again: the compaction now runs, and a send after it is not busy
+    t.call("chat_compact", json!({ "chat": chat })).unwrap();
+    assert_eq!(compacted(&t).len(), 1);
+    t.call("chat_send", json!({ "chat": chat, "text": "next" })).unwrap();
     assert_eq!(t.call("chat_compact", json!({ "chat": "nope" })).unwrap_err()["kind"], "not_open");
 }
 

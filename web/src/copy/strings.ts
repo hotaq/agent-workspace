@@ -74,7 +74,24 @@ export const T = {
     stopping: "Stopping… You can send when it’s done.",
     stoppingLong: (ms: number) => `Still waiting for Codex to stop · ${elapsed(ms)} · Your message is kept`,
   },
-  notice: { queue_back: "Your queued message is back in the box.", steer_back: "Couldn’t add it to the reply. Your message is back in the box." },
+  notice: {
+    queue_back: "Your queued message is back in the box.",
+    steer_back: "Couldn’t add it to the reply. Your message is back in the box.",
+    // S19: the box's `/compact` (copy: UX/UI, S19-slash-menu)
+    compact_claude: "/compact isn’t available in Claude chats yet. Nothing was sent.",
+    compact_not_ready: "/compact isn’t ready yet. Nothing was sent.",
+    compact_failed: "Couldn’t compact the context. Your messages are unchanged. Type /compact to try again.",
+  },
+  /** S19: the menu that opens when the box starts with "/" */
+  slash: {
+    label: "Commands",
+    compact: "Summarize earlier messages to free up context",
+    keys: "↑↓ to choose · Enter runs · Esc closes",
+    keysOff: "Esc closes",
+    busy: "Wait until Codex finishes this reply",
+    starting: "Wait until Codex is ready",
+    claude: "Not available in Claude chats yet",
+  },
   queue: {
     group: "Queued message",
     edit: (text: string) => `Edit queued message: ${text}`,

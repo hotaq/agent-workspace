@@ -16,6 +16,9 @@ import { AskCard } from "../features/folder/AskCard.tsx";
 import { ModelPicker } from "../features/model-picker/ModelPicker.tsx";
 import { CLAUDE_MODELS, type ClaudeStatus, claudeModelName, providersFor } from "../features/model-picker/providers.ts";
 import { useModelPick } from "../features/model-picker/modelpick.ts";
+import { type CommandName, type Enter, type Where, menuOpen, onEnter, parseSlash, rowOf } from "../features/chat/slash.ts";
+import { SlashMenu, slashId, slashListId } from "../features/chat/SlashMenu.tsx";
+import { type CompactResult, compactCodex } from "../features/chat/compact.ts";
 import { CONTEXT, ContextRing, contextOf, type ContextUse } from "../features/chat/ContextRing.tsx";
 import { SUGGESTION, SuggestCard, type Suggestion, type SuggestionEnd } from "../features/memory/SuggestCard.tsx";
 import { FolderChip, type FolderPick } from "../features/folder/FolderChip.tsx";
@@ -219,6 +222,10 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   /** The one queued message (S7): sent by itself after `done`; back in the box after any other ending */
   const [queue, setQueueState] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
+  /** S19: Esc closed the "/" menu for this text (it opens again once the box is empty); the row the arrow keys are on */
+  const [slashOff, setSlashOff] = useState(false);
+  const [slashAt, setSlashAt] = useState(0);
+  const compacting = useRef(false);
   /** Said by the status line to screen readers ("Queued") */
   const [said, setSaid] = useState("");
   /** S10: the chat's folder (its real path; null: text only), known once the chat started or opened */
@@ -1313,8 +1320,47 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   // while Codex starts one message may wait (`pending`); not while moving folders or restarting to resend
   const canSend = canType && !refolding && (phase === "ready" || (phase === "starting" && pending === null && resendAfterStart.current === null)) && text.trim() !== "" && !tooLong;
   const hasText = text.trim() !== "";
+  // S19: the box's "/" commands. The menu shows only while the whole box is "/" + the start of a command (see slash.ts)
+  const slash = parseSlash(text);
+  const slashWhere: Where = { claude, phase: phase === "ready" && !refolding ? "ready" : working ? "busy" : phase === "starting" ? "starting" : "other" };
+  const slashShown = canType && menuOpen(slash, slashOff);
+  const slashIndex = Math.min(slashAt, Math.max(slash.matches.length - 1, 0));
+  const slashActive = slashShown ? slash.matches[slashIndex] : null;
+  useEffect(() => { if (text === "") setSlashOff(false); }, [text]);
+  const compact = async () => {
+    if (compacting.current) return;
+    compacting.current = true;
+    const ran = boxState.current.text;
+    setNotice(null);
+    let r: CompactResult;
+    try {
+      r = await compactCodex(api);
+    } catch {
+      r = { ok: false, kind: "failed" };
+    }
+    compacting.current = false;
+    if (unmounted.current) return;
+    // done or failed: the command is used up, unless you typed on meanwhile; "not ready" keeps it in the box (nothing happened)
+    if ((r.ok || r.kind === "failed") && boxState.current.text === ran) clearBox();
+    if (!r.ok) setNotice(r.kind === "failed" ? "compact_failed" : "compact_not_ready");
+  };
+  const doSlash = (a: Enter) => {
+    if (a.kind === "note") setNotice("compact_claude"); // Claude: nothing is sent, the text stays
+    else if (a.kind === "run") void compact();
+  };
+  /** True when the text is a command and so is NOT sent as a message (Enter, the send button, Tab). `viaMenu`: Enter or a click on the row, which runs the chosen row */
+  const slashStop = (viaMenu: boolean) => {
+    const a = onEnter(slash, viaMenu ? slashActive : null, slashWhere);
+    if (a.kind === "send") return false;
+    doSlash(a);
+    return true;
+  };
+  const pickSlash = (name: CommandName) => {
+    doSlash(onEnter(slash, name, slashWhere));
+    box.current?.focus();
+  };
   const sendFromBox = () => {
-    if (!canSend) return;
+    if (slashStop(false) || !canSend) return;
     if (phaseRef.current === "starting") {
       if (resendAfterStart.current !== null) return;
       setPending({ text, at: Date.now() });
@@ -1335,11 +1381,13 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     }
   }, [phase, pending, refolding]); // eslint-disable-line react-hooks/exhaustive-deps -- reads the latest handlers through refs
   const steerFromBox = () => {
+    if (slashStop(false)) return;
     if (!tooLong && steer(text)) clearBox();
   };
   /** Tab while Codex answers and the box has text: the text joins the one queued message on a new line */
   const queueFromBox = () => {
     if (claude || !working || halting || !hasText) return false;
+    if (onEnter(slash, null, slashWhere).kind !== "send") return true; // S19: a command is never queued as a message
     const q = joinBack(queueRef.current ?? "", text, "\n");
     if (byteLength(q) > MAX_TEXT_BYTES) return false;
     addToQueue([{ turn: currentRef.current ?? nextId.current, text }]); // you queued it in the turn that runs
@@ -1356,8 +1404,20 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       if (!e.shiftKey && !composing && (halting ? hasText : queueFromBox())) e.preventDefault();
       return;
     }
+    if (slashShown && !composing && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      const n = slash.matches.length;
+      setSlashAt((slashIndex + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
+      return;
+    }
+    if (slashShown && !composing && e.key === "Escape") {
+      e.preventDefault(); // closes only the menu: the window's Esc (decline, Stop) skips a handled key; the text stays
+      setSlashOff(true);
+      return;
+    }
     if (e.key !== "Enter" || e.shiftKey || composing) return;
     e.preventDefault();
+    if (slashStop(true)) return;
     if (asking) replyFromBox();
     else if (working) { if (!claude) steerFromBox(); }
     else sendFromBox();
@@ -1391,6 +1451,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   /** The queue strip's send: it declines a waiting card and goes as the reason (Tester #76 follow-up: not "Steer") */
   const queueAct = halting ? T.stopping : asking ? T.ask.sendDecline : STEER_LABEL;
   const replyFromBox = () => {
+    if (slashStop(false)) return;
     if (!tooLong && replyDecline(text)) clearBox();
   };
   /** Decline gets focus when a card comes, unless you are typing in the box */
@@ -1482,9 +1543,16 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             disabled={!canType}
             aria-describedby={`hint${uid}`}
             placeholder={halting ? T.placeholder.stopping : signIn ? T.claude.signIn.placeholder : claude ? T.claude.placeholder : asking ? T.ask.placeholder(claude ? T.engine.claude : T.engine.codex) : phase === "start_error" ? (opening !== undefined ? T.placeholder.openFailed : T.placeholder.startFailed) : working ? T.placeholder.working : T.placeholder.ready}
-            onChange={(e) => setBoxState(edited(boxState.current, e.target.value))}
+            aria-activedescendant={slashActive ? slashId(uid, slashActive) : undefined}
+            aria-controls={slashShown ? slashListId(uid) : undefined}
+            onChange={(e) => {
+              setBoxState(edited(boxState.current, e.target.value));
+              setSlashAt(0);
+              if (notice?.startsWith("compact_")) setNotice(null);
+            }}
             onKeyDown={onKeyDown}
           />
+          {slashShown && slash.typed !== null && <SlashMenu uid={uid} typed={slash.typed} matches={slash.matches} active={slashIndex} row={rowOf(slashWhere)} onPick={pickSlash} />}
           {claude
             ? claudeModel && (providers.canSwitch
               ? <ModelPicker view={{ kind: "locked", name: claudeModel, effort: null, loading: false }} onChoose={modelPick.choose} onDone={() => box.current?.focus()} providers={providers} />
@@ -1512,7 +1580,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             <button className="btn send" type="button" aria-label={T.send} title={T.sendTitle} disabled={!canSend} onClick={sendFromBox}>{SEND_ICON}</button>
           )}
         </div>
-        <p className={tooLong || busy || notice || (steerHint && !claude) || halting ? "hint" : "hint sr"} id={`hint${uid}`}>
+        <p className={tooLong || busy || notice || (steerHint && !claude) || halting ? "hint" : "hint sr"} id={`hint${uid}`} role={notice === "compact_failed" ? "alert" : undefined}>
           {tooLong ? T.hint.tooLong
             : halting ? (now - (stopAt ?? now) >= STOPPING_LONG_MS ? stoppingLongText(now - (stopAt ?? now)) : STOPPING_HINT)
             : busy ? T.hint.busy

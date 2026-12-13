@@ -386,6 +386,18 @@ describe("a folder chat's turn", () => {
     expect(lines()[0][2]).toBe(T.step.log.reply);
   });
 
+  test("S19: /compact typed while a card waits declines nothing and is not sent as the reason (Enter or the button)", async () => {
+    await folderChat();
+    await send("go");
+    await type("/compact");
+    await card();
+    await key(box(), "Enter");
+    await click($("button.send"));
+    expect(tauri.count("chat_approve")).toBe(0);
+    expect(tauri.count("chat_steer")).toBe(0);
+    expect(box().value).toBe("/compact");
+  });
+
   test("two cards: one shows with how many more wait; after an answer the next one gets focus", async () => {
     await folderChat();
     await send("go");

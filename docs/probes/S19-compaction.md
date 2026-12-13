@@ -107,5 +107,5 @@ Thoth ตรึง runtime ที่ `src-tauri/src/runtime/manifest.json:3-5` �
 
 **ผลต่อโค้ด:**
 1. การดัก `/คำสั่ง` ฝั่ง Rust (#216 I26/I27) **จำเป็นจริง**: โดยไม่ดัก คำสั่งในตัวจะทำงานแบบเงียบ ๆ (เปลี่ยนโมเดลของเซสชัน) แทนที่จะส่งเป็นข้อความ. ทดสอบเฉพาะ `/model`; `/compact`, `/clear` ไม่ได้ลอง (อยู่ใน `slash_commands` เหมือนกัน แต่ไม่พิสูจน์ผล)
-2. แหล่ง window ที่ใช้ได้: (ก) `result.modelUsage[<model ของ init>].contextWindow` ตอนจบทุก turn (ต้องไม่เอา "ตัวแรกของ map" โดยเดา และไม่รับค่า 0/ไม่มี); (ข) `get_context_usage` ได้ `maxTokens` กับ `totalTokens` และ `autoCompactThreshold` ก่อนจบ turn ถัดไป. ขนาด 1,000,000 ที่เห็นต่างจากที่แอปเคยคาด จึงห้ามตั้งค่าตามชื่อโมเดล
+2. แหล่ง window ที่ใช้ได้: (ก) `result.modelUsage[<model ของ init>].contextWindow` ตอนจบทุก turn (ต้องไม่เอา "ตัวแรกของ map" โดยเดา และไม่รับค่า 0/ไม่มี); (ข) `get_context_usage` ได้ `maxTokens`, `totalTokens` และ `autoCompactThreshold` ได้เมื่อไรก็ได้หลังเริ่ม process (ทดสอบหลัง turn แรก). ค่าจริงของ haiku คือ 1,000,000 จึงห้ามตั้งค่าตามชื่อโมเดล
 3. `Event::Usage` ที่ถูกทิ้งที่ `chat/claude.rs` ต้องจับคู่กับ window จาก (ก) หรือ (ข) ของโมเดลเดียวกันก่อนส่งให้วงแหวน; ยังไม่เห็นหลักฐานว่า window เปลี่ยนเมื่อสลับโมเดล (ไม่ได้ลองโมเดลอื่น)

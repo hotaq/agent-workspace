@@ -53,10 +53,10 @@ const CARD = {
   stopfail: card(1, "Claude didn’t stop in time", "Thoth closed it. The partial reply is kept. Your next message starts Claude again and sends this chat’s text."),
   full: card(1, "3 Claude chats are already open", "Claude runs up to 3 chats at a time. One frees up after 15 minutes without use. Your message is still in the box."),
   idle: card(0, "Closed after 15 minutes without use", "Your next message starts Claude again and sends this chat’s text."),
-  "signin-chat": card(0, "Sign in to Claude", "Thoth uses your own Claude account. Sign in once in your browser. Until then this chat stays on Codex.", '<button class="act label">Sign in with browser</button><button class="act quiet label">Not now</button>'),
+  "signin-chat": card(0, "Sign in to Claude", "Thoth uses your own Claude account. If you’re signed in to claude.ai in your browser, just click Authorize there. No password to type. Until then this chat stays on Codex.", '<button class="act label">Sign in with browser</button><button class="act quiet label">Not now</button>'),
 };
 const SIGN = {
-  "signin-a": card(0, "Sign in to Claude", "Thoth uses your own Claude account. Sign in once in your browser.", '<button class="act label">Sign in with browser</button>'),
+  "signin-a": card(0, "Sign in to Claude", "Thoth uses your own Claude account. If you’re signed in to claude.ai in your browser, just click Authorize there. No password to type.", '<button class="act label">Sign in with browser</button>'),
   "signin-wait": card(0, "Sign in to Claude", "Finish signing in in your browser. This page updates by itself.", '<button class="act label" aria-disabled="true">Waiting for the browser…</button><button class="act quiet label">Cancel</button>'),
 };
 const by = (e, m) => `<div class="by">${eico(e, false)}<span>${e} · ${m}</span></div>`;

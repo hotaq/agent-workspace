@@ -177,13 +177,16 @@ export const Backlinks = ({ title, linked, mentions, onOpen }: { title: string; 
 
 /** Writing a note. `error`: the last save's kind; a field kind is said under its field, any other in a banner that
  *  says the text is kept (Try again when `onRetry` is given: not for a conflict). `picker`: the open LinkPicker */
-export const NoteEditor = ({ folder, folders, title, text, size, error, saving, picker, full, onFolder, onTitle, onText, onCancel, onSave, onRetry, onDiscard }: {
+export const NoteEditor = ({ folder, folders, title, text, size, error, saving, picker, full, stale, onFolder, onTitle, onText, onCancel, onSave, onRetry, onDiscard }: {
   /** a new note's category (the field shows only when `onFolder` is given); `folders`: the categories there are */
   folder?: string; folders?: string[]; onFolder?: (v: string) => void;
   title: string; text: string; size: number; error?: NoteError | null; saving?: boolean; picker?: ReactNode;
   onTitle: (v: string) => void; onText: (v: string) => void; onCancel: () => void; onSave: () => void; onRetry?: () => void;
   /** the shelf is full, so leaving is refused: the line that says so, with a way out (`onDiscard`: drop this draft's changes and leave) */
   full?: string; onDiscard?: () => void;
+  /** Edit found a draft for an older version of this note (the editor holds the new one): the banner over the title (#183 I4,
+   *  docs/design/S18-notes-stale-draft). After a good copy Copy goes; after a failed one both stay */
+  stale?: { state: "found" | "copied" | "failed"; onCopy: () => void; onDiscard: () => void };
 }) => {
   const id = useId();
   const onTitleField = !!error && TITLE_ERRORS.includes(error.kind);
@@ -194,6 +197,17 @@ export const NoteEditor = ({ folder, folders, title, text, size, error, saving, 
         <input className="ed-folder" value={folder ?? ""} list={`${id}f`} placeholder={N.folderField} aria-label={N.folderField} onChange={(e) => onFolder(e.target.value)} />
         <datalist id={`${id}f`}>{(folders ?? []).map((f) => <option key={f} value={f} />)}</datalist>
       </>}
+      {stale && (
+        <div className="note-banner stale" role="status">
+          {stale.state === "found"
+            ? <p><b>{N.stale.title}</b> {N.stale.body}</p>
+            : <p>{stale.state === "copied" ? N.stale.copied : N.stale.copyFailed}</p>}
+          <div className="note-btns">
+            {stale.state !== "copied" && <button type="button" className="act" onClick={stale.onCopy}>{N.stale.copy}</button>}
+            <button type="button" className="act quiet" onClick={stale.onDiscard}>{N.stale.discard}</button>
+          </div>
+        </div>
+      )}
       <input className="ed-title" value={title} placeholder={N.titleField} aria-label={N.titleField} aria-invalid={onTitleField || undefined}
         aria-describedby={onTitleField ? `${id}e` : undefined} onChange={(e) => onTitle(e.target.value)} />
       {onTitleField && <p className="field-err" id={`${id}e`} role="alert">{say(error)}</p>}

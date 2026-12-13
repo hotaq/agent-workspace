@@ -894,3 +894,196 @@ describe("in the app", () => {
     expect(document.activeElement).toBe($(".notes-entry"));
   });
 });
+
+describe("a draft for an older version of the note (#183 I4)", () => {
+  const S = WORDS.stale;
+  const status = () => $$(".note-banner[role=status]").filter((e) => e.classList.contains("stale"));
+  /** a real press: the pointer goes down, the focused field loses focus, then the click lands */
+  async function press(el: HTMLElement | null) {
+    expect(el).not.toBeNull();
+    await act(async () => {
+      el!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      (document.activeElement as HTMLElement | null)?.blur();
+    });
+    await click(el);
+  }
+  const clipboard = (writeText: (t: string) => Promise<void> | void) => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  };
+  afterEach(() => { Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true }); });
+
+  /** "Test commands" edited and left (a draft of rev 1 on the shelf), then changed somewhere else (rev 5); Edit is the next thing pressed */
+  async function scenario(shelf = newShelf()) {
+    const b = backend();
+    await mount(b.api, shelf);
+    await open("Test commands");
+    await click(btn("Edit"));
+    await type($<HTMLTextAreaElement>("textarea")!, "my draft");
+    await click(btn("Cancel"));
+    const n = b.st.notes.find((x) => x.id === "d")!;
+    Object.assign(n, { rev: 5, body: "new body" });
+    await open("demo-app overview");
+    await open("Test commands"); // the page reads the note again: it is rev 5 now
+    return { b, shelf, n };
+  }
+
+  test("Edit keeps the old draft, shows the banner, and the editor holds the new version", async () => {
+    const { shelf } = await scenario();
+    await click(btn("Edit"));
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("new body");
+    expect(status().map((e) => e.textContent)).toEqual([`${S.title} ${S.body}${S.copy}${S.discard}`]);
+    expect(status()[0]!.nextElementSibling).toBe($(".ed-title")); // above the title
+    expect(btn(S.copy)!.className).toBe("act");
+    expect(btn(S.discard)!.className).toBe("act quiet");
+    expect(shelf.drafts.get("d")).toBeUndefined();
+    expect(shelf.drafts.get("stale:d")).toMatchObject({ title: "Test commands", text: "my draft", rev: "1" });
+  });
+
+  test("a draft for the same version is not stale: it comes back and there is no banner", async () => {
+    const b = backend();
+    const shelf = newShelf();
+    await mount(b.api, shelf);
+    await open("Test commands");
+    await click(btn("Edit"));
+    await type($<HTMLTextAreaElement>("textarea")!, "my draft");
+    await click(btn("Cancel"));
+    await click(btn("Edit"));
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("my draft");
+    expect(status()).toEqual([]);
+    expect([...shelf.drafts.keys()]).toEqual([]);
+  });
+
+  test("Copy draft puts the title, a blank line and the text on the clipboard; the line says so and Copy goes, Discard stays", async () => {
+    const { shelf } = await scenario();
+    const writeText = vi.fn(async () => {});
+    clipboard(writeText);
+    await click(btn("Edit"));
+    await press(btn(S.copy));
+    expect(writeText).toHaveBeenCalledWith("Test commands\n\nmy draft");
+    expect(status().map((e) => e.textContent)).toEqual([`${S.copied}${S.discard}`]);
+    expect(btn(S.copy)).toBeNull();
+    expect(shelf.drafts.has("stale:d")).toBe(true); // copying is not discarding
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("new body");
+  });
+
+  test("a copy that fails says so and keeps both buttons, and the draft", async () => {
+    for (const writeText of [vi.fn(async () => { throw new Error("no"); }), undefined]) {
+      const { shelf } = await scenario();
+      if (writeText) clipboard(writeText); // the other round: no clipboard at all
+      await click(btn("Edit"));
+      await press(btn(S.copy));
+      expect(status().map((e) => e.textContent)).toEqual([`${S.copyFailed}${S.copy}${S.discard}`]);
+      expect(shelf.drafts.get("stale:d")?.text).toBe("my draft");
+      await act(async () => root.render(<div />));
+    }
+  });
+
+  test("Discard draft removes it from the shelf and the banner goes; the editor keeps the new version", async () => {
+    const { shelf } = await scenario();
+    await click(btn("Edit"));
+    await press(btn(S.discard));
+    expect(status()).toEqual([]);
+    expect(shelf.drafts.has("stale:d")).toBe(false);
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("new body");
+    await click(btn("Cancel"));
+    await click(btn("Edit"));
+    expect(status()).toEqual([]); // nothing left to show
+  });
+
+  test("Discard after a copy removes the draft too", async () => {
+    const { shelf } = await scenario();
+    clipboard(async () => {});
+    await click(btn("Edit"));
+    await press(btn(S.copy));
+    await press(btn(S.discard));
+    expect(status()).toEqual([]);
+    expect(shelf.drafts.has("stale:d")).toBe(false);
+  });
+
+  test("Cancel hides the banner; the draft stays and the banner is back on the next Edit", async () => {
+    const { shelf } = await scenario();
+    await click(btn("Edit"));
+    await click(btn("Cancel"));
+    expect(status()).toEqual([]);
+    expect(shelf.drafts.get("stale:d")?.text).toBe("my draft");
+    await click(btn("Edit"));
+    expect(status()).toHaveLength(1);
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("new body");
+  });
+
+  test("Save of the new version hides the banner and saves what the editor held; the draft stays", async () => {
+    const { b, shelf } = await scenario();
+    await click(btn("Edit"));
+    await type($<HTMLTextAreaElement>("textarea")!, "new body, edited");
+    await click(btn("Save"));
+    await flush();
+    expect(b.last("note_update")).toMatchObject({ id: "d", baseRev: "5", body: "new body, edited" });
+    expect(status()).toEqual([]);
+    expect(shelf.drafts.get("stale:d")?.text).toBe("my draft");
+    await click(btn("Edit"));
+    expect(status()).toHaveLength(1);
+  });
+
+  test("changes to the new version, put away on Cancel, never overwrite the old draft", async () => {
+    const { shelf } = await scenario();
+    await click(btn("Edit"));
+    await type($<HTMLTextAreaElement>("textarea")!, "new body, edited");
+    await click(btn("Cancel"));
+    expect(shelf.drafts.get("d")?.text).toBe("new body, edited");
+    expect(shelf.drafts.get("stale:d")?.text).toBe("my draft");
+    await click(btn("Edit")); // the new version's draft has the note's rev: it comes back, the old one still waits
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("new body, edited");
+    expect(status()).toHaveLength(1);
+    expect(shelf.drafts.get("stale:d")?.text).toBe("my draft");
+  });
+
+  test("a second older draft of the same note joins the first one's text: neither is lost", async () => {
+    const { b, shelf, n } = await scenario();
+    await click(btn("Edit"));
+    await type($<HTMLTextAreaElement>("textarea")!, "second draft");
+    await click(btn("Cancel")); // slot d: rev 5
+    Object.assign(n, { rev: 9, body: "newest body" });
+    await open("demo-app overview");
+    await open("Test commands");
+    await click(btn("Edit"));
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("newest body");
+    const kept = shelf.drafts.get("stale:d")!;
+    expect(kept.text).toContain("second draft");
+    expect(kept.text).toContain("my draft");
+    expect(shelf.drafts.get("d")).toBeUndefined();
+    expect(b.count("note_update")).toBe(0);
+  });
+
+  test("the banner shows only in that note's editor", async () => {
+    const { shelf } = await scenario();
+    await click(btn("Edit"));
+    expect(status()).toHaveLength(1);
+    await click(btn("Cancel"));
+    await open("demo-app overview");
+    await click(btn("Edit"));
+    expect(status()).toEqual([]);
+    await click(btn("Cancel"));
+    await click(btn("New note"));
+    expect(status()).toEqual([]);
+    expect(shelf.drafts.has("stale:d")).toBe(true);
+  });
+
+  test("old drafts do not count against the shelf's most, and a full shelf never drops them", async () => {
+    const { shelf } = await scenario();
+    for (let i = 0; i < SHELF_MAX - 1; i++) {
+      const slot = `other-${i}`;
+      shelf.drafts.set(slot, { id: slot, rev: "1", folder: "f", title: `T${i}`, tags: [], text: `text ${i}`, slot, orig: "[]" } as never);
+    }
+    await click(btn("Edit")); // finds the old draft: it moves to stale:d, 19 drafts wait
+    await type($<HTMLTextAreaElement>("textarea")!, "one more");
+    await click(btn("Cancel")); // the 20th: there is room
+    expect($$(".note-banner.bad[role=alert]")).toEqual([]);
+    expect(shelf.drafts.has("d")).toBe(true);
+    await click(btn("New note"));
+    await type($<HTMLTextAreaElement>("textarea")!, "no room");
+    await click(btn("Cancel")); // the 21st: refused, nothing dropped
+    expect($$(".note-banner.bad[role=alert]").map((e) => e.textContent)).toEqual([`${WORDS.shelfFull(SHELF_MAX)}${WORDS.discardChanges}`]);
+    expect(shelf.drafts.get("stale:d")?.text).toBe("my draft");
+    expect(shelf.drafts.size).toBe(SHELF_MAX + 1);
+  });
+});

@@ -11,7 +11,8 @@ import { COPY_MS } from "../ui/Copy.tsx";
 import { compactCodex } from "../features/chat/compact.ts";
 
 // S19: the one place the box would ask Codex to compact; the real one does nothing yet (PR 2 connects it), so tests set its answer
-vi.mock("../features/chat/compact.ts", () => ({ compactCodex: vi.fn(async () => ({ ok: false, kind: "not_ready" })) }));
+const slashMock = vi.hoisted(() => ({ fn: vi.fn(), plain: null as null | (() => Promise<unknown>) })); // `plain`: not a vi.fn, which reports its own rejected promise as an error of the test
+vi.mock("../features/chat/compact.ts", () => ({ compactCodex: () => (slashMock.plain ?? slashMock.fn)() }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -2463,7 +2464,7 @@ describe("Claude text chat", () => {
 });
 
 describe("S19 the / command menu (owner decision 2026-12-13, direction A)", () => {
-  const compact = vi.mocked(compactCodex);
+  const compact = vi.mocked(slashMock.fn as typeof compactCodex);
   const menu = () => $('[role="listbox"]');
   const row = () => $<HTMLElement>('[role="option"]');
   const hint = () => $(".hint")!;
@@ -2476,7 +2477,10 @@ describe("S19 the / command menu (owner decision 2026-12-13, direction A)", () =
     return down;
   }
   const sentTexts = () => tauri.calls.filter(([c]) => c === "chat_send" || c === "chat_steer").map(([, a]) => (a as { text: string }).text);
-  beforeEach(() => compact.mockReset().mockResolvedValue({ ok: false, kind: "not_ready" }));
+  beforeEach(() => {
+    slashMock.plain = null;
+    compact.mockReset().mockResolvedValue({ ok: false, kind: "not_ready" });
+  });
   async function claudeChat() {
     await ready(true);
     await click($(".pick-in[aria-haspopup=menu]"));
@@ -2638,7 +2642,7 @@ describe("S19 the / command menu (owner decision 2026-12-13, direction A)", () =
   });
 
   test("a compact that throws counts as failed", async () => {
-    compact.mockRejectedValue(new Error("boom"));
+    slashMock.plain = () => Promise.reject(new Error("boom"));
     await ready();
     await type("/");
     await key(box(), { key: "Enter" });

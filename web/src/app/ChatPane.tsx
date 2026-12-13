@@ -18,7 +18,7 @@ import { CLAUDE_MODELS, type ClaudeStatus, claudeModelName, providersFor } from 
 import { useModelPick } from "../features/model-picker/modelpick.ts";
 import { type CommandName, type Enter, type Where, menuOpen, onEnter, parseSlash, rowOf } from "../features/chat/slash.ts";
 import { SlashMenu, slashId, slashListId } from "../features/chat/SlashMenu.tsx";
-import { compactCodex } from "../features/chat/compact.ts";
+import { type CompactResult, compactCodex } from "../features/chat/compact.ts";
 import { CONTEXT, ContextRing, contextOf, type ContextUse } from "../features/chat/ContextRing.tsx";
 import { SUGGESTION, SuggestCard, type Suggestion, type SuggestionEnd } from "../features/memory/SuggestCard.tsx";
 import { FolderChip, type FolderPick } from "../features/folder/FolderChip.tsx";
@@ -1316,7 +1316,12 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     compacting.current = true;
     const ran = boxState.current.text;
     setNotice(null);
-    const r = await compactCodex(api).catch((): { ok: false; kind: "failed" } => ({ ok: false, kind: "failed" }));
+    let r: CompactResult;
+    try {
+      r = await compactCodex(api);
+    } catch {
+      r = { ok: false, kind: "failed" };
+    }
     compacting.current = false;
     if (unmounted.current) return;
     // done or failed: the command is used up, unless you typed on meanwhile; "not ready" keeps it in the box (nothing happened)

@@ -599,7 +599,7 @@ pre.diff .d-at { color: var(--ink-2); }
 .nrow.hit { flex-direction: column; align-items: stretch; gap: 2px; padding: var(--s1) var(--s2); }
 .nrow.hit .t { flex: none; }
 .nrow.hit small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); }
-.nl mark, .bl mark, .link-pick mark { background: none; color: var(--ink); text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 2px; }
+.nl mark, .bl mark, .link-pick mark, .slash-pick mark { background: none; color: var(--ink); text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 2px; }
 .nl-note { margin: var(--s4) var(--s2) 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
 .nl-note[role="status"] { margin-top: var(--s3); font-size: var(--text-ui); line-height: 1.5; color: var(--ink); }
 
@@ -666,7 +666,13 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
 .link-pick .mi { gap: var(--s2); }
 .link-pick .mi .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .link-pick .mi[aria-selected="true"] { background: var(--sel); }
-.link-pick .pick-keys { margin: var(--s1) 0 0; padding: var(--s1) var(--s2) 0; border-top: 1px solid var(--rule); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+/* S19: the "/" menu above the box (the [[ picker's parts, wider): the chosen row has the fill and a 1 px line; a row that can't run is dimmed and says why */
+.slash-pick { left: 0; max-width: 100%; }
+.slash-pick .mi .t { font-family: var(--font-mono); }
+.slash-pick .mi[aria-selected="true"] { background: var(--sel); box-shadow: inset 0 0 0 1px var(--focus); }
+.slash-pick .mi[aria-disabled="true"] { color: var(--ink-2); cursor: not-allowed; }
+.slash-pick .mi[aria-disabled="true"]:hover { background: transparent; }
+.link-pick .pick-keys, .slash-pick .pick-keys { margin: var(--s1) 0 0; padding: var(--s1) var(--s2) 0; border-top: 1px solid var(--rule); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
 
 /* who sees a category: the level buttons are 32 px */
 .tbl { width: 100%; margin: var(--s2) 0 var(--s4); border-collapse: collapse; font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); }

@@ -8,6 +8,10 @@ import { ChatPane as App } from "./ChatPane.tsx";
 import { type Api, type Seg, type BoxState, PIECE, emptyBox, putBack, edited, queueLines, waitingText, startingText, restartingText, errorCopy, paragraphs, addPiece, applyParts, answerParts, answerText, joinBack } from "../features/chat/chat.ts";
 import { T } from "../copy/strings.ts";
 import { COPY_MS } from "../ui/Copy.tsx";
+import { compactCodex } from "../features/chat/compact.ts";
+
+// S19: the one place the box would ask Codex to compact; the real one does nothing yet (PR 2 connects it), so tests set its answer
+vi.mock("../features/chat/compact.ts", () => ({ compactCodex: vi.fn(async () => ({ ok: false, kind: "not_ready" })) }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -649,7 +653,7 @@ describe("helpers and style rules", () => {
 
   test("colors, fonts and sizes live only in tokens.css (a theme changes one file)", () => {
     const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
-    for (const f of ["../styles/app.css", "./ChatPane.tsx", "../ui/Brand.tsx", "../ui/icons.tsx", "../features/folder/Steps.tsx", "../features/folder/AskCard.tsx", "../features/memory/SuggestCard.tsx", "../features/chat/ContextRing.tsx", "../features/folder/FolderChip.tsx", "../features/claude/ClaudeLook.tsx"]) {
+    for (const f of ["../styles/app.css", "./ChatPane.tsx", "../ui/Brand.tsx", "../ui/icons.tsx", "../features/folder/Steps.tsx", "../features/folder/AskCard.tsx", "../features/memory/SuggestCard.tsx", "../features/chat/ContextRing.tsx", "../features/chat/SlashMenu.tsx", "../features/folder/FolderChip.tsx", "../features/claude/ClaudeLook.tsx"]) {
       const src = read(f);
       expect(src, f).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
       expect(src, f).not.toMatch(/Noto|Oswald|Plex|system-ui|sans-serif/);
@@ -2455,5 +2459,306 @@ describe("Claude text chat", () => {
     await tauri.resolve("claude_cancel_sign_in");
     await tauri.resolve("claude_sign_in", "signed_out");
     expect($('[data-sign-in]')).toBeNull();
+  });
+});
+
+describe("S19 the / command menu (owner decision 2026-12-13, direction A)", () => {
+  const compact = vi.mocked(compactCodex);
+  const menu = () => $('[role="listbox"]');
+  const row = () => $<HTMLElement>('[role="option"]');
+  const hint = () => $(".hint")!;
+  /** What a real press does: mousedown (the box keeps focus unless it is cancelled), then blur, then click */
+  async function press(el: Element) {
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    await act(async () => el.dispatchEvent(down));
+    if (!down.defaultPrevented) await act(async () => (document.activeElement as HTMLElement | null)?.blur());
+    await act(async () => (el as HTMLElement).click());
+    return down;
+  }
+  const sentTexts = () => tauri.calls.filter(([c]) => c === "chat_send" || c === "chat_steer").map(([, a]) => (a as { text: string }).text);
+  beforeEach(() => compact.mockReset().mockResolvedValue({ ok: false, kind: "not_ready" }));
+  async function claudeChat() {
+    await ready(true);
+    await click($(".pick-in[aria-haspopup=menu]"));
+    await tauri.resolve("claude_status", "ready");
+    await click($('[role="tab"][data-provider="claude"]'));
+    await click([...host.querySelectorAll('[role="menuitemradio"]')].find((r) => r.textContent?.includes("Haiku")) ?? null);
+    await tauri.resolve("chat_new_claude", { chat: "claude-1" });
+    expect(status()).toContain("Claude ·");
+  }
+
+  test("/ as the first character opens the menu with /compact chosen; focus stays in the box", async () => {
+    await ready();
+    expect(menu()).toBeNull();
+    await type("/");
+    expect(menu()!.getAttribute("aria-label")).toBe(T.slash.label);
+    expect($(".menu-label")!.textContent).toBe(T.slash.label);
+    expect(row()!.getAttribute("aria-selected")).toBe("true");
+    expect(row()!.getAttribute("aria-disabled")).toBeNull();
+    expect(row()!.textContent).toBe(`/compact${T.slash.compact}`);
+    expect($(".pick-keys")!.textContent).toBe(T.slash.keys);
+    expect(box().getAttribute("aria-activedescendant")).toBe(row()!.id);
+    expect(box().getAttribute("aria-controls")).toBe(menu()!.id);
+    expect(document.activeElement).toBe(box());
+  });
+
+  test("/com filters by prefix and underlines the typed part; no match, a space, text before it or a second slash: no menu", async () => {
+    await ready();
+    await type("/com");
+    expect(row()).not.toBeNull();
+    expect($("[role=option] mark")!.textContent).toBe("com");
+    for (const t of ["/x", "/compactx", "/usr/bin/env ls", "/compact now", " /", "see /co", "hello", ""]) {
+      await type(t);
+      expect(menu(), JSON.stringify(t)).toBeNull();
+      expect(box().getAttribute("aria-activedescendant")).toBeNull();
+    }
+  });
+
+  test("a path or an unknown command is sent as a normal message", async () => {
+    await ready();
+    await sendText("/usr/bin/env ls");
+    expect(sentTexts()).toEqual(["/usr/bin/env ls"]);
+    await tauri.resolve("chat_send", "ok");
+    await sendText("/unknown");
+    expect(sentTexts()).toEqual(["/usr/bin/env ls", "/unknown"]);
+    expect(compact).not.toHaveBeenCalled();
+  });
+
+  test("↑ and ↓ move the chosen row without leaving the box", async () => {
+    await ready();
+    await type("/");
+    const e = await key(box(), { key: "ArrowDown" });
+    expect(e.defaultPrevented).toBe(true);
+    expect(row()!.getAttribute("aria-selected")).toBe("true"); // one command: it wraps to itself
+    await key(box(), { key: "ArrowUp" });
+    expect(row()!.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(box());
+  });
+
+  test("Esc closes only the menu: the text stays and the menu stays closed until the box is empty and / is typed again", async () => {
+    await ready();
+    await type("/com");
+    const e = await key(box(), { key: "Escape" });
+    expect(e.defaultPrevented).toBe(true);
+    expect(menu()).toBeNull();
+    expect(box().value).toBe("/com");
+    await type("/comp");
+    expect(menu()).toBeNull();
+    await type("");
+    await type("/");
+    expect(menu()).not.toBeNull();
+  });
+
+  test("an Esc that does not come from the box still stops a running reply, menu or not", async () => {
+    await ready();
+    await sendText("q");
+    await tauri.piece("m1", "Part one.");
+    await type("/");
+    expect(menu()).not.toBeNull();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); }); // not from the box: Stop as before
+    expect(tauri.count("chat_stop")).toBe(1);
+    await tauri.reject("chat_send", "stopped");
+  });
+
+  test("Esc in the box on the menu is handled before the window's Esc (no Stop)", async () => {
+    await ready();
+    await sendText("q");
+    await tauri.piece("m1", "Part one.");
+    await type("/");
+    await key(box(), { key: "Escape" });
+    expect(tauri.count("chat_stop")).toBe(0);
+    expect(menu()).toBeNull();
+    await key(box(), { key: "Escape" });
+    expect(tauri.count("chat_stop")).toBe(1);
+  });
+
+  test("Enter on the chosen row asks Codex to compact and sends nothing; done: the box is empty, no line", async () => {
+    compact.mockResolvedValue({ ok: true });
+    await ready();
+    await type("/");
+    await key(box(), { key: "Enter" });
+    expect(compact).toHaveBeenCalledTimes(1);
+    expect(sentTexts()).toEqual([]);
+    expect(box().value).toBe("");
+    expect(menu()).toBeNull();
+    expect(host.textContent).not.toContain("/compact isn’t");
+  });
+
+  test("typing the whole /compact (menu closed by Esc) and Enter runs it too; with arguments it is a normal message", async () => {
+    compact.mockResolvedValue({ ok: true });
+    await ready();
+    await type("/compact");
+    await key(box(), { key: "Escape" });
+    await key(box(), { key: "Enter" });
+    expect(compact).toHaveBeenCalledTimes(1);
+    expect(sentTexts()).toEqual([]);
+    await type("/compact keep the notes");
+    await key(box(), { key: "Enter" });
+    expect(compact).toHaveBeenCalledTimes(1);
+    expect(sentTexts()).toEqual(["/compact keep the notes"]);
+  });
+
+  test("the send button never sends /compact as a message", async () => {
+    compact.mockResolvedValue({ ok: true });
+    await ready();
+    await type("/compact");
+    await click($("button.send"));
+    expect(sentTexts()).toEqual([]);
+    expect(compact).toHaveBeenCalledTimes(1);
+    await type("/");
+    await click($("button.send")); // the arrow sends the text "/": only Enter (or a click on the row) runs the chosen row
+    expect(compact).toHaveBeenCalledTimes(1);
+    expect(sentTexts()).toEqual(["/"]);
+  });
+
+  test("Codex cannot compact yet: the line says so, nothing is sent, the text stays", async () => {
+    await ready();
+    await type("/compact");
+    await key(box(), { key: "Enter" });
+    expect(sentTexts()).toEqual([]);
+    expect(box().value).toBe("/compact");
+    expect(hint().textContent).toBe(T.notice.compact_not_ready);
+    expect(hint().className).toBe("hint");
+    expect(hint().getAttribute("role")).toBeNull();
+    await type("/compact ");
+    expect(hint().className).toBe("hint sr"); // typing on clears the line
+  });
+
+  test("a failed compact: an alert line, the box is empty, nothing is sent", async () => {
+    compact.mockResolvedValue({ ok: false, kind: "failed" });
+    await ready();
+    await type("/compact");
+    await key(box(), { key: "Enter" });
+    expect(hint().textContent).toBe(T.notice.compact_failed);
+    expect(hint().getAttribute("role")).toBe("alert");
+    expect(box().value).toBe("");
+    expect(sentTexts()).toEqual([]);
+    await type("x");
+    expect(hint().getAttribute("role")).toBeNull();
+  });
+
+  test("a compact that throws counts as failed", async () => {
+    compact.mockRejectedValue(new Error("boom"));
+    await ready();
+    await type("/");
+    await key(box(), { key: "Enter" });
+    expect(hint().textContent).toBe(T.notice.compact_failed);
+    expect(box().value).toBe("");
+  });
+
+  test("a second Enter while compact is on its way does not ask twice; what you type meanwhile stays", async () => {
+    let done: (r: { ok: true }) => void = () => {};
+    compact.mockReturnValue(new Promise<{ ok: true }>((r) => (done = r)));
+    await ready();
+    await type("/compact");
+    await key(box(), { key: "Enter" });
+    await key(box(), { key: "Enter" });
+    expect(compact).toHaveBeenCalledTimes(1);
+    await type("/compact later");
+    await act(async () => done({ ok: true }));
+    expect(box().value).toBe("/compact later");
+  });
+
+  test("a click on the row keeps focus in the box: mousedown is cancelled, so no blur comes before the click", async () => {
+    compact.mockResolvedValue({ ok: true });
+    await ready();
+    await type("/");
+    const blurred = vi.fn();
+    box().addEventListener("blur", blurred);
+    const down = await press(row()!);
+    expect(down.defaultPrevented).toBe(true);
+    expect(blurred).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(box());
+    expect(compact).toHaveBeenCalledTimes(1); // the click still ran the command
+    expect(box().value).toBe("");
+  });
+
+  test("the press helper itself blurs when mousedown is not cancelled (so the test above can fail)", async () => {
+    await ready();
+    const other = document.createElement("button");
+    host.append(other);
+    const blurred = vi.fn();
+    box().addEventListener("blur", blurred);
+    await press(other);
+    expect(blurred).toHaveBeenCalledTimes(1);
+  });
+
+  test("while Codex answers the row is dimmed with the reason; Enter, the arrow, Tab and a click send, steer and queue nothing", async () => {
+    await ready();
+    await sendText("q");
+    await tauri.piece("m1", "Part one.");
+    await type("/");
+    expect(row()!.getAttribute("aria-disabled")).toBe("true");
+    expect(row()!.getAttribute("aria-selected")).toBe("false");
+    expect(row()!.textContent).toBe(`/compact${T.slash.busy}`);
+    expect($(".pick-keys")!.textContent).toBe(T.slash.keysOff);
+    await key(box(), { key: "Enter" });
+    await press(row()!);
+    expect(box().value).toBe("/");
+    await type("/compact");
+    await key(box(), { key: "Enter" });
+    const tab = await key(box(), { key: "Tab" });
+    expect(tab.defaultPrevented).toBe(true);
+    await click($(".steer-btn"));
+    expect(tauri.count("chat_steer")).toBe(0);
+    expect(tauri.count("chat_send")).toBe(1);
+    expect($(".queued")).toBeNull();
+    expect(compact).not.toHaveBeenCalled();
+    expect(box().value).toBe("/compact");
+    await type("shorter");
+    await key(box(), { key: "Enter" }); // a normal steer still works
+    expect(tauri.count("chat_steer")).toBe(1);
+  });
+
+  test("not while the chat starts: /compact is held, not sent as a message", async () => {
+    await mount();
+    await type("/");
+    expect(menu()).toBeNull();
+    await type("/compact");
+    await key(box(), { key: "Enter" });
+    expect(tauri.count("chat_send")).toBe(0);
+    expect(box().value).toBe("/compact");
+    expect(compact).not.toHaveBeenCalled();
+    await tauri.resolve("chat_start");
+    expect(tauri.count("chat_send")).toBe(0);
+  });
+
+  test("Enter that confirms Thai IME text does not run the command", async () => {
+    compact.mockResolvedValue({ ok: true });
+    await ready();
+    await type("/");
+    await key(box(), { key: "Enter", isComposing: true });
+    await key(box(), { key: "Enter", keyCode: 229 });
+    expect(compact).not.toHaveBeenCalled();
+    expect(box().value).toBe("/");
+  });
+
+  test("Claude: the row is dimmed with the reason; Enter sends nothing to Claude and says so; the text stays", async () => {
+    await claudeChat();
+    await type("/");
+    expect(row()!.getAttribute("aria-disabled")).toBe("true");
+    expect(row()!.textContent).toBe(`/compact${T.slash.claude}`);
+    expect($(".pick-keys")!.textContent).toBe(T.slash.keysOff);
+    await key(box(), { key: "Enter" });
+    expect(hint().textContent).toBe(T.notice.compact_claude);
+    expect(box().value).toBe("/");
+    await type("/compact");
+    await key(box(), { key: "Escape" });
+    await key(box(), { key: "Enter" });
+    await click($("button.send"));
+    await type("/compact with notes");
+    await key(box(), { key: "Enter" });
+    expect(tauri.count("chat_send")).toBe(0);
+    expect(compact).not.toHaveBeenCalled();
+    expect(box().value).toBe("/compact with notes");
+    expect(hint().textContent).toBe(T.notice.compact_claude);
+    await type("hello");
+    expect(hint().className).toBe("hint sr");
+  });
+
+  test("Claude: a path is a normal message", async () => {
+    await claudeChat();
+    await sendText("/usr/bin/env ls");
+    expect(tauri.calls.at(-1)).toEqual(["chat_send", { text: "/usr/bin/env ls" }]);
   });
 });

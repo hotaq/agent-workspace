@@ -1000,6 +1000,59 @@ describe("a draft for an older version of the note (#183 I4)", () => {
     expect(shelf.drafts.has("stale:d")).toBe(false);
   });
 
+  test("Delete note removes its older-version draft too: no stale:<id> key is left on the shelf (#209)", async () => {
+    const { b, shelf } = await scenario();
+    await click(btn("Edit"));
+    await click(btn("Cancel")); // the banner goes, the old draft stays on the shelf
+    expect(shelf.drafts.has("stale:d")).toBe(true);
+    await click(btn("More for this note"));
+    await click(btn("Delete note"));
+    await flush();
+    expect(b.last("note_delete")).toEqual({ id: "d" });
+    expect([...shelf.drafts.keys()]).toEqual([]); // no orphan, and the draft of another note is not touched (below)
+  });
+
+  test("Delete note leaves other notes' drafts, old or not, alone (#209)", async () => {
+    const { shelf } = await scenario();
+    const other = { id: "x", slot: "x", rev: "1", folder: "demo-app", title: "Other", tags: [], text: "mine", orig: "" } as never;
+    shelf.drafts.set("x", other);
+    shelf.drafts.set("stale:x", { ...(other as object), slot: "stale:x" } as never);
+    await click(btn("Edit"));
+    await click(btn("Cancel"));
+    await click(btn("More for this note"));
+    await click(btn("Delete note"));
+    await flush();
+    expect([...shelf.drafts.keys()].sort()).toEqual(["stale:x", "x"]);
+  });
+
+  test("the banner is back when the page opens again with the note's editor (shelf.open), and Discard still removes the draft (#209)", async () => {
+    const { shelf } = await scenario();
+    await click(btn("Edit"));
+    await type($<HTMLTextAreaElement>("textarea")!, "new body plus more"); // an unsaved change in the editor
+    await act(async () => root.render(<div />)); // the page closes: the editor's draft is put away as the open one
+    expect(shelf.open).toBe("d");
+    expect(shelf.drafts.has("stale:d")).toBe(true);
+    await mount(backend().api, shelf);
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("new body plus more");
+    expect(status().map((e) => e.textContent)).toEqual([`${S.title} ${S.body}${S.copy}${S.discard}`]);
+    await press(btn(S.discard));
+    expect(status()).toEqual([]);
+    expect(shelf.drafts.has("stale:d")).toBe(false);
+  });
+
+  test("opening again with an editor that has no older draft shows no banner (#209)", async () => {
+    const b = backend();
+    const shelf = newShelf();
+    await mount(b.api, shelf);
+    await open("Test commands");
+    await click(btn("Edit"));
+    await type($<HTMLTextAreaElement>("textarea")!, "my draft");
+    await act(async () => root.render(<div />));
+    await mount(b.api, shelf);
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("my draft");
+    expect(status()).toEqual([]);
+  });
+
   test("Cancel hides the banner; the draft stays and the banner is back on the next Edit", async () => {
     const { shelf } = await scenario();
     await click(btn("Edit"));

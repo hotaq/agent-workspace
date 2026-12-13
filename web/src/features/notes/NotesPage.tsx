@@ -102,7 +102,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   /** leaving was refused because the shelf is full: where the owner was going (run after Discard changes) */
   const [blocked, setBlocked] = useState<{ then: () => void } | null>(null);
   /** Edit found an older version's draft for this note: the banner over the editor (it shows only while that note's editor is open) */
-  const [stale, setStale] = useState<{ id: string; state: "found" | "copied" | "failed" } | null>(null);
+  const [stale, setStale] = useState<{ id: string; state: "found" | "copied" | "failed" } | null>(() => (draft?.id && shelf.drafts.has(staleSlot(draft.id)) ? { id: draft.id, state: "found" } : null)); // also when the page opens again with this note's editor (#209: the banner was lost on a remount)
   const [saving, setSaving] = useState(false);
   const [pick, setPick] = useState<Pick | null>(null);
   const [menu, setMenu] = useState(false);
@@ -427,6 +427,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     try {
       const gone = await api.invoke<Gone>("note_delete", { id: view.id });
       shelf.drafts.delete(view.id);
+      shelf.drafts.delete(staleSlot(view.id)); // the older version's draft goes with its note: nothing can reach it any more (Undo makes a note with a new id; #209)
       if (!alive.current) return;
       nav.current++;
       setView({ t: "deleted", note: gone });

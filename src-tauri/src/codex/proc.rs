@@ -721,7 +721,11 @@ impl Lane {
         on_request: &mut impl FnMut(&Value, bool),
     ) -> Result<(), CodexError> {
         let mut turn_id: Option<String> = None;
+        let start_by = Instant::now() + COMPACT_START_WAIT;
         loop {
+            if turn_id.is_none() && Instant::now() >= start_by {
+                return Err(CodexError::CompactionNotStarted); // not a hung turn: nothing to end, and the shared process is left alone
+            }
             let deadline = until().ok_or(CodexError::Timeout)?;
             let msg = match self.next(deadline.min(Instant::now() + TICK)) {
                 Err(CodexError::Timeout) => continue,

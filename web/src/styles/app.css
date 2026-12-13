@@ -84,7 +84,7 @@ main { flex: 1; position: relative; overflow-y: auto; padding: var(--s5) var(--s
 .wait, .after { font-size: var(--text-meta); color: var(--ink-2); margin: 0; }
 .codex .after { margin-top: 10px; }
 .codex .wait:only-child, .codex .after:only-child { margin-top: 0; }
-.compacted { display: flex; align-items: center; gap: var(--s3); margin: var(--gap-para) 0; font-size: var(--text-meta); color: var(--ink-2); }
+.codex p.compacted { display: flex; align-items: center; gap: var(--s3); margin: var(--s4) 0; font-size: var(--text-meta); color: var(--ink-2); }
 .compacted::before, .compacted::after { content: ""; flex: 1; height: 1px; background: var(--rule); } /* S19: A-style divider */
 .note { margin: 0 0 var(--gap-you); } /* Codex was started again: a line before the turn */
 

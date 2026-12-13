@@ -1791,6 +1791,57 @@ fn a_refused_or_failed_compaction_is_an_error_and_the_chat_stays_usable() {
     }
 }
 
+/// How many times the shared Codex process was started (its `initialize` calls)
+fn starts(hub: &HubFake) -> usize {
+    hub.methods().iter().filter(|m| *m == "initialize").count()
+}
+
+#[test]
+fn a_compaction_that_starts_no_turn_is_an_error_and_the_shared_codex_keeps_running() {
+    let hub = HubFake::new("compact_silent", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+    let err = t.call("chat_compact", json!({ "chat": chat })).unwrap_err();
+    assert_eq!((&err["kind"], &err["chat"]), (&json!("compaction_not_started"), &json!(chat)));
+    assert!(compacted(&t).is_empty());
+    t.call("chat_send", json!({ "chat": chat, "text": "two" })).unwrap();
+    assert_eq!(starts(&hub), 1, "the process was not killed for it (Security I25)");
+}
+
+#[test]
+fn another_turns_item_and_end_during_a_compaction_are_not_this_ones() {
+    let hub = HubFake::new("compact_foreign", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+    t.call("chat_compact", json!({ "chat": chat })).unwrap();
+    assert_eq!(compacted(&t).len(), 1, "one notice, from its own turn");
+}
+
+#[test]
+fn a_stop_ends_a_running_compaction_a_steer_never_joins_it_and_the_chat_stays_usable() {
+    let hub = HubFake::new("compact_slow", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chat = t.new_chat();
+    t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+    let (webview, body) = (t.webview.clone(), json!({ "chat": chat }));
+    let running = std::thread::spawn(move || invoke(&webview, "chat_compact", body));
+    let until = Instant::now() + SHORT;
+    while !hub.methods().iter().any(|m| m == "thread/compact/start") {
+        assert!(Instant::now() < until, "the compaction was not asked for");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    // label 0 is the compaction's own: no message steers it (Security I24)
+    assert_eq!(t.call("chat_steer", json!({ "chat": chat, "text": "x", "turn": 0 })).unwrap_err()["kind"], "not_running");
+    t.call("chat_stop", json!({ "chat": chat })).unwrap();
+    assert_eq!(running.join().unwrap().unwrap_err()["kind"], "stopped");
+    assert!(compacted(&t).is_empty());
+    t.call("chat_send", json!({ "chat": chat, "text": "two" })).unwrap();
+    assert_eq!(starts(&hub), 1);
+}
+
 #[test]
 fn a_compaction_while_a_turn_runs_is_busy_and_an_unknown_chat_is_not_open() {
     let hub = HubFake::new("ok", (0, 0), &[]);

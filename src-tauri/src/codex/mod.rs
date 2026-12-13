@@ -51,6 +51,8 @@ const STOP_GRACE: Duration = Duration::from_secs(1);
 /// stopped (every chat sees "Codex dies"). Short in unit tests.
 const STOP_WAIT: Duration = if cfg!(test) { Duration::from_secs(3) } else { Duration::from_secs(150) };
 /// How often a wait whose deadline can move looks at it again
+/// S19: how long Codex has to start the turn of a compaction it accepted (it does at once on the schema's order)
+const COMPACT_START_WAIT: Duration = if cfg!(test) { Duration::from_millis(600) } else { Duration::from_secs(10) };
 const TICK: Duration = Duration::from_millis(50);
 /// A steer sent right after Send waits this long at most for Codex to give the turn its id
 const STEER_ID_WAIT: Duration = Duration::from_secs(2);
@@ -99,6 +101,8 @@ pub enum CodexError {
     Stopping,
     /// S19: the engine of this chat has no compaction request (Claude)
     Unsupported,
+    /// S19: Codex took `thread/compact/start` but started no turn for it (nothing runs; the chat and Codex stay as they are)
+    CompactionNotStarted,
     /// The turn ended without an answer; `reason` is Codex's error code (for example `usageLimitExceeded`).
     TurnFailed { reason: String },
     /// Codex answered one of our requests with a JSON-RPC error.
@@ -146,6 +150,7 @@ impl std::fmt::Display for CodexError {
             Self::NotRunning => write!(f, "Codex is not answering a message now"),
             Self::Stopping => write!(f, "the answer is being stopped"),
             Self::Unsupported => write!(f, "this chat's engine cannot compact its context"),
+            Self::CompactionNotStarted => write!(f, "Codex did not start compacting"),
             Self::TurnFailed { reason } => write!(f, "Codex could not answer ({reason})"),
             Self::Rpc { method, code } => write!(f, "Codex refused `{method}` (error {code})"),
             Self::Unsafe(what) => write!(f, "stopped before asking Codex: {what}"),
@@ -183,6 +188,7 @@ impl CodexError {
             Self::NotRunning => "not_running",
             Self::Stopping => "stopping",
             Self::Unsupported => "unsupported",
+            Self::CompactionNotStarted => "compaction_not_started",
             Self::TurnFailed { .. } => "turn_failed",
             Self::Rpc { .. } => "rpc",
             Self::Unsafe(_) => "unsafe",

@@ -327,7 +327,8 @@ pub async fn chat_compact<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Ch
 pub async fn chat_steer(state: State<'_, Arc<Chats>>, chat: String, text: String, turn: u64) -> Result<Steered, ErrorPayload> {
     let entry = chats(&state).entry(&chat).ok_or_else(not_open)?;
     if entry.engine == EngineId::Claude { return Err(claude::error("claude_unsupported", "Claude cannot steer an active answer")); }
-    let Some(conv) = entry.live() else { return Err(ErrorPayload::from(&CodexError::NotRunning)) };
+    // S19: turn 0 is a manual compaction's label; the screen numbers its messages from 1, so no message steers it (Security I24)
+    let Some(conv) = entry.live().filter(|_| turn != 0) else { return Err(ErrorPayload::from(&CodexError::NotRunning)) };
     work(move || conv.steer(turn, &text, STEER_TIMEOUT).map(|s| Steered { turn: s.turn, after: s.after }).map_err(|e| ErrorPayload::from(&e))).await
 }
 

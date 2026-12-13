@@ -528,7 +528,7 @@ impl Chats {
     /// was not listed). Only listed: nothing is deleted, no thread is asked for anything, and a list that does not answer shows
     /// nothing (the chat is not said to be gone). `listed` is the first page of the Codex list: a chat on it is not asked about;
     /// with none asked about no list is read, else each of the two lists is read once.
-    fn unlisted_homes(&self, hub: &dyn Engine, listed: &[ChatInfo]) -> Vec<ChatInfo> {
+    pub(super) fn unlisted_homes(&self, hub: &dyn Engine, listed: &[ChatInfo]) -> Vec<ChatInfo> {
         let Ok(rows) = self.index.all() else { return Vec::new() };
         let asked: Vec<&crate::store::Entry> = rows
             .iter()
@@ -552,7 +552,9 @@ impl Chats {
                 }
             }
         };
-        let (Ok(active), Ok(archived)) = (walk(false), walk(true)) else { return Vec::new() };
+        // I20/I23: stop before the second list when the first fails — the result is empty either way
+        let Ok(active) = walk(false) else { return Vec::new() };
+        let Ok(archived) = walk(true) else { return Vec::new() };
         let mut out = Vec::new();
         for row in asked.into_iter().filter(|r| !active.contains_key(&r.chat) && !archived.contains_key(&r.chat)) {
             let (engine, native) = row.active();

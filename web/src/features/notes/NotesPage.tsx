@@ -30,6 +30,8 @@ type Links = { linked: Hit[]; mentions: Hit[] };
 type Draft = { id: string | null; rev: string; folder: string; title: string; tags: string[]; text: string; /** its place on the shelf: the note's id; a new note's is "", or the title it started with */ slot: string; /** what the editor held when it opened: a draft that still equals it has nothing to lose */ orig: string };
 /** Unsaved drafts, kept in memory only (never written anywhere) so that leaving the editor does not lose the text: by `Draft.slot`. `open`: the draft that was on screen when the page closed, which opens again with the page. The parent owns it, so it outlives the page */
 export type Shelf = { drafts: Map<string, Draft>; open: string | null };
+/** The most drafts the shelf keeps. Each is text the owner typed, so none is dropped to make room: a draft that has no place on a full shelf stays in the editor until it is saved or discarded (#183 I5) */
+export const SHELF_MAX = 20;
 export const newShelf = (): Shelf => ({ drafts: new Map(), open: null });
 /** Where a draft waits: a note's id; a new note's is "", or "\0" and the title it started with (no id has a NUL, so no two collide) */
 export const slotFor = (id: string | null, title: string) => id ?? (title ? "\0" + title : "");
@@ -90,6 +92,8 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const shelf = (given ?? (own.current ??= newShelf()));
   const [draft, setDraft] = useState<Draft | null>(() => (shelf.open === null ? undefined : shelf.drafts.get(shelf.open)) ?? null);
   const [saveError, setSaveError] = useState<NoteError | null>(null);
+  /** leaving was refused because the shelf is full: where the owner was going (run after Discard changes) */
+  const [blocked, setBlocked] = useState<{ then: () => void } | null>(null);
   const [saving, setSaving] = useState(false);
   const [pick, setPick] = useState<Pick | null>(null);
   const [menu, setMenu] = useState(false);
@@ -280,11 +284,25 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   /** Runs `then` (which leaves the editor) after putting a draft with changes on the shelf: nothing is asked, nothing is lost */
   const leaving = (then: () => void) => {
     if (busy.current) return;
-    if (draft && snap(draft) !== draft.orig) shelf.drafts.set(draft.slot, draft);
+    if (draft && snap(draft) !== draft.orig) {
+      // a draft on screen is not on the shelf (it came off when it opened), so a full shelf has no place for it: nothing is thrown away, the editor stays
+      if (shelf.drafts.size >= SHELF_MAX) { setBlocked({ then }); return; }
+      shelf.drafts.set(draft.slot, draft);
+    }
+    setBlocked(null);
     setDraft(null);
     setPick(null);
     setSaveError(null);
     then();
+  };
+  /** The owner's own choice on a full shelf: this draft's changes go, and the way they were leaving goes on */
+  const discardChanges = () => {
+    const go = blocked?.then;
+    setBlocked(null);
+    setDraft(null);
+    setPick(null);
+    setSaveError(null);
+    go?.();
   };
   const cancel = (ring: boolean) => leaving(() => {
     // a note being edited goes back to its page; a new one back to the control that made it (the list's New note, or the empty page's)
@@ -297,6 +315,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     busy.current = true;
     setSaving(true);
     setSaveError(null);
+    setBlocked(null);
     const d = draft;
     try {
       const s = d.id === null
@@ -526,6 +545,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
         <NoteEditor
           folder={draft.id === null ? draft.folder : undefined} folders={folders} onFolder={draft.id === null ? (v) => setDraft({ ...draft, folder: v }) : undefined}
           title={draft.title} text={draft.text} size={bytesOf(draft.text)} error={saveError} saving={saving}
+          full={blocked ? N.shelfFull(shelf.drafts.size) : undefined} onDiscard={blocked ? discardChanges : undefined}
           onTitle={(v) => setDraft({ ...draft, title: v })} onText={setText} onCancel={() => cancel(false)} onSave={() => void save()}
           onRetry={saveError && saveError.kind !== "note_conflict" ? () => void save() : undefined}
           picker={pick && (pickItems.length > 0 || showNew) ? (

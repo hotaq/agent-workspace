@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Api } from "../chat/chat.ts";
 import { click, key, shell, type } from "../../lib/test/chat-harness.tsx";
-import { newShelf, NotesPage, orderedNotesApi, slotFor, type Shelf, SEARCH_DELAY } from "./NotesPage.tsx";
+import { newShelf, NotesPage, orderedNotesApi, SHELF_MAX, slotFor, type Shelf, SEARCH_DELAY } from "./NotesPage.tsx";
+import { N as WORDS } from "../../copy/notes.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -586,6 +587,152 @@ describe("a draft is not lost, the picker's Enter, Cancel's focus (#176)", () =>
     await click(btn("Cancel"));
     await flush();
     expect(document.activeElement).toBe($(".notes-empty .act"));
+  });
+});
+
+describe("the shelf has a most (#183 I5)", () => {
+  /** drafts of notes that are not on the page, standing on the shelf as the owner left them */
+  const fill = (shelf: Shelf, n: number, skip = "") => {
+    for (let i = 0; i < n; i++) {
+      const slot = `other-${i}`;
+      if (slot !== skip) shelf.drafts.set(slot, { id: slot, rev: "1", folder: "f", title: `T${i}`, tags: [], text: `text ${i}`, slot, orig: "[]" } as never);
+    }
+  };
+  const alert = () => $$(".note-banner.bad[role=alert]").map((e) => e.textContent);
+
+  test("a draft with no place on a full shelf stays in the editor, says why, and nothing is dropped", async () => {
+    const b = backend();
+    const shelf = newShelf();
+    fill(shelf, SHELF_MAX);
+    const before = [...shelf.drafts.entries()];
+    await mount(b.api, shelf);
+    await click(btn("New note"));
+    await type($<HTMLTextAreaElement>("textarea")!, "one too many");
+    await click(btn("Cancel"));
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("one too many"); // still in the editor
+    expect(alert()).toEqual([`${WORDS.shelfFull(SHELF_MAX)}${WORDS.discardChanges}`]);
+    expect([...shelf.drafts.entries()]).toEqual(before); // the 20 are the same 20, in order; the new one is not among them
+  });
+
+  test("with room for one more, Cancel puts the draft away as before", async () => {
+    const b = backend();
+    const shelf = newShelf();
+    fill(shelf, SHELF_MAX - 1);
+    await mount(b.api, shelf);
+    await click(btn("New note"));
+    await type($<HTMLTextAreaElement>("textarea")!, "fits");
+    await click(btn("Cancel"));
+    expect($("textarea")).toBeNull();
+    expect(alert()).toEqual([]);
+    expect(shelf.drafts.size).toBe(SHELF_MAX);
+    expect(shelf.drafts.get("")?.text).toBe("fits");
+  });
+
+  test("a draft that came off the shelf when it opened goes back to its place, though the 20 are there again", async () => {
+    const b = backend();
+    const shelf = newShelf();
+    fill(shelf, SHELF_MAX - 1);
+    shelf.drafts.set("", { id: null, rev: "", folder: "f", title: "", tags: [], text: "mine", slot: "", orig: JSON.stringify(["f", "", ""]) } as never);
+    expect(shelf.drafts.size).toBe(SHELF_MAX);
+    await mount(b.api, shelf);
+    await click(btn("New note")); // takes its own draft off the shelf
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("mine"); // its own draft came back
+    await type($<HTMLTextAreaElement>("textarea")!, "mine more");
+    await click(btn("Cancel"));
+    expect($("textarea")).toBeNull();
+    expect(shelf.drafts.get("")?.text).toBe("mine more");
+    expect(shelf.drafts.size).toBe(SHELF_MAX);
+  });
+
+  test("leaving by another way is refused the same way: another note, New note", async () => {
+    const b = backend();
+    const shelf = newShelf();
+    fill(shelf, SHELF_MAX);
+    await mount(b.api, shelf);
+    await click(btn("New note"));
+    await type($<HTMLTextAreaElement>("textarea")!, "stuck");
+    await open("Test commands");
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("stuck");
+    expect(alert()).toHaveLength(1);
+    expect(b.count("note_get")).toBe(0);
+    await click(btn(WORDS.back)); // the crumb's back arrow is Cancel too
+    expect($("textarea")).not.toBeNull();
+    expect(shelf.drafts.size).toBe(SHELF_MAX);
+  });
+
+  test("Discard changes drops only this draft and goes on to where the owner was going", async () => {
+    const b = backend();
+    const shelf = newShelf();
+    fill(shelf, SHELF_MAX);
+    const before = [...shelf.drafts.keys()];
+    await mount(b.api, shelf);
+    await click(btn("New note"));
+    await type($<HTMLTextAreaElement>("textarea")!, "let it go");
+    await open("Test commands"); // refused
+    await click(btn(WORDS.discardChanges));
+    await flush();
+    expect(alert()).toEqual([]);
+    expect($("textarea")).toBeNull();
+    expect($(".nv h2")!.textContent).toBe("Test commands"); // it went on to the note it was heading for
+    expect([...shelf.drafts.keys()]).toEqual(before);
+    expect([...shelf.drafts.values()].some((d) => d.text === "let it go")).toBe(false);
+    await click(btn("Edit")); // the notice did not stay behind
+    expect($("textarea")).not.toBeNull();
+    expect(alert()).toEqual([]);
+  });
+
+  test("a refused draft whose changes are undone leaves, and the notice does not stay for the next editor", async () => {
+    const b = backend();
+    const shelf = newShelf();
+    fill(shelf, SHELF_MAX);
+    await mount(b.api, shelf);
+    await click(btn("New note"));
+    await type($<HTMLTextAreaElement>("textarea")!, "typed");
+    await click(btn("Cancel"));
+    expect(alert()).toHaveLength(1);
+    await type($<HTMLTextAreaElement>("textarea")!, ""); // back to what it was: nothing to keep
+    await click(btn("Cancel"));
+    expect($("textarea")).toBeNull();
+    await open("Test commands");
+    await click(btn("Edit"));
+    expect($("textarea")).not.toBeNull();
+    expect(alert()).toEqual([]);
+  });
+
+  test("Save from the full-shelf state saves the text and the notice goes", async () => {
+    const b = backend();
+    const shelf = newShelf();
+    fill(shelf, SHELF_MAX);
+    await mount(b.api, shelf);
+    await click(btn("New note"));
+    await field($<HTMLInputElement>(".ed-title")!, "Saved anyway");
+    await type($<HTMLTextAreaElement>("textarea")!, "body");
+    await click(btn("Cancel"));
+    expect(alert()).toHaveLength(1);
+    await click(btn("Save"));
+    await flush();
+    expect(b.count("note_create")).toBe(1);
+    expect(alert()).toEqual([]);
+    expect(shelf.drafts.size).toBe(SHELF_MAX);
+    await click(btn("Edit")); // the editor of the note just saved starts clean: the notice does not wait there
+    expect($("textarea")).not.toBeNull();
+    expect(alert()).toEqual([]);
+  });
+
+  test("closing the page keeps the draft on the editor even when the shelf is full (the text is never dropped)", async () => {
+    const b = backend();
+    const shelf = newShelf();
+    fill(shelf, SHELF_MAX);
+    await mount(b.api, shelf);
+    await click(btn("New note"));
+    await type($<HTMLTextAreaElement>("textarea")!, "on screen when it closed");
+    await act(async () => root.render(<div />));
+    expect(shelf.drafts.get("")?.text).toBe("on screen when it closed");
+    expect(shelf.open).toBe("");
+    expect(shelf.drafts.size).toBe(SHELF_MAX + 1);
+    await mount(b.api, shelf); // it opens again with the page, and the shelf is back to its most
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("on screen when it closed");
+    expect(shelf.drafts.size).toBe(SHELF_MAX);
   });
 });
 

@@ -14,20 +14,25 @@ export type Slash = {
   run: { name: CommandName; args: string } | null;
   /** like `run`, but leading spaces and newlines are ignored: the rule the Rust side uses to refuse a raw "/compact" in a Claude chat */
   lead: CommandName | null;
-  /** the first word looks like a command of the Claude CLI, whatever its name (`/clear`, `/model`, `/x1`): the rule of Rust's `is_slash_command`, which refuses such a message in a Claude chat */
+  /** the first word looks like a command of the Claude CLI, whatever its name (`/clear`, `/model`, `/1st`): the rule of Rust's `is_slash_command`, which refuses such a message in a Claude chat */
   any: boolean;
 };
 
-/** Rust `is_slash_command`, word for word: after white space and invisible format characters (U+FEFF, U+200B, U+2060: Unicode `Cf`), `/` and an ASCII letter, then ASCII letters, digits or `_ - . :` up to the next white space or the end
- *  (so a second `/`, as in `/usr/bin/x` or `//`, makes it plain text). The CLI would RUN such a first word in a Claude chat, so none of it may go out as text */
-const COMMAND_SHAPED = /^[\p{White_Space}\p{Cf}]*\/[A-Za-z][A-Za-z0-9_.:-]*(?=[\p{White_Space}]|$)/u;
+/** Rust `is_slash_command` (Lead's rule, Security I27): skip white space and invisible format characters (U+FEFF, U+200B, U+2060: Unicode `Cf`); if the next character is `/`,
+ *  the name is the run of ASCII letters, digits or `_ - . :` right after it. It is a command when the name is not empty and the character after the name is not `/`
+ *  (so `/usr/bin/x`, `//`, `/` and `/ hi` are plain text; `/clear`, `/model opus`, `/model<U+FEFF>opus`, `/1st` are commands). The CLI would RUN such a first word in a Claude chat, so none of it may go out as text */
+const COMMAND_SHAPED = /^[\p{White_Space}\p{Cf}]*\/([A-Za-z0-9_.:-]+)(\/)?/u;
+const commandShaped = (text: string) => {
+  const m = COMMAND_SHAPED.exec(text); // the name is greedy and the slash optional, so there is no backtracking to a shorter name
+  return !!m && !m[2];
+};
 
 const NONE: Slash = { typed: null, matches: [], run: null, lead: null, any: false };
 
 export function parseSlash(text: string): Slash {
   const first = /^[\p{White_Space}\p{Cf}]*\/([a-z]+)(?=\s|$)/iu.exec(text)?.[1].toLowerCase(); // spaces and invisible format characters (U+FEFF, U+200B, U+2060) before the / are skipped, as in Rust
   const lead = COMMANDS.find((c) => c === first) ?? null;
-  const any = COMMAND_SHAPED.test(text);
+  const any = commandShaped(text);
   if (!text.startsWith("/")) return lead || any ? { ...NONE, lead, any } : NONE; // "/" must be the first character for the menu and Codex; only Claude looks past spaces
   const typed = /^\/([a-z]*)$/i.exec(text)?.[1] ?? null;
   const word = /^\/([a-z]+)(?=\s|$)/i.exec(text)?.[1].toLowerCase();

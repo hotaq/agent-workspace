@@ -7,13 +7,13 @@ const claude: Where = { claude: true, phase: "ready" };
 
 describe("parseSlash", () => {
   it("opens for / and for the start of a command", () => {
-    expect(parseSlash("/")).toEqual({ typed: "", matches: ["compact"], run: null });
+    expect(parseSlash("/")).toEqual({ typed: "", matches: ["compact"], run: null, lead: null });
     expect(parseSlash("/c").matches).toEqual(["compact"]);
     expect(parseSlash("/com").typed).toBe("com");
     expect(parseSlash("/COM").matches).toEqual(["compact"]);
   });
   it("the bare command is both a match and a run", () => {
-    expect(parseSlash("/compact")).toEqual({ typed: "compact", matches: ["compact"], run: { name: "compact", args: "" } });
+    expect(parseSlash("/compact")).toEqual({ typed: "compact", matches: ["compact"], run: { name: "compact", args: "" }, lead: "compact" });
     expect(parseSlash("/Compact").run).toEqual({ name: "compact", args: "" });
   });
   it("trailing space or newline still runs; arguments are kept apart and close the menu", () => {
@@ -24,6 +24,14 @@ describe("parseSlash", () => {
     expect(s.typed).toBeNull();
     expect(s.matches).toEqual([]);
   });
+  it("lead: the command word counts after leading spaces and newlines too (Claude's guard), but never opens the menu or runs", () => {
+    for (const t of [" /compact", "\n/compact", "  \n\t/COMPACT", " /compact with notes", "/compact"]) expect(parseSlash(t).lead, t).toBe("compact");
+    for (const t of [" /compacted", " /usr/bin", "hi /compact", " compact", "", " "]) expect(parseSlash(t).lead, t).toBeNull();
+    for (const t of [" /compact", "\n/compact"]) {
+      const s = parseSlash(t);
+      expect([s.typed, s.matches, s.run], t).toEqual([null, [], null]);
+    }
+  });
   it("no match closes the menu and is no command", () => {
     for (const t of ["/x", "/compactx", "/co mpact", "/usr/bin/env ls", "/usr", "/compact-foo", "/compact.", "/c0"]) {
       const s = parseSlash(t);
@@ -33,11 +41,12 @@ describe("parseSlash", () => {
   });
   it("/ must be the first character of the box", () => {
     for (const t of ["", " /compact", "a /compact", "hello\n/compact", "see /co", "คำ /compact"]) {
-      expect(parseSlash(t), t).toEqual({ typed: null, matches: [], run: null });
+      const { typed, matches, run } = parseSlash(t); // `lead` (Claude's guard) is tested apart
+      expect({ typed, matches, run }, t).toEqual({ typed: null, matches: [], run: null });
     }
   });
   it("Thai or other letters after / are plain text", () => {
-    expect(parseSlash("/คำสั่ง")).toEqual({ typed: null, matches: [], run: null });
+    expect(parseSlash("/คำสั่ง")).toEqual({ typed: null, matches: [], run: null, lead: null });
   });
   it("menuOpen: a match and not dismissed", () => {
     expect(menuOpen(parseSlash("/c"), false)).toBe(true);
@@ -52,6 +61,8 @@ describe("rowOf", () => {
     expect(rowOf(codex)).toBe("ok");
     expect(rowOf(busy)).toBe("busy");
     expect(rowOf({ claude: false, phase: "other" })).toBe("busy");
+    expect(rowOf({ claude: false, phase: "starting" })).toBe("starting");
+    expect(rowOf({ claude: true, phase: "starting" })).toBe("claude");
     expect(rowOf(claude)).toBe("claude");
     expect(rowOf({ claude: true, phase: "busy" })).toBe("claude");
   });
@@ -82,10 +93,18 @@ describe("onEnter", () => {
     expect(onEnter(parseSlash("/usr/bin"), null, claude).kind).toBe("send");
     expect(onEnter(parseSlash("hello"), null, claude).kind).toBe("send");
   });
+  it("Claude: leading spaces or a newline before /compact are stopped too; Codex sends them as a normal message", () => {
+    for (const t of [" /compact", "\n/compact", "  /compact keep notes"]) {
+      expect(onEnter(parseSlash(t), null, claude).kind, t).toBe("note");
+      expect(onEnter(parseSlash(t), null, codex).kind, t).toBe("send");
+    }
+    expect(onEnter(parseSlash(" /compacted"), null, claude).kind).toBe("send");
+  });
   it("busy: the command does nothing and is not sent", () => {
     expect(onEnter(parseSlash("/"), "compact", busy).kind).toBe("hold");
     expect(onEnter(parseSlash("/compact"), null, busy).kind).toBe("hold");
     expect(onEnter(parseSlash("/compact"), null, { claude: false, phase: "other" }).kind).toBe("hold");
+    expect(onEnter(parseSlash("/compact"), null, { claude: false, phase: "starting" }).kind).toBe("hold");
     expect(onEnter(parseSlash("hello"), null, busy).kind).toBe("send");
   });
 });

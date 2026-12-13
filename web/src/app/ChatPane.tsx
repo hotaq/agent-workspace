@@ -1306,8 +1306,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const hasText = text.trim() !== "";
   // S19: the box's "/" commands. The menu shows only while the whole box is "/" + the start of a command (see slash.ts)
   const slash = parseSlash(text);
-  const slashWhere: Where = { claude, phase: phase === "ready" && !refolding ? "ready" : working ? "busy" : "other" };
-  const slashShown = canType && (phase === "ready" || working) && menuOpen(slash, slashOff);
+  const slashWhere: Where = { claude, phase: phase === "ready" && !refolding ? "ready" : working ? "busy" : phase === "starting" ? "starting" : "other" };
+  const slashShown = canType && menuOpen(slash, slashOff);
   const slashIndex = Math.min(slashAt, Math.max(slash.matches.length - 1, 0));
   const slashActive = slashShown ? slash.matches[slashIndex] : null;
   useEffect(() => { if (text === "") setSlashOff(false); }, [text]);

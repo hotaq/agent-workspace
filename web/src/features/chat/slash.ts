@@ -12,12 +12,16 @@ export type Slash = {
   matches: CommandName[];
   /** the box starts with "/<command>" as its first word (case ignored); `args` is the rest, trimmed ("" for the bare command) */
   run: { name: CommandName; args: string } | null;
+  /** like `run`, but leading spaces and newlines are ignored: the rule the Rust side uses to refuse a raw "/compact" in a Claude chat */
+  lead: CommandName | null;
 };
 
-const NONE: Slash = { typed: null, matches: [], run: null };
+const NONE: Slash = { typed: null, matches: [], run: null, lead: null };
 
 export function parseSlash(text: string): Slash {
-  if (!text.startsWith("/")) return NONE; // "/" must be the first character: not after a space or in the middle
+  const first = /^\/([a-z]+)(?=\s|$)/i.exec(text.trimStart())?.[1].toLowerCase();
+  const lead = COMMANDS.find((c) => c === first) ?? null;
+  if (!text.startsWith("/")) return lead ? { ...NONE, lead } : NONE; // "/" must be the first character for the menu and Codex; only Claude looks past spaces
   const typed = /^\/([a-z]*)$/i.exec(text)?.[1] ?? null;
   const word = /^\/([a-z]+)(?=\s|$)/i.exec(text)?.[1].toLowerCase();
   const name = COMMANDS.find((c) => c === word);
@@ -25,6 +29,7 @@ export function parseSlash(text: string): Slash {
     typed,
     matches: typed === null ? [] : COMMANDS.filter((c) => c.startsWith(typed.toLowerCase())),
     run: name ? { name, args: text.slice(1 + name.length).trim() } : null,
+    lead,
   };
 }
 
@@ -32,26 +37,26 @@ export function parseSlash(text: string): Slash {
 export const menuOpen = (s: Slash, dismissed: boolean) => !dismissed && s.matches.length > 0;
 
 /** What the chat is doing, for the command's row */
-export type Where = { claude: boolean; phase: "ready" | "busy" | "other" };
+export type Where = { claude: boolean; phase: "ready" | "busy" | "starting" | "other" };
 
-export type Row = "ok" | "busy" | "claude";
-/** The row's state: Claude has no `/compact` yet; a running reply makes it wait */
-export const rowOf = (w: Where): Row => (w.claude ? "claude" : w.phase === "ready" ? "ok" : "busy");
+export type Row = "ok" | "busy" | "starting" | "claude";
+/** The row's state: Claude has no `/compact` yet; a running reply or a chat that is still starting makes it wait */
+export const rowOf = (w: Where): Row => (w.claude ? "claude" : w.phase === "ready" ? "ok" : w.phase === "starting" ? "starting" : "busy");
 
 export type Enter =
   | { kind: "send" } // a normal message (the usual Enter)
   | { kind: "run"; name: CommandName } // run the Codex command
   | { kind: "note" } // Claude: send nothing, say it isn't available
-  | { kind: "hold" }; // a reply is running (or the chat isn't ready): do nothing, send nothing
+  | { kind: "hold" }; // a reply is running (or the chat is starting): do nothing, send nothing
 
 /**
  * What Enter does. `active`: the menu's selected command when the menu is open, else null.
  * A selected menu row runs; with no menu the text must be exactly the command (Esc closed the menu, or it was typed out).
- * In Claude the command word with arguments is stopped too, so a raw "/compact …" never goes to Claude as a message.
+ * In Claude the command word with arguments, or after leading spaces or newlines, is stopped too, so a raw "/compact …" never goes to Claude as a message.
  */
 export function onEnter(s: Slash, active: CommandName | null, w: Where): Enter {
-  const name = active ?? (s.run && (s.run.args === "" || w.claude) ? s.run.name : null);
+  const name = active ?? (w.claude ? s.lead : s.run && s.run.args === "" ? s.run.name : null);
   if (name === null) return { kind: "send" };
   const row = rowOf(w);
-  return row === "claude" ? { kind: "note" } : row === "busy" ? { kind: "hold" } : { kind: "run", name };
+  return row === "claude" ? { kind: "note" } : row === "ok" ? { kind: "run", name } : { kind: "hold" };
 }

@@ -122,6 +122,10 @@ for (const width of [1200, 420]) {
     const row = menu(page).getByRole("option", { name: /compact/ });
     await expect(row).toHaveAttribute("aria-disabled", "true");
     await expect(row).toContainText("Not available in Claude chats yet");
+    // a dimmed row looks dimmed all the way: the typed part has no underline and the row's colour
+    const mark = await row.locator("mark").evaluate((m) => ({ deco: getComputedStyle(m).textDecorationLine, color: getComputedStyle(m).color, row: getComputedStyle(m.closest(".mi")!).color }));
+    expect(mark.deco).toBe("none");
+    expect(mark.color).toBe(mark.row);
     await placed(page, width);
     await shot(page, "A-claude-disabled", width);
     await box(page).fill("/compact");

@@ -88,6 +88,7 @@ export const T = {
     keys: "↑↓ to choose · Enter runs · Esc closes",
     keysOff: "Esc closes",
     busy: "Wait until Codex finishes this reply",
+    starting: "Wait until Codex is ready",
     claude: "Not available in Claude chats yet",
   },
   queue: {

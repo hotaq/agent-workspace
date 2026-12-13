@@ -2717,9 +2717,13 @@ describe("S19 the / command menu (owner decision 2026-12-13, direction A)", () =
   test("not while the chat starts: /compact is held, not sent as a message", async () => {
     await mount();
     await type("/");
-    expect(menu()).toBeNull();
+    expect(menu()).not.toBeNull(); // the menu opens, the row is dimmed with its own reason (UX/UI)
+    expect(row()!.getAttribute("aria-disabled")).toBe("true");
+    expect(row()!.textContent).toBe(`/compact${T.slash.starting}`);
+    expect($(".pick-keys")!.textContent).toBe(T.slash.keysOff);
     await type("/compact");
     await key(box(), { key: "Enter" });
+    await click(row()!);
     expect(tauri.count("chat_send")).toBe(0);
     expect(box().value).toBe("/compact");
     expect(compact).not.toHaveBeenCalled();
@@ -2758,6 +2762,32 @@ describe("S19 the / command menu (owner decision 2026-12-13, direction A)", () =
     expect(hint().textContent).toBe(T.notice.compact_claude);
     await type("hello");
     expect(hint().className).toBe("hint sr");
+  });
+
+  test("Claude: /compact after leading spaces or a newline is stopped as well (the Rust side refuses it too; Tester, PR 211)", async () => {
+    await claudeChat();
+    for (const text of [" /compact", "\n/compact", "  \n /COMPACT", " /compact with notes"]) {
+      await type(text);
+      await key(box(), { key: "Enter" });
+      expect(hint().textContent).toBe(T.notice.compact_claude);
+      expect(box().value).toBe(text);
+      await type("");
+      await type("hi"); // a normal message clears the notice
+    }
+    await type(" /compact");
+    await click($("button.send"));
+    expect(tauri.count("chat_send")).toBe(0);
+    expect(compact).not.toHaveBeenCalled();
+    await type(" /compacted");
+    await key(box(), { key: "Enter" }); // another word: a normal message
+    expect(tauri.calls.at(-1)).toEqual(["chat_send", { text: " /compacted" }]);
+  });
+
+  test("Codex: /compact after a space is a normal message (the menu and the command need the / first)", async () => {
+    await ready();
+    await sendText(" /compact");
+    expect(tauri.calls.at(-1)).toEqual(["chat_send", { text: " /compact" }]);
+    expect(compact).not.toHaveBeenCalled();
   });
 
   test("Claude: a path is a normal message", async () => {

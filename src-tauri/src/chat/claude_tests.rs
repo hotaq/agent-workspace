@@ -1882,6 +1882,71 @@ fn restart_uses_stored_note_ids_and_current_permissions_even_after_eviction() {
 }
 
 #[test]
+fn failed_note_record_write_never_delivers_notes_or_allows_a_switch() {
+    let data = new_data_dir("write-fails");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let fx = Fixture::new();
+    let note = fx.vault.create("", "Pasta", &[], "pasta pasta").unwrap();
+    fx.grant(&note.id);
+    let chats = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).with_notes(fx));
+    chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let (home, _) = open_tracked_codex_chat(&chats);
+    let dir = data.join("chat-index");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let source = chats.note_source(&home, EngineId::Codex, "pasta").unwrap();
+    assert!(source().is_none(), "a failed reservation must withhold the note");
+    assert!(fake.injects().is_empty());
+    assert_eq!(chats.switch_to_claude(&home, chats.epoch(), HAIKU).unwrap_err().kind, "note_history_unknown");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    chats.close();
+}
+
+#[test]
+fn restart_without_the_vault_refuses_a_chat_that_received_notes() {
+    let data = new_data_dir("missing-vault");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let fx = Fixture::new();
+    let note = fx.vault.create("", "Pasta", &[], "pasta pasta").unwrap();
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let (home, _) = open_tracked_codex_chat(&chats);
+    chats.index.remember_notes(&home, &[note.id]).unwrap();
+    chats.close();
+    drop(chats);
+    let restarted = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    restarted.open(&home, restarted.epoch()).unwrap();
+    assert_eq!(restarted.switch_options(&home).why, Some("note_history_unknown"));
+    assert_eq!(restarted.switch_to_claude(&home, restarted.epoch(), HAIKU).unwrap_err().kind, "note_history_unknown");
+    assert_eq!(restarted.entry(&home).unwrap().engine, EngineId::Codex);
+    restarted.close();
+}
+
+#[test]
+fn failed_observe_of_a_new_chat_leaves_history_unknown() {
+    let data = new_data_dir("observe-fails");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let dir = data.join("chat-index");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let home = chats.new_chat(chats.epoch()).unwrap().chat;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let entry = chats.entry(&home).unwrap();
+    let turn = Chats::reserve(&entry, 1, "hello").unwrap();
+    chats.run(&entry, chats.epoch(), &turn, "hello", |_| {}).unwrap();
+    drop(turn);
+    assert_eq!(chats.switch_options(&home).why, Some("note_history_unknown"));
+    assert_eq!(chats.switch_to_claude(&home, chats.epoch(), HAIKU).unwrap_err().kind, "note_history_unknown");
+    assert_eq!(chats.entry(&home).unwrap().engine, EngineId::Codex);
+    chats.close();
+}
+
+#[test]
 fn legacy_missing_and_corrupt_note_history_cannot_authorize_a_switch() {
     let data = new_data_dir("switch-unknown");
     let _clean = DirCleanup(data.clone());
@@ -1897,7 +1962,12 @@ fn legacy_missing_and_corrupt_note_history_cannot_authorize_a_switch() {
         assert_eq!(chats.switch_to_claude(&home, since, HAIKU).unwrap_err().kind, "note_history_unknown");
         assert!(chats.pending_handoff(&home).is_none() && log.last().is_none());
     };
+    let before = chats.index.get(&home).unwrap().unwrap();
+    let entry = chats.entry(&home).unwrap();
     refused(); // a legacy row discovered by listing
+    assert!(Arc::ptr_eq(&entry, &chats.entry(&home).unwrap()));
+    assert_eq!(entry.engine, EngineId::Codex);
+    assert_eq!(format!("{before:?}"), format!("{:?}", chats.index.get(&home).unwrap().unwrap()));
     let id = format!("n_{}", "a".repeat(32));
     chats.index.remember_notes(&home, std::slice::from_ref(&id)).unwrap();
     refused(); // a later send cannot fill in the missing history

@@ -78,7 +78,8 @@ impl Entry {
     }
 
     // Bind the checksum to this chat. A missing id or a record copied from another
-    // row must not silently turn into permission to send the history.
+    // row must not silently turn into permission to send the history. This detects
+    // corruption, not forgery. IDs have fixed lengths; add separators if that changes.
     fn note_record(&self, ids: &BTreeSet<String>) -> Value {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
@@ -548,6 +549,7 @@ impl ChatIndex {
         // Never evict a chat to make room for note ids. A failed write prevents delivery.
         let lock = self.lock()?;
         let mut all = self.read(&lock)?;
+        // No row means unknown history, not an empty history. Never create one here.
         let Some(row) = all.iter_mut().find(|e| e.chat == chat) else { return Ok(()) };
         let Some(mut sent) = row.note_ids() else { return Ok(()) };
         let count = sent.len();

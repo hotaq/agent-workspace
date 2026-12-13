@@ -211,6 +211,7 @@ export const T = {
     /** One line under the list: why this chat can't move to a provider */
     lock: {
       started: (provider: string) => `To use ${provider}, start a new chat.`,
+      history: (provider: string) => `${provider} can’t join this chat: it has no record of which notes it was sent (it may be from before an update). Start a new chat to use ${provider}.`,
       /** S18 L4: a chat that works in a folder keeps its engine */
       folder: "This chat works in a folder, so it stays on Codex. Folder chats can’t switch.",
       /** S18 L4 (B11): a note it was sent that only Codex may see; the note's name sits between the two parts, in bold */

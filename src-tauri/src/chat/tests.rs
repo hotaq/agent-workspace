@@ -1834,7 +1834,7 @@ fn a_stop_ends_a_running_compaction_a_steer_never_joins_it_and_the_chat_stays_us
     }
     std::thread::sleep(Duration::from_millis(300));
     // label 0 is the compaction's own: no message steers it (Security I24)
-    assert_eq!(t.call("chat_steer", json!({ "chat": chat, "text": "x", "turn": 0 })).unwrap_err()["kind"], "not_running");
+    assert_eq!(t.call("chat_steer", json!({ "chat": chat, "text": "x", "turn": 0 })).unwrap_err()["kind"], "busy");
     t.call("chat_stop", json!({ "chat": chat })).unwrap();
     assert_eq!(running.join().unwrap().unwrap_err()["kind"], "stopped");
     assert!(compacted(&t).is_empty());

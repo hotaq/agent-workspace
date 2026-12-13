@@ -149,7 +149,7 @@ impl std::fmt::Display for CodexError {
             Self::Closed => write!(f, "the conversation is closed"),
             Self::NotRunning => write!(f, "Codex is not answering a message now"),
             Self::Stopping => write!(f, "the answer is being stopped"),
-            Self::Unsupported => write!(f, "this chat's engine cannot compact its context"),
+            Self::Unsupported => write!(f, "this chat's engine does not take that command"),
             Self::CompactionNotStarted => write!(f, "Codex did not start compacting"),
             Self::TurnFailed { reason } => write!(f, "Codex could not answer ({reason})"),
             Self::Rpc { method, code } => write!(f, "Codex refused `{method}` (error {code})"),

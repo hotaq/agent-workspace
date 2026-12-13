@@ -711,8 +711,8 @@ impl Chats {
             }
             Err(e) => return Err(ErrorPayload::from(&e).in_turn(turn).in_chat(chat)),
         };
-        // S19: Claude has its own `/compact`; it is never sent as text, whatever the screen did (Tester, #208)
-        if is_compact_command(text) {
+        // S19: the CLI would run a `/command` itself (`/compact` Tester #208; `/model`, `/add-dir`, `/clear` ... #213): never sent as text, whatever the screen did
+        if is_slash_command(text) {
             return Err(ErrorPayload::from(&CodexError::Unsupported).in_turn(turn).in_chat(chat));
         }
         let outcome = (|| {
@@ -992,7 +992,11 @@ pub fn claude_cancel_sign_in(state: State<'_, Arc<Chats>>) {
     }
 }
 
-/// S19: a message that is the `/compact` command: the word first, in any case, with or without spaces or arguments
-pub(super) fn is_compact_command(text: &str) -> bool {
-    text.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("/compact"))
+/// S19 (#213 I26): a message whose first word is a command of the Claude CLI: `/` and a letter, then letters, digits,
+/// `_ - . :`, and no other `/` (so `/usr/bin/x` and `//` are text). Read from the pinned CLI 2.1.332: in `-p` mode it runs
+/// such a first word as a command (`/clear`, `/compact`, `/model`, `/add-dir`, `/goal`, ...: those with `supportsNonInteractive`;
+/// any other name answers "Unknown command" and never reaches the model), so none of it goes out as text.
+pub(super) fn is_slash_command(text: &str) -> bool {
+    let Some(word) = text.split_whitespace().next().and_then(|w| w.strip_prefix('/')) else { return false };
+    word.starts_with(|c: char| c.is_ascii_alphabetic()) && word.chars().all(|c| c.is_ascii_alphanumeric() || "_-.:".contains(c))
 }

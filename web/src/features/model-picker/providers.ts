@@ -20,7 +20,7 @@ export const CLAUDE_MODELS = [
 export const claudeModelName = (id: string | null | undefined): string | null => CLAUDE_MODELS.find(([m]) => m === id)?.[1] ?? null;
 
 /** Why this chat cannot move to a provider: it has started (it stays with its engine). A new chat in a folder may take Claude (S17) */
-export type LockWhy = "started" | "folder" | "note";
+export type LockWhy = "started" | "folder" | "note" | "note_history_unknown";
 
 /** What a provider shows in place of models while it cannot list them */
 export type SetupKind = "download" | "sign_in" | "failed" | "downloading" | "signing_in" | "checking" | "unsupported";
@@ -123,7 +123,7 @@ export function lockReason(i: LockInput, id: ProviderId): LockWhy | "busy" | nul
     if (!o) return "started";
     // Claude not set up is shown by the menu itself (download / sign in), as for a new chat
     if (o.claude || o.why === "claude_not_ready") return null;
-    return o.why === "folder" || o.why === "note" ? o.why : "started";
+    return o.why === "folder" || o.why === "note" || o.why === "note_history_unknown" ? o.why : "started";
   }
   if (i.opening || i.turns > 0) return "started";
   if (i.phase !== "ready" && i.phase !== "start_error") return "busy";
@@ -163,7 +163,7 @@ export function providersFor(i: ProvidersInput): Providers {
   }
   const reasons = list.flatMap((p) => {
     const w = why(p.id);
-    return w === "started" || w === "folder" || w === "note" ? [{ why: w, provider: p.id, note: w === "note" ? i.switchInfo?.note ?? null : null }] : [];
+    return w === "started" || w === "folder" || w === "note" || w === "note_history_unknown" ? [{ why: w, provider: p.id, note: w === "note" ? i.switchInfo?.note ?? null : null }] : [];
   });
   return {
     list,

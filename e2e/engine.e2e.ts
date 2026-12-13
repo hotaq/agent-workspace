@@ -75,6 +75,15 @@ async function fits(page: Page, width: number, height: number) {
 }
 
 for (const width of [1200, 420]) {
+  test(`${width}: unknown note history explains why Claude cannot join`, async ({ page }) => {
+    await setup(page, width, 700, true);
+    await settle(page, "chat_engine_options", true, { claude: false, why: "note_history_unknown", busy: false });
+    await openMenu(page);
+    await expect(menu(page).locator(".eng-note")).toHaveText("Claude can’t join this chat: it has no record of which notes it was sent (it may be from before an update). Start a new chat to use Claude.");
+    await fits(page, width, 700);
+    await shot(page, "unknown-note-history", width);
+  });
+
   test(`${width}: the menu has a mark per provider; the chat's own one is selected and its button shows that mark`, async ({ page }) => {
     await setup(page, width);
     await expect(picker(page).locator("svg.eng[data-engine=codex]")).toHaveCount(1);

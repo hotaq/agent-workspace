@@ -672,6 +672,12 @@ describe("the engine groups in the menu (S16, #139)", () => {
       await tauri.resolve("chat_send", "done");
       await tauri.resolveAll("chat_engine_options", options);
     }
+    test("unknown note history explains why Claude cannot join", async () => {
+      await talked({ claude: false, why: "note_history_unknown", busy: false });
+      await click(picker());
+      expect(claudeMark()!.getAttribute("aria-disabled")).toBe("true");
+      expect($(".pick-menu .eng-note")!.textContent).toBe("Claude can’t join this chat: it has no record of which notes it was sent (it may be from before an update). Start a new chat to use Claude.");
+    });
     test("a folder chat: the Claude mark is off, and the line says it stays on Codex, before any tap", async () => {
       await talked({ claude: false, why: "folder", busy: false });
       await click(picker());

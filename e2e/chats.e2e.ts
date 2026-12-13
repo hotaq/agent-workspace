@@ -394,13 +394,25 @@ test("1200 and 420 px: a row focused from the keyboard, going down then up a lon
     expect(Math.abs(pinnedTop.before)).toBeLessThanOrEqual(0.5);
     expect(Math.abs(pinnedTop.after)).toBeLessThanOrEqual(0.5);
     await nav.locator("button.row").first().focus();
-    // a focused row: its whole 32 px inside the band from the top row's bottom to the bottom bar's top
-    const band = () => nav.evaluate((n) => {
-      const a = document.activeElement as HTMLElement;
-      if (!a.matches("button.row:not(.new-row)")) return null;
-      const r = a.getBoundingClientRect();
-      return { top: r.top - n.querySelector(".chats-top")!.getBoundingClientRect().bottom, bottom: n.querySelector(".chats-bottom")!.getBoundingClientRect().top - r.bottom, title: a.textContent };
+    // a focused row: its whole 32 px inside the band from the top row's bottom to the bottom bar's top.
+    // WebKit scrolls a keyboard-focused row into view in its next rendering update, not inside the key press: on a busy
+    // machine the press can return while the row still sits under the bar (scrollTop not moved yet). So when the row is
+    // out of the band at the first read, wait for the nav's own `scroll` event (the scroll the browser owes), then read
+    // again. A row that is in the band at once is read at once. The 2 s only turns "never scrolled" into a failure.
+    const band = () => nav.evaluate(async (n) => {
+      const read = () => {
+        const a = document.activeElement as HTMLElement;
+        if (!a.matches("button.row:not(.new-row)")) return null;
+        const r = a.getBoundingClientRect();
+        return { top: r.top - n.querySelector(".chats-top")!.getBoundingClientRect().bottom, bottom: n.querySelector(".chats-bottom")!.getBoundingClientRect().top - r.bottom, title: a.textContent, late: false };
+      };
+      const first = read();
+      if (!first || (first.top >= -0.5 && first.bottom >= -0.5)) return first;
+      await Promise.race([new Promise((done) => n.addEventListener("scroll", done, { once: true })), new Promise((done) => setTimeout(done, 2000))]);
+      const second = read();
+      return second && { ...second, late: true };
     });
+    let late = 0;
     const seen = new Set<string>();
     // Each saved chat now has both a row and a keyboard-reachable options button.
     const steps = await nav.locator("section button").count() - 2;
@@ -409,12 +421,14 @@ test("1200 and 420 px: a row focused from the keyboard, going down then up a lon
         await page.keyboard.press(key);
         const b = await band();
         if (!b) continue;
+        if (b.late) late++;
         seen.add(`${key}${b.title}`);
         expect(b.top, `${width} ${key} ${b.title}`).toBeGreaterThanOrEqual(-0.5);
         expect(b.bottom, `${width} ${key} ${b.title}`).toBeGreaterThanOrEqual(-0.5);
       }
     }
     expect(seen.size).toBeGreaterThan(60); // most rows checked in both directions
+    if (late) test.info().annotations.push({ type: "focus scroll landed after the key press", description: `${width} px: ${late} times` });
   }
 });
 

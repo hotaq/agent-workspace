@@ -992,15 +992,17 @@ pub fn claude_cancel_sign_in(state: State<'_, Arc<Chats>>) {
     }
 }
 
-/// S19 (#213 I26): a message whose first word is a command of the Claude CLI: `/` and a letter, then letters, digits,
-/// `_ - . :`, and no other `/` (so `/usr/bin/x` and `//` are text). Read from the pinned CLI 2.1.332: in `-p` mode it runs
-/// such a first word as a command (`/clear`, `/compact`, `/model`, `/add-dir`, `/goal`, ...: those with `supportsNonInteractive`;
-/// any other name answers "Unknown command" and never reaches the model), so none of it goes out as text.
-/// Leading white space and invisible format characters (BOM, zero-width, word joiner ...) are skipped first: JS `trim()`
-/// drops a BOM, and Rust's white space does not (Security L4).
+/// S19 (#213 I26, I27): a message that starts with a command of the Claude CLI. Skip leading white space and invisible
+/// format characters (BOM, zero-width, word joiner ...: JS `trim()` drops a BOM, Rust's white space does not; Security L4),
+/// then if the next char is `/`, the name is the run of `[A-Za-z0-9_.:-]` right after it. It is a command when the name is
+/// not empty and the char after it is not `/` (so `/model<invisible>opus` is a command; `/usr/bin/x`, `//`, `/` and `/ hi`
+/// are text). Read from the pinned CLI 2.1.332: in `-p` mode it runs such a first word as a command (`/clear`, `/compact`,
+/// `/model`, `/add-dir`, `/goal` ...; any other name answers "Unknown command" and never reaches the model), so none of it
+/// goes out as text. The web mirrors this rule exactly.
 pub(super) fn is_slash_command(text: &str) -> bool {
-    let Some(word) = text.trim_start_matches(skipped).split_whitespace().next().and_then(|w| w.strip_prefix('/')) else { return false };
-    word.starts_with(|c: char| c.is_ascii_alphabetic()) && word.chars().all(|c| c.is_ascii_alphanumeric() || "_-.:".contains(c))
+    let Some(rest) = text.trim_start_matches(skipped).strip_prefix('/') else { return false };
+    let name = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || "_.:-".contains(c)).len();
+    name > 0 && !rest[name..].starts_with('/')
 }
 
 /// White space or a Unicode format (Cf) character: nothing a reader sees

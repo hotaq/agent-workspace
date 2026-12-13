@@ -158,8 +158,8 @@ export const T = {
     unavailable: "This chat is no longer available.",
     wait: "Codex didn’t answer.",
     recordUpdate: "Codex changed the chat, but the app couldn’t save the folder record.",
-    /** S18 L4: the chat is gone from the app, but a part of it was in neither of Codex's lists, so it can't be called deleted there */
-    notListed: "Deleted here. Codex didn’t list a part of this chat (moved to another folder or account?), so that part may still be in Codex.",
+    /** S18 L4: the chat is gone from the app, but a part of it was archived in Codex or in neither of Codex's lists, so it was left there */
+    notListed: "Deleted here. A part of this chat may still be in Codex (archived there, or moved to another folder or account?).",
     couldNot: (action: string, why: string) => `Couldn’t ${action} it: ${why}`,
   },
 
@@ -418,7 +418,7 @@ export const T = {
     /** The sign-in card (§2): a button, the browser, back to the app; nothing to paste */
     signIn: {
       title: "Sign in to Claude",
-      body: "Thoth uses your own Claude account. Sign in once in your browser.",
+      body: "Thoth uses your own Claude account. If you’re signed in to claude.ai in your browser, just click Authorize there. No password to type.",
       waitingBody: "Finish signing in in your browser, then come back to Thoth.",
       button: "Sign in with browser",
       waiting: "Waiting for the browser…",

@@ -48,6 +48,9 @@ export const N = {
   textField: "Note text",
   hint: (size: string) => `${size} · Markdown · [[ links a note`,
   cancel: "Cancel",
+  /** #183 I5: the shelf holds `n` drafts, the most; the editor stays open until this draft is saved or discarded */
+  shelfFull: (n: number) => `You have ${n} notes with unsaved changes, the most Thoth can keep. Save this one, or discard its changes, to leave.`,
+  discardChanges: "Discard changes",
   save: "Save",
   saving: "Saving…",
   tryAgain: "Try again",

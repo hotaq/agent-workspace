@@ -177,11 +177,13 @@ export const Backlinks = ({ title, linked, mentions, onOpen }: { title: string; 
 
 /** Writing a note. `error`: the last save's kind; a field kind is said under its field, any other in a banner that
  *  says the text is kept (Try again when `onRetry` is given: not for a conflict). `picker`: the open LinkPicker */
-export const NoteEditor = ({ folder, folders, title, text, size, error, saving, picker, onFolder, onTitle, onText, onCancel, onSave, onRetry }: {
+export const NoteEditor = ({ folder, folders, title, text, size, error, saving, picker, full, onFolder, onTitle, onText, onCancel, onSave, onRetry, onDiscard }: {
   /** a new note's category (the field shows only when `onFolder` is given); `folders`: the categories there are */
   folder?: string; folders?: string[]; onFolder?: (v: string) => void;
   title: string; text: string; size: number; error?: NoteError | null; saving?: boolean; picker?: ReactNode;
   onTitle: (v: string) => void; onText: (v: string) => void; onCancel: () => void; onSave: () => void; onRetry?: () => void;
+  /** the shelf is full, so leaving is refused: the line that says so, with a way out (`onDiscard`: drop this draft's changes and leave) */
+  full?: string; onDiscard?: () => void;
 }) => {
   const id = useId();
   const onTitleField = !!error && TITLE_ERRORS.includes(error.kind);
@@ -206,6 +208,12 @@ export const NoteEditor = ({ folder, folders, title, text, size, error, saving, 
             <p><b>{N.couldntSave}</b> {say(error)} {N.kept}</p>
             {onRetry && <button type="button" className="act quiet" onClick={onRetry}>{N.tryAgain}</button>}
           </div>)}
+      {full && (
+        <div className="note-banner bad" role="alert">
+          <p>{full}</p>
+          {onDiscard && <button type="button" className="act quiet" onClick={onDiscard}>{N.discardChanges}</button>}
+        </div>
+      )}
       <div className="bar2">
         <span className="count">{N.hint(kb(size))}</span>
         <button type="button" className="act quiet" onClick={onCancel}>{N.cancel}</button>

@@ -996,7 +996,17 @@ pub fn claude_cancel_sign_in(state: State<'_, Arc<Chats>>) {
 /// `_ - . :`, and no other `/` (so `/usr/bin/x` and `//` are text). Read from the pinned CLI 2.1.332: in `-p` mode it runs
 /// such a first word as a command (`/clear`, `/compact`, `/model`, `/add-dir`, `/goal`, ...: those with `supportsNonInteractive`;
 /// any other name answers "Unknown command" and never reaches the model), so none of it goes out as text.
+/// Leading white space and invisible format characters (BOM, zero-width, word joiner ...) are skipped first: JS `trim()`
+/// drops a BOM, and Rust's white space does not (Security L4).
 pub(super) fn is_slash_command(text: &str) -> bool {
-    let Some(word) = text.split_whitespace().next().and_then(|w| w.strip_prefix('/')) else { return false };
+    let Some(word) = text.trim_start_matches(skipped).split_whitespace().next().and_then(|w| w.strip_prefix('/')) else { return false };
     word.starts_with(|c: char| c.is_ascii_alphabetic()) && word.chars().all(|c| c.is_ascii_alphanumeric() || "_-.:".contains(c))
+}
+
+/// White space or a Unicode format (Cf) character: nothing a reader sees
+fn skipped(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(c, '\u{AD}' | '\u{600}'..='\u{605}' | '\u{61C}' | '\u{6DD}' | '\u{70F}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
 }

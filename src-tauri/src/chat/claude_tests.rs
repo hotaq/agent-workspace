@@ -2599,7 +2599,7 @@ fn a_slash_command_is_never_sent_to_claude_and_leaves_the_chat_free() {
     let chats = make_chats(&fake_codex.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
     let made = chats.new_claude_chat(chats.epoch(), Some("claude-haiku-5-5")).unwrap();
     let spawned = log.count();
-    let commands = ["/compact", "  /COMPACT", "/Compact keep the plan", "\n/compact\nmore", "/clear", "/model claude-opus-5-5", "/add-dir /Users", "/goal x", "/compactly"];
+    let commands = ["/compact", "  /COMPACT", "/Compact keep the plan", "\n/compact\nmore", "/clear", "/model claude-opus-5-5", "/add-dir /Users", "/goal x", "/compactly", "\u{FEFF}/model x", "\u{200B}/add-dir /Users", "\u{2060}/clear", "\u{A0}/model x"];
     for (n, text) in commands.into_iter().enumerate() {
         let err = send_claude_sync(&chats, &made.chat, text).unwrap_err();
         assert_eq!((err.kind, err.turn), ("unsupported", Some(n as u64 + 1)), "{text:?}");
@@ -2612,5 +2612,9 @@ fn a_slash_command_is_never_sent_to_claude_and_leaves_the_chat_free() {
 fn only_a_command_shaped_first_word_is_a_slash_command() {
     use super::super::claude::is_slash_command as c;
     assert!(c("/compact") && c(" /Compact now") && c("\n/COMPACT\nx") && c("/clear") && c("/plugin:cmd arg") && c("/a"));
+    for lead in ["\u{FEFF}", "\u{200B}", "\u{2060}", "\u{A0}", "\u{200B}\u{FEFF} \u{A0}\n"] {
+        assert!(c(&format!("{lead}/model x")) && c(&format!("{lead}/add-dir")), "{lead:?}");
+        assert!(!c(&format!("{lead}please /model")) && !c(&format!("{lead}/usr/bin/x")), "{lead:?}");
+    }
     assert!(!c("please /compact") && !c("") && !c("/") && !c("/ clear") && !c("//") && !c("/usr/bin/x") && !c("/1st") && !c("/.hidden") && !c("text\n/clear"));
 }

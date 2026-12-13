@@ -265,6 +265,7 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
                 // S13: tied to this turn when Codex reports it (the lane takes only the running turn's own reports);
                 // nothing is kept for a later request to pick up, and a send that never ran a turn reports nothing
                 |c| drop(app.emit(CONTEXT, ContextPayload { chat: chat.clone(), turn, used: c.used, window: c.window })),
+                || drop(app.emit(COMPACTED, CompactedPayload { chat: chat.clone(), turn })),
                 |card| drop(app.emit(APPROVAL, card)),
                 || drop(app.emit(FOLDER_RESTARTED, serde_json::json!({ "chat": chat }))),
             )
@@ -295,6 +296,28 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
     })
     .await
     .map_err(|e| if e.kind == "internal" { e.in_turn(turn) } else { e })
+}
+
+/// S19: Codex compacts chat `chat`'s context (`thread/compact/start`). Resolves once Codex ends the compaction; the
+/// notice and the new context use go out as `chat://compacted` and `chat://context` (tagged with the latest turn).
+/// Rejects `busy` while a turn runs, `unsupported` for a Claude chat, `rpc` when Codex refuses.
+#[tauri::command]
+pub async fn chat_compact<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, chat: String) -> Result<(), ErrorPayload> {
+    let chats = chats(&state);
+    let since = chats.epoch();
+    let entry = chats.entry(&chat).ok_or_else(|| not_open().in_chat(&chat))?;
+    let turn = entry.turns.load(Ordering::SeqCst);
+    work(move || {
+        chats
+            .compact(
+                &entry,
+                since,
+                |c| drop(app.emit(CONTEXT, ContextPayload { chat: chat.clone(), turn, used: c.used, window: c.window })),
+                || drop(app.emit(COMPACTED, CompactedPayload { chat: chat.clone(), turn })),
+            )
+            .map_err(|e| ErrorPayload::from(&e).in_chat(&chat))
+    })
+    .await
 }
 
 /// Adds `text` to `turn`, the `chat_send` turn the screen means, if it is the one running now in that chat (Codex

@@ -4,7 +4,7 @@
 import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { T } from "../copy/strings.ts";
 import { DRAG, NO_DRAG } from "./titlebar.ts";
-import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, type SwitchOptions, type Switched, type Handoff, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
+import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, type SwitchOptions, type Switched, type Handoff, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, COMPACTED, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
 import { ClaudeEmpty, ClosedCard, SignInCard, type SignInPhase } from "../features/claude/ClaudeLook.tsx";
 import { Mark } from "../ui/Brand.tsx";
 import { EngineIcon, ErrGlyph } from "../ui/icons.tsx";
@@ -668,6 +668,21 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     setContext(contextOf(p)); // numbers that are not counts, or no window: no ring
   };
 
+  /** S19: Codex compacted the context: a line where it happened (the running turn, else the turn it came after) and no
+   *  ring until Codex reports the new count. Live only: nothing is kept, so a chat opened again shows none. */
+  const compactKey = useRef(0);
+  const onCompacted = (p: unknown) => {
+    const turn = (p as { turn?: unknown } | null)?.turn;
+    if (typeof turn !== "number" || !Number.isSafeInteger(turn) || turn < contextFrom.current) return;
+    const seg: Seg = { kind: "compact", key: ++compactKey.current, text: "" };
+    const id = runningFor(turn);
+    setTurns((ts) => {
+      const at = id !== null ? ts.findIndex((t) => t.id === id) : ts.some((t) => t.rustTurn === turn) ? ts.findIndex((t) => t.rustTurn === turn) : ts.length - 1;
+      return ts.map((t, i) => (i === at ? { ...t, segs: [...t.segs, seg] } : t));
+    });
+    setContext(null);
+  };
+
   /** S11: a note Codex suggested (after its turn's answer): a card once its turn has ended here */
   const onSuggestion = (p: Suggestion) => {
     if (typeof p?.suggestionId !== "string" || typeof p.text !== "string" || typeof p.turn !== "number") return;
@@ -878,8 +893,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     !refoldingRef.current && !choosing.current && openingRef.current === undefined && turnsRef.current.length === 0 && pendingRef.current === null && (phaseRef.current === "ready" || phaseRef.current === "start_error");
 
   // The handlers above change with each render; the listeners below call the latest one
-  const latest = useRef({ onPiece, onActivity, onCard, onCardClosed, onSuggestion, onContext, endSuggestion, start, stop, escape, answer: answerCard, pin: () => {} });
-  latest.current = { onPiece, onActivity, onCard, onCardClosed, onSuggestion, onContext, endSuggestion, start, stop, escape, answer: answerCard, pin: () => {} };
+  const latest = useRef({ onPiece, onActivity, onCard, onCardClosed, onSuggestion, onContext, onCompacted, endSuggestion, start, stop, escape, answer: answerCard, pin: () => {} });
+  latest.current = { onPiece, onActivity, onCard, onCardClosed, onSuggestion, onContext, onCompacted, endSuggestion, start, stop, escape, answer: answerCard, pin: () => {} };
   const turnsRef = useRef(turns);
   turnsRef.current = turns;
 
@@ -905,6 +920,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     });
     on<Suggestion>(SUGGESTION, (p) => latest.current.onSuggestion(p)); // S11
     on<unknown>(CONTEXT, (p) => latest.current.onContext(p)); // S13: as Codex reports it during a turn
+    on<unknown>(COMPACTED, (p) => latest.current.onCompacted(p)); // S19
     const keep = boxState;
     const onHide = () => {
       closing.current = true;
@@ -1532,7 +1548,9 @@ const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, 
     body = (
       <>
         {blocks.map((b, i) =>
-          b.kind === "steer" ? (
+          b.kind === "compact" ? (
+            <p className="compacted" role="status" key={`c${b.key}`}>{T.compacted}</p>
+          ) : b.kind === "steer" ? (
             <div className="steer" key={`s${b.key}`} data-pending={b.pending || undefined}>
               <p className="s-label">{T.steerLabel}</p>
               <p className="you"><span className="sr">{T.youSteered}</span>{b.text}</p>
@@ -1580,10 +1598,10 @@ const shownText = (segs: Seg[]) =>
 
 /** Answer parts next to each other read as one text (a blank line between messages); a steer stands alone */
 function groups(segs: Seg[]) {
-  const out: ({ kind: "answer"; text: string } | Extract<Seg, { kind: "steer" }>)[] = [];
+  const out: ({ kind: "answer"; text: string } | Exclude<Seg, { kind: "answer" }>)[] = [];
   for (const s of segs) {
     const prev = out.at(-1);
-    if (s.kind === "steer") out.push(s);
+    if (s.kind !== "answer") out.push(s);
     else if (s.text === "") continue;
     else if (prev?.kind === "answer") prev.text += `\n\n${s.text}`;
     else out.push({ kind: "answer", text: s.text });

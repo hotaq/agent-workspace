@@ -97,6 +97,8 @@ pub enum CodexError {
     NotRunning,
     /// The running turn is being stopped, so it takes no steer.
     Stopping,
+    /// S19: the engine of this chat has no compaction request (Claude)
+    Unsupported,
     /// The turn ended without an answer; `reason` is Codex's error code (for example `usageLimitExceeded`).
     TurnFailed { reason: String },
     /// Codex answered one of our requests with a JSON-RPC error.
@@ -143,6 +145,7 @@ impl std::fmt::Display for CodexError {
             Self::Closed => write!(f, "the conversation is closed"),
             Self::NotRunning => write!(f, "Codex is not answering a message now"),
             Self::Stopping => write!(f, "the answer is being stopped"),
+            Self::Unsupported => write!(f, "this chat's engine cannot compact its context"),
             Self::TurnFailed { reason } => write!(f, "Codex could not answer ({reason})"),
             Self::Rpc { method, code } => write!(f, "Codex refused `{method}` (error {code})"),
             Self::Unsafe(what) => write!(f, "stopped before asking Codex: {what}"),
@@ -179,6 +182,7 @@ impl CodexError {
             Self::Closed => "closed",
             Self::NotRunning => "not_running",
             Self::Stopping => "stopping",
+            Self::Unsupported => "unsupported",
             Self::TurnFailed { .. } => "turn_failed",
             Self::Rpc { .. } => "rpc",
             Self::Unsafe(_) => "unsafe",

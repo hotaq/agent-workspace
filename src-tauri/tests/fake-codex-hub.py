@@ -26,6 +26,9 @@ default model and effort until a `turn/start` carries `model` (and `effort`): th
 `thread/read` (saved threads only) says `model` and `reasoningEffort`. A `turn/start` with a model or effort the list does not
 have is refused; FAKE_LOG + ".turns" gets one JSON line of the `model`/`effort` keys of each `turn/start`.
 
+S19: FAKE_MODE compact | compact_stale (as ok, and each turn compacts its context before it completes: `item/started` and
+`item/completed` of a `contextCompaction` item with the turn's id; stale: the same for another, older turn comes first).
+
 FAKE_MODE: usage | usage_nowindow | usage_early | usage_stale (as ok, and each turn reports `thread/tokenUsage/updated` before it
 completes, as Codex 0.169.0 does: last.totalTokens 12000 + 500 per turn of the thread, modelContextWindow 475000 or null;
 early: once, before the first piece, none at the end; stale: a report of another turn comes first) |
@@ -233,6 +236,10 @@ def end_turn(tid, status):
     t = loaded[tid]
     t["updatedAt"] = now()
     save()
+    if mode in ("compact", "compact_stale"):
+        for turn_id in (["an-older-turn"] if mode == "compact_stale" else []) + [r["turn"]["id"]]:
+            for method in ("item/started", "item/completed"):
+                event(tid, {"method": method, "params": {"threadId": tid, "turnId": turn_id, "item": {"type": "contextCompaction", "id": "c-" + turn_id}}})
     if mode.startswith("usage") and mode != "usage_early":
         last = 12000 + 500 * len(t["turns"])
         if mode == "usage_stale":  # a report of some other, older turn comes first: it is not this turn's
@@ -408,6 +415,25 @@ def handle(req):
         running[tid] = {"turn": tr, "left": 5, "text": "", "item": f"{tr['id']}-m", "say": say,
                         "slow_until": time.monotonic() + (20 if "numb" in text else 2 if "late" in text else 0.6 if "brief" in text else 10) if any(w in text for w in ("slow", "deaf", "numb", "late", "stay", "brief")) else None,
                         "crash": "crash" in text, "deaf": "deaf" in text, "numb": any(w in text for w in ("numb", "late", "brief")), "keep": any(w in text for w in ("late", "stay", "brief"))}
+    elif method == "thread/compact/start":
+        # S19 (assumed order, not seen on real Codex): {} first, then the turn of the compaction with its item and a new
+        # token count; compact_refused: an error; compact_failed: the turn fails
+        tid = p.get("threadId")
+        if tid not in loaded:
+            return error(req, -32600, f"thread not loaded: {tid}")
+        if mode == "compact_refused":
+            return error(req, -32600, "compaction refused")
+        reply(req, {})
+        turn_id = f"{tid[:8]}-compact"
+        turn = {"id": turn_id, "status": "inProgress", "items": []}
+        event(tid, {"method": "turn/started", "params": {"threadId": tid, "turn": turn}})
+        if mode == "compact_failed":
+            event(tid, {"method": "turn/completed", "params": {"threadId": tid, "turn": {**turn, "status": "failed", "error": {"message": "x", "codexErrorInfo": "other"}}}})
+            return
+        for method in ("item/started", "item/completed"):
+            event(tid, {"method": method, "params": {"threadId": tid, "turnId": turn_id, "item": {"type": "contextCompaction", "id": "c-" + turn_id}}})
+        usage_event(tid, turn_id, 4000)
+        event(tid, {"method": "turn/completed", "params": {"threadId": tid, "turn": {**turn, "status": "completed"}}})
     elif method == "thread/inject_items":
         # S18 L2: raw items added to a loaded thread's history, no turn; FAKE_LOG + ".injects" gets one JSON line of the items
         if p.get("threadId") not in loaded or not isinstance(p.get("items"), list):

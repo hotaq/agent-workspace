@@ -683,7 +683,7 @@ impl Lane {
                     }
                 }
                 Some("item/started" | "item/completed")
-                    if ["commandExecution", "fileChange", "webSearch", "mcpToolCall"].contains(&params["item"]["type"].as_str().unwrap_or("")) =>
+                    if ["commandExecution", "fileChange", "webSearch", "mcpToolCall", "contextCompaction"].contains(&params["item"]["type"].as_str().unwrap_or("")) =>
                 {
                     on_activity(&msg);
                 }
@@ -704,6 +704,52 @@ impl Lane {
                     }
                     let reason = code_word(&turn["error"]["codexErrorInfo"]).or_else(|| code_word(&turn["status"]));
                     return Err(CodexError::TurnFailed { reason: reason.unwrap_or_else(|| "unknown".into()) });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// S19: after `thread/compact/start` was accepted: reads the turn Codex starts for the compaction (its answer has no
+    /// turn id, so the id is the first `turn/started`, passed to `known`) until it ends. `on_msg` gets each other
+    /// message of that turn (the compaction item, the new token count). Every server request is passed to `on_request` (none is expected).
+    pub(super) fn compaction(
+        &mut self,
+        until: &dyn Fn() -> Option<Instant>,
+        known: &mut impl FnMut(&str),
+        on_msg: &mut impl FnMut(&Value),
+        on_request: &mut impl FnMut(&Value, bool),
+    ) -> Result<(), CodexError> {
+        let mut turn_id: Option<String> = None;
+        loop {
+            let deadline = until().ok_or(CodexError::Timeout)?;
+            let msg = match self.next(deadline.min(Instant::now() + TICK)) {
+                Err(CodexError::Timeout) => continue,
+                other => other?,
+            };
+            if msg.get("id").is_some() {
+                on_request(&msg, false);
+                continue;
+            }
+            let params = &msg["params"];
+            if turn_id.is_none() && msg["method"] == "turn/started" {
+                if let Some(id) = params["turn"]["id"].as_str() {
+                    known(id);
+                    turn_id = Some(id.to_owned());
+                }
+                continue;
+            }
+            let ours = turn_id.as_deref().is_some_and(|id| params["turnId"] == id || params["turn"]["id"] == id);
+            if ours {
+                on_msg(&msg);
+            }
+            match msg["method"].as_str() {
+                Some("turn/completed") if ours => {
+                    return match params["turn"]["status"].as_str() {
+                        Some("completed") => Ok(()),
+                        Some("interrupted") => Err(CodexError::Stopped),
+                        _ => Err(CodexError::TurnFailed { reason: code_word(&params["turn"]["error"]["codexErrorInfo"]).unwrap_or_else(|| "unknown".into()) }),
+                    };
                 }
                 _ => {}
             }

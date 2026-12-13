@@ -2465,3 +2465,127 @@ fn listing_the_lost_switched_chats_reads_each_list_of_codex_once_however_many_th
     assert_eq!(one, 1 + 3 + 1, "the first page, then each list once (three active pages, one archived)");
     chats.close();
 }
+
+struct FakeListEngine {
+    calls: Mutex<Vec<(bool, Option<String>)>>,
+    on_list: Box<dyn Fn(bool, Option<&str>, Duration) -> Result<(Vec<crate::codex::ChatInfo>, Option<String>), CodexError> + Send + Sync>,
+}
+
+impl FakeListEngine {
+    fn new(on_list: impl Fn(bool, Option<&str>, Duration) -> Result<(Vec<crate::codex::ChatInfo>, Option<String>), CodexError> + Send + Sync + 'static) -> Self {
+        Self { calls: Mutex::new(Vec::new()), on_list: Box::new(on_list) }
+    }
+
+    fn calls(&self) -> Vec<(bool, Option<String>)> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl crate::engine::Engine for FakeListEngine {
+    fn id(&self) -> EngineId { EngineId::Codex }
+    fn capabilities(&self) -> crate::engine::Capabilities { unreachable!() }
+    fn alive(&self) -> bool { true }
+    fn close(&self) {}
+    fn new_chat_in(&self, _: Arc<Turns>, _: Duration, _: &str) -> Result<Arc<dyn crate::engine::Session>, CodexError> { unreachable!() }
+    fn open_chat(&self, _: &str, _: Duration) -> Result<(Arc<dyn crate::engine::Session>, Vec<crate::codex::HistoryTurn>), CodexError> { unreachable!() }
+    fn open_chat_in(&self, _: &str, _: Arc<Turns>, _: Duration) -> Result<(Arc<dyn crate::engine::Session>, Vec<crate::codex::HistoryTurn>), CodexError> { unreachable!() }
+    fn models(&self, _: Duration) -> Result<Vec<crate::codex::models::ModelInfo>, CodexError> { unreachable!() }
+    fn list(&self, _: Option<&str>, _: Duration) -> Result<(Vec<crate::codex::ChatInfo>, Option<String>), CodexError> { unreachable!() }
+    fn archived(&self, _: Option<&str>, _: Duration) -> Result<(Vec<crate::codex::ChatInfo>, Option<String>), CodexError> { unreachable!() }
+    fn list_filtered(&self, _: &Path, cursor: Option<&str>, archived: bool, timeout: Duration) -> Result<(Vec<crate::codex::ChatInfo>, Option<String>), CodexError> {
+        self.calls.lock().unwrap().push((archived, cursor.map(str::to_owned)));
+        (self.on_list)(archived, cursor, timeout)
+    }
+    fn history(&self, _: &str, _: Instant) -> Result<Vec<crate::codex::HistoryTurn>, CodexError> { unreachable!() }
+    fn request(&self, _: &'static str, _: serde_json::Value) -> Result<serde_json::Value, CodexError> { unreachable!() }
+    fn forget(&self, _: &str) {}
+    fn owns(&self, _: &str, _: Instant) -> Result<bool, CodexError> { unreachable!() }
+    fn lists(&self, _: &Path, _: &str, _: bool, _: Instant) -> Result<bool, CodexError> { unreachable!() }
+}
+
+#[test]
+fn a_switched_chat_stops_before_reading_the_archived_list_when_the_active_list_fails() {
+    let data = new_data_dir("active-list-down");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("list_fail", (120, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats(&fake.program(), &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let home = crate::testkit::hub_seed_id(0);
+    let mut row = crate::store::Entry::codex_text(&home);
+    row.later.push(crate::store::Segment { engine: EngineId::Claude, native: crate::testkit::hub_seed_id(1000) });
+    chats.index.put(row).unwrap();
+
+    let before = fake.methods().iter().filter(|m| *m == "thread/list").count();
+    let page = chats.list(None, since).unwrap();
+    let reads = fake.methods().iter().filter(|m| *m == "thread/list").count() - before;
+    assert_eq!(reads, 3, "page 1 of chat_list, then active page 1 + failed page 2; archived list must not be read");
+    assert!(page.chats.iter().all(|c| c.chat != home));
+    assert!(chats.index.get(&home).unwrap().is_some());
+    assert!(fake.methods().iter().all(|m| m != "thread/delete"));
+
+    // Active fails on page 1 (RPC error) -> stops before archived list
+    let err_p1 = FakeListEngine::new(|archived, _, _| {
+        assert!(!archived, "archived list must not be read after active fails");
+        Err(CodexError::Rpc { method: "thread/list", code: -32603 })
+    });
+    assert!(chats.unlisted_homes(&err_p1, &[]).is_empty());
+    assert_eq!(err_p1.calls(), vec![(false, None)]);
+
+    // Active fails on page 2 -> stops before archived list
+    let err_p2 = FakeListEngine::new(|archived, cursor, _| {
+        assert!(!archived, "archived list must not be read after active fails on page 2");
+        if cursor.is_none() {
+            Ok((Vec::new(), Some("p2".into())))
+        } else {
+            Err(CodexError::Rpc { method: "thread/list", code: -32603 })
+        }
+    });
+    assert!(chats.unlisted_homes(&err_p2, &[]).is_empty());
+    assert_eq!(err_p2.calls(), vec![(false, None), (false, Some("p2".into()))]);
+
+    // Active times out -> stops before archived list
+    let timed_out = FakeListEngine::new(|archived, _, _| {
+        assert!(!archived, "archived list must not be read after active times out");
+        Err(CodexError::Timeout)
+    });
+    assert!(chats.unlisted_homes(&timed_out, &[]).is_empty());
+    assert_eq!(timed_out.calls(), vec![(false, None)]);
+
+    // Preserved behavior: active ok + archived fails -> empty
+    let archived_down = FakeListEngine::new(|archived, _, _| {
+        if !archived { Ok((Vec::new(), None)) } else { Err(CodexError::Rpc { method: "thread/list", code: -32603 }) }
+    });
+    assert!(chats.unlisted_homes(&archived_down, &[]).is_empty());
+    assert_eq!(archived_down.calls(), vec![(false, None), (true, None)]);
+
+    // Preserved behavior: both ok and home missing -> listed once as lost
+    let both_empty = FakeListEngine::new(|_, _, _| Ok((Vec::new(), None)));
+    let lost = chats.unlisted_homes(&both_empty, &[]);
+    assert_eq!(lost.len(), 1);
+    assert_eq!((lost[0].chat.as_str(), lost[0].engine, lost[0].now), (home.as_str(), EngineId::Codex, Some(EngineId::Claude)));
+
+    // Preserved behavior: home in archived -> not listed as lost
+    let home_archived = home.clone();
+    let in_archived = FakeListEngine::new(move |archived, _, _| {
+        if archived {
+            Ok((vec![crate::codex::ChatInfo { chat: home_archived.clone(), title: String::new(), created_at: 0, updated_at: 0, engine: EngineId::Codex, now: None }], None))
+        } else {
+            Ok((Vec::new(), None))
+        }
+    });
+    assert!(chats.unlisted_homes(&in_archived, &[]).is_empty());
+
+    // Preserved behavior: home in active (later page) -> not listed as lost
+    let home_active = home.clone();
+    let in_active = FakeListEngine::new(move |archived, _, _| {
+        if !archived {
+            Ok((vec![crate::codex::ChatInfo { chat: home_active.clone(), title: String::new(), created_at: 0, updated_at: 0, engine: EngineId::Codex, now: None }], None))
+        } else {
+            Ok((Vec::new(), None))
+        }
+    });
+    assert!(chats.unlisted_homes(&in_active, &[]).is_empty());
+
+    chats.close();
+}

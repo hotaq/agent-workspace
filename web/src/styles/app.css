@@ -624,6 +624,8 @@ pre.diff .d-at { color: var(--ink-2); }
 .note-banner.bad { box-shadow: inset 0 0 0 1px var(--err-border); }
 .note-banner.bad b { color: var(--err); }
 .note-banner .act { flex: none; }
+.note-banner.stale { margin-bottom: var(--s3); } /* over the title of the editor (S18 I4); the top gap is the banner's own */
+.note-btns { display: flex; flex-wrap: wrap; flex: none; gap: var(--s2); }
 
 /* the note's text: Dev 2's safe Markdown (B9) in .md, with [[links]], links that can't open and images not loaded */
 .note-body { margin: var(--s4) 0 0; font: var(--w-regular) var(--text) / var(--leading) var(--font-text); }

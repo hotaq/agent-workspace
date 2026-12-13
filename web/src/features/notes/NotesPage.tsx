@@ -3,7 +3,7 @@
 // HTML, no image loaded, no link that runs code, a web link asks first, a [[link]] opens a note in the app only.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Mark } from "../../ui/Brand.tsx";
-import { type Api } from "../chat/chat.ts";
+import { type Api, copyText } from "../chat/chat.ts";
 import { T } from "../../copy/strings.ts";
 import { N } from "../../copy/notes.ts";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
@@ -33,6 +33,13 @@ export type Shelf = { drafts: Map<string, Draft>; open: string | null };
 /** The most drafts the shelf keeps. Each is text the owner typed, so none is dropped to make room: a draft that has no place on a full shelf stays in the editor until it is saved or discarded (#183 I5) */
 export const SHELF_MAX = 20;
 export const newShelf = (): Shelf => ({ drafts: new Map(), open: null });
+/** Where the text of an older version's draft waits (#183 I4): a draft left for a note that has changed since. It is the owner's text, so
+ *  nothing but Discard draft removes it, and it never counts against SHELF_MAX (no id has this prefix before a colon, so no slot collides) */
+export const staleSlot = (id: string) => `stale:${id}`;
+/** Drafts that count against SHELF_MAX: the ones waiting to be opened again, not the older versions kept to be copied */
+const waiting = (shelf: Shelf) => { let n = 0; for (const k of shelf.drafts.keys()) if (!k.startsWith("stale:")) n++; return n; };
+/** What Copy draft puts on the clipboard: the title, a blank line, the text (no tags, no category) */
+const draftText = (d: { title: string; text: string }) => `${d.title}\n\n${d.text}`;
 /** Where a draft waits: a note's id; a new note's is "", or "\0" and the title it started with (no id has a NUL, so no two collide) */
 export const slotFor = (id: string | null, title: string) => id ?? (title ? "\0" + title : "");
 const snap = (d: { folder: string; title: string; text: string }) => JSON.stringify([d.folder, d.title, d.text]);
@@ -94,6 +101,8 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const [saveError, setSaveError] = useState<NoteError | null>(null);
   /** leaving was refused because the shelf is full: where the owner was going (run after Discard changes) */
   const [blocked, setBlocked] = useState<{ then: () => void } | null>(null);
+  /** Edit found an older version's draft for this note: the banner over the editor (it shows only while that note's editor is open) */
+  const [stale, setStale] = useState<{ id: string; state: "found" | "copied" | "failed" } | null>(null);
   const [saving, setSaving] = useState(false);
   const [pick, setPick] = useState<Pick | null>(null);
   const [menu, setMenu] = useState(false);
@@ -278,6 +287,13 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     setMenu(false);
     const back = shelf.drafts.get(note.id);
     shelf.drafts.delete(note.id);
+    // a draft for an older version is not dropped: it moves to its own place, and the editor holds the new version
+    if (back && back.rev !== note.rev) {
+      const old = shelf.drafts.get(staleSlot(note.id));
+      // a second older draft for the same note joins the first one's text, so neither is lost
+      shelf.drafts.set(staleSlot(note.id), old ? { ...back, slot: staleSlot(note.id), text: `${back.text}\n\n---\n\n${draftText(old)}` } : { ...back, slot: staleSlot(note.id) });
+    }
+    setStale(shelf.drafts.has(staleSlot(note.id)) ? { id: note.id, state: "found" } : null);
     setDraft(back && back.rev === note.rev ? back : { id: note.id, slot: slotFor(note.id, note.title), rev: note.rev, folder: note.folder, title: note.title, tags: note.tags, text: note.body, orig: snap({ folder: note.folder, title: note.title, text: note.body }) });
     focusSel("textarea", ring);
   };
@@ -286,10 +302,11 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     if (busy.current) return;
     if (draft && snap(draft) !== draft.orig) {
       // a draft on screen is not on the shelf (it came off when it opened), so a full shelf has no place for it: nothing is thrown away, the editor stays
-      if (shelf.drafts.size >= SHELF_MAX) { setBlocked({ then }); return; }
+      if (waiting(shelf) >= SHELF_MAX) { setBlocked({ then }); return; }
       shelf.drafts.set(draft.slot, draft);
     }
     setBlocked(null);
+    setStale(null);
     setDraft(null);
     setPick(null);
     setSaveError(null);
@@ -299,10 +316,24 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const discardChanges = () => {
     const go = blocked?.then;
     setBlocked(null);
+    setStale(null);
     setDraft(null);
     setPick(null);
     setSaveError(null);
     go?.();
+  };
+  const copyStale = async () => {
+    const d = draft?.id ? shelf.drafts.get(staleSlot(draft.id)) : undefined;
+    if (!d || !draft?.id) return;
+    const id = draft.id;
+    let ok = true;
+    try { await copyText(draftText(d)); } catch { ok = false; }
+    if (alive.current) setStale((cur) => (cur && cur.id === id ? { id, state: ok ? "copied" : "failed" } : cur));
+  };
+  /** The only way a draft for an older version goes (Save and Cancel only hide the banner) */
+  const discardStale = () => {
+    if (draft?.id) shelf.drafts.delete(staleSlot(draft.id));
+    setStale(null);
   };
   const cancel = (ring: boolean) => leaving(() => {
     // a note being edited goes back to its page; a new one back to the control that made it (the list's New note, or the empty page's)
@@ -324,6 +355,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       if (shelf.drafts.get(d.slot) === d) shelf.drafts.delete(d.slot);
       if (!alive.current) return;
       setDraft(null);
+      setStale(null);
       setPick(null);
       void refresh();
       void openNote(s.id, false);
@@ -545,7 +577,8 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
         <NoteEditor
           folder={draft.id === null ? draft.folder : undefined} folders={folders} onFolder={draft.id === null ? (v) => setDraft({ ...draft, folder: v }) : undefined}
           title={draft.title} text={draft.text} size={bytesOf(draft.text)} error={saveError} saving={saving}
-          full={blocked ? N.shelfFull(shelf.drafts.size) : undefined} onDiscard={blocked ? discardChanges : undefined}
+          stale={stale && draft.id === stale.id ? { state: stale.state, onCopy: () => void copyStale(), onDiscard: discardStale } : undefined}
+          full={blocked ? N.shelfFull(waiting(shelf)) : undefined} onDiscard={blocked ? discardChanges : undefined}
           onTitle={(v) => setDraft({ ...draft, title: v })} onText={setText} onCancel={() => cancel(false)} onSave={() => void save()}
           onRetry={saveError && saveError.kind !== "note_conflict" ? () => void save() : undefined}
           picker={pick && (pickItems.length > 0 || showNew) ? (

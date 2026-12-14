@@ -76,6 +76,8 @@ export type ProvidersInput = {
   /** The name the screen shows for the Claude chat's model (null: not a Claude chat, or not known yet) */
   claudeModel?: string | null;
   phase: Phase;
+  /** A message was sent while starting and waits to go to Codex */
+  pending?: boolean;
   claudeStatus: ClaudeStatus | null;
   /** The chat is being moved (a folder or a provider): nothing can be picked meanwhile */
   refolding: boolean;
@@ -108,14 +110,15 @@ export function claudeSetup(status: ClaudeStatus | null): SetupKind | null {
   }
 }
 
-type LockInput = Pick<ProvidersInput, "opening" | "turns" | "folder" | "claude" | "phase" | "switchInfo">;
+type LockInput = Pick<ProvidersInput, "opening" | "turns" | "folder" | "claude" | "phase" | "pending" | "switchInfo">;
 
 /** A Codex chat that has talk in it may move to Claude (S18 L4) when Rust says so. `opening` is the saved chat's name for
  *  as long as the pane shows it, so a saved chat counts from the moment it has opened (ready or answering). */
 const moves = (i: LockInput): boolean => !i.claude && i.turns > 0 && (i.phase === "ready" || i.phase === "working");
 
 /** Why this chat cannot move to `id`, or null when it can (or is on it already). "busy": nothing starting or running may be left.
- *  A Claude chat with no turn yet may go back to Codex (Rust lets an empty one go); once it has started it stays with Claude. */
+ *  An empty Codex chat still starting (and not yet sent into) can switch to Claude right away; an empty Claude chat may go
+ *  back to Codex once ready; once it has started it stays with Claude. */
 export function lockReason(i: LockInput, id: ProviderId): LockWhy | "busy" | null {
   if (id === (i.claude ? "claude" : "codex")) return null;
   if (id === "claude" && moves(i)) {
@@ -126,6 +129,7 @@ export function lockReason(i: LockInput, id: ProviderId): LockWhy | "busy" | nul
     return o.why === "folder" || o.why === "note" || o.why === "note_history_unknown" ? o.why : "started";
   }
   if (i.opening || i.turns > 0) return "started";
+  if (id === "claude" && !i.claude && i.phase === "starting" && !i.pending) return null;
   if (i.phase !== "ready" && i.phase !== "start_error") return "busy";
   return null;
 }

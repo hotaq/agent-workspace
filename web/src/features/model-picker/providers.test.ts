@@ -45,8 +45,10 @@ describe("lockReason: when a chat may take another engine", () => {
   it("a folder chat with a turn is started", () => {
     expect(lockReason(base({ folder: true, turns: 2 }), "claude")).toBe("started");
   });
-  it.each(["starting", "working"] as const)("a %s chat is busy", (phase) => {
-    expect(lockReason(base({ phase }), "claude")).toBe("busy");
+  it("an empty starting chat may take Claude while not yet sent into, and locks as busy once pending or working", () => {
+    expect(lockReason(base({ phase: "starting" }), "claude")).toBeNull();
+    expect(lockReason(base({ phase: "starting", pending: true }), "claude")).toBe("busy");
+    expect(lockReason(base({ phase: "working" }), "claude")).toBe("busy");
   });
   it("a chat whose start failed may still switch (nothing is running)", () => {
     expect(lockReason(base({ phase: "start_error" }), "claude")).toBeNull();
@@ -249,9 +251,10 @@ describe("providersFor", () => {
       expect(p.lock).toBeNull();
       expect(p.canSwitch).toBe(true);
     });
-    it("a busy chat (starting, working) is locked without a reason to show", () => {
-      for (const phase of ["starting", "working"] as const) {
-        const p = providersFor(base({ phase }));
+    it("an empty starting chat can switch to Claude until a message is sent or Codex answers", () => {
+      expect(providersFor(base({ phase: "starting" })).canSwitch).toBe(true);
+      for (const over of [{ phase: "working" as const }, { phase: "starting" as const, pending: true }]) {
+        const p = providersFor(base(over));
         expect(p.list[1]!.locked).toBe(true);
         expect(p.lock).toBeNull();
         expect(p.canSwitch).toBe(false);

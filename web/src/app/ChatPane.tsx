@@ -1487,7 +1487,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       <header {...DRAG}>
         {toolbar}
         <h1><Mark />{T.app}</h1>
-        <p className="status label" role="status" data-phase={asking ? "needs" : phase}>{claude ? "Claude" : "Codex"} · {halting ? T.status.stopping : asking ? T.ask.status : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
+        <p className="status label" role="status" data-phase={asking ? "needs" : phase}>{claude || signIn ? "Claude" : "Codex"} · {signIn ? T.claude.signIn.status : halting ? T.status.stopping : asking ? T.ask.status : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
         {asked && <div className="ask" aria-hidden="true" {...NO_DRAG}><p>{asked.you}</p></div>}
       </header>
       <main ref={main} onScroll={onScroll}>

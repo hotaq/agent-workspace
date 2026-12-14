@@ -368,11 +368,13 @@ describe("when a send does not work", () => {
     expect(line.textContent).toBe(T.notice.claude_signed_out);
     expect(line.getAttribute("role")).toBe("alert");
     expect(line.className).toBe("hint");
+    expect(pane.querySelector("header .status")!.textContent).toBe(`Claude · ${T.claude.signIn.status}`); // not "Ready" next to the card
     expect(w.hub.count("claude_sign_in")).toBe(0);
     await click(pane.querySelector("[data-sign-in] .act"));
     await w.hub.resolve("claude_download", undefined, "signed_out");
     await w.hub.resolve("claude_sign_in", undefined, "ready");
     expect(pane.querySelector("[data-sign-in]")).toBeNull();
+    expect(pane.querySelector("header .status")!.textContent).toContain("Claude · Ready");
     expect(pane.querySelector("footer .hint")!.textContent).not.toBe(T.notice.claude_signed_out); // signed in: the line has done its job
     expect(w.boxOf("c").value).toBe("my question");
     await key(w.boxOf("c"), { key: "Enter" });

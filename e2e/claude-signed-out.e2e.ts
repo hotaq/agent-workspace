@@ -45,6 +45,14 @@ for (const width of [1200, 420]) {
     await inside(line);
     await inside(pane.locator(".box"));
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await expect(pane.locator("header .status")).toHaveText("Claude · Not signed in");
     await shot("signed-out");
+    await card.getByRole("button", { name: "Sign in with browser" }).click();
+    await settle(page, "claude_download", true, "signed_out");
+    await settle(page, "claude_sign_in", true, "ready");
+    await expect(card).toHaveCount(0);
+    await expect(pane.locator("header .status")).toHaveText("Claude · Ready");
+    await expect(box).toHaveValue("My question about the sample report");
+    await shot("signed-back-in");
   });
 }

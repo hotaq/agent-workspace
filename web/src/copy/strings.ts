@@ -77,6 +77,8 @@ export const T = {
   },
   notice: {
     queue_back: "Your queued message is back in the box.",
+    // a Claude turn found the sign-in revoked while the app still said Ready (copy: UX/UI, 2026-12-14; role=alert)
+    claude_signed_out: "You’re signed out of Claude. Your message is back in the box. Sign in, then send it again.",
     steer_back: "Couldn’t add it to the reply. Your message is back in the box.",
     // S19: the box's `/compact` (copy: UX/UI, S19-slash-menu)
     compact_claude: "/compact isn’t available in Claude chats yet. Nothing was sent.",

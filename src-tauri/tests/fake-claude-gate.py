@@ -55,6 +55,14 @@ if mode == "saved-session":
             # the message is in the CLI's record, and the turn ends without an answer
             emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["x"]})
             continue
+        auth = os.environ.get("FAKE_AUTH_FILE")
+        if auth and os.path.exists(auth):
+            # a revoked sign-in, in the order the CLI 2.1.309 reports it (owner's machine, 2026-12-14); the text is the CLI's own words, no token
+            for attempt in (1, 2):
+                emit({"type": "system", "subtype": "api_retry", "attempt": attempt, "error_status": 401, "error": "authentication_failed"})
+            emit({"type": "assistant", "error": "authentication_failed", "message": {"role": "assistant", "content": [{"type": "text", "text": "Failed to authenticate: OAuth token revoked. Please log in again."}]}})
+            emit({"type": "result", "subtype": "success", "is_error": True, "result": "Failed to authenticate: OAuth token revoked. Please log in again.", "api_error_status": 401})
+            continue
         reply = f"{'resumed' if resumed else 'new'}:{text}"
         emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": reply}}})
         hold = os.environ.get("FAKE_HOLD_FILE")

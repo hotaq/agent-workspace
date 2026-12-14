@@ -13,6 +13,10 @@ pub(super) const NOTES_IN_FOLDER_CHATS: bool = false;
 pub(super) struct Claude {
     engine: Mutex<Option<Arc<ClaudeEngine>>>,
     setup: Mutex<Setup>,
+    /// A Claude turn ended because the sign-in is no longer good (revoked or expired). The CLI's own status only sees that
+    /// the login file exists, so it still says "logged in"; this says otherwise until the next sign-in succeeds. It is
+    /// kept in memory only: nothing in the account folder is read, changed or deleted, and a restart asks again
+    signed_out: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     test_status: Mutex<Option<ClaudeStatus>>,
     #[cfg(test)]
@@ -149,10 +153,16 @@ impl Chats {
         Ok(engine)
     }
 
-    fn claude_status(&self) -> ClaudeStatus {
+    /// A sign-in just finished well: the "signed out" mark of a failed turn is gone
+    pub(super) fn claude_signed_in(&self) {
+        self.claude.signed_out.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(super) fn claude_status(&self) -> ClaudeStatus {
+        let signed_out = self.claude.signed_out.load(std::sync::atomic::Ordering::SeqCst);
         #[cfg(test)]
         if let Some(status) = *self.claude.test_status.lock().unwrap() {
-            return status;
+            return if signed_out && status == ClaudeStatus::Ready { ClaudeStatus::SignedOut } else { status };
         }
         if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             return ClaudeStatus::Unsupported;
@@ -162,6 +172,9 @@ impl Chats {
             if setup.downloading { return ClaudeStatus::Downloading; }
             if setup.signing_in.is_some() { return ClaudeStatus::SigningIn; }
             if setup.download_failed { return ClaudeStatus::Failed; }
+        }
+        if signed_out {
+            return ClaudeStatus::SignedOut;
         }
         match crate::runtime::auth_status(self.claude_data(), ACCOUNT) {
             Ok(status) if status.logged_in => ClaudeStatus::Ready,
@@ -800,6 +813,11 @@ impl Chats {
                     CodexError::NotSignedIn => {
                         error("claude_not_ready", "Set up and sign in to Claude first")
                     }
+                    // the sign-in is no longer good: the status says so from now on, so the screen shows the sign-in card
+                    CodexError::TurnFailed { reason } if reason == protocol::SIGNED_OUT => {
+                        self.claude.signed_out.store(true, std::sync::atomic::Ordering::SeqCst);
+                        error("claude_signed_out", "Claude is signed out. Sign in again")
+                    }
                     CodexError::Busy => error(
                         "claude_max_chats",
                         "Three Claude sessions are answering right now. Try again when one finishes.",
@@ -969,6 +987,9 @@ pub async fn claude_sign_in<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<
             app.opener().open_url(url, None::<&str>).map_err(|_| ())
         });
         chats.claude.setup.lock().unwrap().signing_in = None;
+        if result.is_ok() && !cancel.cancelled() {
+            chats.claude_signed_in(); // a new sign-in is a new token
+        }
         if let Err(reason) = &result {
             if !cancel.cancelled() {
                 return Err(match reason {

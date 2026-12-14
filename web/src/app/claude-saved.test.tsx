@@ -356,6 +356,29 @@ describe("when a send does not work", () => {
     expect(sends(w.hub)).toEqual([{ text: "my question", chat: "c" }, { text: "my question", chat: "c" }]);
   });
 
+  test("the sign-in was revoked while the app said Ready: the turn ends as claude_signed_out, the card opens, the message is back in the box with the line; signing in clears the line and it sends", async () => {
+    const w = await sent();
+    await w.hub.reject("chat_send", "c", "claude_signed_out");
+    const pane = w.pane("c")!;
+    expect(pane.querySelector("[data-sign-in]")).not.toBeNull();
+    expect(youOf(pane)).toEqual([you("old question")]); // the unanswered turn is gone from the screen, as for claude_not_ready
+    expect(pane.textContent).not.toContain(T.claude.answerFailed.title); // not the general error
+    expect(w.boxOf("c").value).toBe("my question");
+    const line = pane.querySelector<HTMLElement>("footer .hint")!;
+    expect(line.textContent).toBe(T.notice.claude_signed_out);
+    expect(line.getAttribute("role")).toBe("alert");
+    expect(line.className).toBe("hint");
+    expect(w.hub.count("claude_sign_in")).toBe(0);
+    await click(pane.querySelector("[data-sign-in] .act"));
+    await w.hub.resolve("claude_download", undefined, "signed_out");
+    await w.hub.resolve("claude_sign_in", undefined, "ready");
+    expect(pane.querySelector("[data-sign-in]")).toBeNull();
+    expect(pane.querySelector("footer .hint")!.textContent).not.toBe(T.notice.claude_signed_out); // signed in: the line has done its job
+    expect(w.boxOf("c").value).toBe("my question");
+    await key(w.boxOf("c"), { key: "Enter" });
+    expect(sends(w.hub)).toHaveLength(2);
+  });
+
   test("Cancel while the sign-in is still getting Claude ready opens no browser; the message stays", async () => {
     const w = await sent();
     await w.hub.reject("chat_send", "c", "claude_not_ready");

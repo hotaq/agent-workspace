@@ -36,6 +36,11 @@ for (const width of [1200, 420]) {
     expect(m.rule).toBe("1px");
     expect(m.w).toBeLessThanOrEqual(m.parent); // fits the column at 420 too
     expect(m.h).toBeLessThan(40); // one line
+    const gap = await line.evaluate((e) => {
+      const r = e.getBoundingClientRect();
+      return { above: r.top - e.previousElementSibling!.getBoundingClientRect().bottom, below: e.nextElementSibling!.getBoundingClientRect().top - r.bottom };
+    });
+    expect(Math.abs(gap.above - gap.below)).toBeLessThanOrEqual(1); // UX/UI: the same space on both sides
     await emit(page, "chat://context", { chat: "c1", turn: 1, used: 21_000, window: 258_000 });
     await expect(page.locator(`${pane} .ctx`)).toHaveAttribute("aria-label", "Context 8% used · 21k of 258k tokens");
     await shot(page, "ring-back", width);

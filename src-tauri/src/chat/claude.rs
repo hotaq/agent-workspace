@@ -711,8 +711,8 @@ impl Chats {
             }
             Err(e) => return Err(ErrorPayload::from(&e).in_turn(turn).in_chat(chat)),
         };
-        // S19: Claude has its own `/compact`; it is never sent as text, whatever the screen did (Tester, #208)
-        if is_compact_command(text) {
+        // S19: the CLI would run a `/command` itself (`/compact` Tester #208; `/model`, `/add-dir`, `/clear` ... #213): never sent as text, whatever the screen did
+        if is_slash_command(text) {
             return Err(ErrorPayload::from(&CodexError::Unsupported).in_turn(turn).in_chat(chat));
         }
         let outcome = (|| {
@@ -992,7 +992,23 @@ pub fn claude_cancel_sign_in(state: State<'_, Arc<Chats>>) {
     }
 }
 
-/// S19: a message that is the `/compact` command: the word first, in any case, with or without spaces or arguments
-pub(super) fn is_compact_command(text: &str) -> bool {
-    text.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("/compact"))
+/// S19 (#213 I26, I27): a message that starts with a command of the Claude CLI. Skip leading white space and invisible
+/// format characters (BOM, zero-width, word joiner ...: JS `trim()` drops a BOM, Rust's white space does not; Security L4),
+/// then if the next char is `/`, the name is the run of `[A-Za-z0-9_.:-]` right after it. It is a command when the name is
+/// not empty and the char after it is not `/` (so `/model<invisible>opus` is a command; `/usr/bin/x`, `//`, `/` and `/ hi`
+/// are text). Read from the pinned CLI 2.1.332: in `-p` mode it runs such a first word as a command (`/clear`, `/compact`,
+/// `/model`, `/add-dir`, `/goal` ...; any other name answers "Unknown command" and never reaches the model), so none of it
+/// goes out as text. The web mirrors this rule exactly.
+pub(super) fn is_slash_command(text: &str) -> bool {
+    let Some(rest) = text.trim_start_matches(skipped).strip_prefix('/') else { return false };
+    let name = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || "_.:-".contains(c)).len();
+    name > 0 && !rest[name..].starts_with('/')
+}
+
+/// White space or a Unicode format (Cf) character: nothing a reader sees
+fn skipped(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(c, '\u{AD}' | '\u{600}'..='\u{605}' | '\u{61C}' | '\u{6DD}' | '\u{70F}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
 }

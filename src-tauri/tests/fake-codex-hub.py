@@ -26,6 +26,8 @@ default model and effort until a `turn/start` carries `model` (and `effort`): th
 `thread/read` (saved threads only) says `model` and `reasoningEffort`. A `turn/start` with a model or effort the list does not
 have is refused; FAKE_LOG + ".turns" gets one JSON line of the `model`/`effort` keys of each `turn/start`.
 
+S19: `thread/compact/start` modes: compact_refused (error), compact_failed (the turn fails), compact_silent (accepted, no turn),
+compact_slow (the turn runs until turn/interrupt), compact_foreign (another turn's item and end come first).
 S19: FAKE_MODE compact | compact_stale (as ok, and each turn compacts its context before it completes: `item/started` and
 `item/completed` of a `contextCompaction` item with the turn's id; stale: the same for another, older turn comes first).
 
@@ -424,9 +426,18 @@ def handle(req):
         if mode == "compact_refused":
             return error(req, -32600, "compaction refused")
         reply(req, {})
+        if mode == "compact_silent":  # accepted, and no turn ever starts
+            return
         turn_id = f"{tid[:8]}-compact"
         turn = {"id": turn_id, "status": "inProgress", "items": []}
         event(tid, {"method": "turn/started", "params": {"threadId": tid, "turn": turn}})
+        if mode == "compact_slow":  # runs until turn/interrupt (at most 10 s): the pieces are not compaction output
+            running[tid] = {"turn": turn, "left": 5, "text": "", "item": turn_id + "-m", "say": None, "slow_until": time.monotonic() + 10,
+                            "crash": False, "deaf": False, "numb": False, "keep": False}
+            return
+        if mode == "compact_foreign":  # another turn's end and item come first: not this compaction's
+            event(tid, {"method": "item/completed", "params": {"threadId": tid, "turnId": "an-older-turn", "item": {"type": "contextCompaction", "id": "c-old"}}})
+            event(tid, {"method": "turn/completed", "params": {"threadId": tid, "turn": {"id": "an-older-turn", "status": "failed", "error": {"message": "x", "codexErrorInfo": "other"}}}})
         if mode == "compact_failed":
             event(tid, {"method": "turn/completed", "params": {"threadId": tid, "turn": {**turn, "status": "failed", "error": {"message": "x", "codexErrorInfo": "other"}}}})
             return

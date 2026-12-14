@@ -241,7 +241,8 @@ impl Conversation {
     /// turn ends; `on_msg` gets each message of that turn. Refused with [`CodexError::Rpc`] when Codex
     /// will not (a turn is running there, or the chat is empty); [`CodexError::Busy`] comes from [`Turns::begin`] when
     /// a turn of this chat runs. Codex 0.169.0's events for this request are read from its schema and source, not seen
-    /// on a real run (docs/probes/S19-compaction.md): a Codex that never ends the turn ends it here by the deadline.
+    /// on a real run (docs/probes/S19-compaction.md): a Codex that never ends the turn ends it here by the deadline, one that starts none ends it
+    /// with [`CodexError::CompactionNotStarted`] after `COMPACT_START_WAIT`, and the shared process is left running.
     pub fn compact(&self, turn: &TurnGuard, mut on_msg: impl FnMut(&Value)) -> Result<(), CodexError> {
         self.drive(turn, |lane, until| {
             self.proc.request_until("thread/compact/start", json!({ "threadId": self.thread_id }), until)?;
@@ -299,7 +300,7 @@ impl Conversation {
         };
         // Is the turn known to be over? If not, Codex may still be working on it.
         let over = match (&result, &turn_id) {
-            (Ok(_) | Err(CodexError::Stopped | CodexError::TurnFailed { .. } | CodexError::Rpc { .. }), _) => true,
+            (Ok(_) | Err(CodexError::Stopped | CodexError::TurnFailed { .. } | CodexError::Rpc { .. } | CodexError::CompactionNotStarted), _) => true,
             (Err(CodexError::Protocol(_)), Some(_)) => true, // the turn finished, without an answer
             // the turn's own timeout (no Stop): interrupt it and give Codex a moment to confirm
             (Err(CodexError::Timeout), Some(turn_id)) if !stop_asked => {

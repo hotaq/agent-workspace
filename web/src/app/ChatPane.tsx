@@ -157,6 +157,10 @@ const STOP_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="5" y="5" 
 /** Shown under the box when text came back into it (S7 spec 4) */
 const NOTICE = T.notice;
 type Notice = keyof typeof NOTICE | null;
+/** S19: the line for each way `/compact` ended (Rust kinds, see compact.ts); busy, not open and Claude leave the text in the box; the rest clear it */
+const COMPACT_NOTICE: Record<Exclude<CompactResult, { ok: true }>["kind"], keyof typeof NOTICE> = { busy: "compact_busy", not_open: "compact_not_open", unsupported: "compact_claude", rpc: "compact_failed", turn_failed: "compact_failed", compaction_not_started: "compact_failed", stopped: "compact_stopped", failed: "compact_failed" };
+const COMPACT_KEEPS = new Set(["busy", "not_open", "unsupported"]);
+const COMPACT_ROLE: Partial<Record<keyof typeof NOTICE, "alert" | "status">> = { compact_failed: "alert", compact_stopped: "alert", compact_busy: "status", compact_not_open: "status" };
 
 const STATUS: Record<Phase, string> = T.status;
 
@@ -1340,9 +1344,9 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     }
     compacting.current = false;
     if (unmounted.current) return;
-    // done or failed: the command is used up, unless you typed on meanwhile; "not ready" keeps it in the box (nothing happened)
-    if ((r.ok || r.kind === "failed") && boxState.current.text === ran) clearBox();
-    if (!r.ok) setNotice(r.kind === "failed" ? "compact_failed" : "compact_not_ready");
+    // done or tried: the command is used up, unless you typed on meanwhile; busy, not open or a Claude chat keeps it in the box (nothing happened)
+    if (r.ok || !COMPACT_KEEPS.has(r.kind)) if (boxState.current.text === ran) clearBox();
+    if (!r.ok) setNotice(COMPACT_NOTICE[r.kind]);
   };
   const doSlash = (a: Enter) => {
     if (a.kind === "note") setNotice(a.name === null ? "slash_claude" : "compact_claude"); // Claude: nothing is sent, the text stays
@@ -1580,7 +1584,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             <button className="btn send" type="button" aria-label={T.send} title={T.sendTitle} disabled={!canSend} onClick={sendFromBox}>{SEND_ICON}</button>
           )}
         </div>
-        <p className={tooLong || busy || notice || (steerHint && !claude) || halting ? "hint" : "hint sr"} id={`hint${uid}`} role={notice === "compact_failed" ? "alert" : undefined}>
+        <p className={tooLong || busy || notice || (steerHint && !claude) || halting ? "hint" : "hint sr"} id={`hint${uid}`} role={notice ? COMPACT_ROLE[notice] : undefined}>
           {tooLong ? T.hint.tooLong
             : halting ? (now - (stopAt ?? now) >= STOPPING_LONG_MS ? stoppingLongText(now - (stopAt ?? now)) : STOPPING_HINT)
             : busy ? T.hint.busy

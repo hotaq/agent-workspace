@@ -80,7 +80,9 @@ export const T = {
     // S19: the box's `/compact` (copy: UX/UI, S19-slash-menu)
     compact_claude: "/compact isn’t available in Claude chats yet. Nothing was sent.",
     slash_claude: "Slash commands aren’t available in Claude chats. Nothing was sent.", // any other /word (copy: UX/UI); no "yet": only /compact is planned
-    compact_not_ready: "/compact isn’t ready yet. Nothing was sent.",
+    compact_busy: "Wait until Codex finishes this reply, then press Enter again. Nothing was sent.",
+    compact_not_open: "This chat isn’t open yet. Nothing was sent.",
+    compact_stopped: "Compacting was stopped. Your messages are unchanged.",
     compact_failed: "Couldn’t compact the context. Your messages are unchanged. Type /compact to try again.",
   },
   /** S19: the menu that opens when the box starts with "/" */

@@ -2479,7 +2479,7 @@ describe("S19 the / command menu (owner decision 2026-12-13, direction A)", () =
   const sentTexts = () => tauri.calls.filter(([c]) => c === "chat_send" || c === "chat_steer").map(([, a]) => (a as { text: string }).text);
   beforeEach(() => {
     slashMock.plain = null;
-    compact.mockReset().mockResolvedValue({ ok: false, kind: "not_ready" });
+    compact.mockReset().mockResolvedValue({ ok: false, kind: "busy" });
   });
   async function claudeChat() {
     await ready(true);
@@ -2615,25 +2615,50 @@ describe("S19 the / command menu (owner decision 2026-12-13, direction A)", () =
     expect(sentTexts()).toEqual(["/"]);
   });
 
-  test("Codex cannot compact yet: the line says so, nothing is sent, the text stays", async () => {
+  test("compact is blocked, not queued, while Codex answers (busy): the line says so as a status, nothing is sent, the text stays", async () => {
     await ready();
     await type("/compact");
     await key(box(), { key: "Enter" });
     expect(sentTexts()).toEqual([]);
     expect(box().value).toBe("/compact");
-    expect(hint().textContent).toBe(T.notice.compact_not_ready);
+    expect(hint().textContent).toBe(T.notice.compact_busy);
     expect(hint().className).toBe("hint");
-    expect(hint().getAttribute("role")).toBeNull();
+    expect(hint().getAttribute("role")).toBe("status");
     await type("/compact ");
     expect(hint().className).toBe("hint sr"); // typing on clears the line
   });
 
-  test("a failed compact: an alert line, the box is empty, nothing is sent", async () => {
-    compact.mockResolvedValue({ ok: false, kind: "failed" });
+  test("not open: a status line, the text stays", async () => {
+    compact.mockResolvedValue({ ok: false, kind: "not_open" });
     await ready();
     await type("/compact");
     await key(box(), { key: "Enter" });
-    expect(hint().textContent).toBe(T.notice.compact_failed);
+    expect(hint().textContent).toBe(T.notice.compact_not_open);
+    expect(hint().getAttribute("role")).toBe("status");
+    expect(box().value).toBe("/compact");
+  });
+
+  test("Rust says it is a Claude chat (unsupported): the Claude line, the text stays", async () => {
+    compact.mockResolvedValue({ ok: false, kind: "unsupported" });
+    await ready();
+    await type("/compact");
+    await key(box(), { key: "Enter" });
+    expect(hint().textContent).toBe(T.notice.compact_claude);
+    expect(box().value).toBe("/compact");
+  });
+
+  test.each([
+    ["rpc", "compact_failed"],
+    ["turn_failed", "compact_failed"],
+    ["compaction_not_started", "compact_failed"],
+    ["failed", "compact_failed"],
+    ["stopped", "compact_stopped"],
+  ] as const)("%s: an alert line, the box is empty, nothing is sent", async (kind, line) => {
+    compact.mockResolvedValue({ ok: false, kind });
+    await ready();
+    await type("/compact");
+    await key(box(), { key: "Enter" });
+    expect(hint().textContent).toBe(T.notice[line]);
     expect(hint().getAttribute("role")).toBe("alert");
     expect(box().value).toBe("");
     expect(sentTexts()).toEqual([]);

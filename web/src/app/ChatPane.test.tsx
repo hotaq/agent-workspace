@@ -2779,8 +2779,9 @@ describe("S19 the / command menu (owner decision 2026-12-13, direction A)", () =
     expect(tauri.count("chat_send")).toBe(0);
     expect(compact).not.toHaveBeenCalled();
     await type(" /compacted");
-    await key(box(), { key: "Enter" }); // another word: a normal message
-    expect(tauri.calls.at(-1)).toEqual(["chat_send", { text: " /compacted" }]);
+    await key(box(), { key: "Enter" }); // another word: stopped too, with the general line
+    expect(hint().textContent).toBe(T.notice.slash_claude);
+    expect(tauri.count("chat_send")).toBe(0);
   });
 
   test("Codex: /compact after a space is a normal message (the menu and the command need the / first)", async () => {
@@ -2788,6 +2789,43 @@ describe("S19 the / command menu (owner decision 2026-12-13, direction A)", () =
     await sendText(" /compact");
     expect(tauri.calls.at(-1)).toEqual(["chat_send", { text: " /compact" }]);
     expect(compact).not.toHaveBeenCalled();
+  });
+
+  test("Claude: any other /command (/clear, /model opus, after a space or a newline) sends nothing, keeps the text and says so; Rust's #216 rule", async () => {
+    await claudeChat();
+    for (const text of ["/clear", "/model opus", " /model opus", "\n/clear", "/add-dir ../x", "\u00a0/model opus", "\ufeff/model opus", "\u200b/add-dir x", "\u2060/clear", "/model\ufeffopus", "/1st"]) {
+      await type(text);
+      await key(box(), { key: "Enter" });
+      expect(hint().textContent, text).toBe(T.notice.slash_claude);
+      expect(box().value).toBe(text);
+      await type(`${text}!`); // a change clears the line
+      expect(hint().className).toBe("hint sr");
+    }
+    await type("/clear");
+    await click($("button.send"));
+    expect(hint().textContent).toBe(T.notice.slash_claude);
+    await type("/compact");
+    await key(box(), { key: "Enter" });
+    expect(hint().textContent).toBe(T.notice.compact_claude); // /compact keeps its own line
+    expect(tauri.count("chat_send")).toBe(0);
+    expect(compact).not.toHaveBeenCalled();
+  });
+
+  test("Claude: /usr/bin/x, a second slash, a slash and a space, or a command later in the text go out as a normal message", async () => {
+    await claudeChat();
+    const texts = ["/usr/bin/x", "//", "/ hi", "see /clear"];
+    for (const text of texts) {
+      await sendText(text);
+      await tauri.resolve("chat_send", "ok"); // the reply ends, so the box is ready for the next one
+    }
+    expect(sentTexts()).toEqual(texts);
+    expect(hint().textContent).not.toBe(T.notice.slash_claude);
+  });
+
+  test("Codex: /clear and /model opus are normal messages (the rule is Claude's only)", async () => {
+    await ready();
+    await sendText("/clear");
+    expect(tauri.calls.at(-1)).toEqual(["chat_send", { text: "/clear" }]);
   });
 
   test("Claude: a path is a normal message", async () => {

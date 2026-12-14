@@ -14,14 +14,26 @@ export type Slash = {
   run: { name: CommandName; args: string } | null;
   /** like `run`, but leading spaces and newlines are ignored: the rule the Rust side uses to refuse a raw "/compact" in a Claude chat */
   lead: CommandName | null;
+  /** the first word looks like a command of the Claude CLI, whatever its name (`/clear`, `/model`, `/1st`): the rule of Rust's `is_slash_command`, which refuses such a message in a Claude chat */
+  any: boolean;
 };
 
-const NONE: Slash = { typed: null, matches: [], run: null, lead: null };
+/** Rust `is_slash_command` (Lead's rule, Security I27): skip white space and invisible format characters (U+FEFF, U+200B, U+2060: Unicode `Cf`); if the next character is `/`,
+ *  the name is the run of ASCII letters, digits or `_ - . :` right after it. It is a command when the name is not empty and the character after the name is not `/`
+ *  (so `/usr/bin/x`, `//`, `/` and `/ hi` are plain text; `/clear`, `/model opus`, `/model<U+FEFF>opus`, `/1st` are commands). The CLI would RUN such a first word in a Claude chat, so none of it may go out as text */
+const COMMAND_SHAPED = /^[\p{White_Space}\p{Cf}]*\/([A-Za-z0-9_.:-]+)(\/)?/u;
+const commandShaped = (text: string) => {
+  const m = COMMAND_SHAPED.exec(text); // the name is greedy and the slash optional, so there is no backtracking to a shorter name
+  return !!m && !m[2];
+};
+
+const NONE: Slash = { typed: null, matches: [], run: null, lead: null, any: false };
 
 export function parseSlash(text: string): Slash {
-  const first = /^\/([a-z]+)(?=\s|$)/i.exec(text.trimStart())?.[1].toLowerCase();
+  const first = /^[\p{White_Space}\p{Cf}]*\/([a-z]+)(?=\s|$)/iu.exec(text)?.[1].toLowerCase(); // spaces and invisible format characters (U+FEFF, U+200B, U+2060) before the / are skipped, as in Rust
   const lead = COMMANDS.find((c) => c === first) ?? null;
-  if (!text.startsWith("/")) return lead ? { ...NONE, lead } : NONE; // "/" must be the first character for the menu and Codex; only Claude looks past spaces
+  const any = commandShaped(text);
+  if (!text.startsWith("/")) return lead || any ? { ...NONE, lead, any } : NONE; // "/" must be the first character for the menu and Codex; only Claude looks past spaces
   const typed = /^\/([a-z]*)$/i.exec(text)?.[1] ?? null;
   const word = /^\/([a-z]+)(?=\s|$)/i.exec(text)?.[1].toLowerCase();
   const name = COMMANDS.find((c) => c === word);
@@ -30,6 +42,7 @@ export function parseSlash(text: string): Slash {
     matches: typed === null ? [] : COMMANDS.filter((c) => c.startsWith(typed.toLowerCase())),
     run: name ? { name, args: text.slice(1 + name.length).trim() } : null,
     lead,
+    any,
   };
 }
 
@@ -46,17 +59,18 @@ export const rowOf = (w: Where): Row => (w.claude ? "claude" : w.phase === "read
 export type Enter =
   | { kind: "send" } // a normal message (the usual Enter)
   | { kind: "run"; name: CommandName } // run the Codex command
-  | { kind: "note" } // Claude: send nothing, say it isn't available
+  | { kind: "note"; name: CommandName | null } // Claude: send nothing, say it isn't available (`name`: the command we know, null for any other command-shaped word)
   | { kind: "hold" }; // a reply is running (or the chat is starting): do nothing, send nothing
 
 /**
  * What Enter does. `active`: the menu's selected command when the menu is open, else null.
  * A selected menu row runs; with no menu the text must be exactly the command (Esc closed the menu, or it was typed out).
- * In Claude the command word with arguments, or after leading spaces or newlines, is stopped too, so a raw "/compact …" never goes to Claude as a message.
+ * In Claude the command word with arguments, or after leading spaces or newlines, is stopped too, so a raw "/compact …" never goes to Claude as a message; so is any other command-shaped first word (`any`).
  */
 export function onEnter(s: Slash, active: CommandName | null, w: Where): Enter {
+  if (w.claude && active === null && s.lead === null && s.any) return { kind: "note", name: null }; // any other /word: the CLI would run it
   const name = active ?? (w.claude ? s.lead : s.run && s.run.args === "" ? s.run.name : null);
   if (name === null) return { kind: "send" };
   const row = rowOf(w);
-  return row === "claude" ? { kind: "note" } : row === "ok" ? { kind: "run", name } : { kind: "hold" };
+  return row === "claude" ? { kind: "note", name } : row === "ok" ? { kind: "run", name } : { kind: "hold" };
 }

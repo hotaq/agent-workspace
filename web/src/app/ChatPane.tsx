@@ -175,12 +175,17 @@ type ClaudeStartError = "full" | "failed" | null;
 const CLAUDE_OVER = ["context_lost", "closed", "missing", "not_ours", "bad_model", "unsafe"];
 type ClaudeSetupCommand = "claude_download" | "claude_sign_in";
 
-export function ChatPane({ api, claude: claudePane = false, active = true, opening, draft = "", toolbar, hooks, onMemory, keepListFocus = false, released = false, allowClaude = false }: { allowClaude?: boolean; claude?: boolean; api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks; onMemory?: (folder: string) => void; keepListFocus?: boolean; released?: boolean }) {
+export function ChatPane({ api, claude: claudePane = false, active = true, opening, draft = "", toolbar, hooks, onMemory, keepListFocus = false, released = false, allowClaude = false, claudeStatus: propClaudeStatus, onClaudeStatus, onRefreshClaude }: { allowClaude?: boolean; claudeStatus?: ClaudeStatus | null; onClaudeStatus?: (s: ClaudeStatus) => void; onRefreshClaude?: (force?: boolean) => void; claude?: boolean; api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks; onMemory?: (folder: string) => void; keepListFocus?: boolean; released?: boolean }) {
   const [claudeModel, setClaudeModel] = useState<string | null>(null);
   /** A Claude chat. The list says so (`claudePane`) before `chat_open` names a saved one's model */
   const claude = claudePane || claudeModel !== null;
   const [claudeClosed, setClaudeClosed] = useState(false);
-  const [claudeStatus, setClaudeStatus] = useState<ClaudeStatus | null>(null);
+  const [localClaudeStatus, setLocalClaudeStatus] = useState<ClaudeStatus | null>(null);
+  const claudeStatus = propClaudeStatus !== undefined ? propClaudeStatus : localClaudeStatus;
+  const setClaudeStatus = (s: ClaudeStatus) => {
+    if (onClaudeStatus) onClaudeStatus(s);
+    else setLocalClaudeStatus(s);
+  };
   const [claudeStartError, setClaudeStartError] = useState<ClaudeStartError>(null);
   /** Going back to Codex failed (the empty Claude chat stays): what to say */
   const [backError, setBackError] = useState<string | null>(null);
@@ -440,7 +445,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         const isClaude = opened?.engine === "claude";
         if (isClaude) setClaudeModel((opened.model && claudeModelName(opened.model)) || opened.model || T.engine.claude);
         setPhase("ready");
-        if (opened?.chat && !opened.folder && !isClaude) checkAccount(); // Claude checks its sign-in at the first send
+        if (opened?.chat && !isClaude) checkAccount(); // Claude checks its sign-in at the first send
         const again = resendAfterStart.current;
         resendAfterStart.current = null;
         if (again !== null) send(again, false, true);
@@ -877,13 +882,13 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
           ++accountCheck.current;
           showFolder(r?.folder ?? null);
           setPhase("ready");
-          if (!r?.folder && !model) checkAccount();
+          if (!model) checkAccount();
         },
         (e: ErrorPayload) => {
           if (closing.current) return;
           setFolderErr(path === null ? errorCopy(e?.kind ?? "internal").title : refusedText(path, e, model ? "claude" : "codex", folderRef.current));
           setPhase(before);
-          if (before === "ready" && folderRef.current === null && !model) checkAccount();
+          if (before === "ready" && !model) checkAccount();
         },
       ).finally(() => {
         refoldingRef.current = false;
@@ -1144,7 +1149,11 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const onEndSuggestion = useCallback((p: Suggestion, how: SuggestionEnd) => latest.current.endSuggestion(p, how), []);
   const refreshClaude = () => {
     if (claudeSetup.current) return;
-    api.invoke<ClaudeStatus>("claude_status").then(setClaudeStatus, () => setClaudeStatus("failed"));
+    if (onRefreshClaude) return onRefreshClaude(true);
+    api.invoke<ClaudeStatus>("claude_status", { refresh: true }).then(
+      (s) => { if (!unmounted.current && !claudeSetup.current) setClaudeStatus(s); },
+      () => { if (!unmounted.current && !claudeSetup.current) setClaudeStatus("failed"); },
+    );
   };
 
   const showSignIn = (state: SignInPhase | null) => {

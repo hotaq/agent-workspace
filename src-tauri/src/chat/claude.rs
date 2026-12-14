@@ -3,11 +3,21 @@ use crate::engine::claude::{self, ClaudeEngine, protocol, storage};
 use crate::runtime::LoginControl;
 
 const ACCOUNT: &str = "default";
+/// How long a cached Claude CLI status probe stays valid for `new_claude_chat` / `switch_to_claude` without a 2nd `auth status`.
+pub(super) const STATUS_TTL: Duration = Duration::from_secs(20);
 
 /// S18 B10: a Claude folder chat reads files with the CLI's own tools, inside the sandbox that has to let the CLI use its
 /// account dir, where every chat's turns (notes included) are kept. The judge refuses every path to it, but a link in
 /// the folder that points there is only as safe as the CLI's own check, so notes go to text chats only unless that is proven.
 pub(super) const NOTES_IN_FOLDER_CHATS: bool = false;
+
+#[derive(Default)]
+struct StatusCache {
+    checking: bool,
+    cached: Option<(ClaudeStatus, Instant)>,
+    last: Option<(ClaudeStatus, u64)>,
+    generation: u64,
+}
 
 #[derive(Default)]
 pub(super) struct Claude {
@@ -17,6 +27,10 @@ pub(super) struct Claude {
     /// the login file exists, so it still says "logged in"; this says otherwise until the next sign-in succeeds. It is
     /// kept in memory only: nothing in the account folder is read, changed or deleted, and a restart asks again
     pub(super) signed_out: std::sync::atomic::AtomicBool,
+    status_cache: Mutex<StatusCache>,
+    status_cv: std::sync::Condvar,
+    #[cfg(test)]
+    status_probe: Mutex<Option<Arc<dyn Fn() -> ClaudeStatus + Send + Sync>>>,
     #[cfg(test)]
     test_status: Mutex<Option<ClaudeStatus>>,
     #[cfg(test)]
@@ -65,6 +79,10 @@ impl Claude {
         if let Some(engine) = self.engine.lock().unwrap().take() {
             engine.close();
         }
+        let mut cache = self.status_cache.lock().unwrap();
+        cache.cached = None;
+        cache.last = None;
+        cache.generation = cache.generation.wrapping_add(1);
     }
 }
 
@@ -156,6 +174,7 @@ impl Chats {
     /// A sign-in just finished well: the "signed out" mark of a failed turn is gone
     pub(super) fn claude_signed_in(&self) {
         self.claude.signed_out.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.invalidate_claude_status();
     }
 
     /// The login command ended: only a finished, not cancelled one is a new token; a failed or cancelled one keeps the mark
@@ -165,22 +184,34 @@ impl Chats {
         }
     }
 
-    pub(super) fn claude_status(&self) -> ClaudeStatus {
-        let signed_out = self.claude.signed_out.load(std::sync::atomic::Ordering::SeqCst);
+    #[cfg(test)]
+    pub(super) fn set_claude_status_probe(&self, probe: impl Fn() -> ClaudeStatus + Send + Sync + 'static) {
+        *self.claude.test_status.lock().unwrap() = None;
+        *self.claude.status_probe.lock().unwrap() = Some(Arc::new(probe));
+        self.invalidate_claude_status();
+    }
+
+    pub(super) fn invalidate_claude_status(&self) {
+        let mut cache = self.claude.status_cache.lock().unwrap();
+        cache.cached = None;
+        cache.last = None;
+        cache.generation = cache.generation.wrapping_add(1);
+    }
+
+    fn claude_setup_status(&self) -> Option<ClaudeStatus> {
+        let setup = self.claude.setup.lock().unwrap();
+        if setup.downloading { return Some(ClaudeStatus::Downloading); }
+        if setup.signing_in.is_some() { return Some(ClaudeStatus::SigningIn); }
+        if setup.download_failed { return Some(ClaudeStatus::Failed); }
+        None
+    }
+
+    fn probe_claude_status(&self) -> ClaudeStatus {
         #[cfg(test)]
-        if let Some(status) = *self.claude.test_status.lock().unwrap() {
-            return if signed_out && status == ClaudeStatus::Ready { ClaudeStatus::SignedOut } else { status };
+        if let Some(probe) = self.claude.status_probe.lock().unwrap().clone() {
+            return probe();
         }
-        if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            return ClaudeStatus::Unsupported;
-        }
-        {
-            let setup = self.claude.setup.lock().unwrap();
-            if setup.downloading { return ClaudeStatus::Downloading; }
-            if setup.signing_in.is_some() { return ClaudeStatus::SigningIn; }
-            if setup.download_failed { return ClaudeStatus::Failed; }
-        }
-        if signed_out {
+        if self.claude.signed_out.load(std::sync::atomic::Ordering::SeqCst) {
             return ClaudeStatus::SignedOut;
         }
         match crate::runtime::auth_status(self.claude_data(), ACCOUNT) {
@@ -188,6 +219,101 @@ impl Chats {
             Ok(_) => ClaudeStatus::SignedOut,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => ClaudeStatus::NotDownloaded,
             Err(_) => ClaudeStatus::Failed,
+        }
+    }
+
+    pub(super) fn claude_status(&self) -> ClaudeStatus {
+        self.claude_status_with(false, STATUS_TTL)
+    }
+
+    pub(super) fn refresh_claude_status(&self) -> ClaudeStatus {
+        self.claude_status_with(true, STATUS_TTL)
+    }
+
+    pub(super) fn claude_status_with(&self, force_refresh: bool, ttl: Duration) -> ClaudeStatus {
+        #[cfg(test)]
+        if let Some(status) = *self.claude.test_status.lock().unwrap() {
+            let signed_out = self.claude.signed_out.load(std::sync::atomic::Ordering::SeqCst);
+            return if signed_out && status == ClaudeStatus::Ready { ClaudeStatus::SignedOut } else { status };
+        }
+        #[cfg(test)]
+        let has_probe = self.claude.status_probe.lock().unwrap().is_some();
+        #[cfg(not(test))]
+        let has_probe = false;
+        if !has_probe && !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            return ClaudeStatus::Unsupported;
+        }
+        struct CheckingGuard<'a> {
+            claude: &'a Claude,
+            done: bool,
+        }
+        impl Drop for CheckingGuard<'_> {
+            fn drop(&mut self) {
+                if !self.done {
+                    self.claude.status_cache.lock().unwrap().checking = false;
+                    self.claude.status_cv.notify_all();
+                }
+            }
+        }
+        loop {
+            if let Some(status) = self.claude_setup_status() {
+                return status;
+            }
+            if self.claude.signed_out.load(std::sync::atomic::Ordering::SeqCst) {
+                return ClaudeStatus::SignedOut;
+            }
+            let mut cache = self.claude.status_cache.lock().unwrap();
+            if !force_refresh
+                && let Some((status, at)) = cache.cached
+                && at.elapsed() < ttl
+            {
+                return status;
+            }
+            if cache.checking {
+                let mut waited_gen = None;
+                while cache.checking {
+                    cache = self.claude.status_cv.wait(cache).unwrap();
+                }
+                if let Some((status, at)) = cache.cached
+                    && at.elapsed() < ttl
+                {
+                    return status;
+                }
+                if let Some((status, probe_gen)) = cache.last
+                    && probe_gen == cache.generation
+                {
+                    waited_gen = Some(status);
+                }
+                drop(cache);
+                if let Some(status) = waited_gen {
+                    if self.claude.signed_out.load(std::sync::atomic::Ordering::SeqCst) {
+                        return self.claude_setup_status().unwrap_or(ClaudeStatus::SignedOut);
+                    }
+                    return self.claude_setup_status().unwrap_or(status);
+                }
+                continue;
+            }
+            let epoch = cache.generation;
+            cache.checking = true;
+            cache.last = None;
+            drop(cache);
+            let mut guard = CheckingGuard { claude: &self.claude, done: false };
+            let status = self.probe_claude_status();
+            let mut cache = self.claude.status_cache.lock().unwrap();
+            cache.checking = false;
+            if cache.generation == epoch && !self.claude.signed_out.load(std::sync::atomic::Ordering::SeqCst) {
+                cache.last = Some((status, epoch));
+                if matches!(status, ClaudeStatus::Ready | ClaudeStatus::SignedOut | ClaudeStatus::NotDownloaded) {
+                    cache.cached = Some((status, Instant::now()));
+                }
+            }
+            guard.done = true;
+            drop(cache);
+            self.claude.status_cv.notify_all();
+            if self.claude.signed_out.load(std::sync::atomic::Ordering::SeqCst) {
+                return self.claude_setup_status().unwrap_or(ClaudeStatus::SignedOut);
+            }
+            return self.claude_setup_status().unwrap_or(status);
         }
     }
 
@@ -283,7 +409,10 @@ impl Chats {
         self.index.check_room_claude().map_err(fail)?;
         let engine = self.claude_engine(since).map_err(fail)?;
         let turn = Arc::new(Turns::default());
-        let session = engine.new_session(model, turn.clone()).map_err(start_error)?;
+        let session = engine.new_session(model, turn.clone()).map_err(|e| {
+            self.invalidate_claude_status();
+            start_error(e)
+        })?;
         let chat = session.thread_id().to_owned();
         let mut entries = self.chats.lock().unwrap();
         if self.epoch() != since {
@@ -322,13 +451,16 @@ impl Chats {
         self.index.check_room(&real).map_err(fail)?;
         let engine = self.claude_engine(since).map_err(fail)?;
         let turn = Arc::new(Turns::default());
-        let session = engine.new_folder_session(model, &real, turn.clone()).map_err(|e| match e {
-            CodexError::Busy => error(
-                "claude_max_chats",
-                "Three Claude sessions are answering right now. Try again when one finishes.",
-            ),
-            CodexError::Closed => fail(e),
-            _ => error("claude_start_failed", "Claude couldn't start"),
+        let session = engine.new_folder_session(model, &real, turn.clone()).map_err(|e| {
+            self.invalidate_claude_status();
+            match e {
+                CodexError::Busy => error(
+                    "claude_max_chats",
+                    "Three Claude sessions are answering right now. Try again when one finishes.",
+                ),
+                CodexError::Closed => fail(e),
+                _ => error("claude_start_failed", "Claude couldn't start"),
+            }
         })?;
         let chat = session.thread_id().to_owned();
         let cards = self.claude_approvals_for(&chat, emit);
@@ -494,7 +626,10 @@ impl Chats {
         let block = handoff::build(&self.said(&row.chat, &thread, since)).ok_or_else(|| in_chat(error("handoff_failed", "The talk so far could not be collected for Claude")))?;
         let engine = self.claude_engine(since).map_err(|e| in_chat(ErrorPayload::from(&e)))?;
         let turn = Arc::new(Turns::default());
-        let session = engine.new_session(model, turn.clone()).map_err(|e| in_chat(start_error(e)))?;
+        let session = engine.new_session(model, turn.clone()).map_err(|e| {
+            self.invalidate_claude_status();
+            in_chat(start_error(e))
+        })?;
         let mut map = self.chats.lock().unwrap();
         if self.epoch() != since {
             session.close();
@@ -816,6 +951,9 @@ impl Chats {
         match outcome {
             Ok(parts) => Ok(Answer::new(turn, parts)),
             Err(e) => {
+                if !matches!(e, CodexError::Busy | CodexError::TextTooLong | CodexError::NotSent | CodexError::Stopped) {
+                    self.invalidate_claude_status();
+                }
                 let payload = match e {
                     CodexError::NotSignedIn => {
                         error("claude_not_ready", "Set up and sign in to Claude first")
@@ -948,9 +1086,16 @@ impl Chats {
 }
 
 #[tauri::command]
-pub async fn claude_status(state: State<'_, Arc<Chats>>) -> Result<ClaudeStatus, ErrorPayload> {
+pub async fn claude_status(state: State<'_, Arc<Chats>>, refresh: Option<bool>) -> Result<ClaudeStatus, ErrorPayload> {
     let chats = chats(&state);
-    work(move || Ok(chats.claude_status())).await
+    work(move || {
+        Ok(if refresh == Some(true) {
+            chats.refresh_claude_status()
+        } else {
+            chats.claude_status()
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -971,6 +1116,7 @@ pub async fn claude_download(state: State<'_, Arc<Chats>>) -> Result<ClaudeStatu
             setup.downloading = false;
             setup.download_failed = !installed;
         }
+        chats.invalidate_claude_status();
         Ok(chats.claude_status())
     }).await
 }
@@ -1003,7 +1149,10 @@ pub async fn claude_sign_in<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<
                 });
             }
         }
-        let status = chats.claude_status();
+        let status = {
+            chats.invalidate_claude_status();
+            chats.claude_status()
+        };
         if result.is_ok() && status != ClaudeStatus::Ready && !cancel.cancelled() {
             return Err(error("claude_sign_in_failed", "Claude sign-in could not be confirmed"));
         }

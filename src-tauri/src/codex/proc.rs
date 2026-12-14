@@ -540,9 +540,6 @@ impl Proc {
     /// The pane checks in the background. An immediate Send shares the successful check but can still stop
     /// or time out independently. Codex caches a missing login until it restarts.
     pub(super) fn check_account_until(&self, until: impl Fn() -> Result<Instant, CodexError>) -> Result<(), CodexError> {
-        if self.folder.is_some() {
-            return Ok(()); // the folder startup already checked, including when it restarted for MCP
-        }
         let mut state = self.account.lock().unwrap();
         while *state == AccountState::Reading {
             let left = until()?.checked_duration_since(Instant::now()).ok_or(CodexError::Timeout)?;

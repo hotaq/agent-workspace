@@ -121,12 +121,16 @@ pub trait Engine: Send + Sync {
     fn owns(&self, id: &str, deadline: Instant) -> Result<bool, CodexError>;
     /// Whether the chat `id` is in `folder`'s list (archived or not)
     fn lists(&self, folder: &Path, id: &str, archived: bool, deadline: Instant) -> Result<bool, CodexError>;
+    /// Verifies account sign-in on the engine's process in advance so later checks/sends do not wait for it.
+    fn check_account(&self, _deadline: Instant) -> Result<(), CodexError> { Ok(()) }
 }
 
 /// One chat of an engine
 pub trait Session: Send + Sync {
     /// Verifies any account check deferred from session startup. Other providers finish their own login flow at open.
     fn check_account(&self, _deadline: Instant) -> Result<(), CodexError> { Ok(()) }
+    /// True once an account check confirmed the session's process is signed out.
+    fn signed_out(&self) -> bool { false }
     fn thread_id(&self) -> &str;
     fn turns(&self) -> &Arc<Turns>;
     /// True while a turn has begun and not ended

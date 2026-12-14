@@ -736,10 +736,12 @@ fn the_folder_process_gets_only_the_core_environment() {
 #[test]
 fn with_mcp_servers_it_starts_again_with_each_forced_to_prompt_and_their_variables() {
     let (root, fake) = (Root::new(), FolderFake::new("mcp"));
-    let _chat = new_chat(&root.workspace(&fake), &root).unwrap();
+    let chat = new_chat(&root.workspace(&fake), &root).unwrap();
     assert_eq!(fake.start_count(), 2);
-    // S10 PR 4: the sign-in is checked once (account/read took 1.4 s of each start on the real Codex)
-    assert_eq!((fake.requests("initialize").len(), fake.requests("account/read").len()), (2, 1));
+    // account/read (~1.4 s) is off the critical path at startup and runs once via check_account / before a turn
+    assert_eq!((fake.requests("initialize").len(), fake.requests("account/read").len()), (2, 0));
+    crate::engine::Session::check_account(&*chat.conversation, std::time::Instant::now() + SHORT).unwrap();
+    assert_eq!(fake.requests("account/read").len(), 1);
     assert!(fake.args().contains("mcp_servers.demo.default_tools_approval_mode=\"prompt\""));
     assert!(fake.args().contains("mcp_servers.demo.tools.echo.approval_mode=\"prompt\""), "the tool the user approved asks too");
     assert!(fake.env().contains(&"CARGO_MANIFEST_DIR".to_owned()), "the variable the server declares");

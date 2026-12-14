@@ -325,7 +325,8 @@ while True:
     if method == "initialize":
         reply(req, {"userAgent": "agent-workspace/0.169.0 (fake)", "codexHome": "/nonexistent", "platformFamily": "unix", "platformOs": "fake"})
     elif method == "account/read":
-        reply(req, {"account": {"type": "chatgpt"}, "requiresOpenaiAuth": True})
+        signed_out = mode == "signed_out" or (mode == "external_login" and not os.path.exists(os.path.join(out_dir, "login")))
+        reply(req, {"account": None if signed_out else {"type": "chatgpt", "email": None, "planType": "plus"}, "requiresOpenaiAuth": True})
     elif method == "config/read":
         reply(req, config(p.get("cwd", here)))
     elif method == "thread/start":

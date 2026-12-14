@@ -3149,3 +3149,38 @@ fn chat_code_reaches_the_vault_only_through_the_context_door() {
     let lib = std::fs::read_to_string(dir.join("lib.rs")).unwrap();
     assert!(!lib.contains("vault::") || !lib.contains("generate_handler") || !lib.split("generate_handler").nth(1).unwrap().contains("vault"));
 }
+
+#[test]
+fn prewarm_opens_codex_hub_and_checks_account_once_before_chat_new() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    chats.prewarm();
+    fake.wait_for_method("account/read");
+    let chat = t.new_chat();
+    t.call("chat_check_account", json!({ "chat": chat })).unwrap();
+    let methods = fake.methods();
+    assert_eq!(methods.iter().filter(|m| *m == "initialize").count(), 1);
+    assert_eq!(methods.iter().filter(|m| *m == "account/read").count(), 1);
+}
+
+#[test]
+fn folder_chat_checks_account_off_critical_path_and_retries_sign_in_preserving_chat_id() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let folder = crate::testkit::FolderFake::new("external_login");
+    let t = TestApp::folder(&hub.program(), &folder.program(), Duration::from_secs(5));
+    let dir = t.project();
+    let draft = t.call("chat_new", json!({ "folder": dir })).unwrap()["chat"].as_str().unwrap().to_owned();
+    assert_eq!(folder.requests("account/read").len(), 0, "Workspace::open skips account/read");
+    assert_eq!(t.call("chat_check_account", json!({ "chat": draft })).unwrap_err()["kind"], "not_signed_in");
+    assert_eq!(t.call("chat_send", json!({ "chat": draft, "text": "hello" })).unwrap_err()["kind"], "not_signed_in");
+    assert!(folder.requests("turn/start").is_empty());
+
+    std::fs::write(Path::new(&folder.program()).with_file_name("login"), "").unwrap();
+    let reopened = t.call("chat_open", json!({ "chat": draft, "retrySignIn": true })).unwrap();
+    assert_eq!(reopened["chat"], draft);
+    t.call("chat_check_account", json!({ "chat": draft })).unwrap();
+    let answer = t.call("chat_send", json!({ "chat": draft, "text": "say:ok" })).unwrap();
+    assert_eq!(answer["text"], "ok");
+    assert_eq!(folder.requests("initialize").len(), 2);
+}

@@ -208,7 +208,7 @@ pub async fn chat_open<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
     let chats = chats(&state);
     let since = chats.epoch();
     work(move || {
-        if chats.is_folder_chat(&chat) { return chats.open_folder(&chat, since, closed_emitter(&app)); }
+        if chats.is_folder_chat(&chat) { return chats.open_folder_with(&chat, since, retry_sign_in == Some(true), closed_emitter(&app)); }
         if retry_sign_in == Some(true) && !chats.is_claude_chat(&chat) {
             chats.retry_sign_in(since);
             // Codex never persisted an empty thread. Reuse the send path's stand-in and stable pane ID.

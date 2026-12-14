@@ -16,7 +16,7 @@ pub(super) struct Claude {
     /// A Claude turn ended because the sign-in is no longer good (revoked or expired). The CLI's own status only sees that
     /// the login file exists, so it still says "logged in"; this says otherwise until the next sign-in succeeds. It is
     /// kept in memory only: nothing in the account folder is read, changed or deleted, and a restart asks again
-    signed_out: std::sync::atomic::AtomicBool,
+    pub(super) signed_out: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     test_status: Mutex<Option<ClaudeStatus>>,
     #[cfg(test)]
@@ -156,6 +156,13 @@ impl Chats {
     /// A sign-in just finished well: the "signed out" mark of a failed turn is gone
     pub(super) fn claude_signed_in(&self) {
         self.claude.signed_out.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The login command ended: only a finished, not cancelled one is a new token; a failed or cancelled one keeps the mark
+    pub(super) fn claude_login_ended(&self, finished: bool, cancelled: bool) {
+        if finished && !cancelled {
+            self.claude_signed_in();
+        }
     }
 
     pub(super) fn claude_status(&self) -> ClaudeStatus {
@@ -987,9 +994,7 @@ pub async fn claude_sign_in<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<
             app.opener().open_url(url, None::<&str>).map_err(|_| ())
         });
         chats.claude.setup.lock().unwrap().signing_in = None;
-        if result.is_ok() && !cancel.cancelled() {
-            chats.claude_signed_in(); // a new sign-in is a new token
-        }
+        chats.claude_login_ended(result.is_ok(), cancel.cancelled()); // a new sign-in is a new token
         if let Err(reason) = &result {
             if !cancel.cancelled() {
                 return Err(match reason {

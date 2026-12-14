@@ -181,6 +181,9 @@ pub(super) enum Message {
     Usage(ContextUse),
     Result(String),
     Failure(&'static str),
+    /// An `api_retry` that says the sign-in is no good. Not the end of the turn's lines: the assistant and result lines
+    /// still follow, so a drain or an interrupt keeps reading to the result; a turn that is running ends as SIGNED_OUT
+    AuthRetry,
     Ignore,
 }
 
@@ -439,7 +442,7 @@ impl Decoder {
             return Err(CodexError::Protocol("Claude message before init"));
         }
         if kind == "system" && value.get("subtype").and_then(Value::as_str) == Some("api_retry") && auth_failed(&value) {
-            return Ok(Message::Failure(SIGNED_OUT)); // no use waiting for the retries: the sign-in is not good
+            return Ok(Message::AuthRetry); // no use waiting for the retries: the sign-in is not good
         }
         match kind {
             "stream_event" => {
@@ -516,10 +519,7 @@ impl Decoder {
                     .as_bool()
                     .ok_or(CodexError::Protocol("invalid Claude result"))?;
                 if is_error {
-                    if auth_failed(&value)
-                        || value["api_error_status"].as_u64() == Some(401)
-                        || value["result"].as_str().is_some_and(|t| t.starts_with("Failed to authenticate"))
-                    {
+                    if auth_failed(&value) || value["api_error_status"].as_u64() == Some(401) {
                         return Ok(Message::Failure(SIGNED_OUT));
                     }
                     let reason = match value.get("subtype").and_then(Value::as_str) {
@@ -747,14 +747,15 @@ mod tests {
 
     #[test]
     fn a_revoked_sign_in_is_a_failure_with_its_own_reason_at_each_of_the_three_places_the_cli_reports_it() {
-        for line in REVOKED {
+        // the retries are not the end of the turn's lines (the assistant and result lines still come): their own message
+        for (i, line) in REVOKED.into_iter().enumerate() {
             let mut d = decoder();
             d.read(&init()).unwrap();
-            assert_eq!(d.read(line).unwrap(), Message::Failure(SIGNED_OUT), "{line}");
+            let want = if i < 2 { Message::AuthRetry } else { Message::Failure(SIGNED_OUT) };
+            assert_eq!(d.read(line).unwrap(), want, "{line}");
         }
-        // a result with only the CLI's words, or only the 401, is the same
+        // a result with only the 401, or only the error field, is the same
         for line in [
-            r#"{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: x"}"#,
             r#"{"type":"result","subtype":"success","is_error":true,"result":"x","api_error_status":401}"#,
             r#"{"type":"result","subtype":"success","is_error":true,"result":"x","error":"authentication_failed"}"#,
         ] {
@@ -779,6 +780,8 @@ mod tests {
         for line in [
             r#"{"type":"result","subtype":"success","is_error":true,"result":"Please log in with your authentication details","api_error_status":500}"#,
             r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#,
+            // the CLI's words alone (no 401, no error field) are text, not a sign: they could be quoted by anyone
+            r#"{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: x"}"#,
         ] {
             let mut d = decoder();
             d.read(&init()).unwrap();

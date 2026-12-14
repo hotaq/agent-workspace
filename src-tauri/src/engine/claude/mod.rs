@@ -1323,6 +1323,20 @@ mod tests {
     }
 
     #[test]
+    fn an_auth_retry_of_the_old_turn_does_not_end_the_drain_before_its_result() {
+        // the retry line comes between the ack and the old result: the next prompt must still be answered by its own reply
+        let (session, result) = stop_after_text("interrupt-auth-retry");
+        assert_eq!(result.unwrap_err(), CodexError::Stopped);
+        assert_eq!(
+            session
+                .send_turn_dyn(2, "again", Duration::from_secs(8), &mut |_| {})
+                .unwrap(),
+            ["hello-2"]
+        );
+        session.close();
+    }
+
+    #[test]
     fn draining_rejects_an_unbounded_event_flood() {
         let (session, result) = stop_after_text("interrupt-flood");
         assert_eq!(result.unwrap_err(), CodexError::Stopped);

@@ -108,6 +108,10 @@ for turn, _ in enumerate(sys.stdin, start=1):
             emit({"type": "control_response", "response": {"request_id": request_id, "subtype": subtype}})
             if mode == "interrupt-delayed-result":
                 time.sleep(5.3)
+            if mode == "interrupt-auth-retry":
+                # the old turn was hit by a revoked sign-in: its retry line comes after the ack and before its result
+                emit({"type": "system", "subtype": "api_retry", "attempt": 1, "error_status": 401, "error": "authentication_failed"})
+                time.sleep(0.5)
             if mode == "interrupt-flood":
                 for _ in range(4097):
                     emit({"type": "stream_event", "event": {"type": "message_delta"}})

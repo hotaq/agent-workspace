@@ -2690,3 +2690,19 @@ fn a_failed_claude_turn_that_is_not_about_the_sign_in_keeps_the_status_and_the_g
     assert_eq!(chats.claude_status(), ClaudeStatus::Ready);
     chats.close();
 }
+
+#[test]
+fn a_failed_or_cancelled_sign_in_keeps_the_signed_out_mark_and_only_a_finished_one_clears_it() {
+    let data = new_data_dir("signed-out-login");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("unused", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    chats.claude.signed_out.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(chats.claude_status(), ClaudeStatus::SignedOut);
+    for (finished, cancelled) in [(false, false), (false, true), (true, true)] {
+        chats.claude_login_ended(finished, cancelled);
+        assert_eq!(chats.claude_status(), ClaudeStatus::SignedOut, "finished={finished} cancelled={cancelled}");
+    }
+    chats.claude_login_ended(true, false);
+    assert_eq!(chats.claude_status(), ClaudeStatus::Ready);
+}

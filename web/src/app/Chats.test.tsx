@@ -223,6 +223,116 @@ describe("the list", () => {
     expect(row?.getAttribute("aria-current")).toBe("true");
   });
 
+  test.each(["claude first", "codex first"] as const)(
+    "unlocks the model picker while an empty Codex chat is starting (%s) and releases the abandoned Codex chat",
+    async (order) => {
+      const hub = fakeHub();
+      const host = await mountShell(hub, MAX_PANES, true);
+      const { $, boxOf } = dom(host);
+      await hub.resolve("chat_list");
+      await hub.resolve("chat_folders", undefined, NO_FOLDERS);
+      expect(hub.pending.filter((p) => p.cmd === "chat_new")).toHaveLength(1);
+
+      // Picker is already openable while Codex chat_new is still pending
+      await click($(".pick-in[aria-haspopup=menu]"));
+      await hub.resolve("claude_status", undefined, "ready");
+      await click($('[role="tab"][data-provider="claude"]'));
+      await click([...host.querySelectorAll('[role="menuitemradio"]')].find((item) => item.textContent?.includes("Haiku")) ?? null);
+      expect(hub.pending.filter((p) => p.cmd === "chat_new")).toHaveLength(2);
+
+      const settleNew = async (claude: boolean, value: unknown) => {
+        const idx = hub.pending.findIndex((p) => p.cmd === "chat_new" && (p.args.engine === "claude") === claude);
+        expect(idx).toBeGreaterThanOrEqual(0);
+        const [call] = hub.pending.splice(idx, 1);
+        await act(async () => call!.resolve(value));
+      };
+      if (order === "claude first") {
+        await settleNew(true, { chat: "claude-1" });
+        expect(boxOf().placeholder).toBe("Ask Claude");
+        await settleNew(false, { chat: "codex-1" });
+      } else {
+        await settleNew(false, { chat: "codex-1" });
+        await settleNew(true, { chat: "claude-1" });
+      }
+
+      expect(boxOf().placeholder).toBe("Ask Claude");
+      expect($("header .status")!.textContent).toContain("Claude · Ready");
+      expect(hub.count("chat_check_account")).toBe(0);
+      expect(hub.calls.filter(([cmd, args]) => cmd === "chat_release" && args?.chat === "codex-1")).toHaveLength(1);
+    },
+  );
+
+  test("leaving a starting pane while both Codex and Claude chat_new are in flight releases both chats", async () => {
+    const hub = fakeHub();
+    const host = await mountShell(hub, MAX_PANES, true);
+    const { $, rowOf } = dom(host);
+    await hub.resolve("chat_list", undefined, { chats: [row("a")], next: null });
+    await hub.resolve("chat_folders", undefined, NO_FOLDERS);
+    await click($(".pick-in[aria-haspopup=menu]"));
+    await hub.resolve("claude_status", undefined, "ready");
+    await click($('[role="tab"][data-provider="claude"]'));
+    await click([...host.querySelectorAll('[role="menuitemradio"]')].find((item) => item.textContent?.includes("Haiku")) ?? null);
+
+    await click(rowOf("a"));
+    await hub.resolve("chat_open", "a");
+    await hub.resolve("chat_new", undefined, { chat: "codex-1" });
+    await hub.resolve("chat_new", undefined, { chat: "claude-1" });
+    expect(hub.calls.filter(([cmd, args]) => cmd === "chat_release" && args?.chat === "codex-1")).toHaveLength(1);
+    expect(hub.calls.filter(([cmd, args]) => cmd === "chat_release" && args?.chat === "claude-1")).toHaveLength(1);
+  });
+
+  test("if picking Claude while starting fails, the cancelled Codex start is released and a fresh Codex chat starts", async () => {
+    const hub = fakeHub();
+    const host = await mountShell(hub, MAX_PANES, true);
+    const { $, boxOf } = dom(host);
+    await hub.resolve("chat_list");
+    await hub.resolve("chat_folders", undefined, NO_FOLDERS);
+    await click($(".pick-in[aria-haspopup=menu]"));
+    await hub.resolve("claude_status", undefined, "ready");
+    await click($('[role="tab"][data-provider="claude"]'));
+    await click([...host.querySelectorAll('[role="menuitemradio"]')].find((item) => item.textContent?.includes("Haiku")) ?? null);
+
+    const claudeIdx = hub.pending.findIndex((p) => p.cmd === "chat_new" && p.args.engine === "claude");
+    const [claudeCall] = hub.pending.splice(claudeIdx, 1);
+    await act(async () => claudeCall!.reject({ kind: "claude_max_chats", message: "full" }));
+    expect($(".blank")?.textContent).toContain(T.claude.closed.full.title);
+
+    // Original cancelled Codex chat resolves late and is released; the recovery chat_new stays live
+    const codexIdx = hub.pending.findIndex((p) => p.cmd === "chat_new");
+    const [codexCall] = hub.pending.splice(codexIdx, 1);
+    await act(async () => codexCall!.resolve({ chat: "codex-old" }));
+    expect(hub.calls.filter(([cmd, args]) => cmd === "chat_release" && args?.chat === "codex-old")).toHaveLength(1);
+
+    await hub.resolve("chat_new", undefined, { chat: "codex-fresh" });
+    expect(boxOf().placeholder).toBe("Ask Codex");
+    expect(hub.has("chat_check_account", "codex-fresh")).toBe(true);
+  });
+
+  test("a superseded Codex chat_new rejecting after switching to Claude shows no error (Tester gap W4)", async () => {
+    const hub = fakeHub();
+    const host = await mountShell(hub, MAX_PANES, true);
+    const { $, boxOf } = dom(host);
+    await hub.resolve("chat_list");
+    await hub.resolve("chat_folders", undefined, NO_FOLDERS);
+
+    await click($(".pick-in[aria-haspopup=menu]"));
+    await hub.resolve("claude_status", undefined, "ready");
+    await click($('[role="tab"][data-provider="claude"]'));
+    await click([...host.querySelectorAll('[role="menuitemradio"]')].find((item) => item.textContent?.includes("Haiku")) ?? null);
+
+    const claudeIdx = hub.pending.findIndex((p) => p.cmd === "chat_new" && p.args.engine === "claude");
+    const [claudeCall] = hub.pending.splice(claudeIdx, 1);
+    await act(async () => claudeCall!.resolve({ chat: "claude-1" }));
+
+    const codexIdx = hub.pending.findIndex((p) => p.cmd === "chat_new");
+    const [codexCall] = hub.pending.splice(codexIdx, 1);
+    await act(async () => codexCall!.reject({ kind: "not_signed_in" }));
+
+    expect(host.querySelector(".err")).toBeNull();
+    expect($("header .status")!.textContent).toContain("Claude · Ready");
+    expect(boxOf().placeholder).toBe("Ask Claude");
+  });
+
   test("launch: the list and a new empty chat; nothing is resumed; the new chat is the ✎ row, current", async () => {
     const hub = fakeHub();
     const host = await mountShell(hub);

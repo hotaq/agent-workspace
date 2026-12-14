@@ -87,13 +87,20 @@ type Ending = { kind: "done" | "error"; seq: number };
 export function scopedApi(api: Api, pane: { chat: string | null; folder?: string | null }, made: (chat: string, old?: string | null, claude?: boolean) => void): Api {
   /** S10 `pane.folder`: unset: the last folder (Rust picks it, if it still passes); null: text only; else that folder */
   const newArgs = () => (pane.folder === undefined ? { last: true } : pane.folder === null ? undefined : { folder: pane.folder });
+  /** Superseded initial `chat_new` resolves through `chat_release` instead of overwriting a concurrent provider switch. */
+  let startGen = 0;
   return {
     invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
       if (cmd === "chat_close") return Promise.resolve(undefined as T);
       if (cmd === "chat_start") {
         const retry = args?.retrySignIn === true ? { retrySignIn: true } : undefined;
         if (pane.chat !== null) return api.invoke<T>("chat_open", { chat: pane.chat, ...retry });
+        const mine = ++startGen;
         return api.invoke<{ chat: string; folder?: string }>("chat_new", retry ? { ...newArgs(), ...retry } : newArgs()).then((r) => {
+          if (mine !== startGen) {
+            api.invoke("chat_release", { chat: r.chat }).catch(() => {});
+            return undefined as T;
+          }
           pane.chat = r.chat;
           made(r.chat);
           return { chat: r.chat, loaded: false, turns: [], lastTurn: 0, folder: r.folder } as T;
@@ -104,6 +111,7 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
         // `swap`: an empty Claude chat takes another Claude model: Rust makes the new chat and lets the empty one go in
         // this call (`replace`), as for Codex; `made` then lets the pane's old key go
         // S17: `folder`: the new chat works in that folder (Rust checks it; an empty chat that holds it goes in the same call)
+        ++startGen;
         const folder = typeof args?.folder === "string" ? args.folder : null;
         const swap = (args?.swap === true || folder !== null) && pane.chat !== null ? { replace: pane.chat } : undefined;
         return api.invoke<{ chat: string; folder?: string }>("chat_new", { engine: "claude", model: args?.model, ...(folder !== null ? { folder } : {}), ...swap }).then((r) => {
@@ -117,6 +125,7 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
       if (cmd === "chat_new_codex") {
         // S16: an empty Claude chat goes back to Codex: Rust makes a text Codex chat and lets the empty Claude one go in
         // the same call (`replace`), so a failure leaves the Claude chat as it was; `made` then lets the pane's old key go
+        ++startGen;
         const old = pane.chat;
         return api.invoke<{ chat: string }>("chat_new", { replace: old }).then((r) => {
           pane.chat = r.chat;
@@ -129,6 +138,7 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
         // S10: a new chat with no message yet moves to another folder (or none): the new chat is made first (Rust
         // checks the folder), then `made` lets the old one go, so a refused folder leaves the chat as it was. `made`
         // lets it go, not this, as the pane may have been unloaded or dropped meanwhile (Tester, #76 round 1)
+        ++startGen;
         const want = typeof args?.folder === "string" ? args.folder : null;
         if (typeof args?.model === "string") {
           // S17: a Claude chat moves to a folder (or none): Rust makes the Claude chat and lets the empty one go in one call

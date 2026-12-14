@@ -262,6 +262,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const nextId = useRef(0);
   const stopping = useRef(false);
   const starting = useRef(false);
+  const startSeq = useRef(0);
   const closing = useRef(false);
   /** The pane went away (unmounted): a folder dialog that comes back after it changes nothing (S10 PR 4) */
   const unmounted = useRef(false);
@@ -419,6 +420,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const start = () => {
     if (starting.current) return;
     starting.current = true;
+    const mine = ++startSeq.current;
     ++accountCheck.current;
     const retrySignIn = phaseRef.current === "start_error" && startKind === "not_signed_in";
     setPhase("starting");
@@ -426,6 +428,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     setNow(Date.now());
     api.invoke<Opened | null>("chat_start", retrySignIn ? { retrySignIn: true } : undefined).then(
       (opened) => {
+        if (mine !== startSeq.current || unmounted.current) return;
         const earlier = Array.isArray(opened?.earlier) ? opened!.earlier : [];
         if (opened && Array.isArray(opened.turns) && opened.turns.length + earlier.length > 0) {
           // S18 L4: a chat that moved shows its earlier talk first, each turn marked with the engine that answered it
@@ -451,10 +454,13 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         if (again !== null) send(again, false, true);
       },
       (e: ErrorPayload) => {
+        if (mine !== startSeq.current || unmounted.current) return;
         resendAfterStart.current = null;
         showStartError(e);
       },
-    ).finally(() => (starting.current = false));
+    ).finally(() => {
+      if (mine === startSeq.current) starting.current = false;
+    });
   };
 
   const finish = (id: number, you: string, outcome: { parts: string[] } | { error: ErrorPayload }, turn: number | undefined) => {
@@ -1194,7 +1200,14 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const chooseClaude = async (id: string, name: string) => {
     const swap = claude;
     if (swap && (name === claudeModel || openingRef.current !== undefined || phaseRef.current !== "ready")) return;
-    if (refoldingRef.current || currentRef.current !== null || starting.current || turns.length) return;
+    if (refoldingRef.current || currentRef.current !== null || pendingRef.current !== null || turnsRef.current.length > 0) return;
+    if (!swap && openingRef.current !== undefined) return;
+    const cancelledStart = !swap && starting.current;
+    if (cancelledStart) {
+      ++startSeq.current;
+      starting.current = false;
+      resendAfterStart.current = null;
+    }
     refoldingRef.current = true;
     setRefolding(true);
     hooksRef.current?.onClaudeSetup?.(true);
@@ -1216,6 +1229,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       else if (swap) setBackError(errorCopy(kind ?? "internal").title); // the "full" card says "send again", which is not this
       else if (kind === "claude_max_chats") setClaudeStartError("full");
       else setClaudeStartError("failed");
+      if (cancelledStart && !unmounted.current && !closing.current) start();
     } finally {
       refoldingRef.current = false;
       setRefolding(false);
@@ -1322,6 +1336,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     claude,
     claudeModel,
     phase,
+    pending: pending !== null,
     claudeStatus,
     refolding,
     switchInfo,

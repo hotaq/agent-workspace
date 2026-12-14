@@ -1245,6 +1245,8 @@ struct FolderSetup {
     spawns: Arc<AtomicUsize>,
     /// A process start waits for this lock (a test holds it to keep a start in progress)
     hold: Arc<std::sync::Mutex<()>>,
+    /// Extra environment for the next fake CLI to start (to make its init something the app does not accept)
+    init_env: Arc<std::sync::Mutex<Vec<(&'static str, &'static str)>>>,
     _codex: HubFake,
     folder_fake: crate::testkit::FolderFake,
 }
@@ -1270,12 +1272,14 @@ impl FolderSetup {
         let chats = Arc::new(chats);
         let spawns = Arc::new(AtomicUsize::new(0));
         let hold = Arc::new(std::sync::Mutex::new(()));
+        let init_env: Arc<std::sync::Mutex<Vec<(&'static str, &'static str)>>> = Arc::default();
         let spawner: TestSpawnFn = {
-            let (folder, log, spawns, hold) = (folder.clone(), log.clone(), Arc::clone(&spawns), Arc::clone(&hold));
+            let (folder, log, spawns, hold, init_env) = (folder.clone(), log.clone(), Arc::clone(&spawns), Arc::clone(&hold), Arc::clone(&init_env));
             Arc::new(move |_data, _account, model, id, _resume| {
                 spawns.fetch_add(1, Ordering::SeqCst);
                 drop(hold.lock().unwrap());
                 let child = Command::new("/usr/bin/python3")
+                    .envs(init_env.lock().unwrap().iter().copied())
                     .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-folder.py"))
                     .env("FAKE_CWD", &folder)
                     .env("FAKE_SESSION_ID", id)
@@ -1292,7 +1296,7 @@ impl FolderSetup {
             })
         };
         chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), spawner);
-        Self { data, _clean: clean, chats, folder, log, spawns, hold, _codex: hub, folder_fake }
+        Self { data, _clean: clean, chats, folder, log, spawns, hold, init_env, _codex: hub, folder_fake }
     }
 
     fn new_chat(&self) -> Result<NewChat, ErrorPayload> {
@@ -1495,8 +1499,29 @@ fn a_claude_folder_chat_is_refused_when_the_folder_changes_before_a_send() {
     std::fs::remove_dir_all(&t.folder).unwrap();
     std::os::unix::fs::symlink(&other, &t.folder).unwrap();
     let error = send_claude_sync(&t.chats, &made.chat, "hello").unwrap_err();
-    assert_eq!(error.kind, "folder_refused");
+    // Claude never got the message: the screen says it did not start, not that an answer failed
+    assert_eq!(error.kind, "claude_start_failed");
     assert!(t.chats.index.get(&made.chat).unwrap().is_none(), "nothing is recorded for a chat that was refused");
+}
+
+#[test]
+fn a_claude_folder_chat_whose_cli_dies_before_its_init_says_it_did_not_start() {
+    let t = FolderSetup::new("dies-before-init", serde_json::json!([]));
+    // the CLI exits before it answers the app's initialize request: the message is never written to it
+    *t.init_env.lock().unwrap() = vec![("FAKE_DIE", "1")];
+    let made = t.new_chat().unwrap();
+    let error = send_claude_sync(&t.chats, &made.chat, "hello").unwrap_err();
+    assert_eq!(error.kind, "claude_start_failed");
+    assert!(t.chats.index.get(&made.chat).unwrap().is_none(), "the message never got in, so nothing is recorded");
+}
+
+#[test]
+fn a_claude_folder_chat_whose_init_gate_refuses_is_still_the_chat_that_cannot_go_on() {
+    let t = FolderSetup::new("init-gate", serde_json::json!([]));
+    // an init that is not the read-only one (the engine's gate) comes after the prompt is written: the closed card, as before
+    *t.init_env.lock().unwrap() = vec![("FAKE_PERMISSION_MODE", "bypassPermissions")];
+    let made = t.new_chat().unwrap();
+    assert_eq!(send_claude_sync(&t.chats, &made.chat, "hello").unwrap_err().kind, "unsafe");
 }
 
 

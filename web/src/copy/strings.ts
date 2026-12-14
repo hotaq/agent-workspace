@@ -434,6 +434,8 @@ export const T = {
     boxLabel: "Message Claude",
     placeholder: "Ask Claude",
     answerFailed: { title: "Claude couldn’t answer", body: "Send again to try once more." },
+    // a send that failed before Claude got the message (it did not start): not an answer that failed (UX/UI)
+    startFailedCard: { title: "Claude couldn’t start", body: "Claude didn’t get your message. Send again, or start a new chat if this keeps happening." },
     /** The Claude group's one state row in the model picker (§1) */
     row: {
       out: { title: "Sign in to use Claude…", note: "Uses your own Claude account" },

@@ -2676,6 +2676,32 @@ fn a_claude_turn_that_finds_the_sign_in_revoked_ends_as_claude_signed_out_the_st
 }
 
 #[test]
+fn a_chat_whose_first_turn_found_the_sign_in_revoked_starts_over_under_its_id_after_the_sign_in_instead_of_resuming_a_session_the_cli_never_saved() {
+    // the owner's second failure (2026-12-14): the first turn ended signed out and left no file of the CLI's, but the chat was
+    // already in the app's record, so the send after the sign-in went out with `--resume` and the CLI answered "No conversation found"
+    let data = new_data_dir("first-turn-signed-out");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("unused", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let auth = data.join("revoked");
+    *log.auth_file.lock().unwrap() = Some(auth.clone());
+    std::fs::write(&auth, "").unwrap();
+    let chat = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    assert_eq!(send_claude_sync(&chats, &chat, "first").unwrap_err().kind, "claude_signed_out");
+    let id = log.last().unwrap().0;
+    assert!(!storage::test_session_path(&data, "default", &id).exists(), "the CLI saved nothing of a turn that never got in");
+    std::fs::remove_file(&auth).unwrap();
+    chats.claude_signed_in();
+    // the same id, no `--resume`: the CLI has no such session
+    let spawns = log.count();
+    assert_eq!(send_claude_sync(&chats, &chat, "again").unwrap().text, "new:again");
+    assert_eq!(log.count(), spawns + 1, "the failed turn left no process, so the send starts one");
+    assert_eq!(log.last().map(|(i, _, resume)| (i, resume)), Some((id, false)));
+    chats.close();
+}
+
+#[test]
 fn a_failed_claude_turn_that_is_not_about_the_sign_in_keeps_the_status_and_the_general_error() {
     let data = new_data_dir("not-signed-out");
     let _clean = DirCleanup(data.clone());

@@ -205,6 +205,20 @@ fn open_session_file(proj_dir: &File, id: &str) -> Result<File, CodexError> {
     Ok(file)
 }
 
+/// Whether the CLI has saved this session: its `<id>.jsonl` is in the chat's own project folder (`folder`: a folder chat's
+/// real folder, none for a text chat). Opened without following links, like every other read here. A chat whose first turn
+/// never reached the CLI's record (it failed on sign-in, or was stopped first) has no file, and `--resume` of it fails.
+pub(crate) fn session_saved(data: &Path, account: &str, folder: Option<&Path>, id: &str) -> Result<bool, CodexError> {
+    let Some(proj_dir) = open_project_dir_for(data, account, folder)? else {
+        return Ok(false);
+    };
+    match open_session_file(&proj_dir, id) {
+        Ok(_) => Ok(true),
+        Err(CodexError::Missing) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Reads summary metadata (`ChatInfo`) from a session file inside an already-opened project dir.
 pub(crate) fn read_summary_in(proj_dir: &File, id: &str) -> Result<ChatInfo, CodexError> {
     let file = open_session_file(proj_dir, id)?;
@@ -674,6 +688,35 @@ pub(crate) fn test_session_path(data: &Path, account: &str, id: &str) -> PathBuf
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn a_session_is_saved_only_when_its_own_file_is_in_the_chats_folder() {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let data = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("aw-session-saved-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        // no account folder at all, then the folder without the file: not saved
+        assert!(!session_saved(&data, "default", None, id).unwrap());
+        let path = test_session_path(&data, "default", id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::set_permissions(path.parent().unwrap(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!session_saved(&data, "default", None, id).unwrap());
+        // another session's file does not count
+        let other = path.with_file_name("11111111-89ab-cdef-0123-456789abcdef.jsonl");
+        std::fs::write(&other, "{}\n").unwrap();
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(!session_saved(&data, "default", None, id).unwrap());
+        std::fs::write(&path, "{}\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(session_saved(&data, "default", None, id).unwrap());
+        // a link in place of the file is refused, never followed
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        assert!(session_saved(&data, "default", None, id).is_err());
+        assert!(session_saved(&data, "default", None, "not-an-id").is_err());
+        let _ = std::fs::remove_dir_all(&data);
+    }
 
     #[test]
     fn only_the_block_the_app_added_is_cut_from_what_the_owner_sees() {

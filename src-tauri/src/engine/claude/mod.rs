@@ -559,7 +559,10 @@ impl ClaudeSession {
                 slot.is_none()
             };
             if need_spawn {
-                let resume = self.saved.load(Ordering::SeqCst);
+                // `saved` says the chat is in the app's record; `--resume` also needs the CLI's own file for the session.
+                // A first turn that left none (signed out, stopped first) starts again under the same id.
+                let resume = self.saved.load(Ordering::SeqCst)
+                    && storage::session_saved(&self.data, &self.account, self.folder.as_deref(), &self.id)?;
                 before_spawn(resume)?;
                 if self.closed.load(Ordering::SeqCst) {
                     return Err(CodexError::Closed);
@@ -1176,6 +1179,28 @@ mod tests {
         })
     }
 
+    /// A saved session of its own data folder, with the CLI's file of it if `file`: what the choice of `--resume` looks at
+    fn saved_fake_session(mode: &'static str, idle: Duration, file: bool) -> (Arc<ClaudeSession>, PathBuf) {
+        use std::sync::atomic::AtomicUsize;
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let data = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("aw-saved-session-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::set_permissions(&data, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let id = "01234567-89ab-cdef-0123-456789abcdef".to_owned();
+        let path = storage::test_session_path(&data, "test", &id);
+        if file {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::set_permissions(path.parent().unwrap(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+            std::fs::write(&path, "{}\n").unwrap();
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        }
+        let pool = Pool::with_spawner(idle, fake_spawner(mode));
+        let session = ClaudeSession::create(data.clone(), "test".into(), id, "model-a".into(), Arc::default(), Arc::clone(&pool), false, None);
+        pool.register(&session);
+        session.spawn_now(false).unwrap();
+        (session, data)
+    }
+
     fn fake_session(mode: &'static str, idle: Duration) -> Arc<ClaudeSession> {
         let pool = Pool::with_spawner(idle, fake_spawner(mode));
         let id = "01234567-89ab-cdef-0123-456789abcdef".to_owned();
@@ -1196,7 +1221,7 @@ mod tests {
 
     #[test]
     fn session_stops_process_on_idle_and_resumes_on_next_send() {
-        let session = fake_session("repeat-ok", Duration::from_millis(250));
+        let (session, data) = saved_fake_session("repeat-ok", Duration::from_millis(250), true);
         session.mark_saved();
         let turn1 = session.turns.begin(1, Duration::from_secs(2)).unwrap();
         assert_eq!(
@@ -1232,6 +1257,38 @@ mod tests {
         drop(turn2);
         assert!(resumed, "idle-closed session must resume with --resume");
         session.close();
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// The owner's second failure (2026-12-14): a saved chat whose session the CLI never wrote cannot be resumed, so the
+    /// process starts under the same id (`--session-id`); with the file there it resumes. Whatever the `saved` mark says.
+    #[test]
+    fn a_saved_session_resumes_only_when_the_cli_has_its_file_and_starts_under_its_id_when_it_has_none() {
+        for (file, expect) in [(false, false), (true, true)] {
+            let (session, data) = saved_fake_session("repeat-ok", Duration::from_millis(250), file);
+            session.mark_saved();
+            session.stop_process(); // no live process: the next send must start one
+            session.live.lock().unwrap().take();
+            let turn = session.turns.begin(1, Duration::from_secs(2)).unwrap();
+            let mut resumed = None;
+            session
+                .run_with_hooks(&turn, "go", |is_resume| { resumed = Some(is_resume); Ok(()) }, |_| Ok(()), &mut |_| {})
+                .unwrap();
+            drop(turn);
+            assert_eq!(resumed, Some(expect), "file present: {file}");
+            // a chat that is not saved never resumes, file or not
+            session.close();
+            let _ = std::fs::remove_dir_all(data);
+        }
+        let (session, data) = saved_fake_session("repeat-ok", Duration::from_secs(10), true);
+        session.live.lock().unwrap().take();
+        let turn = session.turns.begin(1, Duration::from_secs(2)).unwrap();
+        let mut resumed = None;
+        session.run_with_hooks(&turn, "go", |is_resume| { resumed = Some(is_resume); Ok(()) }, |_| Ok(()), &mut |_| {}).unwrap();
+        assert_eq!(resumed, Some(false), "not saved: a new session");
+        drop(turn);
+        session.close();
+        let _ = std::fs::remove_dir_all(data);
     }
 
     #[test]

@@ -1027,6 +1027,66 @@ fn a_folder_chat_starts_with_the_same_flags_and_clean_env_whatever_the_folder_ho
     assert!(names.iter().any(|n| n == "CLAUDE_CONFIG_DIR"));
 }
 
+/// The CLI keeps its own temp files (an inline `--settings` among them) under `$CLAUDE_CODE_TMPDIR/claude-<uid>`,
+/// else under `/tmp/claude-<uid>`, which the folder profile does not let it read or write: it died at its start with
+/// "EPERM: mkdir '/tmp/claude-501'" (the owner's first Claude folder chat). The app points it at the account's temp
+/// dir, which the profile does allow; `/tmp` itself stays refused.
+#[cfg(target_os = "macos")]
+fn spawn_tmpdir_probe(dir: &TestDir, folder: Option<&std::path::Path>, account: &str) -> (i32, String) {
+    let fake = fake_binary(
+        dir,
+        r#"
+        extern int mkdir(const char *, unsigned short);
+        extern int rmdir(const char *);
+        const char *t = getenv("CLAUDE_CODE_TMPDIR");
+        const char *cfg = getenv("CLAUDE_CONFIG_DIR");
+        if (!t || !cfg) return 2;
+        char p[4096];
+        snprintf(p, sizeof(p), "%s/claude-501", t);
+        if (mkdir(p, 0700) != 0) return 3;
+        snprintf(p, sizeof(p), "%s/claude-501/settings.json", t);
+        FILE *f = fopen(p, "w");
+        if (!f) return 4;
+        fputs("{}", f);
+        fclose(f);
+        snprintf(p, sizeof(p), "%s/tmpdir", cfg);
+        FILE *r = fopen(p, "w");
+        if (!r) return 5;
+        fputs(t, r);
+        fclose(r);
+        if (mkdir("/tmp/aw-probe-dir", 0700) == 0) { rmdir("/tmp/aw-probe-dir"); return 9; }
+        return 0;
+        "#,
+    );
+    let expected = sha(&fake);
+    install_bytes(&dir.0, &fake, &expected).unwrap();
+    let id = "01234567-89ab-cdef-0123-456789abcdef";
+    let mut rt = match folder {
+        Some(folder) => spawn_test_folder(&dir.0, account, "claude-haiku-5-5", id, false, folder, &expected).unwrap(),
+        None => spawn_test_text(&dir.0, account, "claude-haiku-5-5", id, false, &expected).unwrap(),
+    };
+    let code = rt.take_child().unwrap().wait().unwrap().code().unwrap_or(-1);
+    let account_dir = dir.0.join("accounts").join(account);
+    (code, std::fs::read_to_string(account_dir.join("tmpdir")).unwrap_or_default())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_chat_process_gets_its_temp_files_in_the_accounts_temp_dir_and_not_in_tmp() {
+    let work = TestDir::new();
+    let folder = fs::canonicalize(&work.0).unwrap().join("proj");
+    fs::create_dir_all(&folder).unwrap();
+    for (name, folder) in [("folder", Some(folder.as_path())), ("text", None)] {
+        let dir = TestDir::new();
+        let (code, tmpdir) = spawn_tmpdir_probe(&dir, folder, "probe");
+        assert_eq!(code, 0, "{name} chat: its temp dir must be writable and /tmp must stay refused");
+        let account = fs::canonicalize(dir.0.join("accounts").join("probe")).unwrap();
+        // the process's temp dir is gone with its handle: its parent is the account
+        let parent = fs::canonicalize(Path::new(&tmpdir).parent().unwrap()).unwrap();
+        assert_eq!(parent, account, "{name} chat: {tmpdir:?} is not directly under the account");
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn a_folder_chat_does_not_start_when_the_folder_or_the_profile_is_refused() {

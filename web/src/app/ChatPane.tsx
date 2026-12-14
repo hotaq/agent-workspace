@@ -528,12 +528,12 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         return;
       }
       // Claude had the message (it is in the saved chat). A failure after Stop: Claude was too slow, so Thoth closed it.
-      // Any other error is Claude's too, never shown in Codex's words
+      // Any other error is Claude's too, never shown in Codex's words. `claude_start_failed`: Claude never got the message (it did not start)
       if (claude && !["stopped", "not_sent", "busy", "text_too_long"].includes(kind)) {
         const over = CLAUDE_OVER.includes(kind);
         if (over) setClaudeClosed(true);
         hooksRef.current?.onSaved?.();
-        update((t) => ({ ...t, state: "error", kind: over ? "context_lost" : stopAsked ? "claude_stop_failed" : "claude_answer_failed", used: false }));
+        update((t) => ({ ...t, state: "error", kind: over ? "context_lost" : stopAsked ? "claude_stop_failed" : kind === "claude_start_failed" ? "claude_start_failed" : "claude_answer_failed", used: false }));
         setPhase("ready");
         return;
       }

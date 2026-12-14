@@ -110,6 +110,7 @@ export function errorCopy(kind: string, opening = false, why?: string, path?: st
   if (opening) return { title: E.openTitle, body: OPEN_AGAIN, action: "start", label: E.retry };
   if (kind === "context_lost") return { ...T.claude.closed.lost, action: "none" };
   if (kind === "claude_stop_failed") return { ...T.claude.closed.stopfail, action: "none" };
+  if (kind === "claude_start_failed") return { ...T.claude.startFailedCard, action: "resend", label: E.resend };
   if (kind === "claude_answer_failed") return { ...T.claude.answerFailed, action: "resend", label: E.resend };
   if (kind === "closed") return COPY.process_died;
   return Object.hasOwn(COPY, kind) ? COPY[kind] : OTHER;

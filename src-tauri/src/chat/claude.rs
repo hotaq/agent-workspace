@@ -870,6 +870,8 @@ impl Chats {
         if is_slash_command(text) {
             return Err(ErrorPayload::from(&CodexError::Unsupported).in_turn(turn).in_chat(chat));
         }
+        // whether the CLI got the message (set once Claude's init passed and right before the prompt is written)
+        let handed_over = std::cell::Cell::new(false);
         let outcome = (|| {
             if self.epoch() != since {
                 return Err(CodexError::Closed);
@@ -926,7 +928,10 @@ impl Chats {
                     entry.turn.mark_saved();
                     session.mark_saved();
                 }
-                self.index.remember_notes(chat, ids)
+                self.index.remember_notes(chat, ids)?;
+                // past this point the CLI has the message: a later failure is an answer that failed, not a start
+                handed_over.set(true);
+                Ok(())
             };
             let cards = entry.approvals().zip(self.workspace.as_ref());
             let none = HashMap::new();
@@ -975,8 +980,13 @@ impl Chats {
                     | CodexError::Missing
                     | CodexError::Unsafe(_)
                     | CodexError::IndexFull
-                    | CodexError::UnsafeFolder(_)
-                    | CodexError::FolderRefused(_) => ErrorPayload::from(&e),
+                    | CodexError::UnsafeFolder(_) => ErrorPayload::from(&e),
+                    // Claude did not start (or its init did not pass) and never got the message: not an answer that failed
+                    _ if !handed_over.get() => error(
+                        "claude_start_failed",
+                        "Claude couldn't start. Try sending again.",
+                    ),
+                    CodexError::FolderRefused(_) => ErrorPayload::from(&e),
                     _ => error(
                         "claude_answer_failed",
                         "Claude couldn't answer. Try sending again.",

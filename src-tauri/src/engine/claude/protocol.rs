@@ -121,6 +121,7 @@ pub(crate) fn folder_args(model: &str, session: &str, resume: bool, deny: &[Path
         "--verbose",
         "--include-partial-messages",
         "--safe-mode",
+        "--disable-slash-commands",
         "--setting-sources",
         "",
         "--settings",
@@ -812,7 +813,7 @@ mod tests {
         let settings = folder_settings(&deny).unwrap();
         let expected: Vec<&str> = vec![
             "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-            "--safe-mode", "--setting-sources", "", "--settings", &settings, "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#,
+            "--safe-mode", "--disable-slash-commands", "--setting-sources", "", "--settings", &settings, "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#,
             "--tools", "Read,Edit,Write,Glob,Grep", "--permission-mode", "default", "--permission-prompts", "host", "--permission-prompt-tool", "stdio",
             "--model", "claude-haiku-5-5", "--session-id", SESSION,
         ];
@@ -839,6 +840,26 @@ mod tests {
         for bad in ["/a(b", "/a*b", "/a]b", "/a{b", "/a\\b", "/a\nb", "relative", ""] {
             assert!(folder_settings(&[PathBuf::from(bad)]).is_err(), "{bad:?}");
         }
+    }
+
+    /// The init line the pinned CLI (2.1.309) wrote in a folder chat started with these arguments (every other key kept as
+    /// it was, text of the long ones cut): the app's own first Claude folder chat never got past it, because without
+    /// `--disable-slash-commands` the CLI lists its 15 built-in skills in `skills` and the gate takes no skill
+    #[test]
+    fn the_init_of_the_pinned_cli_in_a_folder_chat_passes_the_gate_for_every_model() {
+        assert!(folder_args("claude-opus-5-5", SESSION, false, &[]).unwrap().iter().any(|a| a == "--disable-slash-commands"));
+        for model in MODELS {
+            let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+            let init = serde_json::json!({"type":"system","subtype":"init","cwd":cwd,"session_id":SESSION,
+                "tools":["Edit","Glob","Grep","Read","Write"],"mcp_servers":[],"model":model,"permissionMode":"default",
+                "slash_commands":[],"apiKeySource":"none","claude_code_version":"2.1.309","output_style":"default",
+                "agents":[],"skills":[],"plugins":[],"uuid":"u","original_cwd":cwd});
+            let mut decoder = Decoder::for_folder(model, cwd, SESSION);
+            assert_eq!(decoder.read(&init.to_string()).unwrap(), Message::Init, "{model}");
+        }
+        // with the built-in skills listed (what the CLI does without the flag) the gate refuses
+        let mut decoder = folder_decoder();
+        assert!(decoder.read(&folder_init(|v| v["skills"] = serde_json::json!(["deep-research", "dataviz"]))).is_err());
     }
 
     #[test]

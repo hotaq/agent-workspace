@@ -329,7 +329,7 @@ impl Transport {
                         match message {
                             Message::Result(_) | Message::Failure(_) => self.draining = false,
                             Message::Init => self.initialized = true,
-                            Message::Text(_) | Message::Usage(_) | Message::Ignore => (),
+                            Message::Text(_) | Message::Usage(_) | Message::AuthRetry | Message::Ignore => (),
                             _ => {
                                 return Err(CodexError::Protocol(
                                     "unexpected message while stopping",
@@ -421,6 +421,12 @@ impl Transport {
                         if gate && interrupt_deadline.is_some() =>
                     {
                         interrupted_result = true
+                    }
+                    Message::AuthRetry if gate && interrupt_deadline.is_some() => (), // the result of the old turn is still to come
+                    Message::AuthRetry if gate => {
+                        return Err(CodexError::TurnFailed {
+                            reason: super::protocol::SIGNED_OUT.into(),
+                        });
                     }
                     Message::Result(text) if gate => return Ok(text),
                     Message::Failure(reason) if gate => {

@@ -46,6 +46,22 @@ if mode == "saved-session":
         msg = json.loads(raw)
         text = msg.get("message", {}).get("content", "")
         ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        saved_file = os.environ.get("FAKE_SESSION_FILE")
+        if resumed and saved_file and not os.path.exists(saved_file):
+            # `--resume` of a session the CLI never saved (CLI 2.1.309): an error result with no API call, and nothing written
+            emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["No conversation found with session ID: " + os.environ.get("FAKE_SESSION_ID", "")]})
+            continue
+        auth = os.environ.get("FAKE_AUTH_FILE")
+        if auth and os.path.exists(auth):
+            # a revoked sign-in, in the order the CLI 2.1.309 reports it (owner's machine, 2026-12-14); the text is the CLI's own words, no token.
+            # The CLI saves no session file for such a turn (the owner's machine had none), so neither does this
+            if turn == 1:
+                init()
+            for attempt in (1, 2):
+                emit({"type": "system", "subtype": "api_retry", "attempt": attempt, "error_status": 401, "error": "authentication_failed"})
+            emit({"type": "assistant", "error": "authentication_failed", "message": {"role": "assistant", "content": [{"type": "text", "text": "Failed to authenticate: OAuth token revoked. Please log in again."}]}})
+            emit({"type": "result", "subtype": "success", "is_error": True, "result": "Failed to authenticate: OAuth token revoked. Please log in again.", "api_error_status": 401})
+            continue
         append_session({"type": "user", "timestamp": ts, "message": {"role": "user", "content": text}})
         append_session({"type": "api-request", "timestamp": ts, "params": {"model": model}})
         if turn == 1:
@@ -100,6 +116,10 @@ for turn, _ in enumerate(sys.stdin, start=1):
             emit({"type": "control_response", "response": {"request_id": request_id, "subtype": subtype}})
             if mode == "interrupt-delayed-result":
                 time.sleep(5.3)
+            if mode == "interrupt-auth-retry":
+                # the old turn was hit by a revoked sign-in: its retry line comes after the ack and before its result
+                emit({"type": "system", "subtype": "api_retry", "attempt": 1, "error_status": 401, "error": "authentication_failed"})
+                time.sleep(0.5)
             if mode == "interrupt-flood":
                 for _ in range(4097):
                     emit({"type": "stream_event", "event": {"type": "message_delta"}})

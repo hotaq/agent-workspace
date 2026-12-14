@@ -160,7 +160,7 @@ type Notice = keyof typeof NOTICE | null;
 /** S19: the line for each way `/compact` ended (Rust kinds, see compact.ts); busy, not open and Claude leave the text in the box; the rest clear it */
 const COMPACT_NOTICE: Record<Exclude<CompactResult, { ok: true }>["kind"], keyof typeof NOTICE> = { busy: "compact_busy", not_open: "compact_not_open", unsupported: "compact_claude", rpc: "compact_failed", turn_failed: "compact_failed", compaction_not_started: "compact_failed", stopped: "compact_stopped", failed: "compact_failed" };
 const COMPACT_KEEPS = new Set(["busy", "not_open", "unsupported"]);
-const COMPACT_ROLE: Partial<Record<keyof typeof NOTICE, "alert" | "status">> = { compact_failed: "alert", compact_stopped: "alert", compact_busy: "status", compact_not_open: "status" };
+const COMPACT_ROLE: Partial<Record<keyof typeof NOTICE, "alert" | "status">> = { compact_failed: "alert", compact_stopped: "alert", compact_busy: "status", compact_not_open: "status", claude_signed_out: "alert" };
 
 const STATUS: Record<Phase, string> = T.status;
 
@@ -502,12 +502,17 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         back.current.set(id, { texts: heldTexts, queue: [] }); // held steers go back; the queue keeps waiting
         flushBack();
       }
-      if (claude && (kind === "claude_not_ready" || kind === "claude_max_chats")) {
+      if (claude && (kind === "claude_not_ready" || kind === "claude_max_chats" || kind === "claude_signed_out")) {
         // not sent: the message is back in the box, and the card says what to do first
         update(() => null);
         backToBox(you, id, 0);
         if (kind === "claude_max_chats") setClaudeStartError("full");
         else showSignIn("ready");
+        // the sign-in stopped being good while the app said Ready: Rust now says signed out too, so the picker agrees, and the box says why
+        if (kind === "claude_signed_out") {
+          setClaudeStatus("signed_out");
+          setNotice("claude_signed_out");
+        }
         setPhase("ready");
         return;
       }
@@ -1163,6 +1168,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       const status = await api.invoke<ClaudeStatus>(command);
       if (unmounted.current) return;
       setClaudeStatus(status);
+      if (login && status === "ready") setNotice((n) => (n === "claude_signed_out" ? null : n)); // signed in again: "sign in" is done
       if (login) showSignIn(status === "ready" || status === "signed_out" ? null : "failed");
       else if (status === "signed_out") showSignIn("ready");
     } catch (e) {
@@ -1481,7 +1487,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       <header {...DRAG}>
         {toolbar}
         <h1><Mark />{T.app}</h1>
-        <p className="status label" role="status" data-phase={asking ? "needs" : phase}>{claude ? "Claude" : "Codex"} · {halting ? T.status.stopping : asking ? T.ask.status : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
+        <p className="status label" role="status" data-phase={asking ? "needs" : phase}>{claude || signIn ? "Claude" : "Codex"} · {signIn ? T.claude.signIn.status : halting ? T.status.stopping : asking ? T.ask.status : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
         {asked && <div className="ask" aria-hidden="true" {...NO_DRAG}><p>{asked.you}</p></div>}
       </header>
       <main ref={main} onScroll={onScroll}>
@@ -1565,7 +1571,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             onChange={(e) => {
               setBoxState(edited(boxState.current, e.target.value));
               setSlashAt(0);
-              if (notice?.startsWith("compact_") || notice === "slash_claude") setNotice(null);
+              if (notice?.startsWith("compact_") || notice === "slash_claude" || notice === "claude_signed_out") setNotice(null);
             }}
             onKeyDown={onKeyDown}
           />

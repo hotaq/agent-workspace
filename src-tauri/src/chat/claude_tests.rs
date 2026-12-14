@@ -14,6 +14,8 @@ struct SpawnLog {
     hold_file: Mutex<Option<PathBuf>>,
     /// While this file exists, the fake CLI takes a message and fails the turn
     fail_file: Mutex<Option<PathBuf>>,
+    /// While this file exists, the fake CLI answers a message as a revoked sign-in does (api_retry, assistant error, failed result)
+    auth_file: Mutex<Option<PathBuf>>,
     spawn_gate: Mutex<Option<Arc<(Mutex<bool>, std::sync::Condvar)>>>,
     fail_spawn: Mutex<bool>,
 }
@@ -60,6 +62,9 @@ impl SpawnLog {
             }
             if let Some(fail) = log.fail_file.lock().unwrap().clone() {
                 cmd.env("FAKE_FAIL_FILE", fail);
+            }
+            if let Some(auth) = log.auth_file.lock().unwrap().clone() {
+                cmd.env("FAKE_AUTH_FILE", auth);
             }
             let child = cmd.spawn().map_err(|_| CodexError::ProcessDied)?;
             Ok((child, cwd))
@@ -2620,4 +2625,110 @@ fn only_a_command_shaped_first_word_is_a_slash_command() {
         assert!(!c(&format!("{lead}please /model")) && !c(&format!("{lead}/usr/bin/x")), "{lead:?}");
     }
     assert!(!c("please /compact") && !c("") && !c("text\n/clear"));
+}
+
+// ---- a revoked sign-in: the status said Ready, the turn found out (owner's bug, 2026-12-14) ----
+
+#[test]
+fn a_claude_turn_that_finds_the_sign_in_revoked_ends_as_claude_signed_out_the_status_says_signed_out_and_nothing_in_the_account_changes() {
+    let data = new_data_dir("signed-out");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("unused", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let auth = data.join("revoked");
+    *log.auth_file.lock().unwrap() = Some(auth.clone());
+    let chat = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    assert_eq!(send_claude_sync(&chats, &chat, "first").unwrap().text, "new:first", "a good sign-in answers as before");
+    assert_eq!(chats.claude_status(), ClaudeStatus::Ready);
+    // the CLI's login file is still there, so only the turn can tell: the status check is not consulted by the fake
+    let tree = |dir: &Path| -> Vec<PathBuf> {
+        let mut out = vec![];
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() { stack.push(p) } else { out.push(p) }
+            }
+        }
+        out.sort();
+        out
+    };
+    std::fs::write(&auth, "").unwrap();
+    let files = tree(&data);
+    let spawns = log.count();
+    let error = send_claude_sync(&chats, &chat, "second").unwrap_err();
+    assert_eq!(error.kind, "claude_signed_out");
+    assert!(!error.message.contains("OAuth") && !error.message.contains("token"), "the CLI's words are not passed on: {}", error.message);
+    assert_eq!(chats.claude_status(), ClaudeStatus::SignedOut);
+    assert_eq!(tree(&data), files, "the failed turn deletes and writes nothing outside the CLI's own record of the turn");
+    // from now on a send does not spawn or send: the screen is told Claude is not ready (the sign-in card)
+    let again = send_claude_sync(&chats, &chat, "third").unwrap_err();
+    assert_eq!(again.kind, "claude_not_ready");
+    assert_eq!(log.count(), spawns, "nothing is started while signed out");
+    assert_eq!(chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap_err().kind, "claude_not_ready");
+    // a finished sign-in takes the mark away, and the next send goes out
+    std::fs::remove_file(&auth).unwrap();
+    chats.claude_signed_in();
+    assert_eq!(chats.claude_status(), ClaudeStatus::Ready);
+    assert_eq!(send_claude_sync(&chats, &chat, "fourth").unwrap().text, "resumed:fourth");
+    chats.close();
+}
+
+#[test]
+fn a_chat_whose_first_turn_found_the_sign_in_revoked_starts_over_under_its_id_after_the_sign_in_instead_of_resuming_a_session_the_cli_never_saved() {
+    // the owner's second failure (2026-12-14): the first turn ended signed out and left no file of the CLI's, but the chat was
+    // already in the app's record, so the send after the sign-in went out with `--resume` and the CLI answered "No conversation found"
+    let data = new_data_dir("first-turn-signed-out");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("unused", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let auth = data.join("revoked");
+    *log.auth_file.lock().unwrap() = Some(auth.clone());
+    std::fs::write(&auth, "").unwrap();
+    let chat = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    assert_eq!(send_claude_sync(&chats, &chat, "first").unwrap_err().kind, "claude_signed_out");
+    let id = log.last().unwrap().0;
+    assert!(!storage::test_session_path(&data, "default", &id).exists(), "the CLI saved nothing of a turn that never got in");
+    std::fs::remove_file(&auth).unwrap();
+    chats.claude_signed_in();
+    // the same id, no `--resume`: the CLI has no such session
+    let spawns = log.count();
+    assert_eq!(send_claude_sync(&chats, &chat, "again").unwrap().text, "new:again");
+    assert_eq!(log.count(), spawns + 1, "the failed turn left no process, so the send starts one");
+    assert_eq!(log.last().map(|(i, _, resume)| (i, resume)), Some((id, false)));
+    chats.close();
+}
+
+#[test]
+fn a_failed_claude_turn_that_is_not_about_the_sign_in_keeps_the_status_and_the_general_error() {
+    let data = new_data_dir("not-signed-out");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("unused", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let fail = data.join("fail-the-turn");
+    *log.fail_file.lock().unwrap() = Some(fail.clone());
+    std::fs::write(&fail, "").unwrap();
+    let chat = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    assert_eq!(send_claude_sync(&chats, &chat, "hi").unwrap_err().kind, "claude_answer_failed");
+    assert_eq!(chats.claude_status(), ClaudeStatus::Ready);
+    chats.close();
+}
+
+#[test]
+fn a_failed_or_cancelled_sign_in_keeps_the_signed_out_mark_and_only_a_finished_one_clears_it() {
+    let data = new_data_dir("signed-out-login");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("unused", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    chats.claude.signed_out.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(chats.claude_status(), ClaudeStatus::SignedOut);
+    for (finished, cancelled) in [(false, false), (false, true), (true, true)] {
+        chats.claude_login_ended(finished, cancelled);
+        assert_eq!(chats.claude_status(), ClaudeStatus::SignedOut, "finished={finished} cancelled={cancelled}");
+    }
+    chats.claude_login_ended(true, false);
+    assert_eq!(chats.claude_status(), ClaudeStatus::Ready);
 }

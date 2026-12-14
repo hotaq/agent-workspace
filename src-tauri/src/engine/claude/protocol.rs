@@ -181,7 +181,21 @@ pub(super) enum Message {
     Usage(ContextUse),
     Result(String),
     Failure(&'static str),
+    /// An `api_retry` that says the sign-in is no good. Not the end of the turn's lines: the assistant and result lines
+    /// still follow, so a drain or an interrupt keeps reading to the result; a turn that is running ends as SIGNED_OUT
+    AuthRetry,
     Ignore,
+}
+
+/// The reason of a turn that ended because Claude's own sign-in is no longer good (an expired or revoked token): the
+/// status check only sees that the login file exists, so this is the one place the app learns it. The text of the
+/// error (it can name the token) is never kept or shown
+pub(crate) const SIGNED_OUT: &str = "authentication_failed";
+
+/// Claude says `authentication_failed` in three places: `system/api_retry` (`error`), `assistant` (`error`) and a failed
+/// `result` (the same `error`, an `api_error_status` of 401, or the CLI's own "Failed to authenticate" text)
+fn auth_failed(value: &Value) -> bool {
+    value["error"].as_str() == Some(SIGNED_OUT)
 }
 
 pub(super) struct Decoder {
@@ -427,6 +441,9 @@ impl Decoder {
         if !self.initialized {
             return Err(CodexError::Protocol("Claude message before init"));
         }
+        if kind == "system" && value.get("subtype").and_then(Value::as_str) == Some("api_retry") && auth_failed(&value) {
+            return Ok(Message::AuthRetry); // no use waiting for the retries: the sign-in is not good
+        }
         match kind {
             "stream_event" => {
                 self.content_seen = true;
@@ -476,6 +493,9 @@ impl Decoder {
             }
             "assistant" => {
                 self.content_seen = true;
+                if auth_failed(&value) {
+                    return Ok(Message::Failure(SIGNED_OUT));
+                }
                 let content = value["message"]["content"]
                     .as_array()
                     .ok_or(CodexError::Protocol("invalid Claude assistant message"))?;
@@ -499,6 +519,9 @@ impl Decoder {
                     .as_bool()
                     .ok_or(CodexError::Protocol("invalid Claude result"))?;
                 if is_error {
+                    if auth_failed(&value) || value["api_error_status"].as_u64() == Some(401) {
+                        return Ok(Message::Failure(SIGNED_OUT));
+                    }
                     let reason = match value.get("subtype").and_then(Value::as_str) {
                         Some("error_during_execution") => "execution",
                         Some("error_max_turns") => "turn_limit",
@@ -712,6 +735,61 @@ mod tests {
             d.read(r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["private path"]}"#).unwrap(),
             Message::Failure("execution")
         );
+    }
+
+    /// The turn of a revoked sign-in, line by line as the CLI 2.1.309 sent it (owner's machine, 2026-12-14; fixture, no real call)
+    const REVOKED: [&str; 4] = [
+        r#"{"type":"system","subtype":"api_retry","attempt":1,"error_status":401,"error":"authentication_failed"}"#,
+        r#"{"type":"system","subtype":"api_retry","attempt":2,"error_status":401,"error":"authentication_failed"}"#,
+        r#"{"type":"assistant","error":"authentication_failed","message":{"role":"assistant","content":[{"type":"text","text":"Failed to authenticate: OAuth token revoked. Please log in again."}]}}"#,
+        r#"{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: OAuth token revoked. Please log in again.","api_error_status":401}"#,
+    ];
+
+    #[test]
+    fn a_revoked_sign_in_is_a_failure_with_its_own_reason_at_each_of_the_three_places_the_cli_reports_it() {
+        // the retries are not the end of the turn's lines (the assistant and result lines still come): their own message
+        for (i, line) in REVOKED.into_iter().enumerate() {
+            let mut d = decoder();
+            d.read(&init()).unwrap();
+            let want = if i < 2 { Message::AuthRetry } else { Message::Failure(SIGNED_OUT) };
+            assert_eq!(d.read(line).unwrap(), want, "{line}");
+        }
+        // a result with only the 401, or only the error field, is the same
+        for line in [
+            r#"{"type":"result","subtype":"success","is_error":true,"result":"x","api_error_status":401}"#,
+            r#"{"type":"result","subtype":"success","is_error":true,"result":"x","error":"authentication_failed"}"#,
+        ] {
+            let mut d = decoder();
+            d.read(&init()).unwrap();
+            assert_eq!(d.read(line).unwrap(), Message::Failure(SIGNED_OUT), "{line}");
+        }
+    }
+
+    #[test]
+    fn other_retries_and_other_failed_results_are_not_a_sign_in_failure() {
+        for line in [
+            r#"{"type":"system","subtype":"api_retry","attempt":1,"error_status":529,"error":"overloaded"}"#,
+            r#"{"type":"system","subtype":"api_retry","attempt":1,"error_status":500,"error":"server_error"}"#,
+            r#"{"type":"system","subtype":"api_retry","attempt":1}"#,
+            r#"{"type":"assistant","error":"rate_limit","message":{"role":"assistant","content":[{"type":"text","text":"x"}]}}"#,
+        ] {
+            let mut d = decoder();
+            d.read(&init()).unwrap();
+            assert_eq!(d.read(line).unwrap(), Message::Ignore, "{line}");
+        }
+        for line in [
+            r#"{"type":"result","subtype":"success","is_error":true,"result":"Please log in with your authentication details","api_error_status":500}"#,
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#,
+            // the CLI's words alone (no 401, no error field) are text, not a sign: they could be quoted by anyone
+            r#"{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: x"}"#,
+        ] {
+            let mut d = decoder();
+            d.read(&init()).unwrap();
+            assert!(matches!(d.read(line).unwrap(), Message::Failure(r) if r != SIGNED_OUT), "{line}");
+        }
+        // before init nothing counts: the init gate still comes first
+        let mut d = decoder();
+        assert!(d.read(REVOKED[0]).is_err());
     }
 
     const SESSION: &str = "01234567-89ab-cdef-0123-456789abcdef";

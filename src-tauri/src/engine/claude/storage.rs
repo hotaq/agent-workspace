@@ -168,6 +168,11 @@ pub(crate) fn open_project_dir_for(data: &Path, account: &str, folder: Option<&P
 
 /// Opens a session JSONL file safely via `openat` + `fstat` on the open FD.
 fn open_session_file(proj_dir: &File, id: &str) -> Result<File, CodexError> {
+    open_session_file_sized(proj_dir, id, true)
+}
+
+/// [`open_session_file`]; with `limit` off the size is not checked, for a caller that only needs to know the file is there
+fn open_session_file_sized(proj_dir: &File, id: &str, limit: bool) -> Result<File, CodexError> {
     if !crate::codex::valid_id(id) {
         return Err(CodexError::BadId);
     }
@@ -198,7 +203,7 @@ fn open_session_file(proj_dir: &File, id: &str) -> Result<File, CodexError> {
         || meta.uid() != crate::codex::user_id()
         || meta.nlink() != 1
         || meta.permissions().mode() & 0o077 != 0
-        || meta.len() > MAX_SESSION_BYTES
+        || (limit && meta.len() > MAX_SESSION_BYTES)
     {
         return Err(CodexError::Unsafe("Claude session file failed safety checks"));
     }
@@ -212,7 +217,8 @@ pub(crate) fn session_saved(data: &Path, account: &str, folder: Option<&Path>, i
     let Some(proj_dir) = open_project_dir_for(data, account, folder)? else {
         return Ok(false);
     };
-    match open_session_file(&proj_dir, id) {
+    // a long chat is still saved: the size limit is for reading its history, not for the CLI's own `--resume`
+    match open_session_file_sized(&proj_dir, id, false) {
         Ok(_) => Ok(true),
         Err(CodexError::Missing) => Ok(false),
         Err(e) => Err(e),
@@ -715,6 +721,27 @@ mod tests {
         std::os::unix::fs::symlink(&other, &path).unwrap();
         assert!(session_saved(&data, "default", None, id).is_err());
         assert!(session_saved(&data, "default", None, "not-an-id").is_err());
+        // a file over the reading limit is still saved (a long chat must keep resuming), but one that is not the owner's alone is not
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(MAX_SESSION_BYTES + 1).unwrap();
+        assert!(session_saved(&data, "default", None, id).unwrap(), "over the limit");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(session_saved(&data, "default", None, id).is_err(), "readable by others");
+        // a folder chat's file is in its own folder's directory, not the text chats'
+        let folder = data.join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = std::fs::canonicalize(&folder).unwrap();
+        assert!(!session_saved(&data, "default", Some(&folder), id).unwrap());
+        let dir = data.join("accounts/default/projects").join(encode_cwd(&folder).unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!session_saved(&data, "default", Some(&folder), id).unwrap(), "the text chat's file does not count");
+        let file = dir.join(format!("{id}.jsonl"));
+        std::fs::write(&file, "{}\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(session_saved(&data, "default", Some(&folder), id).unwrap());
         let _ = std::fs::remove_dir_all(&data);
     }
 

@@ -2675,17 +2675,64 @@ describe("S19 the / command menu (owner decision 2026-12-13, direction A)", () =
     expect(box().value).toBe("");
   });
 
-  test("a second Enter while compact is on its way does not ask twice; what you type meanwhile stays", async () => {
+  test("while compact runs (spec 4): the box is empty, the menu is closed, the line shows; a second /compact and a message are blocked; the end takes the line away", async () => {
     let done: (r: { ok: true }) => void = () => {};
     compact.mockReturnValue(new Promise<{ ok: true }>((r) => (done = r)));
     await ready();
     await type("/compact");
     await key(box(), { key: "Enter" });
-    await key(box(), { key: "Enter" });
     expect(compact).toHaveBeenCalledTimes(1);
-    await type("/compact later");
+    expect(box().value).toBe("");
+    expect(menu()).toBeNull();
+    const line = () => $(".col > p.compacted");
+    expect(line()!.textContent).toBe(T.compacting);
+    expect(line()!.getAttribute("role")).toBe("status");
+    expect($<HTMLButtonElement>("button.send")!.disabled).toBe(true);
+    await type("/compact");
+    await key(box(), { key: "Enter" }); // another /compact: not asked again
+    expect(compact).toHaveBeenCalledTimes(1);
+    expect(box().value).toBe("/compact");
+    await type("hello");
+    await key(box(), { key: "Enter" }); // a message waits like it waits for a reply: blocked, the text stays, the busy line says why
+    expect(sentTexts()).toEqual([]);
+    expect(box().value).toBe("hello");
+    expect(hint().textContent).toBe(T.notice.compact_busy);
+    await type("/");
+    expect(row()!.getAttribute("aria-disabled")).toBe("true");
+    await type("hello later");
     await act(async () => done({ ok: true }));
-    expect(box().value).toBe("/compact later");
+    expect(line()).toBeNull();
+    expect(box().value).toBe("hello later");
+    expect(hint().className).toBe("hint sr");
+    await key(box(), { key: "Enter" });
+    expect(sentTexts()).toEqual(["hello later"]); // free again
+  });
+
+  test("a refused compact (busy) puts the text back before what you typed meanwhile and removes the line", async () => {
+    let fail: (r: { ok: false; kind: "busy" }) => void = () => {};
+    compact.mockReturnValue(new Promise((r) => (fail = r)));
+    await ready();
+    await type("/compact");
+    await key(box(), { key: "Enter" });
+    expect(box().value).toBe("");
+    await type("note");
+    await act(async () => fail({ ok: false, kind: "busy" }));
+    expect($(".col > p.compacted")).toBeNull();
+    expect(box().value).toBe("/compact\n\nnote");
+    expect(hint().textContent).toBe(T.notice.compact_busy);
+  });
+
+  test("a failed compact removes the line and leaves the box empty", async () => {
+    let fail: (r: { ok: false; kind: "turn_failed" }) => void = () => {};
+    compact.mockReturnValue(new Promise((r) => (fail = r)));
+    await ready();
+    await type("/compact");
+    await key(box(), { key: "Enter" });
+    expect($(".col > p.compacted")).not.toBeNull();
+    await act(async () => fail({ ok: false, kind: "turn_failed" }));
+    expect($(".col > p.compacted")).toBeNull();
+    expect(box().value).toBe("");
+    expect(hint().getAttribute("role")).toBe("alert");
   });
 
   test("a click on the row keeps focus in the box: mousedown is cancelled, so no blur comes before the click", async () => {

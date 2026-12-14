@@ -30,6 +30,7 @@ export const T = {
   you: "You: ",
   youSteered: "You added: ",
   steerLabel: "Added during reply",
+  compacting: "Compacting the context…", // S19 spec 4 (S19-slash-menu): the pending line from Enter on /compact until Codex answers
   compacted: "Context compacted", // S19: the line between the messages before and after Codex compacted the chat
   stopped: "Stopped",
   stoppedKept: "Stopped. The partial reply is kept.",

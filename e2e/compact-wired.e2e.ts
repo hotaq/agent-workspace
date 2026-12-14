@@ -49,6 +49,37 @@ for (const width of [1200, 420]) {
     });
   }
 
+  test(`${width} px: while it runs: the box is empty, the menu is closed, "Compacting the context…" shows; the divider takes its place; a message is blocked`, async ({ page }) => {
+    await open(page, width);
+    await box(page).fill("Summarise the demo table");
+    await box(page).press("Enter");
+    await settle(page, "chat_check_account", true, null);
+    await emit(page, "chat://piece", { chat: "c1", turn: 1, item: "m1", text: "Here is the summary." });
+    await settle(page, "chat_send", true, { turn: 1, text: "Here is the summary.", parts: ["Here is the summary."] });
+    await expect(box(page)).toBeEnabled();
+    await box(page).fill("/compact");
+    await expect(page.locator(`${pane} .slash-pick`)).toBeVisible();
+    await box(page).press("Enter");
+    await expect.poll(() => calls(page, "chat_compact")).toBe(1);
+    await expect(box(page)).toHaveValue("");
+    await expect(page.locator(`${pane} .slash-pick`)).toHaveCount(0);
+    const line = page.locator(`${pane} .compacted`);
+    await expect(line).toHaveText("Compacting the context…");
+    await expect(line).toHaveAttribute("role", "status");
+    expect(await line.evaluate((e) => e.getBoundingClientRect().width <= e.parentElement!.getBoundingClientRect().width)).toBe(true);
+    await shot(page, "compacting", width);
+    await box(page).fill("hello");
+    await box(page).press("Enter");
+    expect(await calls(page, "chat_send")).toBe(0);
+    await expect(box(page)).toHaveValue("hello");
+    await expect(hint(page)).toContainText("Wait until Codex finishes this reply");
+    await emit(page, "chat://compacted", { chat: "c1", turn: 1 }); // Codex says it compacted: the divider takes the pending line's place
+    await expect(line).toHaveCount(1);
+    await expect(line).toHaveText("Context compacted");
+    await settle(page, "chat_compact", true, null);
+    await expect(line).toHaveText("Context compacted");
+  });
+
   test(`${width} px: done: the divider comes from the event, the box is empty, no line under the box`, async ({ page }) => {
     await open(page, width);
     await box(page).fill("Summarise the demo table");

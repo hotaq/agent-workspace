@@ -157,6 +157,10 @@ const STOP_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="5" y="5" 
 /** Shown under the box when text came back into it (S7 spec 4) */
 const NOTICE = T.notice;
 type Notice = keyof typeof NOTICE | null;
+/** S19: the line for each way `/compact` ended (Rust kinds, see compact.ts); busy, not open and Claude leave the text in the box; the rest clear it */
+const COMPACT_NOTICE: Record<Exclude<CompactResult, { ok: true }>["kind"], keyof typeof NOTICE> = { busy: "compact_busy", not_open: "compact_not_open", unsupported: "compact_claude", rpc: "compact_failed", turn_failed: "compact_failed", compaction_not_started: "compact_failed", stopped: "compact_stopped", failed: "compact_failed" };
+const COMPACT_KEEPS = new Set(["busy", "not_open", "unsupported"]);
+const COMPACT_ROLE: Partial<Record<keyof typeof NOTICE, "alert" | "status">> = { compact_failed: "alert", compact_stopped: "alert", compact_busy: "status", compact_not_open: "status" };
 
 const STATUS: Record<Phase, string> = T.status;
 
@@ -226,6 +230,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const [slashOff, setSlashOff] = useState(false);
   const [slashAt, setSlashAt] = useState(0);
   const compacting = useRef(false);
+  /** S19 spec 4: from Enter on /compact until Rust answers. `running` shows "Compacting the context…"; `marked` = Codex already said it compacted (the divider is drawn), the command still runs */
+  const [compactState, setCompactState] = useState<null | "running" | "marked">(null);
   /** Said by the status line to screen readers ("Queued") */
   const [said, setSaid] = useState("");
   /** S10: the chat's folder (its real path; null: text only), known once the chat started or opened */
@@ -688,6 +694,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       return ts.map((t, i) => (i === at ? { ...t, segs: [...t.segs, seg] } : t));
     });
     setContext(null);
+    setCompactState((c) => (c === "running" ? "marked" : c)); // the divider takes the pending line's place
   };
 
   /** S11: a note Codex suggested (after its turn's answer): a card once its turn has ended here */
@@ -1318,11 +1325,11 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const canType = !claudeClosed && !signIn && (phase === "ready" || phase === "starting" || working);
   const tooLong = byteLength(text) > MAX_TEXT_BYTES;
   // while Codex starts one message may wait (`pending`); not while moving folders or restarting to resend
-  const canSend = canType && !refolding && (phase === "ready" || (phase === "starting" && pending === null && resendAfterStart.current === null)) && text.trim() !== "" && !tooLong;
+  const canSend = canType && !refolding && compactState === null && (phase === "ready" || (phase === "starting" && pending === null && resendAfterStart.current === null)) && text.trim() !== "" && !tooLong;
   const hasText = text.trim() !== "";
   // S19: the box's "/" commands. The menu shows only while the whole box is "/" + the start of a command (see slash.ts)
   const slash = parseSlash(text);
-  const slashWhere: Where = { claude, phase: phase === "ready" && !refolding ? "ready" : working ? "busy" : phase === "starting" ? "starting" : "other" };
+  const slashWhere: Where = { claude, phase: phase === "ready" && !refolding && compactState === null ? "ready" : working || compactState !== null ? "busy" : phase === "starting" ? "starting" : "other" };
   const slashShown = canType && menuOpen(slash, slashOff);
   const slashIndex = Math.min(slashAt, Math.max(slash.matches.length - 1, 0));
   const slashActive = slashShown ? slash.matches[slashIndex] : null;
@@ -1332,6 +1339,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     compacting.current = true;
     const ran = boxState.current.text;
     setNotice(null);
+    clearBox(); // the command is used up at once (spec 4); a refusal puts it back below
+    setCompactState("running");
     let r: CompactResult;
     try {
       r = await compactCodex(api);
@@ -1340,9 +1349,10 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     }
     compacting.current = false;
     if (unmounted.current) return;
-    // done or failed: the command is used up, unless you typed on meanwhile; "not ready" keeps it in the box (nothing happened)
-    if ((r.ok || r.kind === "failed") && boxState.current.text === ran) clearBox();
-    if (!r.ok) setNotice(r.kind === "failed" ? "compact_failed" : "compact_not_ready");
+    setCompactState(null); // the pending line goes on any end; a done compaction keeps its divider
+    if (r.ok) return;
+    if (COMPACT_KEEPS.has(r.kind)) backToBox(ran, 0, 0); // busy, not open, Claude: nothing happened, the text is back (before what you typed meanwhile)
+    setNotice(COMPACT_NOTICE[r.kind]);
   };
   const doSlash = (a: Enter) => {
     if (a.kind === "note") setNotice(a.name === null ? "slash_claude" : "compact_claude"); // Claude: nothing is sent, the text stays
@@ -1360,7 +1370,12 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     box.current?.focus();
   };
   const sendFromBox = () => {
-    if (slashStop(false) || !canSend) return;
+    if (slashStop(false)) return;
+    if (compactState !== null) { // a message waits for the compaction like it waits for a reply: blocked, the text stays
+      if (hasText) setNotice("compact_busy");
+      return;
+    }
+    if (!canSend) return;
     if (phaseRef.current === "starting") {
       if (resendAfterStart.current !== null) return;
       setPending({ text, at: Date.now() });
@@ -1483,6 +1498,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             {claudeStartError === "full" && <ClosedCard why="full" />}
             {claudeStartError === "failed" && <p role="alert">{T.claude.startFailed}</p>}
             {backError !== null && <p role="alert">{backError}</p>}
+            {compactState === "running" && <p className="compacted" role="status">{T.compacting}</p>}
             {!signIn && claude && (opening === undefined || phase === "ready") && <ClaudeEmpty folder={folder === null ? null : baseName(folder)} />}
             {!signIn && !claude && (phase === "ready" || working) && (
               <>
@@ -1505,6 +1521,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
               </Fragment>
             ))}
             {pending === null && turns.length > 0 && engineOf(turns.at(-1)!) !== (claude ? "claude" : "codex") && <EngineDivider engine={claude ? "claude" : "codex"} load={loadHandoff} />}
+            {compactState === "running" && <p className="compacted" role="status">{T.compacting}</p>}
             {switchError !== null && <p role="alert">{switchError}</p>}
             {phase === "starting" && turns.length > 0 && <p className="after starting">{restartingText(now - startedAt)}</p>}
             {startError}
@@ -1580,7 +1597,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             <button className="btn send" type="button" aria-label={T.send} title={T.sendTitle} disabled={!canSend} onClick={sendFromBox}>{SEND_ICON}</button>
           )}
         </div>
-        <p className={tooLong || busy || notice || (steerHint && !claude) || halting ? "hint" : "hint sr"} id={`hint${uid}`} role={notice === "compact_failed" ? "alert" : undefined}>
+        <p className={tooLong || busy || notice || (steerHint && !claude) || halting ? "hint" : "hint sr"} id={`hint${uid}`} role={notice ? COMPACT_ROLE[notice] : undefined}>
           {tooLong ? T.hint.tooLong
             : halting ? (now - (stopAt ?? now) >= STOPPING_LONG_MS ? stoppingLongText(now - (stopAt ?? now)) : STOPPING_HINT)
             : busy ? T.hint.busy

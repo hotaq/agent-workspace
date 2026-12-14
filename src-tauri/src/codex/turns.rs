@@ -177,6 +177,24 @@ impl Turns {
         Ok(ChatChange(self))
     }
 
+    /// A chat that was never saved but did begin (its first turn failed before it was kept): claims it for a delete.
+    /// Unlike [`Turns::claim_empty`] it does not need an empty chat; a saved chat (it has a row and files) is never
+    /// claimed this way, and neither is one that is answering or under a change.
+    pub(crate) fn claim_unsaved(&self) -> Result<ChatChange<'_>, ClaimError> {
+        let mut t = self.state.lock().unwrap();
+        if t.retired {
+            return Err(ClaimError::Gone);
+        }
+        if t.saved {
+            return Err(ClaimError::NotEmpty);
+        }
+        if t.running != 0 || t.changing || self.cleaning.load(SeqCst) != 0 {
+            return Err(ClaimError::Busy);
+        }
+        t.changing = true;
+        Ok(ChatChange(self))
+    }
+
     pub fn phase(&self) -> Phase {
         self.state.lock().unwrap().phase()
     }

@@ -114,6 +114,41 @@ fn auth_status_runs_only_verified_binary_with_its_account_environment() {
     assert!(!dir.0.join("accounts/first/called").exists());
 }
 
+/// `auth status` keeps its temp files in the account's temp dir too, like a chat process: without `CLAUDE_CODE_TMPDIR`
+/// the CLI uses `/tmp/claude-<uid>`, which its profile does not let it write.
+#[cfg(target_os = "macos")]
+#[test]
+fn auth_status_gets_its_temp_files_in_the_accounts_temp_dir_and_not_in_tmp() {
+    let dir = TestDir::new();
+    let fake = fake_binary(
+        &dir,
+        r#"
+        extern int mkdir(const char *, unsigned short);
+        extern int rmdir(const char *);
+        const char *t = getenv("CLAUDE_CODE_TMPDIR");
+        const char *tmp = getenv("TMPDIR");
+        const char *cfg = getenv("CLAUDE_CONFIG_DIR");
+        if (!t || !tmp || !cfg || strcmp(t, tmp)) return 2;
+        char p[4096];
+        snprintf(p, sizeof(p), "%s/claude-501", t);
+        if (mkdir(p, 0700) != 0) return 3;
+        snprintf(p, sizeof(p), "%s/tmpdir", cfg);
+        FILE *r = fopen(p, "w");
+        if (!r) return 5;
+        fputs(t, r);
+        fclose(r);
+        if (mkdir("/tmp/aw-probe-auth-dir", 0700) == 0) { rmdir("/tmp/aw-probe-auth-dir"); return 9; }
+        printf("{\"loggedIn\":true,\"configDirectory\":\"%s\"}", cfg);
+        return 0;
+        "#,
+    );
+    install_bytes(&dir.0, &fake, &sha(&fake)).unwrap();
+    assert!(auth_status_with(&dir.0, "probe", &sha(&fake)).unwrap().logged_in);
+    let account = fs::canonicalize(dir.0.join("accounts").join("probe")).unwrap();
+    let tmpdir = std::fs::read_to_string(account.join("tmpdir")).unwrap();
+    assert_eq!(fs::canonicalize(Path::new(&tmpdir).parent().unwrap()).unwrap(), account, "{tmpdir:?} is not directly under the account");
+}
+
 #[test]
 fn refuses_symlink_at_installed_executable() {
     let dir = TestDir::new();
@@ -1085,6 +1120,45 @@ fn a_chat_process_gets_its_temp_files_in_the_accounts_temp_dir_and_not_in_tmp() 
         let parent = fs::canonicalize(Path::new(&tmpdir).parent().unwrap()).unwrap();
         assert_eq!(parent, account, "{name} chat: {tmpdir:?} is not directly under the account");
     }
+}
+
+/// A fake CLI that lists its built-in skills in the init line unless it was started with `--disable-slash-commands`
+/// (the pinned CLI 2.1.309 does: its first folder chat in the app never got past the gate because of it). Its init line
+/// goes through the real folder gate.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_chat_started_with_the_apps_arguments_passes_the_init_gate_and_without_the_flag_it_does_not() {
+    use crate::engine::claude::protocol::folder_gate_takes;
+    let dir = TestDir::new();
+    let work = TestDir::new();
+    let folder = fs::canonicalize(&work.0).unwrap().join("proj");
+    fs::create_dir_all(&folder).unwrap();
+    let id = "01234567-89ab-cdef-0123-456789abcdef";
+    let fake = fake_binary(
+        &dir,
+        r#"
+        int off = 0;
+        for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--disable-slash-commands")) off = 1;
+        extern char *getcwd(char *, unsigned long);
+        char here[4096];
+        if (!getcwd(here, sizeof(here))) return 6;
+        printf("{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-haiku-5-5\",\"cwd\":\"%s\","
+               "\"session_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"tools\":[\"Read\",\"Edit\",\"Write\",\"Glob\",\"Grep\"],"
+               "\"mcp_servers\":[],\"plugins\":[],\"agents\":[],\"permissionMode\":\"default\",\"slash_commands\":[],"
+               "\"skills\":%s}\n", here, off ? "[]" : "[\"deep-research\",\"dataviz\"]");
+        return 0;
+        "#,
+    );
+    let expected = sha(&fake);
+    install_bytes(&dir.0, &fake, &expected).unwrap();
+    let mut rt = spawn_test_folder(&dir.0, "gate", "claude-haiku-5-5", id, false, &folder, &expected).unwrap();
+    let out = rt.take_child().unwrap().wait_with_output().unwrap();
+    let line = String::from_utf8(out.stdout).unwrap();
+    assert!(line.contains("\"skills\":[]"), "the app's arguments must switch the built-in skills off: {line}");
+    assert!(folder_gate_takes("claude-haiku-5-5", folder.clone(), id, line.trim()), "{line}");
+    // the same fake started the way the CLI lists its skills (no flag): the gate refuses it
+    let with_skills = line.replace("\"skills\":[]", "\"skills\":[\"deep-research\",\"dataviz\"]");
+    assert!(!folder_gate_takes("claude-haiku-5-5", folder, id, with_skills.trim()), "{with_skills}");
 }
 
 #[cfg(target_os = "macos")]

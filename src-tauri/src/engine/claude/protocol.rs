@@ -16,8 +16,8 @@ pub(crate) fn is_allowed_model(model: &str) -> bool {
 
 // The pinned CLI also loads optional product plugins without user settings.
 // Managed policy may still load plugins, in which case the init gate refuses the session.
-// `autoMemoryEnabled: false` (name read from the pinned CLI 2.1.332: "false, Claude will not read or write the
-// auto-memory directory") keeps the CLI from saving what a chat says, notes included, into its own memory (S18 B8).
+// `autoMemoryEnabled: false` (the name is in the pinned CLI 2.1.309; its meaning, "false, Claude will not read or write the
+// auto-memory directory", was read from a 2.1.332 CLI) keeps the CLI from saving what a chat says, notes included, into its own memory (S18 B8).
 const TEXT_SETTINGS: &str = r#"{
     "autoMemoryEnabled": false,
     "cleanupPeriodDays": 36500,
@@ -558,6 +558,12 @@ impl Decoder {
             && empty("skills")
             && init.get("apiKeySource").is_none_or(|k| matches!(k.as_str(), Some("none" | "oauth")))
     }
+}
+
+/// Test hook for the runtime tests: does the folder init gate take this init line?
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn folder_gate_takes(model: &str, cwd: PathBuf, session: &str, line: &str) -> bool {
+    Decoder::for_folder(model, cwd, session).read(line).is_ok_and(|m| m == Message::Init)
 }
 
 #[cfg(test)]

@@ -1047,7 +1047,29 @@ impl Chats {
         since: u64,
     ) -> Result<(), CodexError> {
         let expect_archived = action.archived();
+        let in_index = indexed.is_some();
         let Some(indexed) = indexed.filter(|e| e.engine == EngineId::Claude && e.archived == expect_archived) else {
+            // A chat of ours that is open but was never saved (its first turn failed before it was kept) has no row and
+            // no files: deleting it only drops it from memory, which also frees its folder. Not an error.
+            if !in_index
+                && matches!(action, ChatCommand::Delete { archived: false })
+                && let Some(entry) = entry.as_ref().filter(|e| e.engine == EngineId::Claude)
+            {
+                return match entry.turn.claim_unsaved() {
+                    Ok(change) => {
+                        if let Some(session) = &entry.claude {
+                            session.close();
+                        }
+                        change.retire();
+                        self.chats.lock().unwrap().remove(key);
+                        self.forget_transcript(key);
+                        Ok(())
+                    }
+                    Err(ClaimError::Busy) => Err(CodexError::Busy),
+                    Err(ClaimError::Gone) => Ok(()), // already dropped by someone else
+                    Err(ClaimError::NotEmpty) => Err(CodexError::NotOurs), // saved, but its row is not there: not for this to decide
+                };
+            }
             return Err(CodexError::NotOurs);
         };
         let change = entry.as_ref().map(|e| e.turn.change()).transpose()?;

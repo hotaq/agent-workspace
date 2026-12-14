@@ -2727,6 +2727,58 @@ fn a_chat_whose_first_turn_found_the_sign_in_revoked_starts_over_under_its_id_af
 }
 
 #[test]
+fn deleting_a_claude_chat_that_was_never_saved_just_drops_it_and_frees_its_folder() {
+    // the owner's failure (2026-12-14): a Claude folder chat whose first turn failed before it was kept has no row and no
+    // files; the sidebar still showed it, and Delete answered "no longer available"
+    let t = FolderSetup::new("unsaved-delete", serde_json::json!([]));
+    let since = t.chats.epoch();
+    let made = t.new_chat().unwrap();
+    let entry = t.chats.entry(&made.chat).unwrap();
+    // its first turn began and failed: a turn was counted, nothing was saved
+    entry.turns.fetch_add(1, Ordering::SeqCst);
+    drop(entry.turn.begin(1, Duration::from_secs(5)).unwrap());
+    assert!(t.chats.index.get(&made.chat).unwrap().is_none() && !entry.turn.saved());
+    assert_eq!(t.chats.claude_live_processes(), 1);
+    // while a turn is answering it is refused, and stays
+    let busy = entry.turn.begin(2, Duration::from_secs(5)).unwrap();
+    assert_eq!(t.chats.manage(&made.chat, since, ChatCommand::Delete { archived: false }), Err(CodexError::Busy));
+    assert!(t.chats.entry(&made.chat).is_some());
+    drop(busy);
+    // an archived-state delete is not this: nothing is dropped
+    assert_eq!(t.chats.manage(&made.chat, since, ChatCommand::Delete { archived: true }), Err(CodexError::NotOurs));
+    assert!(t.chats.entry(&made.chat).is_some());
+    // idle: gone from memory, its process stopped, no error
+    t.chats.manage(&made.chat, since, ChatCommand::Delete { archived: false }).unwrap();
+    assert!(t.chats.entry(&made.chat).is_none());
+    assert_eq!(t.chats.claude_live_processes(), 0, "its process is stopped");
+    // the folder is free again for the other provider
+    assert_eq!(t.chats.folder_provider(&t.folder).unwrap(), None);
+    // a second delete (a stale sidebar row) is the ordinary "not ours", and sends nothing anywhere
+    assert_eq!(t.chats.manage(&made.chat, since, ChatCommand::Delete { archived: false }), Err(CodexError::NotOurs));
+    // a saved chat is not dropped by this: it still needs its row and files removed in the usual way
+    let kept = t.new_chat().unwrap().chat;
+    send_claude_sync(&t.chats, &kept, "hello").unwrap();
+    t.chats.index.remove(&kept).unwrap();
+    assert_eq!(t.chats.manage(&kept, since, ChatCommand::Delete { archived: false }), Err(CodexError::NotOurs));
+    assert!(t.chats.entry(&kept).is_some());
+    t.chats.close();
+}
+
+#[test]
+fn deleting_a_claude_text_chat_that_was_never_saved_drops_it_without_an_error() {
+    let data = new_data_dir("unsaved-text-delete");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("unused", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let chat = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    assert!(chats.index.get(&chat).unwrap().is_none());
+    chats.manage(&chat, since, ChatCommand::Delete { archived: false }).unwrap();
+    assert!(chats.entry(&chat).is_none());
+    chats.close();
+}
+
+#[test]
 fn a_failed_claude_turn_that_is_not_about_the_sign_in_keeps_the_status_and_the_general_error() {
     let data = new_data_dir("not-signed-out");
     let _clean = DirCleanup(data.clone());

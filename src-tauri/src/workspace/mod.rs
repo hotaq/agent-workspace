@@ -103,6 +103,11 @@ impl Workspace {
     /// A new folder chat in `folder` (checked by rule 3 first). It is recorded at once; Codex saves it from its first turn.
     /// `notes` gives the owner's saved notes (S11) for the folder's real path.
     pub fn new_chat(&self, folder: &Path, timeout: Duration, handle: &StartHandle, notes: impl FnOnce(&Path) -> String) -> Result<FolderChat, CodexError> {
+        self.new_chat_in(folder, Arc::default(), timeout, handle, notes)
+    }
+
+    /// [`Workspace::new_chat`] reusing an existing pane's [`Turns`] handle (e.g. stand-in after `retry_sign_in`).
+    pub fn new_chat_in(&self, folder: &Path, turns: Arc<Turns>, timeout: Duration, handle: &StartHandle, notes: impl FnOnce(&Path) -> String) -> Result<FolderChat, CodexError> {
         let deadline = Instant::now() + timeout;
         let folder = self.guard.folder(folder).map_err(CodexError::FolderRefused)?;
         self.record.check_room(&folder)?; // no process is started for a chat the chat index could not keep
@@ -112,7 +117,7 @@ impl Workspace {
         let id = started["thread"]["id"].as_str().filter(|id| valid_id(id)).ok_or(CodexError::Protocol("thread/start without a thread id"))?.to_owned();
         let lane = proc.lane(&id)?;
         self.record.add(&id, &folder)?;
-        let conversation = Conversation::on(&proc, id, lane, false, Arc::default()).with_dir(dir);
+        let conversation = Conversation::on(&proc, id, lane, false, turns).with_dir(dir);
         Ok(FolderChat { conversation: Arc::new(conversation), folder })
     }
 
@@ -151,22 +156,21 @@ impl Workspace {
         let closed = |e| if handle.cancelled() { CodexError::Closed } else { e };
         let dir = WorkDir::new()?;
         let get = |n: &str| std::env::var(n).ok();
-        // `again`: the start with the MCP servers: the first start, a moment before, already found Codex signed in
-        // (S10 PR 4: account/read took 1.4 s of each 1.5 s start)
-        let start = |mcp: &Mcp, again: bool| -> Result<Proc, CodexError> {
+        // `account/read` (~1.4 s) runs off the critical path via `check_account` / before `turn/start`, same as text chats.
+        let start = |mcp: &Mcp| -> Result<Proc, CodexError> {
             let env = folder_env(get, &mcp.env_vars);
             let proc = handle.spawn(|| Proc::spawn_with(&self.program, &dir.0, folder_args(self.guard.deny(), mcp), Some((folder, &env)), handle.abort(deadline)))?;
-            proc.handshake_with(folder_initialize_params(), deadline, !again)?;
+            proc.handshake_with(folder_initialize_params(), deadline, false)?;
             Ok(proc)
         };
         let read = |proc: &Proc, cwd: &Path| proc.request("config/read", json!({ "cwd": cwd, "includeLayers": true }), deadline);
-        let mut proc = start(&Mcp::default(), false).map_err(closed)?;
+        let mut proc = start(&Mcp::default()).map_err(closed)?;
         let deny = self.guard.deny();
         let mcp = check_folder_config(&read(&proc, &dir.0).map_err(closed)?, deny, None)?;
         let mut again: Vec<&Path> = vec![folder];
         if !mcp.names.is_empty() || !mcp.tools.is_empty() {
             drop(proc); // stopped before the next one starts
-            proc = start(&mcp, true).map_err(closed)?;
+            proc = start(&mcp).map_err(closed)?;
             again.insert(0, &dir.0);
         }
         for cwd in again {

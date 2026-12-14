@@ -2718,6 +2718,61 @@ fn a_failed_claude_turn_that_is_not_about_the_sign_in_keeps_the_status_and_the_g
 }
 
 #[test]
+fn claude_status_cache_reuses_fresh_probe_refreshes_on_menu_open_and_invalidates_on_failures() {
+    let data = new_data_dir("status-cache");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = make_chats("unused", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let probes = Arc::new(AtomicUsize::new(0));
+    let current = Arc::new(Mutex::new(ClaudeStatus::Ready));
+    {
+        let probes = Arc::clone(&probes);
+        let current = Arc::clone(&current);
+        chats.set_claude_status_probe(move || {
+            probes.fetch_add(1, Ordering::SeqCst);
+            *current.lock().unwrap()
+        });
+    }
+
+    let since = chats.epoch();
+    let fail = data.join("fail-turn");
+    *log.fail_file.lock().unwrap() = Some(fail.clone());
+    assert_eq!(chats.claude_status(), ClaudeStatus::Ready);
+    assert_eq!(probes.load(Ordering::SeqCst), 1);
+
+    // new_claude_chat reuses the fresh cached status without a 2nd probe
+    let chat = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    assert_eq!(probes.load(Ordering::SeqCst), 1);
+
+    // Menu open refresh probes again and updates the cached value
+    *current.lock().unwrap() = ClaudeStatus::SignedOut;
+    assert_eq!(chats.refresh_claude_status(), ClaudeStatus::SignedOut);
+    assert_eq!(probes.load(Ordering::SeqCst), 2);
+    assert_eq!(chats.claude_status(), ClaudeStatus::SignedOut);
+    assert_eq!(probes.load(Ordering::SeqCst), 2);
+
+    // Expired TTL re-probes
+    *current.lock().unwrap() = ClaudeStatus::Ready;
+    assert_eq!(chats.claude_status_with(false, Duration::ZERO), ClaudeStatus::Ready);
+    assert_eq!(probes.load(Ordering::SeqCst), 3);
+
+    // Failed spawn invalidates the cache so the next check re-probes
+    *log.fail_spawn.lock().unwrap() = true;
+    assert_eq!(chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap_err().kind, "claude_start_failed");
+    assert_eq!(chats.claude_status(), ClaudeStatus::Ready);
+    assert_eq!(probes.load(Ordering::SeqCst), 4);
+    *log.fail_spawn.lock().unwrap() = false;
+
+    // Failed turn invalidates the cache so the next check re-probes
+    std::fs::write(&fail, "").unwrap();
+    assert_eq!(send_claude_sync(&chats, &chat, "hi").unwrap_err().kind, "claude_answer_failed");
+    assert_eq!(chats.claude_status(), ClaudeStatus::Ready);
+    assert_eq!(probes.load(Ordering::SeqCst), 5);
+
+    chats.close();
+}
+
+#[test]
 fn a_failed_or_cancelled_sign_in_keeps_the_signed_out_mark_and_only_a_finished_one_clears_it() {
     let data = new_data_dir("signed-out-login");
     let _clean = DirCleanup(data.clone());
@@ -2731,4 +2786,58 @@ fn a_failed_or_cancelled_sign_in_keeps_the_signed_out_mark_and_only_a_finished_o
     }
     chats.claude_login_ended(true, false);
     assert_eq!(chats.claude_status(), ClaudeStatus::Ready);
+}
+
+#[test]
+fn claude_status_cache_deduplicates_concurrent_probes_and_drops_stale_result_after_invalidation() {
+    let data = new_data_dir("status-race");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let chats = Arc::new(make_chats("unused", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log));
+    let probes = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let entered = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    {
+        let probes = Arc::clone(&probes);
+        let gate = Arc::clone(&gate);
+        let entered = Arc::clone(&entered);
+        chats.set_claude_status_probe(move || {
+            let n = probes.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                *entered.0.lock().unwrap() = true;
+                entered.1.notify_all();
+                let mut open = gate.0.lock().unwrap();
+                while !*open {
+                    open = gate.1.wait(open).unwrap();
+                }
+                ClaudeStatus::Ready
+            } else {
+                ClaudeStatus::SignedOut
+            }
+        });
+    }
+
+    let c1 = Arc::clone(&chats);
+    let t1 = std::thread::spawn(move || c1.claude_status());
+    {
+        let mut started = entered.0.lock().unwrap();
+        while !*started {
+            started = entered.1.wait(started).unwrap();
+        }
+    }
+    let c2 = Arc::clone(&chats);
+    let t2 = std::thread::spawn(move || c2.claude_status());
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(probes.load(Ordering::SeqCst), 1, "concurrent callers share one in-flight probe");
+
+    // Invalidation while probe 1 is in flight must discard probe 1 from the cache
+    chats.invalidate_claude_status();
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+
+    let _ = t1.join().unwrap();
+    let _ = t2.join().unwrap();
+    assert_eq!(chats.claude_status(), ClaudeStatus::SignedOut, "stale in-flight Ready must not be cached after invalidation");
+    assert!(probes.load(Ordering::SeqCst) >= 2);
+    chats.close();
 }

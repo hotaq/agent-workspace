@@ -189,8 +189,9 @@ impl Chats {
         Ok(FolderList { chats: out, partial })
     }
 
-    /// Opens a recorded folder chat (rule 3 again, a new folder process, its settings checked)
-    pub(super) fn open_folder(&self, chat: &str, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<Opened, ErrorPayload> {
+    /// Opens a recorded folder chat (rule 3 again, a new folder process, its settings checked).
+    /// When `retry_sign_in` is true, a signed-out folder process is retired and replaced.
+    pub(super) fn open_folder_with(&self, chat: &str, since: u64, retry_sign_in: bool, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<Opened, ErrorPayload> {
         let in_chat = |e: CodexError| {
             let mut p = ErrorPayload::from(&e).in_chat(chat);
             if matches!(e, CodexError::FolderRefused(_)) {
@@ -213,17 +214,35 @@ impl Chats {
         let _one = lock.lock().unwrap();
         let known = self.entry(chat);
         if let Some(entry) = &known
-            && entry.live_since(since).map_err(in_chat)?.is_some()
+            && let Some(conv) = entry.live_since(since).map_err(in_chat)?
         {
-            return Ok(loaded(entry));
+            if !(retry_sign_in && conv.signed_out()) {
+                return Ok(loaded(entry));
+            }
+            if let Some((old, _)) = entry.conv.lock().unwrap().take() {
+                old.close();
+            }
         }
         let turn = known.as_ref().map_or_else(Arc::default, |e| e.turn.clone());
-        let (conv, (folder, turns)) = self
+        let thread = known.as_ref().map_or_else(|| chat.to_owned(), |e| e.thread.lock().unwrap().clone());
+        let unsaved_folder = known.as_ref().filter(|e| !e.turn.saved()).and_then(|e| e.folder.as_ref().map(|(f, _)| f.clone()));
+        let (conv, (folder, turns, new_thread)) = self
             .start_folder(since, |ws, handle| {
-                ws.open_chat(chat, turn.clone(), DEFAULT_TIMEOUT, handle).map(|(c, history)| {
-                    let folder = c.folder.clone();
-                    (c, (folder, history))
-                })
+                match ws.open_chat(&thread, turn.clone(), DEFAULT_TIMEOUT, handle) {
+                    Err(CodexError::Missing) if unsaved_folder.is_some() => {
+                        let folder = unsaved_folder.as_deref().expect("folder");
+                        ws.new_chat_in(folder, turn.clone(), DEFAULT_TIMEOUT, handle, |real| self.notes(Some(real))).map(|c| {
+                            let real = c.folder.clone();
+                            let new_id = c.conversation.thread_id().to_owned();
+                            let _ = ws.record().remove(&thread);
+                            (c, (real, vec![], Some(new_id)))
+                        })
+                    }
+                    other => other.map(|(c, history)| {
+                        let folder = c.folder.clone();
+                        (c, (folder, history, None))
+                    }),
+                }
             })
             .map_err(in_chat)?;
         let mut map = self.chats.lock().unwrap();
@@ -235,12 +254,15 @@ impl Chats {
         let shown = folder.to_string_lossy().into_owned();
         let last_turn = match map.get(chat) {
             Some(entry) => {
+                if let Some(new_id) = new_thread {
+                    *entry.thread.lock().unwrap() = new_id;
+                }
                 *entry.conv.lock().unwrap() = Some((conv, since));
                 entry.turns.load(Ordering::SeqCst)
             }
             None => {
                 let approvals = self.approvals_for(chat, emit);
-                let entry = Entry { engine: EngineId::Codex, thread: Mutex::new(chat.to_owned()), conv: Mutex::new(Some((conv, since))), claude: None, claude_loaded: std::sync::atomic::AtomicBool::new(false), turn, turns: AtomicU64::new(0), folder: Some((folder, approvals)), claude_cards: None, suggestions: Mutex::default(), pick: Mutex::default() };
+                let entry = Entry { engine: EngineId::Codex, thread: Mutex::new(new_thread.unwrap_or_else(|| chat.to_owned())), conv: Mutex::new(Some((conv, since))), claude: None, claude_loaded: std::sync::atomic::AtomicBool::new(false), turn, turns: AtomicU64::new(0), folder: Some((folder, approvals)), claude_cards: None, suggestions: Mutex::default(), pick: Mutex::default() };
                 self.restore_pick(chat, &entry);
                 map.insert(chat.to_owned(), Arc::new(entry));
                 0

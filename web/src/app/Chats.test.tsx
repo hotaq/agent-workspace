@@ -1549,7 +1549,7 @@ describe("saved folder chats (S10)", () => {
     const { pane, rowOf } = dom(host);
     await click(pane()!.querySelector("button.folder"));
     await click([...host.querySelectorAll("[role=menuitemradio]")].find((i) => i.textContent!.startsWith(T.folder.none)) ?? null);
-    expect(hub.pending.map((p) => p.cmd)).toEqual(["chat_mcp_servers", "chat_new"]); // the move waits for Codex (the folder chat asked for its MCP servers when it started)
+    expect(hub.pending.map((p) => p.cmd)).toEqual(["chat_check_account", "chat_mcp_servers", "chat_new"]); // the move waits for Codex (the folder chat checks account and MCP servers off the start path)
     await click(rowOf("saved")); // the new chat (nothing sent) leaves the screen meanwhile
     await hub.resolve("chat_new", undefined, { chat: "n2" });
     expect(hub.calls.filter(([c]) => c === "chat_release")).toEqual([["chat_release", { chat: "n1" }], ["chat_release", { chat: "n2" }]]);
@@ -1567,5 +1567,55 @@ describe("saved folder chats (S10)", () => {
     await hub.resolve("chat_new", undefined, { chat: "n2" });
     expect(hub.calls.filter(([c]) => c === "chat_release")).toEqual([["chat_release", { chat: "n1" }]]);
     expect(pane()!.querySelector("button.folder")!.textContent).toBe(T.folder.none);
+  });
+
+  test("pre-warmed claude_status shows Claude models at once with no Checking Claude… and refreshes in the background", async () => {
+    const hub = fakeHub();
+    const host = await mountShell(hub, MAX_PANES, true);
+    const { $, newRow, rowOf } = dom(host);
+    expect(hub.count("claude_status")).toBe(1);
+    await hub.resolve("claude_status", undefined, "ready");
+    await hub.resolve("chat_list", undefined, { chats: [row("a")], next: null });
+    await hub.resolve("chat_new");
+    await hub.resolve("chat_folders", undefined, NO_FOLDERS);
+
+    await click($(".pick-in[aria-haspopup=menu]"));
+    await click($('[role="tab"][data-provider="claude"]'));
+    expect(host.textContent).not.toContain(T.claude.checking);
+    expect([...host.querySelectorAll('[role="menuitemradio"]')].some((i) => i.textContent?.includes("Haiku"))).toBe(true);
+    expect(hub.count("claude_status")).toBe(2);
+    expect(hub.calls.filter(([c]) => c === "claude_status").at(-1)?.[1]).toEqual({ refresh: true });
+    await hub.resolve("claude_status", undefined, "signed_out");
+    expect($('[data-claude="out"]')).not.toBeNull();
+
+    // Leave to saved chat then open a fresh New chat pane: latest status ("signed_out") shows at once, no Checking Claude…
+    await click(rowOf("a"));
+    await hub.resolve("chat_open", "a");
+    await click(newRow());
+    await hub.resolve("chat_new");
+    await click($(".pick-in[aria-haspopup=menu]"));
+    await click($('[role="tab"][data-provider="claude"]'));
+    expect(host.textContent).not.toContain(T.claude.checking);
+    expect($('[data-claude="out"]')).not.toBeNull();
+    await hub.resolve("claude_status", undefined, "ready");
+    expect([...host.querySelectorAll('[role="menuitemradio"]')].some((i) => i.textContent?.includes("Haiku"))).toBe(true);
+  });
+
+  test("a folder chat checks account off the critical path and Try again passes retrySignIn on chat_open", async () => {
+    const hub = fakeHub();
+    const host = await mountShell(hub);
+    const { pane } = dom(host);
+    await hub.resolve("chat_list", undefined, { chats: [], next: null });
+    await hub.resolve("chat_new", undefined, { chat: "f1", folder: "/Users/x/Projects/demo-app" });
+    await hub.resolve("chat_folders", undefined, NO_FOLDERS);
+    expect(hub.has("chat_check_account", "f1")).toBe(true);
+    await hub.reject("chat_check_account", "f1", "not_signed_in");
+    expect(pane()!.querySelector(".err")?.textContent).toContain(T.error.not_signed_in.title);
+
+    await click(pane()!.querySelector(".err button.act"));
+    expect(hub.calls.filter(([c]) => c === "chat_open").at(-1)).toEqual(["chat_open", { chat: "f1", retrySignIn: true }]);
+    await hub.resolve("chat_open", "f1", { chat: "f1", loaded: false, turns: [], lastTurn: 0, folder: "/Users/x/Projects/demo-app" });
+    await hub.resolve("chat_check_account", "f1");
+    expect(pane()!.querySelector(".err")).toBeNull();
   });
 });

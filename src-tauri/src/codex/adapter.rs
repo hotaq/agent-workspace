@@ -73,11 +73,19 @@ impl Engine for Hub {
     fn lists(&self, folder: &Path, id: &str, archived: bool, deadline: Instant) -> Result<bool, CodexError> {
         Hub::lists(self, folder, id, archived, deadline)
     }
+
+    fn check_account(&self, deadline: Instant) -> Result<(), CodexError> {
+        self.proc.check_account(deadline)
+    }
 }
 
 impl Session for Conversation {
     fn check_account(&self, deadline: Instant) -> Result<(), CodexError> {
         self.proc.check_account(deadline)
+    }
+
+    fn signed_out(&self) -> bool {
+        self.proc.signed_out()
     }
 
     fn thread_id(&self) -> &str {

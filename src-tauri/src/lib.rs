@@ -131,16 +131,24 @@ pub(crate) fn app_with(builder: tauri::Builder<tauri::test::MockRuntime>, chats:
 }
 
 pub fn run() {
-    app(tauri::Builder::default(), "codex")
+    let app = app(tauri::Builder::default(), "codex")
         .build(context())
-        .expect("error while building agent-workspace")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event
-                && let Some(chats) = app.try_state::<std::sync::Arc<chat::Chats>>()
-            {
+        .expect("error while building agent-workspace");
+    let mut prewarmed = false;
+    app.run(move |app, event| match event {
+        tauri::RunEvent::Ready if !prewarmed => {
+            prewarmed = true;
+            if let Some(chats) = app.try_state::<std::sync::Arc<chat::Chats>>() {
+                chats.prewarm();
+            }
+        }
+        tauri::RunEvent::Exit => {
+            if let Some(chats) = app.try_state::<std::sync::Arc<chat::Chats>>() {
                 chats.close(); // never leave Codex running after the app
             }
-        });
+        }
+        _ => {}
+    });
 }
 
 #[cfg(test)]

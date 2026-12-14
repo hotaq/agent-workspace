@@ -13,6 +13,7 @@ import { DRAG } from "./titlebar.ts";
 import { focusWithDeferredRing } from "../ui/focus.ts";
 import { type FolderList, type FolderRow, placeFolderChats } from "../features/folder/folder.ts";
 import { type Api, type ChatRow, type ErrorPayload, chatGroup, titleOf } from "../features/chat/chat.ts";
+import type { ClaudeStatus } from "../features/model-picker/providers.ts";
 import { type GroupKey, T } from "../copy/strings.ts";
 import { FAILED_NOTE, LOADING_NOTE, type Paging, fieldKey, noMatchNote, searchKey, searchView, wantsPage } from "../features/chats/search.ts";
 
@@ -169,11 +170,11 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
 /** One pane: its scoped Api lives as long as it does */
 /** `behind`: the drawer is open over this pane: it is inert (no focus, no clicks, hidden from screen readers) until the
  *  drawer closes (Engineering Lead, S9) */
-function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, onMemory, allowClaude }: { allowClaude: boolean; api: Api; pane: Pane; active: boolean; behind: boolean; released: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null, claude?: boolean) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string) => void }) {
+function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, onMemory, allowClaude, claudeStatus, onClaudeStatus, onRefreshClaude }: { allowClaude: boolean; claudeStatus: ClaudeStatus | null; onClaudeStatus: (s: ClaudeStatus) => void; onRefreshClaude: (force?: boolean) => void; api: Api; pane: Pane; active: boolean; behind: boolean; released: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null, claude?: boolean) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string) => void }) {
   const [scoped] = useState(() => scopedApi(api, { chat: pane.chat, folder: pane.folder }, (chat, old, claude) => made(pane.key, chat, old ?? null, claude)));
   return (
     <section className="pane" hidden={!active} inert={behind || undefined} data-chat={pane.chat ?? undefined}>
-      <ChatPane api={scoped} claude={pane.claude} allowClaude={allowClaude} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} onMemory={onMemory} keepListFocus={pane.keepListFocus} released={released} />
+      <ChatPane api={scoped} claude={pane.claude} allowClaude={allowClaude} claudeStatus={claudeStatus} onClaudeStatus={onClaudeStatus} onRefreshClaude={onRefreshClaude} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} onMemory={onMemory} keepListFocus={pane.keepListFocus} released={released} />
     </section>
   );
 }
@@ -183,6 +184,30 @@ const nowSec = () => Math.floor(Date.now() / 1000);
 /** `maxPanes`: the cap (tests use a smaller one) */
 export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: Api; maxPanes?: number; allowClaude?: boolean }) {
   const [rows, setRows] = useState<ChatRow[]>([]);
+  /** Latest Claude availability for the window so opening the model menu never waits on "Checking Claude…" */
+  const [claudeStatus, setClaudeStatusState] = useState<ClaudeStatus | null>(null);
+  const claudeSeq = useRef(0);
+  const claudeInFlight = useRef(false);
+  const appMounted = useRef(true);
+  const setClaudeStatus = useCallback((s: ClaudeStatus) => {
+    ++claudeSeq.current;
+    setClaudeStatusState(s);
+  }, []);
+  const refreshClaudeStatus = useCallback((force = true) => {
+    if (!allowClaude || claudeInFlight.current) return;
+    claudeInFlight.current = true;
+    const mine = ++claudeSeq.current;
+    api.invoke<ClaudeStatus>("claude_status", force ? { refresh: true } : undefined).then(
+      (s) => {
+        claudeInFlight.current = false;
+        if (appMounted.current && mine === claudeSeq.current) setClaudeStatusState(s);
+      },
+      () => {
+        claudeInFlight.current = false;
+        if (appMounted.current && mine === claudeSeq.current) setClaudeStatusState("failed");
+      },
+    );
+  }, [api, allowClaude]);
   const [archives, setArchives] = useState<ChatRow[]>([]);
   /** A deleted chat had a part Codex did not list (it may still be in Codex) */
   const [deleteNote, setDeleteNote] = useState(false);
@@ -605,14 +630,19 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
     }
   });
 
-  // Launch: the list, and a new empty chat (decision 3: nothing is resumed)
+  // Launch: the list, Claude availability (when allowed), and a new empty chat (decision 3: nothing is resumed)
   useEffect(() => {
+    appMounted.current = true;
     loadList();
+    refreshClaudeStatus(false);
     latest.current(null);
     const onHide = () => api.invoke("chat_close").catch(() => {});
     window.addEventListener("pagehide", onHide);
-    return () => window.removeEventListener("pagehide", onHide);
-  }, [api, loadList]);
+    return () => {
+      appMounted.current = false;
+      window.removeEventListener("pagehide", onHide);
+    };
+  }, [api, loadList, refreshClaudeStatus]);
 
   useEffect(() => {
     if (!narrowQuery) return;
@@ -1007,7 +1037,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
         </nav>
       )}
       {panes.map((p) => (
-        <PaneHost allowClaude={allowClaude} key={p.key} api={api} pane={p} active={!page && p.key === open} behind={narrow && listShown} released={letGo(p)} toolbar={!page && p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
+        <PaneHost allowClaude={allowClaude} claudeStatus={claudeStatus} onClaudeStatus={setClaudeStatus} onRefreshClaude={refreshClaudeStatus} key={p.key} api={api} pane={p} active={!page && p.key === open} behind={narrow && listShown} released={letGo(p)} toolbar={!page && p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
       ))}
       {memory && <MemoryPage key={memory.folder ?? ""} api={memoryApi} folder={memory.folder}
         toolbar={toolbar} behind={narrow && listShown} onClose={closeMemory} />}

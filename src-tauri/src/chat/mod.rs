@@ -385,6 +385,26 @@ impl Chats {
         self.workspace.clone().ok_or_else(no_folder_chats)
     }
 
+    /// Warms up Codex (`Hub::open` + `account/read`) and Claude (`claude_status`) in background threads at app start
+    /// so opening the model picker or starting a chat does not wait for binary verification or `account/read`.
+    pub fn prewarm(self: &Arc<Self>) {
+        let since = self.epoch();
+        let claude = Arc::clone(self);
+        std::thread::spawn(move || {
+            if claude.epoch() == since {
+                let _ = claude.claude_status();
+            }
+        });
+        let codex = Arc::clone(self);
+        std::thread::spawn(move || {
+            if let Ok(hub) = codex.hub(since)
+                && codex.epoch() == since
+            {
+                let _ = hub.check_account(Instant::now() + DEFAULT_TIMEOUT);
+            }
+        });
+    }
+
     /// What a command notes when it comes in, for [`Chats::hub`]
     pub fn epoch(&self) -> u64 {
         self.closes.load(Ordering::SeqCst)
@@ -490,7 +510,19 @@ impl Chats {
         }
         if entry.folder.is_some() {
             // its folder process stopped (or the chat was released): it is opened again from the record
-            let (chat, _) = self.start_folder(since, |ws, handle| ws.open_chat(&thread, entry.turn.clone(), DEFAULT_TIMEOUT, handle))?;
+            let (chat, _) = self.start_folder(since, |ws, handle| {
+                match ws.open_chat(&thread, entry.turn.clone(), DEFAULT_TIMEOUT, handle) {
+                    Err(CodexError::Missing) if !entry.turn.saved() => {
+                        let folder = entry.folder.as_ref().expect("folder").0.clone();
+                        ws.new_chat_in(&folder, entry.turn.clone(), DEFAULT_TIMEOUT, handle, |real| self.notes(Some(real))).map(|c| {
+                            let _ = ws.record().remove(&thread);
+                            *entry.thread.lock().unwrap() = c.conversation.thread_id().to_owned();
+                            (c, vec![])
+                        })
+                    }
+                    other => other,
+                }
+            })?;
             let map = self.chats.lock().unwrap(); // the lock a close takes to close every chat
             if self.epoch() != since {
                 drop(map);

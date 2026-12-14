@@ -86,7 +86,7 @@ for (const width of [1200, 420]) {
     await settle(page, "chat_send", true, { turn: 1, chat: "c1" });
   });
 
-  test(`${width} px: Codex: Esc closes only the menu; a click on the row keeps focus and runs the stub (nothing sent)`, async ({ page }) => {
+  test(`${width} px: Codex: Esc closes only the menu; a click on the row keeps focus and asks Codex to compact (nothing sent as a message)`, async ({ page }) => {
     await open(page, width);
     await box(page).fill("/co");
     await expect(menu(page)).toBeVisible();
@@ -105,8 +105,10 @@ for (const width of [1200, 420]) {
     await page.mouse.down();
     await expect(box(page)).toBeFocused();
     await page.mouse.up();
-    // the PR 1 stub is not connected: a notice, the text stays, and nothing went to the engine
-    await expect(page.locator(`${pane} .hint`)).toContainText("isn’t ready yet. Nothing was sent.");
+    // the click asks Rust once; here Codex is still answering (busy): a notice, the text stays, and no message went out
+    await expect.poll(() => calls(page, "chat_compact")).toBe(1);
+    await settle(page, "chat_compact", false, { kind: "busy", message: "sample", chat: "c1" });
+    await expect(page.locator(`${pane} .hint`)).toContainText("Wait until Codex finishes this reply");
     await expect(box(page)).toHaveValue("/");
     expect(await calls(page, "chat_send")).toBe(0);
     await expect(box(page)).toBeFocused();
@@ -154,6 +156,7 @@ for (const width of [1200, 420]) {
     await expect(page.locator(`${pane} .hint`)).toContainText("/compact isn’t available in Claude chats yet. Nothing was sent.");
     await expect(box(page)).toHaveValue("/compact");
     expect(await calls(page, "chat_send")).toBe(0);
+    expect(await calls(page, "chat_compact")).toBe(0); // a Claude chat never asks Rust to compact
     await shot(page, "A-claude-notice", width);
     // any other /command (#216: the CLI would run it): the same line and look, a shorter text, nothing sent, the text stays
     await box(page).fill("/model opus");

@@ -825,6 +825,7 @@ fn auth_status_with_cache(
         }
         command
             .env("TMPDIR", &temp.0)
+            .env("CLAUDE_CODE_TMPDIR", &temp.0)
             .env("HOME", &home)
             .env("PATH", &helper.dir.0);
         if Instant::now() >= deadline {

@@ -1203,9 +1203,9 @@ pub fn claude_cancel_sign_in(state: State<'_, Arc<Chats>>) {
 /// format characters (BOM, zero-width, word joiner ...: JS `trim()` drops a BOM, Rust's white space does not; Security L4),
 /// then if the next char is `/`, the name is the run of `[A-Za-z0-9_.:-]` right after it. It is a command when the name is
 /// not empty and the char after it is not `/` (so `/model<invisible>opus` is a command; `/usr/bin/x`, `//`, `/` and `/ hi`
-/// are text). Read from the pinned CLI 2.1.332: in `-p` mode it runs such a first word as a command (`/clear`, `/compact`,
-/// `/model`, `/add-dir`, `/goal` ...; any other name answers "Unknown command" and never reaches the model), so none of it
-/// goes out as text. The web mirrors this rule exactly.
+/// are text). In `-p` mode the pinned CLI 2.1.309 runs such a first word as a command (`/model` shown in the S19 probe B; `/clear`,
+/// `/compact` and `/goal` are in its `slash_commands` but were not run; any other name answers "Unknown command" and
+/// never reaches the model), so none of it goes out as text. The web mirrors this rule exactly.
 pub(super) fn is_slash_command(text: &str) -> bool {
     let Some(rest) = text.trim_start_matches(skipped).strip_prefix('/') else { return false };
     let name = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || "_.:-".contains(c)).len();

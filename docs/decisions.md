@@ -140,4 +140,5 @@
 | 2026-12-15 | Owner | Claude parity order: 1) commands in folder chats (S21, option A), 2) Thinking slider/model picker for Claude, 3) steer/queue, 4) /compact, memory, MCP | Commands are the biggest gap for coding work | S21 |
 | 2026-12-15 | Owner | S21 commands may read and run /opt/homebrew and /usr/local (read-only) | npm/node/pnpm live there on this Mac | S21 |
 | 2026-12-15 | Owner | Claude folder chats: Edit/Write inside the folder stop asking, like Codex S10; ask-every-time files keep the card | Commands can already write those files, so the card no longer protected them | S21 |
-| 2026-12-15 | Lead | S21: `.envrc` is read-denied in both the folder and the command profile; copy A says "change or delete files" | `.envrc` often holds secrets and `Read` could read it; with no Edit/Write card Claude can overwrite or `rm` files and git cannot undo it in the folder | S21 |
+| 2026-12-15 | Engineering Lead | .envrc unreadable to Claude tools and commands | often holds secrets; .env* regex misses it | #227 |
+| 2026-12-15 | Lead | S21 copy A says "change or delete files" | With no Edit/Write card a prompt-injected Claude can overwrite or `rm` files, and git cannot undo it in the folder | S21 |

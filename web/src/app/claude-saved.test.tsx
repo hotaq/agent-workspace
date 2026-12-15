@@ -304,6 +304,20 @@ describe("when a send does not work", () => {
     expect(pane.textContent).toContain("now it works");
   });
 
+  test("Claude couldn't start: the card says it never got the message, and Send again goes to the same chat", async () => {
+    const w = await sent();
+    await w.hub.reject("chat_send", "c", "claude_start_failed");
+    const pane = w.pane("c")!;
+    expect(pane.querySelector("[role=alert]")!.textContent).toContain(T.claude.startFailedCard.title);
+    expect(pane.querySelector("[role=alert]")!.textContent).toContain(T.claude.startFailedCard.body);
+    expect(pane.textContent).not.toContain(T.claude.answerFailed.title); // not the answer-failed card
+    expect(w.boxOf("c").disabled).toBe(false);
+    await click([...pane.querySelectorAll("button")].find((b) => b.textContent === T.error.resend) ?? null);
+    expect(sends(w.hub)).toEqual([{ text: "my question", chat: "c" }, { text: "my question", chat: "c" }]);
+    await w.hub.resolve("chat_send", "c", "now it works");
+    expect(pane.textContent).toContain("now it works");
+  });
+
   test("an error with no words of its own is still Claude's, never Codex's", async () => {
     const w = await sent();
     await w.hub.reject("chat_send", "c", "internal");

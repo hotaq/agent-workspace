@@ -52,12 +52,12 @@ const FOLDER_SETTINGS: [&str; 2] = [
 ];
 
 /// The path regexes of names never reachable inside a folder (the S10 `banned_name` rule: `.git`, `.codex`, `.agents`,
-/// `.aws`, and `.env` files, and `.envrc`, S21 L4: it often holds `export …_SECRET=…` and the `.env` rule misses it),
+/// `.aws`, and `.env` files, and `.envrc` with any suffix (`.envrc.local`), S21 L4: it often holds `export …_SECRET=…` and the `.env` rule misses it),
 /// case-insensitive because APFS is, `ſ` folds to `s`. Matched on any component.
 const FOLDER_BANNED: [&str; 3] = [
     r#"/(\.[gG][iI][tT]|\.[cC][oO][dD][eE][xX]|\.[aA][gG][eE][nN][tT](s|S|ſ)|\.[aA][wW][sS])(/|$)"#,
     r#"/[^/]*\.[eE][nN][vV](\.[^/]*)?(/|$)"#,
-    r#"/\.[eE][nN][vV][rR][cC](/|$)"#,
+    r#"/\.[eE][nN][vV][rR][cC](\.[^/]*)?(/|$)"#,
 ];
 
 /// Files that other agents or tools read or run on their own (the S17 card asks about them every time). A command may
@@ -607,7 +607,7 @@ if($m eq "x"){exec($a) or exit 3}"#;
             assert!(!t.run(&profile, "w", &proj.join(name), Path::new("")), "{name} write");
         }
         // `.envrc` often holds `export …_SECRET=…`; the `.env` rule misses it (S21 L4): unreadable and unwritable too
-        for name in [".envrc", ".ENVRC", ".Envrc", "sub/.envrc"] {
+        for name in [".envrc", ".ENVRC", ".Envrc", "sub/.envrc", ".envrc.local", ".ENVRC.Local", "sub/.envrc.bak"] {
             fs::write(proj.join(name), "x").unwrap();
             assert!(!t.run(&profile, "r", &proj.join(name), Path::new("")), "{name} read");
             assert!(!t.run(&profile, "w", &proj.join(name), Path::new("")), "{name} write");
@@ -1023,7 +1023,7 @@ for name in sys.argv[1:]:
             assert!(!t.sh_ok(&profile, &proj, READ, &[&proj.join(dir).join("f")]), "{dir}/f read");
             assert!(!t.sh_ok(&profile, &proj, APPEND, &[&proj.join(dir).join("g")]), "{dir}/g write");
         }
-        for name in [".env", ".Env", "app.env", ".env.local", "sub/prod.env.bak", ".mcp.json", "sub/.MCP.json", ".envrc", ".ENVRC", ".Envrc", "sub/.envrc"] {
+        for name in [".env", ".Env", "app.env", ".env.local", "sub/prod.env.bak", ".mcp.json", "sub/.MCP.json", ".envrc", ".ENVRC", ".Envrc", "sub/.envrc", ".envrc.local", ".ENVRC.Local", "sub/.envrc.bak"] {
             fs::write(proj.join(name), "x").unwrap();
             assert!(!t.sh_ok(&profile, &proj, READ, &[&proj.join(name)]), "{name} read");
             assert!(!t.sh_ok(&profile, &proj, APPEND, &[&proj.join(name)]), "{name} write");

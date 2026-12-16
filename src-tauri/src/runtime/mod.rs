@@ -22,6 +22,8 @@ use std::sync::{LazyLock, Mutex};
 
 #[cfg(any(target_os = "macos", test))]
 mod sandbox;
+#[cfg(any(target_os = "macos", test))]
+mod command;
 mod folder_paths;
 pub(crate) use folder_paths::{Judge, Verdict, case_sensitive as folder_case_sensitive};
 mod login;

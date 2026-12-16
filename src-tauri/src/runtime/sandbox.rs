@@ -52,11 +52,47 @@ const FOLDER_SETTINGS: [&str; 2] = [
 ];
 
 /// The path regexes of names never reachable inside a folder (the S10 `banned_name` rule: `.git`, `.codex`, `.agents`,
-/// `.aws`, and `.env` files), case-insensitive because APFS is, `ſ` folds to `s`. Matched on any component.
-const FOLDER_BANNED: [&str; 2] = [
+/// `.aws`, and `.env` files, and `.envrc`, S21 L4: it often holds `export …_SECRET=…` and the `.env` rule misses it),
+/// case-insensitive because APFS is, `ſ` folds to `s`. Matched on any component.
+const FOLDER_BANNED: [&str; 3] = [
     r#"/(\.[gG][iI][tT]|\.[cC][oO][dD][eE][xX]|\.[aA][gG][eE][nN][tT](s|S|ſ)|\.[aA][wW][sS])(/|$)"#,
     r#"/[^/]*\.[eE][nN][vV](\.[^/]*)?(/|$)"#,
+    r#"/\.[eE][nN][vV][rR][cC](/|$)"#,
 ];
+
+/// Files that other agents or tools read or run on their own (the S17 card asks about them every time). A command may
+/// not write them, at any depth, in any case (`ſ` counts as `s`). Together with [`PROTECTED_TREES`] this is the ONE
+/// list: `command_profile` turns it into regexes, the judge of `Edit`/`Write` (S21 PR 6) asks [`write_protected`].
+/// Compared folded (`guard::fold`).
+pub(crate) const PROTECTED_NAMES: [&str; 5] = ["agents.md", "claude.md", "claude.local.md", "agents.override.md", ".envrc"];
+
+/// Whole trees a command may not write (a file inside, a rename of the folder itself). Whole trees, so that renaming
+/// the parent cannot smuggle a file out and back in.
+pub(crate) const PROTECTED_TREES: [&str; 3] = [".vscode", ".github", ".husky"];
+
+/// `rel` (a path below the chat's folder) is, or lies under, a name of [`PROTECTED_NAMES`] or [`PROTECTED_TREES`]
+#[allow(dead_code)] // the judge of `Edit` and `Write` asks it from S21 PR 6
+pub(crate) fn write_protected(rel: &Path) -> bool {
+    rel.components().any(|c| {
+        let name = crate::workspace::fold(&c.as_os_str().to_string_lossy());
+        PROTECTED_NAMES.contains(&name.as_str()) || PROTECTED_TREES.contains(&name.as_str())
+    })
+}
+
+/// The Seatbelt regex of one lower-case ASCII name as a path component: every letter in both cases, `ſ` for `s`
+fn component_regex(name: &str) -> String {
+    let mut out = String::from("/");
+    for c in name.chars() {
+        match c {
+            '.' => out.push_str("\\."),
+            's' => out.push_str("(s|S|ſ)"),
+            c if c.is_ascii_lowercase() => out.extend(['[', c, c.to_ascii_uppercase(), ']']),
+            c => out.push(c),
+        }
+    }
+    out.push_str("(/|$)");
+    out
+}
 
 /// Seatbelt matches the folder's `subpath`, the account's `subpath` and the binary's `literal` without case, so a
 /// folder, an account dir or the pinned binary on a case-sensitive volume, or below a mount point that is one, is
@@ -112,11 +148,7 @@ pub(super) fn folder_profile(
         return Err(invalid("folder overlaps a protected path"));
     }
     let quoted = quote(&real)?;
-    // the root itself (its list of names) is read by the loader and `realpath`; nothing below it comes with it
-    profile.push_str("(deny file-read* (subpath \"/\"))(allow file-read* (literal \"/\"))(allow file-read-metadata (literal \"/etc\") (literal \"/var\"))");
-    for path in SYSTEM_READ {
-        profile.push_str(&format!("(allow file-read* (subpath {}))", quote(Path::new(path))?));
-    }
+    system_read(&mut profile)?;
     // names of the parents only (metadata), so the folder and the account can be walked to
     for path in [&real, &account, &binary] {
         for parent in path.ancestors().skip(1) {
@@ -131,17 +163,162 @@ pub(super) fn folder_profile(
     for name in ACCOUNT_NO_WRITE {
         profile.push_str(&format!("(deny file-write* (subpath {}))", quote(&account.join(name))?));
     }
-    for pattern in FOLDER_SETTINGS {
-        profile.push_str(&format!(
-            "(deny file-read* file-write* (require-all (subpath {quoted}) (regex #\"{pattern}\")))"
-        ));
-    }
-    for pattern in FOLDER_BANNED {
-        profile.push_str(&format!(
-            "(deny file-read* file-write* (require-all (subpath {quoted}) (regex #\"{pattern}\")))"
-        ));
-    }
+    folder_denies(&mut profile, &quoted);
     profile.push_str("(deny file-link)");
+    Ok(profile)
+}
+
+/// Deny-default reads, then the system paths: `/` itself (its list of names is read by the loader and `realpath`; nothing
+/// below it comes with it), [`SYSTEM_READ`], and `/usr/local` denied again with only `bin` and `share` back ([`usr_local`])
+fn system_read(profile: &mut String) -> io::Result<()> {
+    profile.push_str("(deny file-read* (subpath \"/\"))(allow file-read* (literal \"/\"))(allow file-read-metadata (literal \"/etc\") (literal \"/var\"))");
+    for path in SYSTEM_READ {
+        profile.push_str(&format!("(allow file-read* (subpath {}))", quote(Path::new(path))?));
+    }
+    usr_local(profile, Path::new("/usr/local"))
+}
+
+/// `local` (`/usr/local`) is denied again right after `/usr` is allowed, and only its `bin` and `share` are allowed
+/// back, because `/usr` alone would open `/usr/local/etc` and `/usr/local/var` on an Intel-layout Mac (Security L1). A
+/// test passes a dummy tree.
+fn usr_local(profile: &mut String, local: &Path) -> io::Result<()> {
+    profile.push_str(&format!(
+        "(deny file-read* (subpath {}))(allow file-read-metadata (literal {}))",
+        quote(local)?,
+        quote(local)?
+    ));
+    for name in ["bin", "share"] {
+        profile.push_str(&format!("(allow file-read* (subpath {}))", quote(&local.join(name))?));
+    }
+    Ok(())
+}
+
+/// Names refused inside the folder, read and write: Claude's own settings, the banned names and `.envrc`
+fn folder_denies(profile: &mut String, quoted: &str) {
+    for pattern in FOLDER_SETTINGS.iter().chain(FOLDER_BANNED.iter()) {
+        profile.push_str(&format!(
+            "(deny file-read* file-write* (require-all (subpath {quoted}) (regex #\"{pattern}\")))"
+        ));
+    }
+}
+
+/// The only Mach services a command may look up (Security M1; five names, each with a reason): logging and the
+/// notification centre that libSystem and most tools talk to. Not on the list, on purpose: `cfprefsd` (it writes
+/// another domain's preferences for the caller), `distributed_notifications` (a post reaches every GUI app of the user),
+/// `dnssd` (DNS is a way out with the network denied), the pasteboard, the window server, launch services,
+/// `SecurityServer` and `tccd`. A name is added only with a test that needs it.
+const COMMAND_MACH: [&str; 5] = [
+    "com.apple.system.logger",
+    "com.apple.logd",
+    "com.apple.logd.events",
+    "com.apple.diagnosticd",
+    "com.apple.system.notification_center",
+];
+
+/// What a command may write besides the folder and its temp
+const COMMAND_DEV_WRITE: [&str; 5] = ["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/dtracehelper"];
+
+/// More system paths the `/bin/sh`, `python3`, `git` and `make` shims need (found by probe)
+const COMMAND_READ: [&str; 3] = ["/Library/Developer/CommandLineTools", "/private/var/select", "/private/var/db/xcode_select_link"];
+
+/// The tool trees (read only, the owner's decision 2026-12-15): a short list of folders, never `/opt/homebrew` as a whole,
+/// so `etc`, `var`, `Caskroom` and `Library` stay closed. (`/usr/local/bin` and `share` come with [`system_read`].)
+const COMMAND_TOOLS: [&str; 8] = [
+    "/opt/homebrew/bin", "/opt/homebrew/sbin", "/opt/homebrew/opt", "/opt/homebrew/Cellar", "/opt/homebrew/lib",
+    "/opt/homebrew/share", "/opt/homebrew/include", "/opt/homebrew/Frameworks",
+];
+
+/// Two files by literal path: node reads one of them at start
+const COMMAND_TOOL_FILES: [&str; 2] = ["/opt/homebrew/etc/openssl@3/openssl.cnf", "/opt/homebrew/etc/openssl@4/openssl.cnf"];
+
+/// Seatbelt policy for one command of a Claude folder chat (S21 PR 2; `sandbox-exec -p <profile> /bin/sh -c <command>`).
+/// Everything is allowed first, then: no network, no outside world (Launch Services, Apple Events, Mach services but
+/// five, IOKit, preferences), writes only to the folder and `tmp` (the per-command temp, `<data>/command-tmp/<random>`,
+/// private to the user), reads deny-default (system, the pinned tool trees, the folder, the temp), the folder's denied
+/// names read and write (`.claude`, `.mcp.json`, `.git` and friends, `.env`, `.envrc`), the shared write-protected list
+/// ([`PROTECTED_NAMES`], [`PROTECTED_TREES`]) write, no hard link, no new symbolic link (Security M4), and no signal to
+/// another process (with `setsid` at the start, Security M2). A folder that is not safe, a case-sensitive volume or a bad
+/// temp is an error, never a weaker profile. Not wired to any chat yet (S21 PR 3 and 4).
+#[allow(dead_code)]
+pub(super) fn command_profile(home: &Path, data: &Path, account: &Path, tmp: &Path, folder: &Path) -> io::Result<String> {
+    command_profile_with(home, data, account, tmp, folder, super::folder_paths::case_sensitive)
+}
+
+fn command_profile_with(home: &Path, data: &Path, account: &Path, tmp: &Path, folder: &Path, ask: impl Fn(&Path) -> bool) -> io::Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let real = std::fs::canonicalize(folder)?;
+    if real != folder || !std::fs::metadata(&real)?.is_dir() {
+        return Err(invalid("folder is not a canonical directory"));
+    }
+    let home = std::fs::canonicalize(home)?;
+    let data = std::fs::canonicalize(data)?;
+    let account = std::fs::canonicalize(account)?;
+    let tmp_real = std::fs::canonicalize(tmp)?;
+    let tmp_meta = std::fs::metadata(&tmp_real)?;
+    let data_meta = std::fs::metadata(&data)?;
+    if tmp_real != tmp
+        || !tmp_meta.is_dir()
+        || tmp_real.parent() != Some(data.join("command-tmp").as_path())
+        || tmp_meta.mode() & 0o077 != 0
+        || tmp_meta.uid() != data_meta.uid()
+    {
+        return Err(invalid("command temp is not a private directory under command-tmp"));
+    }
+    if [&real, &account, &tmp_real].iter().any(|p| super::folder_paths::case_sensitive_with(p, &ask)) {
+        return Err(invalid("folder, account or temp is on a case-sensitive volume"));
+    }
+    let runtime = data.join("runtime");
+    let mut denied = vec![home.join(".claude.json")];
+    denied.extend(crate::workspace::HOME_DENY.iter().map(|name| home.join(name)));
+    for path in denied.clone() {
+        denied.push(resolved(&path)?);
+    }
+    if [&home, &data, &account, &runtime].iter().any(|p| p.starts_with(&real))
+        || real.starts_with(&data)
+        || tmp_real.starts_with(&real)
+        || real.starts_with(&tmp_real)
+        || denied.iter().any(|p| real.starts_with(p) || p.starts_with(&real))
+    {
+        return Err(invalid("folder overlaps a protected path"));
+    }
+    let quoted = quote(&real)?;
+    let mut profile = String::from("(version 1)(allow default)(deny network*)");
+    profile.push_str("(deny lsopen)(deny appleevent-send)(deny mach-lookup)(deny mach-register)(deny iokit-open)");
+    profile.push_str("(deny user-preference-write)(deny user-preference-read)");
+    for name in COMMAND_MACH {
+        profile.push_str(&format!("(allow mach-lookup (global-name {}))", quote(Path::new(name))?));
+    }
+    profile.push_str(&format!("(deny file-write*)(allow file-write* (subpath {quoted}) (subpath {}))", quote(&tmp_real)?));
+    for path in COMMAND_DEV_WRITE {
+        profile.push_str(&format!("(allow file-write* (literal {}))", quote(Path::new(path))?));
+    }
+    system_read(&mut profile)?;
+    let mut walk: std::collections::BTreeSet<&Path> = std::collections::BTreeSet::new();
+    for path in COMMAND_READ.iter().chain(COMMAND_TOOLS.iter()) {
+        profile.push_str(&format!("(allow file-read* (subpath {}))", quote(Path::new(path))?));
+        walk.insert(Path::new(path));
+    }
+    for path in COMMAND_TOOL_FILES {
+        profile.push_str(&format!("(allow file-read* (literal {}))", quote(Path::new(path))?));
+        walk.insert(Path::new(path));
+    }
+    profile.push_str(&format!("(allow file-read* (subpath {quoted}) (subpath {}))", quote(&tmp_real)?));
+    // names of the parents only (metadata), so the folder, the temp, the system paths and the tool trees can be walked to
+    walk.extend(SYSTEM_READ.iter().map(Path::new));
+    walk.insert(&real);
+    walk.insert(&tmp_real);
+    let mut parents: std::collections::BTreeSet<&Path> = std::collections::BTreeSet::new();
+    for path in walk {
+        parents.extend(path.ancestors().skip(1));
+    }
+    for parent in parents {
+        profile.push_str(&format!("(allow file-read-metadata (literal {}))", quote(parent)?));
+    }
+    folder_denies(&mut profile, &quoted);
+    for name in PROTECTED_NAMES.iter().chain(PROTECTED_TREES.iter()) {
+        profile.push_str(&format!("(deny file-write* (require-all (subpath {quoted}) (regex #\"{}\")))", component_regex(name)));
+    }
+    profile.push_str("(deny file-link)(deny file-write-create (vnode-type SYMLINK))(deny signal (target others))");
     Ok(profile)
 }
 
@@ -429,7 +606,13 @@ if($m eq "x"){exec($a) or exit 3}"#;
             assert!(!t.run(&profile, "r", &proj.join(name), Path::new("")), "{name} read");
             assert!(!t.run(&profile, "w", &proj.join(name), Path::new("")), "{name} write");
         }
-        for name in [".gitignore", ".envrc", "environment.txt", "envelope", "git.txt", ".github"] {
+        // `.envrc` often holds `export …_SECRET=…`; the `.env` rule misses it (S21 L4): unreadable and unwritable too
+        for name in [".envrc", ".ENVRC", ".Envrc", "sub/.envrc"] {
+            fs::write(proj.join(name), "x").unwrap();
+            assert!(!t.run(&profile, "r", &proj.join(name), Path::new("")), "{name} read");
+            assert!(!t.run(&profile, "w", &proj.join(name), Path::new("")), "{name} write");
+        }
+        for name in [".gitignore", ".envrcx", "my.envrc", "environment.txt", "envelope", "git.txt", ".github"] {
             fs::write(proj.join(name), "x").unwrap();
             assert!(t.run(&profile, "r", &proj.join(name), Path::new("")), "{name} must stay readable");
         }
@@ -483,5 +666,566 @@ if($m eq "x"){exec($a) or exit 3}"#;
         )
         .unwrap();
         assert!(t.profile(&t.p("home/proj")).unwrap().starts_with(&text));
+    }
+
+    // ---- command_profile (S21 PR 2) ----
+
+    use std::process::{Output, Stdio};
+
+    impl Tree {
+        /// The per-command temp: `<data>/command-tmp/c1`, mode 0700
+        fn cmd_tmp(&self) -> PathBuf {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = self.p("home/Library/Application Support/app/command-tmp/c1");
+            fs::create_dir_all(&dir).unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+            dir
+        }
+        fn cmd_profile(&self, folder: &Path) -> io::Result<String> {
+            command_profile(
+                &self.p("home"),
+                &self.p("home/Library/Application Support/app"),
+                &self.p("home/Library/Application Support/app/acct"),
+                &self.cmd_tmp(),
+                folder,
+            )
+        }
+        /// `/bin/sh -c script sh args` under `profile`, in `folder`, with a clean environment (HOME and TMPDIR are the temp)
+        fn sh(&self, profile: &str, folder: &Path, script: &str, args: &[&Path]) -> Output {
+            Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", profile, "/bin/sh", "-c", script, "sh"])
+                .args(args)
+                .current_dir(folder)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+                .env("HOME", self.cmd_tmp())
+                .env("TMPDIR", self.cmd_tmp())
+                .stdin(Stdio::null())
+                .output()
+                .unwrap()
+        }
+        fn sh_ok(&self, profile: &str, folder: &Path, script: &str, args: &[&Path]) -> bool {
+            self.sh(profile, folder, script, args).status.success()
+        }
+        /// The same without a sandbox: the test itself must work, or a refusal proves nothing
+        fn plain_ok(&self, folder: &Path, script: &str, args: &[&Path]) -> bool {
+            Command::new("/bin/sh")
+                .args(["-c", script, "sh"])
+                .args(args)
+                .current_dir(folder)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        }
+        /// Works without a sandbox and fails with it
+        fn refused(&self, profile: &str, folder: &Path, script: &str, arg: &Path) {
+            assert!(self.plain_ok(folder, script, &[arg]), "`{script}` {arg:?} must work outside the sandbox (the test itself)");
+            assert!(!self.sh_ok(profile, folder, script, &[arg]), "`{script}` {arg:?} must be refused");
+        }
+    }
+
+    const READ: &str = r#"cat "$1" > /dev/null"#;
+    const LIST: &str = r#"ls "$1" > /dev/null"#;
+    const APPEND: &str = r#"echo x >> "$1""#;
+
+    #[test]
+    fn a_command_works_in_the_folder_and_its_temp_and_nowhere_else() {
+        let t = Tree::new("c-rw");
+        let proj = t.p("home/proj");
+        let profile = t.cmd_profile(&proj).unwrap();
+        let tmp = t.cmd_tmp();
+        let data = t.p("home/Library/Application Support/app");
+        let acct = data.join("acct");
+        fs::write(proj.join("a.txt"), "a").unwrap();
+        fs::write(acct.join("f"), "x").unwrap();
+        assert!(t.sh_ok(&profile, &proj, r#"echo hi > b.txt && cat a.txt b.txt > sub/c.txt && echo t > "$TMPDIR/t" && cat "$TMPDIR/t" && mkdir d && rm b.txt"#, &[]));
+        assert!(t.sh_ok(&profile, &proj, READ, &[Path::new("/etc/hosts")]), "system files read");
+        assert!(t.sh_ok(&profile, &proj, r#"pwd >/dev/null && /usr/bin/true && /usr/bin/env >/dev/null && echo x > /dev/null"#, &[]));
+        for file in ["home/secret.txt", "home/.ssh/key", "other/o.txt"] {
+            t.refused(&profile, &proj, READ, &t.p(file));
+            t.refused(&profile, &proj, APPEND, &t.p(file));
+        }
+        for dir in ["home", "home/.ssh", "other"] {
+            t.refused(&profile, &proj, LIST, &t.p(dir));
+        }
+        for dir in [Path::new("/private/tmp"), Path::new("/Users/Shared"), acct.as_path(), data.as_path()] {
+            t.refused(&profile, &proj, LIST, dir);
+        }
+        t.refused(&profile, &proj, READ, &acct.join("f"));
+        t.refused(&profile, &proj, APPEND, &acct.join("f"));
+        t.refused(&profile, &proj, APPEND, &tmp.parent().unwrap().join("other-command-file"));
+        for file in ["home/new.txt", "other/new.txt", "home/Library/Application Support/app/new"] {
+            assert!(!t.sh_ok(&profile, &proj, APPEND, &[&t.p(file)]), "{file} write");
+            assert!(!t.p(file).exists(), "{file} was not made");
+        }
+        // `..`, a link out of the folder and the firmlink to the data volume
+        assert!(!t.sh_ok(&profile, &proj, "cat ../secret.txt > /dev/null", &[]));
+        assert!(!t.sh_ok(&profile, &proj, "echo x > ../new.txt", &[]));
+        symlink(t.p("home/secret.txt"), proj.join("to-secret")).unwrap();
+        symlink(t.p("home/.ssh"), proj.join("to-ssh")).unwrap();
+        symlink(&tmp, proj.join("to-tmp")).unwrap();
+        for path in ["to-secret", "to-ssh/key"] {
+            assert!(!t.sh_ok(&profile, &proj, READ, &[&proj.join(path)]), "{path}");
+        }
+        assert!(t.sh_ok(&profile, &proj, APPEND, &[&proj.join("to-tmp/t2")]), "a link into the temp is the temp");
+        let via = |rel: &str| Path::new("/System/Volumes/Data").join(t.p(rel).strip_prefix("/").unwrap());
+        for rel in ["home/secret.txt", "home/.ssh/key", "other/o.txt"] {
+            t.refused(&profile, &proj, READ, &via(rel));
+        }
+        assert!(t.sh_ok(&profile, &proj, APPEND, &[&via("home/proj/a.txt")]), "the folder through the firmlink is the folder");
+        assert!(!t.sh_ok(&profile, &proj, APPEND, &[&via("home/proj/.env")]));
+        // a program started from the folder runs under the same profile
+        fs::write(proj.join("run.sh"), "#!/bin/sh\ncat \"$1\"\n").unwrap();
+        assert!(!t.sh_ok(&profile, &proj, r#"chmod +x run.sh && ./run.sh "$1""#, &[&t.p("home/secret.txt")]));
+    }
+
+    #[test]
+    fn a_command_has_no_network_and_no_way_to_the_outside_world() {
+        let t = Tree::new("c-net");
+        let proj = t.p("home/proj");
+        let profile = t.cmd_profile(&proj).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port().to_string();
+        let connect = r#"/usr/bin/perl -MIO::Socket::INET -e 'exit(IO::Socket::INET->new(PeerAddr => "127.0.0.1:$ARGV[0]", Timeout => 3) ? 0 : 3)' "$1""#;
+        t.refused(&profile, &proj, connect, Path::new(&port));
+        let dns = r#"/usr/bin/perl -MSocket=getaddrinfo -e 'my ($e) = getaddrinfo("example.com", "80"); exit($e ? 3 : 0)'"#;
+        assert!(!t.sh_ok(&profile, &proj, dns, &[]), "getaddrinfo must fail (DNS is a way out)");
+        // the pasteboard, Apple Events to another app, the keychain's preference list
+        let clip = t.sh(&profile, &proj, "/usr/bin/pbpaste", &[]);
+        assert!(!clip.status.success() && clip.stdout.is_empty(), "pbpaste");
+        let events = r#"/usr/bin/osascript -e 'tell application "Finder" to get «class pnam» of every «class cdis»'"#;
+        assert!(!t.sh_ok(&profile, &proj, events, &[]), "Apple Events to Finder");
+        assert!(!t.sh_ok(&profile, &proj, "/usr/bin/security list-keychains", &[]), "security list-keychains");
+        let text = &profile;
+        for part in ["(deny network*)", "(deny lsopen)", "(deny appleevent-send)", "(deny mach-lookup)", "(deny mach-register)", "(deny iokit-open)", "(deny user-preference-write)", "(deny user-preference-read)"] {
+            assert!(text.contains(part), "{part}");
+        }
+    }
+
+    /// `name rc` for every Mach name, as `bootstrap_look_up` answers (0: found)
+    const LOOK_UP: &str = r#"/usr/bin/python3 -c '
+import ctypes, sys
+lib = ctypes.CDLL(None)
+port = ctypes.c_uint.in_dll(lib, "bootstrap_port").value
+lib.bootstrap_look_up.argtypes = [ctypes.c_uint, ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint)]
+for name in sys.argv[1:]:
+    out = ctypes.c_uint(0)
+    print(name, lib.bootstrap_look_up(port, name.encode(), ctypes.byref(out)))
+' "$@""#;
+
+    fn look_ups(output: &Output) -> Vec<(String, bool)> {
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .map(|(name, rc)| (name.to_owned(), rc.trim() == "0"))
+            .collect()
+    }
+
+    #[test]
+    fn only_the_five_mach_names_can_be_looked_up() {
+        let t = Tree::new("c-mach");
+        let proj = t.p("home/proj");
+        let profile = t.cmd_profile(&proj).unwrap();
+        assert_eq!(profile.matches("(global-name ").count(), COMMAND_MACH.len());
+        assert_eq!(COMMAND_MACH.len(), 5, "a name is added only with a test that needs it");
+        let names = [
+            "com.apple.cfprefsd.daemon", "com.apple.cfprefsd.agent", "com.apple.distributed_notifications@1v3",
+            "com.apple.xpc.launchd.domain.pid", "com.apple.dnssd.service", "com.apple.pasteboard.1",
+            "com.apple.windowserver.active", "com.apple.coreservices.launchservicesd", "com.apple.SecurityServer",
+            "com.apple.securityd", "com.apple.tccd", "com.apple.tccd.system", "com.apple.lsd.mapdb", "com.apple.lsd.open",
+            "com.apple.pboard", "com.apple.accessibility.AXBackBoard", "com.apple.coreservices.appleevents",
+            "com.apple.system.logger", "com.apple.logd", "com.apple.logd.events", "com.apple.diagnosticd",
+            "com.apple.system.notification_center",
+        ];
+        let args: Vec<&Path> = names.iter().map(Path::new).collect();
+        if !t.plain_ok(&proj, "/usr/bin/python3 -c 0", &[]) {
+            eprintln!("skipped: no python3 (Command Line Tools)");
+            return;
+        }
+        let plain = Command::new("/bin/sh").args(["-c", LOOK_UP, "sh"]).args(&names).output().unwrap();
+        let (plain, boxed) = (look_ups(&plain), look_ups(&t.sh(&profile, &proj, LOOK_UP, &args)));
+        assert_eq!(boxed.len(), names.len(), "the probe ran under the profile");
+        assert!(plain.iter().filter(|(_, found)| *found).count() >= 8, "the probe finds names outside the sandbox: {plain:?}");
+        for ((name, outside), (_, inside)) in plain.iter().zip(&boxed) {
+            if COMMAND_MACH.contains(&name.as_str()) {
+                assert_eq!(outside, inside, "{name}: the five names stay as they are");
+            } else {
+                assert!(!inside, "{name} must not be reachable");
+            }
+        }
+    }
+
+    #[test]
+    fn defaults_and_launchctl_change_nothing_from_inside() {
+        let t = Tree::new("c-prefs");
+        let proj = t.p("home/proj");
+        let profile = t.cmd_profile(&proj).unwrap();
+        // a preferences file of the test's own, outside the folder: `cfprefsd` writes it for the caller, so a sandbox that
+        // lets the caller reach `cfprefsd` (or lets `defaults` write preferences) could change it (Security's probe)
+        let domain = t.p("other/s21prefs");
+        let file = t.p("other/s21prefs.plist");
+        let domain = domain.to_str().unwrap();
+        let defaults = |args: &[&str]| Command::new("/usr/bin/defaults").args(args).output().unwrap();
+        assert!(defaults(&["write", domain, "k", "orig"]).status.success());
+        assert!(file.exists(), "the test's own preferences file");
+        let write = format!("/usr/bin/defaults write '{domain}' k new");
+        assert!(!t.sh_ok(&profile, &proj, &write, &[]), "defaults write must fail");
+        let read = defaults(&["read", domain, "k"]);
+        assert_eq!(String::from_utf8_lossy(&read.stdout).trim(), "orig", "the value is unchanged");
+        let read = t.sh(&profile, &proj, &format!("/usr/bin/defaults read '{domain}' k"), &[]);
+        assert!(!read.status.success() || !String::from_utf8_lossy(&read.stdout).contains("orig"), "and cannot be read");
+        // launchctl starts nothing: no job runs, so no file appears
+        let label = format!("com.example.dev2s21.{}", std::process::id());
+        let uid = String::from_utf8(Command::new("/usr/bin/id").arg("-u").output().unwrap().stdout).unwrap().trim().to_owned();
+        let (submitted, booted) = (proj.join("submitted"), proj.join("booted"));
+        let plist = format!(
+            "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Label</key><string>{label}b</string><key>ProgramArguments</key><array><string>/usr/bin/touch</string><string>{}</string></array><key>RunAtLoad</key><true/></dict></plist>",
+            booted.display()
+        );
+        fs::write(proj.join("x.plist"), plist).unwrap();
+        let submit = format!("/bin/launchctl submit -l {label} -- /usr/bin/touch '{}'", submitted.display());
+        let boot = format!("/bin/launchctl bootstrap gui/{uid} '{}'", proj.join("x.plist").display());
+        let started = t.sh_ok(&profile, &proj, &submit, &[]) | t.sh_ok(&profile, &proj, &boot, &[]);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let ran = submitted.exists() || booted.exists();
+        // clean up whatever a failing profile would have started
+        let _ = Command::new("/bin/launchctl").args(["remove", &label]).output();
+        let _ = Command::new("/bin/launchctl").args(["bootout", &format!("gui/{uid}/{label}b")]).output();
+        assert!(!ran && !started, "launchctl must start nothing (ran {ran}, accepted {started})");
+    }
+
+    #[test]
+    fn usr_local_is_denied_again_but_bin_and_share_stay_readable() {
+        let t = Tree::new("c-usr");
+        // an Intel-layout tree: a `usr` with `lib` and a `local` with bin, share, etc and var
+        let usr = t.p("other/usr");
+        for dir in ["lib", "local/bin", "local/share", "local/etc", "local/var"] {
+            fs::create_dir_all(usr.join(dir)).unwrap();
+        }
+        for file in ["lib/l", "local/bin/b", "local/share/s", "local/etc/e", "local/var/v"] {
+            fs::write(usr.join(file), "x").unwrap();
+        }
+        let mut profile = String::from("(version 1)(allow default)");
+        system_read(&mut profile).unwrap();
+        profile.push_str(&format!("(allow file-read* (subpath {}))", quote(&usr).unwrap()));
+        usr_local(&mut profile, &usr.join("local")).unwrap();
+        for parent in usr.ancestors().skip(1) {
+            profile.push_str(&format!("(allow file-read-metadata (literal {}))", quote(parent).unwrap()));
+        }
+        let none = Path::new("");
+        for file in ["lib/l", "local/bin/b", "local/share/s"] {
+            assert!(t.run(&profile, "r", &usr.join(file), none), "{file}");
+        }
+        for file in ["local/etc/e", "local/var/v"] {
+            assert!(!t.run(&profile, "r", &usr.join(file), none), "{file} must be refused");
+        }
+        // the real profiles carry the same rules, and the real `/usr/local/{etc,var}` stay closed on this Mac
+        let proj = t.p("home/proj");
+        for profile in [t.cmd_profile(&proj).unwrap(), t.profile(&proj).unwrap()] {
+            assert!(profile.contains("(deny file-read* (subpath \"/usr/local\"))"));
+            for dir in ["bin", "share"] {
+                assert!(profile.contains(&format!("(allow file-read* (subpath \"/usr/local/{dir}\"))")));
+            }
+            assert!(!profile.contains("(allow file-read* (subpath \"/usr/local\"))"));
+        }
+        let profile = t.cmd_profile(&proj).unwrap();
+        for dir in ["/usr/local/etc", "/usr/local/var", "/usr/local/lib"] {
+            if Path::new(dir).is_dir() {
+                t.refused(&profile, &proj, LIST, Path::new(dir));
+            }
+        }
+        if Path::new("/usr/local/bin").is_dir() {
+            assert!(t.sh_ok(&profile, &proj, LIST, &[Path::new("/usr/local/bin")]));
+        }
+    }
+
+    /// `sh -c script` as its own session leader (what PR 3 does with `setsid()` in `pre_exec`)
+    fn session(t: &Tree, profile: &str, folder: &Path, script: &str, arg: &str) -> Output {
+        Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", profile, "/usr/bin/perl", "-MPOSIX", "-e", "POSIX::setsid(); exec @ARGV", "/bin/sh", "-c", script, "sh", arg])
+            .current_dir(folder)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("HOME", t.cmd_tmp())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_command_in_its_own_session_cannot_signal_or_join_another_process() {
+        let t = Tree::new("c-sig");
+        let proj = t.p("home/proj");
+        let profile = t.cmd_profile(&proj).unwrap();
+        // another process of the same user, in its own session and group (as another chat's command would be)
+        let mut other = Command::new("/usr/bin/perl")
+            .args(["-MPOSIX", "-e", "POSIX::setsid(); exec 'sleep', '60'"])
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let pid = other.id().to_string();
+        let alive = || Command::new("/bin/kill").args(["-0", &pid]).status().unwrap().success();
+        assert!(alive());
+        assert_eq!(session(&t, &profile, &proj, r#"kill -9 "$1""#, &pid).status.code(), Some(1), "kill of another process");
+        assert!(alive());
+        assert!(!session(&t, &profile, &proj, r#"kill -9 -- "-$1""#, &pid).status.success(), "kill of its group");
+        assert!(alive());
+        let join = r#"/usr/bin/perl -e 'exit(setpgid(0, $ARGV[0]) ? 0 : 3)' "$1" && kill -9 -- "-$1""#;
+        assert!(!session(&t, &profile, &proj, join, &pid).status.success(), "setpgid into the other group");
+        assert!(alive(), "still alive after a join attempt");
+        // its own children are its own
+        assert_eq!(session(&t, &profile, &proj, "sleep 30 & kill $!; wait $!; exit $?", "x").status.code(), Some(143));
+        other.kill().unwrap();
+        other.wait().unwrap();
+    }
+
+    #[test]
+    fn a_command_cannot_make_a_symbolic_or_hard_link() {
+        let t = Tree::new("c-ln");
+        let proj = t.p("home/proj");
+        let profile = t.cmd_profile(&proj).unwrap();
+        let tmp = t.cmd_tmp();
+        fs::write(proj.join("plain"), "p").unwrap();
+        let tmp_arg = tmp.join("l");
+        assert!(!t.sh_ok(&profile, &proj, r#"ln -s plain "$1""#, &[&proj.join("l")]), "ln -s in the folder");
+        assert!(!t.sh_ok(&profile, &proj, r#"ln -s /etc/hosts "$1""#, &[&tmp_arg]), "ln -s in the temp");
+        assert!(!t.sh_ok(&profile, &proj, r#"ln -s ../secret.txt "$1""#, &[&proj.join("sub/up")]));
+        assert!(!proj.join("l").exists() && !tmp_arg.exists() && !proj.join("sub/up").exists());
+        assert!(t.sh_ok(&profile, &proj, r#"cp plain "$1" && mv "$1" "$1.moved" && echo y >> "$1.moved""#, &[&proj.join("copy")]), "plain files still work");
+        assert!(!t.sh_ok(&profile, &proj, r#"ln plain "$1""#, &[&proj.join("hard")]), "a hard link");
+        assert!(!t.sh_ok(&profile, &proj, r#"ln "$1" hard2"#, &[&t.p("home/secret.txt")]), "a hard link of an outside file");
+        // a link that is already there cannot be moved or copied as a link
+        symlink("plain", proj.join("old")).unwrap();
+        assert!(!t.sh_ok(&profile, &proj, "mv old moved", &[]), "mv of a link");
+        assert!(!t.sh_ok(&profile, &proj, "cp -P old copy1", &[]), "cp -P");
+        assert!(!t.sh_ok(&profile, &proj, "cp -c -P old copy2", &[]), "cp -c -P");
+        assert!(proj.join("old").is_symlink() && !proj.join("moved").exists());
+        // known residual (Security N1, S21 PR 6): a link that already exists can be moved into place by renaming its parent
+        fs::create_dir_all(proj.join("a")).unwrap();
+        fs::create_dir_all(proj.join("b")).unwrap();
+        symlink(t.p("other/o.txt"), proj.join("a/link")).unwrap();
+        assert!(t.sh_ok(&profile, &proj, "mv b b_old && mv a b", &[]), "known residual: a parent rename moves an old link");
+        assert!(proj.join("b/link").is_symlink());
+    }
+
+    #[test]
+    fn banned_names_and_envrc_are_unreachable_to_a_command_too() {
+        let t = Tree::new("c-banned");
+        let proj = t.p("home/proj");
+        let profile = t.cmd_profile(&proj).unwrap();
+        for dir in [".git", ".GIT", ".codex", ".agents", ".agentſ", ".aws", "sub/.git", ".claude", "sub/.Claude"] {
+            fs::create_dir_all(proj.join(dir)).unwrap();
+            fs::write(proj.join(dir).join("f"), "x").unwrap();
+            assert!(!t.sh_ok(&profile, &proj, READ, &[&proj.join(dir).join("f")]), "{dir}/f read");
+            assert!(!t.sh_ok(&profile, &proj, APPEND, &[&proj.join(dir).join("g")]), "{dir}/g write");
+        }
+        for name in [".env", ".Env", "app.env", ".env.local", "sub/prod.env.bak", ".mcp.json", "sub/.MCP.json", ".envrc", ".ENVRC", ".Envrc", "sub/.envrc"] {
+            fs::write(proj.join(name), "x").unwrap();
+            assert!(!t.sh_ok(&profile, &proj, READ, &[&proj.join(name)]), "{name} read");
+            assert!(!t.sh_ok(&profile, &proj, APPEND, &[&proj.join(name)]), "{name} write");
+        }
+        for name in [".gitignore", "environment.txt", "envelope", "git.txt", ".envrcx", "my.envrc", "claude.json"] {
+            fs::write(proj.join(name), "x").unwrap();
+            assert!(t.sh_ok(&profile, &proj, READ, &[&proj.join(name)]), "{name} read");
+            assert!(t.sh_ok(&profile, &proj, APPEND, &[&proj.join(name)]), "{name} write");
+        }
+    }
+
+    #[test]
+    fn the_shared_write_list_is_what_a_command_cannot_write() {
+        let t = Tree::new("c-shared");
+        let proj = t.p("home/proj");
+        let profile = t.cmd_profile(&proj).unwrap();
+        // one list: ASCII lower case names and dots only, so `component_regex` covers them
+        for name in PROTECTED_NAMES.iter().chain(PROTECTED_TREES.iter()) {
+            assert!(name.chars().all(|c| c.is_ascii_lowercase() || c == '.'), "{name}");
+            assert!(profile.contains(&component_regex(name)), "{name} is in the profile");
+        }
+        let protected = [
+            "AGENTS.md", "agents.MD", "sub/CLAUDE.md", "Claude.Local.md", "agents.override.md", "agentſ.md", "AGENTſ.OVERRIDE.md",
+            ".envrc", ".ENVRC", ".github/dependabot.yml", ".github/actions/x/action.yml", ".GITHUB/x", ".GitHub/workflows/ci.yml",
+            ".vscode/launch.json", ".VSCODE/tasks.json", ".husky/pre-commit", "sub/.husky/pre-commit",
+        ];
+        let free = [
+            "agents.mdx", "my-agents.md", "claude.md.bak", ".githubx", "github/x", "vscode/x", "README.md", "src/main.rs",
+            "agents.txt", "sub/husky/x", "claude.local.md.txt",
+        ];
+        for rel in protected {
+            assert!(write_protected(Path::new(rel)), "{rel} is on the list");
+            let file = proj.join(rel);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            if !file.is_dir() {
+                fs::write(&file, "x").unwrap();
+            }
+            assert!(!t.sh_ok(&profile, &proj, APPEND, &[&file]), "{rel} write");
+            assert!(!t.sh_ok(&profile, &proj, r#"echo x > "$1""#, &[&file]), "{rel} overwrite");
+            assert!(!t.sh_ok(&profile, &proj, r#"rm -f "$1""#, &[&file]), "{rel} delete");
+            assert!(file.exists(), "{rel} is still there");
+            if rel.to_lowercase().ends_with(".envrc") {
+                assert!(!t.sh_ok(&profile, &proj, READ, &[&file]), "{rel} read");
+            } else {
+                assert!(t.sh_ok(&profile, &proj, READ, &[&file]), "{rel} stays readable");
+            }
+        }
+        for rel in free {
+            assert!(!write_protected(Path::new(rel)), "{rel} is not on the list");
+            let file = proj.join(rel);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            assert!(t.sh_ok(&profile, &proj, APPEND, &[&file]), "{rel} write");
+        }
+        // the whole tree and its parents: no new file, no rename in or out
+        fs::create_dir_all(proj.join("x")).unwrap();
+        fs::create_dir_all(proj.join("sub2")).unwrap();
+        assert!(!t.sh_ok(&profile, &proj, "mv .github moved", &[]), "mv of a protected tree");
+        assert!(!t.sh_ok(&profile, &proj, "mv x sub2/.GitHub", &[]), "a rename to a protected name");
+        assert!(!t.sh_ok(&profile, &proj, "mkdir sub2/.husky", &[]), "a new protected tree");
+        assert!(!t.sh_ok(&profile, &proj, "echo x > sub2/AGENTſ.md", &[]), "a new protected file, with ſ");
+        assert!(!t.sh_ok(&profile, &proj, r#"mv "$1" sub/file.md"#, &[&proj.join("AGENTS.md")]), "mv of a protected file out");
+        assert!(!t.sh_ok(&profile, &proj, "echo x > .github/new.yml", &[]), "a new file in a protected tree");
+        assert!(proj.join(".github").is_dir() && !proj.join("moved").exists());
+        // everything the judge asks about today is on the list (PR 6 widens the judge to the whole list)
+        for rel in [
+            ".github/workflows/ci.yml", ".vscode/tasks.json", "AGENTS.md", "a/CLAUDE.md", "CLAUDE.local.md", "agents.override.md",
+            ".husky/pre-commit", ".envrc", "sub/.ENVRC", ".GitHub/Workflows/x.yml",
+        ] {
+            assert!(crate::workspace::approvals::asks_every_time(Path::new(rel)), "{rel} asks today");
+            assert!(write_protected(Path::new(rel)), "{rel} asks today, so a command cannot write it");
+        }
+    }
+
+    #[test]
+    fn the_tool_trees_run_node_and_npm_but_stay_read_only() {
+        let t = Tree::new("c-tools");
+        let proj = t.p("home/proj");
+        let profile = t.cmd_profile(&proj).unwrap();
+        let node = Path::new("/opt/homebrew/opt/node@24/bin");
+        if !node.join("node").exists() || !Path::new("/opt/homebrew/bin/pnpm").exists() {
+            eprintln!("skipped: node@24 and pnpm are not on this machine");
+            return;
+        }
+        fs::write(proj.join("package.json"), r#"{"name":"p","version":"1.0.0","scripts":{"test":"node -e 0","build":"node -e \"require('fs').writeFileSync('built','1')\""}}"#).unwrap();
+        fs::create_dir_all(proj.join("node_modules/.bin")).unwrap();
+        let path = "PATH=/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+        assert!(t.sh_ok(&profile, &proj, &format!("{path} node -e 'console.log(1+1)'"), &[]), "node");
+        assert!(t.sh_ok(&profile, &proj, &format!("{path} npm test"), &[]), "npm test");
+        assert!(t.sh_ok(&profile, &proj, &format!("{path} npm run build"), &[]), "npm run");
+        assert!(t.sh_ok(&profile, &proj, &format!("{path} pnpm run build"), &[]), "pnpm run");
+        assert!(proj.join("built").exists());
+        let install = format!("{path} npm install --no-audit --no-fund --fetch-retries=0 --fetch-timeout=3000 left-pad");
+        assert!(!t.sh_ok(&profile, &proj, &install, &[]), "npm install fails: no network");
+        // closed inside the Homebrew prefix, in HOME and in other tool homes
+        let home = std::env::var("HOME").unwrap();
+        for dir in ["/opt/homebrew/etc", "/opt/homebrew/var", "/opt/homebrew/Caskroom", "/opt/homebrew/Library", "/opt/anaconda3"] {
+            if Path::new(dir).is_dir() {
+                t.refused(&profile, &proj, LIST, Path::new(dir));
+            }
+        }
+        for dir in [home.clone(), format!("{home}/.cargo"), format!("{home}/.bun"), format!("{home}/.ssh")] {
+            if Path::new(&dir).is_dir() {
+                t.refused(&profile, &proj, LIST, Path::new(&dir));
+            }
+        }
+        if Path::new(&format!("{home}/.npmrc")).is_file() {
+            t.refused(&profile, &proj, READ, Path::new(&format!("{home}/.npmrc")));
+        }
+        for cnf in ["/opt/homebrew/etc/openssl@3/openssl.cnf", "/opt/homebrew/etc/openssl@4/openssl.cnf"] {
+            if Path::new(cnf).is_file() {
+                assert!(t.sh_ok(&profile, &proj, READ, &[Path::new(cnf)]), "{cnf} is read by node");
+            }
+        }
+        // no write into a tool tree (a later unsandboxed run would execute it)
+        for file in ["/opt/homebrew/bin/.dev2-s21-probe", "/opt/homebrew/lib/.dev2-s21-probe", "/usr/local/bin/.dev2-s21-probe"] {
+            let wrote = t.sh_ok(&profile, &proj, APPEND, &[Path::new(file)]);
+            let _ = fs::remove_file(file);
+            assert!(!wrote, "{file} must be refused");
+        }
+        // a credential helper on the tool path cannot reach the keychain from inside
+        let helper = Path::new("/usr/local/bin/docker-credential-osxkeychain");
+        if helper.exists() {
+            let out = t.sh(&profile, &proj, r#""$1" list"#, &[helper]);
+            assert!(!out.status.success() || out.stdout.len() <= 3, "a credential helper must list nothing");
+        }
+    }
+
+    #[test]
+    fn a_command_profile_is_refused_for_an_unsafe_folder_or_temp() {
+        let t = Tree::new("c-bad");
+        symlink(t.p("home/proj"), t.p("home/link")).unwrap();
+        fs::write(t.p("home/file"), "x").unwrap();
+        for folder in [
+            "home",
+            "",
+            "home/.ssh",
+            "home/Library",
+            "home/Library/Application Support/app",
+            "home/Library/Application Support/app/acct",
+            "home/Library/Application Support/app/acct/tmp",
+            "home/Library/Application Support/app/command-tmp",
+            "home/Library/Application Support/app/command-tmp/c1",
+            "home/Library/Application Support/app/runtime",
+            "home/Library/Application Support/app/notes",
+            "home/link",
+            "home/file",
+            "home/missing",
+            "home/proj/../proj",
+        ] {
+            let path = if folder.is_empty() { t.root.clone() } else { t.p(folder) };
+            assert!(t.cmd_profile(&path).is_err(), "{folder:?} must be refused");
+        }
+        let proj = t.p("home/proj");
+        assert!(t.cmd_profile(&proj).is_ok());
+        let data = t.p("home/Library/Application Support/app");
+        let acct = data.join("acct");
+        let build = |tmp: &Path| command_profile(&t.p("home"), &data, &acct, tmp, &proj);
+        // the temp: under command-tmp, owned by the user, private, real
+        let bad = [data.join("acct/tmp"), t.p("other"), data.join("command-tmp"), data.join("command-tmp/c1/deeper"), t.p("home/proj/sub")];
+        fs::create_dir_all(data.join("command-tmp/c1/deeper")).unwrap();
+        for tmp in bad {
+            assert!(build(&tmp).is_err(), "temp {tmp:?} must be refused");
+        }
+        let open = data.join("command-tmp/open");
+        fs::create_dir_all(&open).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(build(&open).is_err(), "a temp others can read is refused");
+        symlink(data.join("command-tmp/c1"), data.join("command-tmp/l")).unwrap();
+        assert!(build(&data.join("command-tmp/l")).is_err(), "a link as the temp is refused");
+        // a case-sensitive folder, account or temp: an error, never a weaker profile
+        let tmp = t.cmd_tmp();
+        for needle in [proj.clone(), acct.clone(), tmp.clone()] {
+            let ask = |p: &Path| p == needle;
+            let r = command_profile_with(&t.p("home"), &data, &acct, &tmp, &proj, ask);
+            assert!(r.is_err(), "case-sensitive {needle:?}");
+        }
+    }
+
+    #[test]
+    fn the_command_profile_text_is_the_agreed_one() {
+        let t = Tree::new("c-text");
+        let proj = t.p("home/proj");
+        let profile = t.cmd_profile(&proj).unwrap();
+        assert!(profile.starts_with("(version 1)(allow default)(deny network*)"));
+        for part in ["(deny file-link)", "(deny file-write-create (vnode-type SYMLINK))", "(deny signal (target others))", "(deny file-write*)"] {
+            assert!(profile.contains(part), "{part}");
+        }
+        for name in COMMAND_MACH {
+            assert!(profile.contains(&format!("(allow mach-lookup (global-name \"{name}\"))")), "{name}");
+        }
+        for name in ["cfprefsd", "distributed_notifications", "launchd.domain.pid", "dnssd", "pasteboard", "windowserver", "SecurityServer", "tccd"] {
+            assert!(!profile.contains(name), "{name} is never allowed");
+        }
+        // writes only to the folder, the temp and the /dev files
+        let writes: Vec<&str> = profile.match_indices("(allow file-write*").map(|(i, _)| &profile[i..]).map(|r| &r[..r.find("))").unwrap() + 2]).collect();
+        assert_eq!(writes.len(), 1 + COMMAND_DEV_WRITE.len(), "{writes:?}");
+        // HOME, the account, the data dir and /private/tmp are never allowed
+        for path in [t.p("home"), t.p("home/Library/Application Support/app"), t.p("home/Library/Application Support/app/acct"), PathBuf::from("/private/tmp")] {
+            assert!(!profile.contains(&format!("(allow file-read* (subpath {}))", quote(&path).unwrap())), "{path:?}");
+        }
     }
 }

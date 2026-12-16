@@ -19,6 +19,11 @@ unicode-normalization = "0.1" # S18 L1: NFC for note names and titles (Security 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] } # mock runtime for command tests (no extra crates)
 
+[features]
+# S21: Claude folder chats run commands (through the "thoth" tool) only in a build made with --features s21-commands.
+# Off by default: a build without it can never turn commands on. Removed when the mode becomes the default (S21 PR 8).
+s21-commands = []
+
 [profile.release]
 codegen-units = 1
 lto = true

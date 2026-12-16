@@ -709,6 +709,7 @@ impl Transport {
         if !self.closed {
             self.closed = true;
             signal(&self.group);
+            // backup layer: each command ends its own group when the turn stops; this catches one that was still running when the process went away
             if let Some(commands) = &self.commands {
                 let groups: Vec<_> = commands.running.lock().unwrap().drain(..).collect();
                 crate::workspace::end_groups(&groups);

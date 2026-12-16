@@ -297,6 +297,11 @@ struct Live {
     _permit: Permit,
 }
 
+/// Whether a Claude folder chat starts with commands on. Only a build made with `--features s21-commands` says yes
+/// (S21: test builds for the real-app check); a build without it can never turn commands on. Unit tests always start
+/// with the mode off, as the chats of this build do, so they do not depend on how the tests were built.
+const COMMANDS_BY_DEFAULT: bool = cfg!(all(feature = "s21-commands", not(test)));
+
 pub(crate) struct ClaudeSession {
     data: PathBuf,
     account: String,
@@ -343,7 +348,7 @@ impl ClaudeSession {
             turns,
             pool,
             folder,
-            commands: AtomicBool::new(false),
+            commands: AtomicBool::new(COMMANDS_BY_DEFAULT),
             running: Arc::default(),
             #[cfg(test)]
             budget_ms: std::sync::atomic::AtomicU64::new(process::COMMAND_BUDGET.as_millis() as u64),
@@ -1863,6 +1868,17 @@ mod tests {
         assert_eq!(init, json!({"type": "control_request", "request_id": "init", "request": {"subtype": "initialize"}}));
         assert!(answers.is_empty(), "{answers:?}");
         commands_done(&engine, &session, &folder);
+    }
+
+    #[test]
+    fn the_s21_feature_is_off_unless_a_build_asks_for_it() {
+        // a release build must never get commands by default: no `default` list in Cargo.toml may name the feature
+        let toml = include_str!("../../../Cargo.toml");
+        let features = toml.split("[features]").nth(1).unwrap().split("\n[").next().unwrap();
+        assert!(features.contains("s21-commands = []"), "{features}");
+        assert!(!features.lines().any(|l| l.trim_start().starts_with("default")), "{features}");
+        // and the unit tests never start a chat with the mode on, whatever feature they were built with
+        assert!(!COMMANDS_BY_DEFAULT);
     }
 
     #[test]

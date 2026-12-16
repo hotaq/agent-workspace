@@ -5,8 +5,11 @@
 //! `can_use_tool` request the judge allowed (story `docs/stories/S21-claude-commands.md` §1). Nothing here runs a command.
 use serde::de::{self, Deserialize, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json};
+#[cfg(any(target_os = "macos", test))]
 use crate::runtime::command::{End, Outcome};
-use crate::workspace::{Activity, plain, plain_tail};
+#[cfg(any(target_os = "macos", test))]
+use crate::workspace::plain_tail;
+use crate::workspace::{Activity, plain};
 use std::collections::HashSet;
 
 /// The one server name; any other `server_name` gets an error
@@ -219,6 +222,7 @@ pub(super) fn step(message: &Value, outer_use_id: Option<&Value>) -> Step {
 pub(super) const WHY: &str = "command";
 /// Pieces of output streamed to the screen, at most this many bytes in all: the screen keeps only the tail, and the end
 /// of the row brings the whole (cut) output
+#[cfg(any(target_os = "macos", test))]
 pub(super) const MAX_STREAMED: usize = 256 * 1024;
 
 fn row(item: &str, phase: &'static str, status: Option<&str>, detail: Value) -> Activity {
@@ -226,11 +230,13 @@ fn row(item: &str, phase: &'static str, status: Option<&str>, detail: Value) -> 
 }
 
 /// The command began: its text is the command itself, never Claude's own description of it
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn started(item: &str, command: &str, cwd: &str) -> Activity {
     row(item, "started", Some("inProgress"), json!({"command": plain(command), "cwd": plain(cwd), "exitCode": null, "durationMs": null, "output": null, "outputCut": false}))
 }
 
 /// A piece of the output, as it is read
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn delta(item: &str, text: &str) -> Activity {
     row(item, "output", None, json!({"delta": plain(text)}))
 }
@@ -242,6 +248,7 @@ pub(super) fn declined(item: &str, command: &str, cwd: &str) -> Activity {
 
 /// The end of a command that ran. An exit code is `completed` (the screen shows a code other than 0 as failed); a command
 /// that Thoth ended (the limit, the output cap, the disk, the owner's Stop) is `failed` with no exit code
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn finished(item: &str, command: &str, cwd: &str, outcome: &Outcome) -> Activity {
     let (exit, status) = match outcome.end {
         End::Exit(code) => (json!(code), "completed"),
@@ -254,9 +261,11 @@ pub(super) fn finished(item: &str, command: &str, cwd: &str, outcome: &Outcome) 
 
 /// Turns the bytes of a pipe into text for the screen: a character cut in two by a read waits for its other half; bytes
 /// that are not UTF-8 become U+FFFD
+#[cfg(any(target_os = "macos", test))]
 #[derive(Default)]
 pub(super) struct Utf8Pieces(Vec<u8>);
 
+#[cfg(any(target_os = "macos", test))]
 impl Utf8Pieces {
     pub(super) fn push(&mut self, bytes: &[u8]) -> String {
         self.0.extend_from_slice(bytes);

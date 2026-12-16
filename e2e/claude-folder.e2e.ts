@@ -95,7 +95,7 @@ for (const width of [1200, 420]) {
     await page.locator('[role="tab"][data-provider="claude"]').click();
     await page.getByRole("menuitemradio", { name: /Haiku/ }).click();
     await settle(page, "chat_new", true, { chat: "k1", folder: DIR });
-    await expect(pane.locator(".blank")).toContainText("Claude reads files in demo-app and asks before every write");
+    await expect(pane.locator(".blank")).toContainText("Claude reads and edits files in demo-app without asking");
     await expect(pane.locator(".folder-err")).toHaveCount(0); // the refusal goes when the pick works
     await shot("notice");
     // the saved Claude folder chat: Delete says the files stay

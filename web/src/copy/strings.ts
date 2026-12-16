@@ -270,7 +270,7 @@ export const T = {
     noneNote: "Text only: no files, no commands",
     emptyFolder: (name: string) => `Codex reads and edits files and runs commands in ${name} without asking. Commands have no network. It asks before it goes outside the folder.`,
     /** S17: what Claude does in a folder chat */
-    emptyFolderClaude: (name: string) => `Claude reads files in ${name} and asks before every write. It can’t run commands or use files outside the folder.`,
+    emptyFolderClaude: (name: string) => `Claude reads and edits files in ${name} without asking. It asks first before it changes files that other tools read or run, like AGENTS.md. It can’t run commands or use files outside the folder.`,
     /** S17: one provider holds a folder (`other`: the one that has chats in it) */
     inUse: (other: string) => `${other} chats already use this folder. Choose another folder, or delete those chats first.`,
     refused: (name: string, path: string, why: string) => `${name} (${path}). ${why}`,

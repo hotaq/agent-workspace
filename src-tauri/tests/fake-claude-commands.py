@@ -11,7 +11,9 @@ message and before `system/init`, FAKE_STEPS after `system/init`:
   ["ask", tool, input, use_id]     a `can_use_tool` request (use_id null: none is sent; "dup": the line names `input` twice)
   ["link", dir, target]            replaces the folder `dir` by a symbolic link to `target` (a swap between allow and call)
   ["sleep", seconds]
-  ["interrupt"]                    waits for the host's `interrupt` request, logs it and acknowledges it (a Stop during a command)
+  ["interrupt", [steps]]           waits for the host's `interrupt` request, logs it, runs the steps given (a call that arrives
+                                   during the Stop, before the acknowledgement) and acknowledges it (a Stop during a command)
+FAKE_TURNS (a JSON list of step lists) replaces FAKE_STEPS for the turn of that number: the first message is turn 0.
 Then it answers with text. FAKE_INIT_TOOLS, FAKE_INIT_SERVERS, FAKE_INIT_EXTRA (a JSON object merged into the init) and
 FAKE_PERMISSION_MODE change the init, to make the gate refuse it."""
 import json
@@ -69,6 +71,8 @@ def run(step):
         for raw in sys.stdin:
             if json.loads(raw).get("request", {}).get("subtype") == "interrupt":
                 log(raw)
+                for sub in (step[1] if len(step) > 1 else []):
+                    run(sub)
                 emit({"type": "control_response", "response": {"request_id": "interrupt", "subtype": "success"}})
                 break
         sys.exit(0)
@@ -89,10 +93,12 @@ for step in steps("FAKE_EARLY"):
     run(step)
 tools = json.loads(os.environ.get("FAKE_INIT_TOOLS", '["Read","Edit","Write","Glob","Grep","mcp__thoth__run_command"]'))
 servers = json.loads(os.environ.get("FAKE_INIT_SERVERS", '[{"name":"thoth","status":"connected","source":"sdk"}]'))
+turn = -1
 for raw in sys.stdin:
     msg = json.loads(raw)
     if msg.get("type") != "user":
         continue
+    turn += 1
     for step in steps("FAKE_PRE"):
         run(step)
     init = {
@@ -113,7 +119,8 @@ for raw in sys.stdin:
     init.update(json.loads(os.environ.get("FAKE_INIT_EXTRA", "{}")))
     emit(init)
     os.chdir(os.environ["FAKE_CWD"])
-    for step in steps("FAKE_STEPS"):
+    turns = steps("FAKE_TURNS")
+    for step in (turns[turn] if turn < len(turns) else steps("FAKE_STEPS")):
         run(step)
     text = "commands:" + msg["message"]["content"]
     emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}})

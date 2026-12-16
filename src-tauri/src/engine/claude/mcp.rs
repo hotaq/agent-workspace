@@ -5,6 +5,11 @@
 //! `can_use_tool` request the judge allowed (story `docs/stories/S21-claude-commands.md` §1). Nothing here runs a command.
 use serde::de::{self, Deserialize, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json};
+#[cfg(any(target_os = "macos", test))]
+use crate::runtime::command::{End, Outcome};
+#[cfg(any(target_os = "macos", test))]
+use crate::workspace::plain_tail;
+use crate::workspace::{Activity, plain};
 use std::collections::HashSet;
 
 /// The one server name; any other `server_name` gets an error
@@ -208,6 +213,70 @@ pub(super) fn step(message: &Value, outer_use_id: Option<&Value>) -> Step {
             Step::Call { id, call, use_id: use_id.map(str::to_owned) }
         }
         _ => Step::Reply(error(&id, -32601, "method not available")),
+    }
+}
+
+// ---- the row of a command on the screen: the same `command` activity Codex's folder chat gives (S21 PR 5) ----
+
+/// The why code of a command Thoth refused before it ran (the web's `T.step.blockedWhy.command`)
+pub(super) const WHY: &str = "command";
+/// Pieces of output streamed to the screen, at most this many bytes in all: the screen keeps only the tail, and the end
+/// of the row brings the whole (cut) output
+#[cfg(any(target_os = "macos", test))]
+pub(super) const MAX_STREAMED: usize = 256 * 1024;
+
+fn row(item: &str, phase: &'static str, status: Option<&str>, detail: Value) -> Activity {
+    Activity { item: item.to_owned(), kind: "command", phase, status: status.map(str::to_owned), detail }
+}
+
+/// The command began: its text is the command itself, never Claude's own description of it
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn started(item: &str, command: &str, cwd: &str) -> Activity {
+    row(item, "started", Some("inProgress"), json!({"command": plain(command), "cwd": plain(cwd), "exitCode": null, "durationMs": null, "output": null, "outputCut": false}))
+}
+
+/// A piece of the output, as it is read
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn delta(item: &str, text: &str) -> Activity {
+    row(item, "output", None, json!({"delta": plain(text)}))
+}
+
+/// Thoth did not run it (a folder outside, arguments that do not fit, a sandbox that could not be built): one neutral why
+pub(super) fn declined(item: &str, command: &str, cwd: &str) -> Activity {
+    row(item, "completed", Some("declined"), json!({"command": plain(command), "cwd": plain(cwd), "exitCode": null, "durationMs": null, "output": null, "outputCut": false, "why": WHY}))
+}
+
+/// The end of a command that ran. An exit code is `completed` (the screen shows a code other than 0 as failed); a command
+/// that Thoth ended (the limit, the output cap, the disk, the owner's Stop) is `failed` with no exit code
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn finished(item: &str, command: &str, cwd: &str, outcome: &Outcome) -> Activity {
+    let (exit, status) = match outcome.end {
+        End::Exit(code) => (json!(code), "completed"),
+        _ => (Value::Null, "failed"),
+    };
+    let (output, cut) = plain_tail(&outcome.output);
+    let millis = u64::try_from(outcome.duration.as_millis()).unwrap_or(u64::MAX);
+    row(item, "completed", Some(status), json!({"command": plain(command), "cwd": plain(cwd), "exitCode": exit, "durationMs": millis, "output": output, "outputCut": cut}))
+}
+
+/// Turns the bytes of a pipe into text for the screen: a character cut in two by a read waits for its other half; bytes
+/// that are not UTF-8 become U+FFFD
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+pub(super) struct Utf8Pieces(Vec<u8>);
+
+#[cfg(any(target_os = "macos", test))]
+impl Utf8Pieces {
+    pub(super) fn push(&mut self, bytes: &[u8]) -> String {
+        self.0.extend_from_slice(bytes);
+        let (text, rest) = match std::str::from_utf8(&self.0) {
+            Ok(all) => (all.to_owned(), 0),
+            Err(e) if e.error_len().is_none() => (String::from_utf8_lossy(&self.0[..e.valid_up_to()]).into_owned(), self.0.len() - e.valid_up_to()),
+            Err(_) => (String::from_utf8_lossy(&self.0).into_owned(), 0),
+        };
+        let keep = self.0.len() - rest;
+        self.0.drain(..keep);
+        text
     }
 }
 
@@ -467,5 +536,53 @@ mod tests {
         let refused = call_refused(&json!("a"), "no");
         assert_eq!(refused["result"]["isError"], true);
         assert_eq!(refused["result"]["content"][0]["text"], "not run: no");
+    }
+
+    fn outcome(end: End, output: &str) -> Outcome {
+        Outcome { end, output: output.into(), output_bytes: output.len() as u64, cut: false, duration: std::time::Duration::from_millis(1500), group: 1 }
+    }
+
+    #[test]
+    fn a_command_row_shows_the_command_itself_and_ends_with_what_happened() {
+        let start = started("tu-1", "ls -la", "/work");
+        assert_eq!((start.item.as_str(), start.kind, start.phase, start.status.as_deref()), ("tu-1", "command", "started", Some("inProgress")));
+        assert_eq!(start.detail["command"], "ls -la");
+        assert_eq!(start.detail["cwd"], "/work");
+        let piece = delta("tu-1", "a\u{1b}[31mb\n");
+        assert_eq!((piece.phase, piece.status), ("output", None));
+        assert_eq!(piece.detail["delta"], "ab\n", "no escape sequence reaches the screen");
+        // an exit code of any value is a command that ran to its end (the screen shows a code other than 0 as failed)
+        let done = finished("tu-1", "ls -la", "/work", &outcome(End::Exit(3), "oops\n"));
+        assert_eq!((done.phase, done.status.as_deref()), ("completed", Some("completed")));
+        assert_eq!(done.detail["exitCode"], 3);
+        assert_eq!(done.detail["durationMs"], 1500);
+        assert_eq!(done.detail["output"], "oops\n");
+        // a command that Thoth ended has no exit code
+        for end in [End::Timeout(5), End::Owner, End::TooMuchOutput, End::LowDisk] {
+            let ended = finished("tu-1", "sleep 9", "/work", &outcome(end, ""));
+            assert_eq!(ended.status.as_deref(), Some("failed"));
+            assert_eq!(ended.detail["exitCode"], Value::Null);
+        }
+        let refused = declined("tu-2", "rm -rf x", "../x");
+        assert_eq!((refused.phase, refused.status.as_deref()), ("completed", Some("declined")));
+        assert_eq!(refused.detail["why"], WHY);
+        assert_eq!(WHY, "command", "the web's blockedWhy has this key");
+    }
+
+    #[test]
+    fn text_cut_between_two_reads_is_joined_and_bytes_that_are_not_text_are_replaced() {
+        let mut pieces = Utf8Pieces::default();
+        let e = "é".as_bytes();
+        assert_eq!(pieces.push(b"a"), "a");
+        assert_eq!(pieces.push(&e[..1]), "", "half of a character waits");
+        assert_eq!(pieces.push(&e[1..]), "é");
+        let thai = "ก".as_bytes();
+        assert_eq!(pieces.push(&[b'x', thai[0], thai[1]]), "x");
+        assert_eq!(pieces.push(&[thai[2], b'y']), "กy");
+        // bytes that no character starts with are replaced at once; the next read goes on as normal
+        assert_eq!(pieces.push(&[b'a', 0xff, b'b']), "a\u{fffd}b");
+        assert_eq!(pieces.push(b"c"), "c");
+        // a lead byte that is followed by a wrong byte: it is replaced and the next byte is kept
+        assert_eq!(pieces.push(&[0xc3, b'z']), "\u{fffd}z");
     }
 }

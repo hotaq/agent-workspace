@@ -126,7 +126,9 @@ export function addActivity(rows: Row[], a: ActivityPayload): Row[] {
         // pieces streamed before, so neither their start nor its last lines are lost (Lead's ruling, #76)
         const out = !ended || whole === null ? base.out : d.outputCut === true ? joinTail(base.out, whole) : whole;
         const cut = ended && d.outputCut === true && whole === "" && out === "";
-        next = { ...base, kind: state === "declined" ? "blocked" : "cmd", state, command: str(d.command) ?? base.command ?? "", exit, out: keepTail(out), ...(cut && { cut }) };
+        // a command that Thoth itself refused to run (Claude, S21) says why: the step's body shows it
+        const why = state === "declined" ? str(d.why) : null;
+        next = { ...base, kind: state === "declined" ? "blocked" : "cmd", state, command: str(d.command) ?? base.command ?? "", exit, out: keepTail(out), ...(cut && { cut }), ...(why !== null && { why }) };
         break;
       }
       case "fileChange": {

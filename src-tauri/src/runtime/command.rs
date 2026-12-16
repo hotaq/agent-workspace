@@ -21,21 +21,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// `command` in the tool schema: 1..16384 bytes
-pub(super) const MAX_COMMAND_BYTES: usize = 16384;
-pub(super) const DEFAULT_TIMEOUT_S: u64 = 120;
-pub(super) const MAX_TIMEOUT_S: u64 = 600;
+pub(crate) const MAX_COMMAND_BYTES: usize = 16384;
+pub(crate) const DEFAULT_TIMEOUT_S: u64 = 120;
+pub(crate) const MAX_TIMEOUT_S: u64 = 600;
 /// What Claude gets of the output: the first 8 KiB and the last 24 KiB
-pub(super) const HEAD_BYTES: usize = 8 * 1024;
-pub(super) const TAIL_BYTES: usize = 24 * 1024;
+pub(crate) const HEAD_BYTES: usize = 8 * 1024;
+pub(crate) const TAIL_BYTES: usize = 24 * 1024;
 /// More than this and the command is killed (`stopped: too much output`)
-pub(super) const MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
 /// Under this much free space (on the folder's volume or the temp's) a command is not started, and a running one is
 /// stopped. Lead's ruling 2026-12-16: 2 GiB, not the team's 25 GB build rule (the Mac often has 24-28 GB free).
-pub(super) const MIN_FREE_BYTES: u64 = 2 << 30;
+pub(crate) const MIN_FREE_BYTES: u64 = 2 << 30;
 /// `RLIMIT_FSIZE`: one file of the command is at most this big (the watchdog guards the sum)
-pub(super) const MAX_FILE_BYTES: u64 = 1 << 30;
+pub(crate) const MAX_FILE_BYTES: u64 = 1 << 30;
 /// `RLIMIT_NPROC` is the number of the user's processes at the start plus this
-pub(super) const NPROC_MARGIN: u64 = 512;
+pub(crate) const NPROC_MARGIN: u64 = 512;
 /// The loop looks at the pipe, the stop flag and the clock this often
 const TICK: Duration = Duration::from_millis(25);
 /// One read pass takes at most this many bytes or this much time, then the loop looks at stop, the clock and the limits
@@ -46,7 +46,7 @@ const DRAIN_TIME: Duration = Duration::from_millis(500);
 
 /// The limits of one command
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Limits {
+pub(crate) struct Limits {
     pub timeout: Duration,
     pub max_output: u64,
     pub min_free: u64,
@@ -55,7 +55,7 @@ pub(super) struct Limits {
 }
 
 impl Limits {
-    pub(super) fn new(timeout_s: u64) -> Self {
+    pub(crate) fn new(timeout_s: u64) -> Self {
         Self {
             timeout: Duration::from_secs(timeout_s),
             max_output: MAX_OUTPUT_BYTES,
@@ -68,7 +68,7 @@ impl Limits {
 
 /// One command to run. `folder` is the chat's canonical folder; `cwd` must be inside it (judged again here, right
 /// before the spawn, with real paths).
-pub(super) struct Request<'a> {
+pub(crate) struct Request<'a> {
     pub home: &'a Path,
     pub data: &'a Path,
     pub account: &'a Path,
@@ -80,7 +80,7 @@ pub(super) struct Request<'a> {
 
 /// How a command that ran ended
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum End {
+pub(crate) enum End {
     /// the shell's exit code; a command killed by signal N is 128+N, as a shell says it
     Exit(i32),
     /// Thoth ended it at the limit (seconds)
@@ -92,7 +92,7 @@ pub(super) enum End {
 
 impl End {
     /// The one status line the tool result ends with
-    pub(super) fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         match self {
             Self::Exit(code) => format!("exit {code}"),
             Self::Timeout(s) => format!("stopped: timeout after {s} s"),
@@ -104,7 +104,7 @@ impl End {
 }
 
 #[derive(Debug)]
-pub(super) struct Outcome {
+pub(crate) struct Outcome {
     pub end: End,
     /// stdout and stderr together, cut head and tail ([`HEAD_BYTES`], [`TAIL_BYTES`]) with a marker in between
     pub output: String,
@@ -118,10 +118,10 @@ pub(super) struct Outcome {
 
 /// The command was not run; the text is the why (it follows `not run: `)
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct NotRun(pub String);
+pub(crate) struct NotRun(pub String);
 
 impl NotRun {
-    pub(super) fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         format!("not run: {}", self.0)
     }
 }
@@ -131,7 +131,7 @@ fn not_run(why: impl Into<String>) -> NotRun {
 }
 
 /// The text for Claude (the output, then the status line) and whether it is an error (`isError`: any end but exit 0)
-pub(super) fn claude_result(outcome: &Result<Outcome, NotRun>) -> (String, bool) {
+pub(crate) fn claude_result(outcome: &Result<Outcome, NotRun>) -> (String, bool) {
     match outcome {
         Ok(o) => {
             let line = o.end.line();
@@ -144,7 +144,7 @@ pub(super) fn claude_result(outcome: &Result<Outcome, NotRun>) -> (String, bool)
 
 /// The clean environment of a command: `PATH` (the tool trees and the system, a folder missing on this Mac left out),
 /// `HOME` and `TMPDIR` = the temp, `LANG`, `TERM=dumb`. Nothing else, and nothing inherited.
-pub(super) fn clean_env(tmp: &Path) -> Vec<(String, String)> {
+pub(crate) fn clean_env(tmp: &Path) -> Vec<(String, String)> {
     clean_env_with(tmp, Path::exists)
 }
 
@@ -261,7 +261,7 @@ fn make_writable(path: &Path) {
 }
 
 /// At startup: deletes every command temp that an earlier run (a crash, a power cut) left behind
-pub(super) fn sweep(data: &Path) {
+pub(crate) fn sweep(data: &Path) {
     let Ok(root) = fs::canonicalize(data).map(|d| d.join("command-tmp")) else { return };
     let Ok(entries) = fs::read_dir(&root) else { return };
     for entry in entries.flatten() {
@@ -415,7 +415,7 @@ fn end_group(group: libc::pid_t, pinned: bool) {
 
 /// Runs one command. `on_start` gets the command's process group as soon as it exists (so quit and release can end it);
 /// `on_output` gets every piece of output as it is read. `stop` is the owner's stop button.
-pub(super) fn run(
+pub(crate) fn run(
     req: &Request,
     stop: &AtomicBool,
     on_start: impl FnOnce(libc::pid_t),
@@ -578,6 +578,58 @@ mod pure_tests {
         assert_eq!(gib(1 << 29), "0.5");
     }
 
+    /// a pipe whose writer end stays open in the test: like a survivor that holds the command's output pipe
+    fn open_pipe() -> (File, std::io::PipeWriter) {
+        let (reader, writer) = io::pipe().unwrap();
+        let fd = OwnedFd::from(reader);
+        // SAFETY: fcntl on a descriptor we own.
+        unsafe {
+            let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
+            libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+        (File::from(fd), writer)
+    }
+
+    #[test]
+    fn the_drain_returns_at_once_when_nothing_more_comes() {
+        use std::io::Write;
+        let (mut reader, mut writer) = open_pipe();
+        writer.write_all(b"abc").unwrap();
+        let (mut sink, mut seen) = (Sink::default(), Vec::new());
+        let started = Instant::now();
+        drain(&mut reader, &mut sink, &mut |b| seen.extend_from_slice(b));
+        assert_eq!((sink.total, seen.as_slice()), (3, b"abc".as_slice()), "what was there is read");
+        assert!(started.elapsed() < Duration::from_millis(200), "an idle pipe with an open writer is not waited for: {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn the_drain_keeps_reading_while_a_writer_writes_but_stops_at_its_deadline() {
+        use std::io::Write;
+        use std::sync::{atomic::AtomicBool, Arc};
+        let (mut reader, mut writer) = open_pipe();
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&done);
+        let thread = std::thread::spawn(move || {
+            let chunk = [b'x'; 4096];
+            while !flag.load(Ordering::SeqCst) {
+                if writer.write_all(&chunk).is_err() {
+                    break;
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let mut sink = Sink::default();
+        let started = Instant::now();
+        // a slow listener (5 ms per piece) never lets the pipe run empty: only the deadline ends the drain
+        drain(&mut reader, &mut sink, &mut |_| std::thread::sleep(Duration::from_millis(5)));
+        let took = started.elapsed();
+        done.store(true, Ordering::SeqCst);
+        drop(reader); // a writer blocked on a full pipe gets an error and ends
+        thread.join().unwrap();
+        assert!(took >= DRAIN_TIME && took < DRAIN_TIME + Duration::from_millis(500), "the drain ends at its deadline: {took:?}");
+        assert!(sink.total > 256 << 10, "and it read all the time until then: {} bytes", sink.total);
+    }
+
     #[test]
     fn a_temp_is_private_and_goes_away_even_when_the_command_locked_it() {
         let data = std::env::temp_dir().join(format!("s21-temp-{}", std::process::id()));
@@ -730,8 +782,9 @@ mod sandbox_tests {
         assert!(o.output.lines().any(|l| l.starts_with("PATH=") && !l.contains(':') == false));
         let o = t.quick("cat; echo \"cat exit $?\"; read x; echo \"read exit $?\"; [ -t 0 ] && echo tty || echo no-tty");
         assert_eq!(o.output, "cat exit 0\nread exit 1\nno-tty\n", "stdin is /dev/null");
-        let o = t.quick("ulimit -c; ulimit -f");
+        let o = t.quick("ulimit -Hc; ulimit -c; ulimit -f");
         let mut lines = o.output.lines();
+        assert_eq!(lines.next(), Some("0"), "no core files, and the command cannot raise it again (hard limit)");
         assert_eq!(lines.next(), Some("0"), "no core files");
         assert_eq!(lines.next(), Some("1048576"), "one file at most 1 GiB (the shell counts in KiB)");
         assert_eq!(t.quick("pwd").output.trim_end(), t.p("home/proj").to_str().unwrap());

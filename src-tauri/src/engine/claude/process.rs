@@ -1,4 +1,5 @@
 //! Persistent transport of a Claude process: a text chat (no tools) or a read-only folder chat (S17).
+use super::mcp;
 use super::protocol::{Decoder, Message};
 use crate::codex::CodexError;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -37,6 +38,51 @@ fn shown_of(tool: &str, input: &serde_json::Value) -> Option<crate::engine::appr
 const ASK_LIMIT: Duration = Duration::from_secs(900);
 /// The `tool_use_id`s of one process that are remembered, to refuse a second request for the same one
 const USED_LIMIT: usize = 10_000;
+
+/// What a chat with commands on needs to run one command (S21): where the app keeps its data, which account, and the
+/// process groups of the commands running now, which the session shares so that it can end them with the chat
+pub(super) struct Commands {
+    pub data: std::path::PathBuf,
+    pub account: String,
+    pub running: Arc<Mutex<Vec<libc::pid_t>>>,
+}
+
+impl Commands {
+    /// Runs the call (already allowed, and its folder judged) and gives the text for Claude and whether it is an error
+    #[cfg(any(target_os = "macos", test))]
+    fn run(&self, folder: &std::path::Path, cwd: &std::path::Path, call: &mcp::Call, stop: &AtomicBool) -> (String, bool) {
+        use crate::runtime::command::{self, Limits, NotRun, Request};
+        let outcome = (|| {
+            let home = crate::workspace::folder::account_home(crate::codex::user_id())
+                .ok_or_else(|| NotRun("the home folder is not known".into()))?;
+            let account = crate::runtime::account_dir(&self.data, &self.account).map_err(|_| NotRun("the account folder is not there".into()))?;
+            let request = Request {
+                home: &home,
+                data: &self.data,
+                account: &account,
+                folder,
+                cwd,
+                command: &call.command,
+                limits: Limits::new(call.timeout_s),
+            };
+            let started = std::cell::Cell::new(None);
+            let outcome = command::run(&request, stop, |group| {
+                started.set(Some(group));
+                self.running.lock().unwrap().push(group);
+            }, |_| {});
+            if let Some(group) = started.get() {
+                self.running.lock().unwrap().retain(|g| *g != group);
+            }
+            outcome
+        })();
+        command::claude_result(&outcome)
+    }
+
+    #[cfg(not(any(target_os = "macos", test)))]
+    fn run(&self, _: &std::path::Path, _: &std::path::Path, _: &mcp::Call, _: &AtomicBool) -> (String, bool) {
+        ("not run: commands are not available on this system".into(), true)
+    }
+}
 
 /// The group id is consumed while locked before any waiter may reap the child.
 pub(super) fn signal(group: &Group) -> bool {
@@ -97,6 +143,10 @@ pub(super) struct Transport {
     stop: Arc<AtomicBool>,
     /// A folder chat's judge of the tool permission requests; none in a text chat
     judge: Option<Arc<crate::runtime::Judge>>,
+    /// Set when the chat has commands on: it serves the SDK MCP server `thoth`
+    commands: Option<Commands>,
+    /// What the judge allowed that no `tools/call` has used yet
+    allows: mcp::Allows,
     /// Every `tool_use_id` that asked in this process: it asks once (a second request for it is refused)
     used: std::collections::HashSet<String>,
     closed: bool,
@@ -112,7 +162,7 @@ impl Transport {
         session: &str,
         stop: Arc<AtomicBool>,
     ) -> Result<Self, CodexError> {
-        Self::start(child, Decoder::new(model, cwd, session), session, stop, None)
+        Self::start(child, Decoder::new(model, cwd, session), session, stop, None, None)
     }
     /// A read-only folder chat: `cwd` is the folder's real path, and `judge` answers what its tools ask.
     pub(super) fn new_folder(
@@ -122,8 +172,10 @@ impl Transport {
         session: &str,
         stop: Arc<AtomicBool>,
         judge: Arc<crate::runtime::Judge>,
+        commands: Option<Commands>,
     ) -> Result<Self, CodexError> {
-        Self::start(child, Decoder::for_folder(model, cwd, session), session, stop, Some(judge))
+        let decoder = if commands.is_some() { Decoder::for_commands(model, cwd, session) } else { Decoder::for_folder(model, cwd, session) };
+        Self::start(child, decoder, session, stop, Some(judge), commands)
     }
     fn start(
         mut child: Child,
@@ -131,6 +183,7 @@ impl Transport {
         session: &str,
         stop: Arc<AtomicBool>,
         judge: Option<Arc<crate::runtime::Judge>>,
+        commands: Option<Commands>,
     ) -> Result<Self, CodexError> {
         let pid = child.id() as libc::pid_t;
         if unsafe { libc::getpgid(pid) } != pid {
@@ -197,6 +250,8 @@ impl Transport {
                 draining: false,
                 stop,
                 judge,
+                commands,
+                allows: Default::default(),
                 used: Default::default(),
                 closed: false,
                 taken: false,
@@ -272,7 +327,7 @@ impl Transport {
             if !self.control_ready {
                 send(
                     &mut self.stdin,
-                    &super::protocol::initialize(),
+                    &super::protocol::initialize(self.commands.is_some()),
                     deadline,
                     None,
                 )?;
@@ -304,6 +359,11 @@ impl Transport {
                             self.close();
                             return Err(CodexError::NotSent);
                         }
+                        // the server `thoth` says hello before the first turn: it is answered, and nothing runs yet
+                        Some(Message::Mcp { request_id, server, message, use_id, flaw }) => {
+                            let line = self.mcp_answer(&request_id, &server, &message, use_id.as_ref(), flaw, &mut deadline, false);
+                            send(&mut self.stdin, &line, deadline, None)?;
+                        }
                         _ => return Err(CodexError::Protocol("Claude initialize failed")),
                     }
                 }
@@ -329,6 +389,10 @@ impl Transport {
                         match message {
                             Message::Result(_) | Message::Failure(_) => self.draining = false,
                             Message::Init => self.initialized = true,
+                            Message::Mcp { request_id, server, message, use_id, flaw } => {
+                                let line = self.mcp_answer(&request_id, &server, &message, use_id.as_ref(), flaw, &mut deadline, false);
+                                send(&mut self.stdin, &line, deadline, None)?;
+                            }
                             Message::Text(_) | Message::Usage(_) | Message::AuthRetry | Message::Ignore => (),
                             _ => {
                                 return Err(CodexError::Protocol(
@@ -342,6 +406,7 @@ impl Transport {
             }
             before_send()?;
             self.decoder.start_turn();
+            self.allows.clear();
             let sent = send(
                 &mut self.stdin,
                 &super::protocol::user(prompt, &self.session),
@@ -370,6 +435,7 @@ impl Transport {
                     )
                     .map_err(|_| CodexError::ContextLost)?;
                     self.decoder.interrupt_sent();
+                    self.allows.clear(); // what was allowed for the old turn runs no more
                     interrupt_deadline = Some(stop_deadline);
                 }
                 let active_deadline = interrupt_deadline.unwrap_or(deadline);
@@ -398,6 +464,12 @@ impl Transport {
                     Message::ToolRequest { id, use_id, tool, input } if gate => {
                         let line = self.tool_answer(&id, use_id, &tool, &input, &mut deadline, &mut *ask)?;
                         // a Stop that ended the wait is interrupted by the loop's own Stop handling next
+                        send(&mut self.stdin, &line, interrupt_deadline.unwrap_or(deadline), None)
+                            .map_err(|_| CodexError::ContextLost)?;
+                    }
+                    // the server `thoth`: its handshake, its tool list, and a call that the judge allowed
+                    Message::Mcp { request_id, server, message, use_id, flaw } => {
+                        let line = self.mcp_answer(&request_id, &server, &message, use_id.as_ref(), flaw, &mut deadline, gate);
                         send(&mut self.stdin, &line, interrupt_deadline.unwrap_or(deadline), None)
                             .map_err(|_| CodexError::ContextLost)?;
                     }
@@ -471,8 +543,22 @@ impl Transport {
         let (Some(judge), Some(use_id)) = (self.judge.clone(), use_id) else {
             return denied("This request cannot be used.");
         };
-        if self.used.len() >= USED_LIMIT || !self.used.insert(use_id) {
+        if self.used.len() >= USED_LIMIT || !self.used.insert(use_id.clone()) {
             return denied("This request was already answered.");
+        }
+        // the one tool of the server `thoth` (commands on only): allowed here, with no card; the call itself is checked
+        // against this allow when it comes
+        if tool == mcp::FULL_TOOL && self.commands.is_some() {
+            let Ok(call) = mcp::parse_call(input) else {
+                return denied("This request cannot be used.");
+            };
+            if judge.command_cwd(call.cwd.as_deref()).is_none() {
+                return denied("This command's folder is outside the chat's folder.");
+            }
+            if !self.allows.add(&use_id, call) {
+                return denied("Too many commands are waiting.");
+            }
+            return Ok(super::protocol::tool_allowed(id));
         }
         let path = match judge.verdict(tool, input) {
             Verdict::Deny(reason) => return denied(reason),
@@ -506,6 +592,51 @@ impl Transport {
             Some(true) => denied("This path changed while it was asked."),
         }
     }
+    /// The answer line to one `mcp_message` of the server `thoth`. `run` is false before the first turn and while a Stop
+    /// drains: a call is then answered as not run. A call runs only on an allow of the judge that its arguments match
+    /// (one allow, one call), with its folder judged again right before it starts; the turn's clock stands still while
+    /// it runs.
+    #[allow(clippy::too_many_arguments)]
+    fn mcp_answer(
+        &mut self,
+        request_id: &str,
+        server: &str,
+        message: &serde_json::Value,
+        outer_use_id: Option<&serde_json::Value>,
+        flaw: Option<&'static str>,
+        deadline: &mut Instant,
+        run: bool,
+    ) -> String {
+        use super::protocol::{mcp_refused, mcp_response};
+        if let Some(why) = flaw {
+            return mcp_refused(request_id, why);
+        }
+        if server != mcp::SERVER || self.commands.is_none() {
+            return mcp_refused(request_id, "no such server");
+        }
+        let (id, call, use_id) = match mcp::step(message, outer_use_id) {
+            mcp::Step::Reply(reply) => return mcp_response(request_id, &reply),
+            mcp::Step::Call { id, call, use_id } => (id, call, use_id),
+        };
+        let refused = |why: &str| mcp_response(request_id, &mcp::call_refused(&id, why));
+        if !run {
+            return refused("no command can run now");
+        }
+        if let Err(why) = self.allows.take(use_id.as_deref(), &call) {
+            return refused(why);
+        }
+        let (Some(judge), Some(commands)) = (self.judge.clone(), self.commands.as_ref()) else {
+            return refused("no command can run now");
+        };
+        // the folder is judged again on disk, right before the spawn
+        let Some(cwd) = judge.command_cwd(call.cwd.as_deref()) else {
+            return refused("the working folder is not inside the chat's folder");
+        };
+        let began = Instant::now();
+        let (text, is_error) = commands.run(judge.folder(), &cwd, &call, &self.stop);
+        *deadline += began.elapsed();
+        mcp_response(request_id, &mcp::call_result(&id, &text, is_error))
+    }
     pub(super) fn group(&self) -> Group {
         Arc::clone(&self.group)
     }
@@ -524,6 +655,10 @@ impl Transport {
         if !self.closed {
             self.closed = true;
             signal(&self.group);
+            if let Some(commands) = &self.commands {
+                let groups: Vec<_> = commands.running.lock().unwrap().drain(..).collect();
+                crate::workspace::end_groups(&groups);
+            }
             let _ = self.child.wait();
         }
     }

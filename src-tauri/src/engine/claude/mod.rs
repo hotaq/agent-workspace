@@ -36,6 +36,9 @@ struct Pool {
     /// The protected places a test's folder judge knows (a real one comes from the spawned runtime)
     #[cfg(test)]
     test_deny: Mutex<Vec<PathBuf>>,
+    /// Whether a test's folder judge writes an ordinary file with no card (a real one follows `COMMANDS_BY_DEFAULT`)
+    #[cfg(test)]
+    test_free_edits: AtomicBool,
 }
 
 impl Pool {
@@ -50,6 +53,8 @@ impl Pool {
             after_spawn: Mutex::new(None),
             #[cfg(test)]
             test_deny: Mutex::default(),
+            #[cfg(test)]
+            test_free_edits: AtomicBool::new(false),
         })
     }
 
@@ -62,6 +67,7 @@ impl Pool {
             spawner: Some(spawner),
             after_spawn: Mutex::new(None),
             test_deny: Mutex::default(),
+            test_free_edits: AtomicBool::new(false),
         })
     }
 
@@ -254,6 +260,11 @@ impl ClaudeEngine {
     #[cfg(test)]
     pub(crate) fn set_test_deny(&self, deny: Vec<PathBuf>) {
         *self.pool.test_deny.lock().unwrap() = deny;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_free_edits(&self, on: bool) {
+        self.pool.test_free_edits.store(on, Ordering::SeqCst);
     }
 
     #[cfg(test)]
@@ -463,7 +474,7 @@ impl ClaudeSession {
                     cwd,
                     &self.id,
                     Arc::clone(&self.stopped),
-                    Arc::new(crate::runtime::Judge::new(folder.clone(), self.pool.test_deny.lock().unwrap().clone())),
+                    Arc::new(crate::runtime::Judge::new(folder.clone(), self.pool.test_deny.lock().unwrap().clone(), self.pool.test_free_edits.load(Ordering::SeqCst))),
                     self.commands_setup(),
                 )?,
                 None => process::Transport::new_with_stop(
@@ -496,7 +507,7 @@ impl ClaudeSession {
                     cwd,
                     &self.id,
                     Arc::clone(&self.stopped),
-                    Arc::new(crate::runtime::Judge::new(folder.clone(), runtime.deny())),
+                    Arc::new(crate::runtime::Judge::new(folder.clone(), runtime.deny(), COMMANDS_BY_DEFAULT)),
                     self.commands_setup(),
                 )?,
                 None => process::Transport::new_with_stop(
@@ -1746,6 +1757,7 @@ mod tests {
             },
             vec![],
         );
+        engine.set_test_free_edits(true); // the build gate of S21 on
         let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
         let mut cards: Vec<String> = Vec::new();
         let text = ask_folder_with(&session, "hi", &mut |event| {
@@ -1768,6 +1780,76 @@ mod tests {
             assert!(!folder.join(name).exists(), "{name}");
         }
         assert!(!folder.parent().unwrap().join("out.txt").exists());
+        session.close();
+        engine.close();
+    }
+
+    #[test]
+    fn without_the_build_gate_an_ordinary_file_still_opens_a_card_and_is_written_only_on_an_allow() {
+        use crate::engine::approval::{Answer, Request};
+        use crate::workspace::{Access, Grant};
+        let (engine, folder, log) = folder_engine(
+            |f| {
+                serde_json::json!([
+                    ["Write", {"file_path": f.join("a.txt"), "content": "one"}, "u1"],
+                    ["Write", {"file_path": "b.txt", "content": "two"}, "u2"],
+                ])
+            },
+            vec![],
+        );
+        // the gate is off (a normal build, and the default of a test): nothing is set
+        let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
+        let mut cards: Vec<PathBuf> = Vec::new();
+        let text = ask_folder_with(&session, "hi", &mut |event| {
+            let Event::Request { request: Request::Permissions { entries, .. }, responder, .. } = event else { return };
+            let path = PathBuf::from(&entries[0].path);
+            cards.push(path.clone());
+            if cards.len() == 1 {
+                responder.answer(Answer::Grant(vec![Grant { path, access: Access::Write }]));
+            } else {
+                responder.answer(Answer::No);
+            }
+        });
+        assert_eq!(text.unwrap(), ["folder:hi"]);
+        assert_eq!(cards, [folder.join("a.txt"), folder.join("b.txt")]);
+        assert_eq!(behaviors(&answers(&log)), ["allow", "deny"]);
+        assert_eq!(std::fs::read_to_string(folder.join("a.txt")).unwrap(), "one");
+        assert!(!folder.join("b.txt").exists());
+        session.close();
+        engine.close();
+    }
+
+    #[test]
+    fn a_write_that_arrives_after_a_stop_is_not_made_even_with_no_card() {
+        use crate::engine::approval::Request;
+        let (engine, folder, log) = folder_engine(
+            |f| {
+                serde_json::json!([
+                    ["Write", {"file_path": f.join("AGENTS.md"), "content": "x"}, "u1"],
+                    ["Write", {"file_path": f.join("plain.txt"), "content": "y"}, "u2"],
+                    ["Edit", {"file_path": f.join("sub/b.txt"), "old_string": "was", "new_string": "z", "replace_all": false}, "u3"],
+                ])
+            },
+            vec![],
+        );
+        engine.set_test_free_edits(true);
+        let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
+        // the first request opens a card; the Stop comes while it waits, and the fake's next asks come in right behind it
+        let _ = ask_folder_with(&session, "hi", &mut |event| {
+            if let Event::Request { request: Request::Permissions { .. }, responder, .. } = event {
+                session.stop();
+                drop(responder);
+            }
+        });
+        // what the CLI got back: the stopped card was denied, and nothing was allowed after it
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(!text.contains(r#""behavior": "allow""#) && !text.contains(r#""behavior":"allow""#), "{text}");
+        assert!(text.contains("The turn was stopped."), "{text}");
+        // the second and third requests came in behind the Stop and were answered: denied, each
+        assert_eq!(text.matches("The turn was stopped.").count(), 3, "{text}");
+        for name in ["AGENTS.md", "plain.txt"] {
+            assert!(!folder.join(name).exists(), "{name}");
+        }
         session.close();
         engine.close();
     }

@@ -48,7 +48,7 @@ pub(crate) fn write_protected(rel: &Path) -> bool {
 }
 
 /// Names never granted, anywhere on a path (compared folded): Codex's protected folders, and `.env` files
-pub(super) fn banned_name(name: &str) -> bool {
+pub(crate) fn banned_name(name: &str) -> bool {
     let n = fold(name);
     [".git", ".codex", ".agents", ".aws"].contains(&n.as_str()) || n == ".env" || n.ends_with(".env") || n.contains(".env.")
 }

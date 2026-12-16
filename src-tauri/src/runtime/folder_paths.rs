@@ -131,7 +131,8 @@ pub(crate) enum Verdict {
     /// Waits for the owner's card: the real path of the one file to write (a file that other agents or tools read or run
     /// on their own, or one that has more than one name)
     Ask(PathBuf),
-    /// An ordinary file of the folder: written with no card (S21 PR 6: like Codex), the real path of the one file
+    /// An ordinary file of the folder: written with no card (S21 PR 6: like Codex), the real path of the one file. Only
+    /// from a judge built with `free_edits` (a build with the Cargo feature `s21-commands`); any other asks.
     Allow(PathBuf),
 }
 
@@ -139,12 +140,15 @@ pub(crate) enum Verdict {
 pub(crate) struct Judge {
     folder: PathBuf,
     deny: Vec<PathBuf>,
+    /// False: every write inside the folder opens a card (today's behaviour). True: an ordinary file is written with no
+    /// card. Set by the same build gate as the commands (the Cargo feature `s21-commands`); both flip together.
+    free_edits: bool,
 }
 
 impl Judge {
-    /// `folder` is the real path `check_folder` gave; `deny` is [`deny_list`]
-    pub(crate) fn new(folder: PathBuf, deny: Vec<PathBuf>) -> Self {
-        Self { folder, deny }
+    /// `folder` is the real path `check_folder` gave; `deny` is [`deny_list`]; `free_edits` is the build gate (see the field)
+    pub(crate) fn new(folder: PathBuf, deny: Vec<PathBuf>, free_edits: bool) -> Self {
+        Self { folder, deny, free_edits }
     }
 
     /// True when `real` (inside the folder) is a place the profile never lets a tool write: `.claude/**` and `.mcp.json`
@@ -155,12 +159,15 @@ impl Judge {
         names.iter().any(|n| n == ".claude") || names.last().is_some_and(|n| n == ".mcp.json")
     }
 
-    /// True when `real` (inside the folder) is a file the card asks about every time: on the shared write-protected list
-    /// (by its place below the folder, so a folder that sits under a `.github` of its own is not asked about everything), or
-    /// an existing file with more than one name (a hard link could be one of those files under another name)
+    /// True when `real` (inside the folder) is a file that is never written with no card: on the shared write-protected
+    /// list (judged on the whole real path, like `command_profile` does, so a folder that itself sits in a `.github`,
+    /// `.vscode` or `.husky` asks for every write), a name the card never grants (`.git`, `.codex`, `.agents`, `.aws`, `.env`
+    /// files: the card layer then declines it, as it did before S21 PR 6, so these never reach `Allow`), or an existing
+    /// file with more than one name (a hard link could be one of those files under another name)
     fn asks_every_time(&self, real: &Path) -> bool {
-        let Ok(rest) = real.strip_prefix(&self.folder) else { return true };
-        crate::workspace::write_protected(rest) || std::fs::symlink_metadata(real).is_ok_and(|m| std::os::unix::fs::MetadataExt::nlink(&m) > 1)
+        crate::workspace::write_protected(real)
+            || real.components().any(|c| crate::workspace::banned_name(&c.as_os_str().to_string_lossy()))
+            || std::fs::symlink_metadata(real).is_ok_and(|m| std::os::unix::fs::MetadataExt::nlink(&m) > 1)
     }
 
     /// The chat's real folder
@@ -181,8 +188,8 @@ impl Judge {
 
     /// What to do with a request of `tool` with `input`. Protected places first (no card ever), then a path outside the
     /// folder, then anything else that asks: a read inside the folder is refused (the CLI does not ask for one; an ask
-    /// that comes anyway is not understood), a write of an ordinary file inside the folder is allowed with no card, and a
-    /// write of a file that is asked about every time opens a card.
+    /// that comes anyway is not understood), a write of an ordinary file inside the folder is allowed with no card when the
+    /// judge has `free_edits`, and every other write opens a card.
     pub(crate) fn verdict(&self, tool: &str, input: &serde_json::Value) -> Verdict {
         const PROTECTED: &str = "This place is protected and cannot be used.";
         const OUTSIDE: &str = "This path is outside the folder.";
@@ -220,7 +227,7 @@ impl Judge {
         match (writes, reals.into_iter().next().flatten()) {
             (true, Some(real)) if self.own_protected(&real) => Verdict::Deny(PROTECTED),
             (true, Some(real)) if real.is_dir() => Verdict::Deny("This is a folder, not a file."),
-            (true, Some(real)) if self.asks_every_time(&real) => Verdict::Ask(real),
+            (true, Some(real)) if !self.free_edits || self.asks_every_time(&real) => Verdict::Ask(real),
             (true, Some(real)) => Verdict::Allow(real),
             _ => Verdict::Deny("This needs an approval, which is not available."),
         }
@@ -528,7 +535,7 @@ mod tests {
         const OUTSIDE: Verdict = Verdict::Deny("This path is outside the folder.");
         const WAIT: Verdict = Verdict::Deny("This needs an approval, which is not available.");
         let t = Tree::new("judge");
-        let judge = Judge::new(t.folder(), t.deny());
+        let judge = Judge::new(t.folder(), t.deny(), true);
         let at = |rel: &str| t.p(rel).to_string_lossy().into_owned();
         let read = |path: &str| judge.verdict("Read", &serde_json::json!({ "file_path": path }));
         let write = |tool: &str, path: &str| judge.verdict(tool, &serde_json::json!({ "file_path": path }));
@@ -610,6 +617,76 @@ mod tests {
         assert_eq!(judge.verdict("Read", &serde_json::json!({ "file_path": at("home/proj/a.txt"), "path": at("other") })), OUTSIDE);
     }
 
+    /// S21 PR 6 is behind the build gate: a judge without `free_edits` (every normal build) opens a card for every write
+    /// inside the folder, an ordinary file too; the rest of its verdicts do not change.
+    #[test]
+    fn a_judge_without_free_edits_asks_for_every_write_inside_the_folder() {
+        let t = Tree::new("judge-gate");
+        let (off, on) = (Judge::new(t.folder(), t.deny(), false), Judge::new(t.folder(), t.deny(), true));
+        for tool in ["Edit", "Write"] {
+            for name in ["a.txt", "sub/new.txt", "AGENTS.md", ".github/ci.yml"] {
+                let input = serde_json::json!({ "file_path": name });
+                assert_eq!(off.verdict(tool, &input), Verdict::Ask(t.p("home/proj").join(name)), "{tool} {name}");
+            }
+            let plain = serde_json::json!({ "file_path": "a.txt" });
+            assert_eq!(on.verdict(tool, &plain), Verdict::Allow(t.p("home/proj/a.txt")), "{tool}");
+        }
+        // the refusals are the same with the gate off
+        for (tool, input) in [
+            ("Write", serde_json::json!({ "file_path": ".mcp.json" })),
+            ("Write", serde_json::json!({ "file_path": "sub" })),
+            ("Write", serde_json::json!({ "file_path": t.p("other/o.txt") })),
+            ("Write", serde_json::json!({ "file_path": t.p("home/.ssh/key") })),
+            ("Bash", serde_json::json!({ "file_path": "a.txt" })),
+        ] {
+            assert_eq!(off.verdict(tool, &input), on.verdict(tool, &input), "{tool} {input}");
+        }
+    }
+
+    /// Tester F1 of #233: a name the card never grants (`.git`, `.codex`, `.agents`, `.aws`, `.env` files) never reaches
+    /// `Allow`, at any depth and in any case: it keeps the answer it had before (a card, which the filter declines).
+    #[test]
+    fn the_names_the_card_never_grants_are_never_written_with_no_card() {
+        let t = Tree::new("judge-banned");
+        let on = Judge::new(t.folder(), t.deny(), true);
+        for name in [
+            ".git/config", ".git/hooks/pre-commit", ".GIT/hooks/post-merge", "sub/.git/config", ".codex/config.toml", ".CODEX/hooks.json",
+            ".agents/skills/x.md", "sub/.Agents/a", ".aws/credentials", ".AWS/config", ".env", "sub/.ENV", ".env.local", ".env.production", "app.env", "sub/prod.env",
+        ] {
+            for tool in ["Edit", "Write"] {
+                // (the path inside the answer is the real one: on a case-blind disk its case is the one on disk)
+                let v = on.verdict(tool, &serde_json::json!({ "file_path": name }));
+                assert!(matches!(&v, Verdict::Ask(p) if p.starts_with(t.p("home/proj"))), "{tool} {name}: {v:?}");
+            }
+        }
+        // look-alikes are ordinary
+        for name in [".gitignore", ".github-notes.txt", "envfile.txt", "sub/.codexes/x", "environment.md", ".agent/x"] {
+            assert_eq!(on.verdict("Write", &serde_json::json!({ "file_path": name })), Verdict::Allow(t.p("home/proj").join(name)), "{name}");
+        }
+    }
+
+    /// Security L2 of #233: the list is read on the whole real path, like `command_profile` does. A chat whose folder is
+    /// itself a `.github`, `.vscode` or `.husky` (or sits under one, or is named like an instructions file) asks for
+    /// every write in it, so the card and the profile agree.
+    #[test]
+    fn a_folder_that_sits_in_a_write_protected_place_asks_for_every_write() {
+        let t = Tree::new("judge-in-github");
+        for place in ["repo/.github", "repo/.VSCODE/sub", "repo/.husky", "repo/.githubs/.github"] {
+            fs::create_dir_all(t.p(&format!("home/{place}/deep"))).unwrap();
+            let folder = fs::canonicalize(t.p(&format!("home/{place}"))).unwrap();
+            let judge = Judge::new(folder.clone(), t.deny(), true);
+            for name in ["x.txt", "deep/new.txt", "ci.yml"] {
+                let input = serde_json::json!({ "file_path": name });
+                assert_eq!(judge.verdict("Write", &input), Verdict::Ask(folder.join(name)), "{place} {name}");
+            }
+        }
+        // a look-alike folder is ordinary: the same files are written with no card
+        fs::create_dir_all(t.p("home/repo/.githubs/ok")).unwrap();
+        let folder = fs::canonicalize(t.p("home/repo/.githubs/ok")).unwrap();
+        let judge = Judge::new(folder.clone(), t.deny(), true);
+        assert_eq!(judge.verdict("Write", &serde_json::json!({ "file_path": "x.txt" })), Verdict::Allow(folder.join("x.txt")));
+    }
+
     /// S18 B10: the account dir keeps every chat's turns, notes included. No file tool of a folder chat gets there, in any
     /// spelling: the full path, `~`, `../`, a glob, or a link in the folder (a file link, a folder link, a link to a link,
     /// a relative link from a subfolder).
@@ -624,7 +701,7 @@ mod tests {
         symlink(proj.join("acct_link"), proj.join("chain")).unwrap();
         symlink("../Library/Application Support/app/acct", proj.join("rel_link")).unwrap();
         symlink("../../Library/Application Support/app/acct", proj.join("sub/deep_link")).unwrap();
-        let judge = Judge::new(proj, t.deny());
+        let judge = Judge::new(proj, t.deny(), true);
         let a = acct.display().to_string();
         let protected = Verdict::Deny("This place is protected and cannot be used.");
         // a path as written: every tool that takes one

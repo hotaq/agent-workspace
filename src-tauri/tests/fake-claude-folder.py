@@ -43,6 +43,9 @@ for raw in sys.stdin:
             request["tool_use_id"] = use_id
         emit({"type": "control_request", "request_id": f"req-{n}", "request": request})
         answer = sys.stdin.readline()
+        # a message that is not the answer (the app's interrupt after a Stop) is skipped: the app still answers the request
+        while json.loads(answer).get("type") == "control_request":
+            answer = sys.stdin.readline()
         with open(log, "a", encoding="utf-8") as f:
             f.write(answer if answer.endswith("\n") else answer + "\n")
         if tool in ("Edit", "Write") and json.loads(answer)["response"]["response"]["behavior"] == "allow":

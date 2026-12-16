@@ -605,6 +605,10 @@ impl Transport {
         }
         let path = match judge.verdict(tool, input) {
             Verdict::Deny(reason) => return denied(reason),
+            // an ordinary file of the folder: no card (S21 PR 6). The CLI's own profile still holds it to the folder.
+            // Never after a Stop: a write that arrives while the turn drains is not made
+            Verdict::Allow(_) if self.stop.load(Ordering::SeqCst) => return Ok(super::protocol::tool_denied(id, "The turn was stopped.", true)),
+            Verdict::Allow(_) => return Ok(super::protocol::tool_allowed(id)),
             Verdict::Ask(path) => path,
         };
         let Some(shown) = shown_of(tool, input) else {

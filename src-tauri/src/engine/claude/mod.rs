@@ -36,6 +36,9 @@ struct Pool {
     /// The protected places a test's folder judge knows (a real one comes from the spawned runtime)
     #[cfg(test)]
     test_deny: Mutex<Vec<PathBuf>>,
+    /// Whether a test's folder judge writes an ordinary file with no card (a real one follows `COMMANDS_BY_DEFAULT`)
+    #[cfg(test)]
+    test_free_edits: AtomicBool,
 }
 
 impl Pool {
@@ -50,6 +53,8 @@ impl Pool {
             after_spawn: Mutex::new(None),
             #[cfg(test)]
             test_deny: Mutex::default(),
+            #[cfg(test)]
+            test_free_edits: AtomicBool::new(false),
         })
     }
 
@@ -62,6 +67,7 @@ impl Pool {
             spawner: Some(spawner),
             after_spawn: Mutex::new(None),
             test_deny: Mutex::default(),
+            test_free_edits: AtomicBool::new(false),
         })
     }
 
@@ -254,6 +260,11 @@ impl ClaudeEngine {
     #[cfg(test)]
     pub(crate) fn set_test_deny(&self, deny: Vec<PathBuf>) {
         *self.pool.test_deny.lock().unwrap() = deny;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_free_edits(&self, on: bool) {
+        self.pool.test_free_edits.store(on, Ordering::SeqCst);
     }
 
     #[cfg(test)]
@@ -463,7 +474,7 @@ impl ClaudeSession {
                     cwd,
                     &self.id,
                     Arc::clone(&self.stopped),
-                    Arc::new(crate::runtime::Judge::new(folder.clone(), self.pool.test_deny.lock().unwrap().clone())),
+                    Arc::new(crate::runtime::Judge::new(folder.clone(), self.pool.test_deny.lock().unwrap().clone(), self.pool.test_free_edits.load(Ordering::SeqCst))),
                     self.commands_setup(),
                 )?,
                 None => process::Transport::new_with_stop(
@@ -496,7 +507,7 @@ impl ClaudeSession {
                     cwd,
                     &self.id,
                     Arc::clone(&self.stopped),
-                    Arc::new(crate::runtime::Judge::new(folder.clone(), runtime.deny())),
+                    Arc::new(crate::runtime::Judge::new(folder.clone(), runtime.deny(), COMMANDS_BY_DEFAULT)),
                     self.commands_setup(),
                 )?,
                 None => process::Transport::new_with_stop(
@@ -1674,17 +1685,17 @@ mod tests {
     }
 
     #[test]
-    fn a_write_inside_the_folder_waits_for_a_card_and_only_an_allow_for_that_file_lets_it_through() {
+    fn a_file_that_is_asked_about_every_time_waits_for_a_card_and_only_an_allow_for_that_file_lets_it_through() {
         use crate::engine::approval::{Answer, Request};
         use crate::workspace::{Access, Grant};
         let (engine, folder, log) = folder_engine(
             |f| {
                 serde_json::json!([
-                    ["Write", {"file_path": f.join("yes.txt"), "content": "one"}, "u1"],
-                    ["Edit", {"file_path": f.join("no.txt"), "old_string": "was", "new_string": "two", "replace_all": true}, "u2"],
-                    ["Write", {"file_path": f.join("other.txt"), "content": "three"}, "u3"],
-                    ["Write", {"file_path": f.join("yes.txt"), "content": "four"}, "u1"],
-                    ["Write", {"file_path": f.join("late.txt"), "content": "five"}, "u5"],
+                    ["Write", {"file_path": f.join("AGENTS.md"), "content": "one"}, "u1"],
+                    ["Edit", {"file_path": f.join("CLAUDE.md"), "old_string": "was", "new_string": "two", "replace_all": true}, "u2"],
+                    ["Write", {"file_path": f.join("agents.override.md"), "content": "three"}, "u3"],
+                    ["Write", {"file_path": f.join("AGENTS.md"), "content": "four"}, "u1"],
+                    ["Write", {"file_path": f.join("CLAUDE.local.md"), "content": "five"}, "u5"],
                 ])
             },
             vec![],
@@ -1705,22 +1716,138 @@ mod tests {
             match asked.len() {
                 1 => responder.answer(Answer::Grant(vec![Grant { path, access: Access::Write }])), // allowed
                 2 => responder.answer(Answer::No),
-                3 => responder.answer(Answer::Grant(vec![Grant { path: folder.join("not-this.txt"), access: Access::Write }])), // another file
+                3 => responder.answer(Answer::Grant(vec![Grant { path: folder.join("not-this.md"), access: Access::Write }])), // another file
                 _ => drop(responder), // no answer ever: a dropped answer is a No
             }
         });
         assert_eq!(text.unwrap(), ["folder:hi"]);
         // the repeated tool_use_id never opens a second card
         assert_eq!(asked.len(), 4, "{asked:?}");
-        assert_eq!(asked[0], (folder.join("yes.txt"), "Claude wants to write this file.".to_owned()));
+        assert_eq!(asked[0], (folder.join("AGENTS.md"), "Claude wants to write this file.".to_owned()));
         assert_eq!(asked[1].1, "Claude wants to edit this file.");
         assert_eq!((&seen[0], &seen[1]), (&(None, "one".to_owned(), false), &(Some("was".to_owned()), "two".to_owned(), true)));
         let answers = answers(&log);
         assert_eq!(behaviors(&answers), ["allow", "deny", "deny", "deny", "deny"]);
         assert_eq!(answers[0]["response"]["response"], serde_json::json!({"behavior": "allow"}), "an allow carries nothing else");
         assert_eq!(answers[3]["response"]["response"]["message"], "This request was already answered.");
-        assert_eq!(std::fs::read_to_string(folder.join("yes.txt")).unwrap(), "one");
-        for name in ["no.txt", "other.txt", "late.txt"] {
+        assert_eq!(std::fs::read_to_string(folder.join("AGENTS.md")).unwrap(), "one");
+        for name in ["CLAUDE.md", "agents.override.md", "CLAUDE.local.md"] {
+            assert!(!folder.join(name).exists(), "{name}");
+        }
+        session.close();
+        engine.close();
+    }
+
+    #[test]
+    fn an_ordinary_file_inside_the_folder_is_written_with_no_card_and_the_files_asked_every_time_still_open_one() {
+        use crate::engine::approval::Request;
+        let (engine, folder, log) = folder_engine(
+            |f| {
+                std::fs::create_dir_all(f.join("sub")).unwrap();
+                std::fs::create_dir_all(f.join("new/dir")).unwrap();
+                std::fs::write(f.join("sub/b.txt"), "was").unwrap();
+                serde_json::json!([
+                    ["Write", {"file_path": f.join("a.txt"), "content": "one"}, "u1"],
+                    ["Edit", {"file_path": f.join("sub/b.txt"), "old_string": "was", "new_string": "two", "replace_all": false}, "u2"],
+                    ["Write", {"file_path": "new/dir/c.txt", "content": "three"}, "u3"],
+                    ["Write", {"file_path": f.join(".github/actions/x/action.yml"), "content": "four"}, "u4"],
+                    ["Write", {"file_path": f.join(".claude/settings.json"), "content": "five"}, "u5"],
+                    ["Write", {"file_path": f.join("sub/../../out.txt"), "content": "six"}, "u6"],
+                ])
+            },
+            vec![],
+        );
+        engine.set_test_free_edits(true); // the build gate of S21 on
+        let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
+        let mut cards: Vec<String> = Vec::new();
+        let text = ask_folder_with(&session, "hi", &mut |event| {
+            if let Event::Request { request: Request::Permissions { entries, .. }, responder, .. } = event {
+                cards.push(entries[0].path.clone());
+                drop(responder); // no answer: a No
+            }
+        });
+        assert_eq!(text.unwrap(), ["folder:hi"]);
+        // only the file of a tree that is asked every time opened a card
+        assert_eq!(cards, [folder.join(".github/actions/x/action.yml").to_string_lossy().into_owned()]);
+        let answers = answers(&log);
+        assert_eq!(behaviors(&answers), ["allow", "allow", "allow", "deny", "deny", "deny"]);
+        assert_eq!(answers[0]["response"]["response"], serde_json::json!({"behavior": "allow"}), "an allow carries nothing else");
+        assert_eq!(answers[4]["response"]["response"]["message"], "This place is protected and cannot be used.");
+        assert_eq!(answers[5]["response"]["response"]["message"], "This path is outside the folder.");
+        assert_eq!(std::fs::read_to_string(folder.join("a.txt")).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(folder.join("new/dir/c.txt")).unwrap(), "three");
+        for name in [".github/actions/x/action.yml", ".claude/settings.json"] {
+            assert!(!folder.join(name).exists(), "{name}");
+        }
+        assert!(!folder.parent().unwrap().join("out.txt").exists());
+        session.close();
+        engine.close();
+    }
+
+    #[test]
+    fn without_the_build_gate_an_ordinary_file_still_opens_a_card_and_is_written_only_on_an_allow() {
+        use crate::engine::approval::{Answer, Request};
+        use crate::workspace::{Access, Grant};
+        let (engine, folder, log) = folder_engine(
+            |f| {
+                serde_json::json!([
+                    ["Write", {"file_path": f.join("a.txt"), "content": "one"}, "u1"],
+                    ["Write", {"file_path": "b.txt", "content": "two"}, "u2"],
+                ])
+            },
+            vec![],
+        );
+        // the gate is off (a normal build, and the default of a test): nothing is set
+        let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
+        let mut cards: Vec<PathBuf> = Vec::new();
+        let text = ask_folder_with(&session, "hi", &mut |event| {
+            let Event::Request { request: Request::Permissions { entries, .. }, responder, .. } = event else { return };
+            let path = PathBuf::from(&entries[0].path);
+            cards.push(path.clone());
+            if cards.len() == 1 {
+                responder.answer(Answer::Grant(vec![Grant { path, access: Access::Write }]));
+            } else {
+                responder.answer(Answer::No);
+            }
+        });
+        assert_eq!(text.unwrap(), ["folder:hi"]);
+        assert_eq!(cards, [folder.join("a.txt"), folder.join("b.txt")]);
+        assert_eq!(behaviors(&answers(&log)), ["allow", "deny"]);
+        assert_eq!(std::fs::read_to_string(folder.join("a.txt")).unwrap(), "one");
+        assert!(!folder.join("b.txt").exists());
+        session.close();
+        engine.close();
+    }
+
+    #[test]
+    fn a_write_that_arrives_after_a_stop_is_not_made_even_with_no_card() {
+        use crate::engine::approval::Request;
+        let (engine, folder, log) = folder_engine(
+            |f| {
+                serde_json::json!([
+                    ["Write", {"file_path": f.join("AGENTS.md"), "content": "x"}, "u1"],
+                    ["Write", {"file_path": f.join("plain.txt"), "content": "y"}, "u2"],
+                    ["Edit", {"file_path": f.join("sub/b.txt"), "old_string": "was", "new_string": "z", "replace_all": false}, "u3"],
+                ])
+            },
+            vec![],
+        );
+        engine.set_test_free_edits(true);
+        let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
+        // the first request opens a card; the Stop comes while it waits, and the fake's next asks come in right behind it
+        let _ = ask_folder_with(&session, "hi", &mut |event| {
+            if let Event::Request { request: Request::Permissions { .. }, responder, .. } = event {
+                session.stop();
+                drop(responder);
+            }
+        });
+        // what the CLI got back: the stopped card was denied, and nothing was allowed after it
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(!text.contains(r#""behavior": "allow""#) && !text.contains(r#""behavior":"allow""#), "{text}");
+        assert!(text.contains("The turn was stopped."), "{text}");
+        // the second and third requests came in behind the Stop and were answered: denied, each
+        assert_eq!(text.matches("The turn was stopped.").count(), 3, "{text}");
+        for name in ["AGENTS.md", "plain.txt"] {
             assert!(!folder.join(name).exists(), "{name}");
         }
         session.close();

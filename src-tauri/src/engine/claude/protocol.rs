@@ -147,8 +147,23 @@ pub(crate) fn folder_args(model: &str, session: &str, resume: bool, deny: &[Path
     .collect())
 }
 
-pub(super) fn initialize() -> String {
-    serde_json::json!({"type":"control_request", "request_id":"init", "request":{"subtype":"initialize"}}).to_string()
+/// The `initialize` request; a chat with commands on adds the one SDK MCP server it serves (`thoth`), which is the only
+/// difference from a chat without (S21 §1)
+pub(super) fn initialize(commands: bool) -> String {
+    let mut request = serde_json::json!({"subtype":"initialize"});
+    if commands {
+        request["sdkMcpServers"] = serde_json::json!([super::mcp::SERVER]);
+    }
+    serde_json::json!({"type":"control_request", "request_id":"init", "request":request}).to_string()
+}
+/// The answer to an `mcp_message`: the JSON-RPC message of the server `thoth`
+pub(super) fn mcp_response(request_id: &str, message: &Value) -> String {
+    serde_json::json!({"type":"control_response", "response":{"subtype":"success", "request_id":request_id,
+        "response":{"mcp_response":message}}}).to_string()
+}
+/// The answer to an `mcp_message` that cannot be answered as JSON-RPC (an unknown server, a message too large)
+pub(super) fn mcp_refused(request_id: &str, why: &str) -> String {
+    serde_json::json!({"type":"control_response", "response":{"subtype":"error", "request_id":request_id, "error":why}}).to_string()
 }
 pub(super) fn interrupt() -> String {
     serde_json::json!({"type":"control_request", "request_id":"interrupt", "request":{"subtype":"interrupt"}}).to_string()
@@ -179,6 +194,9 @@ pub(super) enum Message {
     /// A folder chat's tool asks for permission (`can_use_tool`); only a folder decoder gives this. `use_id` is the
     /// request's `tool_use_id`: `None` when it has none or an odd one (the request is then refused)
     ToolRequest { id: String, use_id: Option<String>, tool: String, input: Value },
+    /// A message of the SDK MCP server `thoth` (a chat with commands on only). `flaw` says why it cannot be answered
+    /// (too large, a duplicate key); `use_id` is a `tool_use_id` the request itself carries
+    Mcp { request_id: String, server: String, message: Value, use_id: Option<Value>, flaw: Option<&'static str> },
     Usage(ContextUse),
     Result(String),
     Failure(&'static str),
@@ -210,6 +228,8 @@ pub(super) struct Decoder {
     interrupt_marker_pending: bool,
     /// A read-only folder chat: its own init gate, and its tools' records and permission requests are read
     folder: bool,
+    /// A folder chat with commands on: also the SDK MCP server `thoth` and its one tool (the commands init gate)
+    commands: bool,
 }
 
 impl Decoder {
@@ -224,12 +244,23 @@ impl Decoder {
             content_seen: false,
             interrupt_marker_pending: false,
             folder: false,
+            commands: false,
         }
     }
 
     /// The decoder of a read-only folder chat in `cwd` (the folder's real path)
     pub(super) fn for_folder(model: &str, cwd: PathBuf, session: &str) -> Self {
         Self { folder: true, ..Self::new(model, cwd, session) }
+    }
+
+    /// The decoder of a folder chat with commands on: the folder's, and `thoth` with its tool
+    pub(super) fn for_commands(model: &str, cwd: PathBuf, session: &str) -> Self {
+        Self { folder: true, commands: true, ..Self::new(model, cwd, session) }
+    }
+
+    /// A tool of this chat's own: the file tools, and with commands on `run_command` of `thoth`
+    fn own_tool_name(&self, name: &str) -> bool {
+        FOLDER_TOOLS.contains(&name) || (self.commands && name == super::mcp::FULL_TOOL)
     }
 
     pub(super) fn start_turn(&mut self) {
@@ -327,11 +358,33 @@ impl Decoder {
             let id = value["request_id"].as_str().filter(|v| {
                 !v.is_empty() && v.len() <= 128 && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
             });
+            if self.commands && request["subtype"].as_str() == Some("mcp_message") {
+                // the server `thoth` talks before `system/init` too (its handshake), so this needs no init
+                let Some(id) = id else {
+                    return Err(CodexError::Unsafe("Claude requested a control operation"));
+                };
+                let flaw = if line.len() > super::mcp::MAX_MESSAGE_BYTES {
+                    Some("the message is too large")
+                } else if super::mcp::has_duplicate_key(line) {
+                    Some("the message has a key twice")
+                } else {
+                    None
+                };
+                return Ok(Message::Mcp {
+                    request_id: id.to_owned(),
+                    server: request["server_name"].as_str().unwrap_or_default().to_owned(),
+                    message: if flaw.is_some() { Value::Null } else { request["message"].clone() },
+                    use_id: request.get("tool_use_id").cloned(),
+                    flaw,
+                });
+            }
+            let twice = self.commands && super::mcp::has_duplicate_key(line);
             return match (self.folder && self.initialized, id, request["subtype"].as_str(), request["tool_name"].as_str()) {
                 (true, Some(id), Some("can_use_tool"), Some(tool)) if request["input"].is_object() => {
                     self.content_seen = true;
+                    // a request that names a key twice has no id: it is refused
                     let use_id = request["tool_use_id"].as_str().filter(|v| {
-                        !v.is_empty() && v.len() <= 128 && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+                        !twice && !v.is_empty() && v.len() <= 128 && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
                     });
                     Ok(Message::ToolRequest { id: id.to_owned(), use_id: use_id.map(str::to_owned), tool: tool.to_owned(), input: request["input"].clone() })
                 }
@@ -399,7 +452,7 @@ impl Decoder {
                 || value.get("session_id").and_then(Value::as_str) != Some(self.session.as_str())
                 || cwd.as_deref() != Some(self.cwd.as_path())
                 || (!self.folder && !empty("tools"))
-                || !empty("mcp_servers")
+                || (!self.commands && !empty("mcp_servers"))
                 || !empty("plugins")
                 || !optional_empty("agents")
             {
@@ -472,7 +525,7 @@ impl Decoder {
                 let delta = event["delta"]["type"].as_str();
                 let own_tool = self.folder
                     && block == Some("tool_use")
-                    && event["content_block"]["name"].as_str().is_some_and(|n| FOLDER_TOOLS.contains(&n));
+                    && event["content_block"]["name"].as_str().is_some_and(|n| self.own_tool_name(n));
                 if (block.is_some_and(|kind| {
                     matches!(
                         kind,
@@ -508,7 +561,7 @@ impl Decoder {
                         ) || kind.ends_with("_tool_result"))
                             && !(self.folder
                                 && kind == "tool_use"
-                                && block["name"].as_str().is_some_and(|n| FOLDER_TOOLS.contains(&n)))
+                                && block["name"].as_str().is_some_and(|n| self.own_tool_name(n)))
                     })
                 }) {
                     return Err(CodexError::Unsafe("Claude attempted tool use"));
@@ -546,13 +599,23 @@ impl Decoder {
     /// permission mode, nothing from a project or a plugin, and a key source that is the app's own sign-in.
     fn folder_init_ok(&self, init: &Value) -> bool {
         let empty = |name: &str| init.get(name).is_none_or(|v| v.as_array().is_some_and(Vec::is_empty));
-        let tools: Option<Vec<&str>> = init["tools"].as_array().map(|t| t.iter().filter_map(Value::as_str).collect());
-        let tools_ok = init["tools"].as_array().is_some_and(|t| t.len() == FOLDER_TOOLS.len())
-            && tools.is_some_and(|t| FOLDER_TOOLS.iter().all(|name| t.contains(name)));
+        // the five file tools, and with commands on also `run_command` of `thoth`: exactly these, as a set
+        let want = FOLDER_TOOLS.len() + usize::from(self.commands);
+        let has = |name: &str| init["tools"].as_array().is_some_and(|t| t.iter().any(|v| v.as_str() == Some(name)));
+        let tools_ok = init["tools"].as_array().is_some_and(|t| t.len() == want)
+            && FOLDER_TOOLS.iter().all(|name| has(name))
+            && (!self.commands || has(super::mcp::FULL_TOOL));
+        // no server at all; with commands on, the one SDK server `thoth`, connected
+        let servers_ok = if self.commands {
+            init["mcp_servers"] == serde_json::json!([{"name": super::mcp::SERVER, "source": "sdk", "status": "connected"}])
+                && empty("slash_commands")
+        } else {
+            init["mcp_servers"].as_array().is_some_and(Vec::is_empty)
+        };
         tools_ok
+            && servers_ok
             && is_allowed_model(&self.model)
             && init["permissionMode"].as_str() == Some(FOLDER_MODE)
-            && init["mcp_servers"].as_array().is_some_and(Vec::is_empty)
             && init["plugins"].as_array().is_some_and(Vec::is_empty)
             && empty("agents")
             && empty("skills")
@@ -932,5 +995,161 @@ mod tests {
         // an allow carries nothing else: no `updatedInput`, no `updatedPermissions`
         let v: Value = serde_json::from_str(&tool_allowed("r-1")).unwrap();
         assert_eq!(v, serde_json::json!({"type":"control_response","response":{"subtype":"success","request_id":"r-1","response":{"behavior":"allow"}}}));
+    }
+    fn commands_decoder() -> Decoder {
+        Decoder::for_commands("claude-haiku-5-5", std::fs::canonicalize(std::env::temp_dir()).unwrap(), SESSION)
+    }
+
+    fn commands_init(change: impl FnOnce(&mut Value)) -> String {
+        let mut init = serde_json::json!({"type":"system","subtype":"init","model":"claude-haiku-5-5","cwd":std::env::temp_dir(),"session_id":SESSION,
+            "tools":["Read","Edit","Write","Glob","Grep","mcp__thoth__run_command"],
+            "mcp_servers":[{"name":"thoth","status":"connected","source":"sdk"}],
+            "plugins":[],"agents":[],"skills":[],"slash_commands":[],"permissionMode":"default","apiKeySource":"none"});
+        change(&mut init);
+        init.to_string()
+    }
+
+    #[test]
+    fn initialize_names_the_server_only_when_commands_are_on() {
+        let off: Value = serde_json::from_str(&initialize(false)).unwrap();
+        let on: Value = serde_json::from_str(&initialize(true)).unwrap();
+        assert_eq!(off, serde_json::json!({"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}));
+        assert_eq!(on, serde_json::json!({"type":"control_request","request_id":"init","request":{"subtype":"initialize","sdkMcpServers":["thoth"]}}));
+    }
+
+    #[test]
+    fn the_commands_gate_takes_exactly_the_five_tools_and_thoth_and_nothing_else() {
+        let mut d = commands_decoder();
+        assert_eq!(d.read(&commands_init(|_| {})).unwrap(), Message::Init);
+        // the order of the tools does not matter, and a missing apiKeySource, skills or slash_commands is fine
+        let mut d = commands_decoder();
+        assert_eq!(
+            d.read(&commands_init(|v| {
+                v["tools"] = serde_json::json!(["mcp__thoth__run_command", "Grep", "Glob", "Write", "Edit", "Read"]);
+                v["apiKeySource"] = serde_json::json!("oauth");
+                for key in ["skills", "slash_commands"] {
+                    v.as_object_mut().unwrap().remove(key);
+                }
+            }))
+            .unwrap(),
+            Message::Init
+        );
+        type Change = Box<dyn Fn(&mut Value)>;
+        for (name, change) in [
+            ("the five tools only", Box::new(|v: &mut Value| v["tools"] = serde_json::json!(["Read", "Edit", "Write", "Glob", "Grep"])) as Change),
+            ("an extra tool", Box::new(|v| v["tools"] = serde_json::json!(["Read", "Edit", "Write", "Glob", "Grep", "mcp__thoth__run_command", "Bash"]))),
+            ("a file tool missing", Box::new(|v| v["tools"] = serde_json::json!(["Read", "Edit", "Glob", "Grep", "mcp__thoth__run_command"]))),
+            ("a file tool twice", Box::new(|v| v["tools"] = serde_json::json!(["Read", "Read", "Write", "Glob", "Grep", "mcp__thoth__run_command"]))),
+            ("another server's tool", Box::new(|v| v["tools"] = serde_json::json!(["Read", "Edit", "Write", "Glob", "Grep", "mcp__other__run_command"]))),
+            ("another tool of thoth", Box::new(|v| v["tools"] = serde_json::json!(["Read", "Edit", "Write", "Glob", "Grep", "mcp__thoth__other"]))),
+            ("no server", Box::new(|v| v["mcp_servers"] = serde_json::json!([]))),
+            ("no server key", Box::new(|v| drop(v.as_object_mut().unwrap().remove("mcp_servers")))),
+            ("two servers", Box::new(|v| v["mcp_servers"] = serde_json::json!([{"name":"thoth","status":"connected","source":"sdk"},{"name":"x","status":"connected","source":"sdk"}]))),
+            ("thoth twice", Box::new(|v| v["mcp_servers"] = serde_json::json!([{"name":"thoth","status":"connected","source":"sdk"},{"name":"thoth","status":"connected","source":"sdk"}]))),
+            ("another name", Box::new(|v| v["mcp_servers"] = serde_json::json!([{"name":"thoth2","status":"connected","source":"sdk"}]))),
+            ("a name in other case", Box::new(|v| v["mcp_servers"] = serde_json::json!([{"name":"Thoth","status":"connected","source":"sdk"}]))),
+            ("a stdio server", Box::new(|v| v["mcp_servers"] = serde_json::json!([{"name":"thoth","status":"connected","source":"stdio"}]))),
+            ("no source", Box::new(|v| v["mcp_servers"] = serde_json::json!([{"name":"thoth","status":"connected"}]))),
+            ("not connected", Box::new(|v| v["mcp_servers"] = serde_json::json!([{"name":"thoth","status":"failed","source":"sdk"}]))),
+            ("pending", Box::new(|v| v["mcp_servers"] = serde_json::json!([{"name":"thoth","status":"pending","source":"sdk"}]))),
+            ("a field more in the entry", Box::new(|v| v["mcp_servers"] = serde_json::json!([{"name":"thoth","status":"connected","source":"sdk","url":"http://x"}]))),
+            ("a plugin", Box::new(|v| v["plugins"] = serde_json::json!([{"name": "x"}]))),
+            ("an agent", Box::new(|v| v["agents"] = serde_json::json!(["x"]))),
+            ("a skill", Box::new(|v| v["skills"] = serde_json::json!(["x"]))),
+            ("a slash command", Box::new(|v| v["slash_commands"] = serde_json::json!(["compact"]))),
+            ("another mode", Box::new(|v| v["permissionMode"] = serde_json::json!("acceptEdits"))),
+            ("an api key", Box::new(|v| v["apiKeySource"] = serde_json::json!("ANTHROPIC_API_KEY"))),
+            ("another model", Box::new(|v| v["model"] = serde_json::json!("claude-other"))),
+            ("another cwd", Box::new(|v| v["cwd"] = serde_json::json!("/"))),
+        ] {
+            assert!(commands_decoder().read(&commands_init(|v| change(v))).is_err(), "{name} must not pass");
+        }
+        // the gate follows the mode chosen in Rust: a chat without commands refuses the commands init (and takes the old one)
+        assert!(folder_decoder().read(&commands_init(|_| {})).is_err());
+        assert!(commands_decoder().read(&folder_init(|_| {})).is_err());
+        // a text chat takes neither
+        assert!(decoder().read(&commands_init(|_| {})).is_err());
+    }
+
+    fn mcp_request(extra: Value) -> String {
+        let mut request = serde_json::json!({"subtype":"mcp_message","server_name":"thoth","message":{"jsonrpc":"2.0","id":0,"method":"initialize"}});
+        for (k, v) in extra.as_object().unwrap() {
+            request[k] = v.clone();
+        }
+        serde_json::json!({"type":"control_request","request_id":"m-1","request":request}).to_string()
+    }
+
+    #[test]
+    fn an_mcp_message_reaches_only_a_chat_with_commands_and_may_come_before_init() {
+        let line = mcp_request(serde_json::json!({}));
+        let message = serde_json::json!({"jsonrpc":"2.0","id":0,"method":"initialize"});
+        // the handshake comes before `system/init`
+        assert_eq!(
+            commands_decoder().read(&line).unwrap(),
+            Message::Mcp { request_id: "m-1".into(), server: "thoth".into(), message: message.clone(), use_id: None, flaw: None }
+        );
+        let mut started = commands_decoder();
+        started.read(&commands_init(|_| {})).unwrap();
+        assert!(matches!(started.read(&line).unwrap(), Message::Mcp { flaw: None, .. }));
+        // the server name is passed on as it came; the transport refuses any but thoth
+        assert!(matches!(commands_decoder().read(&mcp_request(serde_json::json!({"server_name":"other"}))).unwrap(), Message::Mcp { server, .. } if server == "other"));
+        assert!(matches!(commands_decoder().read(&mcp_request(serde_json::json!({"tool_use_id":"tu-1"}))).unwrap(), Message::Mcp { use_id: Some(v), .. } if v == "tu-1"));
+        // any other chat refuses it
+        assert!(folder_decoder().read(&line).is_err());
+        let mut folder = folder_decoder();
+        folder.read(&folder_init(|_| {})).unwrap();
+        assert!(folder.read(&line).is_err());
+        assert!(decoder().read(&line).is_err());
+        // no request id
+        let bad = serde_json::json!({"type":"control_request","request":{"subtype":"mcp_message","server_name":"thoth","message":{}}}).to_string();
+        assert!(commands_decoder().read(&bad).is_err());
+    }
+
+    #[test]
+    fn a_message_too_large_or_with_a_key_twice_is_flagged_and_not_read() {
+        let big = mcp_request(serde_json::json!({"message":{"jsonrpc":"2.0","id":1,"method":"tools/list","pad":"x".repeat(70_000)}}));
+        assert!(matches!(commands_decoder().read(&big).unwrap(), Message::Mcp { flaw: Some(_), message: Value::Null, .. }));
+        let at_limit = mcp_request(serde_json::json!({"message":{"jsonrpc":"2.0","id":1,"method":"tools/list","pad":"x".repeat(60_000)}}));
+        assert!(matches!(commands_decoder().read(&at_limit).unwrap(), Message::Mcp { flaw: None, .. }));
+        let twice = r#"{"type":"control_request","request_id":"m-1","request":{"subtype":"mcp_message","server_name":"thoth","message":{"jsonrpc":"2.0","id":1,"id":2,"method":"tools/list"}}}"#;
+        assert!(matches!(commands_decoder().read(twice).unwrap(), Message::Mcp { flaw: Some(_), message: Value::Null, .. }));
+        // the same for a permission request: a key twice leaves it without an id, so it is refused
+        let mut started = commands_decoder();
+        started.read(&commands_init(|_| {})).unwrap();
+        let twice = r#"{"type":"control_request","request_id":"r-1","request":{"subtype":"can_use_tool","tool_name":"mcp__thoth__run_command","tool_use_id":"tu-1","input":{"command":"a"},"input":{"command":"b"}}}"#;
+        assert!(matches!(started.read(twice).unwrap(), Message::ToolRequest { use_id: None, .. }));
+    }
+
+    #[test]
+    fn the_tool_of_thoth_may_be_used_only_in_a_chat_with_commands() {
+        let stream = |name: &str| {
+            serde_json::json!({"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"tu-1","name":name}}}).to_string()
+        };
+        let assistant = |name: &str| serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu-1","name":name,"input":{}}]}}).to_string();
+        let started = |commands: bool| {
+            let mut d = if commands { commands_decoder() } else { folder_decoder() };
+            d.read(&if commands { commands_init(|_| {}) } else { folder_init(|_| {}) }).unwrap();
+            d
+        };
+        for name in ["mcp__thoth__run_command", "Read"] {
+            assert!(started(true).read(&stream(name)).is_ok(), "{name}");
+            assert!(started(true).read(&assistant(name)).is_ok(), "{name}");
+        }
+        for name in ["mcp__thoth__other", "mcp__other__run_command", "Bash", "run_command", "mcp__thoth__run_command "] {
+            assert!(started(true).read(&stream(name)).is_err(), "{name}");
+            assert!(started(true).read(&assistant(name)).is_err(), "{name}");
+        }
+        // without commands the tool is not this chat's
+        assert!(started(false).read(&stream("mcp__thoth__run_command")).is_err());
+        assert!(started(false).read(&assistant("mcp__thoth__run_command")).is_err());
+        assert!(started(false).read(&stream("Read")).is_ok());
+    }
+
+    #[test]
+    fn the_mcp_answers_are_a_success_with_the_message_or_an_error() {
+        let v: Value = serde_json::from_str(&mcp_response("m-1", &serde_json::json!({"jsonrpc":"2.0","id":0,"result":{}}))).unwrap();
+        assert_eq!(v, serde_json::json!({"type":"control_response","response":{"subtype":"success","request_id":"m-1","response":{"mcp_response":{"jsonrpc":"2.0","id":0,"result":{}}}}}));
+        let v: Value = serde_json::from_str(&mcp_refused("m-2", "no such server")).unwrap();
+        assert_eq!(v, serde_json::json!({"type":"control_response","response":{"subtype":"error","request_id":"m-2","error":"no such server"}}));
     }
 }

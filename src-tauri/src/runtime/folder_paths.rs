@@ -152,6 +152,22 @@ impl Judge {
         names.iter().any(|n| n == ".claude") || names.last().is_some_and(|n| n == ".mcp.json")
     }
 
+    /// The chat's real folder
+    pub(crate) fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// The real working folder of a command (S21): `cwd` (relative to the folder, or absolute) or the folder itself.
+    /// `None` when it is not a real folder inside the chat's folder, or is a protected place: the command is then
+    /// refused. Judged on disk each time it is asked, so a link changed since the allow is seen.
+    pub(crate) fn command_cwd(&self, cwd: Option<&str>) -> Option<PathBuf> {
+        let raw = cwd.unwrap_or(".");
+        if denied_at_once(&self.folder, &self.deny, raw) {
+            return None;
+        }
+        tool_path_inside(&self.folder, raw).filter(|real| real.is_dir())
+    }
+
     /// What to do with a request of `tool` with `input`. Protected places first (no card ever), then a path outside the
     /// folder, then anything else that asks: a read inside the folder is refused (the CLI does not ask for one; an ask
     /// that comes anyway is not understood), and a write of one file inside the folder opens a card.

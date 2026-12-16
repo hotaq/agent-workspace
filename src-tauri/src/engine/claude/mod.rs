@@ -1,4 +1,5 @@
 //! Claude text-only adapter with saved sessions, lazy `--resume`, and a 3-process LRU pool.
+mod mcp;
 mod process;
 pub(crate) mod protocol;
 pub(crate) mod storage;
@@ -305,6 +306,11 @@ pub(crate) struct ClaudeSession {
     pool: Arc<Pool>,
     /// A read-only folder chat's real folder; none in a text chat
     folder: Option<PathBuf>,
+    /// S21: this chat can run shell commands (the server `thoth`). Off for every chat until a later PR turns it on; it is
+    /// read when the process starts, so a change applies to the next process
+    commands: AtomicBool,
+    /// The process groups of the commands this chat runs now; ended with the chat
+    running: Arc<Mutex<Vec<libc::pid_t>>>,
     saved: AtomicBool,
     live: Mutex<Option<Live>>,
     group: Mutex<Option<process::Group>>,
@@ -334,6 +340,8 @@ impl ClaudeSession {
             turns,
             pool,
             folder,
+            commands: AtomicBool::new(false),
+            running: Arc::default(),
             saved: AtomicBool::new(saved),
             live: Mutex::new(None),
             group: Mutex::new(None),
@@ -357,6 +365,21 @@ impl ClaudeSession {
     /// The real folder of a folder chat
     pub(crate) fn folder(&self) -> Option<&Path> {
         self.folder.as_deref()
+    }
+
+    /// Turns the commands mode of a folder chat on or off; it applies to the next process of the chat
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn set_commands(&self, on: bool) {
+        self.commands.store(on, Ordering::SeqCst);
+    }
+
+    /// The commands setup of this chat's next process: only a folder chat with the mode on has one
+    fn commands_setup(&self) -> Option<process::Commands> {
+        (self.folder.is_some() && self.commands.load(Ordering::SeqCst)).then(|| process::Commands {
+            data: self.data.clone(),
+            account: self.account.clone(),
+            running: Arc::clone(&self.running),
+        })
     }
 
     pub(crate) fn mark_saved(&self) {
@@ -427,6 +450,7 @@ impl ClaudeSession {
                     &self.id,
                     Arc::clone(&self.stopped),
                     Arc::new(crate::runtime::Judge::new(folder.clone(), self.pool.test_deny.lock().unwrap().clone())),
+                    self.commands_setup(),
                 )?,
                 None => process::Transport::new_with_stop(
                     child,
@@ -459,6 +483,7 @@ impl ClaudeSession {
                     &self.id,
                     Arc::clone(&self.stopped),
                     Arc::new(crate::runtime::Judge::new(folder.clone(), runtime.deny())),
+                    self.commands_setup(),
                 )?,
                 None => process::Transport::new_with_stop(
                     child,
@@ -506,6 +531,9 @@ impl ClaudeSession {
         if let Some(group) = self.group.lock().unwrap().as_ref() {
             process::signal(group);
         }
+        // a command is in a group of its own: it ends with the process that asked for it
+        let commands: Vec<_> = self.running.lock().unwrap().drain(..).collect();
+        crate::workspace::end_groups(&commands);
     }
 
     /// Stops and reaps the live OS process (freeing its permit) without permanently closing the chat.
@@ -939,6 +967,7 @@ impl Session for ClaudeSession {
     }
     fn close(&self) {
         if !self.closed.swap(true, Ordering::SeqCst) {
+            self.stopped.store(true, Ordering::SeqCst); // a command that is about to start does not
             self.kill_group();
         }
         if !self.active.load(Ordering::SeqCst) {
@@ -1701,5 +1730,435 @@ mod tests {
         let session = engine.new_session("claude-haiku-5-5", Arc::default()).unwrap();
         assert!(ask_folder(&session, "hi").is_err());
         engine.close();
+    }
+
+    // ---- S21 PR 4a: the MCP server `thoth` and its one tool, with the chat's commands mode on ----
+
+    use serde_json::json;
+
+    const COMMANDS_CHAT: &str = "00000000-0000-4000-8000-0000000000c1";
+
+    /// A folder chat driven by `tests/fake-claude-commands.py`: `early` (after its init answer; the host has sent nothing
+    /// yet, so a step there waits on a reply that never comes: unused), `pre` (the handshake: after the first message) and `steps(folder)` are its three step lists
+    /// (see the fixture), `env` changes its init. The data folder is private to the test, so no command can touch a real one.
+    fn commands_engine_with(
+        early: Value,
+        pre: Value,
+        steps: impl FnOnce(&Path) -> Value,
+        env: Vec<(&'static str, &'static str)>,
+    ) -> (ClaudeEngine, PathBuf, PathBuf) {
+        use std::os::unix::fs::DirBuilderExt;
+        use std::sync::atomic::AtomicUsize;
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let base = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("aw-folder-engine-{}-c{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let folder = base.join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(base.join("outside")).unwrap();
+        let data = base.join("data");
+        std::fs::DirBuilder::new().mode(0o700).create(&data).unwrap();
+        let log = base.join("answers.jsonl");
+        let (early, pre, steps) = (early.to_string(), pre.to_string(), steps(&folder).to_string());
+        let (spawn_log, spawn_folder) = (log.clone(), folder.clone());
+        let spawner: TestSpawnFn = Arc::new(move |_data, _account, model, id, _resume| {
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-commands.py");
+            let mut cmd = Command::new("/usr/bin/python3");
+            cmd.arg(fixture)
+                .env("FAKE_CWD", &spawn_folder)
+                .env("FAKE_SESSION_ID", id)
+                .env("FAKE_MODEL", model)
+                .env("FAKE_LOG", &spawn_log)
+                .env("FAKE_EARLY", &early)
+                .env("FAKE_PRE", &pre)
+                .env("FAKE_STEPS", &steps)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .process_group(0);
+            for (k, v) in &env {
+                cmd.env(k, v);
+            }
+            Ok((cmd.spawn().unwrap(), spawn_folder.clone()))
+        });
+        let engine = ClaudeEngine::with_test_spawner(data, "test".into(), Duration::from_secs(60), spawner);
+        engine.set_test_deny(vec![folder.join(".private")]);
+        (engine, folder, log)
+    }
+
+    fn commands_engine(steps: impl FnOnce(&Path) -> Value) -> (ClaudeEngine, PathBuf, PathBuf) {
+        commands_engine_with(json!([]), json!([]), steps, vec![])
+    }
+
+    fn commands_session(engine: &ClaudeEngine, folder: &Path, on: bool) -> Arc<ClaudeSession> {
+        let session = engine.open_lazy_session(COMMANDS_CHAT, "claude-haiku-5-5", Some(folder), Arc::default()).unwrap();
+        if on {
+            session.set_commands(true);
+        }
+        session
+    }
+
+    fn commands_done(engine: &ClaudeEngine, session: &Arc<ClaudeSession>, folder: &Path) {
+        session.close();
+        engine.close();
+        let _ = std::fs::remove_dir_all(folder.parent().unwrap());
+    }
+
+    /// The host's `initialize` request and then every reply of the app, in order
+    fn commands_log(log: &Path) -> (Value, Vec<Value>) {
+        let mut all = answers(log);
+        let init = all.remove(0);
+        (init["initialize"].clone(), all)
+    }
+
+    fn rpc(id: u64, method: &str, params: Value) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+    }
+
+    fn run_call(id: u64, arguments: Value) -> Value {
+        rpc(id, "tools/call", json!({"name": "run_command", "arguments": arguments}))
+    }
+
+    /// The `can_use_tool` request of the tool and the `tools/call` that stands on it (the id comes with the request)
+    fn ask_run(arguments: Value, use_id: impl Into<Value>) -> Value {
+        json!(["ask", "mcp__thoth__run_command", arguments, use_id.into()])
+    }
+
+    fn call_run(call_id: u64, arguments: Value, use_id: &str) -> Value {
+        json!(["mcp", run_call(call_id, arguments), {"tool_use_id": use_id}])
+    }
+
+    fn mcp_reply(answer: &Value) -> &Value {
+        &answer["response"]["response"]["mcp_response"]
+    }
+
+    /// The text and `isError` of a `tools/call` answer
+    fn call_text(answer: &Value) -> (&str, bool) {
+        let result = &mcp_reply(answer)["result"];
+        (result["content"][0]["text"].as_str().unwrap(), result["isError"].as_bool().unwrap())
+    }
+
+    #[test]
+    fn a_chat_has_no_commands_until_its_mode_is_turned_on() {
+        let (engine, folder, log) = commands_engine_with(json!([]), json!([["mcp", rpc(0, "initialize", json!({})), {}, null]]), |_| json!([]), vec![]);
+        let session = commands_session(&engine, &folder, false);
+        // nothing was asked for, so an MCP message is not a message of the CLI this chat speaks with
+        assert!(ask_folder(&session, "hi").is_err());
+        let (init, answers) = commands_log(&log);
+        assert_eq!(init, json!({"type": "control_request", "request_id": "init", "request": {"subtype": "initialize"}}));
+        assert!(answers.is_empty(), "{answers:?}");
+        commands_done(&engine, &session, &folder);
+    }
+
+    #[test]
+    fn the_server_thoth_answers_the_handshake_and_refuses_everything_else_without_running_a_command() {
+        let early = json!([
+            ["mcp", rpc(0, "initialize", json!({"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "claude-code"}})), {}, null],
+            ["mcp", {"jsonrpc": "2.0", "method": "notifications/initialized"}, {}, null],
+            ["mcp", rpc(1, "tools/list", json!({})), {}, null],
+        ]);
+        let huge = json!({"type": "control_request", "request_id": "raw-huge", "request": {"subtype": "mcp_message", "server_name": "thoth",
+            "message": {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "pad": "x".repeat(70_000)}}})
+        .to_string();
+        let twice = r#"{"type":"control_request","request_id":"raw-twice","request":{"subtype":"mcp_message","server_name":"thoth","message":{"jsonrpc":"2.0","id":1,"id":2,"method":"tools/list"}}}"#;
+        let steps = json!([
+            ["mcp", rpc(2, "resources/list", json!({})), {}, null],
+            ["mcp", rpc(3, "tools/list", json!({})), {}, "other"],
+            ["rawmcp", huge],
+            ["rawmcp", twice],
+            ["mcp", rpc(4, "tools/call", json!({"name": "Bash", "arguments": {"command": "touch NOPE"}})), {}, null],
+            ["mcp", rpc(5, "tools/call", json!({"name": "run_command", "arguments": {"command": "touch NOPE"}})), {}, null],
+        ]);
+        let (engine, folder, log) = commands_engine_with(json!([]), early, |_| steps, vec![]);
+        let session = commands_session(&engine, &folder, true);
+        assert_eq!(ask_folder(&session, "hi").unwrap(), ["commands:hi"]);
+        let (init, answers) = commands_log(&log);
+        assert_eq!(init["request"], json!({"subtype": "initialize", "sdkMcpServers": ["thoth"]}));
+        assert_eq!(answers.len(), 9, "{answers:?}");
+        assert_eq!(mcp_reply(&answers[0])["id"], 0);
+        assert_eq!(mcp_reply(&answers[0])["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(mcp_reply(&answers[0])["result"]["capabilities"], json!({"tools": {}}), "tools and nothing else");
+        assert_eq!(mcp_reply(&answers[1])["result"], json!({}));
+        let tools = &mcp_reply(&answers[2])["result"]["tools"];
+        assert_eq!(tools.as_array().unwrap().len(), 1);
+        assert_eq!(tools[0]["name"], "run_command");
+        assert_eq!(tools[0]["inputSchema"]["additionalProperties"], false);
+        assert_eq!(mcp_reply(&answers[3])["error"]["code"], -32601, "another method");
+        for (n, why) in [(4, "another server"), (5, "a message too large"), (6, "a key twice")] {
+            assert_eq!(answers[n]["response"]["subtype"], "error", "{why}: {:?}", answers[n]);
+        }
+        assert_eq!(answers[4]["response"]["error"], "no such server");
+        assert_eq!(answers[5]["response"]["request_id"], "raw-huge");
+        assert_eq!(answers[6]["response"]["request_id"], "raw-twice");
+        assert_eq!(mcp_reply(&answers[7])["error"]["code"], -32602, "another tool");
+        // a call nothing allowed is told that it was not run, and nothing ran
+        assert_eq!(call_text(&answers[8]), ("not run: no allowed request matches this call", true));
+        assert!(!folder.join("NOPE").exists());
+        commands_done(&engine, &session, &folder);
+    }
+
+    #[test]
+    fn the_judge_allows_the_tool_only_for_a_checked_call_in_the_folder_and_only_once() {
+        let long = "a".repeat(16 * 1024);
+        let too_long = "a".repeat(16 * 1024 + 1);
+        let sub_abs = std::cell::RefCell::new(String::new());
+        let (engine, folder, log) = commands_engine(|f| {
+            std::fs::create_dir_all(f.join("sub")).unwrap();
+            std::fs::write(f.join("file.txt"), "x").unwrap();
+            std::os::unix::fs::symlink(f.parent().unwrap().join("outside"), f.join("out")).unwrap();
+            *sub_abs.borrow_mut() = f.join("sub").to_string_lossy().into_owned();
+            json!([
+                ask_run(json!({"command": "echo hi"}), "tu-a"),                                  // 0 allow
+                ask_run(json!({"command": "pwd", "cwd": "sub"}), "tu-b"),                        // 1 allow: a folder inside
+                ask_run(json!({"command": "pwd", "cwd": f.join("sub")}), "tu-c"),                // 2 allow: its full path
+                ask_run(json!({"command": long}), "tu-d"),                                       // 3 allow: the longest command
+                ask_run(json!({"command": "ls", "timeout_s": 600}), "tu-e"),                     // 4 allow: the longest time
+                ask_run(json!({"command": "ls", "cwd": "/etc"}), "tu-f"),                        // 5 outside
+                ask_run(json!({"command": "ls", "cwd": "../"}), "tu-g"),                         // 6 outside
+                ask_run(json!({"command": "ls", "cwd": "missing"}), "tu-h"),                     // 7 not there
+                ask_run(json!({"command": "ls", "cwd": "file.txt"}), "tu-i"),                    // 8 a file
+                ask_run(json!({"command": "ls", "cwd": "out"}), "tu-j"),                         // 9 a link out
+                ask_run(json!({"command": "ls", "cwd": ".private"}), "tu-k"),                    // 10 protected
+                json!(["ask", "mcp__thoth__other", {"command": "ls"}, "tu-l"]),                  // 11 another tool of thoth
+                json!(["ask", "mcp__other__run_command", {"command": "ls"}, "tu-m"]),           // 12 another server
+                json!(["ask", "Bash", {"command": "ls"}, "tu-n"]),                               // 13 a shell
+                ask_run(json!({"command": "echo again"}), "tu-a"),                               // 14 the id again
+                ask_run(json!({"command": "echo none"}), Value::Null),                           // 15 no id
+                ask_run(json!({"command": "echo twice"}), Value::String("dup".into())),          // 16 a key twice
+                ask_run(json!({"command": "ls", "host": "example.com"}), "tu-o"),               // 17 a field more
+                ask_run(json!({"command": ""}), "tu-p"),                                         // 18 empty
+                ask_run(json!({"command": "ls", "timeout_s": 601}), "tu-q"),                     // 19 too long a time
+                ask_run(json!({"command": "ls", "timeout_s": 0}), "tu-r"),                       // 20 no time
+                ask_run(json!({"command": 5}), "tu-s"),                                          // 21 not text
+                ask_run(json!({"command": too_long}), "tu-t"),                                   // 22 too long
+                ask_run(json!({"cwd": "sub"}), "tu-u"),                                          // 23 no command
+            ])
+        });
+        let session = commands_session(&engine, &folder, true);
+        assert_eq!(ask_folder(&session, "hi").unwrap(), ["commands:hi"]);
+        let (_, answers) = commands_log(&log);
+        assert_eq!(answers.len(), 24);
+        let got = behaviors(&answers);
+        for n in 0..24 {
+            assert_eq!(got[n], if n < 5 { "allow" } else { "deny" }, "request {n}: {:?}", answers[n]);
+            assert_eq!(answers[n]["response"]["request_id"], format!("req-{}", n + 1));
+        }
+        for n in 0..5 {
+            assert_eq!(answers[n]["response"]["response"], json!({"behavior": "allow"}), "an allow carries nothing else");
+        }
+        let message = |n: usize| answers[n]["response"]["response"]["message"].as_str().unwrap().to_owned();
+        for n in 5..11 {
+            assert_eq!(message(n), "This command's folder is outside the chat's folder.", "request {n}");
+        }
+        for n in 11..14 {
+            assert_eq!(message(n), "This tool is not allowed in a folder chat.", "request {n}");
+        }
+        assert_eq!(message(14), "This request was already answered.");
+        for n in [15, 16, 17, 18, 19, 20, 21, 22, 23] {
+            assert_eq!(message(n), "This request cannot be used.", "request {n}");
+        }
+        commands_done(&engine, &session, &folder);
+    }
+
+    #[test]
+    fn at_most_sixteen_allowed_commands_wait_for_their_call() {
+        let (engine, folder, log) = commands_engine(|_| {
+            Value::Array((1..=17).map(|n| ask_run(json!({"command": format!("echo {n}")}), format!("tu-{n}"))).collect())
+        });
+        let session = commands_session(&engine, &folder, true);
+        assert_eq!(ask_folder(&session, "hi").unwrap(), ["commands:hi"]);
+        let (_, answers) = commands_log(&log);
+        let got = behaviors(&answers);
+        assert!(got[..16].iter().all(|b| *b == "allow") && got[16] == "deny", "{got:?}");
+        assert_eq!(answers[16]["response"]["response"]["message"], "Too many commands are waiting.");
+        commands_done(&engine, &session, &folder);
+    }
+
+    #[test]
+    fn a_call_that_no_allow_stands_behind_is_answered_as_not_run() {
+        let early = json!([call_run(1, json!({"command": "touch NOPE-0"}), "tu-0")]);
+        let steps = json!([
+            // the arguments changed after the allow: refused, and the allow is gone with it
+            ask_run(json!({"command": "touch NOPE-1"}), "tu-1"),
+            call_run(10, json!({"command": "touch NOPE-2"}), "tu-1"),
+            call_run(11, json!({"command": "touch NOPE-1"}), "tu-1"),
+            // an id nothing allowed, and a call without an id and with no allow
+            call_run(12, json!({"command": "touch NOPE-3"}), "tu-9"),
+            ["mcp", run_call(13, json!({"command": "touch NOPE-3"})), {}, null],
+            // the cwd of the call is not the cwd allowed
+            ask_run(json!({"command": "touch NOPE-4"}), "tu-2"),
+            call_run(14, json!({"command": "touch NOPE-4", "cwd": "."}), "tu-2"),
+            // two allows alike: a call without an id is ambiguous, and the ids still stand
+            ask_run(json!({"command": "touch NOPE-5"}), "tu-3"),
+            ask_run(json!({"command": "touch NOPE-5"}), "tu-4"),
+            ["mcp", run_call(15, json!({"command": "touch NOPE-5"})), {}, null],
+            // an id that the request and the message tell differently, and a field more
+            ["mcp", rpc(16, "tools/call", json!({"name": "run_command", "arguments": {"command": "touch NOPE-5"}, "_meta": {"claudecode/toolUseId": "tu-3"}})), {"tool_use_id": "tu-4"}, null],
+            call_run(17, json!({"command": "touch NOPE-5", "extra": 1}), "tu-3"),
+            // a key twice in the arguments
+            ["rawmcp", r#"{"type":"control_request","request_id":"raw-1","request":{"subtype":"mcp_message","server_name":"thoth","tool_use_id":"tu-3","message":{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"run_command","arguments":{"command":"touch NOPE-6","command":"touch NOPE-5"}}}}}"#],
+        ]);
+        let (engine, folder, log) = commands_engine_with(json!([]), early, |_| steps, vec![]);
+        let session = commands_session(&engine, &folder, true);
+        assert_eq!(ask_folder(&session, "hi").unwrap(), ["commands:hi"]);
+        let (_, answers) = commands_log(&log);
+        assert_eq!(answers.len(), 14, "{answers:?}");
+        let refused = |n: usize, why: &str| assert_eq!(call_text(&answers[n]), (format!("not run: {why}").as_str(), true), "answer {n}");
+        refused(0, "no command can run now");
+        assert_eq!(behaviors(&[answers[1].clone()]), ["allow"]);
+        refused(2, "the arguments are not the ones that were allowed");
+        refused(3, "this request was not allowed, or was already used");
+        refused(4, "this request was not allowed, or was already used");
+        refused(5, "no allowed request matches this call");
+        refused(7, "the arguments are not the ones that were allowed");
+        assert_eq!(behaviors(&[answers[8].clone(), answers[9].clone()]), ["allow", "allow"]);
+        refused(10, "more than one allowed request matches this call");
+        assert_eq!(mcp_reply(&answers[11])["error"]["code"], -32602, "two ids that differ");
+        assert_eq!(mcp_reply(&answers[12])["error"]["code"], -32602, "a field more");
+        assert_eq!(answers[13]["response"]["subtype"], "error", "a key twice");
+        let left: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(left.is_empty(), "no command ran: {left:?}");
+        commands_done(&engine, &session, &folder);
+    }
+
+    #[test]
+    fn the_gate_cuts_a_chat_with_commands_whose_init_is_not_the_one_it_asked_for() {
+        for (why, env) in [
+            ("the tool is not there", vec![("FAKE_INIT_TOOLS", r#"["Read","Edit","Write","Glob","Grep"]"#)]),
+            ("a shell is there", vec![("FAKE_INIT_TOOLS", r#"["Read","Edit","Write","Glob","Grep","mcp__thoth__run_command","Bash"]"#)]),
+            ("no server", vec![("FAKE_INIT_SERVERS", "[]")]),
+            ("another server", vec![("FAKE_INIT_SERVERS", r#"[{"name":"thoth","status":"connected","source":"stdio"}]"#)]),
+            ("not connected", vec![("FAKE_INIT_SERVERS", r#"[{"name":"thoth","status":"failed","source":"sdk"}]"#)]),
+            ("another mode", vec![("FAKE_PERMISSION_MODE", "acceptEdits")]),
+            ("a plugin", vec![("FAKE_INIT_EXTRA", r#"{"plugins":[{"name":"x"}]}"#)]),
+        ] {
+            let (engine, folder, _log) = commands_engine_with(json!([]), json!([]), |_| json!([]), env);
+            let session = commands_session(&engine, &folder, true);
+            assert!(ask_folder(&session, "hi").is_err(), "{why}");
+            commands_done(&engine, &session, &folder);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_allowed_call_runs_once_in_the_folder_and_its_result_goes_back_to_claude() {
+        let (engine, folder, log) = commands_engine(|f| {
+            std::fs::create_dir_all(f.join("sub")).unwrap();
+            json!([
+                ask_run(json!({"command": "echo hi"}), "tu-1"),
+                call_run(1, json!({"command": "echo hi"}), "tu-1"),
+                ask_run(json!({"command": "echo oops; exit 3"}), "tu-2"),
+                call_run(2, json!({"command": "echo oops; exit 3"}), "tu-2"),
+                ask_run(json!({"command": "pwd", "cwd": "sub"}), "tu-3"),
+                call_run(3, json!({"command": "pwd", "cwd": "sub"}), "tu-3"),
+                ask_run(json!({"command": "echo x >> count.txt"}), "tu-4"),
+                call_run(4, json!({"command": "echo x >> count.txt"}), "tu-4"),
+                call_run(5, json!({"command": "echo x >> count.txt"}), "tu-4"),
+            ])
+        });
+        let session = commands_session(&engine, &folder, true);
+        assert_eq!(ask_folder(&session, "hi").unwrap(), ["commands:hi"]);
+        let (_, answers) = commands_log(&log);
+        assert_eq!(call_text(&answers[1]), ("hi\nexit 0", false));
+        assert_eq!(call_text(&answers[3]), ("oops\nexit 3", true));
+        let sub = format!("{}\nexit 0", folder.join("sub").display());
+        assert_eq!(call_text(&answers[5]), (sub.as_str(), false));
+        assert_eq!(call_text(&answers[8]), ("not run: this request was not allowed, or was already used", true));
+        assert_eq!(std::fs::read_to_string(folder.join("count.txt")).unwrap(), "x\n", "one allow, one run");
+        commands_done(&engine, &session, &folder);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_swapped_for_a_link_after_the_allow_is_not_used() {
+        let (engine, folder, log) = commands_engine(|f| {
+            std::fs::create_dir_all(f.join("swap")).unwrap();
+            json!([
+                ask_run(json!({"command": "touch pwned", "cwd": "swap"}), "tu-1"),
+                ["link", f.join("swap"), f.parent().unwrap().join("outside")],
+                call_run(1, json!({"command": "touch pwned", "cwd": "swap"}), "tu-1"),
+            ])
+        });
+        let session = commands_session(&engine, &folder, true);
+        assert_eq!(ask_folder(&session, "hi").unwrap(), ["commands:hi"]);
+        let (_, answers) = commands_log(&log);
+        assert_eq!(call_text(&answers[1]), ("not run: the working folder is not inside the chat's folder", true));
+        assert!(!folder.parent().unwrap().join("outside/pwned").exists());
+        commands_done(&engine, &session, &folder);
+    }
+
+    /// Waits until the command wrote its process id, then reads it
+    #[cfg(target_os = "macos")]
+    fn running_pid(folder: &Path) -> libc::pid_t {
+        let file = folder.join("pid.txt");
+        for _ in 0..200 {
+            if let Some(pid) = std::fs::read_to_string(&file).ok().and_then(|t| t.trim().parse().ok()) {
+                return pid;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the command never started");
+    }
+
+    #[cfg(target_os = "macos")]
+    fn gone(pid: libc::pid_t) -> bool {
+        for _ in 0..60 {
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    #[cfg(target_os = "macos")]
+    const LONG: &str = "echo $$ > pid.txt; exec sleep 30";
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn stop_ends_a_running_command_and_the_turn() {
+        let (engine, folder, log) = commands_engine(|_| {
+            json!([ask_run(json!({"command": LONG}), "tu-1"), call_run(1, json!({"command": LONG}), "tu-1"), ["interrupt"]])
+        });
+        let session = commands_session(&engine, &folder, true);
+        let (stopper, watched) = (Arc::clone(&session), folder.clone());
+        let thread = std::thread::spawn(move || {
+            let pid = running_pid(&watched);
+            stopper.stopped.store(true, Ordering::SeqCst);
+            pid
+        });
+        let began = Instant::now();
+        assert_eq!(ask_folder(&session, "hi").err(), Some(CodexError::Stopped));
+        assert!(began.elapsed() < Duration::from_secs(20), "the stop did not wait for the command");
+        assert!(gone(thread.join().unwrap()), "the command's process is gone");
+        let (_, answers) = commands_log(&log);
+        assert_eq!(call_text(&answers[1]).1, true);
+        assert!(call_text(&answers[1]).0.contains("stopped: by the owner"), "{:?}", answers[1]);
+        commands_done(&engine, &session, &folder);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn closing_the_chat_ends_a_running_command() {
+        let (engine, folder, _log) = commands_engine(|_| json!([ask_run(json!({"command": LONG}), "tu-1"), call_run(1, json!({"command": LONG}), "tu-1")]));
+        let session = commands_session(&engine, &folder, true);
+        let asking = Arc::clone(&session);
+        let thread = std::thread::spawn(move || ask_folder(&asking, "hi"));
+        let pid = running_pid(&folder);
+        session.close();
+        assert!(gone(pid), "the command's process is gone");
+        assert!(thread.join().unwrap().is_err());
+        commands_done(&engine, &session, &folder);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_turns_clock_stands_still_while_a_command_runs() {
+        // the turn of `ask_folder` ends after 10 s: a command of 11 s must not be cut by it
+        let slow = "sleep 11; echo late";
+        let (engine, folder, log) = commands_engine(|_| json!([ask_run(json!({"command": slow}), "tu-1"), call_run(1, json!({"command": slow}), "tu-1")]));
+        let session = commands_session(&engine, &folder, true);
+        assert_eq!(ask_folder(&session, "hi").unwrap(), ["commands:hi"]);
+        let (_, answers) = commands_log(&log);
+        assert_eq!(call_text(&answers[1]), ("late\nexit 0", false));
+        commands_done(&engine, &session, &folder);
     }
 }

@@ -49,6 +49,7 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             chat::chat_new,
             chat::chat_check_account,
             chat::claude_status,
+            chat::claude_commands,
             chat::claude_download,
             chat::claude_sign_in,
             chat::claude_cancel_sign_in,

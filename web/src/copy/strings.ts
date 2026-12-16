@@ -271,6 +271,8 @@ export const T = {
     emptyFolder: (name: string) => `Codex reads and edits files and runs commands in ${name} without asking. Commands have no network. It asks before it goes outside the folder.`,
     /** S17: what Claude does in a folder chat */
     emptyFolderClaude: (name: string) => `Claude reads files in ${name} and asks before every write. It can’t run commands or use files outside the folder.`,
+    /** S21 copy A: the same chat in a build where Claude runs commands (the words above are right only while they are off) */
+    emptyFolderClaudeCommands: (name: string) => `Claude reads files and runs commands in ${name} without asking. Commands can change or delete files there and have no network. Claude can’t use files outside the folder.`,
     /** S17: one provider holds a folder (`other`: the one that has chats in it) */
     inUse: (other: string) => `${other} chats already use this folder. Choose another folder, or delete those chats first.`,
     refused: (name: string, path: string, why: string) => `${name} (${path}). ${why}`,
@@ -332,6 +334,10 @@ export const T = {
       system: "It’s in a system folder.",
       other: "This file can’t be allowed.",
       command: "This command wasn’t run. Commands run only in this chat’s folder, with no network.",
+      /** S21: the turn's 30 minutes for commands are spent */
+      command_time: "This command wasn’t run. This turn has used its 30 minutes for commands. Send a new message to run more.",
+      command_disk: "This command wasn’t run. The Mac has less than 2 GB of free disk space.",
+      command_failed: "This command wasn’t run. Thoth couldn’t start it safely.",
     } as Record<string, string>,
     /** A saved chat's older step whose output or diffs were not kept */
     notKept: "Not kept for older steps",

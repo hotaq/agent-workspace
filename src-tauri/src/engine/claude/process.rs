@@ -55,17 +55,19 @@ pub(super) struct Commands {
 
 impl Commands {
     /// Runs the call (already allowed, and its folder judged) and gives the text for Claude and whether it is an error.
-    /// `item` is the row's id on the screen; `emit` gets the row's activity: started, pieces of output, the end
+    /// `item` is the row's id on the screen; `emit` gets the row's activity: started, pieces of output, the end.
+    /// `left` is what is left of the turn's time for commands: the command's own time limit never goes past it, so the
+    /// commands of a turn take at most the budget (and a second more, for the last one).
     #[cfg(any(target_os = "macos", test))]
-    fn run(&self, item: &str, folder: &std::path::Path, cwd: &std::path::Path, call: &mcp::Call, stop: &AtomicBool, emit: &mut dyn FnMut(Activity)) -> (String, bool) {
-        use crate::runtime::command::{self, Limits, NotRun, Request};
+    fn run(&self, item: &str, folder: &std::path::Path, cwd: &std::path::Path, call: &mcp::Call, left: Duration, stop: &AtomicBool, emit: &mut dyn FnMut(Activity)) -> (String, bool) {
+        use crate::runtime::command::{self, not_run, Limits, Request};
         let shown_cwd = cwd.to_string_lossy().into_owned();
         let emit = std::cell::RefCell::new(emit);
         let (mut pieces, mut streamed) = (mcp::Utf8Pieces::default(), 0_usize);
         let outcome = (|| {
             let home = crate::workspace::folder::account_home(crate::codex::user_id())
-                .ok_or_else(|| NotRun("the home folder is not known".into()))?;
-            let account = crate::runtime::account_dir(&self.data, &self.account).map_err(|_| NotRun("the account folder is not there".into()))?;
+                .ok_or_else(|| not_run("the home folder is not known"))?;
+            let account = crate::runtime::account_dir(&self.data, &self.account).map_err(|_| not_run("the account folder is not there"))?;
             let request = Request {
                 home: &home,
                 data: &self.data,
@@ -73,7 +75,7 @@ impl Commands {
                 folder,
                 cwd,
                 command: &call.command,
-                limits: Limits::new(call.timeout_s),
+                limits: Limits::new(call.timeout_s.min(left.as_secs().max(1))),
             };
             let started = std::cell::Cell::new(None);
             let outcome = command::run(
@@ -98,18 +100,25 @@ impl Commands {
             if let Some(group) = started.get() {
                 self.running.lock().unwrap().retain(|g| *g != group);
             }
+            // a character that was cut at the very end of the output shows as U+FFFD, as the end of the row's output does
+            if streamed < mcp::MAX_STREAMED {
+                let rest = pieces.finish();
+                if !rest.is_empty() {
+                    (emit.borrow_mut())(mcp::delta(item, &rest));
+                }
+            }
             outcome
         })();
         match &outcome {
             Ok(done) => (emit.borrow_mut())(mcp::finished(item, &call.command, &shown_cwd, done)),
             // not run: nothing began, so the row is one that Thoth refused
-            Err(_) => (emit.borrow_mut())(mcp::declined(item, &call.command, &shown_cwd)),
+            Err(not) => (emit.borrow_mut())(mcp::declined(item, &call.command, &shown_cwd, not.why_code())),
         }
         command::claude_result(&outcome)
     }
 
     #[cfg(not(any(target_os = "macos", test)))]
-    fn run(&self, _: &str, _: &std::path::Path, _: &std::path::Path, _: &mcp::Call, _: &AtomicBool, _: &mut dyn FnMut(Activity)) -> (String, bool) {
+    fn run(&self, _: &str, _: &std::path::Path, _: &std::path::Path, _: &mcp::Call, _: Duration, _: &AtomicBool, _: &mut dyn FnMut(Activity)) -> (String, bool) {
         ("not run: commands are not available on this system".into(), true)
     }
 }
@@ -588,7 +597,7 @@ impl Transport {
             let mut refuse = |reason: &str| {
                 let text = |key: &str| input.get(key).and_then(|v| v.as_str());
                 if let Some(command) = text("command").filter(|c| !c.is_empty()) {
-                    emit(mcp::declined(&use_id, command, text("cwd").unwrap_or("")));
+                    emit(mcp::declined(&use_id, command, text("cwd").unwrap_or(""), mcp::WHY));
                 }
                 denied(reason)
             };
@@ -681,15 +690,15 @@ impl Transport {
         };
         // the folder is judged again on disk, right before the spawn
         let Some(cwd) = judge.command_cwd(call.cwd.as_deref()) else {
-            emit(mcp::declined(&item, &call.command, &shown_cwd));
+            emit(mcp::declined(&item, &call.command, &shown_cwd, mcp::WHY));
             return refused("the working folder is not inside the chat's folder");
         };
         if self.command_time >= commands.budget {
-            emit(mcp::declined(&item, &call.command, &cwd.to_string_lossy()));
+            emit(mcp::declined(&item, &call.command, &cwd.to_string_lossy(), mcp::WHY_TIME));
             return refused("this turn has used its time for commands");
         }
         let began = Instant::now();
-        let (text, is_error) = commands.run(&item, judge.folder(), &cwd, &call, &self.stop, emit);
+        let (text, is_error) = commands.run(&item, judge.folder(), &cwd, &call, commands.budget.saturating_sub(self.command_time), &self.stop, emit);
         let took = began.elapsed();
         self.command_time += took;
         *deadline += took;
@@ -756,6 +765,21 @@ mod tests {
         )
         .unwrap()
     }
+    /// Tester's survivor Q10 on #232: a command that the runner does not start is a declined row (never a silent one),
+    /// with the why code of its kind, and Claude gets the "not run" line as an error
+    #[test]
+    fn a_command_that_the_runner_does_not_start_is_a_declined_row_and_an_error_for_claude() {
+        let commands = Commands { data: std::env::temp_dir().join("thoth-not-run-no-such-data"), account: "BAD ID".into(), running: Arc::default(), budget: COMMAND_BUDGET };
+        let call = mcp::Call { command: "echo hi".into(), cwd: None, timeout_s: 5 };
+        let mut rows = Vec::new();
+        let (text, is_error) = commands.run("tu-1", std::path::Path::new("/tmp"), std::path::Path::new("/tmp"), &call, COMMAND_BUDGET, &AtomicBool::new(false), &mut |row| rows.push(row));
+        assert!(is_error && text.starts_with("not run: "), "{text}");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = &rows[0];
+        assert_eq!((row.item.as_str(), row.kind, row.phase, row.status.as_deref()), ("tu-1", "command", "completed", Some("declined")));
+        assert_eq!((&row.detail["command"], &row.detail["why"]), (&serde_json::json!("echo hi"), &serde_json::json!("command_failed")));
+    }
+
     #[test]
     fn accepts_two_turns_on_same_process_with_or_without_repeated_init() {
         for mode in ["ok", "repeat-ok"] {

@@ -68,6 +68,16 @@ test("an empty Claude chat says text only, and saved on this Mac", async () => {
   expect($$("p").map((p) => p.textContent)).toEqual([T.claude.emptyTextOnly, T.emptySaved]);
 });
 
+test("an empty Claude chat in a folder: the old words, or copy A when this build runs commands", async () => {
+  await show(<ClaudeEmpty folder="demo" />);
+  expect($$("p")[0].textContent).toBe(T.folder.emptyFolderClaude("demo"));
+  await show(<ClaudeEmpty folder="demo" commands />);
+  expect($$("p")[0].textContent).toBe(T.folder.emptyFolderClaudeCommands("demo"));
+  // no folder: text only, whatever the build
+  await show(<ClaudeEmpty commands />);
+  expect($$("p")[0].textContent).toBe(T.claude.emptyTextOnly);
+});
+
 describe("sign-in card", () => {
   const S = T.claude.signIn;
   test.each([

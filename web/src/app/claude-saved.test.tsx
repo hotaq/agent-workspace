@@ -449,6 +449,26 @@ describe("S17: a new chat in a folder takes Claude", () => {
     expect(host.querySelector(".folder-row .name")?.textContent).toBe("demo-app");
     expect(host.querySelector(".blank")?.textContent).toContain(T.folder.emptyFolderClaude("demo-app"));
     expect(released(hub, "f1")).toBe(1);
+    // this build asked once, and the answer was no (the normal build): the words stay as they are
+    expect(hub.calls.filter(([c]) => c === "claude_commands")).toHaveLength(1);
+    await hub.resolve("claude_commands", undefined, false);
+    expect(host.querySelector(".blank")?.textContent).toContain(T.folder.emptyFolderClaude("demo-app"));
+    expect(host.querySelector(".blank")?.textContent).not.toContain("runs commands");
+  });
+
+  test("S21: in a build where Claude runs commands the empty folder chat says so (copy A); a failed answer keeps the old words", async () => {
+    const { hub, host } = await folderChat();
+    await click(haiku(host));
+    await hub.resolve("chat_new", undefined, { chat: "claude-1", folder: DIR });
+    await hub.resolve("claude_commands", undefined, true);
+    expect(host.querySelector(".blank")?.textContent).toContain(T.folder.emptyFolderClaudeCommands("demo-app"));
+    expect(host.querySelector(".blank")?.textContent).not.toContain("asks before every write");
+    expect(T.folder.emptyFolderClaudeCommands("demo-app")).toBe("Claude reads files and runs commands in demo-app without asking. Commands can change or delete files there and have no network. Claude can’t use files outside the folder.");
+    const failed = await folderChat();
+    await click(haiku(failed.host));
+    await failed.hub.resolve("chat_new", undefined, { chat: "claude-2", folder: DIR });
+    await failed.hub.reject("claude_commands", undefined, "boom");
+    expect(failed.host.querySelector(".blank")?.textContent).toContain(T.folder.emptyFolderClaude("demo-app"));
   });
 
   test("a folder Codex holds: the refusal is said under the chip, the chat stays as it was", async () => {

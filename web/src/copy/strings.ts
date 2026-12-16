@@ -376,7 +376,7 @@ export const T = {
     cutBytes: (size: string, by = "Claude will write") => `… ${size} more not shown. ${by} this part too. Decline if you need to see it first.`,
     noteAlways: {
       agents: (name: string) => `Esc declines. Claude asks about ${name} every time: other agents read this file as instructions.`,
-      runs: (name: string) => `Esc declines. Claude asks about ${name} every time: this file can run on its own.`,
+      runs: (name: string) => `Esc declines. Claude asks about ${name} every time: other tools read or run this file on their own.`,
     },
     useFiles: (n: number, folder: string) => `Use ${n} files outside ${folder}`,
     tool: "Use a tool on an MCP server",

@@ -101,7 +101,7 @@ pub(super) fn refuse_case_sensitive(folder: &Path, account: &Path, binary: &Path
 /// turned to deny-default: only the system paths below, the pinned binary, the account dir and the folder can be
 /// read, and only the account and the folder can be written. Banned names stay refused inside the folder, Claude's
 /// own settings cannot be written (account) or read and written (`<folder>/.claude`, `.mcp.json`), and no hard link can be made
-/// (`file-link`; Seatbelt has no `file-link*`). Not wired to any chat yet.
+/// (`file-link`; Seatbelt has no `file-link*`). Every Claude folder chat runs under it (S17).
 ///
 /// The system list is Security's; it is proven for a dummy binary, not yet for the real runtime (S17 PR 9).
 pub(super) fn folder_profile(
@@ -225,7 +225,7 @@ const COMMAND_TOOL_FILES: [&str; 2] = ["/opt/homebrew/etc/openssl@3/openssl.cnf"
 /// names read and write (`.claude`, `.mcp.json`, `.git` and friends, `.env`, `.envrc`), the shared write-protected list
 /// ([`PROTECTED_NAMES`], [`PROTECTED_TREES`]) write, no hard link, no new symbolic link (Security M4), and no signal to
 /// another process (with `setsid` at the start, Security M2). A folder that is not safe, a case-sensitive volume or a bad
-/// temp is an error, never a weaker profile. Not wired to any chat yet (S21 PR 3 and 4).
+/// temp is an error, never a weaker profile. Used by `command::run` for the commands of a Claude folder chat, which only a build with the feature `s21-commands` runs (S21).
 #[allow(dead_code)]
 pub(super) fn command_profile(home: &Path, data: &Path, account: &Path, tmp: &Path, folder: &Path) -> io::Result<String> {
     command_profile_with(home, data, account, tmp, folder, super::folder_paths::case_sensitive)

@@ -142,3 +142,4 @@
 | 2026-12-15 | Owner | Claude folder chats: Edit/Write inside the folder stop asking, like Codex S10; ask-every-time files keep the card | Commands can already write those files, so the card no longer protected them | S21 |
 | 2026-12-15 | Engineering Lead | .envrc unreadable to Claude tools and commands | often holds secrets; .env* regex misses it | #227 |
 | 2026-12-15 | Lead | S21 copy A says "change or delete files" | With no Edit/Write card a prompt-injected Claude can overwrite or `rm` files, and git cannot undo it in the folder | S21 |
+| 2026-12-16 | Engineering Lead | S21 command disk floor 2 GiB (not the team's 25 GB build rule) | the Mac often has 24–28 GB free; the floor only guards against a command filling the disk | PR 4 |

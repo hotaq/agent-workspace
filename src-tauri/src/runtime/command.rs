@@ -29,16 +29,20 @@ pub(super) const HEAD_BYTES: usize = 8 * 1024;
 pub(super) const TAIL_BYTES: usize = 24 * 1024;
 /// More than this and the command is killed (`stopped: too much output`)
 pub(super) const MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
-/// The team's own rule: under this much free space on the volume the command is killed (the owner may change it)
-pub(super) const MIN_FREE_BYTES: u64 = 25 << 30;
+/// Under this much free space (on the folder's volume or the temp's) a command is not started, and a running one is
+/// stopped. Lead's ruling 2026-12-16: 2 GiB, not the team's 25 GB build rule (the Mac often has 24-28 GB free).
+pub(super) const MIN_FREE_BYTES: u64 = 2 << 30;
 /// `RLIMIT_FSIZE`: one file of the command is at most this big (the watchdog guards the sum)
 pub(super) const MAX_FILE_BYTES: u64 = 1 << 30;
 /// `RLIMIT_NPROC` is the number of the user's processes at the start plus this
 pub(super) const NPROC_MARGIN: u64 = 512;
 /// The loop looks at the pipe, the stop flag and the clock this often
 const TICK: Duration = Duration::from_millis(25);
-/// The free-space check is every this many ticks (about every 500 ms)
-const DISK_TICKS: u32 = 20;
+/// One read pass takes at most this many bytes or this much time, then the loop looks at stop, the clock and the limits
+const PASS_BYTES: usize = 1 << 20;
+const PASS_TIME: Duration = Duration::from_millis(50);
+/// What is still in the pipe after the command's group was ended is read for at most this long
+const DRAIN_TIME: Duration = Duration::from_millis(500);
 
 /// The limits of one command
 #[derive(Clone, Copy, Debug)]
@@ -306,13 +310,19 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
 }
 
-/// Reads what the pipe holds now; false once every writer has closed it
+/// Reads what the pipe holds now, but at most `PASS_BYTES` or `PASS_TIME` (several fast writers must not keep the loop
+/// from its stop, timeout and limit checks); false once every writer has closed it
 fn read_available(pipe: &mut File, sink: &mut Sink, on_output: &mut impl FnMut(&[u8])) -> bool {
     let mut buf = [0u8; 64 * 1024];
+    let (begin, mut taken) = (Instant::now(), 0usize);
     loop {
+        if taken >= PASS_BYTES || begin.elapsed() >= PASS_TIME {
+            return true;
+        }
         match pipe.read(&mut buf) {
             Ok(0) => return false,
             Ok(n) => {
+                taken += n;
                 sink.push(&buf[..n]);
                 on_output(&buf[..n]);
             }
@@ -321,6 +331,29 @@ fn read_available(pipe: &mut File, sink: &mut Sink, on_output: &mut impl FnMut(&
             Err(_) => return false,
         }
     }
+}
+
+/// What is left in the pipe after the group was ended: passes until it is empty or closed, for `DRAIN_TIME` at most
+/// (a survivor in its own session may still write)
+fn drain(pipe: &mut File, sink: &mut Sink, on_output: &mut impl FnMut(&[u8])) {
+    let until = Instant::now() + DRAIN_TIME;
+    while Instant::now() < until {
+        let before = sink.total;
+        if !read_available(pipe, sink, on_output) || sink.total == before {
+            return;
+        }
+    }
+}
+
+/// The `RLIMIT_NPROC` for a command: the user's processes now plus the margin; none when the count is unknown (the
+/// command then does not run: a missing limit must not mean no limit)
+fn nproc_limit(processes: u64, margin: u64) -> Option<u64> {
+    (processes > 0).then(|| processes.saturating_add(margin))
+}
+
+/// Free space of `path`'s volume in GiB, as text for a message
+fn gib(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / (1u64 << 30) as f64)
 }
 
 /// Waits up to `ms` for the pipe to have something to read (or be closed)
@@ -334,7 +367,7 @@ fn spawn(req: &Request, profile: &str, tmp: &Path, cwd: &Path) -> io::Result<(Ch
     let (reader, writer) = io::pipe()?;
     let err = writer.try_clone()?;
     let limits = req.limits;
-    let processes = user_processes();
+    let nproc = nproc_limit(user_processes(), limits.nproc_margin).ok_or_else(|| io::Error::other("the number of processes is unknown"))?;
     let mut cmd = Command::new("/usr/bin/sandbox-exec");
     cmd.args(["-p", profile, "/bin/sh", "-c", req.command])
         .current_dir(cwd)
@@ -355,9 +388,7 @@ fn spawn(req: &Request, profile: &str, tmp: &Path, cwd: &Path) -> io::Result<(Ch
             };
             set(libc::RLIMIT_CORE, 0)?;
             set(libc::RLIMIT_FSIZE, limits.max_file)?;
-            if processes > 0 {
-                set(libc::RLIMIT_NPROC, processes + limits.nproc_margin)?;
-            }
+            set(libc::RLIMIT_NPROC, nproc)?;
             Ok(())
         });
     }
@@ -406,6 +437,16 @@ pub(super) fn run(
         return Err(not_run("stopped by the owner"));
     }
     let temp = Temp::create(req.data).map_err(|_| not_run("no private temp could be made"))?;
+    // before the spawn: the folder's volume and the temp's both have the room the floor asks for
+    for volume in [&folder, &temp.0] {
+        match free_bytes(volume) {
+            Some(free) if free >= req.limits.min_free => {}
+            Some(free) => {
+                return Err(not_run(format!("low disk space ({} GiB free, {} GiB needed)", gib(free), gib(req.limits.min_free))));
+            }
+            None => return Err(not_run("the free disk space cannot be read")),
+        }
+    }
     let profile =
         command_profile(req.home, req.data, req.account, &temp.0, &folder).map_err(|e| not_run(format!("the sandbox cannot be built ({e})")))?;
     let (mut child, mut pipe) = spawn(req, &profile, &temp.0, &cwd).map_err(|e| not_run(format!("the command could not start ({e})")))?;
@@ -415,7 +456,6 @@ pub(super) fn run(
     let started = Instant::now();
     let mut sink = Sink::default();
     let mut open = true;
-    let mut ticks = 0u32;
     let mut status = None;
     let end = loop {
         if open {
@@ -432,7 +472,6 @@ pub(super) fn run(
             Ok(None) => {}
             Err(_) => break End::Exit(-1),
         }
-        ticks += 1;
         if stop.load(Ordering::SeqCst) {
             break End::Owner;
         }
@@ -442,19 +481,20 @@ pub(super) fn run(
         if sink.total > req.limits.max_output {
             break End::TooMuchOutput;
         }
-        if ticks % DISK_TICKS == 0 && free_bytes(&temp.0).is_some_and(|free| free < req.limits.min_free) {
+        // every pass, on the folder's volume and on the temp's (statvfs costs next to nothing)
+        if [&folder, &temp.0].into_iter().any(|v| free_bytes(v).is_some_and(|free| free < req.limits.min_free)) {
             break End::LowDisk;
         }
     };
+    // end the group first, then read what is left for a bounded time: a drain before the kill could never end while a
+    // writer is still there
     if status.is_some() {
-        // the command is over: read what is left, then end members it left behind (a background `&`)
-        read_available(&mut pipe, &mut sink, &mut on_output);
-        end_group(group, false);
+        end_group(group, false); // members the command left behind (a background `&`)
     } else {
         end_group(group, true);
         let _ = child.wait();
     }
-    read_available(&mut pipe, &mut sink, &mut on_output);
+    drain(&mut pipe, &mut sink, &mut on_output);
     let duration = started.elapsed();
     let (output, cut) = sink.text();
     drop(pipe);
@@ -525,8 +565,17 @@ mod pure_tests {
     #[test]
     fn the_limits_are_the_agreed_numbers() {
         let l = Limits::new(120);
-        assert_eq!((l.timeout, l.max_output, l.min_free), (Duration::from_secs(120), 16 * 1024 * 1024, 25 << 30));
+        assert_eq!((l.timeout, l.max_output, l.min_free), (Duration::from_secs(120), 16 * 1024 * 1024, 2 << 30));
         assert_eq!((HEAD_BYTES, TAIL_BYTES, MAX_COMMAND_BYTES, MAX_TIMEOUT_S, DEFAULT_TIMEOUT_S), (8192, 24576, 16384, 600, 120));
+    }
+
+    #[test]
+    fn the_process_limit_fails_closed_when_the_count_is_unknown() {
+        assert_eq!(nproc_limit(0, 512), None, "no count, no command");
+        assert_eq!(nproc_limit(400, 512), Some(912));
+        assert_eq!(nproc_limit(u64::MAX, 512), Some(u64::MAX));
+        assert_eq!(gib(3 << 30), "3.0");
+        assert_eq!(gib(1 << 29), "0.5");
     }
 
     #[test]
@@ -571,6 +620,11 @@ mod sandbox_tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
+    /// The tests do not depend on how full this disk is: no floor, except in the tests of the floor itself
+    fn lim(seconds: u64) -> Limits {
+        Limits { min_free: 0, ..Limits::new(seconds) }
+    }
+
     struct Tree {
         root: PathBuf,
     }
@@ -600,7 +654,7 @@ mod sandbox_tests {
             (outcome, seen, group)
         }
         fn quick(&self, command: &str) -> Outcome {
-            let (outcome, seen, _) = self.go("", command, Limits::new(20), &AtomicBool::new(false));
+            let (outcome, seen, _) = self.go("", command, lim(20), &AtomicBool::new(false));
             let outcome = outcome.unwrap();
             assert!(outcome.cut || String::from_utf8_lossy(&seen) == outcome.output, "the streamed bytes are the output");
             outcome
@@ -690,8 +744,8 @@ mod sandbox_tests {
         let stop = AtomicBool::new(false);
         let marker = t.p("home/proj/ran");
         let touch = format!("touch '{}'", marker.display());
-        let go = |cwd: &str, cmd: &str| t.go(cwd, cmd, Limits::new(10), &stop).0;
-        assert_eq!(t.go("sub", "pwd", Limits::new(10), &stop).0.unwrap().output.trim_end(), t.p("home/proj/sub").to_str().unwrap());
+        let go = |cwd: &str, cmd: &str| t.go(cwd, cmd, lim(10), &stop).0;
+        assert_eq!(t.go("sub", "pwd", lim(10), &stop).0.unwrap().output.trim_end(), t.p("home/proj/sub").to_str().unwrap());
         for cwd in ["..", "../../other", "sub/../..", "missing"] {
             let r = go(cwd, &touch);
             assert!(r.as_ref().is_err_and(|n| n.0.contains("working folder")), "{cwd}: {r:?}");
@@ -700,15 +754,15 @@ mod sandbox_tests {
         let r = go("link", &touch);
         assert!(r.is_err(), "a link out of the folder is refused by its real path: {r:?}");
         assert!(go("", "").is_err() && go("", &"x".repeat(MAX_COMMAND_BYTES + 1)).is_err() && go("", "echo a\0b").is_err());
-        assert!(t.go("", &touch, Limits::new(0), &stop).0.is_err() && t.go("", &touch, Limits::new(601), &stop).0.is_err());
+        assert!(t.go("", &touch, lim(0), &stop).0.is_err() && t.go("", &touch, lim(601), &stop).0.is_err());
         assert!(go("", &"x".repeat(MAX_COMMAND_BYTES)).is_ok(), "the longest allowed command runs (and fails to find itself)");
         let stopped = AtomicBool::new(true);
-        assert!(t.go("", &touch, Limits::new(10), &stopped).0.is_err(), "a stop that came first runs nothing");
+        assert!(t.go("", &touch, lim(10), &stopped).0.is_err(), "a stop that came first runs nothing");
         // a folder that is not safe gives an error from the profile, never a weaker run
         let (home, data, account) = (t.p("home"), t.data(), t.p("home/Library/Application Support/app/acct"));
         let inside = t.data().join("inside");
         fs::create_dir_all(&inside).unwrap();
-        let req = Request { home: &home, data: &data, account: &account, folder: &inside, cwd: &inside, command: &touch, limits: Limits::new(5) };
+        let req = Request { home: &home, data: &data, account: &account, folder: &inside, cwd: &inside, command: &touch, limits: lim(5) };
         let r = run(&req, &stop, |_| {}, |_| {});
         assert!(r.is_err_and(|n| n.0.contains("sandbox")), "a folder inside the data dir is refused");
         assert!(!marker.exists() && !inside.join("ran").exists(), "nothing ran");
@@ -721,7 +775,7 @@ mod sandbox_tests {
         let stop = AtomicBool::new(false);
         let (home, data, account) = (t.p("home"), t.data(), t.p("home/Library/Application Support/app/acct"));
         let folder = t.p("home/proj");
-        let req = Request { home: &home, data: &data, account: &account, folder: &folder, cwd: &folder, command: "echo one; sleep 1; echo two", limits: Limits::new(10) };
+        let req = Request { home: &home, data: &data, account: &account, folder: &folder, cwd: &folder, command: "echo one; sleep 1; echo two", limits: lim(10) };
         let pieces: Arc<Mutex<Vec<(Instant, String)>>> = Arc::default();
         let sink = Arc::clone(&pieces);
         let o = run(&req, &stop, |_| {}, move |b| sink.lock().unwrap().push((Instant::now(), String::from_utf8_lossy(b).into_owned()))).unwrap();
@@ -731,7 +785,7 @@ mod sandbox_tests {
         assert!(first + Duration::from_millis(700) < Instant::now() - Duration::from_millis(0) && o.duration >= Duration::from_secs(1));
         assert!(pieces.last().unwrap().0 - first >= Duration::from_millis(700), "`one` arrived about a second before `two`");
         // 100 KB: Claude gets the head and the tail and a marker, the screen sees all of it
-        let (r, seen, _) = t.go("", "i=0; while [ $i -lt 12500 ]; do echo \"line-$i-xxxxxx\"; i=$((i+1)); done", Limits::new(30), &stop);
+        let (r, seen, _) = t.go("", "i=0; while [ $i -lt 12500 ]; do echo \"line-$i-xxxxxx\"; i=$((i+1)); done", lim(30), &stop);
         let o = r.unwrap();
         assert_eq!(o.end, End::Exit(0));
         assert!(o.cut && o.output_bytes == seen.len() as u64 && seen.len() > 100_000);
@@ -744,7 +798,7 @@ mod sandbox_tests {
     fn a_command_over_the_time_limit_is_ended_with_its_group() {
         let t = Tree::new("time");
         let started = Instant::now();
-        let (r, _, group) = t.go("", "echo before; sleep 300 & sleep 300", Limits::new(1), &AtomicBool::new(false));
+        let (r, _, group) = t.go("", "echo before; sleep 300 & sleep 300", lim(1), &AtomicBool::new(false));
         let o = r.unwrap();
         assert_eq!(o.end, End::Timeout(1));
         assert!(started.elapsed() < Duration::from_secs(5), "ended at the limit, not at the end of the sleeps");
@@ -764,7 +818,7 @@ mod sandbox_tests {
             flag.store(true, Ordering::SeqCst);
         });
         let started = Instant::now();
-        let (r, _, group) = t.go("", "echo going; sleep 300 & sleep 300", Limits::new(60), &stop);
+        let (r, _, group) = t.go("", "echo going; sleep 300 & sleep 300", lim(60), &stop);
         helper.join().unwrap();
         let o = r.unwrap();
         assert_eq!(o.end, End::Owner);
@@ -775,10 +829,10 @@ mod sandbox_tests {
     }
 
     #[test]
-    fn too_much_output_and_low_disk_space_end_the_command() {
+    fn too_much_output_ends_the_command_and_limits_hold() {
         let t = Tree::new("limits");
         let stop = AtomicBool::new(false);
-        let small = Limits { max_output: 1 << 20, ..Limits::new(60) };
+        let small = Limits { max_output: 1 << 20, ..lim(60) };
         let started = Instant::now();
         let (r, _, group) = t.go("", "yes", small, &stop);
         let o = r.unwrap();
@@ -787,27 +841,127 @@ mod sandbox_tests {
         assert!(started.elapsed() < Duration::from_secs(10));
         assert!(!group_alive(group.unwrap()), "`yes` is gone");
         assert_eq!(MAX_OUTPUT_BYTES, 16 << 20, "the real limit is 16 MiB");
-        // a floor above the volume's free space: the first look kills it
-        let high = Limits { min_free: u64::MAX, ..Limits::new(60) };
-        let started = Instant::now();
-        let (r, _, group) = t.go("", "sleep 300", high, &stop);
-        assert_eq!(r.unwrap().end, End::LowDisk);
-        assert!(started.elapsed() < Duration::from_secs(5), "ended by the watchdog, not by the clock");
-        assert!(!group_alive(group.unwrap()));
         // a floor of zero never stops anything
-        let none = Limits { min_free: 0, ..Limits::new(60) };
-        assert_eq!(t.go("", "sleep 1", none, &stop).0.unwrap().end, End::Exit(0));
+        assert_eq!(t.go("", "sleep 1", lim(60), &stop).0.unwrap().end, End::Exit(0));
         // one file at most 1 GiB: a smaller cap makes the write fail
-        let tiny = Limits { max_file: 1 << 20, ..Limits::new(60) };
+        let tiny = Limits { max_file: 1 << 20, ..lim(60) };
         let o = t.go("", "dd if=/dev/zero of=big bs=1048576 count=4 2>&1; echo done", tiny, &stop).0.unwrap();
         assert!(fs::metadata(t.p("home/proj/big")).unwrap().len() <= 1 << 20, "RLIMIT_FSIZE holds one file at the cap: {}", o.output);
+        assert_eq!(t.temps(), 0);
+    }
+
+    fn free_of(path: &Path) -> u64 {
+        free_bytes(path).unwrap()
+    }
+
+    #[test]
+    fn a_command_is_not_started_without_the_room_the_floor_asks_for() {
+        let t = Tree::new("floor");
+        let high = Limits { min_free: u64::MAX, ..lim(60) };
+        let started = Instant::now();
+        let (r, _, group) = t.go("", "echo hi > ran.txt; sleep 300", high, &AtomicBool::new(false));
+        let line = claude_result(&r).0;
+        assert!(r.is_err() && group.is_none(), "refused before the spawn: {line}");
+        assert!(line.starts_with("not run: low disk space (") && line.contains(" GiB free, ") && line.contains(" GiB needed)"), "{line}");
+        assert!(!t.p("home/proj/ran.txt").exists() && started.elapsed() < Duration::from_secs(2));
+        assert_eq!(t.temps(), 0, "a refused command leaves no temp");
+        // the real floor is 2 GiB: a disk with room runs the command
+        assert_eq!(MIN_FREE_BYTES, 2 << 30);
+        if free_of(&t.p("home/proj")) > MIN_FREE_BYTES + (1 << 30) {
+            let ok = t.go("", "echo ok", Limits::new(20), &AtomicBool::new(false)).0.unwrap();
+            assert_eq!((ok.end, ok.output.as_str()), (End::Exit(0), "ok\n"));
+        }
+    }
+
+    #[test]
+    fn a_command_that_fills_the_disk_is_stopped_by_the_watchdog() {
+        let t = Tree::new("fill");
+        // the floor is 300 MiB under what is free now; the command writes up to 900 MiB (under the 1 GiB file limit)
+        let free = free_of(&t.p("home/proj"));
+        let limits = Limits { min_free: free - (300 << 20), ..lim(60) };
+        let started = Instant::now();
+        let (r, _, group) = t.go("", "dd if=/dev/zero of=big bs=1048576 count=900 2>/dev/null; echo finished", limits, &AtomicBool::new(false));
+        let o = r.unwrap();
+        assert_eq!(o.end, End::LowDisk, "{}", o.output);
+        assert!(!o.output.contains("finished"));
+        let written = fs::metadata(t.p("home/proj/big")).map(|m| m.len()).unwrap_or(0);
+        assert!(written < 700 << 20, "stopped well before the end: {} MiB", written >> 20);
+        assert!(started.elapsed() < Duration::from_secs(20) && !group_alive(group.unwrap()));
+        assert_eq!(t.temps(), 0);
+    }
+
+    const WRITERS: &str = "yes & yes & yes & yes & yes & yes & yes & yes &";
+
+    #[test]
+    fn several_fast_writers_cannot_hold_the_loop_from_the_clock() {
+        let t = Tree::new("fast-time");
+        let started = Instant::now();
+        // no output limit in the way: only the clock can end it
+        let limits = Limits { max_output: u64::MAX, ..lim(2) };
+        let (r, _, group) = t.go("", &format!("{WRITERS} sleep 300"), limits, &AtomicBool::new(false));
+        let o = r.unwrap();
+        assert_eq!(o.end, End::Timeout(2));
+        assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+        assert!(o.output_bytes > 1 << 20 && !group_alive(group.unwrap()));
+        assert_eq!(t.temps(), 0);
+    }
+
+    #[test]
+    fn several_fast_writers_cannot_hold_the_loop_from_the_stop_button() {
+        let t = Tree::new("fast-stop");
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let helper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            flag.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let limits = Limits { max_output: u64::MAX, ..lim(60) };
+        let (r, _, group) = t.go("", &format!("{WRITERS} sleep 300"), limits, &stop);
+        helper.join().unwrap();
+        assert_eq!(r.unwrap().end, End::Owner);
+        assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+        assert!(!group_alive(group.unwrap()));
+    }
+
+    #[test]
+    fn several_fast_writers_hit_the_output_limit_and_a_finished_command_is_not_waited_for() {
+        let t = Tree::new("fast-limit");
+        let started = Instant::now();
+        let (r, _, group) = t.go("", &format!("{WRITERS} sleep 300"), lim(60), &AtomicBool::new(false));
+        let o = r.unwrap();
+        assert_eq!(o.end, End::TooMuchOutput);
+        assert!(o.output_bytes > MAX_OUTPUT_BYTES && started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert!(!group_alive(group.unwrap()));
+        // the shell is gone at once, its writers are not: the group is ended first, the drain after it has a deadline
+        let started = Instant::now();
+        let (r, _, group) = t.go("", &format!("{WRITERS} exit 0"), lim(60), &AtomicBool::new(false));
+        let o = r.unwrap();
+        assert_eq!(o.end, End::Exit(0));
+        assert!(started.elapsed() < Duration::from_secs(5), "the run is over soon after the command: {:?}", started.elapsed());
+        assert!(!group_alive(group.unwrap()), "the writers are ended");
+        assert_eq!(t.temps(), 0);
+    }
+
+    #[test]
+    fn a_slow_listener_cannot_hold_the_loop_either() {
+        let t = Tree::new("slow-listener");
+        let (home, data, account) = (t.p("home"), t.data(), t.p("home/Library/Application Support/app/acct"));
+        let folder = t.p("home/proj");
+        let limits = Limits { max_output: u64::MAX, ..lim(2) };
+        let req = Request { home: &home, data: &data, account: &account, folder: &folder, cwd: &folder, command: "yes", limits };
+        let started = Instant::now();
+        // the screen takes 20 ms for every piece; `yes` always has more
+        let o = run(&req, &AtomicBool::new(false), |_| {}, |_| std::thread::sleep(Duration::from_millis(20))).unwrap();
+        assert_eq!(o.end, End::Timeout(2));
+        assert!(started.elapsed() < Duration::from_secs(6), "{:?}", started.elapsed());
         assert_eq!(t.temps(), 0);
     }
 
     #[test]
     fn a_fork_bomb_runs_out_of_processes_and_the_group_is_ended() {
         let t = Tree::new("nproc");
-        let limits = Limits { nproc_margin: 48, ..Limits::new(8) };
+        let limits = Limits { nproc_margin: 48, ..lim(8) };
         let script = "i=0; while [ $i -lt 150 ]; do sleep 30 & i=$((i+1)); done; echo launched; wait";
         let started = Instant::now();
         let (r, _, group) = t.go("", script, limits, &AtomicBool::new(false));
@@ -831,7 +985,7 @@ mod sandbox_tests {
         let script = format!(
             "perl -e 'exit(setpgrp(0, {decoy_pid}) ? 0 : 1)'; echo join=$?; kill -9 {decoy_pid}; echo kill=$?; kill -9 -{decoy_pid}; echo killgroup=$?; perl -e 'exit(setpgrp({decoy_pid}, $$) ? 0 : 1)'; echo pull=$?; echo mypid=$$; perl -e 'print getpgrp(0)'"
         );
-        let (r, _, group) = t.go("", &script, Limits::new(20), &AtomicBool::new(false));
+        let (r, _, group) = t.go("", &script, lim(20), &AtomicBool::new(false));
         let o = r.unwrap();
         let said = |k: &str| o.output.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_else(|| panic!("{k} missing in {}", o.output)).to_owned();
         assert_eq!(said("join="), "1", "joining another group fails: {}", o.output);
@@ -853,7 +1007,7 @@ mod sandbox_tests {
         let stop = AtomicBool::new(false);
         // the shell exits at once; a background sleep is still there and holds the output pipe
         let started = Instant::now();
-        let (r, _, group) = t.go("", "sleep 300 & echo $! > bg.pid; echo parent-done", Limits::new(30), &stop);
+        let (r, _, group) = t.go("", "sleep 300 & echo $! > bg.pid; echo parent-done", lim(30), &stop);
         let o = r.unwrap();
         assert_eq!(o.end, End::Exit(0));
         assert_eq!(o.output, "parent-done\n");
@@ -861,7 +1015,7 @@ mod sandbox_tests {
         let bg: libc::pid_t = fs::read_to_string(t.p("home/proj/bg.pid")).unwrap().trim().parse().unwrap();
         assert!(!alive(bg) && !group_alive(group.unwrap()), "the background process is ended");
         // a command that ends by timeout with a grandchild
-        let (r, _, group) = t.go("", "(sleep 300 & echo $! > bg2.pid; sleep 300) & sleep 300", Limits::new(1), &stop);
+        let (r, _, group) = t.go("", "(sleep 300 & echo $! > bg2.pid; sleep 300) & sleep 300", lim(1), &stop);
         assert_eq!(r.unwrap().end, End::Timeout(1));
         let bg: libc::pid_t = fs::read_to_string(t.p("home/proj/bg2.pid")).unwrap().trim().parse().unwrap();
         assert!(!alive(bg) && !group_alive(group.unwrap()));
@@ -874,7 +1028,7 @@ mod sandbox_tests {
         let t = Tree::new("daemon");
         let started = Instant::now();
         let script = "perl -MPOSIX -e 'if (fork() == 0) { POSIX::setsid(); open(F, \">\", \"esc.pid\"); print F $$; close(F); exec(\"sleep\", \"300\"); } sleep 1'";
-        let (r, _, _) = t.go("", script, Limits::new(30), &AtomicBool::new(false));
+        let (r, _, _) = t.go("", script, lim(30), &AtomicBool::new(false));
         let escaped: libc::pid_t = fs::read_to_string(t.p("home/proj/esc.pid")).unwrap().trim().parse().unwrap();
         let _clean = Kill(escaped);
         assert_eq!(r.unwrap().end, End::Exit(0));

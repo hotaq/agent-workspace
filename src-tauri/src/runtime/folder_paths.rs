@@ -167,6 +167,8 @@ impl Judge {
     fn asks_every_time(&self, real: &Path) -> bool {
         crate::workspace::write_protected(real)
             || real.components().any(|c| crate::workspace::banned_name(&c.as_os_str().to_string_lossy()))
+            // `.envrc` with any suffix (`.envrc.local`): direnv-style files that a shell runs on its own; the profiles refuse the same names
+            || real.components().any(|c| crate::workspace::fold(&c.as_os_str().to_string_lossy()).starts_with(".envrc"))
             || std::fs::symlink_metadata(real).is_ok_and(|m| std::os::unix::fs::MetadataExt::nlink(&m) > 1)
     }
 
@@ -652,6 +654,7 @@ mod tests {
         for name in [
             ".git/config", ".git/hooks/pre-commit", ".GIT/hooks/post-merge", "sub/.git/config", ".codex/config.toml", ".CODEX/hooks.json",
             ".agents/skills/x.md", "sub/.Agents/a", ".aws/credentials", ".AWS/config", ".env", "sub/.ENV", ".env.local", ".env.production", "app.env", "sub/prod.env",
+            ".envrc", ".envrc.local", "sub/.ENVRC.private", ".envrc2",
         ] {
             for tool in ["Edit", "Write"] {
                 // (the path inside the answer is the real one: on a case-blind disk its case is the one on disk)
@@ -660,7 +663,7 @@ mod tests {
             }
         }
         // look-alikes are ordinary
-        for name in [".gitignore", ".github-notes.txt", "envfile.txt", "sub/.codexes/x", "environment.md", ".agent/x"] {
+        for name in [".gitignore", ".github-notes.txt", "envfile.txt", "envrc.txt", "sub/my.envrc", "sub/.codexes/x", "environment.md", ".agent/x"] {
             assert_eq!(on.verdict("Write", &serde_json::json!({ "file_path": name })), Verdict::Allow(t.p("home/proj").join(name)), "{name}");
         }
     }

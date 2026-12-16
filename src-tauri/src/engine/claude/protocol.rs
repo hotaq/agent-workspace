@@ -197,6 +197,8 @@ pub(super) enum Message {
     /// A message of the SDK MCP server `thoth` (a chat with commands on only). `flaw` says why it cannot be answered
     /// (too large, a duplicate key); `use_id` is a `tool_use_id` the request itself carries
     Mcp { request_id: String, server: String, message: Value, use_id: Option<Value>, flaw: Option<&'static str> },
+    /// The row of a command on the screen. Made by the host while it runs one, never by the decoder
+    Activity(crate::workspace::Activity),
     Usage(ContextUse),
     Result(String),
     Failure(&'static str),

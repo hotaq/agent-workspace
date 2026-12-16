@@ -331,6 +331,7 @@ export const T = {
       temporary: "It’s in a system temporary folder.",
       system: "It’s in a system folder.",
       other: "This file can’t be allowed.",
+      command: "This command wasn’t run. Commands run only in this chat’s folder, with no network.",
     } as Record<string, string>,
     /** A saved chat's older step whose output or diffs were not kept */
     notKept: "Not kept for older steps",

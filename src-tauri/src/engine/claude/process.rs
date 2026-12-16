@@ -2,6 +2,7 @@
 use super::mcp;
 use super::protocol::{Decoder, Message};
 use crate::codex::CodexError;
+use crate::workspace::Activity;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::process::{Child, ChildStdin};
@@ -38,6 +39,9 @@ fn shown_of(tool: &str, input: &serde_json::Value) -> Option<crate::engine::appr
 const ASK_LIMIT: Duration = Duration::from_secs(900);
 /// The `tool_use_id`s of one process that are remembered, to refuse a second request for the same one
 const USED_LIMIT: usize = 10_000;
+/// The most time that the commands of one turn may run in all (each one is also capped at 600 s): once it is used the
+/// next command is refused, Claude sees the error and the turn ends as any other
+pub(super) const COMMAND_BUDGET: Duration = Duration::from_secs(30 * 60);
 
 /// What a chat with commands on needs to run one command (S21): where the app keeps its data, which account, and the
 /// process groups of the commands running now, which the session shares so that it can end them with the chat
@@ -45,13 +49,19 @@ pub(super) struct Commands {
     pub data: std::path::PathBuf,
     pub account: String,
     pub running: Arc<Mutex<Vec<libc::pid_t>>>,
+    /// The most time that the commands of one turn may run in all
+    pub budget: Duration,
 }
 
 impl Commands {
-    /// Runs the call (already allowed, and its folder judged) and gives the text for Claude and whether it is an error
+    /// Runs the call (already allowed, and its folder judged) and gives the text for Claude and whether it is an error.
+    /// `item` is the row's id on the screen; `emit` gets the row's activity: started, pieces of output, the end
     #[cfg(any(target_os = "macos", test))]
-    fn run(&self, folder: &std::path::Path, cwd: &std::path::Path, call: &mcp::Call, stop: &AtomicBool) -> (String, bool) {
+    fn run(&self, item: &str, folder: &std::path::Path, cwd: &std::path::Path, call: &mcp::Call, stop: &AtomicBool, emit: &mut dyn FnMut(Activity)) -> (String, bool) {
         use crate::runtime::command::{self, Limits, NotRun, Request};
+        let shown_cwd = cwd.to_string_lossy().into_owned();
+        let emit = std::cell::RefCell::new(emit);
+        let (mut pieces, mut streamed) = (mcp::Utf8Pieces::default(), 0_usize);
         let outcome = (|| {
             let home = crate::workspace::folder::account_home(crate::codex::user_id())
                 .ok_or_else(|| NotRun("the home folder is not known".into()))?;
@@ -66,20 +76,40 @@ impl Commands {
                 limits: Limits::new(call.timeout_s),
             };
             let started = std::cell::Cell::new(None);
-            let outcome = command::run(&request, stop, |group| {
-                started.set(Some(group));
-                self.running.lock().unwrap().push(group);
-            }, |_| {});
+            let outcome = command::run(
+                &request,
+                stop,
+                |group| {
+                    started.set(Some(group));
+                    self.running.lock().unwrap().push(group);
+                    (emit.borrow_mut())(mcp::started(item, &call.command, &shown_cwd));
+                },
+                |bytes| {
+                    if streamed >= mcp::MAX_STREAMED {
+                        return;
+                    }
+                    let text = pieces.push(bytes);
+                    streamed += text.len();
+                    if !text.is_empty() {
+                        (emit.borrow_mut())(mcp::delta(item, &text));
+                    }
+                },
+            );
             if let Some(group) = started.get() {
                 self.running.lock().unwrap().retain(|g| *g != group);
             }
             outcome
         })();
+        match &outcome {
+            Ok(done) => (emit.borrow_mut())(mcp::finished(item, &call.command, &shown_cwd, done)),
+            // not run: nothing began, so the row is one that Thoth refused
+            Err(_) => (emit.borrow_mut())(mcp::declined(item, &call.command, &shown_cwd)),
+        }
         command::claude_result(&outcome)
     }
 
     #[cfg(not(any(target_os = "macos", test)))]
-    fn run(&self, _: &std::path::Path, _: &std::path::Path, _: &mcp::Call, _: &AtomicBool) -> (String, bool) {
+    fn run(&self, _: &str, _: &std::path::Path, _: &std::path::Path, _: &mcp::Call, _: &AtomicBool, _: &mut dyn FnMut(Activity)) -> (String, bool) {
         ("not run: commands are not available on this system".into(), true)
     }
 }
@@ -149,6 +179,8 @@ pub(super) struct Transport {
     allows: mcp::Allows,
     /// Every `tool_use_id` that asked in this process: it asks once (a second request for it is refused)
     used: std::collections::HashSet<String>,
+    /// How long the commands of this turn have run
+    command_time: Duration,
     closed: bool,
     /// The last turn's message was written to the CLI whole (S18 L2c: what went in with it is in the CLI's own record, whatever the turn became)
     taken: bool,
@@ -253,6 +285,7 @@ impl Transport {
                 commands,
                 allows: Default::default(),
                 used: Default::default(),
+                command_time: Duration::ZERO,
                 closed: false,
                 taken: false,
             }),
@@ -361,7 +394,7 @@ impl Transport {
                         }
                         // the server `thoth` says hello before the first turn: it is answered, and nothing runs yet
                         Some(Message::Mcp { request_id, server, message, use_id, flaw }) => {
-                            let line = self.mcp_answer(&request_id, &server, &message, use_id.as_ref(), flaw, &mut deadline, false);
+                            let line = self.mcp_answer(&request_id, &server, &message, use_id.as_ref(), flaw, &mut deadline, false, &mut |_| ());
                             send(&mut self.stdin, &line, deadline, None)?;
                         }
                         _ => return Err(CodexError::Protocol("Claude initialize failed")),
@@ -390,7 +423,7 @@ impl Transport {
                             Message::Result(_) | Message::Failure(_) => self.draining = false,
                             Message::Init => self.initialized = true,
                             Message::Mcp { request_id, server, message, use_id, flaw } => {
-                                let line = self.mcp_answer(&request_id, &server, &message, use_id.as_ref(), flaw, &mut deadline, false);
+                                let line = self.mcp_answer(&request_id, &server, &message, use_id.as_ref(), flaw, &mut deadline, false, &mut |_| ());
                                 send(&mut self.stdin, &line, deadline, None)?;
                             }
                             Message::Text(_) | Message::Usage(_) | Message::AuthRetry | Message::Ignore => (),
@@ -407,6 +440,7 @@ impl Transport {
             before_send()?;
             self.decoder.start_turn();
             self.allows.clear();
+            self.command_time = Duration::ZERO;
             let sent = send(
                 &mut self.stdin,
                 &super::protocol::user(prompt, &self.session),
@@ -462,14 +496,14 @@ impl Transport {
                     }
                     // a folder chat's tool asks to use a path: the app judges it; a write inside the folder asks the owner
                     Message::ToolRequest { id, use_id, tool, input } if gate => {
-                        let line = self.tool_answer(&id, use_id, &tool, &input, &mut deadline, &mut *ask)?;
+                        let line = self.tool_answer(&id, use_id, &tool, &input, &mut deadline, &mut *ask, &mut |a| on_event(Message::Activity(a)))?;
                         // a Stop that ended the wait is interrupted by the loop's own Stop handling next
                         send(&mut self.stdin, &line, interrupt_deadline.unwrap_or(deadline), None)
                             .map_err(|_| CodexError::ContextLost)?;
                     }
                     // the server `thoth`: its handshake, its tool list, and a call that the judge allowed
                     Message::Mcp { request_id, server, message, use_id, flaw } => {
-                        let line = self.mcp_answer(&request_id, &server, &message, use_id.as_ref(), flaw, &mut deadline, gate);
+                        let line = self.mcp_answer(&request_id, &server, &message, use_id.as_ref(), flaw, &mut deadline, gate && interrupt_deadline.is_none(), &mut |a| on_event(Message::Activity(a)));
                         send(&mut self.stdin, &line, interrupt_deadline.unwrap_or(deadline), None)
                             .map_err(|_| CodexError::ContextLost)?;
                     }
@@ -537,6 +571,7 @@ impl Transport {
         input: &serde_json::Value,
         deadline: &mut Instant,
         ask: Asker<'_>,
+        emit: &mut dyn FnMut(Activity),
     ) -> Result<String, CodexError> {
         use crate::runtime::Verdict;
         let denied = |reason: &str| Ok(super::protocol::tool_denied(id, reason, false));
@@ -549,14 +584,22 @@ impl Transport {
         // the one tool of the server `thoth` (commands on only): allowed here, with no card; the call itself is checked
         // against this allow when it comes
         if tool == mcp::FULL_TOOL && self.commands.is_some() {
+            // a command that Thoth refuses shows as a row that was not run, with the text the model gave
+            let mut refuse = |reason: &str| {
+                let text = |key: &str| input.get(key).and_then(|v| v.as_str());
+                if let Some(command) = text("command").filter(|c| !c.is_empty()) {
+                    emit(mcp::declined(&use_id, command, text("cwd").unwrap_or("")));
+                }
+                denied(reason)
+            };
             let Ok(call) = mcp::parse_call(input) else {
-                return denied("This request cannot be used.");
+                return refuse("This request cannot be used.");
             };
             if judge.command_cwd(call.cwd.as_deref()).is_none() {
-                return denied("This command's folder is outside the chat's folder.");
+                return refuse("This command's folder is outside the chat's folder.");
             }
             if !self.allows.add(&use_id, call) {
-                return denied("Too many commands are waiting.");
+                return refuse("Too many commands are waiting.");
             }
             return Ok(super::protocol::tool_allowed(id));
         }
@@ -592,8 +635,8 @@ impl Transport {
             Some(true) => denied("This path changed while it was asked."),
         }
     }
-    /// The answer line to one `mcp_message` of the server `thoth`. `run` is false before the first turn and while a Stop
-    /// drains: a call is then answered as not run. A call runs only on an allow of the judge that its arguments match
+    /// The answer line to one `mcp_message` of the server `thoth`. `run` is false before the first turn, once a Stop was
+    /// sent and while it drains: a call is then answered as not run. A call runs only on an allow of the judge that its arguments match
     /// (one allow, one call), with its folder judged again right before it starts; the turn's clock stands still while
     /// it runs.
     #[allow(clippy::too_many_arguments)]
@@ -606,6 +649,7 @@ impl Transport {
         flaw: Option<&'static str>,
         deadline: &mut Instant,
         run: bool,
+        emit: &mut dyn FnMut(Activity),
     ) -> String {
         use super::protocol::{mcp_refused, mcp_response};
         if let Some(why) = flaw {
@@ -622,19 +666,29 @@ impl Transport {
         if !run {
             return refused("no command can run now");
         }
+        let item = use_id.clone().unwrap_or_else(|| format!("mcp-{request_id}"));
+        // a call that the judge never allowed is no row: it is Claude's own mistake, not a command of the chat
         if let Err(why) = self.allows.take(use_id.as_deref(), &call) {
             return refused(why);
         }
+        let shown_cwd = call.cwd.clone().unwrap_or_default();
         let (Some(judge), Some(commands)) = (self.judge.clone(), self.commands.as_ref()) else {
             return refused("no command can run now");
         };
         // the folder is judged again on disk, right before the spawn
         let Some(cwd) = judge.command_cwd(call.cwd.as_deref()) else {
+            emit(mcp::declined(&item, &call.command, &shown_cwd));
             return refused("the working folder is not inside the chat's folder");
         };
+        if self.command_time >= commands.budget {
+            emit(mcp::declined(&item, &call.command, &cwd.to_string_lossy()));
+            return refused("this turn has used its time for commands");
+        }
         let began = Instant::now();
-        let (text, is_error) = commands.run(judge.folder(), &cwd, &call, &self.stop);
-        *deadline += began.elapsed();
+        let (text, is_error) = commands.run(&item, judge.folder(), &cwd, &call, &self.stop, emit);
+        let took = began.elapsed();
+        self.command_time += took;
+        *deadline += took;
         mcp_response(request_id, &mcp::call_result(&id, &text, is_error))
     }
     pub(super) fn group(&self) -> Group {

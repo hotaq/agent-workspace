@@ -72,6 +72,26 @@ describe("steps (folder.ts)", () => {
     expect(addActivity(ok, act_({ item: "x", kind: "command", phase: "weird" as never }))).toBe(ok);
   });
 
+  test("Claude's commands (S21): a command Thoth refused says why; a stopped one is failed with no exit; an exit code is Ran, as Codex's", () => {
+    const why = { command: "ls /etc", cwd: "/etc", exitCode: null, durationMs: null, output: null, outputCut: false, why: "command" };
+    const refused = addActivity([], cmd("completed", why, "declined"));
+    expect(step(refused)).toMatchObject({ kind: "blocked", state: "declined", why: "command", command: "ls /etc" });
+    expect(T.step.blockedWhy.command).toBe("This command wasn’t run. Commands run only in this chat’s folder, with no network.");
+    // Codex's declined command carries no why: its body is as it was
+    expect(step(addActivity([], cmd("completed", { command: "rm x", exitCode: null, output: "" }, "declined"))).why).toBeUndefined();
+    // a why is read only on a declined command
+    expect(step(addActivity([], cmd("completed", { command: "ls", exitCode: 0, output: "", why: "command" }, "completed"))).why).toBeUndefined();
+    // started, a piece, then ended by Thoth (a limit or the owner's Stop): failed, no exit code
+    let rows = addActivity([], cmd("started", { command: "sleep 99", cwd: "/p", exitCode: null, durationMs: null, output: null, outputCut: false }, "inProgress"));
+    rows = addActivity(rows, cmd("output", { delta: "waiting\n" }));
+    rows = addActivity(rows, cmd("completed", { command: "sleep 99", cwd: "/p", exitCode: null, durationMs: 120000, output: "waiting\n", outputCut: false }, "failed"));
+    expect(step(rows)).toMatchObject({ kind: "cmd", state: "failed", exit: null, out: "waiting\n" });
+    expect(stepView(step(rows))).toMatchObject({ verb: T.step.stopped, bad: true });
+    // a code other than 0 is a command that ran to its end: the line says the code
+    const three = addActivity([], cmd("completed", { command: "false", cwd: "/p", exitCode: 3, durationMs: 4, output: "", outputCut: false }, "completed"));
+    expect(stepView(step(three))).toMatchObject({ meta: "exit 3", bad: true });
+  });
+
   test("output is kept to its last MAX_OUT characters; the line shows the last 4 lines and the count", () => {
     let rows = addActivity([], cmd("started", { command: "yes" }, "inProgress"));
     rows = addActivity(rows, cmd("output", { delta: "y\n".repeat(MAX_OUT) }));

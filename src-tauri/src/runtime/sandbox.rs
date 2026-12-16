@@ -60,24 +60,11 @@ const FOLDER_BANNED: [&str; 3] = [
     r#"/\.[eE][nN][vV][rR][cC](\.[^/]*)?(/|$)"#,
 ];
 
-/// Files that other agents or tools read or run on their own (the S17 card asks about them every time). A command may
-/// not write them, at any depth, in any case (`ſ` counts as `s`). Together with [`PROTECTED_TREES`] this is the ONE
-/// list: `command_profile` turns it into regexes, the judge of `Edit`/`Write` (S21 PR 6) asks [`write_protected`].
-/// Compared folded (`guard::fold`).
-pub(crate) const PROTECTED_NAMES: [&str; 5] = ["agents.md", "claude.md", "claude.local.md", "agents.override.md", ".envrc"];
-
-/// Whole trees a command may not write (a file inside, a rename of the folder itself). Whole trees, so that renaming
-/// the parent cannot smuggle a file out and back in.
-pub(crate) const PROTECTED_TREES: [&str; 3] = [".vscode", ".github", ".husky"];
-
-/// `rel` (a path below the chat's folder) is, or lies under, a name of [`PROTECTED_NAMES`] or [`PROTECTED_TREES`]
-#[allow(dead_code)] // the judge of `Edit` and `Write` asks it from S21 PR 6
-pub(crate) fn write_protected(rel: &Path) -> bool {
-    rel.components().any(|c| {
-        let name = crate::workspace::fold(&c.as_os_str().to_string_lossy());
-        PROTECTED_NAMES.contains(&name.as_str()) || PROTECTED_TREES.contains(&name.as_str())
-    })
-}
+// The write-protected list (`PROTECTED_NAMES`, `PROTECTED_TREES`, `write_protected`) lives in `workspace::guard`: the card, the
+// judge of `Edit` and `Write` and this profile all read the same one.
+pub(crate) use crate::workspace::{PROTECTED_NAMES, PROTECTED_TREES};
+#[cfg(test)]
+use crate::workspace::write_protected;
 
 /// The Seatbelt regex of one lower-case ASCII name as a path component: every letter in both cases, `ſ` for `s`
 fn component_regex(name: &str) -> String {

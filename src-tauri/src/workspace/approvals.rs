@@ -381,14 +381,11 @@ pub(crate) fn nonce() -> Option<String> {
 }
 
 /// A file that other agents or tools read or run on their own: an instruction file (`AGENTS.md`, `CLAUDE.md`, and their
-/// local and override forms), a task file (`.vscode/tasks.json`), a CI workflow (`.github/workflows/**`), a git hook
-/// (`.husky/**`) or `.envrc`. Compared as macOS compares names (`guard::fold`: no case, `ſ` is `s`).
+/// local and override forms), `.envrc`, or anything inside `.vscode/`, `.github/` or `.husky/` (S21 M3: the one list in
+/// `guard`, [`write_protected`], which a command may not write either). Compared as macOS compares names
+/// (`guard::fold`: no case, `ſ` is `s`).
 pub(crate) fn asks_every_time(path: &std::path::Path) -> bool {
-    let names: Vec<String> = path.components().map(|c| super::guard::fold(&c.as_os_str().to_string_lossy())).collect();
-    let last = names.last().map_or("", String::as_str);
-    ["agents.md", "claude.md", "claude.local.md", "agents.override.md", ".envrc"].contains(&last)
-        || names.iter().any(|n| n == ".husky")
-        || names.windows(2).any(|w| (w[0] == ".github" && w[1] == "workflows") || (w[0] == ".vscode" && w[1] == "tasks.json"))
+    super::guard::write_protected(path)
 }
 
 fn text(v: &Option<String>, seen: &mut NotShown) -> Option<String> {

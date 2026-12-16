@@ -605,6 +605,8 @@ impl Transport {
         }
         let path = match judge.verdict(tool, input) {
             Verdict::Deny(reason) => return denied(reason),
+            // an ordinary file of the folder: no card (S21 PR 6). The CLI's own profile still holds it to the folder
+            Verdict::Allow(_) => return Ok(super::protocol::tool_allowed(id)),
             Verdict::Ask(path) => path,
         };
         let Some(shown) = shown_of(tool, input) else {

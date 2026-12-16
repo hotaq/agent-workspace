@@ -128,8 +128,11 @@ pub(super) fn denied_at_once(folder: &Path, deny: &[PathBuf], raw: &str) -> bool
 pub(crate) enum Verdict {
     /// Refused at once, with no card; the text says which rule it met first
     Deny(&'static str),
-    /// Waits for the owner's card: the real path of the one file to write
+    /// Waits for the owner's card: the real path of the one file to write (a file that other agents or tools read or run
+    /// on their own, or one that has more than one name)
     Ask(PathBuf),
+    /// An ordinary file of the folder: written with no card (S21 PR 6: like Codex), the real path of the one file
+    Allow(PathBuf),
 }
 
 /// The file tools of a folder chat; only `Edit` and `Write` (S17 PR 5) can ask, and only for a file in the folder
@@ -152,6 +155,14 @@ impl Judge {
         names.iter().any(|n| n == ".claude") || names.last().is_some_and(|n| n == ".mcp.json")
     }
 
+    /// True when `real` (inside the folder) is a file the card asks about every time: on the shared write-protected list
+    /// (by its place below the folder, so a folder that sits under a `.github` of its own is not asked about everything), or
+    /// an existing file with more than one name (a hard link could be one of those files under another name)
+    fn asks_every_time(&self, real: &Path) -> bool {
+        let Ok(rest) = real.strip_prefix(&self.folder) else { return true };
+        crate::workspace::write_protected(rest) || std::fs::symlink_metadata(real).is_ok_and(|m| std::os::unix::fs::MetadataExt::nlink(&m) > 1)
+    }
+
     /// The chat's real folder
     pub(crate) fn folder(&self) -> &Path {
         &self.folder
@@ -170,7 +181,8 @@ impl Judge {
 
     /// What to do with a request of `tool` with `input`. Protected places first (no card ever), then a path outside the
     /// folder, then anything else that asks: a read inside the folder is refused (the CLI does not ask for one; an ask
-    /// that comes anyway is not understood), and a write of one file inside the folder opens a card.
+    /// that comes anyway is not understood), a write of an ordinary file inside the folder is allowed with no card, and a
+    /// write of a file that is asked about every time opens a card.
     pub(crate) fn verdict(&self, tool: &str, input: &serde_json::Value) -> Verdict {
         const PROTECTED: &str = "This place is protected and cannot be used.";
         const OUTSIDE: &str = "This path is outside the folder.";
@@ -208,7 +220,8 @@ impl Judge {
         match (writes, reals.into_iter().next().flatten()) {
             (true, Some(real)) if self.own_protected(&real) => Verdict::Deny(PROTECTED),
             (true, Some(real)) if real.is_dir() => Verdict::Deny("This is a folder, not a file."),
-            (true, Some(real)) => Verdict::Ask(real),
+            (true, Some(real)) if self.asks_every_time(&real) => Verdict::Ask(real),
+            (true, Some(real)) => Verdict::Allow(real),
             _ => Verdict::Deny("This needs an approval, which is not available."),
         }
     }
@@ -510,7 +523,7 @@ mod tests {
     }
 
     #[test]
-    fn the_judge_says_protected_first_then_outside_and_only_a_write_inside_opens_a_card() {
+    fn the_judge_says_protected_first_then_outside_and_a_write_inside_is_allowed_unless_the_file_is_asked_every_time() {
         const PROTECTED: Verdict = Verdict::Deny("This place is protected and cannot be used.");
         const OUTSIDE: Verdict = Verdict::Deny("This path is outside the folder.");
         const WAIT: Verdict = Verdict::Deny("This needs an approval, which is not available.");
@@ -544,14 +557,36 @@ mod tests {
         }
         assert_eq!(judge.verdict("Grep", &serde_json::json!({"pattern": "x"})), WAIT);
         assert_eq!(judge.verdict("Glob", &serde_json::json!({"pattern": "**/*.rs"})), WAIT);
-        // a write inside the folder asks, with the real path (a new file too, and a relative one)
+        // a write of an ordinary file inside the folder is allowed with no card, with the real path (a new file too, a
+        // relative one, one through a link that stays inside)
         for tool in ["Edit", "Write"] {
-            assert_eq!(write(tool, &at("home/proj/a.txt")), Verdict::Ask(t.p("home/proj/a.txt")), "{tool}");
-            assert_eq!(write(tool, &at("home/proj/sub/new.txt")), Verdict::Ask(t.p("home/proj/sub/new.txt")), "{tool}");
-            assert_eq!(write(tool, "sub/../a.txt"), Verdict::Ask(t.p("home/proj/a.txt")), "{tool}");
-            assert_eq!(write(tool, "AGENTS.md"), Verdict::Ask(t.p("home/proj/AGENTS.md")), "{tool}");
-            assert_eq!(write(tool, "link_in/f.txt"), Verdict::Ask(t.p("home/proj/sub/f.txt")), "{tool}");
+            assert_eq!(write(tool, &at("home/proj/a.txt")), Verdict::Allow(t.p("home/proj/a.txt")), "{tool}");
+            assert_eq!(write(tool, &at("home/proj/sub/new.txt")), Verdict::Allow(t.p("home/proj/sub/new.txt")), "{tool}");
+            assert_eq!(write(tool, "sub/../a.txt"), Verdict::Allow(t.p("home/proj/a.txt")), "{tool}");
+            assert_eq!(write(tool, "link_in/f.txt"), Verdict::Allow(t.p("home/proj/sub/f.txt")), "{tool}");
+            // a name that only looks like one asked every time, or lies above/beside it, is ordinary
+            for name in ["AGENTS.md.bak", "docs/AGENTS.md.txt", "MYCLAUDE.md", ".githubx/a", "github/a.yml", ".husky2/a", "a/.vscodes/b"] {
+                assert_eq!(write(tool, name), Verdict::Allow(t.p("home/proj").join(name)), "{tool} {name}");
+            }
         }
+        // the files other agents or tools read or run on their own keep the card, at any depth, in any case, with `ſ`, and
+        // the WHOLE of `.vscode/`, `.github/` and `.husky/` (not only the workflows and tasks.json)
+        for tool in ["Edit", "Write"] {
+            for name in [
+                "AGENTS.md", "sub/agents.MD", "CLAUDE.md", "CLAUDE.local.md", "AGENTſ.md", "agentſ.override.md", "Agents.Override.md", ".envrc", "sub/.ENVRC",
+                ".github/workflows/ci.yml", ".github/actions/x/action.yml", ".github/dependabot.yml", ".GitHub/new.yml",
+                ".vscode/tasks.json", ".vscode/launch.json", ".VSCODE/x", ".vſcode/settings.json", ".husky/pre-commit", "sub/.husky/x",
+            ] {
+                assert_eq!(write(tool, name), Verdict::Ask(t.p("home/proj").join(name)), "{tool} {name}");
+            }
+        }
+        // a file reached through a link is judged by where it really is
+        symlink("AGENTS.md", t.folder().join("notes.txt")).unwrap();
+        fs::write(t.folder().join("AGENTS.md"), "x").unwrap();
+        assert_eq!(write("Write", "notes.txt"), Verdict::Ask(t.p("home/proj/AGENTS.md")));
+        // an existing file with a second name (a hard link) is asked about, as it could be one of those files
+        fs::hard_link(t.folder().join("AGENTS.md"), t.folder().join("copy.txt")).unwrap();
+        assert_eq!(write("Write", "copy.txt"), Verdict::Ask(t.p("home/proj/copy.txt")));
         // a folder is not a file to write
         for dir in [".", "sub", "sub/"] {
             assert_eq!(write("Write", dir), Verdict::Deny("This is a folder, not a file."), "{dir}");

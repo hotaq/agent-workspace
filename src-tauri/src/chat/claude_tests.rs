@@ -1354,11 +1354,11 @@ fn send_folder_turn(t: &FolderSetup, chat: &str, text: &str) -> (std::thread::Jo
 }
 
 #[test]
-fn a_write_in_a_claude_folder_chat_asks_the_owner_and_only_an_allow_writes() {
+fn a_write_in_a_claude_folder_chat_needs_no_card_unless_the_file_is_asked_every_time_and_then_only_an_allow_writes() {
     use crate::workspace::approvals::{Ask, Decision};
     let requests = serde_json::json!([
-        ["Write", {"file_path": "once.txt", "content": "1"}, "u1"],
-        ["Write", {"file_path": "no.txt", "content": "2"}, "u2"],
+        ["Write", {"file_path": "plain.txt", "content": "0"}, "u0"],
+        ["Write", {"file_path": "CLAUDE.md", "content": "2"}, "u2"],
         ["Write", {"file_path": "AGENTS.md", "content": "3"}, "u3"],
         ["Write", {"file_path": "AGENTS.md", "content": "4"}, "u4"],
         ["Write", {"file_path": ".mcp.json", "content": "5"}, "u5"],
@@ -1376,11 +1376,11 @@ fn a_write_in_a_claude_folder_chat_asks_the_owner_and_only_an_allow_writes() {
         assert_eq!((paths.len(), &paths[0].path), (1, &t.folder.join(access_path)), "{name}");
         // the card shows the text the judge checked, and says when the file is asked about every time
         assert_eq!(shown.as_ref().map(|s| s.new.text.as_str()), Some(content), "{name}");
-        assert_eq!(*always, (access_path == "AGENTS.md").then_some("agents"), "{name}");
+        assert_eq!(*always, matches!(access_path, "AGENTS.md" | "CLAUDE.md").then_some("agents"), "{name}");
         assert!(approvals.answer(&card.nonce, turn, decision, ws.guard()), "{name}");
     };
-    answer(Decision::Once, "once", "once.txt", "1");
-    answer(Decision::Decline, "no", "no.txt", "2");
+    // plain.txt opened no card: the first card is the one of CLAUDE.md
+    answer(Decision::Decline, "no", "CLAUDE.md", "2");
     answer(Decision::Chat, "instructions, for this chat", "AGENTS.md", "3");
     // an instruction file is asked every time: "Allow for this chat" did not remember it
     answer(Decision::Once, "instructions again", "AGENTS.md", "4");
@@ -1389,15 +1389,15 @@ fn a_write_in_a_claude_folder_chat_asks_the_owner_and_only_an_allow_writes() {
     let answers: Vec<serde_json::Value> = std::fs::read_to_string(&t.log).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let behaviors: Vec<&str> = answers.iter().map(|a| a["response"]["response"]["behavior"].as_str().unwrap()).collect();
     assert_eq!(behaviors, ["allow", "deny", "allow", "allow", "deny"]);
-    assert_eq!(std::fs::read_to_string(t.folder.join("once.txt")).unwrap(), "1");
-    assert!(!t.folder.join("no.txt").exists() && !t.folder.join(".mcp.json").exists());
+    assert_eq!(std::fs::read_to_string(t.folder.join("plain.txt")).unwrap(), "0");
+    assert!(!t.folder.join("CLAUDE.md").exists() && !t.folder.join(".mcp.json").exists());
     assert_eq!(std::fs::read_to_string(t.folder.join("AGENTS.md")).unwrap(), "4");
     assert_eq!(approvals.waiting(), 0);
 }
 
 #[test]
 fn a_stop_declines_the_waiting_card_of_a_claude_folder_chat_and_nothing_is_written() {
-    let t = FolderSetup::new("folder-stop", serde_json::json!([["Write", {"file_path": "late.txt", "content": "x"}, "u1"], ["Write", {"file_path": "later.txt", "content": "x"}, "u2"]]));
+    let t = FolderSetup::new("folder-stop", serde_json::json!([["Write", {"file_path": "AGENTS.md", "content": "x"}, "u1"], ["Write", {"file_path": "CLAUDE.md", "content": "x"}, "u2"]]));
     let made = t.new_chat().unwrap();
     let entry = t.chats.entry(&made.chat).unwrap();
     let (worker, cards, turn) = send_folder_turn(&t, &made.chat, "go");
@@ -1406,7 +1406,7 @@ fn a_stop_declines_the_waiting_card_of_a_claude_folder_chat_and_nothing_is_writt
     t.chats.stop(&entry, Some(turn));
     assert!(worker.join().unwrap().is_err());
     assert!(cards.try_recv().is_err(), "no card after the Stop");
-    assert!(!t.folder.join("late.txt").exists() && !t.folder.join("later.txt").exists());
+    assert!(!t.folder.join("AGENTS.md").exists() && !t.folder.join("CLAUDE.md").exists());
     assert_eq!(entry.approvals().unwrap().waiting(), 0);
 }
 

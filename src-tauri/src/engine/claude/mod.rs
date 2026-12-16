@@ -1674,17 +1674,17 @@ mod tests {
     }
 
     #[test]
-    fn a_write_inside_the_folder_waits_for_a_card_and_only_an_allow_for_that_file_lets_it_through() {
+    fn a_file_that_is_asked_about_every_time_waits_for_a_card_and_only_an_allow_for_that_file_lets_it_through() {
         use crate::engine::approval::{Answer, Request};
         use crate::workspace::{Access, Grant};
         let (engine, folder, log) = folder_engine(
             |f| {
                 serde_json::json!([
-                    ["Write", {"file_path": f.join("yes.txt"), "content": "one"}, "u1"],
-                    ["Edit", {"file_path": f.join("no.txt"), "old_string": "was", "new_string": "two", "replace_all": true}, "u2"],
-                    ["Write", {"file_path": f.join("other.txt"), "content": "three"}, "u3"],
-                    ["Write", {"file_path": f.join("yes.txt"), "content": "four"}, "u1"],
-                    ["Write", {"file_path": f.join("late.txt"), "content": "five"}, "u5"],
+                    ["Write", {"file_path": f.join("AGENTS.md"), "content": "one"}, "u1"],
+                    ["Edit", {"file_path": f.join("CLAUDE.md"), "old_string": "was", "new_string": "two", "replace_all": true}, "u2"],
+                    ["Write", {"file_path": f.join("agents.override.md"), "content": "three"}, "u3"],
+                    ["Write", {"file_path": f.join("AGENTS.md"), "content": "four"}, "u1"],
+                    ["Write", {"file_path": f.join("CLAUDE.local.md"), "content": "five"}, "u5"],
                 ])
             },
             vec![],
@@ -1705,24 +1705,69 @@ mod tests {
             match asked.len() {
                 1 => responder.answer(Answer::Grant(vec![Grant { path, access: Access::Write }])), // allowed
                 2 => responder.answer(Answer::No),
-                3 => responder.answer(Answer::Grant(vec![Grant { path: folder.join("not-this.txt"), access: Access::Write }])), // another file
+                3 => responder.answer(Answer::Grant(vec![Grant { path: folder.join("not-this.md"), access: Access::Write }])), // another file
                 _ => drop(responder), // no answer ever: a dropped answer is a No
             }
         });
         assert_eq!(text.unwrap(), ["folder:hi"]);
         // the repeated tool_use_id never opens a second card
         assert_eq!(asked.len(), 4, "{asked:?}");
-        assert_eq!(asked[0], (folder.join("yes.txt"), "Claude wants to write this file.".to_owned()));
+        assert_eq!(asked[0], (folder.join("AGENTS.md"), "Claude wants to write this file.".to_owned()));
         assert_eq!(asked[1].1, "Claude wants to edit this file.");
         assert_eq!((&seen[0], &seen[1]), (&(None, "one".to_owned(), false), &(Some("was".to_owned()), "two".to_owned(), true)));
         let answers = answers(&log);
         assert_eq!(behaviors(&answers), ["allow", "deny", "deny", "deny", "deny"]);
         assert_eq!(answers[0]["response"]["response"], serde_json::json!({"behavior": "allow"}), "an allow carries nothing else");
         assert_eq!(answers[3]["response"]["response"]["message"], "This request was already answered.");
-        assert_eq!(std::fs::read_to_string(folder.join("yes.txt")).unwrap(), "one");
-        for name in ["no.txt", "other.txt", "late.txt"] {
+        assert_eq!(std::fs::read_to_string(folder.join("AGENTS.md")).unwrap(), "one");
+        for name in ["CLAUDE.md", "agents.override.md", "CLAUDE.local.md"] {
             assert!(!folder.join(name).exists(), "{name}");
         }
+        session.close();
+        engine.close();
+    }
+
+    #[test]
+    fn an_ordinary_file_inside_the_folder_is_written_with_no_card_and_the_files_asked_every_time_still_open_one() {
+        use crate::engine::approval::Request;
+        let (engine, folder, log) = folder_engine(
+            |f| {
+                std::fs::create_dir_all(f.join("sub")).unwrap();
+                std::fs::create_dir_all(f.join("new/dir")).unwrap();
+                std::fs::write(f.join("sub/b.txt"), "was").unwrap();
+                serde_json::json!([
+                    ["Write", {"file_path": f.join("a.txt"), "content": "one"}, "u1"],
+                    ["Edit", {"file_path": f.join("sub/b.txt"), "old_string": "was", "new_string": "two", "replace_all": false}, "u2"],
+                    ["Write", {"file_path": "new/dir/c.txt", "content": "three"}, "u3"],
+                    ["Write", {"file_path": f.join(".github/actions/x/action.yml"), "content": "four"}, "u4"],
+                    ["Write", {"file_path": f.join(".claude/settings.json"), "content": "five"}, "u5"],
+                    ["Write", {"file_path": f.join("sub/../../out.txt"), "content": "six"}, "u6"],
+                ])
+            },
+            vec![],
+        );
+        let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
+        let mut cards: Vec<String> = Vec::new();
+        let text = ask_folder_with(&session, "hi", &mut |event| {
+            if let Event::Request { request: Request::Permissions { entries, .. }, responder, .. } = event {
+                cards.push(entries[0].path.clone());
+                drop(responder); // no answer: a No
+            }
+        });
+        assert_eq!(text.unwrap(), ["folder:hi"]);
+        // only the file of a tree that is asked every time opened a card
+        assert_eq!(cards, [folder.join(".github/actions/x/action.yml").to_string_lossy().into_owned()]);
+        let answers = answers(&log);
+        assert_eq!(behaviors(&answers), ["allow", "allow", "allow", "deny", "deny", "deny"]);
+        assert_eq!(answers[0]["response"]["response"], serde_json::json!({"behavior": "allow"}), "an allow carries nothing else");
+        assert_eq!(answers[4]["response"]["response"]["message"], "This place is protected and cannot be used.");
+        assert_eq!(answers[5]["response"]["response"]["message"], "This path is outside the folder.");
+        assert_eq!(std::fs::read_to_string(folder.join("a.txt")).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(folder.join("new/dir/c.txt")).unwrap(), "three");
+        for name in [".github/actions/x/action.yml", ".claude/settings.json"] {
+            assert!(!folder.join(name).exists(), "{name}");
+        }
+        assert!(!folder.parent().unwrap().join("out.txt").exists());
         session.close();
         engine.close();
     }

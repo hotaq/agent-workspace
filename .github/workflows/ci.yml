@@ -99,4 +99,6 @@ jobs:
       - name: Placeholder frontend for generate_context!
         run: mkdir -p ../dist && printf '<!doctype html>\n' > ../dist/index.html
       - run: cargo check --locked --all-targets
+      # the test build of S21 (commands on by default) must keep compiling until the feature is removed
+      - run: cargo check --locked --all-targets --features s21-commands
       - run: cargo test --locked

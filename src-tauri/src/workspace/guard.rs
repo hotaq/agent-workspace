@@ -29,6 +29,24 @@ pub(crate) fn fold(text: &str) -> String {
     text.chars().flat_map(char::to_lowercase).map(|c| if c == 'ſ' { 's' } else { c }).collect()
 }
 
+/// Files that other agents or tools read or run on their own (the S17 card asks about them every time). A command may
+/// not write them, at any depth, in any case (`ſ` counts as `s`). Together with [`PROTECTED_TREES`] this is the ONE
+/// list: `command_profile` turns it into regexes, the card of `Edit`/`Write` ([`asks_every_time`](super::approvals::asks_every_time)) and the judge (S21 PR 6) both ask [`write_protected`].
+/// Compared folded (`guard::fold`).
+pub(crate) const PROTECTED_NAMES: [&str; 5] = ["agents.md", "claude.md", "claude.local.md", "agents.override.md", ".envrc"];
+
+/// Whole trees a command may not write (a file inside, a rename of the folder itself). Whole trees, so that renaming
+/// the parent cannot smuggle a file out and back in.
+pub(crate) const PROTECTED_TREES: [&str; 3] = [".vscode", ".github", ".husky"];
+
+/// `rel` (a path below the chat's folder) is, or lies under, a name of [`PROTECTED_NAMES`] or [`PROTECTED_TREES`]
+pub(crate) fn write_protected(rel: &Path) -> bool {
+    rel.components().any(|c| {
+        let name = crate::workspace::fold(&c.as_os_str().to_string_lossy());
+        PROTECTED_NAMES.contains(&name.as_str()) || PROTECTED_TREES.contains(&name.as_str())
+    })
+}
+
 /// Names never granted, anywhere on a path (compared folded): Codex's protected folders, and `.env` files
 pub(super) fn banned_name(name: &str) -> bool {
     let n = fold(name);

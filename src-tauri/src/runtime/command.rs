@@ -578,6 +578,58 @@ mod pure_tests {
         assert_eq!(gib(1 << 29), "0.5");
     }
 
+    /// a pipe whose writer end stays open in the test: like a survivor that holds the command's output pipe
+    fn open_pipe() -> (File, std::io::PipeWriter) {
+        let (reader, writer) = io::pipe().unwrap();
+        let fd = OwnedFd::from(reader);
+        // SAFETY: fcntl on a descriptor we own.
+        unsafe {
+            let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
+            libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+        (File::from(fd), writer)
+    }
+
+    #[test]
+    fn the_drain_returns_at_once_when_nothing_more_comes() {
+        use std::io::Write;
+        let (mut reader, mut writer) = open_pipe();
+        writer.write_all(b"abc").unwrap();
+        let (mut sink, mut seen) = (Sink::default(), Vec::new());
+        let started = Instant::now();
+        drain(&mut reader, &mut sink, &mut |b| seen.extend_from_slice(b));
+        assert_eq!((sink.total, seen.as_slice()), (3, b"abc".as_slice()), "what was there is read");
+        assert!(started.elapsed() < Duration::from_millis(200), "an idle pipe with an open writer is not waited for: {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn the_drain_keeps_reading_while_a_writer_writes_but_stops_at_its_deadline() {
+        use std::io::Write;
+        use std::sync::{atomic::AtomicBool, Arc};
+        let (mut reader, mut writer) = open_pipe();
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&done);
+        let thread = std::thread::spawn(move || {
+            let chunk = [b'x'; 4096];
+            while !flag.load(Ordering::SeqCst) {
+                if writer.write_all(&chunk).is_err() {
+                    break;
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let mut sink = Sink::default();
+        let started = Instant::now();
+        // a slow listener (5 ms per piece) never lets the pipe run empty: only the deadline ends the drain
+        drain(&mut reader, &mut sink, &mut |_| std::thread::sleep(Duration::from_millis(5)));
+        let took = started.elapsed();
+        done.store(true, Ordering::SeqCst);
+        drop(reader); // a writer blocked on a full pipe gets an error and ends
+        thread.join().unwrap();
+        assert!(took >= DRAIN_TIME && took < DRAIN_TIME + Duration::from_millis(500), "the drain ends at its deadline: {took:?}");
+        assert!(sink.total > 256 << 10, "and it read all the time until then: {} bytes", sink.total);
+    }
+
     #[test]
     fn a_temp_is_private_and_goes_away_even_when_the_command_locked_it() {
         let data = std::env::temp_dir().join(format!("s21-temp-{}", std::process::id()));
@@ -730,8 +782,9 @@ mod sandbox_tests {
         assert!(o.output.lines().any(|l| l.starts_with("PATH=") && !l.contains(':') == false));
         let o = t.quick("cat; echo \"cat exit $?\"; read x; echo \"read exit $?\"; [ -t 0 ] && echo tty || echo no-tty");
         assert_eq!(o.output, "cat exit 0\nread exit 1\nno-tty\n", "stdin is /dev/null");
-        let o = t.quick("ulimit -c; ulimit -f");
+        let o = t.quick("ulimit -Hc; ulimit -c; ulimit -f");
         let mut lines = o.output.lines();
+        assert_eq!(lines.next(), Some("0"), "no core files, and the command cannot raise it again (hard limit)");
         assert_eq!(lines.next(), Some("0"), "no core files");
         assert_eq!(lines.next(), Some("1048576"), "one file at most 1 GiB (the shell counts in KiB)");
         assert_eq!(t.quick("pwd").output.trim_end(), t.p("home/proj").to_str().unwrap());

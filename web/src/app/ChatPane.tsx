@@ -318,7 +318,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
    *  chat was let go, never replaces what a newer turn said (Tester, #97) */
   const contextFrom = useRef(0);
   /** S14: the model and thinking effort: the list Codex gave, this chat's pick, and what its thread runs on */
-  const modelPick = useModelPick(api, !claude && pending === null && (phase === "ready" || phase === "working"), phase === "working", active, folder);
+  const modelPick = useModelPick(api, pending === null && (phase === "ready" || phase === "working"), phase === "working", active, folder, claude ? "claude" : "codex", claude ? claudeModel : null);
   /** S11: suggestion ids answered or gone (one-shot: never shown again) */
   const sugsDone = useRef(new Set<string>());
   const releasedRef = useRef(released);
@@ -1601,8 +1601,9 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
           />
           {slashShown && slash.typed !== null && <SlashMenu uid={uid} typed={slash.typed} matches={slash.matches} active={slashIndex} row={rowOf(slashWhere)} onPick={pickSlash} />}
           {claude
-            ? claudeModel && (providers.canSwitch
-              ? <ModelPicker view={{ kind: "locked", name: claudeModel, effort: null, loading: false }} onChoose={modelPick.choose} onDone={() => box.current?.focus()} providers={providers} />
+            ? claudeModel && (modelPick.view?.kind === "live" || providers.canSwitch
+              // S23: a Claude chat has the Thinking slider when Rust gave its list; the model rows stay as they were
+              ? <ModelPicker view={modelPick.view?.kind === "live" ? modelPick.view : { kind: "locked", name: claudeModel, effort: null, loading: false }} onChoose={modelPick.choose} onDone={() => box.current?.focus()} providers={providers} />
               : <span className="pick-in" data-locked="" data-solo=""><EngineIcon engine="claude" /><span className="pm">{claudeModel}</span></span>)
             : <ModelPicker view={modelPick.view} onChoose={modelPick.choose} onDone={() => box.current?.focus()} providers={providers} />}
           {!claude && context && <ContextRing use={context} />}

@@ -4,6 +4,8 @@
 // (docs/design/S14-model-picker/spec.md). Rust sends only what the list gave, so the screen never invents a model.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Api } from "../chat/chat.ts";
+import { T } from "../../copy/strings.ts";
+import { claudeModelName } from "./providers.ts";
 
 export type Effort = { effort: string; description: string | null };
 /** Rust `ModelInfo` (`models_list`) */
@@ -16,13 +18,18 @@ export type ModelList = Model[] | "failed" | null;
 /** Asked again, when the list has failed and the chat gets focus, after this long (spec "Retrying") */
 export const RETRY_MS = 60_000;
 
-/** "high" → "High" */
-export const effortWord = (e: string) => (e === "" ? e : e[0].toUpperCase() + e.slice(1));
+/** The words for the levels Codex and Claude have (S23, UX/UI copy); a level not here keeps its own spelling, capitalised */
+const WORDS: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
+export const effortWord = (e: string) => WORDS[e] ?? (e === "" ? e : e[0].toUpperCase() + e.slice(1));
+
+/** Which engine's models: each has its own list and its own Rust command (S23) */
+export type Engine = "codex" | "claude";
+const LIST_CMD: Record<Engine, string> = { codex: "models_list", claude: "claude_models_list" };
 
 const text = (v: unknown, max = 300): string | null => (typeof v === "string" && v !== "" ? v.slice(0, max) : null);
 
 /** What Rust sent, kept to what the screen reads; a malformed model is left out, never guessed */
-export function readModels(raw: unknown): Model[] {
+export function readModels(raw: unknown, engine: Engine = "codex"): Model[] {
   const out: Model[] = [];
   for (const m of Array.isArray(raw) ? raw : []) {
     const id = text(m?.id, 100);
@@ -30,9 +37,11 @@ export function readModels(raw: unknown): Model[] {
     const efforts: Effort[] = [];
     for (const e of Array.isArray(m.efforts) ? m.efforts : []) {
       const effort = text(e?.effort, 100);
-      if (effort !== null && !efforts.some((x) => x.effort === effort)) efforts.push({ effort, description: text(e.description) });
+      // Claude's levels come with no text from Rust: the one-line words are the screen's (S23)
+      if (effort !== null && !efforts.some((x) => x.effort === effort)) efforts.push({ effort, description: text(e.description) ?? (engine === "claude" ? T.model.effortHint[effort] ?? null : null) });
     }
-    out.push({ id, name: text(m.name, 100) ?? id, description: text(m.description), defaultEffort: text(m.defaultEffort, 100), isDefault: m.isDefault === true, efforts });
+    // the Claude names are the ones the rest of the screen uses (the model rows, the chat's pill)
+    out.push({ id, name: (engine === "claude" ? claudeModelName(id) : null) ?? text(m.name, 100) ?? id, description: text(m.description), defaultEffort: text(m.defaultEffort, 100), isDefault: m.isDefault === true, efforts });
   }
   return out;
 }
@@ -80,35 +89,35 @@ export function pickView(list: ModelList, saved: Pick | null, inUse: Pick | null
 }
 
 /** `list`, once for the whole window: Rust keeps one latest list for every chat, so the screen does too. A failed ask in
- *  one chat empties it for all, and no chat keeps showing a list that Rust no longer has (Tester, #107). */
-const shared = { list: null as ModelList, askedAt: 0, seq: 0, subs: new Set<() => void>() };
-const subscribe = (f: () => void) => {
-  shared.subs.add(f);
-  return () => void shared.subs.delete(f);
+ *  one chat empties it for all, and no chat keeps showing a list that Rust no longer has (Tester, #107). Each engine has its own. */
+const store = () => ({ list: null as ModelList, askedAt: 0, seq: 0, subs: new Set<() => void>() });
+const shared: Record<Engine, ReturnType<typeof store>> = { codex: store(), claude: store() };
+const setShared = (engine: Engine, list: ModelList) => {
+  shared[engine].list = list;
+  shared[engine].subs.forEach((f) => f());
 };
-const setShared = (list: ModelList) => {
-  shared.list = list;
-  shared.subs.forEach((f) => f());
-};
-/** For tests: forget the list */
+/** For tests: forget the lists */
 export function resetModelList() {
-  shared.list = null;
-  shared.askedAt = 0;
-  shared.seq++;
+  for (const s of Object.values(shared)) {
+    s.list = null;
+    s.askedAt = 0;
+    s.seq++;
+  }
 }
 
 /** Asks Rust for the list; an answer of an older ask than the latest is dropped */
-function askModels(api: Api) {
-  const mine = ++shared.seq;
-  shared.askedAt = Date.now();
-  api.invoke<{ models?: unknown } | null>("models_list").then(
+function askModels(api: Api, engine: Engine) {
+  const s = shared[engine];
+  const mine = ++s.seq;
+  s.askedAt = Date.now();
+  api.invoke<{ models?: unknown } | null>(LIST_CMD[engine]).then(
     (r) => {
-      if (mine !== shared.seq) return;
-      const models = readModels(r?.models);
-      setShared(models.length > 0 ? models : "failed");
+      if (mine !== s.seq) return;
+      const models = readModels(r?.models, engine);
+      setShared(engine, models.length > 0 ? models : "failed");
     },
     () => {
-      if (mine === shared.seq) setShared("failed");
+      if (mine === s.seq) setShared(engine, "failed");
     },
   );
 }
@@ -117,11 +126,17 @@ function askModels(api: Api) {
  * The chat's model state. `live`: the chat is open (ready or working), when the list and the chat's values are asked;
  * `running`: a turn runs (what the thread uses is asked again when it ends); `active`: the chat is on screen (a failed
  * list is asked again after a minute); `folder`: when it changes (a new chat in another folder) the chat's values are
- * forgotten and asked again. There is no picker until the chat's own values have answered: a default shown before
+ * forgotten and asked again; so are they when `engine` or the Claude chat's `model` changes (S23: a Claude chat has its
+ * own list and its own Rust command). There is no picker until the chat's own values have answered: a default shown before
  * that could be taken for the chat's pick. Replies after a newer ask or a newer pick are dropped.
  */
-export function useModelPick(api: Api, live: boolean, running: boolean, active: boolean, folder: string | null = null) {
-  const list = useSyncExternalStore(subscribe, () => shared.list);
+export function useModelPick(api: Api, live: boolean, running: boolean, active: boolean, folder: string | null = null, engine: Engine = "codex", model: string | null = null) {
+  const sh = shared[engine];
+  const subscribe = useCallback((f: () => void) => {
+    sh.subs.add(f);
+    return () => void sh.subs.delete(f);
+  }, [sh]);
+  const list = useSyncExternalStore(subscribe, () => sh.list);
   const [saved, setSaved] = useState<Pick | null>(null);
   const [inUse, setInUse] = useState<Pick | null>(null);
   /** the chat has said what it has (its pick and what it uses), even if that is nothing */
@@ -141,7 +156,7 @@ export function useModelPick(api: Api, live: boolean, running: boolean, active: 
     };
   }, []);
 
-  const askList = useCallback(() => askModels(api), [api]);
+  const askList = useCallback(() => askModels(api, engine), [api, engine]);
 
   const askChat = useCallback(() => {
     const mine = ++chatSeq.current;
@@ -177,21 +192,23 @@ export function useModelPick(api: Api, live: boolean, running: boolean, active: 
     if (!live) return;
     if (!running || listChanged) askChat();
     // a turn ended and there is still no list (Codex may have started again under it): ask for it again
-    if (was.running && !running && !Array.isArray(shared.list)) askList();
+    if (was.running && !running && !Array.isArray(sh.list)) askList();
   }, [live, running, listKey, askChat, askList]);
-  // another folder is another chat (Rust made a new one): what the old one had is not this one's
-  const folderSeen = useRef(folder);
+  // another folder is another chat (Rust made a new one), and so is another engine or Claude model: what the old one had is not this one's
+  const folderSeen = useRef(`${folder}\0${engine}\0${model}`);
   useEffect(() => {
-    if (folderSeen.current === folder) return;
-    folderSeen.current = folder;
+    const now = `${folder}\0${engine}\0${model}`;
+    if (folderSeen.current === now) return;
+    folderSeen.current = now;
     pickEpoch.current++;
     setSaved(null);
     setInUse(null);
     setKnown(false);
+    setFresh(false);
     if (live) askChat();
-  }, [folder]); // eslint-disable-line react-hooks/exhaustive-deps -- only when the folder changes
+  }, [folder, engine, model]); // eslint-disable-line react-hooks/exhaustive-deps -- only when the chat changes
   useEffect(() => {
-    if (active && live && !Array.isArray(list) && Date.now() - shared.askedAt >= RETRY_MS) askList();
+    if (active && live && !Array.isArray(list) && Date.now() - sh.askedAt >= RETRY_MS) askList();
   }, [active]); // eslint-disable-line react-hooks/exhaustive-deps -- only when the chat gets focus
 
   const choose = useCallback(
@@ -216,8 +233,8 @@ export function useModelPick(api: Api, live: boolean, running: boolean, active: 
 
   /** Codex started again (a folder chat): a list that failed is asked again */
   const retry = useCallback(() => {
-    if (!Array.isArray(shared.list)) askList();
-  }, [askList]);
+    if (!Array.isArray(sh.list)) askList();
+  }, [askList, sh]);
 
   return { view: known ? pickView(fresh ? list : Array.isArray(list) ? null : list, saved, inUse) : null, choose, retry };
 }

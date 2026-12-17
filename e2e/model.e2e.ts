@@ -88,8 +88,8 @@ for (const width of [1200, 420]) {
       const pe = e.querySelector(".pe") as HTMLElement;
       return { pm: getComputedStyle(pm).display, pmW: pm.getBoundingClientRect().width, cut: pm.scrollWidth > pm.clientWidth, pe: pe.textContent, peW: pe.getBoundingClientRect().width, full: e.getAttribute("aria-label"), overflow: getComputedStyle(pm).textOverflow };
     });
-    expect(m.pe).toBe("Xhigh");
-    expect(m.full).toBe("Model: A model with a very long display name that goes on, thinking: Xhigh. Change model");
+    expect(m.pe).toBe("Extra high");
+    expect(m.full).toBe("Model: A model with a very long display name that goes on, thinking: Extra high. Change model");
     if (width > 560) {
       expect([m.pm, m.pmW <= 160, m.cut, m.overflow]).toEqual(["block", true, true, "ellipsis"]);
     } else {
@@ -99,7 +99,7 @@ for (const width of [1200, 420]) {
     const order = await page.locator(`${pane} .box`).evaluate((b) => [...b.children].slice(1).map((e) => (e.className || e.tagName).split(" ").slice(0, 2).join(" ")));
     expect(order).toEqual(["TEXTAREA", "pick-in", "ctx", "btn stop", "btn steer-btn"]);
     const t = await rect(page, ".box textarea");
-    expect(t.w).toBeGreaterThanOrEqual(width === 1200 ? 300 : 200); // (the spec's 383 px at 1200 is for Send alone; here are the ring, Stop and Steer too)
+    expect(t.w).toBeGreaterThanOrEqual(width === 1200 ? 300 : 190); // (S23: "Extra high" is wider than "Xhigh" was, so 420 px is 190, not 200; the spec's 383 px at 1200 is for Send alone; here are the ring, Stop and Steer too)
     await shot(page, "long-working-text", width);
   });
 }
@@ -228,9 +228,9 @@ test("keys and a press on the slider: arrows step and each is a pick; Home/End; 
   await expect(slider(page)).toHaveAttribute("aria-valuetext", "Minimal");
   await settle(page, "chat_model_set", true, { model: "fake-long", effort: "minimal" });
   await page.keyboard.press("End");
-  await expect(slider(page)).toHaveAttribute("aria-valuetext", "Xhigh");
+  await expect(slider(page)).toHaveAttribute("aria-valuetext", "Extra high");
   await settle(page, "chat_model_set", true, { model: "fake-long", effort: "xhigh" });
-  await expect(picker(page)).toHaveAttribute("aria-label", `Model: ${LONG.name}, thinking: Xhigh. Change model`);
+  await expect(picker(page)).toHaveAttribute("aria-label", `Model: ${LONG.name}, thinking: Extra high. Change model`);
   // a press on the row at the second dot: jumps there and picks; the menu stays open
   const row = await slider(page).boundingBox();
   await page.mouse.click(row!.x + 11 + (row!.width - 22) / 4, row!.y + 16);
@@ -245,7 +245,7 @@ test("keys and a press on the slider: arrows step and each is a pick; Home/End; 
   await page.mouse.move(tr.x + 11, y);
   await page.mouse.down();
   await page.mouse.move(tr.x + tr.width - 11, y, { steps: 6 });
-  await expect(slider(page)).toHaveAttribute("aria-valuetext", "Xhigh");
+  await expect(slider(page)).toHaveAttribute("aria-valuetext", "Extra high");
   expect((await pending(page)).filter((c) => c === "chat_model_set")).toEqual([]); // shown, not picked
   await page.mouse.up();
   expect(await argsOf(page, "chat_model_set")).toEqual({ chat: "c1", model: "fake-long", effort: "xhigh" });
@@ -269,7 +269,7 @@ for (const width of [1200, 420]) {
     await page.mouse.move(tr.x + tr.width / 2, y); // the middle dot: medium
     await page.mouse.down();
     await page.mouse.move(tr.x + tr.width - 11, y, { steps: 8 });
-    await expect(slider(page)).toHaveAttribute("aria-valuetext", "Xhigh");
+    await expect(slider(page)).toHaveAttribute("aria-valuetext", "Extra high");
     await shot(page, "slider-dragging", width);
     await page.mouse.up();
     expect(await argsOf(page, "chat_model_set")).toEqual({ chat: "c1", model: "fake-long", effort: "xhigh" });
@@ -277,7 +277,7 @@ for (const width of [1200, 420]) {
     await shot(page, "slider-released", width);
     await expect(menu(page)).toBeVisible();
     await expect(slider(page)).toBeFocused();
-    await expect(slider(page)).toHaveAttribute("aria-valuetext", "Xhigh");
+    await expect(slider(page)).toHaveAttribute("aria-valuetext", "Extra high");
     expect((await pending(page)).filter((c) => c === "chat_model_set")).toEqual([]); // once
     await page.keyboard.press("Escape"); // still closes the usual ways
     await expect(menu(page)).toHaveCount(0);

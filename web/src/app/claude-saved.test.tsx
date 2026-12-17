@@ -110,7 +110,7 @@ describe("open and continue", () => {
     const model = pane.querySelector(".pick-in")!;
     expect(model.textContent).toBe("Claude Haiku 5.5");
     expect(model.hasAttribute("data-locked")).toBe(true);
-    expect(w.hub.calls.slice(before).map(([c]) => c).filter((c) => c !== "chat_release")).toEqual(["chat_open"]);
+    expect(w.hub.calls.slice(before).map(([c]) => c).filter((c) => c !== "chat_release")).toEqual(["chat_open", "claude_models_list"]); // S23: Claude's own level list (no Codex call)
     await send(w.boxOf("c"), "next");
     expect(sends(w.hub)).toEqual([{ text: "next", chat: "c" }]);
     await w.hub.resolve("chat_send", "c", "new answer");

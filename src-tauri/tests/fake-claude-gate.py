@@ -42,9 +42,25 @@ if mode == "saved-session":
     emit({"type": "control_response", "response": {"request_id": "init", "subtype": "success"}})
     model = os.environ.get("FAKE_MODEL", "claude-haiku-5-5")
     resumed = os.environ.get("FAKE_RESUME") == "1"
-    for turn, raw in enumerate(sys.stdin, start=1):
+    turn = 0
+    for raw in sys.stdin:
         msg = json.loads(raw)
+        if msg.get("type") == "control_request":
+            # a control request is not a turn; FAKE_CTL_LOG (if set) records the line, FAKE_CTL_ERROR makes the CLI refuse it
+            ctl_log = os.environ.get("FAKE_CTL_LOG")
+            if ctl_log:
+                with open(ctl_log, "a", encoding="utf-8") as f:
+                    f.write(raw if raw.endswith("\n") else raw + "\n")
+            refused = os.environ.get("FAKE_CTL_ERROR") == "1"
+            time.sleep(float(os.environ.get("FAKE_CTL_DELAY_SECS", "0")))
+            emit({"type": "control_response", "response": {"request_id": msg.get("request_id"), "subtype": "error" if refused else "success"}})
+            continue
+        turn += 1
         text = msg.get("message", {}).get("content", "")
+        ctl_log = os.environ.get("FAKE_CTL_LOG")
+        if ctl_log:
+            with open(ctl_log, "a", encoding="utf-8") as f:
+                f.write("TURN\n")
         ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         saved_file = os.environ.get("FAKE_SESSION_FILE")
         if resumed and saved_file and not os.path.exists(saved_file):

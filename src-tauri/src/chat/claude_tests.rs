@@ -10,6 +10,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Default)]
 struct SpawnLog {
     calls: Mutex<Vec<(String, String, bool)>>,
+    /// The `--effort` level each spawn was told (None = flag left out), in spawn order
+    efforts: Mutex<Vec<Option<String>>>,
+    /// When set, the fake CLI appends every control request it gets (and a `TURN` line per message) to this file
+    ctl_log: Mutex<Option<PathBuf>>,
+    /// While true, the fake CLI refuses every control request
+    ctl_error: Mutex<bool>,
+    /// Seconds the fake CLI waits before it answers a control request
+    ctl_delay: Mutex<Option<Duration>>,
     init_delay: Mutex<Option<Duration>>,
     hold_file: Mutex<Option<PathBuf>>,
     /// While this file exists, the fake CLI takes a message and fails the turn
@@ -23,11 +31,12 @@ struct SpawnLog {
 impl SpawnLog {
     fn spawner(self: &Arc<Self>) -> TestSpawnFn {
         let log = Arc::clone(self);
-        Arc::new(move |data, account, model, id, resume| {
+        Arc::new(move |data, account, model, id, resume, effort| {
             log.calls
                 .lock()
                 .unwrap()
                 .push((id.to_owned(), model.to_owned(), resume));
+            log.efforts.lock().unwrap().push(effort.map(str::to_owned));
             if let Some(gate) = log.spawn_gate.lock().unwrap().clone() {
                 let (lock, cv) = &*gate;
                 let mut open = lock.lock().unwrap();
@@ -65,6 +74,15 @@ impl SpawnLog {
             }
             if let Some(auth) = log.auth_file.lock().unwrap().clone() {
                 cmd.env("FAKE_AUTH_FILE", auth);
+            }
+            if let Some(ctl) = log.ctl_log.lock().unwrap().clone() {
+                cmd.env("FAKE_CTL_LOG", ctl);
+            }
+            if *log.ctl_error.lock().unwrap() {
+                cmd.env("FAKE_CTL_ERROR", "1");
+            }
+            if let Some(delay) = *log.ctl_delay.lock().unwrap() {
+                cmd.env("FAKE_CTL_DELAY_SECS", format!("{:.3}", delay.as_secs_f64()));
             }
             let child = cmd.spawn().map_err(|_| CodexError::ProcessDied)?;
             Ok((child, cwd))
@@ -1284,7 +1302,7 @@ impl FolderSetup {
         let init_env: Arc<std::sync::Mutex<Vec<(&'static str, &'static str)>>> = Arc::default();
         let spawner: TestSpawnFn = {
             let (folder, log, spawns, hold, init_env, commands) = (folder.clone(), log.clone(), Arc::clone(&spawns), Arc::clone(&hold), Arc::clone(&init_env), commands);
-            Arc::new(move |_data, _account, model, id, _resume| {
+            Arc::new(move |_data, _account, model, id, _resume, _effort| {
                 spawns.fetch_add(1, Ordering::SeqCst);
                 drop(hold.lock().unwrap());
                 let mut cmd = Command::new("/usr/bin/python3");
@@ -1514,7 +1532,7 @@ fn a_claude_folder_chat_does_not_start_when_the_folder_check_or_the_start_fails(
     t.chats.set_claude_test_status(ClaudeStatus::Ready);
     // a start that fails leaves no chat
     let before = t.chats.chats.lock().unwrap().len();
-    let failing: TestSpawnFn = Arc::new(|_, _, _, _, _| Err(CodexError::ProcessDied));
+    let failing: TestSpawnFn = Arc::new(|_, _, _, _, _, _| Err(CodexError::ProcessDied));
     t.chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), failing);
     assert_eq!(t.new_chat().unwrap_err().kind, "claude_start_failed");
     assert_eq!(t.chats.chats.lock().unwrap().len(), before);
@@ -2948,5 +2966,289 @@ fn claude_status_cache_deduplicates_concurrent_probes_and_drops_stale_result_aft
     let _ = t2.join().unwrap();
     assert_eq!(chats.claude_status(), ClaudeStatus::SignedOut, "stale in-flight Ready must not be cached after invalidation");
     assert!(probes.load(Ordering::SeqCst) >= 2);
+    chats.close();
+}
+
+// ---- S23: the Thinking level of a Claude chat. The fake CLI answers every control request `success` (or `error` while
+// `ctl_error` is on) and records what reached it; no real Claude call, and nothing outside the test's own temp dir.
+
+/// What the fake CLI got, in order: `apply:<level>` for each `apply_flag_settings` and `TURN` for each message
+fn ctl_events(path: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    text.lines()
+        .map(|line| {
+            if line == "TURN" {
+                return "TURN".to_owned();
+            }
+            let v: serde_json::Value = serde_json::from_str(line).unwrap_or_else(|_| panic!("not a control line: {line}"));
+            assert_eq!(v["type"], "control_request");
+            assert_eq!(v["request_id"], "effort");
+            assert_eq!(v["request"]["subtype"], "apply_flag_settings");
+            format!("apply:{}", v["request"]["settings"]["effortLevel"].as_str().unwrap())
+        })
+        .collect()
+}
+
+fn effort_setup(tag: &str) -> (PathBuf, Arc<SpawnLog>, Arc<Chats>, PathBuf) {
+    let data = new_data_dir(tag);
+    let log = Arc::new(SpawnLog::default());
+    let ctl = data.join("ctl.log");
+    *log.ctl_log.lock().unwrap() = Some(ctl.clone());
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    (data, log, chats, ctl)
+}
+
+fn pick(chats: &Arc<Chats>, chat: &str, model: &str, effort: Option<&str>) -> Result<Pick, ErrorPayload> {
+    let entry = chats.entry(chat).unwrap();
+    chats.set_claude_pick(&entry, model, effort)
+}
+
+#[test]
+fn a_claude_chat_without_a_pick_sends_no_level_anywhere() {
+    let (data, log, chats, ctl) = effort_setup("effort-none");
+    let _clean = DirCleanup(data);
+    let made = chats.new_claude_chat(chats.epoch(), Some("claude-haiku-5-5")).unwrap();
+    let entry = chats.entry(&made.chat).unwrap();
+    let state = chats.claude_chat_model(&entry).unwrap();
+    assert!(state.pick.is_none(), "nothing picked: the screen shows the model's default");
+    let in_use = state.in_use.unwrap();
+    assert_eq!((in_use.model.as_str(), in_use.effort), ("claude-haiku-5-5", None));
+    assert_eq!(send_claude_sync(&chats, &made.chat, "a").unwrap().text, "new:a");
+    assert_eq!(send_claude_sync(&chats, &made.chat, "b").unwrap().text, "new:b");
+    assert_eq!(ctl_events(&ctl), ["TURN", "TURN"], "no control request, ever");
+    assert_eq!(*log.efforts.lock().unwrap(), [None], "and the process started without --effort");
+    chats.close();
+}
+
+#[test]
+fn a_level_picked_before_the_first_message_is_applied_once_before_it_and_a_repeat_writes_nothing() {
+    let (data, _log, chats, ctl) = effort_setup("effort-first");
+    let _clean = DirCleanup(data);
+    let made = chats.new_claude_chat(chats.epoch(), Some("claude-haiku-5-5")).unwrap();
+    // the pick itself writes nothing: it is kept, and told to the process just before the next message
+    let got = pick(&chats, &made.chat, "claude-haiku-5-5", Some("low")).unwrap();
+    assert_eq!((got.model.as_str(), got.effort.as_deref()), ("claude-haiku-5-5", Some("low")));
+    assert!(ctl_events(&ctl).is_empty());
+    let entry = chats.entry(&made.chat).unwrap();
+    assert_eq!(chats.claude_chat_model(&entry).unwrap().pick.unwrap().effort.as_deref(), Some("low"));
+
+    send_claude_sync(&chats, &made.chat, "a").unwrap();
+    assert_eq!(ctl_events(&ctl), ["apply:low", "TURN"], "the level, then the message, in that order");
+    // the same level again, before and after more messages: nothing more goes
+    pick(&chats, &made.chat, "claude-haiku-5-5", Some("low")).unwrap();
+    send_claude_sync(&chats, &made.chat, "b").unwrap();
+    send_claude_sync(&chats, &made.chat, "c").unwrap();
+    assert_eq!(ctl_events(&ctl), ["apply:low", "TURN", "TURN", "TURN"]);
+    chats.close();
+}
+
+#[test]
+fn a_level_changed_mid_chat_is_applied_once_before_the_next_message_and_only_the_last_pick_counts() {
+    let (data, _log, chats, ctl) = effort_setup("effort-change");
+    let _clean = DirCleanup(data);
+    let made = chats.new_claude_chat(chats.epoch(), Some("claude-sonnet-5-5")).unwrap();
+    send_claude_sync(&chats, &made.chat, "a").unwrap();
+    // three picks between two messages: one request, for the last
+    for level in ["low", "max", "xhigh"] {
+        pick(&chats, &made.chat, "claude-sonnet-5-5", Some(level)).unwrap();
+    }
+    assert_eq!(ctl_events(&ctl), ["TURN"], "picking writes nothing");
+    send_claude_sync(&chats, &made.chat, "b").unwrap();
+    assert_eq!(ctl_events(&ctl), ["TURN", "apply:xhigh", "TURN"]);
+    // a pick that goes back to what the process runs at needs no request
+    pick(&chats, &made.chat, "claude-sonnet-5-5", Some("max")).unwrap();
+    pick(&chats, &made.chat, "claude-sonnet-5-5", Some("xhigh")).unwrap();
+    send_claude_sync(&chats, &made.chat, "c").unwrap();
+    assert_eq!(ctl_events(&ctl), ["TURN", "apply:xhigh", "TURN", "TURN"]);
+    chats.close();
+}
+
+#[test]
+fn a_bad_pick_is_bad_model_changes_nothing_and_sends_nothing() {
+    let (data, log, chats, ctl) = effort_setup("effort-bad");
+    let _clean = DirCleanup(data);
+    let made = chats.new_claude_chat(chats.epoch(), Some("claude-haiku-5-5")).unwrap();
+    pick(&chats, &made.chat, "claude-haiku-5-5", Some("high")).unwrap();
+    let cases: [(&str, Option<&str>); 14] = [
+        ("claude-haiku-5-5", None),                  // no level
+        ("claude-haiku-5-5", Some("")),
+        ("claude-haiku-5-5", Some("banana")),       // the CLI itself would say success to this
+        ("claude-haiku-5-5", Some("HIGH")),
+        ("claude-haiku-5-5", Some("high ")),
+        ("claude-haiku-5-5", Some("--effort max")),
+        ("claude-haiku-5-5", Some("{\"x\":1}")),
+        ("claude-opus-5-5", Some("low")),           // another listed model: a started chat keeps its own
+        ("claude-sonnet-5-5", Some("low")),
+        ("gpt-5", Some("low")),                     // a Codex model
+        ("", Some("low")),
+        ("model-a", Some("low")),
+        ("claude-haiku-5-5 ", Some("low")),
+        ("claude-haiku-5-5\n", Some("low")),
+    ];
+    for (model, effort) in cases {
+        let err = pick(&chats, &made.chat, model, effort).unwrap_err();
+        assert_eq!(err.kind, "bad_model", "{model:?} {effort:?}");
+    }
+    let entry = chats.entry(&made.chat).unwrap();
+    assert_eq!(chats.claude_chat_model(&entry).unwrap().pick.unwrap().effort.as_deref(), Some("high"), "the last good pick stands");
+    send_claude_sync(&chats, &made.chat, "a").unwrap();
+    assert_eq!(ctl_events(&ctl), ["apply:high", "TURN"]);
+    assert_eq!(*log.efforts.lock().unwrap(), [None]);
+    chats.close();
+}
+
+#[test]
+fn a_new_claude_chat_starts_with_the_last_pick_and_needs_no_request_for_it() {
+    let (data, log, chats, ctl) = effort_setup("effort-inherit");
+    let _clean = DirCleanup(data);
+    let first = chats.new_claude_chat(chats.epoch(), Some("claude-haiku-5-5")).unwrap();
+    pick(&chats, &first.chat, "claude-haiku-5-5", Some("xhigh")).unwrap();
+    // another model takes it too: every listed model has this level
+    let second = chats.new_claude_chat(chats.epoch(), Some("claude-opus-5-5")).unwrap();
+    assert_eq!(*log.efforts.lock().unwrap(), [None, Some("xhigh".to_owned())], "the second process starts with --effort xhigh");
+    let entry = chats.entry(&second.chat).unwrap();
+    let state = chats.claude_chat_model(&entry).unwrap();
+    let got = state.pick.unwrap();
+    assert_eq!((got.model.as_str(), got.effort.as_deref()), ("claude-opus-5-5", Some("xhigh")));
+    assert_eq!(state.in_use.unwrap().model, "claude-opus-5-5");
+    send_claude_sync(&chats, &second.chat, "hello").unwrap();
+    assert_eq!(ctl_events(&ctl), ["TURN"], "the flag did it: no request");
+    // a pick in the second chat is the next chat's start
+    pick(&chats, &second.chat, "claude-opus-5-5", Some("low")).unwrap();
+    chats.new_claude_chat(chats.epoch(), Some("claude-sonnet-5-5")).unwrap();
+    assert_eq!(log.efforts.lock().unwrap().last().cloned().flatten().as_deref(), Some("low"));
+    chats.close();
+}
+
+#[test]
+fn a_chat_that_started_again_after_idle_starts_with_the_pick_and_asks_for_nothing_more() {
+    let data = new_data_dir("effort-idle");
+    let _clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let ctl = data.join("ctl.log");
+    *log.ctl_log.lock().unwrap() = Some(ctl.clone());
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_millis(200), &log);
+    let made = chats.new_claude_chat(chats.epoch(), Some("claude-sonnet-5-5")).unwrap();
+    pick(&chats, &made.chat, "claude-sonnet-5-5", Some("max")).unwrap();
+    send_claude_sync(&chats, &made.chat, "first").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while chats.claude_live_processes() > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(chats.claude_live_processes(), 0);
+    assert_eq!(send_claude_sync(&chats, &made.chat, "second").unwrap().text, "resumed:second");
+    assert_eq!(*log.efforts.lock().unwrap(), [None, Some("max".to_owned())], "the new process was started with --effort max");
+    assert_eq!(ctl_events(&ctl), ["apply:max", "TURN", "TURN"]);
+    chats.close();
+}
+
+#[test]
+fn a_refused_level_fails_the_turn_sends_no_message_and_the_next_process_starts_with_it() {
+    let (data, log, chats, ctl) = effort_setup("effort-refused");
+    let _clean = DirCleanup(data);
+    *log.ctl_error.lock().unwrap() = true; // the process of this chat refuses every control request
+    let made = chats.new_claude_chat(chats.epoch(), Some("claude-haiku-5-5")).unwrap();
+    pick(&chats, &made.chat, "claude-haiku-5-5", Some("max")).unwrap();
+    assert!(send_claude_sync(&chats, &made.chat, "a").is_err(), "the turn fails");
+    assert_eq!(ctl_events(&ctl), ["apply:max"], "the request went; the message did not: no turn at a level the owner did not pick");
+    assert_eq!(chats.claude_live_processes(), 0, "the process that refused is closed");
+    // the pick stands, and the process that starts next is told it on its command line, so it asks nothing
+    *log.ctl_error.lock().unwrap() = false;
+    let entry = chats.entry(&made.chat).unwrap();
+    assert_eq!(chats.claude_chat_model(&entry).unwrap().pick.unwrap().effort.as_deref(), Some("max"));
+    let _ = send_claude_sync(&chats, &made.chat, "b");
+    assert_eq!(log.efforts.lock().unwrap().last().cloned().flatten().as_deref(), Some("max"));
+    assert_eq!(ctl_events(&ctl).iter().filter(|e| e.starts_with("apply:")).count(), 1, "no second request");
+    chats.close();
+}
+
+#[test]
+fn a_pick_made_while_a_reply_runs_does_not_wait_for_it_and_applies_from_the_next_message() {
+    let (data, log, chats, ctl) = effort_setup("effort-running");
+    let _clean = DirCleanup(data.clone());
+    let hold = data.join("hold");
+    std::fs::write(&hold, b"").unwrap();
+    *log.hold_file.lock().unwrap() = Some(hold.clone());
+    let made = chats.new_claude_chat(chats.epoch(), Some("claude-haiku-5-5")).unwrap();
+    let (c1, chat) = (Arc::clone(&chats), made.chat.clone());
+    let worker = std::thread::spawn(move || send_claude_sync(&c1, &chat, "slow"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ctl_events(&ctl).contains(&"TURN".to_owned()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(ctl_events(&ctl), ["TURN"], "the reply is running");
+    let began = Instant::now();
+    pick(&chats, &made.chat, "claude-haiku-5-5", Some("low")).unwrap();
+    assert!(began.elapsed() < Duration::from_secs(2), "the pick did not wait for the reply");
+    assert_eq!(ctl_events(&ctl), ["TURN"], "and wrote nothing into the running reply");
+    std::fs::remove_file(&hold).unwrap();
+    assert_eq!(worker.join().unwrap().unwrap().text, "new:slow");
+    send_claude_sync(&chats, &made.chat, "next").unwrap();
+    assert_eq!(ctl_events(&ctl), ["TURN", "apply:low", "TURN"]);
+    chats.close();
+}
+
+#[test]
+fn the_claude_model_list_has_the_codex_shape_three_models_five_levels_and_no_screen_text() {
+    let v = serde_json::to_value(super::commands::claude_models_list()).unwrap();
+    let models = v["models"].as_array().unwrap();
+    assert_eq!(models.len(), 3);
+    let want = [("claude-opus-5-5", "medium"), ("claude-sonnet-5-5", "high"), ("claude-haiku-5-5", "medium")];
+    for (m, (id, default)) in models.iter().zip(want) {
+        assert_eq!(m["id"], id);
+        assert_eq!(m["defaultEffort"], default);
+        assert_eq!(m["isDefault"], false);
+        assert!(m["description"].is_null());
+        let efforts: Vec<_> = m["efforts"].as_array().unwrap().iter().map(|e| e["effort"].as_str().unwrap()).collect();
+        assert_eq!(efforts, ["low", "medium", "high", "xhigh", "max"], "{id}");
+        assert!(m["efforts"].as_array().unwrap().iter().all(|e| e["description"].is_null()));
+        assert!(m["name"].as_str().is_some_and(|n| !n.is_empty()));
+    }
+}
+
+/// Starts a send of a chat whose process answers the level request after `delay`, stops it while the request is waiting, and
+/// gives back what the send said, the events at that point, and the chat for what comes next
+fn stop_during_apply(tag: &str, delay: Duration) -> (PathBuf, Arc<SpawnLog>, Arc<Chats>, PathBuf, String, ErrorPayload) {
+    let (data, log, chats, ctl) = effort_setup(tag);
+    *log.ctl_delay.lock().unwrap() = Some(delay);
+    let made = chats.new_claude_chat(chats.epoch(), Some("claude-haiku-5-5")).unwrap();
+    pick(&chats, &made.chat, "claude-haiku-5-5", Some("low")).unwrap();
+    let (c1, chat) = (Arc::clone(&chats), made.chat.clone());
+    let worker = std::thread::spawn(move || send_claude_sync(&c1, &chat, "never-sent"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ctl_events(&ctl).is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(ctl_events(&ctl), ["apply:low"], "the request is out and not yet answered");
+    let entry = chats.entry(&made.chat).unwrap();
+    chats.stop(&entry, Some(1));
+    let err = worker.join().unwrap().unwrap_err();
+    *log.ctl_delay.lock().unwrap() = None;
+    (data, log, chats, ctl, made.chat, err)
+}
+
+#[test]
+fn stop_while_the_level_is_being_applied_sends_no_message_and_the_answer_that_still_comes_is_not_a_turn() {
+    let (data, log, chats, ctl, chat, err) = stop_during_apply("effort-stop-fast", Duration::from_millis(800));
+    let _clean = DirCleanup(data);
+    assert_eq!(err.kind, "not_sent");
+    assert_eq!(ctl_events(&ctl), ["apply:low"], "the stopped message was never written");
+    // the process answered in time, so it is in step and still the chat's: the next message needs no second request
+    assert_eq!(send_claude_sync(&chats, &chat, "after").unwrap().text, "new:after");
+    assert_eq!(ctl_events(&ctl), ["apply:low", "TURN"]);
+    assert_eq!(*log.efforts.lock().unwrap(), [None]);
+    chats.close();
+}
+
+#[test]
+fn stop_while_the_level_is_being_applied_closes_a_process_that_does_not_answer_and_the_next_one_starts_with_the_pick() {
+    let (data, log, chats, ctl, chat, err) = stop_during_apply("effort-stop-slow", Duration::from_secs(9));
+    let _clean = DirCleanup(data);
+    assert_eq!(err.kind, "not_sent");
+    assert_eq!(ctl_events(&ctl), ["apply:low"], "the stopped message was never written");
+    assert_eq!(chats.claude_live_processes(), 0, "its late answer would be read as the next turn's, so the process ended");
+    let _ = send_claude_sync(&chats, &chat, "after");
+    assert_eq!(log.efforts.lock().unwrap().last().cloned().flatten().as_deref(), Some("low"), "the next process starts with --effort low");
+    assert_eq!(ctl_events(&ctl).iter().filter(|e| e.starts_with("apply:")).count(), 1);
     chats.close();
 }

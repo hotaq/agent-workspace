@@ -139,6 +139,9 @@ pub struct Chats {
     models: Mutex<Option<Arc<Vec<ModelInfo>>>>,
     /// S14: the last pick made in any chat, which a new chat starts with (in memory only)
     last_pick: Mutex<Option<Pick>>,
+    /// S23: the last Thinking level picked in any Claude chat, which a new Claude chat starts with if its model has the level
+    /// (in memory only, apart from Codex's pick: a Codex effort word is not a Claude level)
+    last_claude_effort: Mutex<Option<String>>,
     /// S14: the number of the latest `model/list` ask, and the number whose answer was kept last: an older ask that
     /// answers (or fails) late never replaces a newer one's list
     models_ticket: AtomicU64,
@@ -296,6 +299,7 @@ impl Chats {
             memory: None,
             models: Mutex::new(None),
             last_pick: Mutex::new(None),
+            last_claude_effort: Mutex::new(None),
             models_ticket: AtomicU64::new(0),
             models_applied: Mutex::new(0),
             parked_picks: Mutex::default(),

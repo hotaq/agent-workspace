@@ -1443,6 +1443,7 @@ fn spawn_text_clears_cache_on_every_error_and_fails_closed() {
             session,
             false,
             None,
+            None,
             &expected,
             Some(&cache),
             false,

@@ -58,6 +58,11 @@ pub enum ClaudeStatus {
     Unsupported,
 }
 
+/// S23: the list `claude_models_list` answers
+pub(super) fn protocol_model_list() -> Vec<ModelInfo> {
+    protocol::model_list()
+}
+
 pub(super) fn error(kind: &'static str, message: &str) -> ErrorPayload {
     ErrorPayload { kind, message: message.into(), turn: None, chat: None, path: None, why: None, note: None }
 }
@@ -402,6 +407,36 @@ impl Chats {
         out
     }
 
+    /// S23: the Thinking level a new Claude session of `model` starts with: the last one picked in any Claude chat, if this
+    /// model has it; none otherwise (then nothing is sent, and the CLI uses its own default)
+    pub(super) fn claude_start_effort(&self, model: &str) -> Option<String> {
+        self.last_claude_effort.lock().unwrap().clone().filter(|level| protocol::is_allowed_effort(model, level))
+    }
+
+    /// S23: picks the Thinking level of the Claude chat `entry`. The model is the session's own (a started chat keeps its
+    /// model) and the level one of that model's ([`protocol::is_allowed_effort`]); anything else is `bad_model` and changes
+    /// nothing. Allowed while a reply runs: it applies from the next message. It is also the level a new Claude chat starts with.
+    pub(super) fn set_claude_pick(&self, entry: &Entry, model: &str, effort: Option<&str>) -> Result<Pick, ErrorPayload> {
+        let bad = || error("bad_model", "That Claude model or thinking level is not available");
+        let session = entry.claude.as_ref().ok_or_else(bad)?;
+        let level = effort.ok_or_else(bad)?;
+        if session.model() != model {
+            return Err(bad());
+        }
+        session.set_effort(level).map_err(|_| bad())?;
+        *self.last_claude_effort.lock().unwrap() = Some(level.to_owned());
+        Ok(Pick { model: model.to_owned(), effort: Some(level.to_owned()) })
+    }
+
+    /// S23: `chat_model` of a Claude chat: its pick (none until a level is picked or a new chat took the last one) and the
+    /// model it runs on, which is the session's own and never changes
+    pub(super) fn claude_chat_model(&self, entry: &Entry) -> Result<ChatModel, ErrorPayload> {
+        let session = entry.claude.as_ref().ok_or_else(|| error("bad_model", "That Claude model or thinking level is not available"))?;
+        let model = session.model().to_owned();
+        let pick = session.effort().map(|level| Pick { model: model.clone(), effort: Some(level) });
+        Ok(ChatModel { pick, in_use: Some(InUse { model, effort: None }) })
+    }
+
     pub(super) fn new_claude_chat(&self, since: u64, model: Option<&str>) -> Result<NewChat, ErrorPayload> {
         let model = protocol::MODELS
             .into_iter()
@@ -415,7 +450,7 @@ impl Chats {
         self.index.check_room_claude().map_err(fail)?;
         let engine = self.claude_engine(since).map_err(fail)?;
         let turn = Arc::new(Turns::default());
-        let session = engine.new_session(model, turn.clone()).map_err(|e| {
+        let session = engine.new_session(model, self.claude_start_effort(model).as_deref(), turn.clone()).map_err(|e| {
             self.invalidate_claude_status();
             start_error(e)
         })?;
@@ -457,7 +492,7 @@ impl Chats {
         self.index.check_room(&real).map_err(fail)?;
         let engine = self.claude_engine(since).map_err(fail)?;
         let turn = Arc::new(Turns::default());
-        let session = engine.new_folder_session(model, &real, turn.clone()).map_err(|e| {
+        let session = engine.new_folder_session(model, self.claude_start_effort(model).as_deref(), &real, turn.clone()).map_err(|e| {
             self.invalidate_claude_status();
             match e {
                 CodexError::Busy => error(
@@ -632,7 +667,7 @@ impl Chats {
         let block = handoff::build(&self.said(&row.chat, &thread, since)).ok_or_else(|| in_chat(error("handoff_failed", "The talk so far could not be collected for Claude")))?;
         let engine = self.claude_engine(since).map_err(|e| in_chat(ErrorPayload::from(&e)))?;
         let turn = Arc::new(Turns::default());
-        let session = engine.new_session(model, turn.clone()).map_err(|e| {
+        let session = engine.new_session(model, self.claude_start_effort(model).as_deref(), turn.clone()).map_err(|e| {
             self.invalidate_claude_status();
             in_chat(start_error(e))
         })?;

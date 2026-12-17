@@ -14,6 +14,50 @@ pub(crate) fn is_allowed_model(model: &str) -> bool {
     MODELS.contains(&model)
 }
 
+/// The Thinking levels of a Claude model, in the order the slider shows them, and the model's own default (S23). The
+/// pinned CLI 2.1.309 lists the same five levels for every model alias (0-token probe, `initialize` answer) and reports
+/// no default; the defaults are the API docs' (opus medium, sonnet high, haiku medium). A model of [`MODELS`] without a row
+/// here has no level to choose (`levels` empty); a test keeps the two lists together.
+pub(crate) const LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+pub(crate) const MODEL_EFFORTS: [(&str, &[&str], &str); 3] = [
+    ("claude-opus-5-5", &LEVELS, "medium"),
+    ("claude-sonnet-5-5", &LEVELS, "high"),
+    ("claude-haiku-5-5", &LEVELS, "medium"),
+];
+
+/// The levels `model` takes (none for a model that is not in the table)
+pub(crate) fn levels_of(model: &str) -> &'static [&'static str] {
+    MODEL_EFFORTS.iter().find(|(m, _, _)| *m == model).map_or(&[], |(_, levels, _)| *levels)
+}
+
+/// Whether `level` is one of `model`'s levels. The one check before a level reaches a command line or a control request:
+/// the CLI itself answers `success` to `apply_flag_settings` for any text, and only warns on stderr (which Thoth drops) for
+/// a bad `--effort`, so nothing but this list says a level is real.
+pub(crate) fn is_allowed_effort(model: &str, level: &str) -> bool {
+    levels_of(model).contains(&level)
+}
+
+/// The list `claude_models_list` answers, in the shape of Codex's (`ModelInfo`): no text for the screen but the names
+pub(crate) fn model_list() -> Vec<crate::codex::models::ModelInfo> {
+    use crate::codex::models::{EffortInfo, ModelInfo};
+    let name = |id: &str| match id {
+        "claude-opus-5-5" => "Claude Opus 5.5",
+        "claude-sonnet-5-5" => "Claude Sonnet 5.5",
+        _ => "Claude Haiku 5.5",
+    };
+    MODEL_EFFORTS
+        .iter()
+        .map(|(id, levels, default)| ModelInfo {
+            id: (*id).to_owned(),
+            name: name(id).to_owned(),
+            description: None,
+            default_effort: Some((*default).to_owned()),
+            is_default: false,
+            efforts: levels.iter().map(|l| EffortInfo { effort: (*l).to_owned(), description: None }).collect(),
+        })
+        .collect()
+}
+
 // The pinned CLI also loads optional product plugins without user settings.
 // Managed policy may still load plugins, in which case the init gate refuses the session.
 // `autoMemoryEnabled: false` (the name is in the pinned CLI 2.1.309; its meaning, "false, Claude will not read or write the
@@ -45,9 +89,10 @@ fn valid_model_and_session(model: &str, session: &str) -> Result<(), CodexError>
 }
 
 /// Fixed text-only command arguments. The cwd is a fixed, private, empty read-only directory.
-pub(crate) fn text_args(model: &str, session: &str, resume: bool) -> Result<Vec<String>, CodexError> {
+pub(crate) fn text_args(model: &str, session: &str, resume: bool, effort: Option<&str>) -> Result<Vec<String>, CodexError> {
     valid_model_and_session(model, session)?;
     let session_flag = if resume { "--resume" } else { "--session-id" };
+    let effort = effort_args(model, effort)?;
     Ok([
         "-p",
         "--input-format",
@@ -75,7 +120,17 @@ pub(crate) fn text_args(model: &str, session: &str, resume: bool) -> Result<Vec<
     ]
     .into_iter()
     .map(str::to_owned)
+    .chain(effort)
     .collect())
+}
+
+/// `--effort <level>` for a pick, nothing for none; a level that is not the model's is refused (S23)
+fn effort_args(model: &str, effort: Option<&str>) -> Result<Vec<String>, CodexError> {
+    match effort {
+        None => Ok(Vec::new()),
+        Some(level) if is_allowed_effort(model, level) => Ok(vec!["--effort".to_owned(), level.to_owned()]),
+        Some(_) => Err(CodexError::Protocol("invalid Claude effort")),
+    }
 }
 
 /// What a folder chat may use (S17 Approach 2); `Edit` and `Write` only through the owner's card, never `Bash`.
@@ -120,8 +175,9 @@ fn folder_settings(deny: &[PathBuf]) -> Result<String, CodexError> {
 
 /// Fixed command arguments of a read-only folder chat. Nothing of the folder (its settings, `.mcp.json`, `CLAUDE.md`,
 /// hooks) can change them: they are the same for every folder, except the deny rules, which come from the app.
-pub(crate) fn folder_args(model: &str, session: &str, resume: bool, deny: &[PathBuf]) -> Result<Vec<String>, CodexError> {
+pub(crate) fn folder_args(model: &str, session: &str, resume: bool, deny: &[PathBuf], effort: Option<&str>) -> Result<Vec<String>, CodexError> {
     valid_model_and_session(model, session)?;
+    let effort = effort_args(model, effort)?;
     let session_flag = if resume { "--resume" } else { "--session-id" };
     let settings = folder_settings(deny)?;
     Ok([
@@ -156,6 +212,7 @@ pub(crate) fn folder_args(model: &str, session: &str, resume: bool, deny: &[Path
     ]
     .into_iter()
     .map(str::to_owned)
+    .chain(effort)
     .collect())
 }
 
@@ -176,6 +233,14 @@ pub(super) fn mcp_response(request_id: &str, message: &Value) -> String {
 /// The answer to an `mcp_message` that cannot be answered as JSON-RPC (an unknown server, a message too large)
 pub(super) fn mcp_refused(request_id: &str, why: &str) -> String {
     serde_json::json!({"type":"control_response", "response":{"subtype":"error", "request_id":request_id, "error":why}}).to_string()
+}
+/// The id of the one `apply_flag_settings` request a process is sent at a time (the answer is read before the message goes)
+pub(super) const EFFORT_REQUEST: &str = "effort";
+/// Changes the Thinking level of the running process from its next message (SDK `applyFlagSettings`); `level` is checked
+/// by the caller ([`is_allowed_effort`]), here it only is a plain JSON string
+pub(super) fn apply_effort(level: &str) -> String {
+    serde_json::json!({"type":"control_request", "request_id":EFFORT_REQUEST,
+        "request":{"subtype":"apply_flag_settings", "settings":{"effortLevel":level}}}).to_string()
 }
 pub(super) fn interrupt() -> String {
     serde_json::json!({"type":"control_request", "request_id":"interrupt", "request":{"subtype":"interrupt"}}).to_string()
@@ -660,7 +725,7 @@ mod tests {
     #[test]
     fn text_arguments_are_fixed_and_forbid_tools() {
         let id = "01234567-89ab-cdef-0123-456789abcdef";
-        let args = text_args("model-a", id, false).unwrap();
+        let args = text_args("model-a", id, false, None).unwrap();
         for flag in [
             "--safe-mode",
             "--strict-mcp-config",
@@ -673,7 +738,7 @@ mod tests {
         let i = args.iter().position(|a| a == "--session-id").unwrap();
         assert_eq!(args[i + 1], id);
 
-        let resume = text_args("model-a", id, true).unwrap();
+        let resume = text_args("model-a", id, true, None).unwrap();
         assert!(!resume.iter().any(|arg| arg == "--no-session-persistence"));
         assert!(!resume.iter().any(|arg| arg == "--fork-session"));
         assert!(!resume.iter().any(|arg| arg == "--session-id"));
@@ -704,9 +769,9 @@ mod tests {
         assert!(!disabled.contains_key("sec-default@builtin"));
         assert!(!disabled.contains_key("cc-plugin-sec-default@builtin"));
         assert!(disabled.values().all(|value| value == false));
-        assert!(text_args("--bad", id, false).is_err());
-        assert!(text_args("model-a", "../bad", false).is_err());
-        assert!(text_args("model-a", "../bad", true).is_err());
+        assert!(text_args("--bad", id, false, None).is_err());
+        assert!(text_args("model-a", "../bad", false, None).is_err());
+        assert!(text_args("model-a", "../bad", true, None).is_err());
     }
     #[test]
     fn checks_init_and_latches_on_failure() {
@@ -927,7 +992,7 @@ mod tests {
     #[test]
     fn folder_arguments_are_exactly_these_and_the_same_for_every_folder() {
         let deny = [PathBuf::from("/data/account"), PathBuf::from("/home/u/.ssh")];
-        let args = folder_args("claude-haiku-5-5", SESSION, false, &deny).unwrap();
+        let args = folder_args("claude-haiku-5-5", SESSION, false, &deny, None).unwrap();
         let settings = folder_settings(&deny).unwrap();
         let expected: Vec<&str> = vec![
             "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
@@ -937,7 +1002,7 @@ mod tests {
         ];
         // a flag missing, extra or moved fails here
         assert_eq!(args, expected);
-        let resumed = folder_args("claude-haiku-5-5", SESSION, true, &deny).unwrap();
+        let resumed = folder_args("claude-haiku-5-5", SESSION, true, &deny, None).unwrap();
         assert_eq!(resumed[resumed.len() - 2], "--resume");
         assert_eq!(resumed[..resumed.len() - 2], args[..args.len() - 2]);
         // nothing of the folder is in them: the argument list is built from the app's own values only
@@ -965,7 +1030,7 @@ mod tests {
     /// `--disable-slash-commands` the CLI lists its 15 built-in skills in `skills` and the gate takes no skill
     #[test]
     fn the_init_of_the_pinned_cli_in_a_folder_chat_passes_the_gate_for_every_model() {
-        assert!(folder_args("claude-opus-5-5", SESSION, false, &[]).unwrap().iter().any(|a| a == "--disable-slash-commands"));
+        assert!(folder_args("claude-opus-5-5", SESSION, false, &[], None).unwrap().iter().any(|a| a == "--disable-slash-commands"));
         for model in MODELS {
             let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
             let init = serde_json::json!({"type":"system","subtype":"init","cwd":cwd,"session_id":SESSION,
@@ -1200,5 +1265,104 @@ mod tests {
         assert_eq!(v, serde_json::json!({"type":"control_response","response":{"subtype":"success","request_id":"m-1","response":{"mcp_response":{"jsonrpc":"2.0","id":0,"result":{}}}}}));
         let v: Value = serde_json::from_str(&mcp_refused("m-2", "no such server")).unwrap();
         assert_eq!(v, serde_json::json!({"type":"control_response","response":{"subtype":"error","request_id":"m-2","error":"no such server"}}));
+    }
+
+    // ---- S23: Thinking level ----
+
+    #[test]
+    fn the_effort_table_and_the_model_list_agree() {
+        // every model has a row, every row is a model, each level appears once, and the default is one of the levels
+        assert_eq!(MODEL_EFFORTS.len(), MODELS.len());
+        for model in MODELS {
+            let row = MODEL_EFFORTS.iter().find(|(m, _, _)| *m == model).unwrap_or_else(|| panic!("{model} has no effort row"));
+            assert!(!row.1.is_empty(), "{model}");
+            assert!(row.1.contains(&row.2), "{model}: default {} is not a level", row.2);
+            let mut seen = row.1.to_vec();
+            seen.dedup();
+            assert_eq!(seen.len(), row.1.len(), "{model}: a level twice");
+        }
+        let list = model_list();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), MODELS);
+        for m in &list {
+            assert_eq!(m.efforts.iter().map(|e| e.effort.as_str()).collect::<Vec<_>>(), LEVELS, "{}", m.id);
+            assert!(m.description.is_none() && !m.is_default && m.efforts.iter().all(|e| e.description.is_none()), "{}: no text but the name", m.id);
+            assert!(!m.name.is_empty());
+        }
+        let default = |id: &str| list.iter().find(|m| m.id == id).unwrap().default_effort.clone();
+        assert_eq!(default("claude-opus-5-5").as_deref(), Some("medium"));
+        assert_eq!(default("claude-sonnet-5-5").as_deref(), Some("high"));
+        assert_eq!(default("claude-haiku-5-5").as_deref(), Some("medium"));
+    }
+
+    #[test]
+    fn only_a_listed_level_of_a_listed_model_is_an_effort() {
+        for model in MODELS {
+            for level in LEVELS {
+                assert!(is_allowed_effort(model, level), "{model} {level}");
+            }
+            // the CLI would answer `success` to all of these; only this list says no
+            for bad in ["", "banana", "LOW", "Low", " low", "low ", "low\n", "--max", "xhigh;", "ultra", "none", "minimal", "0", "\u{0}"] {
+                assert!(!is_allowed_effort(model, bad), "{model} {bad:?}");
+            }
+        }
+        // a model that is not listed has no level, whatever the text
+        for model in ["", "model-a", "claude-opus-4", "claude-opus-5-5 ", "--model"] {
+            assert!(levels_of(model).is_empty(), "{model:?}");
+            assert!(!is_allowed_effort(model, "low"), "{model:?}");
+        }
+    }
+
+    #[test]
+    fn the_effort_flag_is_added_only_for_a_pick_and_only_a_real_level() {
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        // no pick: no flag at all, so the CLI's own default stands
+        for resume in [false, true] {
+            let args = text_args("claude-haiku-5-5", id, resume, None).unwrap();
+            assert!(!args.iter().any(|a| a == "--effort"));
+        }
+        for level in LEVELS {
+            for resume in [false, true] {
+                let args = text_args("claude-haiku-5-5", id, resume, Some(level)).unwrap();
+                let at = args.iter().position(|a| a == "--effort").unwrap_or_else(|| panic!("{level}"));
+                assert_eq!(args[at + 1], level);
+                assert_eq!(args.iter().filter(|a| *a == "--effort").count(), 1);
+                assert_eq!(args.len(), text_args("claude-haiku-5-5", id, resume, None).unwrap().len() + 2);
+            }
+        }
+        // a bad level never reaches the command line, for either kind of chat
+        for bad in ["banana", "", "--model", "low --max", "MAX"] {
+            assert!(text_args("claude-haiku-5-5", id, false, Some(bad)).is_err(), "{bad:?}");
+            assert!(folder_args("claude-haiku-5-5", id, false, &[], Some(bad)).is_err(), "{bad:?}");
+        }
+        // and a model that is not listed takes none
+        assert!(text_args("model-a", id, false, Some("low")).is_err());
+        let folder = folder_args("claude-sonnet-5-5", id, false, &[], Some("xhigh")).unwrap();
+        let at = folder.iter().position(|a| a == "--effort").unwrap();
+        assert_eq!(folder[at + 1], "xhigh");
+        assert!(!folder_args("claude-sonnet-5-5", id, false, &[], None).unwrap().iter().any(|a| a == "--effort"));
+    }
+
+    #[test]
+    fn the_apply_request_is_one_line_with_the_level_as_a_json_string() {
+        for level in LEVELS {
+            let line = apply_effort(level);
+            assert!(!line.contains('\n'), "one line");
+            let v: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(
+                v,
+                serde_json::json!({"type":"control_request","request_id":EFFORT_REQUEST,"request":{"subtype":"apply_flag_settings","settings":{"effortLevel":level}}})
+            );
+        }
+        assert_eq!(EFFORT_REQUEST, "effort");
+    }
+
+    #[test]
+    fn an_answer_to_the_effort_request_decodes_as_a_control_response() {
+        let mut d = decoder();
+        let ok = serde_json::json!({"type":"control_response","response":{"subtype":"success","request_id":"effort","response":{}}}).to_string();
+        assert!(matches!(d.read(&ok), Ok(Message::ControlResponse { ref request_id, ok: true }) if request_id == "effort"));
+        let refused = serde_json::json!({"type":"control_response","response":{"subtype":"error","request_id":"effort","error":"no"}}).to_string();
+        assert!(matches!(d.read(&refused), Ok(Message::ControlResponse { ref request_id, ok: false }) if request_id == "effort"));
     }
 }

@@ -72,6 +72,7 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             chat::chat_approve,
             chat::chat_mcp_servers,
             chat::models_list,
+            chat::claude_models_list,
             chat::chat_model,
             chat::chat_model_set,
             chat::chat_choose_folder,

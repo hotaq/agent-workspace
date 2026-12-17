@@ -1310,6 +1310,7 @@ impl FolderSetup {
                     .env("FAKE_CWD", &folder)
                     .env("FAKE_SESSION_ID", id)
                     .env("FAKE_MODEL", model)
+                    .env("FAKE_CTL_LOG", log.with_file_name("ctl.log")) // S23: what the app says besides the messages and answers
                     .env("FAKE_LOG", &log);
                 // a chat of commands talks to the fake of the commands server; any other, to the fake of the cards
                 match &commands {
@@ -3251,4 +3252,104 @@ fn stop_while_the_level_is_being_applied_closes_a_process_that_does_not_answer_a
     assert_eq!(log.efforts.lock().unwrap().last().cloned().flatten().as_deref(), Some("low"), "the next process starts with --effort low");
     assert_eq!(ctl_events(&ctl).iter().filter(|e| e.starts_with("apply:")).count(), 1);
     chats.close();
+}
+
+// ---- S23 follow-up (Tester G1, G2, G3): the Thinking level in a folder chat, on the other turn path, and through the commands ----
+
+#[test]
+fn a_folder_chat_takes_a_pick_and_its_gate_still_refuses_every_request_after_each_change() {
+    // the gate (what Thoth answers to `can_use_tool`) must not depend on the level: Read of a protected name, Bash and a
+    // path outside the folder stay refused with no card at every level the chat has had
+    let requests = serde_json::json!([["Read", {"file_path": ".env"}], ["Read", {"file_path": "/etc/hosts"}], ["Bash", {"command": "cat .env"}]]);
+    let t = FolderSetup::new("folder-effort", requests);
+    let ctl = t.log.with_file_name("ctl.log");
+    let made = t.new_chat().unwrap();
+    let entry = t.chats.entry(&made.chat).unwrap();
+    let state = t.chats.claude_chat_model(&entry).unwrap();
+    assert!(state.pick.is_none());
+    assert_eq!(state.in_use.unwrap().model, "claude-haiku-5-5");
+    // a pick of another model, or a level it has not, is refused in a folder chat as in a text chat
+    assert_eq!(t.chats.set_claude_pick(&entry, "claude-opus-5-5", Some("low")).unwrap_err().kind, "bad_model");
+    assert_eq!(t.chats.set_claude_pick(&entry, "claude-haiku-5-5", Some("banana")).unwrap_err().kind, "bad_model");
+    assert!(!ctl.exists(), "nothing was written by a pick, good or bad");
+
+    t.chats.set_claude_pick(&entry, "claude-haiku-5-5", Some("low")).unwrap();
+    assert_eq!(send_claude_sync(&t.chats, &made.chat, "one").unwrap().text, "folder:one");
+    t.chats.set_claude_pick(&entry, "claude-haiku-5-5", Some("max")).unwrap();
+    assert_eq!(send_claude_sync(&t.chats, &made.chat, "two").unwrap().text, "folder:two");
+    assert_eq!(send_claude_sync(&t.chats, &made.chat, "three").unwrap().text, "folder:three");
+    assert_eq!(ctl_events(&ctl), ["apply:low", "TURN", "apply:max", "TURN", "TURN"], "one request per change, before its message");
+    // 3 messages x 3 requests, all refused, none asked the owner
+    let answers: Vec<serde_json::Value> = std::fs::read_to_string(&t.log).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(answers.len(), 9);
+    assert!(answers.iter().all(|a| a["response"]["response"]["behavior"] == "deny"));
+    assert_eq!(t.spawns.load(Ordering::SeqCst), 1, "one process the whole time: the level was changed in it");
+}
+
+#[test]
+fn a_session_that_sends_by_the_engine_interface_tells_its_process_the_pick_before_the_message_too() {
+    // `send_turn_dyn` -> `run_dyn` is the second turn path (the one the generic Session interface takes): it must do what
+    // `run_with_hooks` does
+    use crate::engine::Session;
+    let (data, log, chats, ctl) = effort_setup("effort-dyn");
+    let _clean = DirCleanup(data);
+    let made = chats.new_claude_chat(chats.epoch(), Some("claude-haiku-5-5")).unwrap();
+    let entry = chats.entry(&made.chat).unwrap();
+    let session = Arc::clone(entry.claude.as_ref().unwrap());
+    session.set_effort("xhigh").unwrap();
+    let first = Session::send_turn_dyn(&*session, 1, "dyn-one", Duration::from_secs(10), &mut |_| {}).unwrap();
+    assert!(first.concat().contains("dyn-one"));
+    assert_eq!(ctl_events(&ctl), ["apply:xhigh", "TURN"]);
+    session.set_effort("low").unwrap();
+    Session::send_turn_dyn(&*session, 2, "dyn-two", Duration::from_secs(10), &mut |_| {}).unwrap();
+    Session::send_turn_dyn(&*session, 3, "dyn-three", Duration::from_secs(10), &mut |_| {}).unwrap();
+    assert_eq!(ctl_events(&ctl), ["apply:xhigh", "TURN", "apply:low", "TURN", "TURN"]);
+    assert_eq!(*log.efforts.lock().unwrap(), [None]);
+    chats.close();
+}
+
+fn claude_app(tag: &str) -> (TestApp, Arc<SpawnLog>, PathBuf) {
+    let log = Arc::new(SpawnLog::default());
+    let t = {
+        let log = Arc::clone(&log);
+        TestApp::build(move |data| {
+            let chats = Chats::new("/nonexistent-codex", data.join("chats"));
+            chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+            crate::app_with(mock_builder(), chats)
+        })
+    };
+    let ctl = t.data.join(format!("{tag}-ctl.log"));
+    *log.ctl_log.lock().unwrap() = Some(ctl.clone());
+    (t, log, ctl)
+}
+
+#[test]
+fn the_commands_route_a_claude_chat_to_its_own_pick_and_list() {
+    let (t, log, ctl) = claude_app("routing");
+    // the list is fixed and needs no chat, no sign-in and no process
+    let list = t.call("claude_models_list", json!({})).unwrap();
+    assert_eq!(list["models"].as_array().unwrap().len(), 3);
+    assert_eq!(log.count(), 0);
+
+    let made = t.call("chat_new", json!({ "engine": "claude", "model": "claude-sonnet-5-5" })).unwrap();
+    let chat = made["chat"].as_str().unwrap().to_owned();
+    let before = t.call("chat_model", json!({ "chat": chat })).unwrap();
+    assert_eq!(before["pick"], Value::Null);
+    assert_eq!(before["inUse"], json!({ "model": "claude-sonnet-5-5", "effort": null }));
+    let picked = t.call("chat_model_set", json!({ "chat": chat, "model": "claude-sonnet-5-5", "effort": "xhigh" })).unwrap();
+    assert_eq!(picked, json!({ "model": "claude-sonnet-5-5", "effort": "xhigh" }));
+    assert_eq!(t.call("chat_model", json!({ "chat": chat })).unwrap()["pick"], picked);
+    // refused: another model, no level, a level that is not one; each with the same error kind and nothing changed
+    for (model, effort) in [("claude-opus-5-5", json!("low")), ("claude-sonnet-5-5", Value::Null), ("claude-sonnet-5-5", json!("banana")), ("gpt-5", json!("low"))] {
+        let err = t.call("chat_model_set", json!({ "chat": chat, "model": model, "effort": effort })).unwrap_err();
+        assert_eq!(err["kind"], "bad_model", "{model} {effort}");
+        assert_eq!(err["chat"], json!(chat));
+    }
+    assert_eq!(t.call("chat_model", json!({ "chat": chat })).unwrap()["pick"], picked);
+    // a chat that is not open is the usual error, for both commands
+    assert_eq!(t.call("chat_model", json!({ "chat": "no-such-chat" })).unwrap_err()["kind"], "not_open");
+    assert_eq!(t.call("chat_model_set", json!({ "chat": "no-such-chat", "model": "claude-sonnet-5-5", "effort": "low" })).unwrap_err()["kind"], "not_open");
+    // and the message goes with the level
+    t.call("chat_send", json!({ "chat": chat, "text": "hi" })).unwrap();
+    assert_eq!(ctl_events(&ctl), ["apply:xhigh", "TURN"]);
 }

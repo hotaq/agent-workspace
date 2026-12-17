@@ -42,6 +42,7 @@ function install() {
         if ((args as { archived?: boolean } | null)?.archived === true && (cmd === "chat_list" || cmd === "chat_folders")) {
           return Promise.resolve({ chats: [], next: null, partial: false });
         }
+        if (cmd === "settings_get" || cmd === "settings_set") return Promise.resolve({ sidebarOpen: true }); // S22: the settings file, nothing saved
         if (cmd === "plugin:event|listen") {
           const a = args as { event: string; handler: number };
           listeners.push({ event: a.event, handler: a.handler });

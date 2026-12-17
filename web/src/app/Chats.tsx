@@ -2,6 +2,7 @@
 // Each pane is today's S4/S7 chat, unchanged, given an Api scoped to its chat: so every rule of S4/S7 runs in
 // one chat only, and a piece for another chat never reaches it. The list learns from the panes through hooks;
 // no hook reads which chat is open (only drawing and focus do), see "Screen state" in docs/stories/S8-saved-chats.md.
+import { SETTINGS_DEFAULT, type Settings } from "./settings.ts";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ChatPane, type Phase } from "./ChatPane.tsx";
@@ -192,7 +193,7 @@ function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, o
 const nowSec = () => Math.floor(Date.now() / 1000);
 
 /** `maxPanes`: the cap (tests use a smaller one) */
-export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: Api; maxPanes?: number; allowClaude?: boolean }) {
+export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings = SETTINGS_DEFAULT }: { api: Api; maxPanes?: number; allowClaude?: boolean; settings?: Settings }) {
   const [rows, setRows] = useState<ChatRow[]>([]);
   /** Latest Claude availability for the window so opening the model menu never waits on "Checking Claude…" */
   const [claudeStatus, setClaudeStatusState] = useState<ClaudeStatus | null>(null);
@@ -249,7 +250,14 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
   const [seen, setSeen] = useState<Record<string, number>>({});
   const narrowQuery = typeof window.matchMedia === "function" ? window.matchMedia(NARROW) : null;
   const [narrow, setNarrow] = useState(() => narrowQuery?.matches ?? false);
-  const [listShown, setListShown] = useState(() => !(narrowQuery?.matches ?? false));
+  const [listShown, setListShown] = useState(() => !(narrowQuery?.matches ?? false) && settings.sidebarOpen);
+  /** The list beside the chat (wide windows) as the user left it: kept in Rust's settings file, so it stays across runs */
+  const listPref = useRef(settings.sidebarOpen);
+  const remember = (open: boolean) => {
+    if (narrowRef.current) return; // the drawer is not the wide list: it neither writes nor changes the wide choice
+    listPref.current = open;
+    api.invoke("settings_set", { patch: { sidebarOpen: open } }).catch(() => {});
+  };
   const seq = useRef(0);
   const newCount = useRef(0);
   const panesRef = useRef(panes);
@@ -309,9 +317,12 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
   const hideList = () => {
     if (listRef.current?.contains(document.activeElement)) refocus.current = true; // focus elsewhere (the box) stays
     setListShown(false);
+    remember(false);
   };
   const hideRef = useRef(hideList);
   hideRef.current = hideList;
+  const rememberRef = useRef(remember);
+  rememberRef.current = remember;
   // S9 search (logic in search.ts; the field's place and look wait for the owner's mock)
   const [query, setQuery] = useState("");
   const queryRef = useRef(query);
@@ -658,7 +669,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
     if (!narrowQuery) return;
     const onChange = () => {
       setNarrow(narrowQuery.matches);
-      setListShown(!narrowQuery.matches);
+      setListShown(!narrowQuery.matches && listPref.current);
     };
     narrowQuery.addEventListener("change", onChange);
     return () => narrowQuery.removeEventListener("change", onChange);
@@ -684,7 +695,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
       } else if (mod && e.key === "\\") {
         e.preventDefault();
         if (shownRef.current) hideRef.current();
-        else setListShown(true);
+        else (setListShown(true), rememberRef.current(true));
       }
     };
     const onEsc = (e: KeyboardEvent) => {
@@ -919,7 +930,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false }: { api: A
   const toolbar = (
     <>
       {(!listShown || narrow) && (
-        <button type="button" ref={toggleRef} className="icon list-toggle" aria-label={listLabel} aria-expanded={listShown} onClick={() => setListShown((v) => !v)} title={T.list.toggleTitle}>
+        <button type="button" ref={toggleRef} className="icon list-toggle" aria-label={listLabel} aria-expanded={listShown} onClick={() => (setListShown((v) => !v), remember(!listShown))} title={T.list.toggleTitle}>
           {PANEL_ICON}
           {anyMark && <span className="dot" aria-hidden="true" />}
         </button>

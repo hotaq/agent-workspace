@@ -4,6 +4,7 @@ pub mod engine;
 pub mod memory;
 pub mod notes;
 pub mod runtime;
+pub mod settings;
 pub mod store;
 pub mod vault;
 pub mod workspace;
@@ -91,6 +92,8 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             notes::note_search,
             notes::note_backlinks,
             notes::note_share,
+            settings::settings_get,
+            settings::settings_set,
             notes::access_get,
             notes::access_set,
             notes::access_preview
@@ -115,6 +118,7 @@ pub fn app<R: Runtime>(builder: tauri::Builder<R>, codex: &str) -> tauri::Builde
         }
         app.manage(std::sync::Arc::new(chats));
         app.manage(notes);
+        app.manage(std::sync::Arc::new(settings::Settings::at(&data)));
         Ok(())
     })
 }

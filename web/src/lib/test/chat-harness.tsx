@@ -93,12 +93,12 @@ export function fakeHub() {
 export type Hub = ReturnType<typeof fakeHub>;
 
 export const roots: { root: Root; host: HTMLElement }[] = [];
-export async function mountShell(hub: Hub, maxPanes = MAX_PANES, allowClaude = false) {
+export async function mountShell(hub: Hub, maxPanes = MAX_PANES, allowClaude = false, settings?: { sidebarOpen: boolean }) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   roots.push({ root, host });
-  await act(async () => root.render(<App api={hub.api} maxPanes={maxPanes} allowClaude={allowClaude} />));
+  await act(async () => root.render(<App api={hub.api} maxPanes={maxPanes} allowClaude={allowClaude} settings={settings} />));
   return host;
 }
 export const at = (x: number, h = 12) => Math.floor(new Date(2026, 11, 3, h, 0).getTime() / 1000) - x * 86_400; // x days before 3 Dec 2026
@@ -160,13 +160,27 @@ export async function send(box: HTMLTextAreaElement, text: string) {
 let narrowNow = false;
 /** The window is ≤ 560 px wide (the drawer) from now on */
 export const setNarrow = (on: boolean) => void (narrowNow = on);
+const mediaListeners = new Set<() => void>();
+/** The window is resized across 560 px while it is open: the media query fires `change` */
+export const resizeTo = async (narrow: boolean) => {
+  narrowNow = narrow;
+  await act(async () => mediaListeners.forEach((h) => h()));
+};
 
 /** Fake time (3 Dec 2026 15:00), a wide window, and every window unmounted after each test: call once per test file */
 export function useHarness() {
 beforeEach(() => {
   vi.useFakeTimers({ now: new Date(2026, 11, 3, 15, 0) });
   narrowNow = false;
-  window.matchMedia = ((q: string) => ({ matches: narrowNow && q.includes("560"), media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+  mediaListeners.clear();
+  window.matchMedia = ((q: string) => ({
+    get matches() {
+      return narrowNow && q.includes("560");
+    },
+    media: q,
+    addEventListener: (_: string, h: () => void) => void mediaListeners.add(h),
+    removeEventListener: (_: string, h: () => void) => void mediaListeners.delete(h),
+  })) as unknown as typeof window.matchMedia;
 });
 afterEach(async () => {
   for (const { root, host } of roots.splice(0)) {

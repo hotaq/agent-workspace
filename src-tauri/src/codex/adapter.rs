@@ -122,7 +122,7 @@ impl Session for Conversation {
                     report(Event::FileChange { id: id.to_owned(), changes: changes_of(&item["changes"]) });
                 }
                 if msg["method"] == "item/completed" && item["type"] == "contextCompaction" {
-                    report(Event::Compacted);
+                    report(Event::Compacted { pre: None });
                 }
                 if let Some(activity) = Activity::read(msg) {
                     report(Event::Activity(activity));
@@ -141,7 +141,7 @@ impl Session for Conversation {
     fn compact_dyn(&self, turn: &TurnGuard, on_event: &mut dyn FnMut(Event)) -> Result<(), CodexError> {
         Conversation::compact(self, turn, |msg| {
             if msg["method"] == "item/completed" && msg["params"]["item"]["type"] == "contextCompaction" {
-                on_event(Event::Compacted);
+                on_event(Event::Compacted { pre: None });
             }
             if let Some(usage) = ContextUse::read(msg) {
                 on_event(Event::Usage(usage));

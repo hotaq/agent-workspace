@@ -637,7 +637,7 @@ impl Chats {
             return conv.run_dyn(turn, text, &mut |event| match event {
                 Event::Text(piece) => on_piece(piece),
                 Event::Usage(c) => on_context(c),
-                Event::Compacted => on_compacted(),
+                Event::Compacted { .. } => on_compacted(),
                 Event::Request { responder, .. } => responder.answer(approval::Answer::No),
                 Event::Activity(_) | Event::FileChange { .. } => {}
             });
@@ -657,7 +657,7 @@ impl Chats {
             }
             Event::Activity(activity) => (on_activity.borrow_mut())(activity),
             Event::Usage(c) => on_context(c), // S13: now, with this turn's number, not when the turn is over
-            Event::Compacted => on_compacted(), // S19: live only, nothing kept
+            Event::Compacted { .. } => on_compacted(), // S19: live only, nothing kept
             Event::Request { request, responder, this_turn } => {
                 if !this_turn || conv.turns().phase() == codex::Phase::Stopping {
                     return responder.answer(approval::Answer::No); // a request of another turn (one that ended), or after a Stop
@@ -694,7 +694,7 @@ impl Chats {
         }
         self.conversation(entry, since)?.compact_dyn(&turn, &mut |event| match event {
             Event::Usage(c) => on_context(c),
-            Event::Compacted => on_compacted(),
+            Event::Compacted { .. } => on_compacted(),
             _ => {}
         })
     }

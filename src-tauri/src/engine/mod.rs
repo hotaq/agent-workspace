@@ -95,8 +95,9 @@ pub enum Event<'a> {
     Text(&'a Piece),
     /// The context the turn used so far (S13)
     Usage(ContextUse),
-    /// Codex finished compacting this chat's context (S19), automatically or on request
-    Compacted,
+    /// The engine finished compacting this chat's context (S19), automatically or on request. `pre` is the context it had
+    /// before, when the engine says (Claude: `pre_tokens`); there is no size after, Claude's `post_tokens` is not the new use (S25 F5)
+    Compacted { pre: Option<u64> },
     /// What a folder chat's turn did (S10), as plain text
     Activity(Activity),
     /// The file changes of an item of the turn, by its id: an approval of a patch shows the real diff of its item

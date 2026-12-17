@@ -154,7 +154,7 @@ The Tab-while-compacting and Stop-while-compacting cases are fake CLI and e2e on
 - [x] Probe script written and run once (F5)
 - [x] D1 to D4 decided
 - [ ] UX/UI: divider numbers and every new string
-- [ ] PR 1, PR 1b, PR 2, PR 3, PR C
+- [ ] PR 1 (decoder, in review), PR 1b, PR 2, PR 3, PR C
 - [ ] Reviews: Tester (each PR), Security (PR 1, 2), UX/UI (copy and look: PR 3)
 
 ## Reviews
@@ -172,3 +172,4 @@ The Tab-while-compacting and Stop-while-compacting cases are fake CLI and e2e on
 - 2026-12-17: created (draft). Facts and proposal only; **0 real Claude calls**, nothing under the CLI's config folder touched. Probe script written, not run, waiting for D4.
 - 2026-12-17: decisions: D1 (Lead) refuse `/compact <text>` in v1; D2 (Lead) ring is part of S25 as its own PR; D3 (Lead) divider live only; D4 (owner): "ยกเว้นเป็น 5 ครั้ง", so S25 may make 5 real calls (2 probe, 3 real-app run), for S25 only, not a new cap.
 - 2026-12-17: probe run once on the pinned CLI 2.1.309 (**2 real calls**, haiku, low, `model_calls=2`, exit 0; the Lead approved the run). Result in F5: `/compact` runs and a `result` closes it; `compact_boundary` `manual`, `pre_tokens 2800`, `post_tokens 521`; `post_tokens` is not the new size (`get_context_usage` says 3150), so the ring uses `get_context_usage`; the compaction turn carries two `user` records and a second `init`, which Thoth's decoder refuses today (PR 1 must accept them only inside Rust's own compaction). Not seen: `isCompactSummary` (no persistence in the probe), left to the real-app run. Story updated: PR 1b added, ring source, decoder rule, divider numbers open for UX/UI.
+- 2026-12-17: PR 1 (Rust decoder), **0 real Claude calls**. `compact_boundary` becomes `Event::Compacted { pre }` (`pre_tokens` only; `post_tokens` is never read). The two `user` records (`isSynthetic`, then `isReplay`) and the second `init` are taken only in a compaction Rust asked for (`compaction_asked`, used up by the next turn), in the probe's order, same session, text only; any other `user` record stays `Unsafe`. Fake CLI follows the F5 order; fixtures for both sides. Not known: the CLI's failure texts (fact 7), so `compact_empty` ("No messages to compact") cannot be told apart yet and PR 3 falls back to `compact_failed`. An auto compaction inside a turn emits the divider event, but its `user` records stay refused (unverified, left to PR C).

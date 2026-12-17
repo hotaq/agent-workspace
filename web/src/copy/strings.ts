@@ -374,9 +374,17 @@ export const T = {
     /** Characters the screen would not show (controls, bidi, zero-width, tag characters) are shown as ⟨U+XXXX⟩ */
     hidden: (n: number) => `This text has ${n} hidden character${n === 1 ? "" : "s"}, shown as ⟨U+…⟩.`,
     cutBytes: (size: string, by = "Claude will write") => `… ${size} more not shown. ${by} this part too. Decline if you need to see it first.`,
+    /** Direction A (approval-card-compact): "Edit AGENTS.md" then a muted "in s21-claude"; +N −M on the right */
+    edit: "Edit",
+    in: (folder: string) => `in ${folder}`,
+    stat: (add: number, del: number) => `${add} line${add === 1 ? "" : "s"} added, ${del} removed`,
+    showMore: (n: number) => `Show ${n} more line${n === 1 ? "" : "s"}`,
+    showLess: "Show fewer lines",
+    everyPlace: "Replaces every place the old text appears.",
+    empty: "Empty",
     noteAlways: {
-      agents: (name: string) => `Esc declines. Claude asks about ${name} every time: other agents read this file as instructions.`,
-      runs: (name: string) => `Esc declines. Claude asks about ${name} every time: other tools read or run this file on their own.`,
+      agents: (name: string) => `Asks every time: other agents read ${name} as instructions.`,
+      runs: (name: string) => `Asks every time: other tools read or run ${name} on their own.`,
     },
     useFiles: (n: number, folder: string) => `Use ${n} files outside ${folder}`,
     tool: "Use a tool on an MCP server",
@@ -389,7 +397,7 @@ export const T = {
     decline: "Decline",
     once: "Allow once",
     chat: "Allow for this chat",
-    note: (scope: string) => `Esc declines. “For this chat” allows only ${scope}, until you close the chat.`,
+    note: (scope: string) => `“For this chat” allows only ${scope}, until you close the chat.`,
     scope: { file: "this same file", files: "these same files", tool: "this same tool with these arguments" },
     more: (n: number) => `${n} more waiting`,
     status: "Needs you",

@@ -31,6 +31,15 @@ pub enum EngineId {
 }
 
 impl EngineId {
+    /// What a message sent in a running turn does in this engine, the one place that says it (S24). Claude's pinned CLI
+    /// runs it as its own turn after the answer (a text-only turn has no point to fold it in), so it can only queue.
+    pub const fn steer(self) -> Steer {
+        match self {
+            Self::Codex => Steer::Midturn,
+            Self::Claude => Steer::Queue,
+        }
+    }
+
     /// The name the chat index writes
     pub fn as_str(self) -> &'static str {
         match self {
@@ -49,7 +58,8 @@ impl EngineId {
 }
 
 /// What a message that arrives in a running turn does
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Steer {
     /// It joins the running turn
     Midturn,

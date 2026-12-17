@@ -11,6 +11,8 @@
 //!   If Codex had stopped, it is started again and the chat resumed first (Codex still remembers it).
 //! - `chat_steer { chat, text, turn }`: adds text to that turn while it runs (Codex `turn/steer`); resolves `{ turn, after }`
 //!   once Codex shows it ([`Steered`]); kinds `not_running` (no turn, or it ended first) and `stopping`; emits nothing
+//! - `chat_capabilities`: what a message sent in a running turn does, per engine → `{ codex, claude }`, each `midturn`,
+//!   `queue` or `unavailable` (S24)
 //! - `chat_stop { chat, turn? }`: ends that chat's turn `turn` (the number the screen means; none: whichever runs). Its
 //!   `chat_send` fails with kind `stopped`, or `not_sent` when nothing had gone to Codex yet (also when the Stop came in
 //!   before the send: the turn is reserved by number, so the order the two commands run in does not matter). The chat
@@ -51,7 +53,7 @@ use crate::codex::{self, ChatInfo, ClaimError, CodexError, ContextUse, Conversat
 use crate::memory::{Memory, Note, Scope};
 use crate::codex::models::{self, InUse, ModelInfo, Pick};
 use crate::engine::approval::{self, Change};
-use crate::engine::{Engine, EngineId, Event, Session};
+use crate::engine::{Engine, EngineId, Event, Session, Steer};
 use crate::workspace::{Activity, Workspace};
 use serde::Serialize;
 use serde_json::{Value, json};

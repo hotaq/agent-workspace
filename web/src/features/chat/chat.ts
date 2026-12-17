@@ -194,6 +194,14 @@ export type ChatRow = { chat: string; title: string; createdAt: number; updatedA
 export type HistoryTurn = { status: string; items: ({ kind: "user" | "steer" | "answer"; text: string } | { kind: "step"; text: string; step: Omit<ActivityPayload, "chat" | "turn"> })[] };
 /** `folder`: a folder chat's folder (S10); `engine` and `model`: a saved Claude chat's */
 export type Opened = { chat: string; loaded: boolean; turns: HistoryTurn[]; lastTurn: number; folder?: string; engine?: "codex" | "claude"; model?: string; earlier?: { engine: "codex" | "claude"; turns: HistoryTurn[] }[] };
+/** S24 `chat_capabilities`: what a message sent in a running turn does. `midturn`: it joins the answer (Enter) and can also queue (Tab);
+ *  `queue`: it waits and goes as the next turn (Tab only); `unavailable`: neither */
+export type SteerMode = "midturn" | "queue" | "unavailable";
+export type SteerModes = { codex: SteerMode; claude: SteerMode };
+/** Until Rust has answered: what the app did before S24 (Codex steers, Claude does neither), so nothing unsupported shows */
+export const STEER_DEFAULT: SteerModes = { codex: "midturn", claude: "unavailable" };
+const isMode = (m: unknown): m is SteerMode => m === "midturn" || m === "queue" || m === "unavailable";
+export const steerModes = (m: Partial<Record<keyof SteerModes, unknown>> | null | undefined): SteerModes | null => (m && isMode(m.codex) && isMode(m.claude) ? { codex: m.codex, claude: m.claude } : null);
 /** S18 L4 `chat_engine_options`: may the chat move to Claude now, and if not why (`note`: the title of the note) */
 export type SwitchOptions = { claude: boolean; why?: string; note?: string; busy: boolean };
 /** S18 L4 `chat_engine_switch` */

@@ -3324,6 +3324,18 @@ fn claude_app(tag: &str) -> (TestApp, Arc<SpawnLog>, PathBuf) {
 }
 
 #[test]
+fn a_claude_chat_can_queue_but_not_steer_and_the_screen_is_told_so() {
+    let (t, log, _ctl) = claude_app("queue-only");
+    // S24: the CLI runs a message sent in a text-only turn as its own turn after the answer, so Claude only queues
+    assert_eq!(t.call("chat_capabilities", json!({})).unwrap(), json!({ "codex": "midturn", "claude": "queue" }));
+    // `queue` is not `midturn`: chat_steer still refuses a Claude chat, before anything reaches the CLI
+    let chat = t.call("chat_new", json!({ "engine": "claude", "model": "claude-haiku-5-5" })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let spawned = log.count();
+    assert_eq!(t.call("chat_steer", json!({ "chat": chat, "text": "x", "turn": 1 })).unwrap_err()["kind"], "claude_unsupported");
+    assert_eq!(log.count(), spawned);
+}
+
+#[test]
 fn the_commands_route_a_claude_chat_to_its_own_pick_and_list() {
     let (t, log, ctl) = claude_app("routing");
     // the list is fixed and needs no chat, no sign-in and no process

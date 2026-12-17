@@ -126,7 +126,8 @@ describe("start", () => {
   test("starting: listens for pieces first, then chat_start; you can type while it starts", async () => {
     await mount();
     expect(tauri.listened).toEqual([PIECE, "chat://activity", "chat://approval", "chat://approval-closed", "chat://folder-restarted", "chat://suggestion", "chat://context", "chat://compacted"]);
-    expect(tauri.calls).toEqual([["chat_start", undefined]]);
+    expect(tauri.calls.filter(([c]) => c !== "chat_capabilities")).toEqual([["chat_start", undefined]]);
+    expect(tauri.count("chat_capabilities")).toBe(1); // S24: once per pane, asks Rust what a message sent in a running turn does
     expect(status()).toBe(`Codex · ${T.status.starting}`);
     expect($("main h2")!.textContent).toBe(T.startingTitle);
     expect(box().disabled).toBe(false);
@@ -1120,7 +1121,7 @@ describe("S5 polish (docs/stories/S5-polish.md, items from design/S5-polish/audi
         expect(buttons[0].querySelector("svg")!.getAttribute("aria-hidden")).toBe("true");
       }
       expect($(".reply-copy")).toBeNull();
-      expect(tauri.calls.filter(([c]) => !["chat_start", "chat_send"].includes(c))).toEqual([]); // no Tauri command
+      expect(tauri.calls.filter(([c]) => !["chat_start", "chat_send", "chat_capabilities"].includes(c))).toEqual([]); // no Tauri command
     });
 
     test("after a copy from the menu ⋯ shows ✓ and a Copied tip for 1.5 s, said by the status line; a refused copy says so", async () => {
@@ -1324,6 +1325,19 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     expect($(".hint .key")!.textContent).toBe("Tab");
     await type("   ");
     expect($(".btn.stop:not(.soft)")).not.toBeNull(); // only spaces is an empty box: the plain Stop, no steer
+  });
+
+  test("S24: Codex follows what Rust says: `queue` means Tab queues and Enter adds nothing", async () => {
+    await ready();
+    await tauri.resolve("chat_capabilities", { codex: "queue", claude: "queue" });
+    await sendText("q");
+    await tauri.piece("m1", "Part one.");
+    await type("go on");
+    await key(box(), { key: "Enter" });
+    expect(tauri.count("chat_steer")).toBe(0);
+    expect($(".steer-btn")).toBeNull();
+    expect((await key(box(), { key: "Tab" })).defaultPrevented).toBe(true);
+    expect($(".q-act")).toBeNull();
   });
 
   test("Enter steers: chat_steer, box cleared, the block sits where the answer was; the answer goes on below it", async () => {
@@ -2178,6 +2192,87 @@ describe("Claude text chat", () => {
     await tauri.reject("chat_send", "stopped");
     expect(answers()).toHaveLength(2);
     expect(answers()[1]).toContain("Claude: Partial");
+  });
+
+  describe("S24: Tab queues while Claude answers; Enter does not add (Rust says `queue`)", () => {
+    const strip = () => $(".queued");
+    async function claudeWorking(modes: unknown = { codex: "midturn", claude: "queue" }) {
+      await ready(true);
+      if (modes !== null) await tauri.resolve("chat_capabilities", modes);
+      await choose();
+      await tauri.resolve("chat_new_claude", { chat: "claude-1" });
+      await sendText("First");
+      await tauri.piece("one", "Part one.");
+    }
+
+    test("the hint names only the keys that work: a bare Esc / Tab line, and Tab alone once the box has text", async () => {
+      await claudeWorking();
+      expect($(".hint")!.className).toBe("hint sr");
+      expect($(".hint")!.textContent).toBe(T.hint.workingQueue.join(""));
+      expect($(".hint")!.textContent).not.toContain("Enter");
+      await type("next");
+      expect($(".hint")!.className).toBe("hint");
+      expect($(".hint")!.textContent).toBe(T.hint.queue.join(""));
+      expect($(".hint .key")!.textContent).toBe("Tab");
+      expect($(".steer-btn")).toBeNull(); // no steer button: it queues, it cannot add
+      expect($("button.stop")!.className).toBe("btn stop");
+    });
+
+    test("Tab queues into the strip (edit and remove, no send now); Enter does nothing and the text stays", async () => {
+      await claudeWorking();
+      await type("next question");
+      expect((await key(box(), { key: "Tab" })).defaultPrevented).toBe(true);
+      expect(box().value).toBe("");
+      expect(strip()!.getAttribute("aria-label")).toBe(T.queue.group);
+      expect($(".q-edit")!.textContent).toBe(`${T.queue.label}next question`);
+      expect([...strip()!.querySelectorAll("button")].map((b) => b.className)).toEqual(["q-edit", "q-x"]);
+      expect(status()).toBe(`Claude · ${T.status.working} · ${T.queuedSaid}`);
+      await type("more");
+      await key(box(), { key: "Enter" });
+      expect(tauri.count("chat_steer")).toBe(0);
+      expect(box().value).toBe("more");
+      await key(box(), { key: "Tab" });
+      expect($(".q-edit")!.textContent).toBe(`${T.queue.label}next question\nmore`);
+      await click($(".q-x"));
+      expect(strip()).toBeNull();
+      expect(tauri.count("chat_send")).toBe(1);
+    });
+
+    test("when the answer is done the queued message is sent by itself as the next turn", async () => {
+      await claudeWorking();
+      await type("next question");
+      await key(box(), { key: "Tab" });
+      await tauri.resolve("chat_send", "Part one.");
+      expect(tauri.calls.filter(([c]) => c === "chat_send").map(([, a]) => a)).toEqual([{ text: "First" }, { text: "next question" }]);
+      expect(strip()).toBeNull();
+      expect(status()).toBe(`Claude · ${T.status.working}`);
+      await tauri.resolve("chat_send", "Answer two.");
+      expect(tauri.count("chat_send")).toBe(2);
+    });
+
+    test.each(["stopped", "timeout", "claude_answer_failed"])("%s: the queued message is not sent; it goes back in the box before what you typed", async (kind) => {
+      await claudeWorking();
+      await type("queued text");
+      await key(box(), { key: "Tab" });
+      await type("typed after");
+      await tauri.reject("chat_send", kind);
+      expect(tauri.count("chat_send")).toBe(1);
+      expect(strip()).toBeNull();
+      expect(box().value).toBe("queued text\n\ntyped after");
+    });
+
+    test("until Rust has answered (or if it fails) Claude does neither: Tab moves focus, Enter does nothing", async () => {
+      await claudeWorking(null);
+      await type("next");
+      expect((await key(box(), { key: "Tab" })).defaultPrevented).toBe(false);
+      await key(box(), { key: "Enter" });
+      expect(strip()).toBeNull();
+      expect(tauri.count("chat_steer")).toBe(0);
+      expect(box().value).toBe("next");
+      expect($(".hint")!.textContent).toBe(T.hint.working[0]); // only what is certain
+      await tauri.reject("chat_capabilities", "internal");
+      expect((await key(box(), { key: "Tab" })).defaultPrevented).toBe(false);
+    });
   });
 
   describe("S18 L4: a Codex chat with talk in it moves to Claude from the menu", () => {

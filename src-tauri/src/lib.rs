@@ -65,6 +65,7 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             chat::chat_send,
             chat::chat_compact,
             chat::chat_steer,
+            chat::chat_capabilities,
             chat::chat_stop,
             chat::chat_release,
             chat::chat_close,

@@ -4,7 +4,7 @@
 import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { T } from "../copy/strings.ts";
 import { DRAG, NO_DRAG } from "./titlebar.ts";
-import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, type SwitchOptions, type Switched, type Handoff, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, COMPACTED, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
+import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, type SwitchOptions, type Switched, type Handoff, type SteerModes, STEER_DEFAULT, steerModes, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, COMPACTED, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
 import { ClaudeEmpty, ClosedCard, SignInCard, type SignInPhase } from "../features/claude/ClaudeLook.tsx";
 import { Mark } from "../ui/Brand.tsx";
 import { EngineIcon, ErrGlyph } from "../ui/icons.tsx";
@@ -192,6 +192,17 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   /** S18 L4: what Rust says about moving this Codex chat to Claude, and why a move failed (shown under the turns) */
   const [switchInfo, setSwitchInfo] = useState<SwitchOptions | null>(null);
   const [switchError, setSwitchError] = useState<string | null>(null);
+  /** S24: what Rust says a message sent while a turn runs does, per engine; a chat reads its own engine's (never "is it Claude") */
+  const [steerOf, setSteerOf] = useState<SteerModes>(STEER_DEFAULT);
+  useEffect(() => {
+    let off = false;
+    api.invoke<SteerModes>("chat_capabilities").then((m) => { const ok = steerModes(m); if (!off && ok) setSteerOf(ok); }, () => {});
+    return () => { off = true; };
+  }, [api]);
+  const steerMode = steerOf[claude ? "claude" : "codex"];
+  const canQueue = steerMode !== "unavailable";
+  const canSteer = steerMode === "midturn";
+  const STOP_ONLY = [T.hint.working[0], ""]; // until Rust has said what this engine can do: only Esc is promised
   /** A move to Claude picked while Codex answers: it runs when the reply ends */
   const switchWait = useRef<{ id: string; name: string } | null>(null);
   const [signIn, setSignInPhase] = useState<SignInPhase | null>(null);
@@ -1429,9 +1440,9 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     if (slashStop(false)) return;
     if (!tooLong && steer(text)) clearBox();
   };
-  /** Tab while Codex answers and the box has text: the text joins the one queued message on a new line */
+  /** Tab while an answer runs (Codex, and Claude when Rust says it can queue) and the box has text: the text joins the one queued message on a new line */
   const queueFromBox = () => {
-    if (claude || !working || halting || !hasText) return false;
+    if (!canQueue || !working || halting || !hasText) return false;
     if (onEnter(slash, null, slashWhere).kind !== "send") return true; // S19: a command is never queued as a message
     const q = joinBack(queueRef.current ?? "", text, "\n");
     if (byteLength(q) > MAX_TEXT_BYTES) return false;
@@ -1464,7 +1475,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     e.preventDefault();
     if (slashStop(true)) return;
     if (asking) replyFromBox();
-    else if (working) { if (!claude) steerFromBox(); }
+    else if (working) { if (canSteer) steerFromBox(); }
     else sendFromBox();
   };
   const editQueue = () => {
@@ -1502,7 +1513,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   /** Decline gets focus when a card comes, unless you are typing in the box */
   const focusCard = active && !(typeof document !== "undefined" && document.activeElement === box.current && hasText);
   const folderName = baseName(folder ?? "");
-  const steerHint = working && hasText && !tooLong && !asking; // S7 risk 2: the one key hint the gray theme shows
+  const steerHint = canQueue && working && hasText && !tooLong && !asking; // S7 risk 2: the one key hint the gray theme shows
   const asked = reading === null ? undefined : turns.find((t) => t.id === reading);
 
   return (
@@ -1571,7 +1582,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             <button className="q-edit" type="button" title={T.queue.editTitle} aria-label={T.queue.edit(queue)} onClick={editQueue}>
               <span className="q-label">{T.queue.label}</span>{queue}
             </button>
-            <button className="q-act" type="button" aria-label={queueAct} title={queueAct} disabled={!working || halting} onClick={steerQueue}>{STEER_ICON}</button>
+            {canSteer && <button className="q-act" type="button" aria-label={queueAct} title={queueAct} disabled={!working || halting} onClick={steerQueue}>{STEER_ICON}</button>}
             <button className="q-x" type="button" aria-label={T.queue.drop} onClick={dropQueue}>
               <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.8" /></svg>
             </button>
@@ -1610,14 +1621,14 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
           {halting ? (
             <>
               <button className={hasText ? "btn stop soft" : "btn stop"} type="button" aria-label={T.stopping} title={T.stopping} disabled>{STOP_ICON}</button>
-              {hasText && !claude && <button className="btn steer-btn" type="button" aria-label={T.stopping} title={T.stopping} disabled>{STEER_ICON}</button>}
+              {hasText && canSteer && <button className="btn steer-btn" type="button" aria-label={T.stopping} title={T.stopping} disabled>{STEER_ICON}</button>}
             </>
           ) : asking && hasText ? (
             <>
               <button className="btn stop soft" type="button" aria-label={T.stop} title={T.stop} onClick={stop}>{STOP_ICON}</button>
               <button className="btn send" type="button" aria-label={T.ask.sendDecline} title={T.ask.sendDecline} disabled={tooLong} onClick={replyFromBox}>{SEND_ICON}</button>
             </>
-          ) : working && hasText && !claude ? (
+          ) : working && hasText && canSteer ? (
             <>
               <button className="btn stop soft" type="button" aria-label={T.stop} title={T.stop} onClick={stop}>{STOP_ICON}</button>
               <button className="btn steer-btn" type="button" aria-label={STEER_LABEL} title={T.steerTitle} disabled={tooLong} onClick={steerFromBox}>{STEER_ICON}</button>
@@ -1628,13 +1639,13 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             <button className="btn send" type="button" aria-label={T.send} title={T.sendTitle} disabled={!canSend} onClick={sendFromBox}>{SEND_ICON}</button>
           )}
         </div>
-        <p className={tooLong || busy || notice || (steerHint && !claude) || halting ? "hint" : "hint sr"} id={`hint${uid}`} role={notice ? COMPACT_ROLE[notice] : undefined}>
+        <p className={tooLong || busy || notice || steerHint || halting ? "hint" : "hint sr"} id={`hint${uid}`} role={notice ? COMPACT_ROLE[notice] : undefined}>
           {tooLong ? T.hint.tooLong
             : halting ? (now - (stopAt ?? now) >= STOPPING_LONG_MS ? stoppingLongText(now - (stopAt ?? now)) : STOPPING_HINT)
             : busy ? T.hint.busy
             : notice ? NOTICE[notice]
-            : steerHint && !claude ? <>{T.hint.steer[0]}<span className="key">{T.hint.steer[1]}</span>{T.hint.steer[2]}</>
-            : working ? <>{T.hint.working[0]}<span>{T.hint.working[1]}</span></>
+            : steerHint ? <>{(canSteer ? T.hint.steer : T.hint.queue)[0]}<span className="key">{(canSteer ? T.hint.steer : T.hint.queue)[1]}</span>{(canSteer ? T.hint.steer : T.hint.queue)[2]}</>
+            : working ? <>{(canSteer ? T.hint.working : canQueue ? T.hint.workingQueue : STOP_ONLY)[0]}<span>{(canSteer ? T.hint.working : canQueue ? T.hint.workingQueue : STOP_ONLY)[1]}</span></>
             : <>{T.hint.ready[0]}<span>{T.hint.ready[1]}</span></>}
         </p>
       </footer>

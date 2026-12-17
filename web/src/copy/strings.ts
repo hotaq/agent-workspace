@@ -71,6 +71,9 @@ export const T = {
     steer: ["Enter adds to this reply · ", "Tab", " queues it for later"],
     /** the first part shows, the second is for screen readers only on a narrow window (app.css) */
     working: ["Esc to stop", " · Enter to add · Tab to queue"],
+    /** S24: a chat that can only queue (Claude): no Enter-to-add */
+    queue: ["", "Tab", " queues it for later"],
+    workingQueue: ["Esc to stop", " · Tab to queue"],
     ready: ["Enter to send", " · Shift+Enter for new line"],
     stopping: "Stopping… You can send when it’s done.",
     stoppingLong: (ms: number) => `Still waiting for Codex to stop · ${elapsed(ms)} · Your message is kept`,

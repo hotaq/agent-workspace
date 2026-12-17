@@ -245,9 +245,9 @@ export const T = {
     effortHint: {
       low: "Quickest answers, least thinking",
       medium: "Balanced speed and depth",
-      high: "Thinks harder, most work",
-      xhigh: "Thinks longer, long, hard tasks",
-      max: "Thinks most. Slowest, and uses most Claude limits",
+      high: "Thinks harder, for most work",
+      xhigh: "Thinks longer, for long, hard tasks",
+      max: "Thinks the most. Slowest, and uses the most of your Claude limits",
     } as Record<string, string>,
     /** S23: under the locked model rows of a Claude chat that has started (its Thinking level can still change) */
     stays: (model: string) => `This chat stays on ${model}. Start a new chat to use another.`,

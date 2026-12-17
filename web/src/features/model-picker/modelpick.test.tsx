@@ -791,9 +791,9 @@ describe("Claude's Thinking (S23)", () => {
     expect($$(".gate-tk").map((t) => t.getAttribute("title"))).toEqual([
       "Low: Quickest answers, least thinking",
       "Medium: Balanced speed and depth",
-      "High: Thinks harder, most work",
-      "Extra high: Thinks longer, long, hard tasks",
-      "Max: Thinks most. Slowest, and uses most Claude limits",
+      "High: Thinks harder, for most work",
+      "Extra high: Thinks longer, for long, hard tasks",
+      "Max: Thinks the most. Slowest, and uses the most of your Claude limits",
     ]);
     expect(slider()!.getAttribute("aria-valuetext")).toBe("Medium");
     slider()!.focus();

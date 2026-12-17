@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """S25 probe: what does a typed `/compact` user line do in stream-json mode?
 
-NOT RUN YET. Run only with the Engineering Lead's and the owner's permission, and only once: it makes
+Run once on 2026-12-17 (result: docs/stories/S25-claude-compact.md, F5). Run only with the Engineering Lead's and the owner's permission, and only once: it makes
 2 real model requests in ONE Claude process (haiku, low effort, $0.50 cap): one short turn (so there is
 something to compact) and the `/compact` line, which summarizes it. Same command line as the app's text
 chats (S15 and S24 probe pattern: empty temporary cwd, existing CLI login, no tools, no MCP, no persistence).

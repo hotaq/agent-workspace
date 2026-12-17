@@ -190,6 +190,17 @@ fn link_denies(profile: &mut String, real: &Path) -> io::Result<()> {
         let access = if found.secret.contains(target) { "file-read* file-write*" } else { "file-write*" };
         profile.push_str(&format!("(deny {access} (subpath {}))", quote(target)?));
     }
+    // A folder between the root and a target cannot be moved or removed: renaming `config` to `c2` would make the link
+    // `.env -> config/secret.env` point at nothing, and the file could be reached by its new path (Security L1 of #236)
+    let mut above = std::collections::BTreeSet::new();
+    for target in &found.write {
+        for dir in target.ancestors().skip(1).take_while(|dir| *dir != real && dir.starts_with(real)) {
+            above.insert(dir.to_path_buf());
+        }
+    }
+    for dir in &above {
+        profile.push_str(&format!("(deny file-write-unlink (literal {}))", quote(dir)?));
+    }
     Ok(())
 }
 
@@ -1281,6 +1292,42 @@ for name in sys.argv[1:]:
         assert!(!t.run(&cli, "w", &secret, &secret));
         assert!(t.run(&cli, "r", &ai, &ai));
         assert!(!t.run(&cli, "w", &ai, &ai));
+    }
+
+    #[test]
+    fn a_folder_above_the_target_of_a_link_cannot_be_renamed_or_removed_by_a_command() {
+        let t = Tree::new("c-link-parents");
+        let proj = t.p("home/proj");
+        for dir in ["config/deep", "docs", "free/inner"] {
+            fs::create_dir_all(proj.join(dir)).unwrap();
+        }
+        let (secret, ai, other) = (proj.join("config/deep/secret.env"), proj.join("docs/ai.md"), proj.join("docs/other.md"));
+        for file in [&secret, &ai, &other] {
+            fs::write(file, "x").unwrap();
+        }
+        std::os::unix::fs::symlink("config/deep/secret.env", proj.join(".env")).unwrap();
+        std::os::unix::fs::symlink("docs/ai.md", proj.join("AGENTS.md")).unwrap();
+        let profile = t.cmd_profile(&proj).unwrap();
+        let away = r#"mv "$1" "$1.x" && mv "$1.x" "$1""#;
+        // a folder on the way to a target is not renamed (the name would be free for the same file under a new path); the
+        // script puts the name back when it is allowed to run, so the tree is the same after each case
+        for dir in [proj.join("config"), proj.join("config/deep"), proj.join("docs")] {
+            t.refused(&profile, &proj, away, &dir);
+        }
+        // nor moved into another folder
+        t.refused(&profile, &proj, r#"d=$(dirname "$1"); mv "$1" "$d/free/m" && mv "$d/free/m" "$1""#, &proj.join("config"));
+        // the CLI's own process has the same wall (its profile is built by the same function)
+        let cli = t.profile(&proj).unwrap();
+        assert!(cli.contains(&format!("(deny file-write-unlink (literal {}))", quote(&proj.join("config")).unwrap())));
+        // neighbours stay free: other files in the same folders, other folders, and the root itself is not on the list
+        assert!(!profile.contains(&format!("(deny file-write-unlink (literal {}))", quote(&proj).unwrap())));
+        assert!(t.sh_ok(&profile, &proj, r#"echo x > "$1/new""#, &[&proj.join("config")]));
+        assert!(t.sh_ok(&profile, &proj, APPEND, &[&other]));
+        assert!(t.sh_ok(&profile, &proj, away, &[&proj.join("free")]));
+        assert!(t.sh_ok(&profile, &proj, away, &[&proj.join("free/inner")]));
+        // the links keep pointing at the same files
+        assert_eq!(fs::read_link(proj.join(".env")).unwrap(), Path::new("config/deep/secret.env"));
+        assert!(secret.exists() && ai.exists());
     }
 
     #[test]

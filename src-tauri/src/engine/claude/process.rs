@@ -607,13 +607,13 @@ impl Transport {
                 denied(reason)
             };
             let Ok(call) = mcp::parse_call(input) else {
-                return refuse("This request cannot be used.");
+                return refuse(mcp::DENY_REQUEST);
             };
             if judge.command_cwd(call.cwd.as_deref()).is_none() {
-                return refuse("This command's folder is outside the chat's folder.");
+                return refuse(mcp::DENY_FOLDER);
             }
             if !self.allows.add(&use_id, call) {
-                return refuse("Too many commands are waiting.");
+                return refuse(mcp::DENY_QUEUE);
             }
             return Ok(super::protocol::tool_allowed(id));
         }
@@ -682,7 +682,7 @@ impl Transport {
         };
         let refused = |why: &str| mcp_response(request_id, &mcp::call_refused(&id, why));
         if !run {
-            return refused("no command can run now");
+            return refused(mcp::NR_NOT_NOW);
         }
         let item = use_id.clone().unwrap_or_else(|| format!("mcp-{request_id}"));
         // a call that the judge never allowed is no row: it is Claude's own mistake, not a command of the chat
@@ -691,16 +691,16 @@ impl Transport {
         }
         let shown_cwd = call.cwd.clone().unwrap_or_default();
         let (Some(judge), Some(commands)) = (self.judge.clone(), self.commands.as_ref()) else {
-            return refused("no command can run now");
+            return refused(mcp::NR_NOT_NOW);
         };
         // the folder is judged again on disk, right before the spawn
         let Some(cwd) = judge.command_cwd(call.cwd.as_deref()) else {
             emit(mcp::declined(&item, &call.command, &shown_cwd, mcp::WHY));
-            return refused("the working folder is not inside the chat's folder");
+            return refused(mcp::NR_OUTSIDE);
         };
         if self.command_time >= commands.budget {
             emit(mcp::declined(&item, &call.command, &cwd.to_string_lossy(), mcp::WHY_TIME));
-            return refused("this turn has used its time for commands");
+            return refused(mcp::NR_TIME);
         }
         let began = Instant::now();
         let (text, is_error) = commands.run(&item, judge.folder(), &cwd, &call, commands.budget.saturating_sub(self.command_time), &self.stop, emit);

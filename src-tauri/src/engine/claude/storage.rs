@@ -346,12 +346,9 @@ fn parse_session_file(file: File, id: &str, full: bool) -> Result<SavedSession, 
                         };
                         let is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
                         let result = block.get("content").map_or_else(String::new, tool_result_text);
-                        if let Some(last) = turns.last_mut() {
-                            last.items.push(HistoryItem {
-                                kind: "step",
-                                text: String::new(),
-                                step: Some(super::mcp::saved(use_id, &command, &cwd, &result, is_error)),
-                            });
+                        // no row where there was none live (a Stop that came first, a call nothing allowed)
+                        if let (Some(last), Some(step)) = (turns.last_mut(), super::mcp::saved(use_id, &command, &cwd, &result, is_error)) {
+                            last.items.push(HistoryItem { kind: "step", text: String::new(), step: Some(step) });
                         }
                     }
                 }
@@ -416,7 +413,7 @@ fn parse_session_file(file: File, id: &str, full: bool) -> Result<SavedSession, 
                 for block in message.get("content").and_then(Value::as_array).into_iter().flatten() {
                     if block.get("type").and_then(Value::as_str) == Some("tool_use")
                         && block.get("name").and_then(Value::as_str) == Some(super::mcp::FULL_TOOL)
-                        && let (Some(id), Some(command)) = (block.get("id").and_then(Value::as_str), block["input"].get("command").and_then(Value::as_str))
+                        && let (Some(id), Some(command)) = (block.get("id").and_then(Value::as_str), block["input"].get("command").and_then(Value::as_str).filter(|c| !c.is_empty()))
                         && pending.len() < MAX_PENDING_COMMANDS
                     {
                         let cwd = block["input"].get("cwd").and_then(Value::as_str).unwrap_or_default();
@@ -994,7 +991,19 @@ mod tests {
             call(3, "node big.js", ""),
             result(3, r#","is_error":true"#, r#"[{"type":"text","text":"some\nstopped: timeout after 5 s"}]"#),
             call(4, "rm -rf x", ""),
-            result(4, r#","is_error":true"#, r#""not run: this command is not allowed""#),
+            result(4, r#","is_error":true"#, r#""This command's folder is outside the chat's folder.""#),
+            // no row on the screen: a Stop that came first, a call that nothing allowed, and a command with no text
+            call(7, "sleep 1", ""),
+            result(7, r#","is_error":true"#, r#""not run: stopped by the owner""#),
+            call(10, "ls", ""),
+            result(10, r#","is_error":true"#, r#""not run: no command can run now""#),
+            call(11, "", ""),
+            result(11, r#","is_error":true"#, r#""This request cannot be used.""#),
+            // a row with its own code, and a command that printed a refusal of its own and then ran (the last line tells)
+            call(8, "make", ""),
+            result(8, r#","is_error":true"#, r#""not run: this turn has used its time for commands""#),
+            call(12, "echo not run: x; false", ""),
+            result(12, r#","is_error":true"#, r#""not run: x\nexit 1""#),
             call(5, "sleep 120", ""),
             result(5, r#","is_error":true"#, r#""The user doesn't want to proceed with this tool use. The tool use was rejected.""#),
             r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#.to_owned(),
@@ -1012,17 +1021,19 @@ mod tests {
         assert_eq!(saved.turns.len(), 2);
         let rows: Vec<_> = saved.turns[0].items.iter().filter_map(|i| i.step.as_ref()).collect();
         assert_eq!(saved.turns[0].items[0].kind, "user");
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 7);
         let d = |n: usize, key: &str| rows[n].detail[key].clone();
         assert!(rows.iter().all(|r| r.kind == "command" && r.phase == "completed"));
-        assert_eq!(rows.iter().map(|r| r.item.as_str()).collect::<Vec<_>>(), ["tu1", "tu2", "tu3", "tu4", "tu5"]);
+        assert_eq!(rows.iter().map(|r| r.item.as_str()).collect::<Vec<_>>(), ["tu1", "tu2", "tu3", "tu4", "tu8", "tu12", "tu5"]);
         assert_eq!((d(0, "command"), d(0, "output"), d(0, "exitCode")), ("ls".into(), "a.txt\nb.txt".into(), 0.into()));
         assert_eq!(rows[0].status.as_deref(), Some("completed"));
         assert_eq!((d(1, "command"), d(1, "cwd"), d(1, "output"), d(1, "exitCode")), ("curl x".into(), "sub".into(), "curl: (6) no host".into(), 6.into()));
         assert_eq!(rows[1].status.as_deref(), Some("completed"));
         assert_eq!((rows[2].status.as_deref(), d(2, "output"), d(2, "exitCode")), (Some("failed"), "some".into(), serde_json::Value::Null));
         assert_eq!((rows[3].status.as_deref(), d(3, "why"), d(3, "command")), (Some("declined"), "command".into(), "rm -rf x".into()));
-        assert_eq!((rows[4].status.as_deref(), d(4, "output"), d(4, "exitCode")), (Some("failed"), "".into(), serde_json::Value::Null));
+        assert_eq!((rows[4].status.as_deref(), d(4, "why")), (Some("declined"), "command_time".into()));
+        assert_eq!((rows[5].status.as_deref(), d(5, "output"), d(5, "exitCode")), (Some("completed"), "not run: x".into(), 1.into()));
+        assert_eq!((rows[6].status.as_deref(), d(6, "output"), d(6, "exitCode")), (Some("failed"), "".into(), serde_json::Value::Null));
         // the answers and the status are as before: the stopped turn has none, the next one does
         assert_eq!(saved.turns[0].status, "interrupted");
         assert!(saved.turns[0].items.iter().all(|i| i.kind != "answer"));

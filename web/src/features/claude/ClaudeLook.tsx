@@ -43,11 +43,12 @@ export const SignInCard = ({ phase, onSignIn, onCancel }: { phase: SignInPhase; 
   );
 };
 
-/** An empty Claude chat's words, inside `.col.blank`: text only, saved on this Mac */
-export const ClaudeEmpty = ({ folder = null }: { folder?: string | null }) => (
+/** An empty Claude chat's words, inside `.col.blank`: text only, saved on this Mac. `commands`: this build lets Claude run
+ *  commands in a folder chat (S21), which changes what the folder line says */
+export const ClaudeEmpty = ({ folder = null, commands = false }: { folder?: string | null; commands?: boolean }) => (
   <>
     <h2>{T.claude.emptyTitle}</h2>
-    <p>{folder === null ? T.claude.emptyTextOnly : T.folder.emptyFolderClaude(folder)}</p>
+    <p>{folder === null ? T.claude.emptyTextOnly : commands ? T.folder.emptyFolderClaudeCommands(folder) : T.folder.emptyFolderClaude(folder)}</p>
     <p>{T.emptySaved}</p>
   </>
 );

@@ -77,6 +77,16 @@ describe("steps (folder.ts)", () => {
     const refused = addActivity([], cmd("completed", why, "declined"));
     expect(step(refused)).toMatchObject({ kind: "blocked", state: "declined", why: "command", command: "ls /etc" });
     expect(T.step.blockedWhy.command).toBe("This command wasn’t run. Commands run only in this chat’s folder, with no network.");
+    // the turn's time, the disk and a command that could not start each have their own words (UX/UI, S21 PR 5/7)
+    const words = {
+      command_time: "This command wasn’t run. This turn has used its 30 minutes for commands. Send a new message to run more.",
+      command_disk: "This command wasn’t run. The Mac has less than 2 GB of free disk space.",
+      command_failed: "This command wasn’t run. Thoth couldn’t start it safely.",
+    };
+    for (const [code, text] of Object.entries(words)) {
+      expect(step(addActivity([], cmd("completed", { ...why, why: code }, "declined"))).why).toBe(code);
+      expect(T.step.blockedWhy[code]).toBe(text);
+    }
     // Codex's declined command carries no why: its body is as it was
     expect(step(addActivity([], cmd("completed", { command: "rm x", exitCode: null, output: "" }, "declined"))).why).toBeUndefined();
     // a why is read only on a declined command

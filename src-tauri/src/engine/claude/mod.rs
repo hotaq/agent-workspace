@@ -313,6 +313,11 @@ struct Live {
 /// with the mode off, as the chats of this build do, so they do not depend on how the tests were built.
 const COMMANDS_BY_DEFAULT: bool = cfg!(all(feature = "s21-commands", not(test)));
 
+/// What the screen asks to pick its words (S21 copy A): the one answer the engine itself starts its chats with
+pub(crate) fn commands_by_default() -> bool {
+    COMMANDS_BY_DEFAULT
+}
+
 pub(crate) struct ClaudeSession {
     data: PathBuf,
     account: String,
@@ -2006,6 +2011,8 @@ mod tests {
         assert!(!features.lines().any(|l| l.trim_start().starts_with("default")), "{features}");
         // and the unit tests never start a chat with the mode on, whatever feature they were built with
         assert!(!COMMANDS_BY_DEFAULT);
+        // the screen asks the same question through one Tauri command and gets the same answer
+        assert_eq!(crate::chat::claude_commands(), COMMANDS_BY_DEFAULT);
     }
 
     #[test]
@@ -2443,6 +2450,29 @@ mod tests {
         commands_done(&engine, &session, &folder);
     }
 
+    /// Tester's survivor Q8 on #232: the pieces of output that go to the screen stop at `MAX_STREAMED`; the end of the row
+    /// still brings the output (cut), and Claude gets it too
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_pieces_of_a_long_output_stop_at_the_cap_and_the_end_of_the_row_has_the_cut_output() {
+        let command = "head -c 2000000 /dev/zero | tr '\\0' 'a'";
+        let (engine, folder, log) = commands_engine(|_| json!([ask_run(json!({"command": command}), "tu-1"), call_run(1, json!({"command": command}), "tu-1")]));
+        let session = commands_session(&engine, &folder, true);
+        let (result, rows) = ask_rows(&session, "hi");
+        assert_eq!(result.unwrap(), ["commands:hi"]);
+        let streamed = pieces(&rows).len();
+        // a read of the pipe is 64 KiB at most, so the last piece may go past the cap by that much
+        assert!((mcp::MAX_STREAMED..=mcp::MAX_STREAMED + 64 * 1024).contains(&streamed), "{streamed} bytes streamed");
+        let last = rows.last().unwrap();
+        assert_eq!((last.phase, last.status.as_deref()), ("completed", Some("completed")));
+        assert_eq!(last.detail["exitCode"], 0);
+        let shown = last.detail["output"].as_str().unwrap().len();
+        assert!(shown > 0 && shown < mcp::MAX_STREAMED, "the end of the row has the cut output: {shown} bytes");
+        let (_, answers) = commands_log(&log);
+        assert!(call_text(&answers[1]).0.len() < mcp::MAX_STREAMED, "Claude gets the cut output too");
+        commands_done(&engine, &session, &folder);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn a_command_that_runs_past_its_time_is_a_failed_row_with_no_exit() {
@@ -2465,7 +2495,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_commands_of_one_turn_have_a_total_time_and_a_new_turn_has_it_whole_again() {
-        let (a, b, c) = ("sleep 1.2; echo first", "touch second", "echo third");
+        let (a, b, c) = ("echo first; sleep 30", "touch second", "echo third");
         let turns = json!([
             [ask_run(json!({"command": a}), "tu-1"), call_run(1, json!({"command": a}), "tu-1"), ask_run(json!({"command": b}), "tu-2"), call_run(2, json!({"command": b}), "tu-2")],
             [ask_run(json!({"command": c}), "tu-3"), call_run(3, json!({"command": c}), "tu-3")],
@@ -2475,18 +2505,21 @@ mod tests {
         session.budget_ms.store(1000, Ordering::SeqCst);
         let (result, rows) = ask_rows(&session, "one");
         assert_eq!(result.unwrap(), ["commands:one"]);
-        // the first command ran to its end, though it took longer than the whole budget: the budget is checked before a run
-        assert_eq!(rows.iter().find(|r| r.item == "tu-1" && r.phase == "completed").unwrap().detail["exitCode"], 0);
+        // the first command has the whole budget as its limit, though it asked for 120 s (Security I1 of #231): Thoth ends it at 1 s
+        let first = rows.iter().find(|r| r.item == "tu-1" && r.phase == "completed").unwrap();
+        assert_eq!((first.status.as_deref(), &first.detail["exitCode"]), (Some("failed"), &Value::Null));
+        assert!(first.detail["durationMs"].as_u64().unwrap() < 5000, "{first:?}");
         // the second is refused, as a row that was not run
         let second: Vec<_> = rows.iter().filter(|r| r.item == "tu-2").collect();
         assert_eq!(second.len(), 1, "{rows:?}");
-        assert_eq!((second[0].phase, second[0].status.as_deref(), &second[0].detail["why"]), ("completed", Some("declined"), &json!("command")));
+        assert_eq!((second[0].phase, second[0].status.as_deref(), &second[0].detail["why"]), ("completed", Some("declined"), &json!("command_time")));
         assert!(!folder.join("second").exists());
         let (result, rows) = ask_rows(&session, "two");
         assert_eq!(result.unwrap(), ["commands:two"]);
         assert_eq!(rows.last().unwrap().detail["exitCode"], 0, "the next turn has its time again");
         let (_, answers) = commands_log(&log);
-        assert_eq!(call_text(&answers[1]), ("first\nexit 0", false));
+        let first = call_text(&answers[1]);
+        assert!(first.0.starts_with("first\n") && first.0.contains("stopped: timeout after 1 s") && first.1, "{first:?}");
         assert_eq!(call_text(&answers[3]), ("not run: this turn has used its time for commands", true));
         assert_eq!(call_text(&answers[5]), ("third\nexit 0", false));
         commands_done(&engine, &session, &folder);

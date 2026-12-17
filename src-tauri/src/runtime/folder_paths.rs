@@ -655,6 +655,8 @@ mod tests {
             ".git/config", ".git/hooks/pre-commit", ".GIT/hooks/post-merge", "sub/.git/config", ".codex/config.toml", ".CODEX/hooks.json",
             ".agents/skills/x.md", "sub/.Agents/a", ".aws/credentials", ".AWS/config", ".env", "sub/.ENV", ".env.local", ".env.production", "app.env", "sub/prod.env",
             ".envrc", ".envrc.local", "sub/.ENVRC.private", ".envrc2",
+            // a directory named like it (Tester's survivor on #234): every file under it keeps the card too
+            ".envrc.d/x.sh", "sub/.envrc/deep/file.txt", ".ENVRC.d/a/b/c",
         ] {
             for tool in ["Edit", "Write"] {
                 // (the path inside the answer is the real one: on a case-blind disk its case is the one on disk)

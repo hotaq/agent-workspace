@@ -218,8 +218,11 @@ pub(super) fn step(message: &Value, outer_use_id: Option<&Value>) -> Step {
 
 // ---- the row of a command on the screen: the same `command` activity Codex's folder chat gives (S21 PR 5) ----
 
-/// The why code of a command Thoth refused before it ran (the web's `T.step.blockedWhy.command`)
+/// The why codes of a command Thoth refused before it ran, each with its own text on the screen (the web's
+/// `T.step.blockedWhy`): the folder or the call is not one it runs, the turn's time for commands is spent, the disk is
+/// too full, and anything else that kept it from starting
 pub(super) const WHY: &str = "command";
+pub(super) const WHY_TIME: &str = "command_time";
 /// Pieces of output streamed to the screen, at most this many bytes in all: the screen keeps only the tail, and the end
 /// of the row brings the whole (cut) output
 #[cfg(any(target_os = "macos", test))]
@@ -242,8 +245,8 @@ pub(super) fn delta(item: &str, text: &str) -> Activity {
 }
 
 /// Thoth did not run it (a folder outside, arguments that do not fit, a sandbox that could not be built): one neutral why
-pub(super) fn declined(item: &str, command: &str, cwd: &str) -> Activity {
-    row(item, "completed", Some("declined"), json!({"command": plain(command), "cwd": plain(cwd), "exitCode": null, "durationMs": null, "output": null, "outputCut": false, "why": WHY}))
+pub(super) fn declined(item: &str, command: &str, cwd: &str, why: &str) -> Activity {
+    row(item, "completed", Some("declined"), json!({"command": plain(command), "cwd": plain(cwd), "exitCode": null, "durationMs": null, "output": null, "outputCut": false, "why": why}))
 }
 
 /// The end of a command that ran. An exit code is `completed` (the screen shows a code other than 0 as failed); a command
@@ -267,6 +270,12 @@ pub(super) struct Utf8Pieces(Vec<u8>);
 
 #[cfg(any(target_os = "macos", test))]
 impl Utf8Pieces {
+    /// What waits at the end of the output: a character that never got its other half is one U+FFFD
+    pub(super) fn finish(&mut self) -> String {
+        let rest = std::mem::take(&mut self.0);
+        String::from_utf8_lossy(&rest).into_owned()
+    }
+
     pub(super) fn push(&mut self, bytes: &[u8]) -> String {
         self.0.extend_from_slice(bytes);
         let (text, rest) = match std::str::from_utf8(&self.0) {
@@ -563,7 +572,7 @@ mod tests {
             assert_eq!(ended.status.as_deref(), Some("failed"));
             assert_eq!(ended.detail["exitCode"], Value::Null);
         }
-        let refused = declined("tu-2", "rm -rf x", "../x");
+        let refused = declined("tu-2", "rm -rf x", "../x", WHY);
         assert_eq!((refused.phase, refused.status.as_deref()), ("completed", Some("declined")));
         assert_eq!(refused.detail["why"], WHY);
         assert_eq!(WHY, "command", "the web's blockedWhy has this key");
@@ -584,5 +593,10 @@ mod tests {
         assert_eq!(pieces.push(b"c"), "c");
         // a lead byte that is followed by a wrong byte: it is replaced and the next byte is kept
         assert_eq!(pieces.push(&[0xc3, b'z']), "\u{fffd}z");
+        // the output ends in the middle of a character: it is one U+FFFD at the end, and nothing waits after that
+        assert_eq!(pieces.push(&e[..1]), "");
+        assert_eq!(pieces.finish(), "\u{fffd}");
+        assert_eq!(pieces.finish(), "");
+        assert_eq!(pieces.push(b"ok"), "ok");
     }
 }

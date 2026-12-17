@@ -62,7 +62,8 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
   }, [open]);
   useEffect(() => {
     if (!open) return;
-    (menu.current?.querySelector<HTMLElement>("[aria-checked=true]") ?? menu.current?.querySelector<HTMLElement>(rows))?.focus();
+    // a started Claude chat has its model rows locked: focus goes to the slider (S23)
+    (menu.current?.querySelector<HTMLElement>("[aria-checked=true]:not(:disabled)") ?? menu.current?.querySelector<HTMLElement>(rows) ?? menu.current?.querySelector<HTMLElement>("[role=slider]"))?.focus();
     const away = (e: PointerEvent) => {
       if (!menu.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setOpen(false);
     };
@@ -236,6 +237,8 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
     }
   };
 
+  /** A Claude chat that has started keeps its model: the rows are locked, the Thinking slider is not (S23) */
+  const stays = pv.id === "claude" && providers.current === "claude" && pv.models !== null && !pv.choose;
   const list = (
     // only the list scrolls: Thinking stays in view under it, however long the list is
     <div className="pick-list" id={many ? panel : undefined} role={many ? "tabpanel" : undefined} aria-label={many ? pv.name : undefined}>
@@ -243,7 +246,7 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
       {pv.id === "codex"
         ? codexRows
         : <div className="pick-rows" onClick={(e) => { if ((e.target as Element).closest("button:not(:disabled)")) setOpen(false); }}>{otherRows(pv)}</div>}
-      {many && providers.lock && <LockNote lock={providers.lock} provider={nameOf(providers.lock.provider)} />}
+      {stays ? <p className="eng-note">{M.stays(name)}</p> : many && providers.lock && <LockNote lock={providers.lock} provider={nameOf(providers.lock.provider)} />}
       {many && pv.id === "claude" && providers.switching !== null && <p className="eng-note">{providers.switching === "wait" ? M.switchWait : M.switchNow}</p>}
     </div>
   );
@@ -311,8 +314,8 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
             </div>
           ) : list}
           {tip && <span className="tip eng-tip" role="tooltip" style={{ top: tip.top, left: tip.left }}>{tip.text}</span>}
-          {/* Thinking is Codex's: it shows with the Codex list only */}
-          {model && pv.id === "codex" && <Thinking
+          {/* Thinking is the chat's own engine's (Codex, or Claude since S23): it shows with that list only */}
+          {model && pv.id === providers.current && <Thinking
             key={model.id}
             efforts={model.efforts}
             value={effort}

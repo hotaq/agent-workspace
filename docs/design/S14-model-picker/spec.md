@@ -9,6 +9,7 @@ Engineering Lead's rules:
 - A new chat starts with the last pick.
 - Show only the efforts the model supports.
 - S14 is Codex only; leave room for S15 providers.
+  - **Claude too (S23, 2026-12-17):** a Claude chat uses this same pill, menu and slider, with Claude's own list (`claude_models_list`) and levels. Words: Low, Medium, High, Extra high, Max (one map for both engines). In a Claude chat that has started, the model rows are locked (with the line "This chat stays on <model>. Start a new chat to use another.") and the slider is live.
 - `--accent` and the UI font, with 28 px box buttons.
 
 Codex 0.169.0 facts:

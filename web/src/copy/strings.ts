@@ -241,6 +241,16 @@ export const T = {
       /** S18 L4 (B11): a note it was sent that only Codex may see; the note's name sits between the two parts, in bold */
       note: (provider: string) => [`${provider} can’t join this chat: it used the note `, `, which only Codex may see. Allow it for ${provider} in Notes, or start a new chat.`] as const,
     },
+    /** S23 (UX/UI copy): the one line on each Claude level, as Codex's own lines show on its levels (the title of each stop) */
+    effortHint: {
+      low: "Quickest answers, least thinking",
+      medium: "Balanced speed and depth",
+      high: "Thinks harder, most work",
+      xhigh: "Thinks longer, long, hard tasks",
+      max: "Thinks most. Slowest, and uses most Claude limits",
+    } as Record<string, string>,
+    /** S23: under the locked model rows of a Claude chat that has started (its Thinking level can still change) */
+    stays: (model: string) => `This chat stays on ${model}. Start a new chat to use another.`,
     /** S18 L4: under Claude's models, in a chat that already has talk in it (look A: one tap, no confirm step) */
     switchNow: "This chat moves to Claude from your next message. Claude gets a summary of the talk above and sees the same notes.",
     switchWait: "Codex is still answering. Claude takes over when the reply ends.",

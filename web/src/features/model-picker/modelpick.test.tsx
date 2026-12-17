@@ -31,7 +31,7 @@ describe("the rules (modelpick.ts)", () => {
   test("a model starts at its default effort, else its first, else none; a pick keeps the effort when the model has it", () => {
     expect([startEffort(ALPHA), startEffort({ ...ALPHA, defaultEffort: "gone" }), startEffort({ ...ALPHA, defaultEffort: null }), startEffort(PLAIN)]).toEqual(["medium", "low", "low", null]);
     expect([effortFor(ALPHA, "high"), effortFor(BETA, "high"), effortFor(BETA, null), effortFor(PLAIN, "high")]).toEqual(["high", "low", "low", null]);
-    expect([effortWord("high"), effortWord("xhigh"), effortWord("")]).toEqual(["High", "Xhigh", ""]);
+    expect(["low", "medium", "high", "xhigh", "max", "minimal", "none", ""].map(effortWord)).toEqual(["Low", "Medium", "High", "Extra high", "Max", "Minimal", "None", ""]); // S23: one map for Codex and Claude; an unknown level is capitalised
   });
 
   test("with a list: the saved pick; else what the thread uses (if the list knows it); else the list's default; a saved pair the list lost never shows", () => {
@@ -732,5 +732,132 @@ describe("the engine groups in the menu (S16, #139)", () => {
     expect(labels($(".pick-menu .pick-list")!)).toEqual([T.model.label]);
     expect($(".eng-col")).toBeNull();
     expect(tauri.count("claude_status")).toBe(0);
+  });
+});
+
+// ---- S23: the Thinking slider in a Claude chat ----
+
+describe("Claude's Thinking (S23)", () => {
+  const LEVELS = ["low", "medium", "high", "xhigh", "max"].map((effort) => ({ effort, description: null }));
+  const claudeModel = (id: string, name: string, defaultEffort: string | null, efforts = LEVELS) => ({ id, name, description: null, defaultEffort, isDefault: false, efforts });
+  const CLAUDE = [
+    claudeModel("claude-opus-5-5", "Claude Opus 5.5", "medium"),
+    claudeModel("claude-sonnet-5-5", "Claude Sonnet 5.5", "high"),
+    claudeModel("claude-haiku-5-5", "Claude Haiku 5.5", "medium"),
+  ];
+  const HAIKU = { pick: null, inUse: { model: "claude-haiku-5-5", effort: null } };
+  const rowOf = (word: string) => $$('[role="menuitemradio"]').find((r) => r.textContent?.includes(word));
+
+  /** A new chat that took Claude Haiku (the menu's Claude mark), with Rust's answers to Claude's list and the chat's values */
+  async function claudeChat(list: unknown = CLAUDE, own: unknown = HAIKU) {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    tauri = fake();
+    await act(async () => root.render(<ChatPane api={tauri.api} active allowClaude />));
+    await tauri.resolve("chat_start", { chat: "c", loaded: false, turns: [], lastTurn: 0 });
+    await tauri.resolve("models_list", { models: MODELS });
+    await tauri.resolveAll("chat_model", { pick: null, inUse: null });
+    await click(picker());
+    await tauri.resolve("claude_status", "ready");
+    await click($('[role="tab"][data-provider="claude"]'));
+    await click(rowOf("Haiku"));
+    await tauri.resolve("chat_new_claude", { chat: "claude-1" });
+    if (list === "fail") await tauri.reject("claude_models_list", "internal");
+    else await tauri.resolve("claude_models_list", { models: list });
+    await tauri.resolveAll("chat_model", own);
+  }
+  /** The chat has a turn: its model is the one it started with */
+  async function started() {
+    await type("go");
+    await key(box(), "Enter");
+    await tauri.resolve("chat_send", "done");
+    await tauri.resolveAll("chat_model", HAIKU);
+  }
+
+  test("an empty Claude chat: the pill reads <model> · <level> (the model's default), and nothing is sent until a pick", async () => {
+    await claudeChat();
+    expect(tauri.count("claude_models_list")).toBe(1);
+    expect(label()).toBe("Claude Haiku 5.5Medium");
+    expect(picker()!.getAttribute("aria-label")).toBe("Model: Claude Haiku 5.5, thinking: Medium. Change model");
+    await click(picker());
+    expect(menu()).not.toBeNull();
+    expect(tauri.count("chat_model_set")).toBe(0);
+  });
+
+  test("the slider has the five levels of the model, with the shared words and one line on each; a step is a pick for this chat, applied from the next message", async () => {
+    await claudeChat();
+    await click(picker());
+    expect($$(".gate-tk").map((t) => t.getAttribute("title"))).toEqual([
+      "Low: Quickest answers, least thinking",
+      "Medium: Balanced speed and depth",
+      "High: Thinks harder, most work",
+      "Extra high: Thinks longer, long, hard tasks",
+      "Max: Thinks most. Slowest, and uses most Claude limits",
+    ]);
+    expect(slider()!.getAttribute("aria-valuetext")).toBe("Medium");
+    slider()!.focus();
+    await key(slider()!, "ArrowRight");
+    await key(slider()!, "ArrowRight");
+    expect(tauri.count("chat_model_set")).toBe(2);
+    expect(setCall()).toEqual({ model: "claude-haiku-5-5", effort: "xhigh" });
+    expect(label()).toBe("Claude Haiku 5.5Extra high");
+    await key(slider()!, "End");
+    expect(slider()!.getAttribute("aria-valuetext")).toBe("Max");
+    expect(tauri.count("chat_new_claude")).toBe(1); // the chat is the same one
+  });
+
+  test("a chat that has started: the pill is a button, the model rows are locked with the line why, the slider works, and Enter hands the focus to the box", async () => {
+    await claudeChat();
+    await started();
+    expect(picker()!.getAttribute("aria-haspopup")).toBe("menu");
+    expect(picker()!.hasAttribute("data-locked")).toBe(false);
+    await click(picker());
+    expect(rows().map((r) => [r.textContent, r.hasAttribute("disabled"), r.getAttribute("aria-checked")])).toEqual([
+      ["Claude Opus 5.5", true, "false"],
+      ["Claude Sonnet 5.5", true, "false"],
+      ["Claude Haiku 5.5", true, "true"],
+    ]);
+    expect($(".pick-menu .eng-note")!.textContent).toBe("This chat stays on Claude Haiku 5.5. Start a new chat to use another.");
+    expect(document.activeElement).toBe(slider()); // no model row to land on
+    await click(rowOf("Sonnet"));
+    expect(tauri.count("chat_new_claude")).toBe(1);
+    await key(slider()!, "ArrowLeft");
+    expect(setCall()).toEqual({ model: "claude-haiku-5-5", effort: "low" });
+    await tauri.resolve("chat_model_set", { model: "claude-haiku-5-5", effort: "low" });
+    expect(label()).toBe("Claude Haiku 5.5Low");
+    await key(slider()!, "Enter");
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(box());
+  });
+
+  test("a level Rust refused (bad_model) goes back to what Rust has", async () => {
+    await claudeChat();
+    await started();
+    await click(picker());
+    await key(slider()!, "ArrowRight");
+    expect(label()).toBe("Claude Haiku 5.5High");
+    await tauri.reject("chat_model_set", "bad_model");
+    await tauri.resolveAll("chat_model", { pick: null, inUse: { model: "claude-haiku-5-5", effort: null } });
+    expect(label()).toBe("Claude Haiku 5.5Medium");
+  });
+
+  test("the chat's saved pick is what the pill shows", async () => {
+    await claudeChat(CLAUDE, { pick: { model: "claude-haiku-5-5", effort: "max" }, inUse: { model: "claude-haiku-5-5", effort: null } });
+    expect(label()).toBe("Claude Haiku 5.5Max");
+  });
+  test("a model with no levels in Claude's list hides the slider and the level word", async () => {
+    await claudeChat([claudeModel("claude-haiku-5-5", "Claude Haiku 5.5", null, []), ...CLAUDE.slice(0, 2)]);
+    expect(label()).toBe("Claude Haiku 5.5");
+    await click(picker());
+    expect(slider()).toBeNull();
+  });
+
+  test("Claude's list failed: a started chat's pill stays the plain fixed label, as before", async () => {
+    await claudeChat("fail");
+    await started();
+    expect(picker()).toBeNull();
+    const fixed = $("span.pick-in")!;
+    expect([fixed.textContent, fixed.hasAttribute("data-locked")]).toEqual(["Claude Haiku 5.5", true]);
   });
 });

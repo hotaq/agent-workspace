@@ -61,11 +61,11 @@ describe("the Thinking slider", () => {
     expect(slider().getAttribute("aria-valuetext")).toBe("Low");
   });
 
-  test("an effort the list doesn't have starts at the lowest stop; the efforts' own spelling is used (Xhigh)", async () => {
+  test("an effort the list doesn't have starts at the lowest stop; the words are the shared ones (Extra high)", async () => {
     await show(E5, "nonsense");
     expect(slider().getAttribute("aria-valuenow")).toBe("0");
     await show(E5, "xhigh");
-    expect([slider().getAttribute("aria-valuetext"), $(".gate-v")!.textContent]).toEqual(["Xhigh", "Xhigh"]);
+    expect([slider().getAttribute("aria-valuetext"), $(".gate-v")!.textContent]).toEqual(["Extra high", "Extra high"]);
   });
 
   test("one effort: the head row only; no efforts: nothing", async () => {
@@ -122,7 +122,7 @@ describe("the Thinking slider", () => {
     expect([steps, done, slider().getAttribute("aria-valuetext")]).toEqual([[], 0, "High"]); // shown, not picked
     await pointer("pointermove", 100 + 11 + 200);
     await pointer("pointermove", 100 + 11 + 205);
-    expect([steps, slider().getAttribute("aria-valuetext"), $(".gate-v")!.textContent]).toEqual([[], "Xhigh", "Xhigh"]);
+    expect([steps, slider().getAttribute("aria-valuetext"), $(".gate-v")!.textContent]).toEqual([[], "Extra high", "Extra high"]);
     await pointer("pointerup", 0);
     expect([steps, done]).toEqual([["xhigh"], 0]);
     await pointer("pointermove", 100 + 11); // not dragging any more

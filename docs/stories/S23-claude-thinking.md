@@ -138,7 +138,7 @@ Thoth starts the CLI with `--safe-mode --setting-sources "" --settings <TEXT_SET
 
 ## Tasks (proposed split)
 1. PR A: the Claude effort table, spawn argument, control request, pick for Claude chats in Rust, with fake-CLI tests (no UI)
-2. PR B: web: the same picker for Claude chats; the locked view with a live slider (after UX/UI's wording)
+2. PR B: web: the same picker for Claude chats; the locked view with a live slider (after UX/UI's wording). **In review** (Dev): a per-engine list in `modelpick.ts` (`claude_models_list`, kept apart from Codex's), Thinking shows for the chat's own engine, the started chat's pill is a button with locked rows and the hint, one `effortWord` map, one-line level copy in `strings.ts`; tests: vitest + WebKit e2e at 1200/420
 3. PR C: real-app run and screenshots (calls approved first), then the docs
 4. PR D: not planned (`settings.json` start level, v2; only if the owner asks for restart persistence)
 
@@ -155,3 +155,4 @@ Thoth starts the CLI with `--safe-mode --setting-sources "" --settings <TEXT_SET
 ## Log
 - 2026-12-17: created by Dev 2 (discovery, docs only); owner chose "same as Codex" (direction A); 0 real Claude calls
 - 2026-12-17: 0-token probe of CLI 2.1.309 (Lead's go): model list has five levels per alias, no default effort reported, `apply_flag_settings` answers success for any value (Rust must validate), `--effort <bad>` is ignored with a stderr warning; PR D not planned; 0 real Claude calls
+- 2026-12-17: PR B (web) built against the contract agreed with Dev 2 (`claude_models_list`, `chat_model` `inUse` always set, `chat_model_set` `bad_model`); mocked in tests until PR A lands; 0 real Claude calls

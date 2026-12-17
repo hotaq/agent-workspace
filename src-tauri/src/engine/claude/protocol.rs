@@ -245,6 +245,24 @@ pub(super) fn apply_effort(level: &str) -> String {
     serde_json::json!({"type":"control_request", "request_id":EFFORT_REQUEST,
         "request":{"subtype":"apply_flag_settings", "settings":{"effortLevel":level}}}).to_string()
 }
+/// The id of the one `get_context_usage` request a process is asked after a turn (S25 PR 1b). Its answer is told apart by this
+/// id wherever it comes ([`Message::Context`]), so one that is late never reads as an unknown control response
+pub(super) const CONTEXT_REQUEST: &str = "ctx";
+/// Asks the CLI how much of the model's context the chat uses now and how large the window is (SDK `getContextUsage`: no model
+/// call, no user text in it)
+pub(super) fn context_usage() -> String {
+    serde_json::json!({"type":"control_request", "request_id":CONTEXT_REQUEST, "request":{"subtype":"get_context_usage"}}).to_string()
+}
+/// The most a token count of the CLI can be and still be a count the screen can show (a JavaScript safe integer)
+const MAX_TOKENS: u64 = (1 << 53) - 1;
+/// The tokens used and the window of an answer to [`context_usage`]. Both must be whole counts and the window above zero;
+/// anything else is no answer (the ring shows nothing, a window is never guessed: S13). `autoCompactThreshold` and
+/// `rawMaxTokens` are not read: the window is `maxTokens`, the one the CLI measures its own use against
+fn context_of(response: &Value) -> Option<ContextUse> {
+    let used = response["totalTokens"].as_u64().filter(|v| *v <= MAX_TOKENS)?;
+    let window = response["maxTokens"].as_u64().filter(|v| (1..=MAX_TOKENS).contains(v))?;
+    Some(ContextUse { used, window: Some(window) })
+}
 pub(super) fn interrupt() -> String {
     serde_json::json!({"type":"control_request", "request_id":"interrupt", "request":{"subtype":"interrupt"}}).to_string()
 }
@@ -270,6 +288,9 @@ pub(super) fn user(text: &str, session: &str) -> String {
 pub(super) enum Message {
     Init,
     ControlResponse { request_id: String, ok: bool },
+    /// The answer to `get_context_usage` ([`CONTEXT_REQUEST`]): the use and the window, or `None` for an error answer, one
+    /// with no numbers, or numbers that are not counts
+    Context(Option<ContextUse>),
     Text(String),
     /// A folder chat's tool asks for permission (`can_use_tool`); only a folder decoder gives this. `use_id` is the
     /// request's `tool_use_id`: `None` when it has none or an odd one (the request is then refused)
@@ -547,6 +568,9 @@ impl Decoder {
             if subtype != "success" && subtype != "error" {
                 return Err(CodexError::Protocol("invalid Claude control response"));
             }
+            if request_id == CONTEXT_REQUEST {
+                return Ok(Message::Context(if subtype == "success" { response.get("response").and_then(context_of) } else { None }));
+            }
             return Ok(Message::ControlResponse {
                 request_id: request_id.to_owned(),
                 ok: subtype == "success",
@@ -786,6 +810,52 @@ mod tests {
             "01234567-89ab-cdef-0123-456789abcdef",
         )
     }
+    /// S25 PR 1b: the answer to `get_context_usage` is told by its id, and only a whole use with a window above zero is a number
+    #[test]
+    fn the_answer_to_get_context_usage_gives_use_and_window_or_nothing() {
+        let line = |id: &str, subtype: &str, body: serde_json::Value| {
+            serde_json::json!({"type":"control_response","response":{"subtype":subtype,"request_id":id,"response":body}}).to_string()
+        };
+        let mut d = decoder();
+        // Probe P's answer, under the app's own flags: `rawMaxTokens` and `autoCompactThreshold` are not read
+        let probe = serde_json::json!({"totalTokens":3150,"maxTokens":1000000,"rawMaxTokens":1000000,"autoCompactThreshold":967000,"categories":[]});
+        assert_eq!(d.read(&line("ctx", "success", probe)).unwrap(), Message::Context(Some(ContextUse { used: 3150, window: Some(1_000_000) })));
+        // it is told before init too (an answer is never an unknown control response), and an error answer is `Context(None)`
+        assert_eq!(d.read(&line("ctx", "error", serde_json::json!({}))).unwrap(), Message::Context(None));
+        for body in [
+            serde_json::json!({}),
+            serde_json::json!(null),
+            serde_json::json!([1, 2]),
+            serde_json::json!({"totalTokens":5}),
+            serde_json::json!({"maxTokens":5}),
+            serde_json::json!({"totalTokens":5,"maxTokens":0}),
+            serde_json::json!({"totalTokens":-1,"maxTokens":5}),
+            serde_json::json!({"totalTokens":"5","maxTokens":5}),
+            serde_json::json!({"totalTokens":1.5,"maxTokens":5}),
+            serde_json::json!({"totalTokens":5,"maxTokens":9_007_199_254_740_993u64}),
+            serde_json::json!({"totalTokens":9_007_199_254_740_993u64,"maxTokens":5}),
+            // 2^53 itself is no JavaScript safe integer (the ring checks `Number.isSafeInteger`)
+            serde_json::json!({"totalTokens":5,"maxTokens":9_007_199_254_740_992u64}),
+            serde_json::json!({"totalTokens":9_007_199_254_740_992u64,"maxTokens":5}),
+        ] {
+            assert_eq!(d.read(&line("ctx", "success", body.clone())).unwrap(), Message::Context(None), "{body}");
+        }
+        // the largest safe integer is still a count
+        let top = serde_json::json!({"totalTokens":9_007_199_254_740_991u64,"maxTokens":9_007_199_254_740_991u64});
+        assert_eq!(
+            d.read(&line("ctx", "success", top)).unwrap(),
+            Message::Context(Some(ContextUse { used: 9_007_199_254_740_991, window: Some(9_007_199_254_740_991) }))
+        );
+        // an answer with no `response` at all
+        let bare = serde_json::json!({"type":"control_response","response":{"subtype":"success","request_id":"ctx"}}).to_string();
+        assert_eq!(d.read(&bare).unwrap(), Message::Context(None));
+        // another id stays an ordinary control response
+        let other = line("init", "success", serde_json::json!({"totalTokens":5,"maxTokens":5}));
+        assert_eq!(d.read(&other).unwrap(), Message::ControlResponse { request_id: "init".into(), ok: true });
+        // the request: a fixed id and no text
+        assert_eq!(context_usage(), r#"{"request":{"subtype":"get_context_usage"},"request_id":"ctx","type":"control_request"}"#);
+    }
+
     fn init() -> String {
         serde_json::json!({"type":"system","subtype":"init","model":"model-a","cwd":std::env::temp_dir(),"session_id":"01234567-89ab-cdef-0123-456789abcdef","tools":[],"mcp_servers":[],"plugins":[],"agents":[]}).to_string()
     }

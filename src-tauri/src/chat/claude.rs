@@ -861,7 +861,9 @@ impl Chats {
         let on_card = |card: &Card| drop(app.emit(APPROVAL, card.clone()));
         // S21: a command's rows (started, output, ended, or not run) go to the screen as a Codex folder chat's steps do
         let on_activity = |activity: Activity| drop(app.emit(ACTIVITY, ActivityPayload { chat: chat.into(), turn, activity }));
-        let answer = self.send_claude_with(chat, entry, since, turn, reserved, text, on_piece, on_card, on_activity);
+        // S25 PR 1b: the CLI's own numbers, asked after the turn (the answer goes out right after them); tied to this turn like a Codex one
+        let on_context = |c: ContextUse| drop(app.emit(CONTEXT, ContextPayload { chat: chat.into(), turn, used: c.used, window: c.window }));
+        let answer = self.send_claude_with(chat, entry, since, turn, reserved, text, on_piece, on_card, on_activity, on_context);
         match answer {
             Ok(a) => {
                 drop(app.emit(
@@ -902,6 +904,7 @@ impl Chats {
         mut on_piece: impl FnMut(&Piece),
         mut on_card: impl FnMut(&Card),
         mut on_activity: impl FnMut(Activity),
+        mut on_context: impl FnMut(ContextUse),
     ) -> Result<Answer, ErrorPayload> {
         let guard = match reserved {
             Ok(g) => g,
@@ -991,6 +994,9 @@ impl Chats {
                     _ => responder.answer(approval::Answer::No),
                 },
                 Event::Activity(activity) => on_activity(activity),
+                // S25 PR 1b: only a use that comes with its window is a ring. The window-less use of a model call that comes
+                // while the turn runs is not (the screen shows nothing without a window, and a window is never guessed: S13)
+                Event::Usage(c) if c.window.is_some() => on_context(c),
                 _ => {}
             });
             if let Some((approvals, _)) = cards {

@@ -22,6 +22,28 @@ def init(tools=()):
         "agents": [],
     })
 
+def ctx_answer(msg):
+    """The CLI's answer to the app's `get_context_usage` (S25 PR 1b), shaped like Probe P's: FAKE_CTX is a JSON object for the body,
+    "none" for no answer at all, "error" for an error answer. The request is counted in FAKE_CTX_LOG (if set), never in FAKE_CTL_LOG."""
+    log = os.environ.get("FAKE_CTX_LOG")
+    if log:
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(json.dumps(msg) + "\n")
+    time.sleep(float(os.environ.get("FAKE_CTX_DELAY_SECS", "0")))
+    mode = os.environ.get("FAKE_CTX", "")
+    if mode == "none":
+        return
+    if mode == "error":
+        emit({"type": "control_response", "response": {"request_id": msg.get("request_id"), "subtype": "error", "error": "no"}})
+        return
+    body = json.loads(mode) if mode else {"totalTokens": 2796, "maxTokens": 1000000, "rawMaxTokens": 1000000, "autoCompactThreshold": 967000}
+    emit({"type": "control_response", "response": {"request_id": msg.get("request_id"), "subtype": "success", "response": body}})
+
+
+def is_ctx(msg):
+    return msg.get("type") == "control_request" and msg.get("request", {}).get("subtype") == "get_context_usage"
+
+
 def append_session(record):
     path = os.environ.get("FAKE_SESSION_FILE")
     if not path:
@@ -73,6 +95,9 @@ if mode == "saved-session":
     turn = 0
     for raw in sys.stdin:
         msg = json.loads(raw)
+        if is_ctx(msg):
+            ctx_answer(msg)
+            continue
         if msg.get("type") == "control_request":
             # a control request is not a turn; FAKE_CTL_LOG (if set) records the line, FAKE_CTL_ERROR makes the CLI refuse it
             ctl_log = os.environ.get("FAKE_CTL_LOG")
@@ -116,6 +141,10 @@ if mode == "saved-session":
             emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["x"]})
             continue
         reply = f"{'resumed' if resumed else 'new'}:{text}"
+        if os.environ.get("FAKE_USAGE"):
+            # the model call's own count, the way the CLI streams it: it has no window (S25 PR 1b)
+            emit({"type": "stream_event", "event": {"type": "message_start", "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": 20, "cache_creation_input_tokens": 30}}}})
+            emit({"type": "stream_event", "event": {"type": "message_delta", "usage": {"output_tokens": 5}}})
         emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": reply}}})
         hold = os.environ.get("FAKE_HOLD_FILE")
         if hold:
@@ -135,7 +164,19 @@ if not sys.stdin.readline():
 emit({"type": "control_response", "response": {"request_id": "init", "subtype": "error" if mode == "control-error" else "success"}})
 if mode == "stuck":
     time.sleep(30)
-for turn, _ in enumerate(sys.stdin, start=1):
+turn = 0
+for raw in sys.stdin:
+    ask = json.loads(raw)
+    if is_ctx(ask):
+        if mode == "close-at-context":
+            sys.exit(0)
+        ctx_answer(ask)
+        continue
+    if ask.get("type") == "control_request" and ask.get("request_id") == "effort":
+        # S23's `apply_flag_settings`: answered `success`, and no turn
+        emit({"type": "control_response", "response": {"request_id": "effort", "subtype": "success"}})
+        continue
+    turn += 1
     if mode == "missing":
         time.sleep(30)
     if mode == "dead" or (mode == "dead-second" and turn == 2):

@@ -172,6 +172,10 @@ for raw in sys.stdin:
             sys.exit(0)
         ctx_answer(ask)
         continue
+    if ask.get("type") == "control_request" and ask.get("request_id") == "effort":
+        # S23's `apply_flag_settings`: answered `success`, and no turn
+        emit({"type": "control_response", "response": {"request_id": "effort", "subtype": "success"}})
+        continue
     turn += 1
     if mode == "missing":
         time.sleep(30)

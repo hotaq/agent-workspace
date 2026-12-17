@@ -984,6 +984,19 @@ mod tests {
         assert_eq!(process.turn("second", Duration::from_secs(10), |_| ()).unwrap(), "hello-2");
     }
 
+    /// The late answer can also land while the next message's thinking level is being applied: that wait reads it as nothing and
+    /// goes on to the level's own answer (tester G1)
+    #[test]
+    fn a_late_context_answer_is_read_as_nothing_while_the_next_thinking_level_is_applied() {
+        let mut process = fixture_env("ok", &[("FAKE_CTX_DELAY_SECS", "3.6")]);
+        let mut usage = Vec::new();
+        let text = process.turn("first", Duration::from_secs(10), |m| if let Message::Usage(u) = m { usage.push(u) }).unwrap();
+        assert_eq!((text.as_str(), usage.len()), ("hello-1", 0), "gave up after the wait");
+        process.want_effort(Some("low".to_owned()));
+        assert_eq!(process.turn("second", Duration::from_secs(10), |_| ()).unwrap(), "hello-2");
+        assert_eq!(process.effort_sent.as_deref(), Some("low"), "the level was answered, not the late context answer");
+    }
+
     /// A CLI that ends right after its result, with the request of the app unread: the turn is answered (no ring), and it is the
     /// next turn that finds the process gone, the way it always has
     #[test]

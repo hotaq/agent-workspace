@@ -254,7 +254,7 @@ pub(super) fn context_usage() -> String {
     serde_json::json!({"type":"control_request", "request_id":CONTEXT_REQUEST, "request":{"subtype":"get_context_usage"}}).to_string()
 }
 /// The most a token count of the CLI can be and still be a count the screen can show (a JavaScript safe integer)
-const MAX_TOKENS: u64 = 1 << 53;
+const MAX_TOKENS: u64 = (1 << 53) - 1;
 /// The tokens used and the window of an answer to [`context_usage`]. Both must be whole counts and the window above zero;
 /// anything else is no answer (the ring shows nothing, a window is never guessed: S13). `autoCompactThreshold` and
 /// `rawMaxTokens` are not read: the window is `maxTokens`, the one the CLI measures its own use against
@@ -834,9 +834,18 @@ mod tests {
             serde_json::json!({"totalTokens":1.5,"maxTokens":5}),
             serde_json::json!({"totalTokens":5,"maxTokens":9_007_199_254_740_993u64}),
             serde_json::json!({"totalTokens":9_007_199_254_740_993u64,"maxTokens":5}),
+            // 2^53 itself is no JavaScript safe integer (the ring checks `Number.isSafeInteger`)
+            serde_json::json!({"totalTokens":5,"maxTokens":9_007_199_254_740_992u64}),
+            serde_json::json!({"totalTokens":9_007_199_254_740_992u64,"maxTokens":5}),
         ] {
             assert_eq!(d.read(&line("ctx", "success", body.clone())).unwrap(), Message::Context(None), "{body}");
         }
+        // the largest safe integer is still a count
+        let top = serde_json::json!({"totalTokens":9_007_199_254_740_991u64,"maxTokens":9_007_199_254_740_991u64});
+        assert_eq!(
+            d.read(&line("ctx", "success", top)).unwrap(),
+            Message::Context(Some(ContextUse { used: 9_007_199_254_740_991, window: Some(9_007_199_254_740_991) }))
+        );
         // an answer with no `response` at all
         let bare = serde_json::json!({"type":"control_response","response":{"subtype":"success","request_id":"ctx"}}).to_string();
         assert_eq!(d.read(&bare).unwrap(), Message::Context(None));

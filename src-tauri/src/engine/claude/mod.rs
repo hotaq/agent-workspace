@@ -20,7 +20,7 @@ const IDLE: Duration = Duration::from_secs(60 * 60);
 
 #[cfg(test)]
 pub(crate) type TestSpawnFn = Arc<
-    dyn Fn(&Path, &str, &str, &str, bool) -> Result<(std::process::Child, PathBuf), CodexError>
+    dyn Fn(&Path, &str, &str, &str, bool, Option<&str>) -> Result<(std::process::Child, PathBuf), CodexError>
         + Send
         + Sync,
 >;
@@ -175,9 +175,11 @@ impl ClaudeEngine {
     }
 
     /// Starts a brand-new Claude session with `model`, spawning its process immediately.
+    /// `effort`: the Thinking level it starts with (`--effort`), if one is picked ([`protocol::is_allowed_effort`] decides)
     pub(crate) fn new_session(
         &self,
         model: &str,
+        effort: Option<&str>,
         turns: Arc<Turns>,
     ) -> Result<Arc<ClaudeSession>, CodexError> {
         if !self.alive() {
@@ -189,6 +191,7 @@ impl ClaudeEngine {
             self.account.clone(),
             id,
             model.to_owned(),
+            effort.map(str::to_owned),
             turns,
             Arc::clone(&self.pool),
             false,
@@ -208,6 +211,7 @@ impl ClaudeEngine {
     pub(crate) fn new_folder_session(
         &self,
         model: &str,
+        effort: Option<&str>,
         folder: &Path,
         turns: Arc<Turns>,
     ) -> Result<Arc<ClaudeSession>, CodexError> {
@@ -219,6 +223,7 @@ impl ClaudeEngine {
             self.account.clone(),
             new_id()?,
             model.to_owned(),
+            effort.map(str::to_owned),
             turns,
             Arc::clone(&self.pool),
             false,
@@ -254,6 +259,7 @@ impl ClaudeEngine {
             self.account.clone(),
             id.to_owned(),
             model.to_owned(),
+            None,
             turns,
             Arc::clone(&self.pool),
             true,
@@ -329,6 +335,9 @@ pub(crate) struct ClaudeSession {
     account: String,
     id: String,
     model: String,
+    /// S23: the Thinking level the owner picked for this chat (nothing is sent until one is picked). A new process starts
+    /// with it (`--effort`) and a running one is told before the next message ([`process::Transport::want_effort`])
+    effort: Mutex<Option<String>>,
     turns: Arc<Turns>,
     pool: Arc<Pool>,
     /// A read-only folder chat's real folder; none in a text chat
@@ -357,6 +366,7 @@ impl ClaudeSession {
         account: String,
         id: String,
         model: String,
+        effort: Option<String>,
         turns: Arc<Turns>,
         pool: Arc<Pool>,
         saved: bool,
@@ -371,6 +381,7 @@ impl ClaudeSession {
             account,
             id,
             model,
+            effort: Mutex::new(effort),
             turns,
             pool,
             folder,
@@ -396,6 +407,22 @@ impl ClaudeSession {
 
     pub(crate) fn model(&self) -> &str {
         &self.model
+    }
+
+    /// The Thinking level picked for this chat; none until the owner picks one (nothing is sent before)
+    pub(crate) fn effort(&self) -> Option<String> {
+        self.effort.lock().unwrap().clone()
+    }
+
+    /// Picks the Thinking level of this chat. Only a level of this chat's model is taken ([`protocol::is_allowed_effort`]).
+    /// It only keeps the pick, so it is allowed while a reply runs and never waits for it: the running process is told
+    /// just before the chat's next message, and a process that starts again starts with it.
+    pub(crate) fn set_effort(&self, level: &str) -> Result<(), CodexError> {
+        if !protocol::is_allowed_effort(&self.model, level) {
+            return Err(CodexError::Protocol("invalid Claude effort"));
+        }
+        *self.effort.lock().unwrap() = Some(level.to_owned());
+        Ok(())
     }
 
     /// The real folder of a folder chat
@@ -490,9 +517,10 @@ impl ClaudeSession {
         &self,
         resume: bool,
     ) -> Result<(process::Transport, Option<RuntimeHandle>), CodexError> {
+        let effort = self.effort();
         #[cfg(test)]
         if let Some(spawner) = &self.pool.spawner {
-            let (child, cwd) = spawner(&self.data, &self.account, &self.model, &self.id, resume)?;
+            let (child, cwd) = spawner(&self.data, &self.account, &self.model, &self.id, resume, effort.as_deref())?;
             let transport = match &self.folder {
                 Some(folder) => process::Transport::new_folder(
                     child,
@@ -510,14 +538,15 @@ impl ClaudeSession {
                     &self.id,
                     Arc::clone(&self.stopped),
                 )?,
-            };
+            }
+            .started_with(effort);
             return Ok((transport, None));
         }
         #[cfg(target_os = "macos")]
         {
             let started = match &self.folder {
-                Some(folder) => crate::runtime::spawn_folder(&self.data, &self.account, &self.model, &self.id, resume, folder),
-                None => crate::runtime::spawn_text(&self.data, &self.account, &self.model, &self.id, resume),
+                Some(folder) => crate::runtime::spawn_folder(&self.data, &self.account, &self.model, &self.id, resume, folder, effort.as_deref()),
+                None => crate::runtime::spawn_text(&self.data, &self.account, &self.model, &self.id, resume, effort.as_deref()),
             };
             let mut runtime = started.map_err(|_| CodexError::Unsafe("Claude sandbox could not start"))?;
             let cwd = runtime
@@ -543,12 +572,13 @@ impl ClaudeSession {
                     &self.id,
                     Arc::clone(&self.stopped),
                 )?,
-            };
+            }
+            .started_with(effort);
             Ok((transport, Some(runtime)))
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = resume;
+            let _ = (resume, &effort);
             Err(unsupported())
         }
     }
@@ -695,6 +725,7 @@ impl ClaudeSession {
                 .ok_or(CodexError::Timeout)?;
             let mut slot = self.live.lock().unwrap();
             let live = slot.as_mut().ok_or(CodexError::Closed)?;
+            live.transport.want_effort(self.effort());
             // S18 L2b: the owner's notes go in front of the message, read now (after the spawn, right before the send);
             // the chat counts them as sent once the CLI has the message, whatever the turn becomes. The CLI keeps no system-prompt channel
             // that is neither in `ps` nor lost on a restart, so this is the prompt, and `storage` hides it again.
@@ -841,7 +872,7 @@ impl Engine for ClaudeEngine {
         if !notes.is_empty() {
             return Err(unsupported());
         }
-        self.new_session(&self.default_model, turns)
+        self.new_session(&self.default_model, None, turns)
             .map(|s| s as Arc<dyn Session>)
     }
     fn open_chat(
@@ -956,6 +987,7 @@ impl Session for ClaudeSession {
                 .ok_or(CodexError::Timeout)?;
             let mut live = self.live.lock().unwrap();
             let live = live.as_mut().ok_or(CodexError::ContextLost)?;
+            live.transport.want_effort(self.effort());
             let result = live
                 .transport
                 .turn_with_hook(text, timeout, || Ok(()), |event| {
@@ -1147,7 +1179,7 @@ mod tests {
         let model = "claude-haiku-5-5";
         let account = "default";
         let spawn = |id: &str, resume: bool| -> (process::Transport, crate::runtime::TextProcess) {
-            let mut rt = crate::runtime::spawn_text(&data, account, model, id, resume)
+            let mut rt = crate::runtime::spawn_text(&data, account, model, id, resume, None)
                 .unwrap_or_else(|e| panic!("spawn_text(resume={resume}): {e}"));
             let cwd = rt.cwd().unwrap();
             let child = rt.take_child().unwrap();
@@ -1250,7 +1282,7 @@ mod tests {
     }
 
     fn fake_spawner(mode: &'static str) -> TestSpawnFn {
-        Arc::new(move |_data, _account, _model, _id, _resume| {
+        Arc::new(move |_data, _account, _model, _id, _resume, _effort| {
             let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
             let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-gate.py");
             let child = Command::new("/usr/bin/python3")
@@ -1283,7 +1315,7 @@ mod tests {
             std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         }
         let pool = Pool::with_spawner(idle, fake_spawner(mode));
-        let session = ClaudeSession::create(data.clone(), "test".into(), id, "model-a".into(), Arc::default(), Arc::clone(&pool), false, None);
+        let session = ClaudeSession::create(data.clone(), "test".into(), id, "model-a".into(), None, Arc::default(), Arc::clone(&pool), false, None);
         pool.register(&session);
         session.spawn_now(false).unwrap();
         (session, data)
@@ -1297,6 +1329,7 @@ mod tests {
             "test".into(),
             id,
             "model-a".into(),
+            None,
             Arc::default(),
             Arc::clone(&pool),
             false,
@@ -1544,8 +1577,8 @@ mod tests {
             Duration::from_secs(10),
             fake_spawner("ok"),
         );
-        let one = engine.new_session("model-a", Arc::default()).unwrap();
-        let two = engine.new_session("model-a", Arc::default()).unwrap();
+        let one = engine.new_session("model-a", None, Arc::default()).unwrap();
+        let two = engine.new_session("model-a", None, Arc::default()).unwrap();
         engine.close();
         assert!(!one.alive() && !two.alive());
     }
@@ -1558,15 +1591,15 @@ mod tests {
             Duration::from_secs(60),
             fake_spawner("ok"),
         );
-        let s1 = engine.new_session("model-a", Arc::default()).unwrap();
+        let s1 = engine.new_session("model-a", None, Arc::default()).unwrap();
         std::thread::sleep(Duration::from_millis(15));
-        let s2 = engine.new_session("model-a", Arc::default()).unwrap();
+        let s2 = engine.new_session("model-a", None, Arc::default()).unwrap();
         std::thread::sleep(Duration::from_millis(15));
-        let s3 = engine.new_session("model-a", Arc::default()).unwrap();
+        let s3 = engine.new_session("model-a", None, Arc::default()).unwrap();
         assert_eq!(engine.live_process_count(), 3);
 
         // 4th chat evicts s1 (longest idle)
-        let s4 = engine.new_session("model-a", Arc::default()).unwrap();
+        let s4 = engine.new_session("model-a", None, Arc::default()).unwrap();
         assert!(!s1.has_process(), "longest-idle s1 should be evicted");
         assert!(s2.has_process() && s3.has_process() && s4.has_process());
         assert_eq!(engine.live_process_count(), 3);
@@ -1576,7 +1609,7 @@ mod tests {
         let _g3 = s3.turns.begin(1, Duration::from_secs(10)).unwrap();
         let _g4 = s4.turns.begin(1, Duration::from_secs(10)).unwrap();
         assert!(matches!(
-            engine.new_session("model-a", Arc::default()),
+            engine.new_session("model-a", None, Arc::default()),
             Err(CodexError::Busy)
         ));
         drop((_g2, _g3, _g4));
@@ -1595,7 +1628,7 @@ mod tests {
         let closer = Arc::clone(&engine);
         engine.set_after_spawn_hook(move || closer.close());
         assert_eq!(
-            engine.new_session("model-a", Arc::default()).err(),
+            engine.new_session("model-a", None, Arc::default()).err(),
             Some(CodexError::Closed)
         );
         assert_eq!(engine.live_process_count(), 0);
@@ -1612,7 +1645,7 @@ mod tests {
         let log = base.join("answers.jsonl");
         let requests = requests(&folder).to_string();
         let (spawn_log, spawn_folder) = (log.clone(), folder.clone());
-        let spawner: TestSpawnFn = Arc::new(move |_data, _account, model, id, _resume| {
+        let spawner: TestSpawnFn = Arc::new(move |_data, _account, model, id, _resume, _effort| {
             let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-folder.py");
             let mut cmd = Command::new("/usr/bin/python3");
             cmd.arg(fixture)
@@ -1674,7 +1707,7 @@ mod tests {
             },
             vec![],
         );
-        let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
+        let session = engine.new_folder_session("claude-haiku-5-5", None, &folder, Arc::default()).unwrap();
         assert_eq!(session.folder(), Some(folder.as_path()));
         let mut cards = 0;
         let text = ask_folder_with(&session, "hi", &mut |event| {
@@ -1726,7 +1759,7 @@ mod tests {
             },
             vec![],
         );
-        let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
+        let session = engine.new_folder_session("claude-haiku-5-5", None, &folder, Arc::default()).unwrap();
         let mut asked: Vec<(PathBuf, String)> = Vec::new();
         let mut seen: Vec<(Option<String>, String, bool)> = Vec::new();
         let text = ask_folder_with(&session, "hi", &mut |event| {
@@ -1784,7 +1817,7 @@ mod tests {
             vec![],
         );
         engine.set_test_free_edits(true); // the S21 default (on in every real chat) for this test engine
-        let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
+        let session = engine.new_folder_session("claude-haiku-5-5", None, &folder, Arc::default()).unwrap();
         let mut cards: Vec<String> = Vec::new();
         let text = ask_folder_with(&session, "hi", &mut |event| {
             if let Event::Request { request: Request::Permissions { entries, .. }, responder, .. } = event {
@@ -1824,7 +1857,7 @@ mod tests {
             vec![],
         );
         // the gate is off (a normal build, and the default of a test): nothing is set
-        let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
+        let session = engine.new_folder_session("claude-haiku-5-5", None, &folder, Arc::default()).unwrap();
         let mut cards: Vec<PathBuf> = Vec::new();
         let text = ask_folder_with(&session, "hi", &mut |event| {
             let Event::Request { request: Request::Permissions { entries, .. }, responder, .. } = event else { return };
@@ -1851,7 +1884,7 @@ mod tests {
     fn the_judge_of_a_folder_session_writes_an_ordinary_file_without_a_card_only_when_the_default_or_the_test_switch_says_so() {
         use crate::runtime::Verdict;
         let (engine, folder, _log) = folder_engine(|_| serde_json::json!([]), vec![]);
-        let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
+        let session = engine.new_folder_session("claude-haiku-5-5", None, &folder, Arc::default()).unwrap();
         let write = serde_json::json!({"file_path": folder.join("a.txt"), "content": "x"});
         assert!(!COMMANDS_BY_DEFAULT);
         assert_eq!(session.folder_judge(&folder, vec![]).verdict("Write", &write), Verdict::Ask(folder.join("a.txt")));
@@ -1893,7 +1926,7 @@ mod tests {
             vec![],
         );
         engine.set_test_free_edits(true);
-        let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
+        let session = engine.new_folder_session("claude-haiku-5-5", None, &folder, Arc::default()).unwrap();
         // the first request opens a card; the Stop comes while it waits, and the fake's next asks come in right behind it
         let _ = ask_folder_with(&session, "hi", &mut |event| {
             if let Event::Request { request: Request::Permissions { .. }, responder, .. } = event {
@@ -1925,7 +1958,7 @@ mod tests {
             vec![("FAKE_TOOLS", "[]")],
         ] {
             let (engine, folder, _log) = folder_engine(|_| serde_json::json!([]), env.clone());
-            let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
+            let session = engine.new_folder_session("claude-haiku-5-5", None, &folder, Arc::default()).unwrap();
             assert!(ask_folder(&session, "hi").is_err(), "{env:?} must not pass the init gate");
             session.close();
             engine.close();
@@ -1936,7 +1969,7 @@ mod tests {
     fn a_text_chat_still_refuses_a_tool_request() {
         // the generic fake never asks; the folder fake against a text session must fail at its init (it lists tools)
         let (engine, _folder, _log) = folder_engine(|_| serde_json::json!([]), vec![]);
-        let session = engine.new_session("claude-haiku-5-5", Arc::default()).unwrap();
+        let session = engine.new_session("claude-haiku-5-5", None, Arc::default()).unwrap();
         assert!(ask_folder(&session, "hi").is_err());
         engine.close();
     }
@@ -1968,7 +2001,7 @@ mod tests {
         let log = base.join("answers.jsonl");
         let (early, pre, steps) = (early.to_string(), pre.to_string(), steps(&folder).to_string());
         let (spawn_log, spawn_folder) = (log.clone(), folder.clone());
-        let spawner: TestSpawnFn = Arc::new(move |_data, _account, model, id, _resume| {
+        let spawner: TestSpawnFn = Arc::new(move |_data, _account, model, id, _resume, _effort| {
             let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-commands.py");
             let mut cmd = Command::new("/usr/bin/python3");
             cmd.arg(fixture)

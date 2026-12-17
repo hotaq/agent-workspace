@@ -1038,6 +1038,7 @@ pub(crate) fn spawn_text(
     model: &str,
     session: &str,
     resume: bool,
+    effort: Option<&str>,
 ) -> io::Result<TextProcess> {
     spawn_text_with_cache(
         data,
@@ -1046,6 +1047,7 @@ pub(crate) fn spawn_text(
         session,
         resume,
         None,
+        effort,
         BINARY_SHA,
         Some(&VERIFIED),
         true,
@@ -1064,6 +1066,7 @@ pub(crate) fn spawn_folder(
     session: &str,
     resume: bool,
     folder: &Path,
+    effort: Option<&str>,
 ) -> io::Result<TextProcess> {
     spawn_text_with_cache(
         data,
@@ -1072,6 +1075,7 @@ pub(crate) fn spawn_folder(
         session,
         resume,
         Some(folder),
+        effort,
         BINARY_SHA,
         Some(&VERIFIED),
         true,
@@ -1096,6 +1100,7 @@ pub(crate) fn spawn_test_folder(
         session,
         resume,
         Some(folder),
+        None,
         expected,
         Some(&VERIFIED),
         expected == BINARY_SHA,
@@ -1119,6 +1124,7 @@ pub(crate) fn spawn_test_text(
         session,
         resume,
         None,
+        None,
         expected,
         Some(&VERIFIED),
         expected == BINARY_SHA,
@@ -1134,6 +1140,7 @@ fn spawn_text_with_cache(
     session: &str,
     resume: bool,
     folder: Option<&Path>,
+    effort: Option<&str>,
     expected: &str,
     cache: Option<&BinaryCache>,
     require_signature: bool,
@@ -1161,7 +1168,7 @@ fn spawn_text_with_cache(
         let env_home = std::env::var_os("HOME").map(PathBuf::from);
         let (mut profile, args, cwd, deny) = match folder {
             None => {
-                let args = crate::engine::claude::protocol::text_args(model, session, resume)
+                let args = crate::engine::claude::protocol::text_args(model, session, resume, effort)
                     .map_err(|_| invalid("invalid Claude model or session"))?;
                 let cwd = chat_cwd(data, account)?;
                 let mut profile = sandbox::profile(
@@ -1178,7 +1185,7 @@ fn spawn_text_with_cache(
             Some(folder) => {
                 // the settings' deny rules and the app's own judge come from one list
                 let deny = folder_paths::deny_list(&home, data, &config)?;
-                let args = crate::engine::claude::protocol::folder_args(model, session, resume, &deny)
+                let args = crate::engine::claude::protocol::folder_args(model, session, resume, &deny, effort)
                     .map_err(|_| invalid("invalid Claude model, session or protected path"))?;
                 let mut profile = sandbox::folder_profile(
                     &home,

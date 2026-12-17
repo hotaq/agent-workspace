@@ -198,6 +198,10 @@ pub(super) struct Transport {
     closed: bool,
     /// The last turn's message was written to the CLI whole (S18 L2c: what went in with it is in the CLI's own record, whatever the turn became)
     taken: bool,
+    /// S23: the Thinking level this process runs at (the `--effort` it started with, or the last one it answered `success` to)
+    effort_sent: Option<String>,
+    /// S23: the level the chat's next message must run at; written as one `apply_flag_settings` just before it if it is not `effort_sent`
+    effort_want: Option<String>,
 }
 impl Transport {
     /// Child is owned by this transport and must lead a private process group.
@@ -302,6 +306,8 @@ impl Transport {
                 command_time: Duration::ZERO,
                 closed: false,
                 taken: false,
+                effort_sent: None,
+                effort_want: None,
             }),
             Err(e) => {
                 unsafe {
@@ -309,6 +315,58 @@ impl Transport {
                 }
                 let _ = child.wait();
                 Err(e)
+            }
+        }
+    }
+    /// The level this process was started with (the spawn's `--effort`); none if nothing was picked then
+    pub(super) fn started_with(mut self, effort: Option<String>) -> Self {
+        self.effort_want.clone_from(&effort);
+        self.effort_sent = effort;
+        self
+    }
+    /// The level the next message must run at (the chat's pick now); a change is written before that message
+    pub(super) fn want_effort(&mut self, effort: Option<String>) {
+        if effort.is_some() {
+            self.effort_want = effort;
+        }
+    }
+    /// Writes the one `apply_flag_settings` for the wanted level, if the process is not at it, and reads its answer before
+    /// anything else goes. The CLI answers `success` to any text, so the level was checked by the chat already
+    /// ([`super::protocol::is_allowed_effort`]); an `error` answer fails the turn (and so closes the process, which starts
+    /// again with `--effort`), never a turn at a level the owner did not pick.
+    fn apply_wanted_effort(&mut self, deadline: Instant) -> Result<(), CodexError> {
+        let Some(want) = self.effort_want.clone() else { return Ok(()) };
+        if self.effort_sent.as_deref() == Some(want.as_str()) {
+            return Ok(());
+        }
+        send(&mut self.stdin, &super::protocol::apply_effort(&want), deadline, None)?;
+        let mut stop_deadline = None;
+        loop {
+            if self.stop.load(Ordering::SeqCst) && stop_deadline.is_none() {
+                stop_deadline = Some((Instant::now() + Duration::from_secs(5)).min(deadline));
+            }
+            let received = match self.receive(stop_deadline.unwrap_or(deadline)) {
+                // its answer is not read, so it would be read as the next turn's: the process ends with the stopped message
+                Err(_) if stop_deadline.is_some() => {
+                    self.stop.store(false, Ordering::SeqCst);
+                    self.close();
+                    return Err(CodexError::NotSent);
+                }
+                result => result?,
+            };
+            match received {
+                Some(Message::ControlResponse { request_id, ok: true }) if request_id == super::protocol::EFFORT_REQUEST => {
+                    self.effort_sent = Some(want);
+                    return Ok(());
+                }
+                None | Some(Message::Ignore) => (),
+                _ if stop_deadline.is_some() => {
+                    self.stop.store(false, Ordering::SeqCst);
+                    self.close();
+                    return Err(CodexError::NotSent);
+                }
+                Some(Message::ControlResponse { .. }) => return Err(CodexError::Protocol("Claude refused the thinking level")),
+                _ => return Err(CodexError::Protocol("unexpected Claude message")),
             }
         }
     }
@@ -451,6 +509,7 @@ impl Transport {
                     None => (),
                 }
             }
+            self.apply_wanted_effort(deadline)?;
             before_send()?;
             self.decoder.start_turn();
             self.allows.clear();

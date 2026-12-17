@@ -355,11 +355,21 @@ pub async fn models_list(state: State<'_, Arc<Chats>>) -> Result<ModelList, Erro
     work(move || chats.refresh_models(ticket, since).map(|list| ModelList { models: list.as_ref().clone() }).map_err(|e| ErrorPayload::from(&e))).await
 }
 
+/// S23: the Claude models with the Thinking levels each takes, in the shape of [`models_list`]. A fixed table of the app
+/// (no Claude process, no sign-in needed, nothing is asked of the CLI); a model with no levels would show no slider.
+#[tauri::command]
+pub fn claude_models_list() -> ModelList {
+    ModelList { models: claude::protocol_model_list() }
+}
+
 /// A chat's pick and what its thread runs on (S14)
 #[tauri::command]
 pub async fn chat_model(state: State<'_, Arc<Chats>>, chat: String) -> Result<ChatModel, ErrorPayload> {
     let chats = chats(&state);
     let entry = chats.entry(&chat).ok_or_else(|| not_open().in_chat(&chat))?;
+    if entry.engine == EngineId::Claude {
+        return chats.claude_chat_model(&entry).map_err(|e| e.in_chat(&chat));
+    }
     work(move || {
         let pick = chats.sendable_pick(&entry);
         let in_use = entry.live().and_then(|conv| conv.in_use(MODELS_TIMEOUT));
@@ -369,12 +379,15 @@ pub async fn chat_model(state: State<'_, Arc<Chats>>, chat: String) -> Result<Ch
 }
 
 /// Picks `model` and `effort` for chat `chat`'s next messages, and as the pick a new chat starts with (S14). Allowed
-/// while a turn runs: it applies from the next one. Only a pair in the latest list is taken (`bad_model`).
+/// while a turn runs: it applies from the next one. Only a pair in the latest list is taken (`bad_model`). A Claude chat
+/// (S23) keeps its model: only a level of its own model is taken, from the app's fixed table.
 #[tauri::command]
 pub fn chat_model_set(state: State<'_, Arc<Chats>>, chat: String, model: String, effort: Option<String>) -> Result<Pick, ErrorPayload> {
     let chats = chats(&state);
     let entry = chats.entry(&chat).ok_or_else(|| not_open().in_chat(&chat))?;
-    if entry.engine == EngineId::Claude { return Err(claude::error("claude_unsupported", "Start a new chat to change the Claude model")); }
+    if entry.engine == EngineId::Claude {
+        return chats.set_claude_pick(&entry, &model, effort.as_deref()).map_err(|e| e.in_chat(&chat));
+    }
     chats.set_pick(&entry, &model, effort.as_deref())
 }
 

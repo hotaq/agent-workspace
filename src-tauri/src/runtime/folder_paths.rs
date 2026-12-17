@@ -187,7 +187,7 @@ pub(crate) enum Verdict {
     /// on their own, or one that has more than one name)
     Ask(PathBuf),
     /// An ordinary file of the folder: written with no card (S21 PR 6: like Codex), the real path of the one file. Only
-    /// from a judge built with `free_edits` (a build with the Cargo feature `s21-commands`); any other asks.
+    /// from a judge built with `free_edits` (every real chat since the S21 flip; a test sets it); any other asks.
     Allow(PathBuf),
 }
 
@@ -196,7 +196,7 @@ pub(crate) struct Judge {
     folder: PathBuf,
     deny: Vec<PathBuf>,
     /// False: every write inside the folder opens a card (today's behaviour). True: an ordinary file is written with no
-    /// card. Set by the same build gate as the commands (the Cargo feature `s21-commands`); both flip together.
+    /// card. Follows the same default as the commands (`COMMANDS_BY_DEFAULT`, S21); both are on in every real chat.
     free_edits: bool,
     /// The places that a protected name of the folder root is a link to (see [`protected_link_targets`]); written only after a card
     link_targets: Vec<PathBuf>,
@@ -207,7 +207,7 @@ pub(crate) struct Judge {
 }
 
 impl Judge {
-    /// `folder` is the real path `check_folder` gave; `deny` is [`deny_list`]; `free_edits` is the build gate (see the field)
+    /// `folder` is the real path `check_folder` gave; `deny` is [`deny_list`]; `free_edits` is the S21 default (see the field)
     pub(crate) fn new(folder: PathBuf, deny: Vec<PathBuf>, free_edits: bool) -> Self {
         let (found, links_unknown) = match protected_link_targets(&folder) {
             Ok(found) => (found, false),
@@ -694,7 +694,7 @@ mod tests {
         assert_eq!(judge.verdict("Read", &serde_json::json!({ "file_path": at("home/proj/a.txt"), "path": at("other") })), OUTSIDE);
     }
 
-    /// S21 PR 6 is behind the build gate: a judge without `free_edits` (every normal build) opens a card for every write
+    /// S21 PR 6: a judge without `free_edits` (only a test builds one now) opens a card for every write
     /// inside the folder, an ordinary file too; the rest of its verdicts do not change.
     #[test]
     fn a_judge_without_free_edits_asks_for_every_write_inside_the_folder() {

@@ -68,19 +68,10 @@ test("an empty Claude chat says text only, and saved on this Mac", async () => {
   expect($$("p").map((p) => p.textContent)).toEqual([T.claude.emptyTextOnly, T.emptySaved]);
 });
 
-test("an empty Claude chat in a folder: the old words, or copy A when this build runs commands", async () => {
+test("an empty Claude chat in a folder says copy A (S21: Claude runs commands there); with no folder, text only", async () => {
   await show(<ClaudeEmpty folder="demo" />);
-  expect($$("p")[0].textContent).toBe(T.folder.emptyFolderClaude("demo"));
-  await show(<ClaudeEmpty folder="demo" commands />);
-  expect($$("p")[0].textContent).toBe(T.folder.emptyFolderClaudeCommands("demo"));
-  // not answered yet: no folder line at all (it would change a moment later); the title and the saved line stay
-  await show(<ClaudeEmpty folder="demo" commands={null} />);
-  expect($$("p").map((p) => p.textContent)).toEqual([T.emptySaved]);
-  // no folder: text only, whatever the build
-  await show(<ClaudeEmpty commands />);
-  expect($$("p")[0].textContent).toBe(T.claude.emptyTextOnly);
-  await show(<ClaudeEmpty commands={null} />);
-  expect($$("p")[0].textContent).toBe(T.claude.emptyTextOnly);
+  expect($$("p").map((p) => p.textContent)).toEqual([T.folder.emptyFolderClaude("demo"), T.emptySaved]);
+  expect($$("p")[0].textContent).not.toContain("asks before every write");
 });
 
 describe("sign-in card", () => {

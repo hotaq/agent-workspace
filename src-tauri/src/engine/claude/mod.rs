@@ -319,15 +319,10 @@ struct Live {
     _permit: Permit,
 }
 
-/// Whether a Claude folder chat starts with commands on. Only a build made with `--features s21-commands` says yes
-/// (S21: test builds for the real-app check); a build without it can never turn commands on. Unit tests always start
-/// with the mode off, as the chats of this build do, so they do not depend on how the tests were built.
-const COMMANDS_BY_DEFAULT: bool = cfg!(all(feature = "s21-commands", not(test)));
-
-/// What the screen asks to pick its words (S21 copy A): the one answer the engine itself starts its chats with
-pub(crate) fn commands_by_default() -> bool {
-    COMMANDS_BY_DEFAULT
-}
+/// Whether a Claude folder chat starts with commands on (S21: the owner approved the real-app run on 2026-12-17, so every
+/// build says yes and `Edit`/`Write` of an ordinary file of the folder need no card). Unit tests start with the mode off
+/// and turn it on for the one engine that needs it (`set_test_commands`, `set_test_free_edits`), so no test depends on it.
+const COMMANDS_BY_DEFAULT: bool = cfg!(not(test));
 
 pub(crate) struct ClaudeSession {
     data: PathBuf,
@@ -481,7 +476,7 @@ impl ClaudeSession {
     }
 
     /// The judge of a folder session's tool calls: the one place that says whether an ordinary file of the folder is
-    /// written with no card, which only a build with the S21 gate does (`COMMANDS_BY_DEFAULT`). A test may turn it on
+    /// written with no card, which follows `COMMANDS_BY_DEFAULT` (S21). A test may turn it on
     /// for its own engine; no live session reads anything else (Tester R2 on #233)
     #[cfg(any(test, target_os = "macos"))]
     fn folder_judge(&self, folder: &Path, deny: Vec<PathBuf>) -> Arc<crate::runtime::Judge> {
@@ -1788,7 +1783,7 @@ mod tests {
             },
             vec![],
         );
-        engine.set_test_free_edits(true); // the build gate of S21 on
+        engine.set_test_free_edits(true); // the S21 default (on in every real chat) for this test engine
         let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
         let mut cards: Vec<String> = Vec::new();
         let text = ask_folder_with(&session, "hi", &mut |event| {
@@ -1853,7 +1848,7 @@ mod tests {
     /// Tester R2 on #233: the judge of a live session follows `COMMANDS_BY_DEFAULT` and nothing else (a test's own switch
     /// only adds to it), so a mutation of that one argument is seen here and not only in the real-app run
     #[test]
-    fn the_judge_of_a_folder_session_writes_an_ordinary_file_without_a_card_only_when_the_build_has_the_gate() {
+    fn the_judge_of_a_folder_session_writes_an_ordinary_file_without_a_card_only_when_the_default_or_the_test_switch_says_so() {
         use crate::runtime::Verdict;
         let (engine, folder, _log) = folder_engine(|_| serde_json::json!([]), vec![]);
         let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
@@ -1870,24 +1865,18 @@ mod tests {
         engine.close();
     }
 
-    /// #232's typo: a feature name that Cargo.toml does not declare compiles as "off" for ever, with no error. Every
-    /// `feature = "..."` of the engine's sources must be a name of `[features]`
+    /// The flip of S21 (#236 was approved by the owner): no build flag is left that could turn commands off or on, and
+    /// the one default is on for every build that is not a unit test. A unit test cannot see its own non-test value, so the
+    /// source line itself is read
     #[test]
-    fn every_feature_the_sources_ask_for_is_declared_in_cargo_toml() {
+    fn commands_are_on_in_every_build_that_is_not_a_unit_test_and_no_feature_changes_that() {
         let toml = include_str!("../../../Cargo.toml");
-        let declared = toml.split("[features]").nth(1).unwrap().split("\n[").next().unwrap();
-        let sources = [include_str!("mod.rs"), include_str!("process.rs"), include_str!("mcp.rs"), include_str!("../../runtime/command.rs"), include_str!("../../lib.rs")];
-        let mut seen = 0;
-        for source in sources {
-            for part in source.split("feature = \"").skip(1) {
-                let name = part.split('"').next().unwrap();
-                if name.starts_with("s21-") {
-                    seen += 1;
-                    assert!(declared.contains(&format!("{name} = [")), "feature `{name}` is not in [features]: {declared}");
-                }
-            }
-        }
-        assert!(seen >= 1, "the scan found no feature name");
+        assert!(!toml.contains("[features]") && !toml.contains("s21-commands"), "a build flag came back");
+        let mod_rs = include_str!("mod.rs");
+        assert_eq!(mod_rs.lines().filter(|l| l.starts_with("const COMMANDS_BY_DEFAULT")).collect::<Vec<_>>(), ["const COMMANDS_BY_DEFAULT: bool = cfg!(not(test));"]);
+        assert!(!mod_rs.contains("feature = \"s21"), "a cfg on the old feature came back");
+        // the unit tests themselves start with the mode off
+        assert!(!COMMANDS_BY_DEFAULT);
     }
 
     #[test]
@@ -2066,19 +2055,6 @@ mod tests {
         assert_eq!(init, json!({"type": "control_request", "request_id": "init", "request": {"subtype": "initialize"}}));
         assert!(answers.is_empty(), "{answers:?}");
         commands_done(&engine, &session, &folder);
-    }
-
-    #[test]
-    fn the_s21_feature_is_off_unless_a_build_asks_for_it() {
-        // a release build must never get commands by default: no `default` list in Cargo.toml may name the feature
-        let toml = include_str!("../../../Cargo.toml");
-        let features = toml.split("[features]").nth(1).unwrap().split("\n[").next().unwrap();
-        assert!(features.contains("s21-commands = []"), "{features}");
-        assert!(!features.lines().any(|l| l.trim_start().starts_with("default")), "{features}");
-        // and the unit tests never start a chat with the mode on, whatever feature they were built with
-        assert!(!COMMANDS_BY_DEFAULT);
-        // the screen asks the same question through one Tauri command and gets the same answer
-        assert_eq!(crate::chat::claude_commands(), COMMANDS_BY_DEFAULT);
     }
 
     #[test]

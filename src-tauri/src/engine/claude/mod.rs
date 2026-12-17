@@ -39,6 +39,9 @@ struct Pool {
     /// Whether a test's folder judge writes an ordinary file with no card (a real one follows `COMMANDS_BY_DEFAULT`)
     #[cfg(test)]
     test_free_edits: AtomicBool,
+    /// Whether a test's new chats start with commands on (a chat starts its process at once, so it cannot be turned on later)
+    #[cfg(test)]
+    test_commands: AtomicBool,
 }
 
 impl Pool {
@@ -55,6 +58,8 @@ impl Pool {
             test_deny: Mutex::default(),
             #[cfg(test)]
             test_free_edits: AtomicBool::new(false),
+            #[cfg(test)]
+            test_commands: AtomicBool::new(false),
         })
     }
 
@@ -68,6 +73,7 @@ impl Pool {
             after_spawn: Mutex::new(None),
             test_deny: Mutex::default(),
             test_free_edits: AtomicBool::new(false),
+            test_commands: AtomicBool::new(false),
         })
     }
 
@@ -263,6 +269,11 @@ impl ClaudeEngine {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_test_commands(&self, on: bool) {
+        self.pool.test_commands.store(on, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_test_free_edits(&self, on: bool) {
         self.pool.test_free_edits.store(on, Ordering::SeqCst);
     }
@@ -356,6 +367,10 @@ impl ClaudeSession {
         saved: bool,
         folder: Option<PathBuf>,
     ) -> Arc<Self> {
+        #[cfg(test)]
+        let commands_on = COMMANDS_BY_DEFAULT || pool.test_commands.load(Ordering::SeqCst);
+        #[cfg(not(test))]
+        let commands_on = COMMANDS_BY_DEFAULT;
         Arc::new(Self {
             data,
             account,
@@ -364,7 +379,7 @@ impl ClaudeSession {
             turns,
             pool,
             folder,
-            commands: AtomicBool::new(COMMANDS_BY_DEFAULT),
+            commands: AtomicBool::new(commands_on),
             running: Arc::default(),
             #[cfg(test)]
             budget_ms: std::sync::atomic::AtomicU64::new(process::COMMAND_BUDGET.as_millis() as u64),

@@ -83,6 +83,8 @@ export function cardDiff(old: Side | undefined, text: Side): CardDiff {
   }
   const a = splitLines(old.text);
   const b = splitLines(text.text);
+  // only the last newline changed: say it as an empty last line (+1 or −1), not as "nothing changed"
+  if (old.text.endsWith("\n") !== text.text.endsWith("\n")) (old.text.endsWith("\n") ? a : b).push("");
   if (cut(old) || cut(text)) return { lines: [...a.map((l) => sign("d", l)), ...b.map((l) => sign("a", l))], add: text.lines, del: old.lines };
   const rows: CardLine[] = [];
   let i = 0;

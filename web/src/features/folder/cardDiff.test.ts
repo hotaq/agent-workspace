@@ -6,6 +6,11 @@ const side = (text: string, over: Partial<{ lines: number; cutLines: number; cut
 const rows = (old: string | undefined, text: string) => cardDiff(old === undefined ? undefined : side(old), side(text)).lines.map((l) => `${l.cls}:${l.text}`);
 
 describe("cardDiff", () => {
+  test("an Edit that only adds or removes the last newline still shows a +1 or −1 (never an empty change)", () => {
+    expect(cardDiff(side("a"), side("a\n"))).toEqual({ lines: [{ cls: "c", text: "  a" }, { cls: "a", text: "+ " }], add: 1, del: 0 });
+    expect(cardDiff(side("a\n"), side("a"))).toEqual({ lines: [{ cls: "c", text: "  a" }, { cls: "d", text: "- " }], add: 0, del: 1 });
+    expect(cardDiff(side("a\n"), side("a\n")).add).toBe(0);
+  });
   test("a Write: every line is added; a trailing newline ends the last line, an empty text has no lines", () => {
     expect(cardDiff(undefined, side("one\ntwo\n"))).toEqual({ lines: [{ cls: "a", text: "+ one" }, { cls: "a", text: "+ two" }], add: 2, del: 0 });
     expect(cardDiff(undefined, side("")).lines).toEqual([]);

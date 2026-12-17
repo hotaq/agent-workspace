@@ -27,7 +27,7 @@ Covers [#242](https://github.com/hotaq/agent-workspace/pull/242) (PR A, merged `
 ## Lesson
 - **Rule change (two):**
   - **Take a default from the source the program really reads, not from a docs summary.** For the Claude levels that is the served model catalog (and the CLI's own order of precedence). Where a real run can check it, do that first; a summary can be right for the API and wrong for the CLI.
-  - **Before pushing docs, grep the diff (and every commit of the branch) for `/Users/` and the user name.** A story that quotes a path is easy to write and a public repo cannot unpublish it.
+  - **Before pushing docs, grep the diff (and every commit of the branch) for the home-folder prefix of a Mac path and for the user name.** A story that quotes a path is easy to write and a public repo cannot unpublish it.
 - **Habit, not a rule:** when two open PRs both append to the same log or list, the second one rebases right after the first merges; or put the line in only one of them.
 - **Habit:** when a value changes in a table, grep the whole repo for the old value (tests, e2e mocks, fixtures) before the first push; the `engine::claude` test filter missed a test in `chat::claude_tests`, and only the full `cargo test --lib` (822 tests) covered it.
 

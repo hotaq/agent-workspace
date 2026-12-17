@@ -26,6 +26,28 @@ def emit(value):
     print(json.dumps(value), flush=True)
 
 
+def ctx_answer(msg):
+    """The CLI's answer to the app's `get_context_usage` (S25 PR 1b), shaped like Probe P's: FAKE_CTX is a JSON object for the body,
+    "none" for no answer at all, "error" for an error answer. The request is counted in FAKE_CTX_LOG (if set), never in FAKE_CTL_LOG."""
+    log = os.environ.get("FAKE_CTX_LOG")
+    if log:
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(json.dumps(msg) + "\n")
+    time.sleep(float(os.environ.get("FAKE_CTX_DELAY_SECS", "0")))
+    mode = os.environ.get("FAKE_CTX", "")
+    if mode == "none":
+        return
+    if mode == "error":
+        emit({"type": "control_response", "response": {"request_id": msg.get("request_id"), "subtype": "error", "error": "no"}})
+        return
+    body = json.loads(mode) if mode else {"totalTokens": 2796, "maxTokens": 1000000, "rawMaxTokens": 1000000, "autoCompactThreshold": 967000}
+    emit({"type": "control_response", "response": {"request_id": msg.get("request_id"), "subtype": "success", "response": body}})
+
+
+def is_ctx(msg):
+    return msg.get("type") == "control_request" and msg.get("request", {}).get("subtype") == "get_context_usage"
+
+
 def log(text):
     with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as f:
         f.write(text if text.endswith("\n") else text + "\n")
@@ -96,6 +118,9 @@ servers = json.loads(os.environ.get("FAKE_INIT_SERVERS", '[{"name":"thoth","stat
 turn = -1
 for raw in sys.stdin:
     msg = json.loads(raw)
+    if is_ctx(msg):
+        ctx_answer(msg)
+        continue
     if msg.get("type") != "user":
         continue
     turn += 1

@@ -1,7 +1,7 @@
 //! Persistent transport of a Claude process: a text chat (no tools) or a read-only folder chat (S17).
 use super::mcp;
 use super::protocol::{Decoder, Message};
-use crate::codex::CodexError;
+use crate::codex::{CodexError, ContextUse};
 use crate::workspace::Activity;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
@@ -172,6 +172,11 @@ fn send(
     }
     Ok(())
 }
+
+/// How long a turn that has ended waits for the CLI's answer to `get_context_usage` (it makes no model call: it is quick)
+const CONTEXT_WAIT: Duration = Duration::from_secs(3);
+/// How many lines of the CLI it reads while it waits for that answer
+const CONTEXT_LINES: usize = 64;
 
 pub(super) struct Transport {
     child: Child,
@@ -362,7 +367,8 @@ impl Transport {
                     self.effort_sent = Some(want);
                     return Ok(());
                 }
-                None | Some(Message::Ignore) => (),
+                // the late answer of the last turn's `get_context_usage` is not this request's
+                None | Some(Message::Ignore | Message::Context(_)) => (),
                 _ if stop_deadline.is_some() => {
                     self.stop.store(false, Ordering::SeqCst);
                     self.close();
@@ -380,6 +386,32 @@ impl Transport {
         session: &str,
     ) -> Result<Self, CodexError> {
         Self::new_with_stop(child, model, cwd, session, Arc::new(AtomicBool::new(false)))
+    }
+    /// S25 PR 1b: asks the CLI for the context use and the window (`get_context_usage`: no model call), once a turn has
+    /// ended. Best effort: a CLI that does not answer in [`CONTEXT_WAIT`], answers with an error or with numbers that are no
+    /// counts, has closed, or a Stop that is pending gives `None` (no ring: a window is never guessed), never a failed turn. What
+    /// breaks the protocol (the decoder's own refusals) is still an error. An answer that comes late is read as
+    /// [`Message::Context`] wherever it lands, so it can never be taken for another request's.
+    fn context_after(&mut self, deadline: Instant) -> Result<Option<ContextUse>, CodexError> {
+        if self.stop.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        let wait = (Instant::now() + CONTEXT_WAIT).min(deadline);
+        if send(&mut self.stdin, &super::protocol::context_usage(), wait, None).is_err() {
+            return Ok(None);
+        }
+        // the lines between the request and its answer are ones of the finished turn that read as nothing
+        let mut lines = 0usize;
+        while lines < CONTEXT_LINES {
+            match self.receive(wait) {
+                Ok(Some(Message::Context(usage))) => return Ok(usage),
+                Ok(Some(Message::Ignore | Message::Usage(_))) => lines += 1,
+                Ok(None) => (),
+                Ok(Some(_)) | Err(CodexError::Timeout | CodexError::ContextLost) => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(None)
     }
     fn receive(&mut self, deadline: Instant) -> Result<Option<Message>, CodexError> {
         let remain = deadline
@@ -508,7 +540,7 @@ impl Transport {
                                 let line = self.mcp_answer(&request_id, &server, &message, use_id.as_ref(), flaw, &mut deadline, false, &mut |_| ());
                                 send(&mut self.stdin, &line, deadline, None)?;
                             }
-                            Message::Text(_) | Message::Usage(_) | Message::AuthRetry | Message::Ignore => (),
+                            Message::Text(_) | Message::Usage(_) | Message::Context(_) | Message::AuthRetry | Message::Ignore => (),
                             // the end of a compaction that a Stop interrupted
                             Message::Compacting | Message::CompactFailed | Message::Compacted { .. } => (),
                             _ => {
@@ -578,6 +610,8 @@ impl Transport {
                         interrupt_ack = true
                     }
                     Message::ControlResponse { .. } => return Err(CodexError::ContextLost),
+                    // the answer of a `get_context_usage` that came after its wait ended: nothing waits for it
+                    Message::Context(_) => (),
                     Message::Init => {
                         gate = true;
                         self.initialized = true;
@@ -633,7 +667,14 @@ impl Transport {
                             reason: super::protocol::SIGNED_OUT.into(),
                         });
                     }
-                    Message::Result(text) if gate => return Ok(text),
+                    Message::Result(text) if gate => {
+                        // S25 PR 1b: the ring's numbers come from the CLI itself, asked once the turn is over; they go out before the
+                        // turn's answer does, so the ring is current when the chat reads Ready
+                        if let Some(usage) = self.context_after(deadline)? {
+                            on_event(Message::Usage(usage));
+                        }
+                        return Ok(text);
+                    }
                     Message::Failure(reason) if gate => {
                         return Err(CodexError::TurnFailed {
                             reason: reason.into(),
@@ -834,6 +875,9 @@ mod tests {
     use std::process::{Command, Stdio};
 
     fn fixture(mode: &str) -> Transport {
+        fixture_env(mode, &[])
+    }
+    fn fixture_env(mode: &str, env: &[(&str, &str)]) -> Transport {
         let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
         let fixture =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-gate.py");
@@ -841,6 +885,7 @@ mod tests {
             .arg(fixture)
             .arg(mode)
             .env("FAKE_CWD", &cwd)
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -898,6 +943,58 @@ mod tests {
             assert_eq!(pieces, ["hello-1", "hello-2"]);
         }
     }
+    /// S25 PR 1b: the use and the window come once the turn has ended, before the turn returns its answer
+    #[test]
+    fn a_turn_asks_for_the_context_use_after_its_result_and_reports_it_before_it_returns() {
+        let mut process = fixture("ok");
+        let mut events = Vec::new();
+        let text = process
+            .turn("first", Duration::from_secs(4), |m| match m {
+                Message::Text(t) => events.push(format!("text:{t}")),
+                Message::Usage(u) => events.push(format!("usage:{}:{:?}", u.used, u.window)),
+                _ => (),
+            })
+            .unwrap();
+        assert_eq!(text, "hello-1");
+        // Probe P's numbers (the fixture's default answer): the app's `get_context_usage` answered, not guessed
+        assert_eq!(events, ["text:hello-1", "usage:2796:Some(1000000)"]);
+        // the next turn is not mistaken: the request of the first turn took no turn's place in the fixture
+        assert_eq!(process.turn("second", Duration::from_secs(4), |_| ()).unwrap(), "hello-2");
+    }
+
+    #[test]
+    fn a_context_answer_that_is_an_error_or_has_no_counts_is_no_usage_and_the_turn_still_ends_well() {
+        for ctx in ["error", "{}", r#"{"totalTokens":9,"maxTokens":0}"#, r#"{"totalTokens":"9","maxTokens":10}"#] {
+            let mut process = fixture_env("ok", &[("FAKE_CTX", ctx)]);
+            let mut usage = Vec::new();
+            let text = process.turn("first", Duration::from_secs(4), |m| if let Message::Usage(u) = m { usage.push(u) }).unwrap();
+            assert_eq!((text.as_str(), usage.len()), ("hello-1", 0), "{ctx}");
+            assert_eq!(process.turn("second", Duration::from_secs(4), |_| ()).unwrap(), "hello-2", "{ctx}");
+        }
+    }
+
+    /// A CLI that answers after the wait is over: the turn ended without a ring, and the late answer lands in the next turn, where
+    /// it is no unknown control response (which would end that turn as `ContextLost`)
+    #[test]
+    fn a_late_context_answer_is_read_as_nothing_by_the_next_turn() {
+        let mut process = fixture_env("ok", &[("FAKE_CTX_DELAY_SECS", "3.6")]);
+        let mut usage = Vec::new();
+        let text = process.turn("first", Duration::from_secs(10), |m| if let Message::Usage(u) = m { usage.push(u) }).unwrap();
+        assert_eq!((text.as_str(), usage.len()), ("hello-1", 0), "gave up after the wait");
+        assert_eq!(process.turn("second", Duration::from_secs(10), |_| ()).unwrap(), "hello-2");
+    }
+
+    /// A CLI that ends right after its result, with the request of the app unread: the turn is answered (no ring), and it is the
+    /// next turn that finds the process gone, the way it always has
+    #[test]
+    fn a_cli_that_has_closed_after_the_result_leaves_the_turn_answered() {
+        let mut process = fixture("close-at-context");
+        let mut usage = Vec::new();
+        let text = process.turn("first", Duration::from_secs(4), |m| if let Message::Usage(u) = m { usage.push(u) }).unwrap();
+        assert_eq!((text.as_str(), usage.len()), ("hello-1", 0));
+        assert!(process.turn("again", Duration::from_secs(2), |_| ()).is_err());
+    }
+
     #[test]
     fn errors_close_process_and_emit_no_text() {
         for mode in [
@@ -971,7 +1068,10 @@ int main(int argc, char **argv) {
   }
   if(!safe || !tools || !mcp || !settings || !quiet || !getcwd(cwd,sizeof(cwd)) || !fgets(line,sizeof(line),stdin)) return 1;
   puts("{\"type\":\"control_response\",\"response\":{\"request_id\":\"init\",\"subtype\":\"success\"}}"); fflush(stdout);
-  for(int turn=1; fgets(line,sizeof(line),stdin); turn++) {
+  int turn=0;
+  while(fgets(line,sizeof(line),stdin)) {
+    if(strstr(line,"get_context_usage")) { puts("{\"type\":\"control_response\",\"response\":{\"request_id\":\"ctx\",\"subtype\":\"error\"}}"); fflush(stdout); continue; }
+    turn++;
     if(turn==1) printf("{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"model-a\",\"session_id\":\"01234567-89ab-cdef-0123-456789abcdef\",\"cwd\":\"%s\",\"tools\":[],\"mcp_servers\":[],\"plugins\":[],\"agents\":[]}\n",cwd);
     printf("{\"type\":\"result\",\"is_error\":false,\"result\":\"ok-%d\"}\n",turn); fflush(stdout);
   } return 0;
@@ -1125,7 +1225,8 @@ int main(int argc, char **argv) {
             assert_eq!(events_of(&mut process, false, "first").0.unwrap(), "hello-1");
             let (result, seen) = events_of(&mut process, true, "/compact");
             assert_eq!(result.unwrap(), "", "{mode}");
-            assert_eq!(seen, [format!("Compacted {{ pre: {pre} }}")], "{mode}");
+            // S25 PR 1b: the compaction's result is asked for the use and the window like any turn's: the ring after a compaction
+            assert_eq!(seen, [format!("Compacted {{ pre: {pre} }}"), "Usage(ContextUse { used: 2796, window: Some(1000000) })".to_owned()], "{mode}");
             assert_eq!(events_of(&mut process, false, "again").0.unwrap(), "hello-3", "{mode}: the process is still the chat's");
         }
     }
@@ -1166,7 +1267,7 @@ int main(int argc, char **argv) {
         events_of(&mut process, false, "first").0.unwrap();
         let (result, seen) = events_of(&mut process, false, "long turn");
         assert_eq!(result.unwrap(), "");
-        assert_eq!(seen, [r#"Text("before")"#, "Compacted { pre: Some(2800) }"]);
+        assert_eq!(seen, [r#"Text("before")"#, "Compacted { pre: Some(2800) }", "Usage(ContextUse { used: 2796, window: Some(1000000) })"]);
         // the CLI's own compaction has not been seen with its user records (unverified): they are refused as they are today
         let mut process = fixture("compact-auto-users");
         events_of(&mut process, false, "first").0.unwrap();

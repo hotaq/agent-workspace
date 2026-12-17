@@ -26,6 +26,12 @@ struct SpawnLog {
     auth_file: Mutex<Option<PathBuf>>,
     spawn_gate: Mutex<Option<Arc<(Mutex<bool>, std::sync::Condvar)>>>,
     fail_spawn: Mutex<bool>,
+    /// S25 PR 1b: how the fake CLI answers `get_context_usage` (`FAKE_CTX`: a JSON body, `none` or `error`; unset: Probe P's numbers)
+    ctx: Mutex<Option<String>>,
+    /// Where the fake CLI writes each `get_context_usage` request it gets
+    ctx_log: Mutex<Option<PathBuf>>,
+    /// Whether the fake CLI streams the usage of a model call (no window) before each answer
+    usage: Mutex<bool>,
 }
 
 impl SpawnLog {
@@ -84,6 +90,15 @@ impl SpawnLog {
             if let Some(delay) = *log.ctl_delay.lock().unwrap() {
                 cmd.env("FAKE_CTL_DELAY_SECS", format!("{:.3}", delay.as_secs_f64()));
             }
+            if let Some(ctx) = log.ctx.lock().unwrap().clone() {
+                cmd.env("FAKE_CTX", ctx);
+            }
+            if let Some(path) = log.ctx_log.lock().unwrap().clone() {
+                cmd.env("FAKE_CTX_LOG", path);
+            }
+            if *log.usage.lock().unwrap() {
+                cmd.env("FAKE_USAGE", "1");
+            }
             let child = cmd.spawn().map_err(|_| CodexError::ProcessDied)?;
             Ok((child, cwd))
         })
@@ -128,7 +143,7 @@ fn send_claude_sync(chats: &Arc<Chats>, chat: &str, text: &str) -> Result<Answer
     let entry = chats.entry(chat).ok_or_else(|| not_open().in_chat(chat))?;
     let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
     let reserved = Chats::reserve(&entry, turn, text);
-    let answer = chats.send_claude_with(chat, &entry, since, turn, reserved, text, |_| {}, |_| {}, |_| {})?;
+    let answer = chats.send_claude_with(chat, &entry, since, turn, reserved, text, |_| {}, |_| {}, |_| {}, |_| {})?;
     chats.keep_claude_turn(chat, &entry, text, &answer); // what `send_claude` does once the screen has the answer
     Ok(answer)
 }
@@ -757,7 +772,7 @@ fn quit_mid_answer_saves_interrupted_turn_and_resumes_after_restart() {
             let reserved = Chats::reserve(&entry, turn, "Remember harbor-42");
             c.send_claude_with(&id, &entry, since, turn, reserved, "Remember harbor-42", |_| {
                 let _ = tx.send(());
-            }, |_| {}, |_| {})
+            }, |_| {}, |_| {}, |_| {})
         });
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
         // Quit app mid-answer
@@ -1381,7 +1396,7 @@ fn send_folder_turn(t: &FolderSetup, chat: &str, text: &str) -> (std::thread::Jo
     let entry = chats.entry(&chat).unwrap();
     let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
     let reserved = Chats::reserve(&entry, turn, &text);
-    let worker = std::thread::spawn(move || chats.send_claude_with(&chat, &entry, since, turn, reserved, &text, |_| {}, |card| drop(tx.send(card.clone())), |_| {}));
+    let worker = std::thread::spawn(move || chats.send_claude_with(&chat, &entry, since, turn, reserved, &text, |_| {}, |card| drop(tx.send(card.clone())), |_| {}, |_| {}));
     (worker, rx, turn)
 }
 
@@ -1439,7 +1454,7 @@ fn a_command_of_a_claude_folder_chat_sends_its_row_to_the_screen() {
     let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
     let reserved = Chats::reserve(&entry, turn, "go");
     let mut rows = Vec::new();
-    let answer = t.chats.send_claude_with(&made.chat, &entry, since, turn, reserved, "go", |_| {}, |_| {}, |row| rows.push(row));
+    let answer = t.chats.send_claude_with(&made.chat, &entry, since, turn, reserved, "go", |_| {}, |_| {}, |row| rows.push(row), |_| {});
     assert!(answer.is_ok(), "{answer:?}");
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!((rows[0].item.as_str(), rows[0].kind, rows[0].phase, rows[0].status.as_deref()), ("tu-1", "command", "completed", Some("declined")));
@@ -3364,4 +3379,87 @@ fn the_commands_route_a_claude_chat_to_its_own_pick_and_list() {
     // and the message goes with the level
     t.call("chat_send", json!({ "chat": chat, "text": "hi" })).unwrap();
     assert_eq!(ctl_events(&ctl), ["apply:xhigh", "TURN"]);
+}
+
+// ---- S25 PR 1b: the context ring of a Claude chat ----
+
+/// One turn of a saved Claude chat, with what its `on_context` was given (the numbers `chat_send` puts on `chat://context`)
+fn send_claude_context(chats: &Arc<Chats>, chat: &str, text: &str) -> (Result<Answer, ErrorPayload>, Vec<crate::codex::ContextUse>) {
+    let since = chats.epoch();
+    let entry = chats.entry(chat).unwrap();
+    let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+    let reserved = Chats::reserve(&entry, turn, text);
+    let mut seen = Vec::new();
+    let answer = chats.send_claude_with(chat, &entry, since, turn, reserved, text, |_| {}, |_| {}, |_| {}, |c| seen.push(c));
+    (answer, seen)
+}
+
+fn ring_setup(tag: &str, ctx: Option<&str>, usage: bool) -> (PathBuf, DirCleanup, Arc<SpawnLog>, Arc<Chats>, PathBuf, String) {
+    let data = new_data_dir(tag);
+    let clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    let ctx_log = data.join("ctx.log");
+    *log.ctx.lock().unwrap() = ctx.map(str::to_owned);
+    *log.ctx_log.lock().unwrap() = Some(ctx_log.clone());
+    *log.usage.lock().unwrap() = usage;
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let chat = chats.new_claude_chat(chats.epoch(), Some("claude-haiku-5-5")).unwrap().chat;
+    (data, clean, log, chats, ctx_log, chat)
+}
+
+#[test]
+fn each_claude_turn_reports_the_clis_own_use_and_window_once_the_turn_is_over() {
+    let (_data, _clean, _log, chats, ctx_log, chat) = ring_setup("ring-ok", Some(r#"{"totalTokens":3150,"maxTokens":1000000,"rawMaxTokens":1000000,"autoCompactThreshold":967000}"#), false);
+    for text in ["one", "two"] {
+        let (answer, seen) = send_claude_context(&chats, &chat, text);
+        assert_eq!(answer.unwrap().text, format!("new:{text}"));
+        // the window comes with the use, from the CLI: it is never worked out here
+        assert_eq!(seen, [crate::codex::ContextUse { used: 3150, window: Some(1_000_000) }]);
+    }
+    // one request after each turn, written by the app and nothing else: a fixed id, no text of the owner's
+    let sent: Vec<serde_json::Value> = std::fs::read_to_string(&ctx_log).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(sent, vec![serde_json::json!({"type": "control_request", "request_id": "ctx", "request": {"subtype": "get_context_usage"}}); 2]);
+}
+
+#[test]
+fn a_model_calls_own_usage_has_no_window_so_it_makes_no_ring() {
+    // the CLI streams a count for the model call while the turn runs (no window): only the answer of `get_context_usage` is sent on
+    let (_data, _clean, _log, chats, _ctx_log, chat) = ring_setup("ring-stream", Some(r#"{"totalTokens":777,"maxTokens":200000}"#), true);
+    let (answer, seen) = send_claude_context(&chats, &chat, "hi");
+    assert!(answer.is_ok());
+    assert_eq!(seen, [crate::codex::ContextUse { used: 777, window: Some(200_000) }]);
+}
+
+#[test]
+fn no_good_answer_to_get_context_usage_is_no_ring_and_the_turn_is_still_answered() {
+    // an error answer; no counts; a window of zero; a use that is no whole count; a body that is not an object
+    for (tag, ctx) in [
+        ("ring-err", "error"),
+        ("ring-nobody", "{}"),
+        ("ring-zero", r#"{"totalTokens":5,"maxTokens":0}"#),
+        ("ring-text", r#"{"totalTokens":"5","maxTokens":100}"#),
+        ("ring-neg", r#"{"totalTokens":-5,"maxTokens":100}"#),
+        ("ring-frac", r#"{"totalTokens":5.5,"maxTokens":100}"#),
+        ("ring-huge", r#"{"totalTokens":5,"maxTokens":18446744073709551615}"#),
+        ("ring-list", "[1,2]"),
+    ] {
+        let (_data, _clean, _log, chats, ctx_log, chat) = ring_setup(tag, Some(ctx), true);
+        let (answer, seen) = send_claude_context(&chats, &chat, "hi");
+        assert_eq!(answer.unwrap().text, "new:hi", "{tag}");
+        assert!(seen.is_empty(), "{tag}: {seen:?}");
+        assert_eq!(std::fs::read_to_string(&ctx_log).unwrap().lines().count(), 1, "{tag}");
+    }
+}
+
+#[test]
+fn a_cli_that_does_not_answer_get_context_usage_costs_the_turn_a_few_seconds_and_no_ring() {
+    let (_data, _clean, _log, chats, _ctx_log, chat) = ring_setup("ring-silent", Some("none"), false);
+    let started = std::time::Instant::now();
+    let (answer, seen) = send_claude_context(&chats, &chat, "hi");
+    assert_eq!(answer.unwrap().text, "new:hi");
+    assert!(seen.is_empty());
+    assert!(started.elapsed() < Duration::from_secs(8), "the wait is a few seconds, not the turn's clock");
+    // the chat still works: the next message is answered (the process was not closed)
+    let (answer, _) = send_claude_context(&chats, &chat, "again");
+    assert_eq!(answer.unwrap().text, "new:again");
 }

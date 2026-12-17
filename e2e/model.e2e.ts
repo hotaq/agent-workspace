@@ -99,7 +99,7 @@ for (const width of [1200, 420]) {
     const order = await page.locator(`${pane} .box`).evaluate((b) => [...b.children].slice(1).map((e) => (e.className || e.tagName).split(" ").slice(0, 2).join(" ")));
     expect(order).toEqual(["TEXTAREA", "pick-in", "ctx", "btn stop", "btn steer-btn"]);
     const t = await rect(page, ".box textarea");
-    expect(t.w).toBeGreaterThanOrEqual(width === 1200 ? 300 : 200); // (the spec's 383 px at 1200 is for Send alone; here are the ring, Stop and Steer too)
+    expect(t.w).toBeGreaterThanOrEqual(width === 1200 ? 300 : 190); // (S23: "Extra high" is wider than "Xhigh" was, so 420 px is 190, not 200; the spec's 383 px at 1200 is for Send alone; here are the ring, Stop and Steer too)
     await shot(page, "long-working-text", width);
   });
 }

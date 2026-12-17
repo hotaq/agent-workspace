@@ -18,6 +18,13 @@ const slider = (page: Page) => page.locator(`${pane} .pick-menu [role=slider]`);
 const box = (page: Page) => page.locator(`${pane} textarea`);
 const pending = (page: Page) => page.evaluate(() => (window as unknown as { __fake: { pending: { cmd: string }[] } }).__fake.pending.map((p) => p.cmd));
 
+/** Opens the pill's menu; Claude's state is asked as it opens (ready: its models are listed) */
+async function openMenu(page: Page) {
+  await picker(page).click();
+  await expect(menu(page)).toBeVisible();
+  if ((await pending(page)).includes("claude_status")) await settle(page, "claude_status", true, "ready");
+}
+
 /** A saved Claude chat on Sonnet, opened (it has turns, so its model is locked) */
 async function setup(page: Page, width: number) {
   await fakeTauri(page);
@@ -51,8 +58,7 @@ for (const width of [1200, 420]) {
     await expect(b.locator(".pm")).toBeVisible({ visible: width > 560 }); // 420: the level only
     await shot(page, "closed", width);
 
-    await b.click();
-    await expect(menu(page)).toBeVisible();
+    await openMenu(page);
     const rows = menu(page).locator("[role=menuitemradio]");
     await expect(rows).toHaveCount(3);
     for (let i = 0; i < 3; i++) await expect(rows.nth(i)).toBeDisabled();
@@ -69,7 +75,7 @@ for (const width of [1200, 420]) {
 
   test(`${width}: arrow keys pick (the request is for this chat and model), Escape closes, Enter hands the focus to the box`, async ({ page }) => {
     await setup(page, width);
-    await picker(page).click();
+    await openMenu(page);
     await expect(slider(page)).toBeFocused();
     await page.keyboard.press("ArrowRight");
     expect(await argsOf(page, "chat_model_set")).toEqual({ chat: "a", model: "claude-sonnet-5-5", effort: "xhigh" });
@@ -84,6 +90,8 @@ for (const width of [1200, 420]) {
     await expect(menu(page)).toHaveCount(0);
     await expect(picker(page)).toBeFocused();
     await picker(page).press("ArrowUp"); // opens again
+    await expect(menu(page)).toBeVisible();
+    if ((await pending(page)).includes("claude_status")) await settle(page, "claude_status", true, "ready");
     await expect(slider(page)).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(menu(page)).toHaveCount(0);
@@ -92,7 +100,7 @@ for (const width of [1200, 420]) {
 
   test(`${width}: a press on the slider jumps to a stop and picks it when let go; no model request is ever sent`, async ({ page }) => {
     await setup(page, width);
-    await picker(page).click();
+    await openMenu(page);
     const s = (await slider(page).boundingBox())!;
     await page.mouse.click(s.x + 11, s.y + s.height / 2); // the first stop
     expect(await argsOf(page, "chat_model_set")).toEqual({ chat: "a", model: "claude-sonnet-5-5", effort: "low" });

@@ -3330,8 +3330,9 @@ fn a_claude_chat_can_queue_but_not_steer_and_the_screen_is_told_so() {
     assert_eq!(t.call("chat_capabilities", json!({})).unwrap(), json!({ "codex": "midturn", "claude": "queue" }));
     // `queue` is not `midturn`: chat_steer still refuses a Claude chat, before anything reaches the CLI
     let chat = t.call("chat_new", json!({ "engine": "claude", "model": "claude-haiku-5-5" })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let spawned = log.count();
     assert_eq!(t.call("chat_steer", json!({ "chat": chat, "text": "x", "turn": 1 })).unwrap_err()["kind"], "claude_unsupported");
-    assert_eq!(log.count(), 0);
+    assert_eq!(log.count(), spawned);
 }
 
 #[test]

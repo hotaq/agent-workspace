@@ -18,6 +18,8 @@ Asked for by the owner on 2026-12-17; the Lead set the scope.
 ## `sidebarOpen`
 - Only for wide windows. The narrow drawer always starts closed and never writes the setting.
 - Written when the owner closes or opens the list on purpose (◫, the list button, ⌘\). ⌘F, a new chat and the drawer do not write it.
+- Resizing across 560 px while the app is open never changes the saved wide choice: the drawer's open/close is not remembered, and the wide list comes back as the owner left it.
+- Leaving Notes or Memory brings the list back (so focus can return to its button); that is for this run only and does not write the setting.
 - Read **before the first paint** (`main.tsx` waits for `settings_get`, at most 400 ms, defaults on any error), so the list never flashes open and then closes, and a late answer can never undo a choice.
 - A failed save shows no error (it is a sidebar). The choice stays in memory for this run.
 

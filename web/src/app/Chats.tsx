@@ -254,8 +254,9 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   /** The list beside the chat (wide windows) as the user left it: kept in Rust's settings file, so it stays across runs */
   const listPref = useRef(settings.sidebarOpen);
   const remember = (open: boolean) => {
+    if (narrowRef.current) return; // the drawer is not the wide list: it neither writes nor changes the wide choice
     listPref.current = open;
-    if (!narrowRef.current) api.invoke("settings_set", { patch: { sidebarOpen: open } }).catch(() => {});
+    api.invoke("settings_set", { patch: { sidebarOpen: open } }).catch(() => {});
   };
   const seq = useRef(0);
   const newCount = useRef(0);

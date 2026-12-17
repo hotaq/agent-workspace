@@ -3,7 +3,7 @@
 import { describe, expect, test, vi } from "vitest";
 import { SETTINGS_DEFAULT, loadSettings } from "./settings.ts";
 import { MAX_PANES } from "./Chats.tsx";
-import { click, dom, fakeHub, key, mountShell, setNarrow, useHarness } from "../lib/test/chat-harness.tsx";
+import { click, dom, fakeHub, key, mountShell, resizeTo, setNarrow, useHarness } from "../lib/test/chat-harness.tsx";
 
 useHarness();
 
@@ -68,5 +68,36 @@ describe("the drawer at 420 px", () => {
     await click($("nav .list-hide"));
     expect($("nav")).toBeNull();
     expect(writes(hub)).toEqual([]);
+  });
+});
+
+describe("resizing across 560 px while the app is open (Tester F1)", () => {
+  test("a saved open list comes back at 1200 px after the drawer was opened and closed at 420 px", async () => {
+    const { hub, $ } = await screen(true);
+    await resizeTo(true);
+    expect($("nav")).toBeNull();
+    await click($("header .list-toggle"));
+    await click($("nav .list-hide"));
+    await resizeTo(false);
+    expect($("nav")).not.toBeNull();
+    expect(writes(hub)).toEqual([]);
+  });
+  test("a saved closed list stays closed at 1200 px after the drawer was opened at 420 px", async () => {
+    const { hub, $ } = await screen(false);
+    await resizeTo(true);
+    await click($("header .list-toggle"));
+    await resizeTo(false);
+    expect($("nav")).toBeNull();
+    expect(writes(hub)).toEqual([]);
+  });
+  test("a wide choice made after a resize is the one that comes back", async () => {
+    const { hub, $ } = await screen(true);
+    await resizeTo(true);
+    await resizeTo(false);
+    await click($("nav .list-hide"));
+    await resizeTo(true);
+    await resizeTo(false);
+    expect($("nav")).toBeNull();
+    expect(writes(hub)).toEqual([{ patch: { sidebarOpen: false } }]);
   });
 });

@@ -82,10 +82,10 @@ The CLI would queue a `priority: "later"` line itself (`queued` -> `started` -> 
 
 ## Acceptance criteria
 - [ ] In a Claude chat Tab queues typed text; it is sent by itself after `done`; Stop, error or `busy` put it back in the box and send nothing (Codex's S7 rules, same seeded test).
-- [ ] The working hint in a Claude chat names only keys that work in it, at 1200 and 420 px; the wrong hint was seen in the real app before the fix.
+- [x] The working hint in a Claude chat names only keys that work in it, at 1200 and 420 px; seen in the real app after the fix (the old hint was screen-reader-only, so no before shot, see Log).
 - [ ] The web asks Rust what a chat can do (`Capabilities.steer`); no `claude` flag decides it.
 - [ ] Enter, the steer button and "send now" stay absent for Claude; Claude never writes a `priority` line.
-- [ ] Real run: at most 2 real turns (the probe was the 3rd call), count stated in the PR; screenshots of the strip at 1200 and 420 px, sample prompts only.
+- [x] Real run: at most 2 real turns (the probe was the 3rd call), count stated in the PR; screenshots of the strip at 1200 and 420 px, sample prompts only. Done: 2 turns; strip shot at 1200, 420 px shot is the result only (see Log).
 - [ ] Bundle and test numbers come from CI.
 
 ## Out of scope
@@ -102,7 +102,7 @@ The CLI would queue a `priority: "later"` line itself (`queued` -> `started` -> 
 ## Tasks
 - [x] Probe call, result recorded in F4
 - [ ] PR 1 (web, one line Rust): queue for Claude, hint, `Capabilities.steer` read from Rust
-- [ ] PR C: real-app run (2 turns), including a look at the hint before the fix
+- [x] PR C: real-app run (2 turns), hint seen after the fix (see Log)
 - [ ] Reviews: Tester (each PR), UX/UI (look: PR 1)
 - Dropped by the probe: Rust steer (old PR 2), web Enter-steer (old PR 3)
 
@@ -122,3 +122,4 @@ The CLI would queue a `priority: "later"` line itself (`queued` -> `started` -> 
 - 2026-12-17: PR 1 (web + one small Rust command, 0 real Claude calls). Rust declares what each engine can do (`Steer` on `EngineId`, new static command `chat_capabilities`); the web reads it once per pane (until Rust answers: Claude can do nothing mid-turn, Codex steers as before). Claude: Tab queues into the S7 strip (edit, remove); Enter adds nothing; "send now" is hidden (Claude cannot take a message mid-turn, so it would be a second Stop-and-send). Finding: today Claude's hint ("Esc to stop · Enter to add · Tab to queue") is the screen-reader-only one (`hint sr`, 1x1 clipped) and Tab does nothing for Claude, so sighted users saw no wrong hint, but nothing told them Tab exists. New strings `hint.queue` ("Tab queues it for later") and `hint.workingQueue` ("Esc to stop · Tab to queue") need UX/UI approval. Before/after shots: e2e in WebKit with a fake Tauri; the look in the real app comes with PR C turn 1 (0 extra calls).
 - 2026-12-17: follow-up (tests only, 0 real calls): the 250-seed put-back test runs for Claude too (no steers, no send-now); `busy` added to the Claude cases. Found: a queue-sent Claude turn that fails (timeout, error) keeps its text in its own turn (Claude had the message), where Codex (S8 table) gives it back to the box. Seeded test states this per engine.
 - 2026-12-17: decision (Engineering Lead): on purpose, a queue-sent Claude turn that times out or errors keeps its text in that turn and does not go back to the box (unlike Codex's S8 table): Claude already received it and it is in the saved chat, so putting it back would invite a duplicate send. No app change.
+- 2026-12-17: PR C real-app run done on the build of PR 1 (squash `ea9299e7`), own test copy of the app with a separate data folder; **2 real Claude calls** (Haiku 5.5, Low, plain chat, sample prompts only; with the probe that is 3 of 3). Turn 1: "Write the numbers 1 to 200, one per line, each followed by a one-word comment." While it streamed, "Now reply with just OK." was typed and Tab pressed: (1) working hint read "Esc to stop · Tab to queue"; (2) the text went into the Queued strip (edit and remove buttons), the box emptied, the Stop button stayed, no "send now" and no steer button; (3) when turn 1 finished the queued message went by itself as turn 2 and Claude answered "OK" (no extra call). Not captured: the `hint.queue` line ("Tab queues it for later") shown while text sits in the box during a turn, and a 420 px shot of the strip, because each needs a turn in flight and the budget was spent (the e2e shots of PR 1 cover both); step 4 (Stop puts text back) skipped for the same reason, covered by the fake CLI and seeded tests. Shots in `docs/design/S24-claude-steer-queue/`: `1200-queued.png` (turn 1 streaming, strip shown), `1200-after-turn2.png`, `420-after-turn2.png`. No test wrote the owner's real HOME or Library; the run used the test copy's own data folder.

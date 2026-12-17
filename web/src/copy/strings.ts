@@ -363,19 +363,16 @@ export const T = {
   ask: {
     readFile: (folder: string) => `Read a file outside ${folder}`,
     writeFile: (folder: string) => `Write a file outside ${folder}`,
-    /** S17: Claude's cards (the file is inside the folder) */
-    writeIn: (folder: string) => `Write file in ${folder}`,
-    editIn: (folder: string) => `Edit file in ${folder}`,
-    content: (lines: number, size: string | null) => `Content · ${lines} line${lines === 1 ? "" : "s"}${size === null ? "" : `, ${size}`}`,
-    oldText: "Old text",
-    oldTextAll: "Old text · every place it appears",
-    newText: "New text",
     cut: (lines: number, size: string, by = "Claude will write") => `… ${lines} more line${lines === 1 ? "" : "s"} (${size}) not shown. ${by} this part too. Decline if you need to see it first.`,
     /** Characters the screen would not show (controls, bidi, zero-width, tag characters) are shown as ⟨U+XXXX⟩ */
     hidden: (n: number) => `This text has ${n} hidden character${n === 1 ? "" : "s"}, shown as ⟨U+…⟩.`,
     cutBytes: (size: string, by = "Claude will write") => `… ${size} more not shown. ${by} this part too. Decline if you need to see it first.`,
     /** Direction A (approval-card-compact): "Edit AGENTS.md" then a muted "in s21-claude"; +N −M on the right */
     edit: "Edit",
+    /** The full path (the title shows the path inside the folder), said by a screen reader */
+    fullPath: (path: string) => `Full path: ${path}`,
+    changes: "Changes",
+    esc: "esc",
     in: (folder: string) => `in ${folder}`,
     stat: (add: number, del: number) => `${add} line${add === 1 ? "" : "s"} added, ${del} removed`,
     showMore: (n: number) => `Show ${n} more line${n === 1 ? "" : "s"}`,

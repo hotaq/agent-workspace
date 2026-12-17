@@ -431,7 +431,7 @@ pre.diff .d-at { color: var(--ink-2); }
 .ask-foot > p.ask-note { flex: 1 1 220px; margin: 0; font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); }
 .ask-card .act { min-height: var(--control-small); padding: 0 calc(var(--s2) + 1px); border: 1px solid var(--primary-ring); box-shadow: none; position: relative; } /* owner: 28 px like a chip, 10 px sides with the border */
 .ask-card .act::after { content: ""; position: absolute; inset: -2px 0; } /* drawn at 28 px, a 32 px hit area */
-.ask-card .act kbd { margin-left: calc(var(--s1) + 2px); font: var(--w-regular) 10.5px / 1 var(--font-ui); color: #55555a; } /* 6.7:1 on --primary */
+.ask-card .act kbd { margin-left: calc(var(--s1) + 2px); font: var(--w-regular) 10.5px / 1 var(--font-ui); color: var(--primary-ink-2); }
 .ask-card .act.quiet kbd { color: var(--ink-2); }
 /* Keep the default button focused. WebKit may count code-set focus as focus-visible before the user uses a key. */
 [data-ring="off"]:focus-visible { outline: none; }

@@ -66,6 +66,19 @@ def compaction(mode):
     if auto:
         emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "before"}}})
     emit({"type": "system", "subtype": "status", "status": "compacting", "session_id": session})
+    if mode == "compact-hang":
+        time.sleep(30)  # a compaction that never ends
+        return
+    if mode == "compact-stoppable":
+        request = json.loads(sys.stdin.readline())  # one that answers a Stop as a turn does (interrupt-ok)
+        emit({"type": "control_response", "response": {"request_id": request.get("request_id"), "subtype": "success"}})
+        emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["discard"]})
+        return
+    if mode == "compact-noboundary":
+        emit({"type": "system", "subtype": "status", "status": None, "compact_result": "success", "session_id": session})
+        init()
+        emit({"type": "result", "subtype": "success", "is_error": False, "result": "", "num_turns": 0})
+        return
     if mode == "compact-failed":
         emit({"type": "system", "subtype": "status", "status": None, "compact_result": "failed", "compact_error": "fake", "session_id": session})
         emit({"type": "result", "subtype": "success", "is_error": True, "result": "", "num_turns": 0})
@@ -110,6 +123,11 @@ if mode == "saved-session":
             continue
         turn += 1
         text = msg.get("message", {}).get("content", "")
+        if text == "/compact" and os.environ.get("FAKE_COMPACT"):
+            if turn == 1:
+                init()  # a chat opened again: the first turn of this process is the compaction, its init comes first
+            compaction(os.environ["FAKE_COMPACT"])  # the CLI's own words for a bare /compact (S25 F5); any other line is a plain turn
+            continue
         ctl_log = os.environ.get("FAKE_CTL_LOG")
         if ctl_log:
             with open(ctl_log, "a", encoding="utf-8") as f:
@@ -184,8 +202,8 @@ for raw in sys.stdin:
     if mode == "early":
         emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "private"}}})
         continue
-    if mode.startswith("compact") and turn == 2:
-        compaction(mode)
+    if mode.startswith("compact") and turn == 2 and (mode.startswith("compact-auto") or ask.get("message", {}).get("content") == "/compact"):
+        compaction(mode)  # only the bare command is a compaction (a line with anything in front of it is a plain turn), or a turn the CLI compacts itself
         continue
     if mode.startswith("interrupt-") and turn == 1:
         init()

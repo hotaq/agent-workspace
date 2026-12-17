@@ -142,6 +142,10 @@ pub(crate) const FOLDER_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "Glob", "Gr
 pub(crate) const FOLDER_MODE: &str = "default";
 /// The tools a `permissions.deny` rule of the folder settings names
 /// The two texts the CLI writes itself when a turn is stopped (plain, and while a tool was running). Never the owner's words.
+/// S25: the one command line Rust ever writes for the owner: the bare compaction, a constant. It is written only by a compaction turn
+/// ([`super::process::Transport::turn_asking`] with `compaction`), never from the screen's text (`chat_send` refuses a command-shaped text).
+pub(super) const COMPACT: &str = "/compact";
+
 const INTERRUPT_MARKERS: [&str; 2] = ["[Request interrupted by user]", "[Request interrupted by user for tool use]"];
 
 /// Whether a user text is exactly one of the CLI's own stop markers (a whole-text match, never a substring)
@@ -409,13 +413,22 @@ impl Decoder {
             Compact::Summary => ("isReplay", Compact::Echo),
             _ => return false,
         };
-        // text only: a tool's result or any other block is never taken
+        // text only: a tool's result or any other block is never taken, and a record with no content says nothing
         let text_only = match &record["message"]["content"] {
             Value::String(_) => true,
-            Value::Array(parts) => parts.iter().all(|part| part["type"] == "text"),
+            Value::Array(parts) => !parts.is_empty() && parts.iter().all(|part| part["type"] == "text"),
             _ => false,
         };
-        let ok = record[flag] == true && record["session_id"] == self.session && record["message"]["role"] == "user" && text_only;
+        // the keys a CLI's replay record has (2.1.332 binary text; the interrupt marker's list plus the two flags); any other key is not this record
+        let keys = record.as_object().is_some_and(|r| {
+            r.keys().all(|k| matches!(k.as_str(), "type" | "message" | "session_id" | "parent_tool_use_id" | "uuid" | "timestamp" | "isSynthetic" | "isReplay" | "origin" | "file_attachments"))
+        });
+        let ok = keys
+            && record[flag] == true
+            && record["session_id"] == self.session
+            && record["message"]["role"] == "user"
+            && record.get("parent_tool_use_id").is_none_or(Value::is_null)
+            && text_only;
         if ok {
             self.compact = next;
         }
@@ -1620,7 +1633,7 @@ mod tests {
         d.read(&line(&compact_user("isReplay"))).unwrap();
         assert_eq!(d.read(&line(&compact_user("isReplay"))).unwrap_err(), UNSAFE);
         // each of these makes the record a different one
-        let flaws: [(&str, Value); 8] = [
+        let flaws: [(&str, Value); 11] = [
             ("isSynthetic", false.into()),
             ("isSynthetic", "true".into()),
             ("session_id", "other".into()),
@@ -1629,6 +1642,10 @@ mod tests {
             ("message", serde_json::json!({"role":"user","content":[{"type":"text","text":"x"},{"type":"tool_result","content":"x"}]})),
             ("message", serde_json::json!({"role":"user","content":[{"type":"image"}]})),
             ("message", serde_json::json!({"role":"user","content":7})),
+            // S25 PR 2 (Security I1): an empty array is no text, and a key the probe never showed is a record we do not know
+            ("message", serde_json::json!({"role":"user","content":[]})),
+            ("tool_use_result", serde_json::json!({"x":1})),
+            ("parent_tool_use_id", 0.into()),
         ];
         for (key, value) in flaws {
             let mut record = compact_user("isSynthetic");

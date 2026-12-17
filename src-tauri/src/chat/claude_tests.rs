@@ -32,6 +32,8 @@ struct SpawnLog {
     ctx_log: Mutex<Option<PathBuf>>,
     /// Whether the fake CLI streams the usage of a model call (no window) before each answer
     usage: Mutex<bool>,
+    /// S25: how the fake CLI answers a bare `/compact` (`compact`, `compact-failed`, `compact-noboundary`, `compact-hang`); unset = a plain turn
+    compact: Mutex<Option<&'static str>>,
 }
 
 impl SpawnLog {
@@ -80,6 +82,9 @@ impl SpawnLog {
             }
             if let Some(auth) = log.auth_file.lock().unwrap().clone() {
                 cmd.env("FAKE_AUTH_FILE", auth);
+            }
+            if let Some(mode) = *log.compact.lock().unwrap() {
+                cmd.env("FAKE_COMPACT", mode);
             }
             if let Some(ctl) = log.ctl_log.lock().unwrap().clone() {
                 cmd.env("FAKE_CTL_LOG", ctl);
@@ -3462,4 +3467,161 @@ fn a_cli_that_does_not_answer_get_context_usage_costs_the_turn_a_few_seconds_and
     // the chat still works: the next message is answered (the process was not closed)
     let (answer, _) = send_claude_context(&chats, &chat, "again");
     assert_eq!(answer.unwrap().text, "new:again");
+}
+
+/// S25 PR 2: a chat of one message and a fake CLI that answers `/compact` as `mode`
+fn compact_setup(tag: &str, mode: &'static str) -> (PathBuf, DirCleanup, Arc<SpawnLog>, Arc<Chats>, String) {
+    let data = new_data_dir(tag);
+    let clean = DirCleanup(data.clone());
+    let log = Arc::new(SpawnLog::default());
+    *log.compact.lock().unwrap() = Some(mode);
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let made = chats.new_claude_chat(chats.epoch(), Some("claude-sonnet-5-5")).unwrap();
+    (data, clean, log, chats, made.chat)
+}
+
+fn compact_sync(chats: &Arc<Chats>, chat: &str) -> (Result<(), ErrorPayload>, usize) {
+    let entry = chats.entry(chat).unwrap();
+    let mut seen = 0;
+    let result = chats.compact_claude(chat, &entry, chats.epoch(), || seen += 1);
+    (result, seen)
+}
+
+#[test]
+fn a_compaction_tells_the_screen_once_and_the_chat_answers_after_it() {
+    let (_data, _clean, log, chats, chat) = compact_setup("compact-ok", "compact");
+    assert_eq!(send_claude_sync(&chats, &chat, "first").unwrap().text, "new:first");
+    let (result, told) = compact_sync(&chats, &chat);
+    assert_eq!(result, Ok(()));
+    assert_eq!(told, 1);
+    assert_eq!(log.count(), 1, "the compaction ran in the process the chat had");
+    assert_eq!(send_claude_sync(&chats, &chat, "second").unwrap().text, "new:second");
+    chats.close();
+}
+
+#[test]
+fn a_chat_with_no_message_has_nothing_to_compact_and_starts_no_process() {
+    let (_data, _clean, log, chats, chat) = compact_setup("compact-empty", "compact");
+    let started = log.count(); // a new chat's process starts with the chat
+    let (result, told) = compact_sync(&chats, &chat);
+    assert_eq!(result.unwrap_err().kind, "compact_empty");
+    assert_eq!((told, log.count()), (0, started));
+    chats.close();
+}
+
+#[test]
+fn a_compaction_of_a_reopened_chat_starts_the_process_with_resume() {
+    let (_data, _clean, log, chats, chat) = compact_setup("compact-reopen", "compact");
+    send_claude_sync(&chats, &chat, "first").unwrap();
+    // the process is gone (as after an idle close); the compaction brings it back from the saved session
+    chats.release(&chat);
+    assert_eq!(chats.claude_live_processes(), 0);
+    let (result, told) = compact_sync(&chats, &chat);
+    assert_eq!((result, told), (Ok(()), 1));
+    assert_eq!(log.last(), Some((chat.clone(), "claude-sonnet-5-5".into(), true)));
+    chats.close();
+}
+
+#[test]
+fn a_failed_compaction_leaves_the_chat_usable_and_the_next_message_resumes_the_saved_session() {
+    let (_data, _clean, log, chats, chat) = compact_setup("compact-failed", "compact-failed");
+    assert_eq!(send_claude_sync(&chats, &chat, "first").unwrap().text, "new:first");
+    let (result, told) = compact_sync(&chats, &chat);
+    assert_eq!(result.unwrap_err().kind, "turn_failed");
+    assert_eq!(told, 0, "no boundary, so no divider");
+    // not ContextLost: the process closed, the next message starts it again from the saved session
+    assert_eq!(send_claude_sync(&chats, &chat, "second").unwrap().text, "resumed:second");
+    assert_eq!(log.last(), Some((chat.clone(), "claude-sonnet-5-5".into(), true)));
+    assert_eq!(log.count(), 2);
+    chats.close();
+}
+
+#[test]
+fn a_result_with_no_boundary_before_it_is_a_failed_compaction() {
+    let (_data, _clean, _log, chats, chat) = compact_setup("compact-noboundary", "compact-noboundary");
+    send_claude_sync(&chats, &chat, "first").unwrap();
+    let (result, told) = compact_sync(&chats, &chat);
+    assert_eq!(result.unwrap_err().kind, "turn_failed");
+    assert_eq!(told, 0);
+    // the CLI said nothing wrong, so its process stays and the chat goes on in it
+    assert_eq!(send_claude_sync(&chats, &chat, "second").unwrap().text, "new:second");
+    chats.close();
+}
+
+#[test]
+fn a_compaction_that_never_ends_times_out_and_the_chat_still_answers() {
+    let (_data, _clean, _log, chats, chat) = compact_setup("compact-hang", "compact-hang");
+    send_claude_sync(&chats, &chat, "first").unwrap();
+    let (result, told) = compact_sync(&chats, &chat);
+    assert_eq!(result.unwrap_err().kind, "timeout");
+    assert_eq!(told, 0);
+    assert_eq!(send_claude_sync(&chats, &chat, "second").unwrap().text, "resumed:second");
+    chats.close();
+}
+
+#[test]
+fn a_compaction_while_a_reply_is_running_is_busy_and_writes_nothing() {
+    let (data, _clean, log, chats, chat) = compact_setup("compact-busy", "compact");
+    let hold = data.join("hold");
+    std::fs::write(&hold, "").unwrap();
+    *log.hold_file.lock().unwrap() = Some(hold.clone());
+    chats.release(&chat); // the process of the new chat started before the hold: the message starts one that holds
+    let started = log.count();
+    let c1 = Arc::clone(&chats);
+    let name = chat.clone();
+    let worker = std::thread::spawn(move || send_claude_sync(&c1, &name, "slow"));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while log.count() == started && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let (result, told) = compact_sync(&chats, &chat);
+    assert_eq!(result.unwrap_err().kind, "busy");
+    assert_eq!(told, 0);
+    std::fs::remove_file(&hold).unwrap();
+    assert_eq!(worker.join().unwrap().unwrap().text, "new:slow");
+    chats.close();
+}
+
+#[test]
+fn stop_ends_a_compaction_that_is_running() {
+    let (_data, _clean, log, chats, chat) = compact_setup("compact-stop", "compact-stoppable");
+    send_claude_sync(&chats, &chat, "first").unwrap();
+    let c1 = Arc::clone(&chats);
+    let name = chat.clone();
+    let worker = std::thread::spawn(move || compact_sync(&c1, &name));
+    std::thread::sleep(Duration::from_millis(600));
+    let entry = chats.entry(&chat).unwrap();
+    chats.stop(&entry, Some(0));
+    let (result, told) = worker.join().unwrap();
+    assert_eq!(result.unwrap_err().kind, "stopped");
+    assert_eq!(told, 0);
+    // the CLI took the interrupt, so its process and the chat's context stay
+    assert_eq!(send_claude_sync(&chats, &chat, "second").unwrap().text, "new:second");
+    assert_eq!(log.count(), 1);
+    chats.close();
+}
+
+#[test]
+fn a_message_that_says_compact_is_still_no_compaction_and_never_reaches_the_cli() {
+    let (_data, _clean, log, chats, chat) = compact_setup("compact-text", "compact");
+    send_claude_sync(&chats, &chat, "first").unwrap();
+    for text in ["/compact", "  /compact now"] {
+        assert_eq!(send_claude_sync(&chats, &chat, text).unwrap_err().kind, "unsupported");
+    }
+    assert_eq!(log.count(), 1);
+    // and the next real message is a plain turn: the compaction allowance is never left over
+    assert_eq!(send_claude_sync(&chats, &chat, "second").unwrap().text, "new:second");
+    chats.close();
+}
+
+#[test]
+fn a_folder_chat_is_not_compacted() {
+    let t = FolderSetup::new("compact-folder", serde_json::json!([]));
+    let made = t.new_chat().unwrap();
+    let entry = t.chats.entry(&made.chat).unwrap();
+    let err = t.chats.compact_claude(&made.chat, &entry, t.chats.epoch(), || panic!("no divider")).unwrap_err();
+    assert_eq!(err.kind, "unsupported");
+    assert_eq!(t.spawns.load(Ordering::SeqCst), 1, "only the chat's own start");
+    t.chats.close();
 }

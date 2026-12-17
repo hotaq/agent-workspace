@@ -300,7 +300,8 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
 
 /// S19: Codex compacts chat `chat`'s context (`thread/compact/start`). Resolves once Codex ends the compaction; the
 /// notice and the new context use go out as `chat://compacted` and `chat://context` (tagged with the latest turn).
-/// Rejects `busy` while a turn runs, `unsupported` for a Claude chat, `rpc` when Codex refuses.
+/// Rejects `busy` while a turn runs, `rpc` when Codex refuses. A Claude chat (S25) gets the fixed `/compact` line from Rust, as a turn of its
+/// own: `compact_empty` when it has no message yet, `unsupported` for a folder chat, `turn_failed` when it fails, `stopped`, `timeout`.
 #[tauri::command]
 pub async fn chat_compact<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, chat: String) -> Result<(), ErrorPayload> {
     let chats = chats(&state);
@@ -308,6 +309,10 @@ pub async fn chat_compact<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Ch
     let entry = chats.entry(&chat).ok_or_else(|| not_open().in_chat(&chat))?;
     let turn = entry.turns.load(Ordering::SeqCst);
     work(move || {
+        if entry.engine == EngineId::Claude {
+            let compacted = || drop(app.emit(COMPACTED, CompactedPayload { chat: chat.clone(), turn }));
+            return chats.compact_claude(&chat, &entry, since, compacted);
+        }
         chats
             .compact(
                 &entry,

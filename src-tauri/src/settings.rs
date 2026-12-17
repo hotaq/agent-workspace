@@ -84,16 +84,20 @@ impl Settings {
     fn write(&self, m: &Map<String, Value>) -> std::io::Result<()> {
         let dir = self.file.parent().ok_or_else(|| std::io::Error::other("no folder"))?;
         std::fs::create_dir_all(dir)?;
-        // what is there now (a plain file only) stays as `.bak`
-        if std::fs::symlink_metadata(&self.file).map(|s| s.is_file()).unwrap_or(false) {
-            let _ = std::fs::copy(&self.file, dir.join("settings.json.bak"));
-        }
         let tmp = dir.join("settings.json.tmp");
         let _ = std::fs::remove_file(&tmp); // a link or a leftover: removed itself, never followed
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
         let body = serde_json::to_string_pretty(&Value::Object(m.clone())).map_err(std::io::Error::other)?;
         let done = f.write_all(body.as_bytes()).and_then(|_| f.write_all(b"\n")).and_then(|_| f.sync_all()).and_then(|_| {
             std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+            // what is there now (a plain file only) becomes `.bak`: a rename replaces a link at `.bak` itself, it never
+            // follows it (a copy would write through the link to its target)
+            if std::fs::symlink_metadata(&self.file).map(|s| s.is_file()).unwrap_or(false) {
+                let bak = dir.join("settings.json.bak");
+                if std::fs::rename(&self.file, &bak).is_ok() {
+                    let _ = std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o600));
+                }
+            }
             std::fs::rename(&tmp, &self.file)
         });
         if done.is_err() {
@@ -204,6 +208,22 @@ mod tests {
         std::os::unix::fs::symlink(&victim, d.0.join("settings.json.tmp")).unwrap();
         Settings::at(&d.0).set(open(Some(false))).unwrap();
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+    }
+
+    #[test]
+    fn a_link_at_bak_is_replaced_not_followed_and_bak_is_a_private_plain_file() {
+        let d = Dir::new("f");
+        let s = Settings::at(&d.0);
+        s.set(open(Some(false))).unwrap();
+        let victim = d.0.join("victim.txt");
+        std::fs::write(&victim, "keep").unwrap();
+        std::os::unix::fs::symlink(&victim, d.0.join("settings.json.bak")).unwrap();
+        s.set(open(Some(true))).unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep", "what the link pointed to is untouched");
+        let bak = std::fs::symlink_metadata(d.0.join("settings.json.bak")).unwrap();
+        assert!(bak.is_file() && bak.permissions().mode() & 0o777 == 0o600, "a plain 0600 file, not a link");
+        assert_eq!(std::fs::read_to_string(d.0.join("settings.json.bak")).unwrap().contains("false"), true, "it holds the old settings");
+        assert_eq!(s.get(), View { sidebar_open: true });
     }
 
     #[test]

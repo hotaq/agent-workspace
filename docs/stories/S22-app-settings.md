@@ -29,6 +29,11 @@ Asked for by the owner on 2026-12-17; the Lead set the scope.
 - [x] Wrong type, a failed or slow read give the default (web tests); Rust: defaults, 0600, `.bak`, links not followed, unknown keys kept (cargo tests)
 - [ ] Real app, own identifier: close the list, quit, reopen: closed; open it, quit, reopen: open; `settings.json` is `0600` with the right content; a hand-broken file opens fine with the list open
 
+## Follow-ups (not in #239)
+- L2: leaving Notes or Memory brings the list back even when the saved choice is closed (it returns so focus can reach the Notes/Memory button). It never writes the file; the next start uses the saved value. Changing it means changing how focus returns. Lead accepted this for #239.
+- The settings folder is not created 0700 by `settings.rs` itself (the chat store creates the app-data folder first at start).
+- A hand-edited `.bak`/`settings.json` gap: during the two renames of a write there is a moment with no `settings.json` (a failed second rename leaves defaults at the next start).
+
 ## Out of scope
 - A settings screen, a file watcher, `state.json` for things the app remembers by itself (one file until a second real need shows up), the default engine/model and Thinking level (parity item 2)
 

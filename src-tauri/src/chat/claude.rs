@@ -1127,13 +1127,6 @@ impl Chats {
     }
 }
 
-/// Whether a Claude folder chat of this build runs commands (S21): the screen words an empty folder chat by it. No
-/// state is read, so it cannot fail and says nothing about any chat.
-#[tauri::command]
-pub fn claude_commands() -> bool {
-    crate::engine::claude::commands_by_default()
-}
-
 #[tauri::command]
 pub async fn claude_status(state: State<'_, Arc<Chats>>, refresh: Option<bool>) -> Result<ClaudeStatus, ErrorPayload> {
     let chats = chats(&state);

@@ -180,10 +180,6 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   /** A Claude chat. The list says so (`claudePane`) before `chat_open` names a saved one's model */
   const claude = claudePane || claudeModel !== null;
   const [claudeClosed, setClaudeClosed] = useState(false);
-  /** S21: this build lets Claude run commands in a folder chat. Asked once, only for a Claude chat in a folder. null: not
-   *  answered yet (the folder line waits, so the first frame never shows words that then change). An answer that fails is
-   *  no: the words of the normal build say less, never more, than this build can do */
-  const [claudeCommands, setClaudeCommands] = useState<boolean | null>(null);
   const [localClaudeStatus, setLocalClaudeStatus] = useState<ClaudeStatus | null>(null);
   const claudeStatus = propClaudeStatus !== undefined ? propClaudeStatus : localClaudeStatus;
   const setClaudeStatus = (s: ClaudeStatus) => {
@@ -1157,13 +1153,6 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   }, [sugLines]);
   const onSaveSuggestion = useCallback((p: Suggestion, text?: string) => api.invoke("memory_suggestion_save", text === undefined ? { suggestionId: p.suggestionId } : { suggestionId: p.suggestionId, text }), [api]);
   const onEndSuggestion = useCallback((p: Suggestion, how: SuggestionEnd) => latest.current.endSuggestion(p, how), []);
-  const claudeFolderChat = claude && folder !== null;
-  useEffect(() => {
-    if (!claudeFolderChat || claudeCommands !== null) return;
-    let live = true;
-    api.invoke<boolean>("claude_commands").then((on) => { if (live) setClaudeCommands(on === true); }, () => { if (live) setClaudeCommands(false); });
-    return () => { live = false; };
-  }, [api, claudeFolderChat, claudeCommands]);
   const refreshClaude = () => {
     if (claudeSetup.current) return;
     if (onRefreshClaude) return onRefreshClaude(true);
@@ -1540,7 +1529,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             {claudeStartError === "failed" && <p role="alert">{T.claude.startFailed}</p>}
             {backError !== null && <p role="alert">{backError}</p>}
             {compactState === "running" && <p className="compacted" role="status">{T.compacting}</p>}
-            {!signIn && claude && (opening === undefined || phase === "ready") && <ClaudeEmpty folder={folder === null ? null : baseName(folder)} commands={claudeCommands} />}
+            {!signIn && claude && (opening === undefined || phase === "ready") && <ClaudeEmpty folder={folder === null ? null : baseName(folder)} />}
             {!signIn && !claude && (phase === "ready" || working) && (
               <>
                 <h2>{T.emptyTitle}</h2>

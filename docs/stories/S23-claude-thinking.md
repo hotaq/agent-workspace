@@ -99,6 +99,12 @@ Thoth starts the CLI with `--safe-mode --setting-sources "" --settings <TEXT_SET
 - **v2 (not planned; the Lead asks the owner only if they ask for the level to survive a restart): one key in `<app data>/settings.json` (S22)**, for example `claudeEffort: "high"`, as the **start level of new Claude chats**, not per chat. It would fit the S22 note that "the default engine/model and the Thinking level arrive with parity item 2". Per-chat levels would still be in memory only. One level for all three models does not fit (the five levels exist on all three today, but a model may lose one), so the key is checked against the chat's model like any pick and falls back to the model's default.
 - Not recommended: writing the level into the CLI's own session files or `~/.claude/settings.json` (not ours; `--setting-sources ""` ignores it anyway).
 
+### P5. Copy (decided by UX/UI, 2026-12-17; English like the rest of the app)
+- Level words, one map in `effortWord` (so Codex shows them too): low "Low", medium "Medium", high "High", xhigh "Extra high", max "Max". A level not in the map keeps today's capitalising.
+- One line per stop, shown like Codex's (title on each stop): low "Quickest answers, least thinking"; medium "Balanced speed and depth"; high "Thinks harder, for most work"; xhigh "Thinks longer, for long, hard tasks"; max "Thinks the most. Slowest, and uses the most of your Claude limits". The API doc's lines are not used ("long-horizon", "token spending" are jargon).
+- A started chat: one hint under the locked model rows, `This chat stays on ${model}. Start a new chat to use another.` (rows `aria-disabled`, like today's lock note). No cache note.
+- Default stop: the thumb sits at the model's default; nothing is sent until the owner picks. Condition: in PR C's real run, check that the CLI's own default matches the word in the pill; if not, the pill must show the level the CLI really uses.
+
 ## Acceptance criteria
 - [ ] A Claude chat shows `<model> · <level> ⌄`, and the menu has the S14 slider for the checked model; a started chat's model rows are locked and the slider is not (web tests, mock Claude list)
 - [ ] The slider lists exactly the levels the table gives for the model (5 for Opus 5.5, Sonnet 5.5, Haiku 5.5); a model with no efforts hides it (web + Rust tests)

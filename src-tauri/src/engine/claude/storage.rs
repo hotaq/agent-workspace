@@ -329,7 +329,7 @@ fn parse_session_file(file: File, id: &str, full: bool) -> Result<SavedSession, 
                     continue;
                 }
                 let text = message.get("content").and_then(extract_user_text);
-                if text.as_deref() == Some("[Request interrupted by user]") {
+                if text.as_deref().is_some_and(super::protocol::is_interrupt_marker) {
                     if let Some(last) = turns.last_mut() {
                         last.status = "interrupted".into();
                     }
@@ -854,6 +854,29 @@ mod tests {
         assert_eq!(saved.turns[1].status, "interrupted");
         assert_eq!(saved.turns[1].items.len(), 1);
         assert_eq!(saved.turns[1].items[0].text, "Count to 1000");
+    }
+
+    #[test]
+    fn the_stop_marker_of_a_running_tool_never_comes_back_as_a_message_of_the_owner() {
+        let root = tmp_dir("toolmarker");
+        let _clean = Cleanup(root.clone());
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        let path = test_session_path(&root, "default", id);
+        // the CLI writes this one without `isSynthetic`; a text of the owner that only contains it stays
+        let body = [
+            r#"{"type":"user","timestamp":"2026-12-07T10:00:01Z","message":{"role":"user","content":"Run sleep 120"}}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-07T10:00:05Z","message":{"role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"Running it"}]}}"#,
+            r#"{"type":"user","timestamp":"2026-12-07T10:00:09Z","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#,
+            r#"{"type":"user","timestamp":"2026-12-07T10:01:00Z","message":{"role":"user","content":"why does it say [Request interrupted by user for tool use]?"}}"#,
+        ]
+        .join("\n");
+        write_private(&path, &body);
+        let saved = read_session(&root, "default", id).unwrap();
+        assert_eq!(saved.turns.len(), 2);
+        assert_eq!(saved.turns[0].status, "interrupted");
+        assert_eq!(saved.turns[0].items.len(), 2);
+        assert_eq!(saved.turns[0].items[0].text, "Run sleep 120");
+        assert_eq!(saved.turns[1].items[0].text, "why does it say [Request interrupted by user for tool use]?");
     }
 
     #[test]

@@ -305,6 +305,11 @@ fn command_profile_with(home: &Path, data: &Path, account: &Path, tmp: &Path, fo
     for name in PROTECTED_NAMES.iter().chain(PROTECTED_TREES.iter()) {
         profile.push_str(&format!("(deny file-write* (require-all (subpath {quoted}) (regex #\"{}\")))", component_regex(name)));
     }
+    // a protected name of the root that is a link to a place inside the folder: Seatbelt checks the resolved path, so the
+    // target is denied too (a file, or a whole tree). Read again for every command; an error is an error, never a weaker profile
+    for target in super::folder_paths::protected_link_targets(&real)? {
+        profile.push_str(&format!("(deny file-write* (subpath {}))", quote(&target)?));
+    }
     profile.push_str("(deny file-link)(deny file-write-create (vnode-type SYMLINK))(deny signal (target others))");
     Ok(profile)
 }
@@ -1190,6 +1195,44 @@ for name in sys.argv[1:]:
             let r = command_profile_with(&t.p("home"), &data, &acct, &tmp, &proj, ask);
             assert!(r.is_err(), "case-sensitive {needle:?}");
         }
+    }
+
+    #[test]
+    fn a_protected_name_that_is_a_link_protects_what_it_points_to_in_a_command_too() {
+        let t = Tree::new("c-links");
+        let proj = t.p("home/proj");
+        for dir in ["docs", "tools/hooks"] {
+            fs::create_dir_all(proj.join(dir)).unwrap();
+        }
+        let (ai, hook, other) = (proj.join("docs/ai.md"), proj.join("tools/hooks/pre-commit"), proj.join("docs/other.md"));
+        for file in [&ai, &hook, &other] {
+            fs::write(file, "x").unwrap();
+        }
+        // before the links: an ordinary file is writable (the test itself works)
+        let profile = t.cmd_profile(&proj).unwrap();
+        assert!(t.sh_ok(&profile, &proj, APPEND, &[&ai]));
+        assert!(t.sh_ok(&profile, &proj, APPEND, &[&hook]));
+        assert!(t.sh_ok(&profile, &proj, r#"echo x > "$1/new""#, &[&proj.join("tools/hooks")]));
+        std::os::unix::fs::symlink("docs/ai.md", proj.join("AGENTS.md")).unwrap();
+        std::os::unix::fs::symlink("tools/hooks", proj.join(".husky")).unwrap();
+        // the profile is built for each command: it now names both targets (a file, and a whole tree)
+        let profile = t.cmd_profile(&proj).unwrap();
+        assert!(profile.contains(&format!("(deny file-write* (subpath {}))", quote(&ai).unwrap())));
+        assert!(profile.contains(&format!("(deny file-write* (subpath {}))", quote(&proj.join("tools/hooks")).unwrap())));
+        // the target is refused by its ordinary name, and so is everything under the tree
+        t.refused(&profile, &proj, APPEND, &ai);
+        t.refused(&profile, &proj, APPEND, &hook);
+        t.refused(&profile, &proj, r#"echo x > "$1/new""#, &proj.join("tools/hooks"));
+        // through the link name too
+        t.refused(&profile, &proj, APPEND, &proj.join("AGENTS.md"));
+        t.refused(&profile, &proj, APPEND, &proj.join(".husky/pre-commit"));
+        // the neighbours stay free, and the command still reads everything
+        assert!(t.sh_ok(&profile, &proj, APPEND, &[&other]));
+        assert!(t.sh_ok(&profile, &proj, READ, &[&ai]));
+        assert!(t.sh_ok(&profile, &proj, READ, &[&hook]));
+        // a link that leads outside the folder adds nothing (the folder boundary already refuses it)
+        std::os::unix::fs::symlink(t.p("other/o.txt"), proj.join("CLAUDE.md")).unwrap();
+        assert_eq!(t.cmd_profile(&proj).unwrap(), profile);
     }
 
     #[test]

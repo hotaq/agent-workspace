@@ -83,6 +83,14 @@ pub(crate) const FOLDER_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "Glob", "Gr
 /// The permission mode of a folder chat, written out on the command line and checked at `system/init`
 pub(crate) const FOLDER_MODE: &str = "default";
 /// The tools a `permissions.deny` rule of the folder settings names
+/// The two texts the CLI writes itself when a turn is stopped (plain, and while a tool was running). Never the owner's words.
+const INTERRUPT_MARKERS: [&str; 2] = ["[Request interrupted by user]", "[Request interrupted by user for tool use]"];
+
+/// Whether a user text is exactly one of the CLI's own stop markers (a whole-text match, never a substring)
+pub(super) fn is_interrupt_marker(text: &str) -> bool {
+    INTERRUPT_MARKERS.contains(&text)
+}
+
 const DENY_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "Glob", "Grep"];
 
 /// The settings of a folder chat, built here and given with `--settings`; `--setting-sources ""` leaves nothing else
@@ -307,10 +315,10 @@ impl Decoder {
         if kind == "user" && self.initialized && self.interrupt_marker_pending
             && value["session_id"] == self.session
             && value.get("parent_tool_use_id").is_some_and(Value::is_null)
-            && value["message"] == serde_json::json!({
+            && INTERRUPT_MARKERS.iter().any(|marker| value["message"] == serde_json::json!({
                 "role": "user",
-                "content": [{"type": "text", "text": "[Request interrupted by user]"}],
-            })
+                "content": [{"type": "text", "text": marker}],
+            }))
             && value.as_object().is_some_and(|record| record.keys().all(|key| {
                 matches!(key.as_str(), "type" | "message" | "session_id"
                     | "parent_tool_use_id" | "uuid" | "timestamp" | "isSynthetic")
@@ -344,7 +352,7 @@ impl Decoder {
             if std::env::var_os("THOTH_CLAUDE_SMOKE_DATA").is_some() {
                 let category = match kind {
                     "user" if value["message"]["content"].as_array().is_some_and(|parts| {
-                        parts.iter().any(|part| part["text"] == "[Request interrupted by user]")
+                        parts.iter().any(|part| part["text"].as_str().is_some_and(is_interrupt_marker))
                     }) => "interrupt marker",
                     "user" => "other user record",
                     "system" => "hook event",
@@ -777,6 +785,29 @@ mod tests {
             d.interrupt_sent();
             assert!(d.read(&invalid.to_string()).is_err(), "{field}");
         }
+    }
+
+    #[test]
+    fn the_stop_marker_of_a_running_tool_is_ignored_too_but_only_as_a_whole_text() {
+        let marker = |text: &str| serde_json::json!({
+            "type": "user",
+            "session_id": "01234567-89ab-cdef-0123-456789abcdef",
+            "parent_tool_use_id": null,
+            "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+        }).to_string();
+        let mut d = decoder();
+        d.read(&init()).unwrap();
+        d.interrupt_sent();
+        assert_eq!(d.read(&marker("[Request interrupted by user for tool use]")).unwrap(), Message::Ignore);
+        assert!(d.read(&marker("[Request interrupted by user for tool use]")).is_err());
+        // a text that only contains a marker is a message of the owner or the model, never the marker
+        let mut d = decoder();
+        d.read(&init()).unwrap();
+        d.interrupt_sent();
+        assert!(d.read(&marker("say [Request interrupted by user for tool use]")).is_err());
+        assert!(d.read(&marker("[Request interrupted by user for tool use] now")).is_err());
+        assert!(super::is_interrupt_marker("[Request interrupted by user]"));
+        assert!(!super::is_interrupt_marker("[Request interrupted by user] "));
     }
 
     #[test]

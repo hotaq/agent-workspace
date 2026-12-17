@@ -4,6 +4,7 @@ On the first user message it sends the folder init, then one `can_use_tool` requ
 FAKE_REQUESTS (a JSON list of [tool, input] or [tool, input, tool_use_id]; a null id sends none); each answer the app
 gives is written to FAKE_LOG, one JSON per line; an Edit or Write that is allowed writes its `content` to its
 `file_path` (the real tool would); then it answers with text. FAKE_PERMISSION_MODE and FAKE_TOOLS change the init to make the gate refuse it.
+FAKE_CTL_LOG records each control request of the app (and a TURN line per message) and the fake answers it success.
 FAKE_DIE makes it exit at once, before it answers the app's initialize request (a CLI that does not start)."""
 import json
 import os
@@ -20,8 +21,19 @@ emit({"type": "control_response", "response": {"request_id": "init", "subtype": 
 tools = json.loads(os.environ.get("FAKE_TOOLS", '["Read","Edit","Write","Glob","Grep"]'))
 for raw in sys.stdin:
     msg = json.loads(raw)
+    if msg.get("type") == "control_request":
+        # a control request of the app (the Thinking level, S23) is not a turn: it is recorded in FAKE_CTL_LOG (if set) and answered
+        ctl_log = os.environ.get("FAKE_CTL_LOG")
+        if ctl_log:
+            with open(ctl_log, "a", encoding="utf-8") as f:
+                f.write(raw if raw.endswith("\n") else raw + "\n")
+        emit({"type": "control_response", "response": {"request_id": msg.get("request_id"), "subtype": "success"}})
+        continue
     if msg.get("type") != "user":
         continue
+    if os.environ.get("FAKE_CTL_LOG"):
+        with open(os.environ["FAKE_CTL_LOG"], "a", encoding="utf-8") as f:
+            f.write("TURN\n")
     emit({
         "type": "system",
         "subtype": "init",

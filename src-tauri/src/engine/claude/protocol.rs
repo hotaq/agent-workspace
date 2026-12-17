@@ -1344,6 +1344,22 @@ mod tests {
     }
 
     #[test]
+    fn a_pick_changes_nothing_in_a_folder_chats_command_line_but_the_two_effort_words() {
+        // the deny rules and the tools of a folder chat ride on the same command line; a level adds `--effort <level>` and
+        // takes nothing away
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        let deny = vec![PathBuf::from("/private/protected")];
+        let plain = folder_args("claude-sonnet-5-5", id, false, &deny, None).unwrap();
+        for level in LEVELS {
+            let mut with = folder_args("claude-sonnet-5-5", id, false, &deny, Some(level)).unwrap();
+            assert_eq!(&with[with.len() - 2..], ["--effort", level]);
+            with.truncate(with.len() - 2);
+            assert_eq!(with, plain, "{level}");
+        }
+        assert!(plain.iter().any(|a| a.contains("/private/protected")), "the deny rule is in the settings");
+    }
+
+    #[test]
     fn the_apply_request_is_one_line_with_the_level_as_a_json_string() {
         for level in LEVELS {
             let line = apply_effort(level);

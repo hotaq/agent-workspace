@@ -107,15 +107,24 @@ fn written_protected(raw: &str) -> bool {
         })
 }
 
+/// What [`protected_link_targets`] found
+#[derive(Debug, Default)]
+pub(crate) struct LinkTargets {
+    /// Every target: never written with no card, never written by a command
+    pub(crate) write: Vec<PathBuf>,
+    /// The targets of links with a banned name or `.envrc*` (`.env -> secrets.txt`): not read either
+    pub(crate) secret: Vec<PathBuf>,
+}
+
 /// The real places that the protected names at the FOLDER ROOT point to when they are links to a place inside the folder
 /// (a file or a whole tree): `AGENTS.md -> docs/ai.md`, `.husky -> tools/hooks`. Seatbelt and the judge both see the
 /// resolved path, so the name alone does not cover the target. One listing of the root and one `lstat` per protected
 /// name, no walk of the tree. A link that leads outside the folder is already refused. Any error is returned: the caller
 /// fails safe (the judge asks for every write; a command is not run). Links deeper in the tree and links made after the
 /// listing are a documented residual (S21 story).
-pub(crate) fn protected_link_targets(folder: &Path) -> io::Result<Vec<PathBuf>> {
+pub(crate) fn protected_link_targets(folder: &Path) -> io::Result<LinkTargets> {
     use crate::workspace::{banned_name, fold, PROTECTED_NAMES, PROTECTED_TREES};
-    let mut targets = Vec::new();
+    let mut targets = LinkTargets::default();
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -129,7 +138,12 @@ pub(crate) fn protected_link_targets(folder: &Path) -> io::Result<Vec<PathBuf>> 
         }
         let target = resolved(&entry.path())?;
         if target.starts_with(folder) {
-            targets.push(target);
+            // a banned name or `.envrc*` is unreadable too (the profiles refuse it read and write); the write-protected
+            // names (`AGENTS.md`, `.husky`, ...) stay readable (Security I2 of #236)
+            if banned_name(&name) || folded.starts_with(".envrc") {
+                targets.secret.push(target.clone());
+            }
+            targets.write.push(target);
         }
     }
     Ok(targets)
@@ -186,6 +200,8 @@ pub(crate) struct Judge {
     free_edits: bool,
     /// The places that a protected name of the folder root is a link to (see [`protected_link_targets`]); written only after a card
     link_targets: Vec<PathBuf>,
+    /// The targets of links with a banned name (`.env -> secrets.txt`): refused for every tool, as the name itself is
+    secret_targets: Vec<PathBuf>,
     /// The root could not be read: nothing is known about its links, so every write asks
     links_unknown: bool,
 }
@@ -193,11 +209,11 @@ pub(crate) struct Judge {
 impl Judge {
     /// `folder` is the real path `check_folder` gave; `deny` is [`deny_list`]; `free_edits` is the build gate (see the field)
     pub(crate) fn new(folder: PathBuf, deny: Vec<PathBuf>, free_edits: bool) -> Self {
-        let (link_targets, links_unknown) = match protected_link_targets(&folder) {
-            Ok(list) => (list, false),
-            Err(_) => (Vec::new(), true),
+        let (found, links_unknown) = match protected_link_targets(&folder) {
+            Ok(found) => (found, false),
+            Err(_) => (LinkTargets::default(), true),
         };
-        Self { folder, deny, free_edits, link_targets, links_unknown }
+        Self { folder, deny, free_edits, link_targets: found.write, secret_targets: found.secret, links_unknown }
     }
 
     /// True when `real` (inside the folder) is a place the profile never lets a tool write: `.claude/**` and `.mcp.json`
@@ -222,6 +238,11 @@ impl Judge {
             // the target of a protected name that is a link (`AGENTS.md -> docs/ai.md`): the same file under its other name
             || self.links_unknown
             || self.link_targets.iter().any(|target| under_folded(real, target))
+    }
+
+    /// `raw` leads to a place that a link with a banned name points to
+    fn leads_to_secret(&self, raw: &str) -> bool {
+        !self.secret_targets.is_empty() && resolve(&self.folder, raw).is_some_and(|real| self.secret_targets.iter().any(|t| under_folded(&real, t)))
     }
 
     /// The chat's real folder
@@ -271,7 +292,7 @@ impl Judge {
                 raws.push(pattern[..end].rsplit_once('/').map_or(&pattern[..end], |(dir, _)| if dir.is_empty() { "/" } else { dir }));
             }
         }
-        if raws.iter().any(|raw| denied_at_once(&self.folder, &self.deny, raw)) {
+        if raws.iter().any(|raw| denied_at_once(&self.folder, &self.deny, raw) || self.leads_to_secret(raw)) {
             return Verdict::Deny(PROTECTED);
         }
         let reals: Vec<Option<PathBuf>> = raws.iter().map(|raw| tool_path_inside(&self.folder, raw)).collect();
@@ -840,7 +861,7 @@ mod tests {
         assert_eq!(ask("tools/notes.txt"), Verdict::Allow(proj.join("tools/notes.txt")));
         assert_eq!(ask("a.txt"), Verdict::Allow(proj.join("a.txt")));
         // the link to the outside is not in the list; the list holds the two places inside the folder
-        let mut listed = protected_link_targets(&proj).unwrap();
+        let mut listed = protected_link_targets(&proj).unwrap().write;
         listed.sort();
         assert_eq!(listed, vec![proj.join("docs/ai.md"), proj.join("tools/hooks")]);
     }
@@ -849,11 +870,46 @@ mod tests {
     fn an_unreadable_root_makes_every_write_ask() {
         let t = Tree::new("m1-unsure");
         let proj = t.folder();
-        assert!(protected_link_targets(&proj).unwrap().is_empty());
+        assert!(protected_link_targets(&proj).unwrap().write.is_empty());
         assert!(protected_link_targets(&proj.join("a.txt")).is_err()); // not a folder: the listing fails
         let judge = Judge::new(proj.join("a.txt"), t.deny(), true);
         // not knowing the links makes every ordinary file ask; knowing them does not
         assert!(judge.asks_every_time(&proj.join("sub/f.txt")));
         assert!(!Judge::new(proj.clone(), t.deny(), true).asks_every_time(&proj.join("sub/f.txt")));
     }
+
+    #[test]
+    fn the_target_of_a_link_with_a_banned_name_is_not_read_but_a_protected_name_stays_readable() {
+        let t = Tree::new("i2");
+        let proj = t.folder();
+        fs::write(proj.join("secrets.txt"), "k").unwrap();
+        fs::write(proj.join("ai.md"), "x").unwrap();
+        fs::create_dir_all(proj.join("vault")).unwrap();
+        fs::write(proj.join("vault/key"), "k").unwrap();
+        symlink("secrets.txt", proj.join(".env")).unwrap();
+        symlink("vault", proj.join(".envrc.local")).unwrap();
+        symlink("ai.md", proj.join("AGENTS.md")).unwrap();
+        let judge = Judge::new(proj.clone(), t.deny(), true);
+        let denied = Verdict::Deny("This place is protected and cannot be used.");
+        for raw in ["secrets.txt", ".env", "./sub/../secrets.txt", "vault/key", ".envrc.local/key", "vault"] {
+            for (tool, input) in [
+                ("Read", serde_json::json!({ "file_path": raw })),
+                ("Grep", serde_json::json!({ "pattern": "k", "path": raw })),
+                ("Glob", serde_json::json!({ "pattern": "*", "path": raw })),
+                ("Write", serde_json::json!({ "file_path": raw })),
+            ] {
+                assert_eq!(judge.verdict(tool, &input), denied, "{tool} {raw}");
+            }
+        }
+        // a write-protected name is not secret: its target is only asked about, and a read is not refused by this rule
+        assert_eq!(judge.verdict("Write", &serde_json::json!({ "file_path": "ai.md" })), Verdict::Ask(proj.join("ai.md")));
+        assert_ne!(judge.verdict("Read", &serde_json::json!({ "file_path": "ai.md" })), denied);
+        assert_ne!(judge.verdict("Grep", &serde_json::json!({ "pattern": "x", "path": "ai.md" })), denied);
+        let found = protected_link_targets(&proj).unwrap();
+        let mut secret = found.secret.clone();
+        secret.sort();
+        assert_eq!(secret, vec![proj.join("secrets.txt"), proj.join("vault")]);
+        assert_eq!(found.write.len(), 3);
+    }
+
 }

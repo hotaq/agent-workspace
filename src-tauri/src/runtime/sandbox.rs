@@ -151,6 +151,7 @@ pub(super) fn folder_profile(
         profile.push_str(&format!("(deny file-write* (subpath {}))", quote(&account.join(name))?));
     }
     folder_denies(&mut profile, &quoted);
+    link_denies(&mut profile, &real)?;
     profile.push_str("(deny file-link)");
     Ok(profile)
 }
@@ -176,6 +177,18 @@ fn usr_local(profile: &mut String, local: &Path) -> io::Result<()> {
     ));
     for name in ["bin", "share"] {
         profile.push_str(&format!("(allow file-read* (subpath {}))", quote(&local.join(name))?));
+    }
+    Ok(())
+}
+
+/// A protected name of the root that is a link to a place inside the folder: Seatbelt checks the resolved path, so the
+/// target is denied too (a file, or a whole tree): written for a protected name, read and written for a banned name or
+/// `.envrc*` (Security M1 and I2 of #236). Read again each time a profile is built; an error is an error, never a weaker profile
+fn link_denies(profile: &mut String, real: &Path) -> io::Result<()> {
+    let found = super::folder_paths::protected_link_targets(real)?;
+    for target in &found.write {
+        let access = if found.secret.contains(target) { "file-read* file-write*" } else { "file-write*" };
+        profile.push_str(&format!("(deny {access} (subpath {}))", quote(target)?));
     }
     Ok(())
 }
@@ -307,9 +320,7 @@ fn command_profile_with(home: &Path, data: &Path, account: &Path, tmp: &Path, fo
     }
     // a protected name of the root that is a link to a place inside the folder: Seatbelt checks the resolved path, so the
     // target is denied too (a file, or a whole tree). Read again for every command; an error is an error, never a weaker profile
-    for target in super::folder_paths::protected_link_targets(&real)? {
-        profile.push_str(&format!("(deny file-write* (subpath {}))", quote(&target)?));
-    }
+    link_denies(&mut profile, &real)?;
     profile.push_str("(deny file-link)(deny file-write-create (vnode-type SYMLINK))(deny signal (target others))");
     Ok(profile)
 }
@@ -1233,6 +1244,43 @@ for name in sys.argv[1:]:
         // a link that leads outside the folder adds nothing (the folder boundary already refuses it)
         std::os::unix::fs::symlink(t.p("other/o.txt"), proj.join("CLAUDE.md")).unwrap();
         assert_eq!(t.cmd_profile(&proj).unwrap(), profile);
+    }
+
+    #[test]
+    fn the_target_of_a_banned_name_link_is_not_read_by_a_command_or_the_cli_but_a_protected_name_stays_readable() {
+        let t = Tree::new("c-secret-links");
+        let proj = t.p("home/proj");
+        for dir in ["docs", "vault"] {
+            fs::create_dir_all(proj.join(dir)).unwrap();
+        }
+        let (secret, key, ai) = (proj.join("secrets.txt"), proj.join("vault/key"), proj.join("docs/ai.md"));
+        for file in [&secret, &key, &ai] {
+            fs::write(file, "x").unwrap();
+        }
+        let before = t.cmd_profile(&proj).unwrap();
+        assert!(t.sh_ok(&before, &proj, READ, &[&secret]));
+        assert!(t.run(&t.profile(&proj).unwrap(), "r", &secret, &secret));
+        std::os::unix::fs::symlink("secrets.txt", proj.join(".env")).unwrap();
+        std::os::unix::fs::symlink("vault", proj.join(".envrc.local")).unwrap();
+        std::os::unix::fs::symlink("docs/ai.md", proj.join("AGENTS.md")).unwrap();
+        let profile = t.cmd_profile(&proj).unwrap();
+        // the target of a secret name is refused by its ordinary name, read and written; a tree with everything in it
+        t.refused(&profile, &proj, READ, &secret);
+        t.refused(&profile, &proj, APPEND, &secret);
+        t.refused(&profile, &proj, READ, &key);
+        t.refused(&profile, &proj, LIST, &proj.join("vault"));
+        // through the link names too
+        t.refused(&profile, &proj, READ, &proj.join(".env"));
+        // the target of a write-protected name stays readable, and not writable
+        assert!(t.sh_ok(&profile, &proj, READ, &[&ai]));
+        t.refused(&profile, &proj, APPEND, &ai);
+        // the CLI's own process is just as unable to read it: its Read tool has this wall
+        let cli = t.profile(&proj).unwrap();
+        assert!(!t.run(&cli, "r", &secret, &secret));
+        assert!(!t.run(&cli, "r", &key, &key));
+        assert!(!t.run(&cli, "w", &secret, &secret));
+        assert!(t.run(&cli, "r", &ai, &ai));
+        assert!(!t.run(&cli, "w", &ai, &ai));
     }
 
     #[test]

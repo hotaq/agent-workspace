@@ -3,6 +3,7 @@ use crate::codex::{ChatInfo, CodexError, HISTORY_TURNS, HistoryItem, HistoryTurn
 use crate::engine::EngineId;
 use serde_json::Value;
 use std::ffi::{CStr, CString};
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -15,6 +16,8 @@ pub(crate) const MAX_SESSION_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 /// Maximum lines scanned in one session file.
 const MAX_LINES: usize = 50_000;
+/// The most commands waiting for their result while a session is read (the rest show no row)
+const MAX_PENDING_COMMANDS: usize = 1024;
 /// Maximum title characters (matches Codex preview limit).
 const MAX_TITLE_CHARS: usize = 200;
 
@@ -265,6 +268,8 @@ fn parse_session_file(file: File, id: &str, full: bool) -> Result<SavedSession, 
     let mut assistant_model: Option<String> = None;
     let mut request_model: Option<String> = None;
     let mut turns: Vec<HistoryTurn> = Vec::new();
+    // the commands the model asked for (S21), by the id of the call, until their results come: (command, cwd)
+    let mut pending: HashMap<String, (String, String)> = HashMap::new();
 
     loop {
         buf.clear();
@@ -328,6 +333,28 @@ fn parse_session_file(file: File, id: &str, full: bool) -> Result<SavedSession, 
                 if message.get("role").and_then(Value::as_str) != Some("user") {
                     continue;
                 }
+                if full && !pending.is_empty() {
+                    for block in message.get("content").and_then(Value::as_array).into_iter().flatten() {
+                        if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+                            continue;
+                        }
+                        let Some(use_id) = block.get("tool_use_id").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let Some((command, cwd)) = pending.remove(use_id) else {
+                            continue;
+                        };
+                        let is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
+                        let result = block.get("content").map_or_else(String::new, tool_result_text);
+                        if let Some(last) = turns.last_mut() {
+                            last.items.push(HistoryItem {
+                                kind: "step",
+                                text: String::new(),
+                                step: Some(super::mcp::saved(use_id, &command, &cwd, &result, is_error)),
+                            });
+                        }
+                    }
+                }
                 let text = message.get("content").and_then(extract_user_text);
                 if text.as_deref().is_some_and(super::protocol::is_interrupt_marker) {
                     if let Some(last) = turns.last_mut() {
@@ -368,6 +395,11 @@ fn parse_session_file(file: File, id: &str, full: bool) -> Result<SavedSession, 
                 let Some(message) = obj.get("message").and_then(Value::as_object) else {
                     continue;
                 };
+                // a message the CLI made up ("No response requested." after a Stop) is not an answer, and its model is no
+                // model of the chat: the stopped turn stays without an answer, as it showed before it was opened again
+                if message.get("model").and_then(Value::as_str) == Some(super::protocol::SYNTHETIC_MODEL) {
+                    continue;
+                }
                 if let Some(t) = ts {
                     updated_at = Some(updated_at.map_or(t, |u| u.max(t)));
                 }
@@ -380,6 +412,16 @@ fn parse_session_file(file: File, id: &str, full: bool) -> Result<SavedSession, 
                     .or_else(|| obj.get("requestedModel").and_then(Value::as_str))
                 {
                     assistant_model = Some(m.to_owned());
+                }
+                for block in message.get("content").and_then(Value::as_array).into_iter().flatten() {
+                    if block.get("type").and_then(Value::as_str) == Some("tool_use")
+                        && block.get("name").and_then(Value::as_str) == Some(super::mcp::FULL_TOOL)
+                        && let (Some(id), Some(command)) = (block.get("id").and_then(Value::as_str), block["input"].get("command").and_then(Value::as_str))
+                        && pending.len() < MAX_PENDING_COMMANDS
+                    {
+                        let cwd = block["input"].get("cwd").and_then(Value::as_str).unwrap_or_default();
+                        pending.insert(id.to_owned(), (command.to_owned(), cwd.to_owned()));
+                    }
                 }
                 let Some(text) = message
                     .get("content")
@@ -419,6 +461,10 @@ fn parse_session_file(file: File, id: &str, full: bool) -> Result<SavedSession, 
         let drop_n = turns.len() - HISTORY_TURNS;
         turns.drain(..drop_n);
     }
+    // as Codex's history does: the latest steps keep their output, older ones keep only their line
+    turns.reverse();
+    crate::codex::trim_steps(&mut turns, crate::codex::HISTORY_STEP_BYTES);
+    turns.reverse();
     Ok(SavedSession {
         info: ChatInfo {
             chat: id.to_owned(),
@@ -480,6 +526,14 @@ fn without_notes(text: String) -> String {
     match text.strip_prefix(NOTES_OPEN).and_then(|rest| rest.split_once(NOTES_CLOSE)) {
         Some((_, typed)) => typed.strip_prefix('\n').unwrap_or(typed).to_owned(),
         None => text,
+    }
+}
+
+/// The text of a `tool_result`'s content: a string, or the text blocks of a list
+fn tool_result_text(content: &Value) -> String {
+    match content.as_str() {
+        Some(text) => text.to_owned(),
+        None => extract_text_blocks(content).unwrap_or_default(),
     }
 }
 
@@ -877,6 +931,105 @@ mod tests {
         assert_eq!(saved.turns[0].items.len(), 2);
         assert_eq!(saved.turns[0].items[0].text, "Run sleep 120");
         assert_eq!(saved.turns[1].items[0].text, "why does it say [Request interrupted by user for tool use]?");
+    }
+
+    #[test]
+    fn a_message_the_cli_made_up_after_a_stop_is_no_answer_and_no_model_but_the_same_words_of_a_model_stay() {
+        let root = tmp_dir("synthetic");
+        let _clean = Cleanup(root.clone());
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        let path = test_session_path(&root, "default", id);
+        // the CLI writes it with the model `<synthetic>` and no `isSynthetic`; a real answer with the same words stays
+        let body = [
+            r#"{"type":"user","timestamp":"2026-12-07T10:00:01Z","message":{"role":"user","content":"Run sleep 120"}}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-07T10:00:05Z","message":{"role":"assistant","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"tu1","name":"mcp__thoth__run_command","input":{"command":"sleep 120"}}]}}"#,
+            r#"{"type":"user","timestamp":"2026-12-07T10:00:09Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","is_error":true,"content":"The user doesn't want to proceed with this tool use. The tool use was rejected."}]}}"#,
+            r#"{"type":"user","timestamp":"2026-12-07T10:00:09Z","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-07T10:00:10Z","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"No response requested."}]}}"#,
+            r#"{"type":"user","timestamp":"2026-12-07T10:01:00Z","message":{"role":"user","content":"say it again"}}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-07T10:01:05Z","message":{"role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"No response requested."}]}}"#,
+        ]
+        .join("\n");
+        write_private(&path, &body);
+        let saved = read_session(&root, "default", id).unwrap();
+        assert_eq!(saved.turns.len(), 2);
+        // the stopped turn has its question and its row, and no answer: the screen says the reply was not saved
+        assert_eq!(saved.turns[0].status, "interrupted");
+        assert_eq!(saved.turns[0].items.iter().map(|i| i.kind).collect::<Vec<_>>(), ["user", "step"]);
+        assert!(saved.turns[0].items.iter().all(|i| i.text != "No response requested."));
+        assert_eq!(saved.turns[1].status, "completed");
+        assert_eq!(saved.turns[1].items[1].text, "No response requested.");
+        assert_eq!(saved.model, "claude-haiku-5-5");
+        // a chat of this kind alone does not get the made-up model as its model
+        let only = [
+            r#"{"type":"user","timestamp":"2026-12-07T10:00:01Z","message":{"role":"user","content":"hi"}}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-07T10:00:10Z","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"No response requested."}]}}"#,
+        ]
+        .join("\n");
+        write_private(&path, &only);
+        assert!(matches!(read_session(&root, "default", id), Err(CodexError::Protocol("Claude session model missing"))));
+    }
+
+    #[test]
+    fn the_commands_of_a_chat_keep_their_rows_when_it_is_opened_again() {
+        let root = tmp_dir("rows");
+        let _clean = Cleanup(root.clone());
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        let path = test_session_path(&root, "default", id);
+        let call = |n: u32, command: &str, extra: &str| {
+            format!(r#"{{"type":"assistant","message":{{"role":"assistant","model":"claude-haiku-5-5","content":[{{"type":"tool_use","id":"tu{n}","name":"mcp__thoth__run_command","input":{{"command":"{command}"{extra}}}}}]}}}}"#)
+        };
+        let result = |n: u32, error: &str, content: &str| {
+            format!(r#"{{"type":"user","message":{{"role":"user","content":[{{"tool_use_id":"tu{n}","type":"tool_result","content":{content}{error}}}]}}}}"#)
+        };
+        let body = [
+            r#"{"type":"user","timestamp":"2026-12-07T10:00:01Z","message":{"role":"user","content":"do things"}}"#.to_owned(),
+            // another tool of the CLI is not a command row
+            r#"{"type":"assistant","message":{"role":"assistant","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"tu0","name":"Read","input":{"file_path":"a.txt"}}]}}"#.to_owned(),
+            result(0, "", r#""secret file text""#),
+            call(1, "ls", ""),
+            result(1, "", r#"[{"type":"text","text":"a.txt\nb.txt\nexit 0"}]"#),
+            call(2, "curl x", r#","cwd":"sub""#),
+            result(2, r#","is_error":true"#, r#""curl: (6) no host\nexit 6""#),
+            call(3, "node big.js", ""),
+            result(3, r#","is_error":true"#, r#"[{"type":"text","text":"some\nstopped: timeout after 5 s"}]"#),
+            call(4, "rm -rf x", ""),
+            result(4, r#","is_error":true"#, r#""not run: this command is not allowed""#),
+            call(5, "sleep 120", ""),
+            result(5, r#","is_error":true"#, r#""The user doesn't want to proceed with this tool use. The tool use was rejected.""#),
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#.to_owned(),
+            // a result with no command before it (or one seen twice) makes no row
+            result(9, "", r#""x\nexit 0""#),
+            result(1, "", r#""again\nexit 0""#),
+            r#"{"type":"user","timestamp":"2026-12-07T10:05:00Z","message":{"role":"user","content":"next"}}"#.to_owned(),
+            call(6, "echo hi", ""),
+            result(6, "", r#""hi\nexit 0""#),
+            r#"{"type":"assistant","message":{"role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"Done"}]}}"#.to_owned(),
+        ]
+        .join("\n");
+        write_private(&path, &body);
+        let saved = read_session(&root, "default", id).unwrap();
+        assert_eq!(saved.turns.len(), 2);
+        let rows: Vec<_> = saved.turns[0].items.iter().filter_map(|i| i.step.as_ref()).collect();
+        assert_eq!(saved.turns[0].items[0].kind, "user");
+        assert_eq!(rows.len(), 5);
+        let d = |n: usize, key: &str| rows[n].detail[key].clone();
+        assert!(rows.iter().all(|r| r.kind == "command" && r.phase == "completed"));
+        assert_eq!(rows.iter().map(|r| r.item.as_str()).collect::<Vec<_>>(), ["tu1", "tu2", "tu3", "tu4", "tu5"]);
+        assert_eq!((d(0, "command"), d(0, "output"), d(0, "exitCode")), ("ls".into(), "a.txt\nb.txt".into(), 0.into()));
+        assert_eq!(rows[0].status.as_deref(), Some("completed"));
+        assert_eq!((d(1, "command"), d(1, "cwd"), d(1, "output"), d(1, "exitCode")), ("curl x".into(), "sub".into(), "curl: (6) no host".into(), 6.into()));
+        assert_eq!(rows[1].status.as_deref(), Some("completed"));
+        assert_eq!((rows[2].status.as_deref(), d(2, "output"), d(2, "exitCode")), (Some("failed"), "some".into(), serde_json::Value::Null));
+        assert_eq!((rows[3].status.as_deref(), d(3, "why"), d(3, "command")), (Some("declined"), "command".into(), "rm -rf x".into()));
+        assert_eq!((rows[4].status.as_deref(), d(4, "output"), d(4, "exitCode")), (Some("failed"), "".into(), serde_json::Value::Null));
+        // the answers and the status are as before: the stopped turn has none, the next one does
+        assert_eq!(saved.turns[0].status, "interrupted");
+        assert!(saved.turns[0].items.iter().all(|i| i.kind != "answer"));
+        assert_eq!(saved.turns[1].items.iter().map(|i| i.kind).collect::<Vec<_>>(), ["user", "step", "answer"]);
+        assert_eq!(saved.turns[1].status, "completed");
+        // the file read of the CLI's other tool and its text come back nowhere
+        assert!(!format!("{:?}", saved.turns).contains("secret file text"));
     }
 
     #[test]

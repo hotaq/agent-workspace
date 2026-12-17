@@ -7,7 +7,6 @@ use serde::de::{self, Deserialize, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json};
 #[cfg(any(target_os = "macos", test))]
 use crate::runtime::command::{End, Outcome};
-#[cfg(any(target_os = "macos", test))]
 use crate::workspace::plain_tail;
 use crate::workspace::{Activity, plain};
 use std::collections::HashSet;
@@ -260,6 +259,30 @@ pub(super) fn finished(item: &str, command: &str, cwd: &str, outcome: &Outcome) 
     let (output, cut) = plain_tail(&outcome.output);
     let millis = u64::try_from(outcome.duration.as_millis()).unwrap_or(u64::MAX);
     row(item, "completed", Some(status), json!({"command": plain(command), "cwd": plain(cwd), "exitCode": exit, "durationMs": millis, "output": output, "outputCut": cut}))
+}
+
+/// A command read back from the CLI's saved chat: the pair of the model's `tool_use` (the command) and its `tool_result`
+/// (the text the tool gave back: the output, then one last line `exit N` or `stopped: ...`, or `not run: ...` with an error;
+/// or the CLI's own refusal when the owner stopped the turn). It has the shape of the row the screen got live, but no
+/// duration; anything that is not one of these ends is `failed` with the whole text as its output
+pub(super) fn saved(item: &str, command: &str, cwd: &str, result: &str, is_error: bool) -> Activity {
+    if is_error && result.starts_with("not run: ") {
+        return declined(item, command, cwd, WHY);
+    }
+    let rejected = result.starts_with("The user doesn't want to proceed with this tool use");
+    let (body, last) = if rejected { ("", "") } else { result.rsplit_once('\n').unwrap_or(("", result)) };
+    let exit = last.strip_prefix("exit ").and_then(|code| code.parse::<i64>().ok());
+    let output = match (rejected, exit.is_some() || last.starts_with("stopped: ")) {
+        (true, _) => "",
+        (false, true) => body,
+        (false, false) => result,
+    };
+    let (output, cut) = plain_tail(output);
+    let (code, status) = match exit {
+        Some(code) => (json!(code), "completed"),
+        None => (Value::Null, "failed"),
+    };
+    row(item, "completed", Some(status), json!({"command": plain(command), "cwd": plain(cwd), "exitCode": code, "durationMs": null, "output": output, "outputCut": cut}))
 }
 
 /// Turns the bytes of a pipe into text for the screen: a character cut in two by a read waits for its other half; bytes

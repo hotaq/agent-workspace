@@ -91,6 +91,10 @@ pub(super) fn is_interrupt_marker(text: &str) -> bool {
     INTERRUPT_MARKERS.contains(&text)
 }
 
+/// The model name the CLI writes on a message that it made up itself ("No response requested." after a Stop): the marker of
+/// such a message is this model, never its text, so the owner's own words can say anything. Nothing of it is shown
+pub(super) const SYNTHETIC_MODEL: &str = "<synthetic>";
+
 const DENY_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "Glob", "Grep"];
 
 /// The settings of a folder chat, built here and given with `--settings`; `--setting-sources ""` leaves nothing else
@@ -808,6 +812,18 @@ mod tests {
         assert!(d.read(&marker("[Request interrupted by user for tool use] now")).is_err());
         assert!(super::is_interrupt_marker("[Request interrupted by user]"));
         assert!(!super::is_interrupt_marker("[Request interrupted by user] "));
+    }
+
+    #[test]
+    fn the_message_the_cli_made_up_after_a_stop_is_never_text_of_the_turn() {
+        // live the answer comes only from the streamed text; the whole `assistant` line is ignored, with the made-up model too
+        let mut d = decoder();
+        d.read(&init()).unwrap();
+        let line = format!(r#"{{"type":"assistant","message":{{"role":"assistant","model":"{}","content":[{{"type":"text","text":"No response requested."}}]}}}}"#, super::SYNTHETIC_MODEL);
+        assert_eq!(d.read(&line).unwrap(), Message::Ignore);
+        assert_eq!(super::SYNTHETIC_MODEL, "<synthetic>");
+        // and as a model it is no model of the chat
+        assert!(!super::is_allowed_model(super::SYNTHETIC_MODEL));
     }
 
     #[test]

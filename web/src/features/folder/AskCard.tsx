@@ -43,6 +43,7 @@ export function AskCard({ view, more: waiting, focus, onAnswer }: { view: CardVi
       </h2>
       <div id={`${id}d`}>
         {view.full !== undefined && <span className="sr">{T.ask.fullPath(view.full)}</span>}
+        {view.rows.length > 0 && (
         <dl>
           {view.rows.map(([k, v], i) => (
             <div key={i} className="ask-row">
@@ -51,6 +52,7 @@ export function AskCard({ view, more: waiting, focus, onAnswer }: { view: CardVi
             </div>
           ))}
         </dl>
+        )}
         {(view.diff || view.args || view.lines) && (
           <div className="ask-raw">
             {view.lines ? (

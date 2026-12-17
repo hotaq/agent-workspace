@@ -95,7 +95,7 @@ describe("AskCard for Claude", () => {
     const stat = h2.querySelector(".ask-stat")!;
     expect([stat.textContent, stat.getAttribute("role"), stat.getAttribute("aria-label")]).toEqual(["+2 −1", "img", T.ask.stat(2, 1)]);
     expect(host.querySelector("#" + CSS.escape(host.querySelector(".ask-card")!.getAttribute("aria-describedby")!))!.textContent).toContain(T.ask.fullPath("/Users/x/app/src/a.ts"));
-    expect(host.querySelector("dl")!.children).toHaveLength(0); // no File row any more
+    expect(host.querySelector("dl")).toBeNull(); // no File row any more
   });
   test("a count that is 0 is left out; no change at all, no counts", () => {
     expect(render(write({ new: part("x"), all: false })).querySelector(".ask-stat")!.textContent).toBe("+1");

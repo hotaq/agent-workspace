@@ -9,7 +9,7 @@ const pane = "section.pane:not([hidden])";
 const at = Math.floor(Date.now() / 1000);
 const LEVELS = ["low", "medium", "high", "xhigh", "max"].map((effort) => ({ effort, description: null }));
 const model = (id: string, name: string, defaultEffort: string) => ({ id, name, description: null, defaultEffort, isDefault: false, efforts: LEVELS });
-const CLAUDE = [model("claude-opus-5-5", "Claude Opus 5.5", "medium"), model("claude-sonnet-5-5", "Claude Sonnet 5.5", "high"), model("claude-haiku-5-5", "Claude Haiku 5.5", "medium")];
+const CLAUDE = [model("claude-opus-5-5", "Claude Opus 5.5", "medium"), model("claude-sonnet-5-5", "Claude Sonnet 5.5", "medium"), model("claude-haiku-5-5", "Claude Haiku 5.5", "medium")];
 const TURNS = [{ status: "completed", items: [{ kind: "user", text: "Plan a reading list (sample)" }, { kind: "answer", text: "Here is a sample list." }] }];
 
 const picker = (page: Page) => page.locator(`${pane} .box .pick-in`);
@@ -53,8 +53,8 @@ for (const width of [1200, 420]) {
     await setup(page, width);
     const b = picker(page);
     await expect(b).toHaveAttribute("aria-haspopup", "menu");
-    await expect(b).toHaveAttribute("aria-label", "Model: Claude Sonnet 5.5, thinking: High. Change model");
-    await expect(b.locator(".pe")).toHaveText("High");
+    await expect(b).toHaveAttribute("aria-label", "Model: Claude Sonnet 5.5, thinking: Medium. Change model");
+    await expect(b.locator(".pe")).toHaveText("Medium");
     await expect(b.locator(".pm")).toBeVisible({ visible: width > 560 }); // 420: the level only
     await shot(page, "closed", width);
 
@@ -65,7 +65,7 @@ for (const width of [1200, 420]) {
     await expect(menu(page).locator("[role=menuitemradio][aria-checked=true]")).toHaveText("Claude Sonnet 5.5");
     await expect(menu(page).locator(".eng-note")).toHaveText("This chat stays on Claude Sonnet 5.5. Start a new chat to use another.");
     await expect(slider(page)).toBeFocused(); // no model row to land on
-    await expect(slider(page)).toHaveAttribute("aria-valuetext", "High");
+    await expect(slider(page)).toHaveAttribute("aria-valuetext", "Medium");
     await expect(menu(page).locator(".gate-tk")).toHaveCount(5);
     const m = (await menu(page).boundingBox())!;
     const s = (await slider(page).boundingBox())!;
@@ -78,10 +78,10 @@ for (const width of [1200, 420]) {
     await openMenu(page);
     await expect(slider(page)).toBeFocused();
     await page.keyboard.press("ArrowRight");
-    expect(await argsOf(page, "chat_model_set")).toEqual({ chat: "a", model: "claude-sonnet-5-5", effort: "xhigh" });
-    await expect(slider(page)).toHaveAttribute("aria-valuetext", "Extra high");
-    await expect(picker(page)).toHaveAttribute("aria-label", "Model: Claude Sonnet 5.5, thinking: Extra high. Change model");
-    await settle(page, "chat_model_set", true, { model: "claude-sonnet-5-5", effort: "xhigh" });
+    expect(await argsOf(page, "chat_model_set")).toEqual({ chat: "a", model: "claude-sonnet-5-5", effort: "high" });
+    await expect(slider(page)).toHaveAttribute("aria-valuetext", "High");
+    await expect(picker(page)).toHaveAttribute("aria-label", "Model: Claude Sonnet 5.5, thinking: High. Change model");
+    await settle(page, "chat_model_set", true, { model: "claude-sonnet-5-5", effort: "high" });
     await page.keyboard.press("End");
     await expect(slider(page)).toHaveAttribute("aria-valuetext", "Max");
     await settle(page, "chat_model_set", true, { model: "claude-sonnet-5-5", effort: "max" });

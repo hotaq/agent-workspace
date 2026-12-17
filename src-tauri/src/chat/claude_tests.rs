@@ -3194,7 +3194,7 @@ fn the_claude_model_list_has_the_codex_shape_three_models_five_levels_and_no_scr
     let v = serde_json::to_value(super::commands::claude_models_list()).unwrap();
     let models = v["models"].as_array().unwrap();
     assert_eq!(models.len(), 3);
-    let want = [("claude-opus-5-5", "medium"), ("claude-sonnet-5-5", "high"), ("claude-haiku-5-5", "medium")];
+    let want = [("claude-opus-5-5", "medium"), ("claude-sonnet-5-5", "medium"), ("claude-haiku-5-5", "medium")];
     for (m, (id, default)) in models.iter().zip(want) {
         assert_eq!(m["id"], id);
         assert_eq!(m["defaultEffort"], default);

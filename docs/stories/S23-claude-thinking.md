@@ -29,7 +29,7 @@ Thoth's list is fixed in `engine/claude/protocol.rs` (`MODELS`): `claude-opus-5-
 | Model | Effort levels | Model's default effort | Can thinking be turned off? | Source |
 |---|---|---|---|---|
 | Opus 5.5 | all five | `medium` | No (adaptive is always on; `disabled` returns 400) | API docs "Effort", "Thinking" |
-| Sonnet 5.5 | all five | `high` | Not with `disabled` (400); `between_tools` skips up-front thinking, and only at `high` or below | same |
+| Sonnet 5.5 | all five | `high` in the API docs; **the CLI starts at `medium`** (see the Log, 2026-12-17, Sonnet start stop) | Not with `disabled` (400); `between_tools` skips up-front thinking, and only at `high` or below | same |
 | Haiku 5.5 | all five | `medium` | `disabled` only at `high` or below | same |
 
 - **Haiku does support effort** (all five levels, default `medium`). Haiku 4.5 is the older manual-budget model and is not in Thoth's list.
@@ -77,8 +77,8 @@ Thoth starts the CLI with `--safe-mode --setting-sources "" --settings <TEXT_SET
 | Slider stop | Value sent | Notes |
 |---|---|---|
 | 1 | `low` | "Most efficient" (API docs) |
-| 2 | `medium` | Opus 5.5 and Haiku 5.5 start here |
-| 3 | `high` | Sonnet 5.5 starts here |
+| 2 | `medium` | All three models start here (CLI catalog, see the Log, 2026-12-17) |
+| 3 | `high` | No current model starts here (the API docs say Sonnet 5.5 does; the CLI says `medium`) |
 | 4 | `xhigh` | "Extended capability for long-horizon work" |
 | 5 | `max` | "Absolute maximum capability, no constraints on token spending"; session-only; clamped by the organisation's limit |
 
@@ -177,3 +177,4 @@ Build: `tauri build --bundles app` with `productName "Thoth Effort Test"` and id
 - 2026-12-17: PR B (web) built against the contract agreed with Dev 2 (`claude_models_list`, `chat_model` `inUse` always set, `chat_model_set` `bad_model`); mocked in tests until PR A lands; 0 real Claude calls
 - 2026-12-17: PR A (#242) merged `019693b9`, tests PR (#243) merged `e5c35e51`; PR B (#241) merged `6b96f80a`; 0 real Claude calls before PR C
 - 2026-12-17: PR C real-app run: 3 messages (Haiku Low, then Max in the same process, then the `.env` read); Max took effect with no restart (thinking tokens 65 to 313); default Haiku level is Medium, as the pill says; `.env` read and `cat` refused after the apply; open point: Sonnet 5.5's default in the table (`high`) differs from the Claude Code doc (`medium`); the level is not kept after reopening from history (as designed, like Codex)
+- 2026-12-17: Sonnet 5.5's start stop fixed to `medium` (table `MODEL_EFFORTS`, one test pins all three defaults, 0 real calls). Source: the model catalog the CLI downloads (`~/.claude/cache/model-catalog/*-cc.json`, `runtime.default_effort` = `medium` for Opus 5.5, Sonnet 5.5 and Haiku 5.5, read 2026-12-17). It is served data and can change later; CLI 2.1.332 picks the level as: the user's setting, a remote flag, the catalog default, then `high`.

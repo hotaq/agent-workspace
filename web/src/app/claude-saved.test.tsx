@@ -447,10 +447,13 @@ describe("S17: a new chat in a folder takes Claude", () => {
     expect(hub.calls.filter(([c]) => c === "chat_new").at(-1)).toEqual(["chat_new", { engine: "claude", model: "claude-haiku-5-5", folder: DIR, replace: "f1" }]);
     await hub.resolve("chat_new", undefined, { chat: "claude-1", folder: DIR });
     expect(host.querySelector(".folder-row .name")?.textContent).toBe("demo-app");
-    expect(host.querySelector(".blank")?.textContent).toContain(T.folder.emptyFolderClaude("demo-app"));
     expect(released(hub, "f1")).toBe(1);
-    // this build asked once, and the answer was no (the normal build): the words stay as they are
+    // this build asked once; until it answers the folder line is not shown (no first frame that changes a moment later)
     expect(hub.calls.filter(([c]) => c === "claude_commands")).toHaveLength(1);
+    expect(host.querySelector(".blank h2")?.textContent).toBe(T.claude.emptyTitle);
+    expect(host.querySelector(".blank")?.textContent).not.toContain("demo-app");
+    expect(host.querySelector(".blank")?.textContent).toContain(T.emptySaved);
+    // the answer was no (the normal build): its words
     await hub.resolve("claude_commands", undefined, false);
     expect(host.querySelector(".blank")?.textContent).toContain(T.folder.emptyFolderClaude("demo-app"));
     expect(host.querySelector(".blank")?.textContent).not.toContain("runs commands");
@@ -460,10 +463,11 @@ describe("S17: a new chat in a folder takes Claude", () => {
     const { hub, host } = await folderChat();
     await click(haiku(host));
     await hub.resolve("chat_new", undefined, { chat: "claude-1", folder: DIR });
+    expect(host.querySelector(".blank")?.textContent).not.toContain("demo-app"); // not answered yet: no words that change
     await hub.resolve("claude_commands", undefined, true);
     expect(host.querySelector(".blank")?.textContent).toContain(T.folder.emptyFolderClaudeCommands("demo-app"));
     expect(host.querySelector(".blank")?.textContent).not.toContain("asks before every write");
-    expect(T.folder.emptyFolderClaudeCommands("demo-app")).toBe("Claude reads files and runs commands in demo-app without asking. Commands can change or delete files there and have no network. Claude can’t use files outside the folder.");
+    expect(T.folder.emptyFolderClaudeCommands("demo-app")).toBe("Claude reads and edits files and runs commands in demo-app without asking. Commands can change or delete files there and have no network. Claude asks first before it changes files that other tools run, like AGENTS.md, and can’t use files outside the folder.");
     const failed = await folderChat();
     await click(haiku(failed.host));
     await failed.hub.resolve("chat_new", undefined, { chat: "claude-2", folder: DIR });

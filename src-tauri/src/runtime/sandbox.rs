@@ -151,6 +151,7 @@ pub(super) fn folder_profile(
         profile.push_str(&format!("(deny file-write* (subpath {}))", quote(&account.join(name))?));
     }
     folder_denies(&mut profile, &quoted);
+    link_denies(&mut profile, &real)?;
     profile.push_str("(deny file-link)");
     Ok(profile)
 }
@@ -176,6 +177,29 @@ fn usr_local(profile: &mut String, local: &Path) -> io::Result<()> {
     ));
     for name in ["bin", "share"] {
         profile.push_str(&format!("(allow file-read* (subpath {}))", quote(&local.join(name))?));
+    }
+    Ok(())
+}
+
+/// A protected name of the root that is a link to a place inside the folder: Seatbelt checks the resolved path, so the
+/// target is denied too (a file, or a whole tree): written for a protected name, read and written for a banned name or
+/// `.envrc*` (Security M1 and I2 of #236). Read again each time a profile is built; an error is an error, never a weaker profile
+fn link_denies(profile: &mut String, real: &Path) -> io::Result<()> {
+    let found = super::folder_paths::protected_link_targets(real)?;
+    for target in &found.write {
+        let access = if found.secret.contains(target) { "file-read* file-write*" } else { "file-write*" };
+        profile.push_str(&format!("(deny {access} (subpath {}))", quote(target)?));
+    }
+    // A folder between the root and a target cannot be moved or removed: renaming `config` to `c2` would make the link
+    // `.env -> config/secret.env` point at nothing, and the file could be reached by its new path (Security L1 of #236)
+    let mut above = std::collections::BTreeSet::new();
+    for target in &found.write {
+        for dir in target.ancestors().skip(1).take_while(|dir| *dir != real && dir.starts_with(real)) {
+            above.insert(dir.to_path_buf());
+        }
+    }
+    for dir in &above {
+        profile.push_str(&format!("(deny file-write-unlink (literal {}))", quote(dir)?));
     }
     Ok(())
 }
@@ -305,6 +329,9 @@ fn command_profile_with(home: &Path, data: &Path, account: &Path, tmp: &Path, fo
     for name in PROTECTED_NAMES.iter().chain(PROTECTED_TREES.iter()) {
         profile.push_str(&format!("(deny file-write* (require-all (subpath {quoted}) (regex #\"{}\")))", component_regex(name)));
     }
+    // a protected name of the root that is a link to a place inside the folder: Seatbelt checks the resolved path, so the
+    // target is denied too (a file, or a whole tree). Read again for every command; an error is an error, never a weaker profile
+    link_denies(&mut profile, &real)?;
     profile.push_str("(deny file-link)(deny file-write-create (vnode-type SYMLINK))(deny signal (target others))");
     Ok(profile)
 }
@@ -1190,6 +1217,117 @@ for name in sys.argv[1:]:
             let r = command_profile_with(&t.p("home"), &data, &acct, &tmp, &proj, ask);
             assert!(r.is_err(), "case-sensitive {needle:?}");
         }
+    }
+
+    #[test]
+    fn a_protected_name_that_is_a_link_protects_what_it_points_to_in_a_command_too() {
+        let t = Tree::new("c-links");
+        let proj = t.p("home/proj");
+        for dir in ["docs", "tools/hooks"] {
+            fs::create_dir_all(proj.join(dir)).unwrap();
+        }
+        let (ai, hook, other) = (proj.join("docs/ai.md"), proj.join("tools/hooks/pre-commit"), proj.join("docs/other.md"));
+        for file in [&ai, &hook, &other] {
+            fs::write(file, "x").unwrap();
+        }
+        // before the links: an ordinary file is writable (the test itself works)
+        let profile = t.cmd_profile(&proj).unwrap();
+        assert!(t.sh_ok(&profile, &proj, APPEND, &[&ai]));
+        assert!(t.sh_ok(&profile, &proj, APPEND, &[&hook]));
+        assert!(t.sh_ok(&profile, &proj, r#"echo x > "$1/new""#, &[&proj.join("tools/hooks")]));
+        std::os::unix::fs::symlink("docs/ai.md", proj.join("AGENTS.md")).unwrap();
+        std::os::unix::fs::symlink("tools/hooks", proj.join(".husky")).unwrap();
+        // the profile is built for each command: it now names both targets (a file, and a whole tree)
+        let profile = t.cmd_profile(&proj).unwrap();
+        assert!(profile.contains(&format!("(deny file-write* (subpath {}))", quote(&ai).unwrap())));
+        assert!(profile.contains(&format!("(deny file-write* (subpath {}))", quote(&proj.join("tools/hooks")).unwrap())));
+        // the target is refused by its ordinary name, and so is everything under the tree
+        t.refused(&profile, &proj, APPEND, &ai);
+        t.refused(&profile, &proj, APPEND, &hook);
+        t.refused(&profile, &proj, r#"echo x > "$1/new""#, &proj.join("tools/hooks"));
+        // through the link name too
+        t.refused(&profile, &proj, APPEND, &proj.join("AGENTS.md"));
+        t.refused(&profile, &proj, APPEND, &proj.join(".husky/pre-commit"));
+        // the neighbours stay free, and the command still reads everything
+        assert!(t.sh_ok(&profile, &proj, APPEND, &[&other]));
+        assert!(t.sh_ok(&profile, &proj, READ, &[&ai]));
+        assert!(t.sh_ok(&profile, &proj, READ, &[&hook]));
+        // a link that leads outside the folder adds nothing (the folder boundary already refuses it)
+        std::os::unix::fs::symlink(t.p("other/o.txt"), proj.join("CLAUDE.md")).unwrap();
+        assert_eq!(t.cmd_profile(&proj).unwrap(), profile);
+    }
+
+    #[test]
+    fn the_target_of_a_banned_name_link_is_not_read_by_a_command_or_the_cli_but_a_protected_name_stays_readable() {
+        let t = Tree::new("c-secret-links");
+        let proj = t.p("home/proj");
+        for dir in ["docs", "vault"] {
+            fs::create_dir_all(proj.join(dir)).unwrap();
+        }
+        let (secret, key, ai) = (proj.join("secrets.txt"), proj.join("vault/key"), proj.join("docs/ai.md"));
+        for file in [&secret, &key, &ai] {
+            fs::write(file, "x").unwrap();
+        }
+        let before = t.cmd_profile(&proj).unwrap();
+        assert!(t.sh_ok(&before, &proj, READ, &[&secret]));
+        assert!(t.run(&t.profile(&proj).unwrap(), "r", &secret, &secret));
+        std::os::unix::fs::symlink("secrets.txt", proj.join(".env")).unwrap();
+        std::os::unix::fs::symlink("vault", proj.join(".envrc.local")).unwrap();
+        std::os::unix::fs::symlink("docs/ai.md", proj.join("AGENTS.md")).unwrap();
+        let profile = t.cmd_profile(&proj).unwrap();
+        // the target of a secret name is refused by its ordinary name, read and written; a tree with everything in it
+        t.refused(&profile, &proj, READ, &secret);
+        t.refused(&profile, &proj, APPEND, &secret);
+        t.refused(&profile, &proj, READ, &key);
+        t.refused(&profile, &proj, LIST, &proj.join("vault"));
+        // through the link names too
+        t.refused(&profile, &proj, READ, &proj.join(".env"));
+        // the target of a write-protected name stays readable, and not writable
+        assert!(t.sh_ok(&profile, &proj, READ, &[&ai]));
+        t.refused(&profile, &proj, APPEND, &ai);
+        // the CLI's own process is just as unable to read it: its Read tool has this wall
+        let cli = t.profile(&proj).unwrap();
+        assert!(!t.run(&cli, "r", &secret, &secret));
+        assert!(!t.run(&cli, "r", &key, &key));
+        assert!(!t.run(&cli, "w", &secret, &secret));
+        assert!(t.run(&cli, "r", &ai, &ai));
+        assert!(!t.run(&cli, "w", &ai, &ai));
+    }
+
+    #[test]
+    fn a_folder_above_the_target_of_a_link_cannot_be_renamed_or_removed_by_a_command() {
+        let t = Tree::new("c-link-parents");
+        let proj = t.p("home/proj");
+        for dir in ["config/deep", "docs", "free/inner"] {
+            fs::create_dir_all(proj.join(dir)).unwrap();
+        }
+        let (secret, ai, other) = (proj.join("config/deep/secret.env"), proj.join("docs/ai.md"), proj.join("docs/other.md"));
+        for file in [&secret, &ai, &other] {
+            fs::write(file, "x").unwrap();
+        }
+        std::os::unix::fs::symlink("config/deep/secret.env", proj.join(".env")).unwrap();
+        std::os::unix::fs::symlink("docs/ai.md", proj.join("AGENTS.md")).unwrap();
+        let profile = t.cmd_profile(&proj).unwrap();
+        let away = r#"mv "$1" "$1.x" && mv "$1.x" "$1""#;
+        // a folder on the way to a target is not renamed (the name would be free for the same file under a new path); the
+        // script puts the name back when it is allowed to run, so the tree is the same after each case
+        for dir in [proj.join("config"), proj.join("config/deep"), proj.join("docs")] {
+            t.refused(&profile, &proj, away, &dir);
+        }
+        // nor moved into another folder
+        t.refused(&profile, &proj, r#"d=$(dirname "$1"); mv "$1" "$d/free/m" && mv "$d/free/m" "$1""#, &proj.join("config"));
+        // the CLI's own process has the same wall (its profile is built by the same function)
+        let cli = t.profile(&proj).unwrap();
+        assert!(cli.contains(&format!("(deny file-write-unlink (literal {}))", quote(&proj.join("config")).unwrap())));
+        // neighbours stay free: other files in the same folders, other folders, and the root itself is not on the list
+        assert!(!profile.contains(&format!("(deny file-write-unlink (literal {}))", quote(&proj).unwrap())));
+        assert!(t.sh_ok(&profile, &proj, r#"echo x > "$1/new""#, &[&proj.join("config")]));
+        assert!(t.sh_ok(&profile, &proj, APPEND, &[&other]));
+        assert!(t.sh_ok(&profile, &proj, away, &[&proj.join("free")]));
+        assert!(t.sh_ok(&profile, &proj, away, &[&proj.join("free/inner")]));
+        // the links keep pointing at the same files
+        assert_eq!(fs::read_link(proj.join(".env")).unwrap(), Path::new("config/deep/secret.env"));
+        assert!(secret.exists() && ai.exists());
     }
 
     #[test]

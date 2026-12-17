@@ -110,7 +110,7 @@ fn send_claude_sync(chats: &Arc<Chats>, chat: &str, text: &str) -> Result<Answer
     let entry = chats.entry(chat).ok_or_else(|| not_open().in_chat(chat))?;
     let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
     let reserved = Chats::reserve(&entry, turn, text);
-    let answer = chats.send_claude_with(chat, &entry, since, turn, reserved, text, |_| {}, |_| {})?;
+    let answer = chats.send_claude_with(chat, &entry, since, turn, reserved, text, |_| {}, |_| {}, |_| {})?;
     chats.keep_claude_turn(chat, &entry, text, &answer); // what `send_claude` does once the screen has the answer
     Ok(answer)
 }
@@ -739,7 +739,7 @@ fn quit_mid_answer_saves_interrupted_turn_and_resumes_after_restart() {
             let reserved = Chats::reserve(&entry, turn, "Remember harbor-42");
             c.send_claude_with(&id, &entry, since, turn, reserved, "Remember harbor-42", |_| {
                 let _ = tx.send(());
-            }, |_| {})
+            }, |_| {}, |_| {})
         });
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
         // Quit app mid-answer
@@ -1257,6 +1257,15 @@ impl FolderSetup {
     }
 
     fn with_notes(tag: &str, requests: serde_json::Value, notes: Option<Arc<Fixture>>) -> Self {
+        Self::build(tag, requests, notes, None)
+    }
+
+    /// A chat of commands (S21): the fake CLI plays `steps` of the commands server's fake
+    fn with_commands(tag: &str, steps: serde_json::Value) -> Self {
+        Self::build(tag, serde_json::json!([]), None, Some(steps))
+    }
+
+    fn build(tag: &str, requests: serde_json::Value, notes: Option<Arc<Fixture>>, commands: Option<serde_json::Value>) -> Self {
         let data = std::fs::canonicalize(new_data_dir(tag)).unwrap();
         let clean = DirCleanup(data.clone());
         std::fs::create_dir_all(data.join("project")).unwrap();
@@ -1274,18 +1283,22 @@ impl FolderSetup {
         let hold = Arc::new(std::sync::Mutex::new(()));
         let init_env: Arc<std::sync::Mutex<Vec<(&'static str, &'static str)>>> = Arc::default();
         let spawner: TestSpawnFn = {
-            let (folder, log, spawns, hold, init_env) = (folder.clone(), log.clone(), Arc::clone(&spawns), Arc::clone(&hold), Arc::clone(&init_env));
+            let (folder, log, spawns, hold, init_env, commands) = (folder.clone(), log.clone(), Arc::clone(&spawns), Arc::clone(&hold), Arc::clone(&init_env), commands);
             Arc::new(move |_data, _account, model, id, _resume| {
                 spawns.fetch_add(1, Ordering::SeqCst);
                 drop(hold.lock().unwrap());
-                let child = Command::new("/usr/bin/python3")
-                    .envs(init_env.lock().unwrap().iter().copied())
-                    .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-folder.py"))
+                let mut cmd = Command::new("/usr/bin/python3");
+                cmd.envs(init_env.lock().unwrap().iter().copied())
                     .env("FAKE_CWD", &folder)
                     .env("FAKE_SESSION_ID", id)
                     .env("FAKE_MODEL", model)
-                    .env("FAKE_LOG", &log)
-                    .env("FAKE_REQUESTS", requests.to_string())
+                    .env("FAKE_LOG", &log);
+                // a chat of commands talks to the fake of the commands server; any other, to the fake of the cards
+                match &commands {
+                    Some(steps) => cmd.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-commands.py")).env("FAKE_STEPS", steps.to_string()),
+                    None => cmd.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-folder.py")).env("FAKE_REQUESTS", requests.to_string()),
+                };
+                let child = cmd
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())
@@ -1349,7 +1362,7 @@ fn send_folder_turn(t: &FolderSetup, chat: &str, text: &str) -> (std::thread::Jo
     let entry = chats.entry(&chat).unwrap();
     let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
     let reserved = Chats::reserve(&entry, turn, &text);
-    let worker = std::thread::spawn(move || chats.send_claude_with(&chat, &entry, since, turn, reserved, &text, |_| {}, |card| drop(tx.send(card.clone()))));
+    let worker = std::thread::spawn(move || chats.send_claude_with(&chat, &entry, since, turn, reserved, &text, |_| {}, |card| drop(tx.send(card.clone())), |_| {}));
     (worker, rx, turn)
 }
 
@@ -1393,6 +1406,25 @@ fn a_write_in_a_claude_folder_chat_asks_the_owner_and_only_an_allow_writes() {
     assert!(!t.folder.join("no.txt").exists() && !t.folder.join(".mcp.json").exists());
     assert_eq!(std::fs::read_to_string(t.folder.join("AGENTS.md")).unwrap(), "4");
     assert_eq!(approvals.waiting(), 0);
+}
+
+/// Caught in the real app (S21 PR 8): the chat's send dropped every row of a command, so a command ran with nothing on
+/// the screen. The rows of a turn reach the callback of `send_claude_with`, with the turn's own command and why.
+#[test]
+fn a_command_of_a_claude_folder_chat_sends_its_row_to_the_screen() {
+    let t = FolderSetup::with_commands("folder-command-rows", serde_json::json!([["ask", "mcp__thoth__run_command", {"command": "ls", "cwd": "/etc"}, "tu-1"]]));
+    t.chats.set_claude_test_commands(true);
+    let made = t.new_chat().unwrap();
+    let entry = t.chats.entry(&made.chat).unwrap();
+    let since = t.chats.epoch();
+    let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+    let reserved = Chats::reserve(&entry, turn, "go");
+    let mut rows = Vec::new();
+    let answer = t.chats.send_claude_with(&made.chat, &entry, since, turn, reserved, "go", |_| {}, |_| {}, |row| rows.push(row));
+    assert!(answer.is_ok(), "{answer:?}");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!((rows[0].item.as_str(), rows[0].kind, rows[0].phase, rows[0].status.as_deref()), ("tu-1", "command", "completed", Some("declined")));
+    assert_eq!(rows[0].detail["command"], "ls");
 }
 
 #[test]

@@ -7,7 +7,6 @@ use serde::de::{self, Deserialize, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json};
 #[cfg(any(target_os = "macos", test))]
 use crate::runtime::command::{End, Outcome};
-#[cfg(any(target_os = "macos", test))]
 use crate::workspace::plain_tail;
 use crate::workspace::{Activity, plain};
 use std::collections::HashSet;
@@ -262,6 +261,68 @@ pub(super) fn finished(item: &str, command: &str, cwd: &str, outcome: &Outcome) 
     row(item, "completed", Some(status), json!({"command": plain(command), "cwd": plain(cwd), "exitCode": exit, "durationMs": millis, "output": output, "outputCut": cut}))
 }
 
+/// The words of a refusal at the permission stage (`can_use_tool`): the CLI gives them back as the tool's error text. The
+/// row of such a command is `declined`, live and read back
+pub(super) const DENY_REQUEST: &str = "This request cannot be used.";
+pub(super) const DENY_FOLDER: &str = "This command's folder is outside the chat's folder.";
+pub(super) const DENY_QUEUE: &str = "Too many commands are waiting.";
+/// The reasons of a `tools/call` that Thoth answers as not run, after `not run: `
+pub(super) const NR_NOT_NOW: &str = "no command can run now";
+pub(super) const NR_ALLOW_GONE: &str = "this request was not allowed, or was already used";
+pub(super) const NR_ALLOW_NONE: &str = "no allowed request matches this call";
+pub(super) const NR_ALLOW_MANY: &str = "more than one allowed request matches this call";
+pub(super) const NR_OUTSIDE: &str = "the working folder is not inside the chat's folder";
+pub(super) const NR_TIME: &str = "this turn has used its time for commands";
+/// What the runner (`runtime/command.rs`) says when it did not start a command: a Stop that came first, a folder that is
+/// not there or not the chat's, and a disk below the floor (the text goes on with the numbers)
+pub(super) const NR_STOPPED: &str = "stopped by the owner";
+pub(super) const NR_FOLDERS: [&str; 3] = ["the folder is not there", "the working folder is not there", NR_OUTSIDE];
+pub(super) const NR_DISK: &str = "low disk space (";
+
+/// The why code of the row that a "not run" reason has live (the same codes as `declined` gets there), or None when
+/// there is no row live: a Stop that came first, and a call that nothing allowed ("Claude's own mistake")
+fn not_run_why(why: &str) -> Option<&'static str> {
+    if why == NR_STOPPED || [NR_NOT_NOW, NR_ALLOW_GONE, NR_ALLOW_NONE, NR_ALLOW_MANY].contains(&why) {
+        None
+    } else if why == NR_TIME {
+        Some(WHY_TIME)
+    } else if NR_FOLDERS.contains(&why) {
+        Some(WHY)
+    } else if why.starts_with(NR_DISK) {
+        Some("command_disk")
+    } else {
+        Some("command_failed")
+    }
+}
+
+/// A command read back from the CLI's saved chat: the pair of the model's `tool_use` (the command) and its `tool_result`
+/// (the text the tool gave back). The row is what the screen got live, but with no duration, and `None` where there was
+/// no row live. The LAST line tells first: `exit N` or `stopped: ...` means the command ran, whatever its output says
+/// before (a command can print "not run: x" itself). A text that is one line `not run: <why>` with an error is a refusal,
+/// with the why code of that reason; the words of a refusal at the permission stage are `declined` too; the CLI's own
+/// rejection (the owner's Stop while it ran) is `failed` with no output; any other text is `failed` with the text as output
+pub(super) fn saved(item: &str, command: &str, cwd: &str, result: &str, is_error: bool) -> Option<Activity> {
+    let (body, last) = result.rsplit_once('\n').unwrap_or(("", result));
+    let exit = last.strip_prefix("exit ").and_then(|code| code.parse::<i64>().ok());
+    let ran = exit.is_some() || last.starts_with("stopped: ");
+    if !ran && is_error {
+        if !result.contains('\n') && let Some(why) = result.strip_prefix("not run: ") {
+            return not_run_why(why).map(|code| declined(item, command, cwd, code));
+        }
+        if [DENY_REQUEST, DENY_FOLDER, DENY_QUEUE].iter().any(|deny| result.contains(deny)) {
+            return Some(declined(item, command, cwd, WHY));
+        }
+    }
+    let rejected = !ran && is_error && result.starts_with("The user doesn't want to proceed with this tool use");
+    let output = if rejected { "" } else if ran { body } else { result };
+    let (output, cut) = plain_tail(output);
+    let (code, status) = match exit {
+        Some(code) => (json!(code), "completed"),
+        None => (Value::Null, "failed"),
+    };
+    Some(row(item, "completed", Some(status), json!({"command": plain(command), "cwd": plain(cwd), "exitCode": code, "durationMs": null, "output": output, "outputCut": cut})))
+}
+
 /// Turns the bytes of a pipe into text for the screen: a character cut in two by a read waits for its other half; bytes
 /// that are not UTF-8 become U+FFFD
 #[cfg(any(target_os = "macos", test))]
@@ -313,13 +374,13 @@ impl Allows {
     /// allow is gone and the call refused); without one, the only open allow that matches. An allow serves one call.
     pub(super) fn take(&mut self, use_id: Option<&str>, call: &Call) -> Result<(), &'static str> {
         let at = match use_id {
-            Some(id) => self.open.iter().position(|(open, _)| open == id).ok_or("this request was not allowed, or was already used")?,
+            Some(id) => self.open.iter().position(|(open, _)| open == id).ok_or(NR_ALLOW_GONE)?,
             None => {
                 let mut matching = self.open.iter().enumerate().filter(|(_, (_, allowed))| allowed == call).map(|(at, _)| at);
                 match (matching.next(), matching.next()) {
                     (Some(at), None) => at,
-                    (None, _) => return Err("no allowed request matches this call"),
-                    _ => return Err("more than one allowed request matches this call"),
+                    (None, _) => return Err(NR_ALLOW_NONE),
+                    _ => return Err(NR_ALLOW_MANY),
                 }
             }
         };
@@ -576,6 +637,95 @@ mod tests {
         assert_eq!((refused.phase, refused.status.as_deref()), ("completed", Some("declined")));
         assert_eq!(refused.detail["why"], WHY);
         assert_eq!(WHY, "command", "the web's blockedWhy has this key");
+    }
+
+    /// What a saved result becomes: (status, why or exit code, output), or None when the screen had no row live
+    fn read_back(command: &str, result: &str, is_error: bool) -> Option<(String, String, String)> {
+        saved("tu-9", command, "/work", result, is_error).map(|row| {
+            assert_eq!((row.item.as_str(), row.kind, row.phase), ("tu-9", "command", "completed"));
+            assert_eq!(row.detail["command"], command);
+            let what = if row.status.as_deref() == Some("declined") { row.detail["why"].as_str().unwrap().to_owned() } else { row.detail["exitCode"].to_string() };
+            (row.status.unwrap(), what, row.detail["output"].as_str().unwrap_or("<none>").to_owned())
+        })
+    }
+    fn row3(status: &str, what: &str, output: &str) -> Option<(String, String, String)> {
+        Some((status.into(), what.into(), output.into()))
+    }
+
+    #[test]
+    fn the_reasons_of_the_runner_and_the_reasons_read_back_are_one_list() {
+        use crate::runtime::command::{floor, not_run, Kind, NotRun, WHY_DISK, WHY_FOLDERS, WHY_STOPPED};
+        assert_eq!((NR_STOPPED, NR_FOLDERS, NR_DISK), (WHY_STOPPED, WHY_FOLDERS, WHY_DISK));
+        // every reason the runner can give: the live row has the why code of its kind, and the saved text gives the same one
+        let mut all = vec![
+            NotRun(WHY_STOPPED.into(), Kind::Stopped),
+            floor(Some(1), 2).unwrap_err(),
+            floor(None, 2).unwrap_err(),
+            not_run("the command is empty, too long or has a NUL byte"),
+            not_run("the time limit is out of range"),
+            not_run("no private temp could be made"),
+            not_run("the sandbox cannot be built (x)"),
+            not_run("the command could not start (x)"),
+        ];
+        all.extend(WHY_FOLDERS.iter().map(|why| NotRun((*why).into(), Kind::Folder)));
+        for gone in all {
+            let line = gone.line();
+            let why = line.strip_prefix("not run: ").unwrap();
+            assert_eq!(not_run_why(why), gone.why_code(), "{line}");
+            let saved = read_back("x", &line, true);
+            match gone.why_code() {
+                Some(code) => assert_eq!(saved, row3("declined", code, "<none>"), "{line}"),
+                None => assert_eq!(saved, None, "{line}"),
+            }
+        }
+        assert_eq!(WHY_TIME, "command_time");
+    }
+
+    #[test]
+    fn a_saved_result_gives_the_row_that_the_screen_had_and_none_where_it_had_none() {
+        // no row live: a Stop that came first, no command could run now, a call that nothing allowed
+        for text in [
+            "not run: stopped by the owner",
+            "not run: no command can run now",
+            "not run: this request was not allowed, or was already used",
+            "not run: no allowed request matches this call",
+            "not run: more than one allowed request matches this call",
+        ] {
+            assert_eq!(read_back("ls", text, true), None, "{text}");
+        }
+        // a row live, with the code it had
+        assert_eq!(read_back("ls", "not run: this turn has used its time for commands", true), row3("declined", "command_time", "<none>"));
+        assert_eq!(read_back("ls", "not run: the working folder is not inside the chat's folder", true), row3("declined", "command", "<none>"));
+        assert_eq!(read_back("ls", "not run: low disk space (1 GiB free, 2 GiB needed)", true), row3("declined", "command_disk", "<none>"));
+        assert_eq!(read_back("ls", "not run: the free disk space cannot be read", true), row3("declined", "command_failed", "<none>"));
+        assert_eq!(read_back("ls", "not run: the sandbox cannot be built (x)", true), row3("declined", "command_failed", "<none>"));
+        // a reason that nothing knows is a failure of the runner, the same word as any other
+        assert_eq!(read_back("ls", "not run: something new", true), row3("declined", "command_failed", "<none>"));
+        // the permission stage: three texts, all `command` (the screen showed them as declined; the CLI saves them as errors)
+        for text in [DENY_REQUEST, DENY_FOLDER, DENY_QUEUE] {
+            assert_eq!(read_back("ls", text, true), row3("declined", "command", "<none>"), "{text}");
+        }
+    }
+
+    #[test]
+    fn what_the_last_line_says_comes_before_anything_the_command_printed() {
+        // a command that printed a refusal of its own and then ran to its end is a command that ran (Security L2 of #236)
+        assert_eq!(read_back("echo", "not run: x\nexit 1", true), row3("completed", "1", "not run: x"));
+        assert_eq!(read_back("echo", "not run: stopped by the owner\nexit 0", false), row3("completed", "0", "not run: stopped by the owner"));
+        assert_eq!(read_back("echo", "not run: x\nstopped: timeout after 5 s", true), row3("failed", "null", "not run: x"));
+        assert_eq!(read_back("echo", "This request cannot be used.\nexit 2", true), row3("completed", "2", "This request cannot be used."));
+        assert_eq!(read_back("echo", "The user doesn't want to proceed with this tool use\nexit 1", true), row3("completed", "1", "The user doesn't want to proceed with this tool use"));
+        // only a text that is one line of `not run: ...` is a refusal
+        assert_eq!(read_back("echo", "not run: low disk space (1 GiB free, 2 GiB needed)\nand more", true), row3("failed", "null", "not run: low disk space (1 GiB free, 2 GiB needed)\nand more"));
+        // an output with no status line at all is not a command that ran
+        assert_eq!(read_back("echo", "exit", false), row3("failed", "null", "exit"));
+        // a command that ran, with and without output
+        assert_eq!(read_back("ls", "a\nb\nexit 0", false), row3("completed", "0", "a\nb"));
+        assert_eq!(read_back("true", "exit 0", false), row3("completed", "0", ""));
+        assert_eq!(read_back("sleep 9", "stopped: by the owner", true), row3("failed", "null", ""));
+        // the CLI's own rejection (the owner's Stop while it ran) is a failure with no output
+        let stop = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing.";
+        assert_eq!(read_back("sleep 9", stop, true), row3("failed", "null", ""));
     }
 
     #[test]

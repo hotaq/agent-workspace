@@ -104,6 +104,12 @@ impl Chats {
         self.claude.engine.lock().unwrap().take();
     }
 
+    /// The chats that start from now on have commands on (their process starts at once, so it is told here)
+    #[cfg(test)]
+    pub(super) fn set_claude_test_commands(&self, on: bool) {
+        self.claude_engine(self.epoch()).unwrap().set_test_commands(on);
+    }
+
     #[cfg(test)]
     pub(super) fn set_claude_test_status(&self, status: ClaudeStatus) {
         *self.claude.test_status.lock().unwrap() = Some(status);
@@ -818,7 +824,9 @@ impl Chats {
             ));
         };
         let on_card = |card: &Card| drop(app.emit(APPROVAL, card.clone()));
-        let answer = self.send_claude_with(chat, entry, since, turn, reserved, text, on_piece, on_card);
+        // S21: a command's rows (started, output, ended, or not run) go to the screen as a Codex folder chat's steps do
+        let on_activity = |activity: Activity| drop(app.emit(ACTIVITY, ActivityPayload { chat: chat.into(), turn, activity }));
+        let answer = self.send_claude_with(chat, entry, since, turn, reserved, text, on_piece, on_card, on_activity);
         match answer {
             Ok(a) => {
                 drop(app.emit(
@@ -858,6 +866,7 @@ impl Chats {
         text: &str,
         mut on_piece: impl FnMut(&Piece),
         mut on_card: impl FnMut(&Card),
+        mut on_activity: impl FnMut(Activity),
     ) -> Result<Answer, ErrorPayload> {
         let guard = match reserved {
             Ok(g) => g,
@@ -946,6 +955,7 @@ impl Chats {
                     }
                     _ => responder.answer(approval::Answer::No),
                 },
+                Event::Activity(activity) => on_activity(activity),
                 _ => {}
             });
             if let Some((approvals, _)) = cards {

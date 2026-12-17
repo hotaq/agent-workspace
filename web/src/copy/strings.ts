@@ -272,7 +272,7 @@ export const T = {
     /** S17: what Claude does in a folder chat */
     emptyFolderClaude: (name: string) => `Claude reads files in ${name} and asks before every write. It can’t run commands or use files outside the folder.`,
     /** S21 copy A: the same chat in a build where Claude runs commands (the words above are right only while they are off) */
-    emptyFolderClaudeCommands: (name: string) => `Claude reads files and runs commands in ${name} without asking. Commands can change or delete files there and have no network. Claude can’t use files outside the folder.`,
+    emptyFolderClaudeCommands: (name: string) => `Claude reads and edits files and runs commands in ${name} without asking. Commands can change or delete files there and have no network. Claude asks first before it changes files that other tools run, like AGENTS.md, and can’t use files outside the folder.`,
     /** S17: one provider holds a folder (`other`: the one that has chats in it) */
     inUse: (other: string) => `${other} chats already use this folder. Choose another folder, or delete those chats first.`,
     refused: (name: string, path: string, why: string) => `${name} (${path}). ${why}`,

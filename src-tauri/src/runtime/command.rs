@@ -125,7 +125,15 @@ pub(crate) enum Kind {
     Disk,
     /// anything else that stopped it before it began
     Other,
+    /// the owner's Stop came first: the turn is ending, so there is no row for a command that never began
+    Stopped,
 }
+
+/// The reasons that a "not run" has a why code for; the Claude history reads them back by these words (`engine/claude/mcp.rs`,
+/// a test keeps the two in step)
+pub(crate) const WHY_STOPPED: &str = "stopped by the owner";
+pub(crate) const WHY_FOLDERS: [&str; 3] = ["the folder is not there", "the working folder is not there", "the working folder is not inside the chat's folder"];
+pub(crate) const WHY_DISK: &str = "low disk space (";
 
 /// The command was not run; the text is the why (it follows `not run: `)
 #[derive(Debug, PartialEq, Eq)]
@@ -136,13 +144,24 @@ impl NotRun {
         format!("not run: {}", self.0)
     }
 
-    /// The why code of the declined row: one text on the screen for each
-    pub(crate) fn why_code(&self) -> &'static str {
+    /// The why code of the declined row: one text on the screen for each. None: a Stop that came first shows no row
+    pub(crate) fn why_code(&self) -> Option<&'static str> {
         match self.1 {
-            Kind::Folder => "command",
-            Kind::Disk => "command_disk",
-            Kind::Other => "command_failed",
+            Kind::Folder => Some("command"),
+            Kind::Disk => Some("command_disk"),
+            Kind::Other => Some("command_failed"),
+            Kind::Stopped => None,
         }
+    }
+}
+
+/// The room the floor asks for. Only a disk that is known to be low is the `Disk` kind (the screen says "less than 2 GB");
+/// a disk that cannot be read is any other reason why the command could not start
+pub(crate) fn floor(free: Option<u64>, needed: u64) -> Result<(), NotRun> {
+    match free {
+        Some(free) if free >= needed => Ok(()),
+        Some(free) => Err(not_run_in(Kind::Disk, format!("{WHY_DISK}{} GiB free, {} GiB needed)", gib(free), gib(needed)))),
+        None => Err(not_run("the free disk space cannot be read")),
     }
 }
 
@@ -452,24 +471,18 @@ pub(crate) fn run(
     if !(1..=MAX_TIMEOUT_S).contains(&seconds) || req.limits.timeout.subsec_nanos() != 0 {
         return Err(not_run("the time limit is out of range"));
     }
-    let folder = fs::canonicalize(req.folder).map_err(|_| not_run_in(Kind::Folder, "the folder is not there"))?;
-    let cwd = fs::canonicalize(req.cwd).map_err(|_| not_run_in(Kind::Folder, "the working folder is not there"))?;
+    let folder = fs::canonicalize(req.folder).map_err(|_| not_run_in(Kind::Folder, WHY_FOLDERS[0]))?;
+    let cwd = fs::canonicalize(req.cwd).map_err(|_| not_run_in(Kind::Folder, WHY_FOLDERS[1]))?;
     if !cwd.starts_with(&folder) || !fs::metadata(&cwd).is_ok_and(|m| m.is_dir()) {
-        return Err(not_run_in(Kind::Folder, "the working folder is not inside the chat's folder"));
+        return Err(not_run_in(Kind::Folder, WHY_FOLDERS[2]));
     }
     if stop.load(Ordering::SeqCst) {
-        return Err(not_run("stopped by the owner"));
+        return Err(not_run_in(Kind::Stopped, WHY_STOPPED));
     }
     let temp = Temp::create(req.data).map_err(|_| not_run("no private temp could be made"))?;
     // before the spawn: the folder's volume and the temp's both have the room the floor asks for
     for volume in [&folder, &temp.0] {
-        match free_bytes(volume) {
-            Some(free) if free >= req.limits.min_free => {}
-            Some(free) => {
-                return Err(not_run_in(Kind::Disk, format!("low disk space ({} GiB free, {} GiB needed)", gib(free), gib(req.limits.min_free))));
-            }
-            None => return Err(not_run_in(Kind::Disk, "the free disk space cannot be read")),
-        }
+        floor(free_bytes(volume), req.limits.min_free)?;
     }
     let profile =
         command_profile(req.home, req.data, req.account, &temp.0, &folder).map_err(|e| not_run(format!("the sandbox cannot be built ({e})")))?;
@@ -932,19 +945,29 @@ mod sandbox_tests {
     }
 
     /// The row of a command that was not run has one of three why codes (S21 PR 5/7): the disk, a folder that is not the
-    /// chat's, and anything else that kept it from starting
+    /// chat's, and anything else that kept it from starting. A Stop that came first has none (no row), and a disk that
+    /// cannot be read is not "less than 2 GB"
     #[test]
     fn a_command_that_was_not_run_has_a_why_code_for_the_disk_the_folder_and_the_rest() {
         let t = Tree::new("why-codes");
         let stop = AtomicBool::new(false);
-        let code = |cwd: &str, command: &str, limits: Limits| t.go(cwd, command, limits, &stop).0.err().map(|e| e.why_code());
+        let code = |cwd: &str, command: &str, limits: Limits| t.go(cwd, command, limits, &stop).0.err().and_then(|e| e.why_code());
         assert_eq!(code("", "echo hi", Limits { min_free: u64::MAX, ..lim(60) }), Some("command_disk"));
         // a working folder above the chat's folder
         assert_eq!(code("..", "echo hi", lim(60)), Some("command"));
-        // a command that does not fit, a stop before the start
+        // a command that does not fit
         assert_eq!(code("", "", lim(60)), Some("command_failed"));
-        assert_eq!(t.go("", "echo hi", lim(60), &AtomicBool::new(true)).0.err().map(|e| e.why_code()), Some("command_failed"));
-        assert_eq!(not_run("x").why_code(), "command_failed");
+        // a stop before the start: nothing began and the turn is ending, so there is no row to show
+        let (stopped, _, group) = t.go("", "echo hi > ran.txt", lim(60), &AtomicBool::new(true));
+        let stopped = stopped.err().unwrap();
+        assert_eq!((stopped.line(), stopped.why_code(), group), ("not run: stopped by the owner".to_owned(), None, None));
+        assert!(!t.p("home/proj/ran.txt").exists());
+        assert_eq!(not_run("x").why_code(), Some("command_failed"));
+        // the floor: low is the disk's why, unreadable is not
+        assert_eq!(floor(Some(5), 5), Ok(()));
+        assert_eq!(floor(Some(4), 5).unwrap_err().why_code(), Some("command_disk"));
+        let unreadable = floor(None, 5).unwrap_err();
+        assert_eq!((unreadable.line(), unreadable.why_code()), ("not run: the free disk space cannot be read".to_owned(), Some("command_failed")));
     }
 
     #[test]

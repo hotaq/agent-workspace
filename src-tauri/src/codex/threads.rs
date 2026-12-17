@@ -395,7 +395,7 @@ pub(crate) fn history_of(proc: &Proc, id: &str, deadline: Instant) -> Result<Vec
 }
 
 /// Steps' output and diffs, newest first, until `budget` bytes; older ones lose them (their lines stay)
-pub(super) fn trim_steps(turns: &mut [HistoryTurn], budget: usize) {
+pub(crate) fn trim_steps(turns: &mut [HistoryTurn], budget: usize) {
     let mut used = 0usize;
     // once a step doesn't fit, every older one is cut too: the newest kept, never an older smaller one (Tester #80)
     let mut full = false;

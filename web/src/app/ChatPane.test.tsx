@@ -90,6 +90,15 @@ async function ready(allowClaude = false) {
   await mount(allowClaude);
   await tauri.resolve("chat_start");
 }
+const modelButton = () => $(".pick-in[aria-haspopup=menu]");
+const chooseHaiku = () => [...host.querySelectorAll('[role="menuitemradio"]')].find((row) => row.textContent?.includes("Haiku")) ?? null;
+async function choose() {
+  await click(modelButton());
+  await tauri.resolve("claude_status", "ready");
+  await click($('[role="tab"][data-provider="claude"]')); // S16: Claude's models are under its mark
+  await click(chooseHaiku());
+  expect(tauri.calls.at(-1)).toEqual(["chat_new_claude", { model: "claude-haiku-5-5" }]);
+}
 async function type(value: string) {
   const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
   await act(async () => {
@@ -1922,7 +1931,8 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     expect(q).toEqual([{ turn: 1, text: "S1\nQ1" }, { turn: 2, text: "Q2" }]);
   });
 
-  test("every order of events in 2–3 turns (seeded): put-back text by (turn, order sent), nothing lost, nothing sent by itself", async () => {
+  test.each(["Codex", "Claude"] as const)("every order of events in 2–3 turns (seeded, %s): put-back text by (turn, order sent), nothing lost, nothing sent by itself", async (who) => {
+    // S24: Claude only queues (Tab): no steers, no "send now"; its queue follows the same put-back rules. Both engines draw the same seeds.
     // mulberry32: a fixed seed, so a failure always comes back the same way (the seed is in the message)
     const random = (seed: number) => () => {
       seed = (seed + 0x6d2b79f5) | 0;
@@ -1940,13 +1950,18 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
         steers: Array.from({ length: pick([0, 1, 2, 2, 3]) }, () => pick(["ok", "not_running", "stopping", "rpc"] as const)),
         strip: pick([null, null, "ok", "not_running", "rpc"] as const),
         end: pick(["done", "stopped", "stopDone", "timeout", "busy"] as const),
-      }));
+      })).map((p) => (who === "Claude" ? { ...p, steers: [] as typeof p.steers, strip: null as typeof p.strip } : p));
       const why = `seed ${20261203 + run}: ${JSON.stringify(plans)}`;
       if (run > 0) {
         await act(async () => root.unmount());
         host.remove();
       }
-      await ready();
+      await ready(who === "Claude");
+      if (who === "Claude") {
+        await tauri.resolve("chat_capabilities", { codex: "midturn", claude: "queue" });
+        await choose();
+        await tauri.resolve("chat_new_claude", { chat: "claude-1" });
+      }
       const origin = new Map<string, number>(); // token → the turn it was typed in
       // token → its place within the turn: 0 the turn's message, 1 a steer (`rank` = the order sent), 2 a queue line
       const kind = new Map<string, number>();
@@ -1986,8 +2001,8 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
       };
       for (let i = 0; i < N; i++) {
         const p = plans[i];
-        const byQueue = status() !== `Codex · ${T.status.ready}`; // the app sent the queue as this turn
-        if (status() === `Codex · ${T.status.ready}`) {
+        const byQueue = status() !== `${who} · ${T.status.ready}`; // the app sent the queue as this turn
+        if (status() === `${who} · ${T.status.ready}`) {
           // you send turn i; what came back into the box goes with it (your choice, so it is yours)
           const before = box().value;
           tokens(before).forEach((t) => userSent.add(t)); // now part of turn i's message
@@ -1995,7 +2010,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
           await type(before === "" ? `U${i}` : `${before}\n\nU${i}`);
           await key(box(), { key: "Enter" });
         }
-        if (status() !== `Codex · ${T.status.working}`) continue;
+        if (status() !== `${who} · ${T.status.working}`) continue;
         await tauri.piece("m1", "x");
         if (p.queue && box().value === "") {
           mark(`Q${i}`, i, 2);
@@ -2029,7 +2044,9 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
           busySends.add(call);
           await tauri.reject("chat_send", "busy");
         } else {
-          if (byQueue && p.end !== "stopped") busySends.add(call); // S8 table: a failed queued send gives its text back
+          // S8 table: a failed queued send gives its text back (Codex). Claude had the message (it is in the saved chat and shows
+          // as a turn with its error), so its text stays sent: only busy and Stop-before-send hand a text back
+          if (who === "Codex" && byQueue && p.end !== "stopped") busySends.add(call);
           await tauri.reject("chat_send", p.end);
         }
         await deliverAfter(i);
@@ -2037,7 +2054,7 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
       for (const x of later.filter((x) => x.after >= N)) await settleSteer(x.text, x.result);
       for (const x of tauri.pending.chat_steer?.map((p) => p.args?.text as string) ?? []) await settleSteer(x, "not_running");
       if (box().value !== "") await type(`${box().value}\n\nD`); // a draft typed at the end, after what came back
-      for (let guard = 0; status() === `Codex · ${T.status.working}` && guard < 5; guard++) await tauri.resolve("chat_send", "z");
+      for (let guard = 0; status() === `${who} · ${T.status.working}` && guard < 5; guard++) await tauri.resolve("chat_send", "z");
       // the rules
       const boxTokens = box().value.split(/\n+/).filter(Boolean);
       const stripTokens = strip() ? $(".q-edit")!.textContent!.replace(T.queue.label, "").split(/\n+/).filter(Boolean) : [];
@@ -2165,15 +2182,6 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
 });
 
 describe("Claude text chat", () => {
-  const modelButton = () => $(".pick-in[aria-haspopup=menu]");
-  const chooseHaiku = () => [...host.querySelectorAll('[role="menuitemradio"]')].find((row) => row.textContent?.includes("Haiku")) ?? null;
-  async function choose() {
-    await click(modelButton());
-    await tauri.resolve("claude_status", "ready");
-    await click($('[role="tab"][data-provider="claude"]')); // S16: Claude's models are under its mark
-    await click(chooseHaiku());
-    expect(tauri.calls.at(-1)).toEqual(["chat_new_claude", { model: "claude-haiku-5-5" }]);
-  }
 
   test("selects Claude, streams a reply, and stops the same session's next turn", async () => {
     await ready(true);
@@ -2259,6 +2267,18 @@ describe("Claude text chat", () => {
       expect(tauri.count("chat_send")).toBe(1);
       expect(strip()).toBeNull();
       expect(box().value).toBe("queued text\n\ntyped after");
+    });
+
+    test("busy: the turn comes back to the box before what you typed; the queue keeps waiting in the strip and sends nothing", async () => {
+      await claudeWorking();
+      await type("queued text");
+      await key(box(), { key: "Tab" });
+      await type("typed after");
+      await tauri.reject("chat_send", "busy");
+      expect(tauri.count("chat_send")).toBe(1);
+      expect($(".queued")!.textContent).toContain("queued text");
+      expect(box().value).toBe("First\n\ntyped after");
+      expect($(".hint")!.textContent).toBe(T.hint.busy);
     });
 
     test("until Rust has answered (or if it fails) Claude does neither: Tab moves focus, Enter does nothing", async () => {

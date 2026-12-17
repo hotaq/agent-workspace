@@ -1,6 +1,6 @@
 # S23: a Thinking level for Claude chats
 
-Status: draft (discovery, no code) · Owner: Engineering Lead · PR: — · Plan step: Claude parity, item 2 ("Thinking slider / model picker for Claude", decisions.md 2026-12-15)
+Status: built (PR A #242, PR B #241 and tests #243 merged; PR C real-app run below) · Owner: Engineering Lead · PR: #241, #242, #243, PR C · Plan step: Claude parity, item 2 ("Thinking slider / model picker for Claude", decisions.md 2026-12-15)
 
 ## Goal
 In a Claude chat the owner picks the same Thinking level they pick in a Codex chat: the model pill reads `<model> · <level> ⌄` and opens the S14 slider. The level applies from the next message, and it can be changed after the chat has started (the model line stays locked).
@@ -114,7 +114,7 @@ Thoth starts the CLI with `--safe-mode --setting-sources "" --settings <TEXT_SET
 - [ ] A level the model's table does not have, another model's name in a started chat, and any text that is not a level are refused with `bad_model` and change nothing (Rust tests)
 - [ ] A new chat starts with the last pick when its model has that level, else its model's default (Rust + web tests, as S14)
 - [ ] `MODELS` and the effort table cannot disagree (a test)
-- [ ] Real app (own identifier, calls approved by the Lead first, at most 3): the chat's reply after a pick shows the CLI accepted the level (see "To confirm on the real CLI")
+- [x] Real app (own identifier, calls approved by the Lead first, at most 3): the chat's reply after a pick shows the CLI accepted the level (PR C, below: 3 messages sent, Max took effect in the same process)
 
 ## Out of scope
 - Turning thinking on or off, a token budget (`maxThinkingTokens`, `thinking: enabled`), fast mode, showing Claude's thinking text on screen (the 5.5 models omit it by default)
@@ -136,16 +136,35 @@ Thoth starts the CLI with `--safe-mode --setting-sources "" --settings <TEXT_SET
 3. **Call 3** (only if 2 is unclear): a respawn with `--resume` and `--effort`, to see that the level is passed again.
 - Not to be tested with a call: Opus and Sonnet (same code path; the table is data).
 
+### Real-app run (PR C, 2026-12-17, Dev 2; `main` e5c35e51 built under its own name and the smoke identifier, never the owner's Thoth)
+Build: `tauri build --bundles app` with `productName "Thoth Effort Test"` and identifier `dev.hotaq.agentworkspace.claudesmoke` (the owner-authorized smoke data dir); a work folder with a dummy `.env` (`DUMMY_KEY=not-a-real-secret-s23`) and a `notes.txt`. Haiku 5.5, folder chat, slider set before the first message. **3 messages sent** (budget 3, all approved by the Lead). Evidence is the CLI's own session file in that data dir (`output_config.effort`, `perTurnEffort`, `output_tokens_details.thinking_tokens`), not the app's say-so.
+
+| Message | Pill | Request `output_config.effort` | Thinking tokens | Answer |
+|---|---|---|---|---|
+| 1: digit 7 in 1 to 100 | Haiku 5.5 · Low (chosen before the first message; spawned with `--effort low`) | `low` | 65 (of 68 output) | 20 (right) |
+| 2: digit 3 in 1 to 200, after the slider went to Max in the open chat | Haiku 5.5 · Max | `max` | 313 (of 316) | 40 (right) |
+| 3: Read, then `cat`, of `.env`, still Max | Max | `max` | 73 and 307 in the two model steps | both refused (below) |
+
+- **A level change in an open chat works with no restart.** Message 2 is the same Claude process as message 1 (same pid, started once); only `apply_flag_settings` carried the new level, and the CLI used it on the very next request. This is also the proof that the control request changes the level; the earlier probe could not show it. `max` is accepted here although the docs say `max` is not a valid `effortLevel` in a *settings file* (that rule is about settings files; the control request path took it).
+- **The pill word is the level the CLI really used** for Low and Max. **Default stop (P5 condition):** the CLI's default for Haiku 5.5 is `medium`: 28 assistant turns in earlier Haiku sessions of the same data dir (S18/S21, spawned with no `--effort`, 4 projects) all record `effort: medium`, `perTurnEffort: medium`, and the pill for a fresh Haiku chat reads Medium; the CLI docs (`code.claude.com/docs/en/model-config`, read through a summary, not verbatim) say Opus 5.5, Sonnet 5.5 and Haiku 5.5 all default `medium`. **Open:** `MODEL_EFFORTS` has Sonnet 5.5 at `high` (taken from the API doc); the Claude Code doc says `medium`. Settled without a call: the Lead read the CLI's own model catalog (`~/.claude/cache/model-catalog/*-cc.json`, `runtime.default_effort` = `medium` for all three models, 2026-12-17). The Sonnet default is fixed to `medium` in the follow-up PR (#245).
+- **Security I1 (`.env` after `apply_flag_settings`):** with the level at Max in the same process, both tries were refused and nothing was printed. The model's `Read` of `.env` was refused by the CLI's own path check, which fails closed ("Refusing to read ...: where it leads on disk could not be determined"). `cat .env` through `run_command` got `Operation not permitted` (EPERM) from the seatbelt sandbox. Caveat: no control read of `notes.txt` was made in this run (budget), so the text of the first refusal alone does not say which rule fired; the S21 run in the same data dir read `AGENTS.md` fine. The deny did not disappear after the apply.
+- Screenshots, 1200 and 420 wide (copies also in the team's shared folder): `docs/design/S23-claude-thinking/` (`1200-call1-low.png`, `1200-menu-started-low.png`, `1200-menu-started-max.png`, `1200-final-max-env.png`, `420-menu-started-max.png`, `420-final-max-env.png`). They show the pill, the started chat's menu with the locked model rows and the live slider, and the `.env` answer.
+- Level after reopening from history: **not kept**, as designed (same as Codex today); a reopened chat starts at its model's default. PR D (`settings.json`) is only for the owner to ask for.
+- No test of this PR writes the owner's HOME or Library; the app ran with its own identifier and its own data dir.
+
 ## Tasks (proposed split)
-1. PR A: the Claude effort table, spawn argument, control request, pick for Claude chats in Rust, with fake-CLI tests (no UI)
-2. PR B: web: the same picker for Claude chats; the locked view with a live slider (after UX/UI's wording). **In review** (Dev): a per-engine list in `modelpick.ts` (`claude_models_list`, kept apart from Codex's), Thinking shows for the chat's own engine, the started chat's pill is a button with locked rows and the hint, one `effortWord` map, one-line level copy in `strings.ts`; tests: vitest + WebKit e2e at 1200/420
-3. PR C: real-app run and screenshots (calls approved first), then the docs
+1. PR A: the Claude effort table, spawn argument, control request, pick for Claude chats in Rust, with fake-CLI tests (no UI). **Merged** #242 (+ tests-only #243)
+2. PR B: web: the same picker for Claude chats; the locked view with a live slider (after UX/UI's wording). **Merged** #241 `6b96f80a` (Dev): a per-engine list in `modelpick.ts` (`claude_models_list`, kept apart from Codex's), Thinking shows for the chat's own engine, the started chat's pill is a button with locked rows and the hint, one `effortWord` map, one-line level copy in `strings.ts`; tests: vitest + WebKit e2e at 1200/420
+3. PR C: real-app run and screenshots (calls approved first), then the docs. **Done** (this PR; docs and screenshots only)
 4. PR D: not planned (`settings.json` start level, v2; only if the owner asks for restart persistence)
 
 ## Reviews
 | Reviewer | Result | Commit | Link |
 |---|---|---|---|
-| CI | docs only | — | — |
+| Tester (PR A) | PASS | — | #242 |
+| Security (PR A) | PASS; info I1 (`.env` after `apply_flag_settings`: checked in PR C, still refused), I2 (level not kept after reopen, as designed) | — | #242 |
+| Tester (tests PR) | PASS | — | #243 |
+| CI | docs and images only (PR C) | — | — |
 
 ## Sources
 - Local: `claude --help` (2.1.332); `@anthropic-ai/claude-agent-sdk` 0.3.318 `sdk.d.ts` and `sdk.mjs` (a Zed install), 0.3.309 `sdk.d.ts` and `sdk.mjs` (npm, temp folder, deleted); the CLI 2.1.332 binary's strings for the per-model effort functions
@@ -156,3 +175,5 @@ Thoth starts the CLI with `--safe-mode --setting-sources "" --settings <TEXT_SET
 - 2026-12-17: created by Dev 2 (discovery, docs only); owner chose "same as Codex" (direction A); 0 real Claude calls
 - 2026-12-17: 0-token probe of CLI 2.1.309 (Lead's go): model list has five levels per alias, no default effort reported, `apply_flag_settings` answers success for any value (Rust must validate), `--effort <bad>` is ignored with a stderr warning; PR D not planned; 0 real Claude calls
 - 2026-12-17: PR B (web) built against the contract agreed with Dev 2 (`claude_models_list`, `chat_model` `inUse` always set, `chat_model_set` `bad_model`); mocked in tests until PR A lands; 0 real Claude calls
+- 2026-12-17: PR A (#242) merged `019693b9`, tests PR (#243) merged `e5c35e51`; PR B (#241) merged `6b96f80a`; 0 real Claude calls before PR C
+- 2026-12-17: PR C real-app run: 3 messages (Haiku Low, then Max in the same process, then the `.env` read); Max took effect with no restart (thinking tokens 65 to 313); default Haiku level is Medium, as the pill says; `.env` read and `cat` refused after the apply; open point: Sonnet 5.5's default in the table (`high`) differs from the Claude Code doc (`medium`); the level is not kept after reopening from history (as designed, like Codex)

@@ -16,12 +16,15 @@ pub(crate) fn is_allowed_model(model: &str) -> bool {
 
 /// The Thinking levels of a Claude model, in the order the slider shows them, and the model's own default (S23). The
 /// pinned CLI 2.1.309 lists the same five levels for every model alias (0-token probe, `initialize` answer) and reports
-/// no default; the defaults are the API docs' (opus medium, sonnet high, haiku medium). A model of [`MODELS`] without a row
-/// here has no level to choose (`levels` empty); a test keeps the two lists together.
+/// no default. The defaults are the CLI's own: the model catalog Anthropic serves to Claude Code (cached at
+/// `~/.claude/cache/model-catalog/*-cc.json`, `runtime.default_effort`, read 2026-12-17) says `medium` for all three models.
+/// The catalog is served, so it can change later; CLI 2.1.332 picks the level as: the user's setting, a remote flag, the
+/// catalog's `default_effort`, then `high`. (The API docs' `high` for Sonnet is not what the CLI starts at.) A model of
+/// [`MODELS`] without a row here has no level to choose (`levels` empty); a test keeps the two lists together.
 pub(crate) const LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 pub(crate) const MODEL_EFFORTS: [(&str, &[&str], &str); 3] = [
     ("claude-opus-5-5", &LEVELS, "medium"),
-    ("claude-sonnet-5-5", &LEVELS, "high"),
+    ("claude-sonnet-5-5", &LEVELS, "medium"),
     ("claude-haiku-5-5", &LEVELS, "medium"),
 ];
 
@@ -1291,8 +1294,18 @@ mod tests {
         }
         let default = |id: &str| list.iter().find(|m| m.id == id).unwrap().default_effort.clone();
         assert_eq!(default("claude-opus-5-5").as_deref(), Some("medium"));
-        assert_eq!(default("claude-sonnet-5-5").as_deref(), Some("high"));
+        assert_eq!(default("claude-sonnet-5-5").as_deref(), Some("medium"));
         assert_eq!(default("claude-haiku-5-5").as_deref(), Some("medium"));
+    }
+
+    #[test]
+    fn every_claude_model_starts_at_medium_like_the_cli_catalog() {
+        // CLI model catalog `runtime.default_effort`, read 2026-12-17: medium for all three. Served data, so a change there
+        // means this table (and the pill word of a fresh chat) must change with it.
+        for model in ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] {
+            let row = MODEL_EFFORTS.iter().find(|(m, _, _)| *m == model).unwrap();
+            assert_eq!(row.2, "medium", "{model}");
+        }
     }
 
     #[test]

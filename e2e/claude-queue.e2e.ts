@@ -8,6 +8,9 @@ const SHOTS = process.env.SHOTS_DIR;
 const pane = "section.pane:not([hidden])";
 const at = Math.floor(Date.now() / 1000);
 const TURNS = [{ status: "completed", items: [{ kind: "user", text: "Plan a reading list (sample)" }, { kind: "answer", text: "Here is a sample list." }] }];
+const LEVELS = ["low", "medium", "high", "xhigh", "max"].map((effort) => ({ effort, description: null }));
+const model = (id: string, name: string) => ({ id, name, description: null, defaultEffort: "medium", isDefault: false, efforts: LEVELS });
+const CLAUDE = [model("claude-opus-5-5", "Claude Opus 5.5"), model("claude-sonnet-5-5", "Claude Sonnet 5.5"), model("claude-haiku-5-5", "Claude Haiku 5.5")];
 const box = (page: Page) => page.locator(`${pane} textarea`);
 const hint = (page: Page) => page.locator(`${pane} .hint`);
 const pending = (page: Page) => page.evaluate(() => (window as unknown as { __fake: { pending: { cmd: string }[] } }).__fake.pending.map((p) => p.cmd));
@@ -25,6 +28,9 @@ async function working(page: Page, width: number) {
   await page.locator('li[data-managed-chat="a"] button.row').first().click();
   await settle(page, "chat_open", true, { chat: "a", engine: "claude", model: "claude-sonnet-5-5", loaded: false, turns: TURNS, lastTurn: 1 });
   await expect(box(page)).toBeEnabled();
+  await settle(page, "claude_models_list", true, { models: CLAUDE }); // the pill reads the model and its level
+  await page.waitForTimeout(200);
+  for (const cmd of await pending(page)) if (cmd === "chat_model") await settle(page, "chat_model", true, { pick: null, inUse: { model: "claude-sonnet-5-5", effort: null } });
   while ((await pending(page)).includes("chat_capabilities")) await settle(page, "chat_capabilities", true, { codex: "midturn", claude: "queue" });
   await box(page).fill("Now a sample question");
   await box(page).press("Enter");
@@ -37,6 +43,7 @@ async function shot(page: Page, name: string, width: number) {
 for (const width of [1200, 420]) {
   test(`${width}: Tab queues for Claude into the strip; Enter adds nothing; the hint names Tab only`, async ({ page }) => {
     await working(page, width);
+    await expect(page.locator(`${pane} .box .pick-in .pe`)).toHaveText("Medium"); // the pill: model and level (the level only at 420)
     await expect(hint(page)).toHaveClass(/\bsr\b/); // an empty box: the hint is for screen readers
     await expect(hint(page)).toHaveText("Esc to stop · Tab to queue");
     await box(page).fill("Then a sample follow-up");

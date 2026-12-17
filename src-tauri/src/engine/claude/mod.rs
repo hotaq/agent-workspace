@@ -761,6 +761,7 @@ impl ClaudeSession {
                             (*on_event.borrow_mut())(Event::Text(&piece));
                         }
                         protocol::Message::Usage(usage) => (*on_event.borrow_mut())(Event::Usage(usage)),
+                        protocol::Message::Compacted { pre } => (*on_event.borrow_mut())(Event::Compacted { pre }),
                         _ => (),
                     }
                 },
@@ -1003,6 +1004,7 @@ impl Session for ClaudeSession {
                             on_event(Event::Text(&piece));
                         }
                         protocol::Message::Usage(usage) => on_event(Event::Usage(usage)),
+                        protocol::Message::Compacted { pre } => on_event(Event::Compacted { pre }),
                         _ => (),
                     }
                 });
@@ -2635,5 +2637,24 @@ mod tests {
         assert_eq!(call_text(call), ("not run: no command can run now", true));
         assert!(!folder.join("late").exists());
         commands_done(&engine, &session, &folder);
+    }
+
+    /// S25: a compaction in a Claude turn reaches the chat as an event with the context before it, and the turn goes on to its result
+    #[test]
+    fn a_compaction_in_a_claude_turn_is_an_event_with_its_pre_tokens() {
+        let session = fake_session("compact-auto", Duration::from_secs(30));
+        let turn1 = session.turns.begin(1, Duration::from_secs(3)).unwrap();
+        session.run_with_hooks(&turn1, "first", |_| Ok(()), |_| Ok(()), &mut |_| {}).unwrap();
+        drop(turn1);
+        let turn2 = session.turns.begin(2, Duration::from_secs(3)).unwrap();
+        let mut seen = Vec::new();
+        let done = session.run_with_hooks(&turn2, "long", |_| Ok(()), |_| Ok(()), &mut |event| {
+            if let Event::Compacted { pre } = event {
+                seen.push(pre);
+            }
+        });
+        assert_eq!(done.unwrap(), [""]);
+        assert_eq!(seen, [Some(2800)]);
+        session.close();
     }
 }

@@ -32,6 +32,34 @@ def append_session(record):
         f.write(json.dumps(record) + "\n")
         f.flush()
 
+def compaction(mode):
+    """The records of turn 2 for the `compact*` modes, in the order of the real probe of the pinned CLI 2.1.309 (S25 F5):
+    status compacting, status compact_result, a second init, compact_boundary, a synthetic user record, its replay, result.
+    `compact-auto` is a turn that streams text and is compacted by the CLI itself (trigger auto)"""
+    session = os.environ.get("FAKE_SESSION_ID", "01234567-89ab-cdef-0123-456789abcdef")
+    def user(**flag):
+        emit({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "fake summary"}]}, "session_id": session,
+              "parent_tool_use_id": None, "uuid": "00000000-0000-4000-8000-000000000000", **flag})
+    auto = mode.startswith("compact-auto")
+    if auto:
+        emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "before"}}})
+    emit({"type": "system", "subtype": "status", "status": "compacting", "session_id": session})
+    if mode == "compact-failed":
+        emit({"type": "system", "subtype": "status", "status": None, "compact_result": "failed", "compact_error": "fake", "session_id": session})
+        emit({"type": "result", "subtype": "success", "is_error": True, "result": "", "num_turns": 0})
+        return
+    if not auto:
+        emit({"type": "system", "subtype": "status", "status": None, "compact_result": "success", "session_id": session})
+        init()
+    meta = {"trigger": "auto" if auto else "manual", "pre_tokens": 2800, "cumulative_dropped_tokens": 2279, "duration_ms": 2507}
+    if mode != "compact-nopost":
+        meta["post_tokens"] = 521
+    emit({"type": "system", "subtype": "compact_boundary", "compact_metadata": meta, "session_id": session})
+    if mode != "compact-auto":
+        user(isSynthetic=True)
+        user(isReplay=True)
+    emit({"type": "result", "subtype": "success", "is_error": False, "result": "", "num_turns": 0})
+
 if mode == "saved-session":
     os.umask(0o077)
     init_delay = float(os.environ.get("FAKE_INIT_DELAY_SECS", "0"))
@@ -114,6 +142,9 @@ for turn, _ in enumerate(sys.stdin, start=1):
         sys.exit(1)
     if mode == "early":
         emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "private"}}})
+        continue
+    if mode.startswith("compact") and turn == 2:
+        compaction(mode)
         continue
     if mode.startswith("interrupt-") and turn == 1:
         init()

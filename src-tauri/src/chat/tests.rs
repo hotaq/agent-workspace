@@ -2575,7 +2575,7 @@ fn a_turn_reports_typed_events_text_pieces_then_the_context_it_used_and_nothing_
                 usage.push(c);
                 order.push("usage");
             }
-            Event::Activity(_) | Event::FileChange { .. } | Event::Request { .. } | Event::Compacted => other += 1,
+            Event::Activity(_) | Event::FileChange { .. } | Event::Request { .. } | Event::Compacted { .. } => other += 1,
         })
         .unwrap();
     assert!(!answers.is_empty() && pieces > 0, "the answer comes as text events");

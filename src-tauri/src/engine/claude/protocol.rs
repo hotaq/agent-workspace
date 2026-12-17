@@ -280,6 +280,13 @@ pub(super) enum Message {
     /// The row of a command on the screen. Made by the host while it runs one, never by the decoder
     Activity(crate::workspace::Activity),
     Usage(ContextUse),
+    /// `system/status` `compacting`: the CLI is compacting (it says so again every 30 s while it works)
+    Compacting,
+    /// A compaction that Rust asked for ended `compact_result: failed` (S25). The CLI's own text (`compact_error`) is never kept
+    CompactFailed,
+    /// `system/compact_boundary` (S25): the context was compacted, by Rust's request or by the CLI itself (`auto`). `pre` is
+    /// `pre_tokens`; `post_tokens` is not read: in the probe it was 521 while the CLI itself counted 3150 afterwards (F5-3)
+    Compacted { pre: Option<u64> },
     Result(String),
     Failure(&'static str),
     /// An `api_retry` that says the sign-in is no good. Not the end of the turn's lines: the assistant and result lines
@@ -299,7 +306,23 @@ fn auth_failed(value: &Value) -> bool {
     value["error"].as_str() == Some(SIGNED_OUT)
 }
 
+/// Where a compaction that Rust itself asked for is (S25, R9). The CLI answers a typed `/compact` with the records in F5's
+/// order: `status compacting`, `status compact_result`, a second `init`, `compact_boundary`, a `user` record it made
+/// itself (`isSynthetic`), a `user` record that echoes it (`isReplay`), `result`. A `user` record is a hard stop in a text
+/// chat (it could be a tool's), so these two are taken only in this order, after the boundary, and only here
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Compact {
+    /// Not asked: every `user` record is refused. An `auto` compaction of the CLI is also this: its records are unverified
+    No,
+    /// Rust wrote its compaction line; the boundary is not here yet
+    Asked,
+    Boundary,
+    Summary,
+    Echo,
+}
+
 pub(super) struct Decoder {
+    compact: Compact,
     initialized: bool,
     failed: bool,
     model: String,
@@ -317,6 +340,7 @@ pub(super) struct Decoder {
 impl Decoder {
     pub(super) fn new(model: &str, cwd: PathBuf, session: &str) -> Self {
         Self {
+            compact: Compact::No,
             initialized: false,
             failed: false,
             model: model.to_owned(),
@@ -346,9 +370,35 @@ impl Decoder {
     }
 
     pub(super) fn start_turn(&mut self) {
+        self.compact = Compact::No;
         self.input_tokens = None;
         self.content_seen = false;
         self.interrupt_marker_pending = false;
+    }
+
+    /// S25: the turn that has begun is a compaction that Rust asked for; the host calls it right after `start_turn`
+    pub(super) fn compaction_asked(&mut self) {
+        self.compact = Compact::Asked;
+    }
+
+    /// One of the two `user` records of a compaction Rust asked for (see [`Compact`]); false for anything else, which stays a hard stop
+    fn compaction_user(&mut self, record: &Value) -> bool {
+        let (flag, next) = match self.compact {
+            Compact::Boundary => ("isSynthetic", Compact::Summary),
+            Compact::Summary => ("isReplay", Compact::Echo),
+            _ => return false,
+        };
+        // text only: a tool's result or any other block is never taken
+        let text_only = match &record["message"]["content"] {
+            Value::String(_) => true,
+            Value::Array(parts) => parts.iter().all(|part| part["type"] == "text"),
+            _ => false,
+        };
+        let ok = record[flag] == true && record["session_id"] == self.session && record["message"]["role"] == "user" && text_only;
+        if ok {
+            self.compact = next;
+        }
+        ok
     }
 
     pub(super) fn interrupt_sent(&mut self) {
@@ -410,6 +460,9 @@ impl Decoder {
                 self.content_seen = true;
                 return Ok(Message::Ignore);
             }
+        }
+        if kind == "user" && self.initialized && self.compaction_user(&value) {
+            return Ok(Message::Ignore);
         }
         if matches!(
             kind,
@@ -650,7 +703,19 @@ impl Decoder {
                 }
                 Ok(Message::Ignore)
             }
+            "system" => Ok(match value["subtype"].as_str() {
+                Some("status") if value["status"] == "compacting" => Message::Compacting,
+                Some("status") if value["compact_result"] == "failed" && self.compact != Compact::No => Message::CompactFailed,
+                Some("compact_boundary") => {
+                    if self.compact == Compact::Asked {
+                        self.compact = Compact::Boundary;
+                    }
+                    Message::Compacted { pre: value["compact_metadata"]["pre_tokens"].as_u64() }
+                }
+                _ => Message::Ignore,
+            }),
             "result" => {
+                self.compact = Compact::No;
                 let is_error = value["is_error"]
                     .as_bool()
                     .ok_or(CodexError::Protocol("invalid Claude result"))?;
@@ -1393,5 +1458,141 @@ mod tests {
         assert!(matches!(d.read(&ok), Ok(Message::ControlResponse { ref request_id, ok: true }) if request_id == "effort"));
         let refused = serde_json::json!({"type":"control_response","response":{"subtype":"error","request_id":"effort","error":"no"}}).to_string();
         assert!(matches!(d.read(&refused), Ok(Message::ControlResponse { ref request_id, ok: false }) if request_id == "effort"));
+    }
+
+    // S25 (R9): the records of a compaction, taken only when Rust asked for it
+    const ID: &str = "01234567-89ab-cdef-0123-456789abcdef";
+    fn status(status: Value, result: Value) -> String {
+        serde_json::json!({"type":"system","subtype":"status","status":status,"compact_result":result,"session_id":ID}).to_string()
+    }
+    fn boundary(meta: Value) -> String {
+        serde_json::json!({"type":"system","subtype":"compact_boundary","compact_metadata":meta,"session_id":ID}).to_string()
+    }
+    fn compact_user(flag: &str) -> Value {
+        serde_json::json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":"x"}]},"session_id":ID,
+            "parent_tool_use_id":null,"uuid":"00000000-0000-4000-8000-000000000000", flag:true})
+    }
+    fn after_init(asked: bool) -> Decoder {
+        let mut d = decoder();
+        d.read(&init()).unwrap();
+        if asked {
+            d.compaction_asked();
+        }
+        d
+    }
+    /// An asked decoder that has read the boundary, so the records of F5 may come
+    fn after_boundary() -> Decoder {
+        let mut d = after_init(true);
+        d.read(&boundary(serde_json::json!({"trigger":"manual","pre_tokens":2800}))).unwrap();
+        d
+    }
+    const UNSAFE: CodexError = CodexError::Unsafe("Claude emitted a tool or hook event");
+
+    #[test]
+    fn a_compaction_rust_asked_for_is_read_in_the_order_of_the_probe() {
+        let mut d = after_init(true);
+        assert_eq!(d.read(&status("compacting".into(), Value::Null)).unwrap(), Message::Compacting);
+        assert_eq!(d.read(&status(Value::Null, "success".into())).unwrap(), Message::Ignore);
+        assert_eq!(d.read(&init()).unwrap(), Message::Init); // the second init: the same full gate
+        assert_eq!(d.read(&boundary(serde_json::json!({"trigger":"manual","pre_tokens":2800,"post_tokens":521,"cumulative_dropped_tokens":2279,"duration_ms":2507}))).unwrap(), Message::Compacted { pre: Some(2800) });
+        assert_eq!(d.read(&compact_user("isSynthetic").to_string()).unwrap(), Message::Ignore);
+        assert_eq!(d.read(&compact_user("isReplay").to_string()).unwrap(), Message::Ignore);
+        assert_eq!(d.read(r#"{"type":"result","subtype":"success","is_error":false,"result":"","num_turns":0}"#).unwrap(), Message::Result(String::new()));
+    }
+
+    #[test]
+    fn the_boundary_says_what_the_context_was_and_never_what_it_is_now() {
+        for (meta, pre) in [
+            (serde_json::json!({"trigger":"manual","pre_tokens":2800,"post_tokens":521}), Some(2800)),
+            (serde_json::json!({"trigger":"manual","pre_tokens":2800}), Some(2800)),
+            (serde_json::json!({"trigger":"manual","post_tokens":521}), None), // post_tokens is no size (F5-3)
+            (serde_json::json!({"trigger":"manual","pre_tokens":"2800"}), None),
+            (Value::Null, None),
+        ] {
+            assert_eq!(after_init(false).read(&boundary(meta.clone())).unwrap(), Message::Compacted { pre }, "{meta}");
+        }
+    }
+
+    #[test]
+    fn a_user_record_outside_a_compaction_rust_asked_for_is_a_hard_stop() {
+        // never asked: the two records are refused, also after the CLI's own (auto) boundary
+        for flag in ["isSynthetic", "isReplay"] {
+            let mut d = after_init(false);
+            assert_eq!(d.read(&boundary(serde_json::json!({"trigger":"auto","pre_tokens":9}))).unwrap(), Message::Compacted { pre: Some(9) });
+            assert_eq!(d.read(&compact_user(flag).to_string()).unwrap_err(), UNSAFE, "{flag}");
+            assert_eq!(after_init(false).read(&compact_user(flag).to_string()).unwrap_err(), UNSAFE, "{flag}");
+        }
+        // asked, but no boundary yet: a record that comes before it is no part of the compaction
+        assert_eq!(after_init(true).read(&compact_user("isSynthetic").to_string()).unwrap_err(), UNSAFE);
+        // a turn that starts again is not asked any more, and neither is the turn after the result
+        let mut d = after_boundary();
+        d.start_turn();
+        assert_eq!(d.read(&compact_user("isSynthetic").to_string()).unwrap_err(), UNSAFE);
+        let mut d = after_boundary();
+        d.read(r#"{"type":"result","is_error":false,"result":""}"#).unwrap();
+        assert_eq!(d.read(&compact_user("isSynthetic").to_string()).unwrap_err(), UNSAFE);
+        // a failed decoder stays closed
+        let mut d = after_init(false);
+        d.read(&compact_user("isSynthetic").to_string()).unwrap_err();
+        assert_eq!(d.read(&status("compacting".into(), Value::Null)).unwrap_err(), CodexError::Protocol("Claude decoder closed"));
+    }
+
+    #[test]
+    fn inside_a_compaction_only_the_two_records_in_their_order_are_taken_and_only_as_text() {
+        let line = |v: &Value| v.to_string();
+        // the replay first, a record twice, a third record
+        assert_eq!(after_boundary().read(&line(&compact_user("isReplay"))).unwrap_err(), UNSAFE);
+        let mut d = after_boundary();
+        d.read(&line(&compact_user("isSynthetic"))).unwrap();
+        assert_eq!(d.read(&line(&compact_user("isSynthetic"))).unwrap_err(), UNSAFE);
+        let mut d = after_boundary();
+        d.read(&line(&compact_user("isSynthetic"))).unwrap();
+        d.read(&line(&compact_user("isReplay"))).unwrap();
+        assert_eq!(d.read(&line(&compact_user("isReplay"))).unwrap_err(), UNSAFE);
+        // each of these makes the record a different one
+        let flaws: [(&str, Value); 8] = [
+            ("isSynthetic", false.into()),
+            ("isSynthetic", "true".into()),
+            ("session_id", "other".into()),
+            ("parent_tool_use_id", "tool".into()),
+            ("message", serde_json::json!({"role":"assistant","content":"x"})),
+            ("message", serde_json::json!({"role":"user","content":[{"type":"text","text":"x"},{"type":"tool_result","content":"x"}]})),
+            ("message", serde_json::json!({"role":"user","content":[{"type":"image"}]})),
+            ("message", serde_json::json!({"role":"user","content":7})),
+        ];
+        for (key, value) in flaws {
+            let mut record = compact_user("isSynthetic");
+            record[key] = value;
+            assert!(after_boundary().read(&line(&record)).is_err(), "{key}: {record}");
+        }
+        // a string is text too
+        let mut record = compact_user("isSynthetic");
+        record["message"]["content"] = "the summary".into();
+        assert_eq!(after_boundary().read(&line(&record)).unwrap(), Message::Ignore);
+        // an ordinary user record, or one with a tool's result, is refused in the middle of a compaction as everywhere
+        let plain = serde_json::json!({"type":"user","message":{"role":"user","content":"x"},"session_id":ID,"parent_tool_use_id":null});
+        assert_eq!(after_boundary().read(&line(&plain)).unwrap_err(), UNSAFE);
+    }
+
+    #[test]
+    fn the_second_init_of_a_compaction_passes_the_same_gate_as_the_first() {
+        let mut changed = serde_json::from_str::<Value>(&init()).unwrap();
+        changed["tools"] = serde_json::json!(["Bash"]);
+        let mut d = after_init(true);
+        d.read(&status(Value::Null, "success".into())).unwrap();
+        assert_eq!(d.read(&changed.to_string()).unwrap_err(), CodexError::Unsafe("Claude init does not match safe configuration"));
+        // and an init that comes after the turn streamed is refused whatever asked for it
+        let mut d = after_init(true);
+        d.read(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"a"}}}"#).unwrap();
+        assert_eq!(d.read(&init()).unwrap_err(), CodexError::Protocol("Claude init after content"));
+    }
+
+    #[test]
+    fn a_failed_compaction_is_told_only_inside_one_rust_asked_for() {
+        assert_eq!(after_init(true).read(&status(Value::Null, "failed".into())).unwrap(), Message::CompactFailed);
+        assert_eq!(after_init(false).read(&status(Value::Null, "failed".into())).unwrap(), Message::Ignore);
+        assert_eq!(after_init(true).read(&status("requesting".into(), Value::Null)).unwrap(), Message::Ignore);
+        assert_eq!(after_init(true).read(&status(Value::Null, "other".into())).unwrap(), Message::Ignore);
+        assert_eq!(after_init(false).read(&status("compacting".into(), Value::Null)).unwrap(), Message::Compacting);
     }
 }

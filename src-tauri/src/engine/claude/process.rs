@@ -202,6 +202,8 @@ pub(super) struct Transport {
     effort_sent: Option<String>,
     /// S23: the level the chat's next message must run at; written as one `apply_flag_settings` just before it if it is not `effort_sent`
     effort_want: Option<String>,
+    /// S25: the next turn is a compaction that Rust asked for (set by [`Transport::ask_compaction`], used up by that turn)
+    compaction_asked: bool,
 }
 impl Transport {
     /// Child is owned by this transport and must lead a private process group.
@@ -308,6 +310,7 @@ impl Transport {
                 taken: false,
                 effort_sent: None,
                 effort_want: None,
+                compaction_asked: false,
             }),
             Err(e) => {
                 unsafe {
@@ -407,6 +410,12 @@ impl Transport {
     ) -> Result<String, CodexError> {
         self.turn_asking(prompt, timeout, before_send, on_event, &mut |_, _, _| None)
     }
+    /// S25: the next turn is the compaction that Rust asked for, so its two `user` records and its boundary are expected (the
+    /// decoder takes them only then, R9). Used up by that turn, also when it fails before it sends
+    #[cfg_attr(not(test), allow(dead_code))] // PR 2 (`chat_compact`) is the one caller; no screen path reaches it before
+    pub(super) fn ask_compaction(&mut self) {
+        self.compaction_asked = true;
+    }
     pub(super) fn taken(&self) -> bool {
         self.taken
     }
@@ -421,6 +430,7 @@ impl Transport {
         ask: Asker<'_>,
     ) -> Result<String, CodexError> {
         self.taken = false;
+        let compaction = std::mem::take(&mut self.compaction_asked);
         if self.closed {
             return Err(CodexError::ContextLost);
         }
@@ -499,6 +509,8 @@ impl Transport {
                                 send(&mut self.stdin, &line, deadline, None)?;
                             }
                             Message::Text(_) | Message::Usage(_) | Message::AuthRetry | Message::Ignore => (),
+                            // the end of a compaction that a Stop interrupted
+                            Message::Compacting | Message::CompactFailed | Message::Compacted { .. } => (),
                             _ => {
                                 return Err(CodexError::Protocol(
                                     "unexpected message while stopping",
@@ -512,6 +524,9 @@ impl Transport {
             self.apply_wanted_effort(deadline)?;
             before_send()?;
             self.decoder.start_turn();
+            if compaction {
+                self.decoder.compaction_asked();
+            }
             self.allows.clear();
             self.command_time = Duration::ZERO;
             let sent = send(
@@ -595,6 +610,17 @@ impl Transport {
                         if interrupt_deadline.is_none() && !self.stop.load(Ordering::SeqCst) {
                             on_event(Message::Usage(usage));
                         }
+                    }
+                    Message::Compacting if gate => (), // alive: the turn's clock is the host's
+                    Message::Compacted { pre } if gate => {
+                        if interrupt_deadline.is_none() && !self.stop.load(Ordering::SeqCst) {
+                            on_event(Message::Compacted { pre });
+                        }
+                    }
+                    // a failed compaction does not end the turn's lines (a `result` may follow): after a Stop it is read like the rest
+                    Message::CompactFailed if gate && interrupt_deadline.is_some() => (),
+                    Message::CompactFailed if gate => {
+                        return Err(CodexError::TurnFailed { reason: "compaction_failed".into() });
                     }
                     Message::Result(_) | Message::Failure(_)
                         if gate && interrupt_deadline.is_some() =>
@@ -1079,5 +1105,73 @@ int main(int argc, char **argv) {
                 .unwrap_err(),
             CodexError::Timeout
         );
+    }
+
+    /// What `turn` told, one text each: the order of a turn's events
+    fn events_of(process: &mut Transport, ask: bool, text: &str) -> (Result<String, CodexError>, Vec<String>) {
+        if ask {
+            process.ask_compaction();
+        }
+        let mut seen = Vec::new();
+        let result = process.turn(text, Duration::from_secs(3), |event| seen.push(format!("{event:?}")));
+        (result, seen)
+    }
+
+    /// S25: a fake CLI that answers a `/compact` line the way the pinned CLI did in the probe (F5)
+    #[test]
+    fn a_compaction_that_rust_asked_for_ends_in_its_result_and_the_chat_goes_on() {
+        for (mode, pre) in [("compact", "Some(2800)"), ("compact-nopost", "Some(2800)")] {
+            let mut process = fixture(mode);
+            assert_eq!(events_of(&mut process, false, "first").0.unwrap(), "hello-1");
+            let (result, seen) = events_of(&mut process, true, "/compact");
+            assert_eq!(result.unwrap(), "", "{mode}");
+            assert_eq!(seen, [format!("Compacted {{ pre: {pre} }}")], "{mode}");
+            assert_eq!(events_of(&mut process, false, "again").0.unwrap(), "hello-3", "{mode}: the process is still the chat's");
+        }
+    }
+
+    #[test]
+    fn the_same_records_in_a_turn_rust_did_not_ask_for_end_the_turn_and_close_the_process() {
+        let mut process = fixture("compact");
+        events_of(&mut process, false, "first").0.unwrap();
+        let (result, seen) = events_of(&mut process, false, "/compact");
+        assert_eq!(result.unwrap_err(), CodexError::Unsafe("Claude emitted a tool or hook event"));
+        assert_eq!(seen, ["Compacted { pre: Some(2800) }"], "the boundary is true; the user record is what stops it");
+        assert_eq!(events_of(&mut process, false, "again").0.unwrap_err(), CodexError::ContextLost);
+    }
+
+    #[test]
+    fn the_ask_is_used_up_by_the_turn_that_follows_even_when_that_turn_sends_nothing() {
+        let mut process = fixture("compact");
+        events_of(&mut process, false, "first").0.unwrap();
+        process.ask_compaction();
+        let too_long = "x".repeat(crate::codex::MAX_TEXT_BYTES + 1);
+        assert_eq!(process.turn(&too_long, Duration::from_secs(1), |_| {}).unwrap_err(), CodexError::TextTooLong);
+        let (result, _) = events_of(&mut process, false, "/compact");
+        assert_eq!(result.unwrap_err(), CodexError::Unsafe("Claude emitted a tool or hook event"));
+    }
+
+    #[test]
+    fn a_failed_compaction_fails_the_turn_with_its_own_reason_and_says_nothing_of_the_cli_s_text() {
+        let mut process = fixture("compact-failed");
+        events_of(&mut process, false, "first").0.unwrap();
+        let (result, seen) = events_of(&mut process, true, "/compact");
+        assert_eq!(result.unwrap_err(), CodexError::TurnFailed { reason: "compaction_failed".into() });
+        assert!(seen.is_empty(), "{seen:?}");
+    }
+
+    #[test]
+    fn a_compaction_inside_a_turn_is_told_where_it_happened_and_its_records_stay_refused() {
+        let mut process = fixture("compact-auto");
+        events_of(&mut process, false, "first").0.unwrap();
+        let (result, seen) = events_of(&mut process, false, "long turn");
+        assert_eq!(result.unwrap(), "");
+        assert_eq!(seen, [r#"Text("before")"#, "Compacted { pre: Some(2800) }"]);
+        // the CLI's own compaction has not been seen with its user records (unverified): they are refused as they are today
+        let mut process = fixture("compact-auto-users");
+        events_of(&mut process, false, "first").0.unwrap();
+        let (result, seen) = events_of(&mut process, false, "long turn");
+        assert_eq!(result.unwrap_err(), CodexError::Unsafe("Claude emitted a tool or hook event"));
+        assert_eq!(seen, [r#"Text("before")"#, "Compacted { pre: Some(2800) }"]);
     }
 }

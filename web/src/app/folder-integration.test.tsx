@@ -333,7 +333,7 @@ describe("a folder chat's turn", () => {
     expect(c.querySelector("h2")!.textContent).toBe(T.ask.writeFile("demo-app"));
     expect(document.getElementById(c.getAttribute("aria-labelledby")!)).toBe(c.querySelector("h2"));
     expect(c.querySelector(".why")!.textContent).toBe(`${T.ask.says}I need the shared config.`);
-    expect([...c.querySelectorAll(".ask-btns button")].map((b) => b.textContent)).toEqual([T.ask.decline, T.ask.once, T.ask.chat]);
+    expect([...c.querySelectorAll(".ask-btns button")].map((b) => b.textContent)).toEqual([`${T.ask.decline}${T.ask.esc}`, T.ask.once, T.ask.chat]);
     expect(document.activeElement).toBe(c.querySelector(".ask-btns button"));
     expect(status().textContent).toBe(`Codex · ${T.ask.status}`);
     expect(status().dataset.phase).toBe("needs");

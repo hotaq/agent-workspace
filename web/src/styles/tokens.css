@@ -78,6 +78,7 @@
   --code-bg: var(--bg);
   --primary: var(--ink); /* Send and the error action: off-white with near-black ink */
   --primary-ink: #141414;
+  --primary-ink-2: #55555a; /* a quiet hint on --primary (the esc key in Decline): 6.7:1 */
   --primary-hover: #ffffff;
   --primary-active: #d4d4d8;
   --primary-ring: transparent;

@@ -4,6 +4,7 @@
 // Rust (escapes stripped there) and is drawn as React text, never as HTML.
 import { type ChatRow } from "../chat/chat.ts";
 import { T } from "../../copy/strings.ts";
+import { type CardLine, cardDiff } from "./cardDiff.ts";
 
 export const ACTIVITY = "chat://activity";
 export const APPROVAL = "chat://approval";
@@ -288,15 +289,23 @@ export function hasBody(s: Step): boolean {
 // ---- the card ----
 
 /** What a card shows, from the request only (never Codex's words, except its reason, shown as a quote) */
-/** S17: one block of a Claude card: its label, its text, the sign each line starts with, and the line that says what a cut left out */
-export type Block = { label: string; text: string; sign: "" | "- " | "+ "; cut: string | null; hidden: string | null };
 export type CardView = {
   title: string;
   rows: [string, string][];
   diff?: string;
   args?: string;
-  /** S17: what Claude writes (Write: its content; Edit: the old and the new text) */
-  blocks?: Block[];
+  /** S21 (mock A), a Claude card: the title's second half (" in <folder>"), the file inside the folder as the title names it,
+   *  its full path (kept for a tooltip and screen readers), the lines added and taken out, and the change as one diff */
+  where?: string;
+  file?: string;
+  full?: string;
+  add?: number;
+  del?: number;
+  lines?: CardLine[];
+  /** The Edit changes every place its old text appears (the old card said so in a label) */
+  everyPlace?: boolean;
+  /** What the texts could not show, as the lines under the diff: hidden characters, then what a cut left out (old text, then new) */
+  cuts?: string[];
   /** What the card's other texts (reason, MCP call, Codex diff) could not show: the lines that say so */
   notes?: string[];
   /** S17: the card has no "Allow for this chat" (the file is asked every time) and says why in its note */
@@ -318,9 +327,9 @@ const notes = (s: Seen, verb: "use" | "write" | "send"): { notes?: string[] } =>
   const n = [s.hidden ? T.ask.hidden(s.hidden) : null, cutLine({ cutLines: s.cutLines ?? 0, cutBytes: s.cutBytes ?? 0 }, `${T.engine.codex} will ${verb}`)].filter((l): l is string => l !== null);
   return n.length > 0 ? { notes: n } : {};
 };
-const block = (label: string, p: Part, sign: Block["sign"]): Block => ({ label, text: sign === "" ? p.text : p.text.replace(/\n$/, "").split("\n").map((l) => sign + l).join("\n"), sign, cut: cutLine(p), hidden: p.hidden ? T.ask.hidden(p.hidden) : null });
+const partNotes = (p: Part): string[] => [p.hidden ? T.ask.hidden(p.hidden) : null, cutLine(p)].filter((l): l is string => l !== null);
 
-export function cardView(c: Card, folder: string): CardView {
+export function cardView(c: Card, folder: string, folderPath: string | null = null): CardView {
   const A = T.ask;
   if (c.kind === "mcp") {
     return { title: A.tool, rows: [[A.server, c.server], [A.toolName, c.tool]], args: c.arguments, ...notes(c, "send"), why: null, scope: A.scope.tool, kind: "mcp", target: `${c.server} · ${c.tool}` };
@@ -342,18 +351,25 @@ export function cardView(c: Card, folder: string): CardView {
   if (c.shown && one) {
     // S17: a Claude card: the file is inside the folder and the card shows the text Claude writes, the one the app checked
     const { old, new: text, all } = c.shown;
-    const path = c.paths[0].path;
+    const full = c.paths[0].path;
+    const file = shownPath(full, folderPath);
+    const d = cardDiff(old, text);
     return {
-      title: old ? A.editIn(folder) : A.writeIn(folder),
-      rows: [[A.file, path]],
-      blocks: old
-        ? [block(all ? A.oldTextAll : A.oldText, old, "- "), block(A.newText, text, "+ ")]
-        : [block(A.content(text.lines, text.cutLines > 0 || text.cutBytes > 0 ? sizeText(text.bytes) : null), text, "")],
-      always: c.always ? { why: c.always, name: baseName(path) } : undefined,
+      title: `${old ? A.edit : A.write} ${file}`,
+      where: A.in(folder),
+      rows: [],
+      file,
+      full,
+      add: d.add,
+      del: d.del,
+      lines: d.lines,
+      ...(old && all && { everyPlace: true }),
+      cuts: [...(old ? partNotes(old) : []), ...partNotes(text)],
+      always: c.always ? { why: c.always, name: baseName(full) } : undefined,
       why: null, // no reason shown on a Claude card, so no notes about it either (its own texts carry theirs)
       scope: A.scope.file,
       kind: old ? "edit" : "file",
-      target: path,
+      target: full,
     };
   }
   const title = !one ? A.useFiles(c.paths.length, folder) : c.paths[0].access === "write" ? A.writeFile(folder) : A.readFile(folder);

@@ -1692,7 +1692,7 @@ const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, 
           <span className="sr">{claude ? T.engine.claude : T.engine.codex}: </span>
           {/* S10: the steps and the card come before the text (mock A) */}
           {t.rows && <Steps rows={t.rows} folder={folderPath} />}
-          {card && <AskCard key={card.nonce} view={cardView(card, folder)} more={t.cards!.length - 1} focus={focusCard} onAnswer={(how) => onAnswer?.(t.id, card, how)} />}
+          {card && <AskCard key={card.nonce} view={cardView(card, folder, folderPath)} more={t.cards!.length - 1} focus={focusCard} onAnswer={(how) => onAnswer?.(t.id, card, how)} />}
           {body}
           {/* S11: after the reply, the lines of answered suggestions, then the one that waits (one at a time in the chat) */}
           {sugLines.map((l) => <p key={l.id} className="after" role="status">{T.memo[l.how]}</p>)}

@@ -45,11 +45,15 @@ for (const width of [1200, 420]) for (const name of Object.keys(CARDS) as (keyof
       expect(r.x + r.width).toBeLessThanOrEqual(width + 0.5);
       expect(r.y + r.height).toBeLessThanOrEqual(760 + 0.5);
     };
-    await expect(card.locator("h2")).toHaveText(name === "write" || name === "write-long" || name === "hidden" ? "Write file in demo-app" : "Edit file in demo-app");
+    // the title is the path inside the folder (the full path is in its tooltip) and the +/− counts
+    const file = { write: "notes/week-12.md", "write-long": "data/rows.csv", hidden: "build.sh", edit: "src/week.ts", agents: "AGENTS.md" }[name];
+    await expect(card.locator("h2")).toContainText(`${name === "write" || name === "write-long" || name === "hidden" ? "Write" : "Edit"} ${file} in demo-app`);
+    await expect(card.locator(".ask-file")).toHaveAttribute("title", `${DIR}/${file}`);
+    await expect(card.locator(".ask-stat")).toBeVisible();
     await inside(card);
     await inside(card.locator(".ask-btns"));
     const buttons = await card.locator(".ask-btns button").allTextContents();
-    expect(buttons).toEqual(name === "agents" ? ["Decline", "Allow once"] : ["Decline", "Allow once", "Allow for this chat"]);
+    expect(buttons).toEqual(name === "agents" ? ["Declineesc", "Allow once"] : ["Declineesc", "Allow once", "Allow for this chat"]);
     // the text scrolls inside its box (12 lines at most): a long write never pushes the buttons off screen
     for (const pre of await card.locator(".ask-raw pre").all()) {
       expect((await pre.boundingBox())!.height).toBeLessThanOrEqual(12 * 1.6 * 14 + 1);
@@ -58,7 +62,7 @@ for (const width of [1200, 420]) for (const name of Object.keys(CARDS) as (keyof
     }
     if (name === "hidden") await expect(card.locator(".ask-cut")).toHaveText("This text has 4 hidden characters, shown as ⟨U+…⟩.");
     if (name === "write-long") await expect(card.locator(".ask-cut")).toContainText("1200 more lines");
-    if (name === "edit" || name === "agents") await expect(card.locator("pre").first()).toContainText(name === "edit" ? "- export const" : "- Run the tests.");
+    if (name === "edit" || name === "agents") await expect(card.locator("pre").first()).toContainText(name === "edit" ? "Math.ceil" : "+ Ask before you delete a file.");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     if (process.env.E2E_SHOTS) await page.screenshot({ path: `${process.env.E2E_SHOTS}/${width}-${name}.png`, animations: "disabled" });
   });

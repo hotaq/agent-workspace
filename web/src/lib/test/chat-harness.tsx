@@ -34,6 +34,7 @@ export function fakeHub() {
       if (args?.archived === true && (cmd === "chat_list" || cmd === "chat_folders")) {
         return Promise.resolve({ chats: [], next: null, partial: false } as T);
       }
+      if (cmd === "chat_capabilities") return Promise.resolve({ codex: "midturn", claude: "queue" } as T); // S24: what Rust says; not a call the tests count
       if (cmd === "models_list" || cmd === "chat_model") return Promise.reject({ kind: "internal" }); // S14: these tests have no model list (the picker has its own tests)
       calls.push([cmd, args]);
       if (cmd === "chat_release" || cmd === "chat_close") return Promise.resolve(undefined as T);

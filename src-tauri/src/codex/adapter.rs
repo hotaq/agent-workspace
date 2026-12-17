@@ -2,7 +2,7 @@
 //! call of the method of the same name; nothing here adds a check, a lock or a request.
 
 use super::*;
-use crate::engine::{Capabilities, Engine, EngineId, Event, Session, Steer};
+use crate::engine::{Capabilities, Engine, EngineId, Event, Session};
 use crate::workspace::Activity;
 use std::cell::RefCell;
 
@@ -15,7 +15,7 @@ impl Engine for Hub {
     }
 
     fn capabilities(&self) -> Capabilities {
-        Capabilities { streaming: true, steer: Steer::Midturn, interrupt: true, usage: true, resume: true, history: true, models: true, folders: FOLDER_CHATS }
+        Capabilities { streaming: true, steer: EngineId::Codex.steer(), interrupt: true, usage: true, resume: true, history: true, models: true, folders: FOLDER_CHATS }
     }
 
     fn alive(&self) -> bool {

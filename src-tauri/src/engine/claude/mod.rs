@@ -8,7 +8,7 @@ use crate::codex::{
     ChatInfo, CodexError, HistoryTurn, McpServer, Piece, Steered, TurnGuard, Turns,
     models::{InUse, ModelInfo},
 };
-use crate::engine::{Capabilities, Engine, EngineId, Event, Session, Steer};
+use crate::engine::{Capabilities, Engine, EngineId, Event, Session};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -838,7 +838,7 @@ impl Engine for ClaudeEngine {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             streaming: true,
-            steer: Steer::Unavailable,
+            steer: EngineId::Claude.steer(),
             interrupt: true,
             usage: false,
             resume: true,

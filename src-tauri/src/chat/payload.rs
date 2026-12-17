@@ -190,6 +190,13 @@ pub struct Switched {
     pub changed: bool,
 }
 
+/// `chat_capabilities`: what a message sent in a running turn does, per engine (`midturn`, `queue` or `unavailable`)
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+pub struct SteerModes {
+    pub codex: Steer,
+    pub claude: Steer,
+}
+
 /// `chat_engine_options`: what the model menu shows for a chat before the owner taps
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct SwitchOptions {

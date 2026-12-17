@@ -112,7 +112,12 @@ impl Commands {
         match &outcome {
             Ok(done) => (emit.borrow_mut())(mcp::finished(item, &call.command, &shown_cwd, done)),
             // not run: nothing began, so the row is one that Thoth refused
-            Err(not) => (emit.borrow_mut())(mcp::declined(item, &call.command, &shown_cwd, not.why_code())),
+            // (a Stop that came first has no row: the turn is ending)
+            Err(not) => {
+                if let Some(why) = not.why_code() {
+                    (emit.borrow_mut())(mcp::declined(item, &call.command, &shown_cwd, why));
+                }
+            }
         }
         command::claude_result(&outcome)
     }

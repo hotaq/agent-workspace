@@ -27,10 +27,11 @@ for (const width of [1200, 420]) {
     await settle(page, "chat_open", true, { chat: "c", engine: "claude", model: "claude-haiku-5-5", folder: DIR, loaded: false, turns: [], lastTurn: 0 });
     const shot = (n: string) => (process.env.E2E_SHOTS ? page.screenshot({ path: `${process.env.E2E_SHOTS}/${width}-${n}.png`, animations: "disabled" }) : Promise.resolve(null));
     const main = page.locator(`${pane} .blank`);
-    // until the build answers, the words are the normal build's
-    await expect(main).toContainText("asks before every write");
+    // until the build answers, no folder line (so nothing changes in the first frame)
+    await expect(main.locator("h2")).toBeVisible();
+    await expect(main).not.toContainText("demo-app");
     await settle(page, "claude_commands", true, true);
-    await expect(main).toContainText("Claude reads files and runs commands in demo-app without asking. Commands can change or delete files there and have no network. Claude can’t use files outside the folder.");
+    await expect(main).toContainText("Claude reads and edits files and runs commands in demo-app without asking. Commands can change or delete files there and have no network. Claude asks first before it changes files that other tools run, like AGENTS.md, and can’t use files outside the folder.");
     await expect(main).not.toContainText("asks before every write");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await shot("copy-a");

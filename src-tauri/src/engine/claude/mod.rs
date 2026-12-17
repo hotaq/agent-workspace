@@ -465,6 +465,17 @@ impl ClaudeSession {
         Ok(())
     }
 
+    /// The judge of a folder session's tool calls: the one place that says whether an ordinary file of the folder is
+    /// written with no card, which only a build with the S21 gate does (`COMMANDS_BY_DEFAULT`). A test may turn it on
+    /// for its own engine; no live session reads anything else (Tester R2 on #233)
+    #[cfg(any(test, target_os = "macos"))]
+    fn folder_judge(&self, folder: &Path, deny: Vec<PathBuf>) -> Arc<crate::runtime::Judge> {
+        let free_edits = COMMANDS_BY_DEFAULT;
+        #[cfg(test)]
+        let free_edits = free_edits || self.pool.test_free_edits.load(Ordering::SeqCst);
+        Arc::new(crate::runtime::Judge::new(folder.to_path_buf(), deny, free_edits))
+    }
+
     fn spawn_transport(
         &self,
         resume: bool,
@@ -479,7 +490,7 @@ impl ClaudeSession {
                     cwd,
                     &self.id,
                     Arc::clone(&self.stopped),
-                    Arc::new(crate::runtime::Judge::new(folder.clone(), self.pool.test_deny.lock().unwrap().clone(), self.pool.test_free_edits.load(Ordering::SeqCst))),
+                    self.folder_judge(folder, self.pool.test_deny.lock().unwrap().clone()),
                     self.commands_setup(),
                 )?,
                 None => process::Transport::new_with_stop(
@@ -512,7 +523,7 @@ impl ClaudeSession {
                     cwd,
                     &self.id,
                     Arc::clone(&self.stopped),
-                    Arc::new(crate::runtime::Judge::new(folder.clone(), runtime.deny(), COMMANDS_BY_DEFAULT)),
+                    self.folder_judge(folder, runtime.deny()),
                     self.commands_setup(),
                 )?,
                 None => process::Transport::new_with_stop(
@@ -1822,6 +1833,46 @@ mod tests {
         assert!(!folder.join("b.txt").exists());
         session.close();
         engine.close();
+    }
+
+    /// Tester R2 on #233: the judge of a live session follows `COMMANDS_BY_DEFAULT` and nothing else (a test's own switch
+    /// only adds to it), so a mutation of that one argument is seen here and not only in the real-app run
+    #[test]
+    fn the_judge_of_a_folder_session_writes_an_ordinary_file_without_a_card_only_when_the_build_has_the_gate() {
+        use crate::runtime::Verdict;
+        let (engine, folder, _log) = folder_engine(|_| serde_json::json!([]), vec![]);
+        let session = engine.new_folder_session("claude-haiku-5-5", &folder, Arc::default()).unwrap();
+        let write = serde_json::json!({"file_path": folder.join("a.txt"), "content": "x"});
+        assert!(!COMMANDS_BY_DEFAULT);
+        assert_eq!(session.folder_judge(&folder, vec![]).verdict("Write", &write), Verdict::Ask(folder.join("a.txt")));
+        engine.set_test_free_edits(true);
+        assert!(matches!(session.folder_judge(&folder, vec![]).verdict("Write", &write), Verdict::Allow(_)));
+        // a file that tools run on their own is never free, with the gate on
+        let envrc = serde_json::json!({"file_path": folder.join(".envrc"), "content": "x"});
+        let got = session.folder_judge(&folder, vec![]).verdict("Write", &envrc);
+        assert!(!matches!(got, Verdict::Allow(_)), "{got:?}");
+        session.close();
+        engine.close();
+    }
+
+    /// #232's typo: a feature name that Cargo.toml does not declare compiles as "off" for ever, with no error. Every
+    /// `feature = "..."` of the engine's sources must be a name of `[features]`
+    #[test]
+    fn every_feature_the_sources_ask_for_is_declared_in_cargo_toml() {
+        let toml = include_str!("../../../Cargo.toml");
+        let declared = toml.split("[features]").nth(1).unwrap().split("\n[").next().unwrap();
+        let sources = [include_str!("mod.rs"), include_str!("process.rs"), include_str!("mcp.rs"), include_str!("../../runtime/command.rs"), include_str!("../../lib.rs")];
+        let mut seen = 0;
+        for source in sources {
+            for part in source.split("feature = \"").skip(1) {
+                let name = part.split('"').next().unwrap();
+                if name.starts_with("s21-") {
+                    seen += 1;
+                    assert!(declared.contains(&format!("{name} = [")), "feature `{name}` is not in [features]: {declared}");
+                }
+            }
+        }
+        assert!(seen >= 1, "the scan found no feature name");
     }
 
     #[test]

@@ -20,7 +20,7 @@ Covers [#252](https://github.com/hotaq/agent-workspace/pull/252) (story and prob
 
 ## What went well
 - **The probe's facts were used, not argued.** Each of the three Rust PRs names which probe fact it relies on, and the real-app run later agreed with them (same record order, `post_tokens` not the new size).
-- **Tester's mutations were real checks.** #253: 7 of 7 caught. #254: 8 of 10 in round 1; the two gaps (G1) were closed in round 2. #256: 8 of 8, then 2 of 3 on later rounds (see below).
+- **Tester's mutations were real checks.** #253: 7 of 7 caught. #254: 8 of 10 in round 1; G1 (the `Context(_)` arm in `apply_wanted_effort`) was closed in round 2, G2 (the drain-loop arm, low and optional) still has no test. #256: 8 of 8, then 2 of 3 on later rounds (see below).
 - **Security reviewed the one place Rust writes a command** (#255) and closed its I1 and I2 from #253 (PASS at `e184cfc5` and `abee3e72`, 2 new Info).
 - **The real run settled R3 on the real session file:** one `compact_boundary` (manual) and one `isCompactSummary` line in the CLI's file, neither in Thoth's own transcript. Reopened chat: real messages only, no divider (D3), no summary or command text.
 - **Numbers from the real run:** 3 real calls, compaction 2877 ms in the CLI's record (about 2.7 s on screen), 2504 tokens before and 712 after, ring back a few seconds later at "1% used, 3k of 1.0M".
@@ -31,7 +31,7 @@ Covers [#252](https://github.com/hotaq/agent-workspace/pull/252) (story and prob
 - **A divider bug in #256 was caught on shots, not by tests.** The divider at the end of a finished turn jumped (it was drawn above the reply's actions, while the pending line sat below them). The fix (`5d21b67f`) draws the end-of-turn divider after the reply actions, same place as the pending line; a mid-reply divider stays inside the turn. The tests had passed with the wrong order because they asked "is there a divider", not "where".
 - **The owner asked for a spinner on the pending line,** which added a round: `3f4a9d35` puts the existing `spin-s` span (decorative, `aria-hidden`) before the text in both pending lines (Claude and Codex), no new CSS; under reduced motion the global rule stops it. 3 Tester rounds in total on #256, UX/UI PASS at the first head and on the delta.
 - **The real run could not use the first setup.** A copy of the app with a link to the smoke data folder showed "Claude · not set up yet": Claude's sign-in seems to belong to the data folder's path, not to its content (inferred, not proven). The run was rebuilt from the same commit with the smoke folder's own identifier (a build setting, no code change; 45 s on a cloned build folder). It is now written here and in the README of the shots.
-- **Tester's note on #257:** the README said the shots are "1200 and 420 px wide" while the files are 1366×912 and 716×1366 (shot at that window width, saved at 2x). Fixed with this retro.
+- **Tester's note on #257:** the README said the shots are "1200 and 420 px wide" while the files are 1366×912 and 716×1366 (shot at that window width, files scaled to 1366 px on the long side). Fixed with this retro.
 
 ## Gaps, stated
 - **Folder-chat row not seen live.** The native folder picker could not be driven in the background; the e2e (mock) covers the row and the notice.
@@ -45,7 +45,7 @@ Covers [#252](https://github.com/hotaq/agent-workspace/pull/252) (story and prob
 - **Habit:** when a PR shows something in a position (a divider, a line under a reply), test the position, not only the presence. The jump was visible in one shot and invisible to tests that only counted dividers.
 - **Habit:** rebase a stacked or sibling PR as soon as the sibling merges; each rebase on a Rust PR costs two review rounds.
 - **Habit:** before a real run that needs sign-in, check the data folder's path matches the one that was signed in. If it does not, build with that identifier first (about a minute on a cloned build folder), instead of testing a link.
-- **Habit:** state the size of a shot as how it was taken ("window 1200 px wide, saved at 2x"), not as the file's size.
+- **Habit:** state the size of a shot as how it was taken ("taken at a 1200 px wide window, files scaled to 1366×912"), not as the file's size.
 
 ## Numbers
 | Measure | Value |
@@ -54,7 +54,7 @@ Covers [#252](https://github.com/hotaq/agent-workspace/pull/252) (story and prob
 | Real Claude calls | 5 of 5 (2 probe, 3 real-app run: Haiku 5.5) |
 | Compaction (real) | 2877 ms CLI record, about 2.7 s on screen; 2504 tokens before, 712 after; ring 1% (3k of 1.0M) |
 | Review rounds | #253: Tester PASS, Security PASS (7 of 7 mutations); #254: 2 rounds each, Tester G1 closed; #255: 2 rounds each (rebase after #254); #256: Tester 3 rounds, UX/UI PASS and PASS on the spinner delta; #257: Tester PASS, one low wording note |
-| Mutations caught | #253 7 of 7; #254 8 of 10 (round 1); #256 8 of 8 and later 2 of 3 |
+| Mutations caught | #253 7 of 7; #254 8 of 10 (round 1); #255 12 of 14 at `e184cfc5` (N5 survived as equivalent, N10 low) and 2 of 3 at `abee3e72` (the miss is G3); #256 8 of 8 and later 2 of 3 |
 | Tests | #255 lib 846 pass (author); #256 e2e 195 passed (author), vitest `ChatPane`, `slash`, `compact` 259 passed (Tester, round 1) |
 | CI | 3/3 (web, rust, e2e WebKit) at each merge |
 
@@ -62,8 +62,10 @@ Covers [#252](https://github.com/hotaq/agent-workspace/pull/252) (story and prob
 | # | Item | Where it comes from | Owner / next step |
 |---|---|---|---|
 | N1 | An owner message that starts with `<command-name>` is hidden after the chat is reopened (the reader treats it as the command wrapper). | #255 | Low priority; Lead decides whether to narrow the filter |
-| N3 | The ring updates once before an error on a compaction turn. Not seen in the real run. | #255 | Check if it ever shows; a fake CLI test first |
-| G3 | No test for the `window.is_some` filter. | Tester, #255 | Add a test, 0 real calls |
+| N3 | The ring updates once before an error on a compaction turn (Tester's G4 on #255). Not seen in the real run. | #255 | Check if it ever shows; a fake CLI test first |
+| G3 | No test for the `window.is_some` filter (the miss in the 2 of 3 mutations on #255). | Tester, #255 | Add a test, 0 real calls |
+| G2 | #254: the drain-loop arm has no test (low, optional; G1 was closed). | Tester, #254 round 2 | Optional test, 0 real calls |
+| N10 | #255: the only `isMeta` test line is also wrapper-shaped, so the reader test passes even if it shows plain `isMeta` lines. | Tester, #255 | Add one `isMeta` line that is not wrapper-shaped |
 | CF | `contextFrom` is not reset when the engine changes (the effect clears `context` only). | Tester, #256 | Reset it with `context`, or write down why not |
 | SP | No test for the spinner on the empty-chat pending line (ChatPane, around the empty-chat pending render). | Tester, #256 | Add a test for the empty-chat pending line |
 | I1–I3 | `get_context_usage` reply size not measured (Security). | #253, #255 | Log the size once in a real run, or accept the code cap as the guard |

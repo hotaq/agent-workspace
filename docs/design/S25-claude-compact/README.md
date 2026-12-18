@@ -1,6 +1,6 @@
 # S25 PR C: `/compact` in a Claude chat, real-app run
 
-Real shots of the app built from `main` `c4128d1a` (PR 3 merged). Own test copy of the app with its own data folder, plain chat, sample prompts only. **3 real Claude calls** (Haiku 5.5, Medium). With the 2 calls of the probe that is 5 of the owner's 5 (D4). The 1200 shots are 1200 px wide; the 420 shot is 420 px wide.
+Real shots of the app built from `main` `c4128d1a` (PR 3 merged). Own test copy of the app with its own data folder, plain chat, sample prompts only. **3 real Claude calls** (Haiku 5.5, Medium). With the 2 calls of the probe that is 5 of the owner's 5 (D4). The shots were taken with the window 1200 px wide (eight shots) and 420 px wide (one shot), and saved at 2x, so the files are larger than that.
 
 No test in this PR writes the owner's real HOME or Library: the run used its own app identifier and data folder, and the PR only adds docs.
 

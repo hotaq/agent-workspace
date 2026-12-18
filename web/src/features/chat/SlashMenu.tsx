@@ -18,7 +18,7 @@ export const SlashMenu = ({ uid, typed, matches, active, row, onPick }: {
   uid: string; typed: string; matches: CommandName[]; active: number; row: Row; onPick: (name: CommandName) => void;
 }) => {
   const off = row !== "ok";
-  const reason = row === "claude" ? T.slash.claude : row === "starting" ? T.slash.starting : T.slash.busy;
+  const reason = row === "folder" ? T.slash.claude : row === "starting" ? T.slash.starting : T.slash.busy;
   return (
     <div className="menu up wide slash-pick" id={slashListId(uid)} role="listbox" aria-label={T.slash.label}>
       <div className="menu-label" aria-hidden="true">{T.slash.label}</div>

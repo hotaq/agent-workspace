@@ -49,28 +49,34 @@ export function parseSlash(text: string): Slash {
 /** The menu shows while the box is "/" + letters that start a command, unless Esc closed it for this text */
 export const menuOpen = (s: Slash, dismissed: boolean) => !dismissed && s.matches.length > 0;
 
-/** What the chat is doing, for the command's row */
-export type Where = { claude: boolean; phase: "ready" | "busy" | "starting" | "other" };
+/** What the chat is doing, for the command's row. `folder`: a Claude chat that works in a folder (its CLI runs with `--disable-slash-commands`, so `/compact` is not open there yet, S25 R7) */
+export type Where = { claude: boolean; folder: boolean; phase: "ready" | "busy" | "starting" | "other" };
 
-export type Row = "ok" | "busy" | "starting" | "claude";
-/** The row's state: Claude has no `/compact` yet; a running reply or a chat that is still starting makes it wait */
-export const rowOf = (w: Where): Row => (w.claude ? "claude" : w.phase === "ready" ? "ok" : w.phase === "starting" ? "starting" : "busy");
+export type Row = "ok" | "busy" | "starting" | "folder";
+/** The row's state: a folder chat has no `/compact` yet (Codex chats have none of the folder kind); a running reply or a chat that is still starting makes it wait */
+export const rowOf = (w: Where): Row => (w.claude && w.folder ? "folder" : w.phase === "ready" ? "ok" : w.phase === "starting" ? "starting" : "busy");
+
+/** Why Claude's Enter sends nothing and says so: `other` any other `/word` (the CLI would run it), `folder` `/compact` in a folder chat, `args` `/compact` with text after it or spaces before it (D1: Rust writes the bare command only) */
+export type NoteWhy = "other" | "folder" | "args";
 
 export type Enter =
   | { kind: "send" } // a normal message (the usual Enter)
-  | { kind: "run"; name: CommandName } // run the Codex command
-  | { kind: "note"; name: CommandName | null } // Claude: send nothing, say it isn't available (`name`: the command we know, null for any other command-shaped word)
+  | { kind: "run"; name: CommandName } // run the command (Codex, and Claude outside folder chats)
+  | { kind: "note"; why: NoteWhy } // Claude: send nothing, say why (the text stays in the box)
   | { kind: "hold" }; // a reply is running (or the chat is starting): do nothing, send nothing
 
 /**
  * What Enter does. `active`: the menu's selected command when the menu is open, else null.
  * A selected menu row runs; with no menu the text must be exactly the command (Esc closed the menu, or it was typed out).
- * In Claude the command word with arguments, or after leading spaces or newlines, is stopped too, so a raw "/compact …" never goes to Claude as a message; so is any other command-shaped first word (`any`).
+ * In Claude the command word with arguments, or after leading spaces or newlines, is stopped too (`args`), so a raw "/compact …" never goes to Claude as a message; so is any other command-shaped first word (`any`).
  */
 export function onEnter(s: Slash, active: CommandName | null, w: Where): Enter {
-  if (w.claude && active === null && s.lead === null && s.any) return { kind: "note", name: null }; // any other /word: the CLI would run it
-  const name = active ?? (w.claude ? s.lead : s.run && s.run.args === "" ? s.run.name : null);
+  if (w.claude && active === null && s.lead === null && s.any) return { kind: "note", why: "other" }; // any other /word: the CLI would run it
+  const exact = s.run !== null && s.run.args === "";
+  const name = active ?? (w.claude ? s.lead : exact ? s.run?.name ?? null : null);
   if (name === null) return { kind: "send" };
   const row = rowOf(w);
-  return row === "claude" ? { kind: "note", name } : row === "ok" ? { kind: "run", name } : { kind: "hold" };
+  if (row === "folder") return { kind: "note", why: "folder" };
+  if (w.claude && active === null && !exact) return { kind: "note", why: "args" }; // `/compact text` or ` /compact`: nothing goes, the text stays
+  return row === "ok" ? { kind: "run", name } : { kind: "hold" };
 }

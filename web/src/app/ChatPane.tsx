@@ -16,9 +16,9 @@ import { AskCard } from "../features/folder/AskCard.tsx";
 import { ModelPicker } from "../features/model-picker/ModelPicker.tsx";
 import { CLAUDE_MODELS, type ClaudeStatus, claudeModelName, providersFor } from "../features/model-picker/providers.ts";
 import { useModelPick } from "../features/model-picker/modelpick.ts";
-import { type CommandName, type Enter, type Where, menuOpen, onEnter, parseSlash, rowOf } from "../features/chat/slash.ts";
+import { type CommandName, type Enter, type NoteWhy, type Where, menuOpen, onEnter, parseSlash, rowOf } from "../features/chat/slash.ts";
 import { SlashMenu, slashId, slashListId } from "../features/chat/SlashMenu.tsx";
-import { type CompactResult, compactCodex } from "../features/chat/compact.ts";
+import { type CompactResult, compactChat } from "../features/chat/compact.ts";
 import { CONTEXT, ContextRing, contextOf, type ContextUse } from "../features/chat/ContextRing.tsx";
 import { SUGGESTION, SuggestCard, type Suggestion, type SuggestionEnd } from "../features/memory/SuggestCard.tsx";
 import { FolderChip, type FolderPick } from "../features/folder/FolderChip.tsx";
@@ -157,10 +157,12 @@ const STOP_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="5" y="5" 
 /** Shown under the box when text came back into it (S7 spec 4) */
 const NOTICE = T.notice;
 type Notice = keyof typeof NOTICE | null;
-/** S19: the line for each way `/compact` ended (Rust kinds, see compact.ts); busy, not open and Claude leave the text in the box; the rest clear it */
-const COMPACT_NOTICE: Record<Exclude<CompactResult, { ok: true }>["kind"], keyof typeof NOTICE> = { busy: "compact_busy", not_open: "compact_not_open", unsupported: "compact_claude", rpc: "compact_failed", turn_failed: "compact_failed", compaction_not_started: "compact_failed", stopped: "compact_stopped", failed: "compact_failed" };
+/** S19, S25: the line for each way `/compact` ended (Rust kinds, see compact.ts); busy, not open and a folder chat (`unsupported`) leave the text in the box; the rest clear it */
+const COMPACT_NOTICE: Record<Exclude<CompactResult, { ok: true }>["kind"], keyof typeof NOTICE> = { busy: "compact_busy", not_open: "compact_not_open", unsupported: "compact_claude", rpc: "compact_failed", turn_failed: "compact_failed", compaction_not_started: "compact_failed", stopped: "compact_stopped", compact_empty: "compact_empty", timeout: "compact_failed", failed: "compact_failed" };
 const COMPACT_KEEPS = new Set(["busy", "not_open", "unsupported"]);
-const COMPACT_ROLE: Partial<Record<keyof typeof NOTICE, "alert" | "status">> = { compact_failed: "alert", compact_stopped: "alert", compact_busy: "status", compact_not_open: "status", claude_signed_out: "alert" };
+/** S25: the line for each reason Claude's Enter sends nothing (slash.ts `NoteWhy`) */
+const SLASH_NOTICE: Record<NoteWhy, keyof typeof NOTICE> = { other: "slash_claude", folder: "compact_claude", args: "compact_args" };
+const COMPACT_ROLE: Partial<Record<keyof typeof NOTICE, "alert" | "status">> = { compact_failed: "alert", compact_stopped: "alert", compact_busy: "status", compact_not_open: "status", compact_empty: "status", compact_args: "status", claude_signed_out: "alert" };
 
 const STATUS: Record<Phase, string> = T.status;
 
@@ -328,6 +330,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   /** S13: the lowest turn whose report is still taken: an older turn's report that comes late, or one from before the
    *  chat was let go, never replaces what a newer turn said (Tester, #97) */
   const contextFrom = useRef(0);
+  /** S25: the ring is Claude's too (Rust sends `chat://context` for both engines); a chat that moves to the other engine starts with none, so one engine's number never sits on the other's */
+  useEffect(() => { setContext(null); }, [claude]);
   /** S14: the model and thinking effort: the list Codex gave, this chat's pick, and what its thread runs on */
   const modelPick = useModelPick(api, pending === null && (phase === "ready" || phase === "working"), phase === "working", active, folder, claude ? "claude" : "codex", claude ? claudeModel : null);
   /** S11: suggestion ids answered or gone (one-shot: never shown again) */
@@ -1370,7 +1374,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const hasText = text.trim() !== "";
   // S19: the box's "/" commands. The menu shows only while the whole box is "/" + the start of a command (see slash.ts)
   const slash = parseSlash(text);
-  const slashWhere: Where = { claude, phase: phase === "ready" && !refolding && compactState === null ? "ready" : working || compactState !== null ? "busy" : phase === "starting" ? "starting" : "other" };
+  const slashWhere: Where = { claude, folder: folder !== null, phase: phase === "ready" && !refolding && compactState === null ? "ready" : working || compactState !== null ? "busy" : phase === "starting" ? "starting" : "other" };
   const slashShown = canType && menuOpen(slash, slashOff);
   const slashIndex = Math.min(slashAt, Math.max(slash.matches.length - 1, 0));
   const slashActive = slashShown ? slash.matches[slashIndex] : null;
@@ -1384,7 +1388,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     setCompactState("running");
     let r: CompactResult;
     try {
-      r = await compactCodex(api);
+      r = await compactChat(api);
     } catch {
       r = { ok: false, kind: "failed" };
     }
@@ -1396,7 +1400,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     setNotice(COMPACT_NOTICE[r.kind]);
   };
   const doSlash = (a: Enter) => {
-    if (a.kind === "note") setNotice(a.name === null ? "slash_claude" : "compact_claude"); // Claude: nothing is sent, the text stays
+    if (a.kind === "note") setNotice(SLASH_NOTICE[a.why]); // Claude: nothing is sent, the text stays
     else if (a.kind === "run") void compact();
   };
   /** True when the text is a command and so is NOT sent as a message (Enter, the send button, Tab). `viaMenu`: Enter or a click on the row, which runs the chosen row */
@@ -1617,7 +1621,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
               ? <ModelPicker view={modelPick.view?.kind === "live" ? modelPick.view : { kind: "locked", name: claudeModel, effort: null, loading: false }} onChoose={modelPick.choose} onDone={() => box.current?.focus()} providers={providers} />
               : <span className="pick-in" data-locked="" data-solo=""><EngineIcon engine="claude" /><span className="pm">{claudeModel}</span></span>)
             : <ModelPicker view={modelPick.view} onChoose={modelPick.choose} onDone={() => box.current?.focus()} providers={providers} />}
-          {!claude && context && <ContextRing use={context} />}
+          {context && <ContextRing use={context} />}
           {halting ? (
             <>
               <button className={hasText ? "btn stop soft" : "btn stop"} type="button" aria-label={T.stopping} title={T.stopping} disabled>{STOP_ICON}</button>

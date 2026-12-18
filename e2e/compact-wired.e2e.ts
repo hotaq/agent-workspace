@@ -26,7 +26,7 @@ async function run(page: Page) {
 
 const failed = "Couldn’t compact the context. Your messages are unchanged. Type /compact to try again.";
 const CASES = [
-  { kind: "busy", text: "Wait until Codex finishes this reply, then press Enter again. Nothing was sent.", role: "status", keeps: true },
+  { kind: "busy", text: "Wait until this reply finishes, then press Enter again. Nothing was sent.", role: "status", keeps: true },
   { kind: "not_open", text: "This chat isn’t open yet. Nothing was sent.", role: "status", keeps: true },
   { kind: "rpc", text: failed, role: "alert", keeps: false },
   { kind: "turn_failed", text: failed, role: "alert", keeps: false },
@@ -72,7 +72,7 @@ for (const width of [1200, 420]) {
     await box(page).press("Enter");
     expect(await calls(page, "chat_send")).toBe(0);
     await expect(box(page)).toHaveValue("hello");
-    await expect(hint(page)).toContainText("Wait until Codex finishes this reply");
+    await expect(hint(page)).toContainText("Wait until this reply finishes");
     await emit(page, "chat://compacted", { chat: "c1", turn: 1 }); // Codex says it compacted: the divider takes the pending line's place
     await expect(line).toHaveCount(1);
     await expect(line).toHaveText("Context compacted");

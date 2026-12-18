@@ -108,7 +108,7 @@ for (const width of [1200, 420]) {
     // the click asks Rust once; here Codex is still answering (busy): a notice, the text stays, and no message went out
     await expect.poll(() => calls(page, "chat_compact")).toBe(1);
     await settle(page, "chat_compact", false, { kind: "busy", message: "sample", chat: "c1" });
-    await expect(page.locator(`${pane} .hint`)).toContainText("Wait until Codex finishes this reply");
+    await expect(page.locator(`${pane} .hint`)).toContainText("Wait until this reply finishes");
     await expect(box(page)).toHaveValue("/");
     expect(await calls(page, "chat_send")).toBe(0);
     await expect(box(page)).toBeFocused();
@@ -124,7 +124,7 @@ for (const width of [1200, 420]) {
     await expect(menu(page)).toBeVisible();
     const row = menu(page).getByRole("option", { name: /compact/ });
     await expect(row).toHaveAttribute("aria-disabled", "true");
-    await expect(row).toContainText("Wait until Codex finishes this reply");
+    await expect(row).toContainText("Wait until this reply finishes");
     await expect(menu(page)).toContainText("Esc closes");
     await placed(page, width);
     await shot(page, "A-busy", width);
@@ -133,17 +133,17 @@ for (const width of [1200, 420]) {
     await expect(box(page)).toHaveValue("/compact");
   });
 
-  test(`${width} px: Claude chat: the row is dimmed with its reason; Enter sends nothing and shows the notice`, async ({ page }) => {
+  test(`${width} px: Claude folder chat: the row is dimmed with its reason; Enter sends nothing and shows the notice (R7)`, async ({ page }) => {
     await open(page, width);
     if (width === 420) await page.locator("button.list-toggle:visible").click();
     await page.locator('li[data-managed-chat="c"] button.row').click();
-    await settle(page, "chat_open", true, { chat: "c", engine: "claude", model: "claude-haiku-5-5", loaded: false, turns: [], lastTurn: 0 });
+    await settle(page, "chat_open", true, { chat: "c", engine: "claude", model: "claude-haiku-5-5", folder: "/work/demo-app", loaded: false, turns: [], lastTurn: 0 });
     await expect(box(page)).toHaveAttribute("placeholder", "Ask Claude");
     await box(page).fill("/");
     await expect(menu(page)).toBeVisible();
     const row = menu(page).getByRole("option", { name: /compact/ });
     await expect(row).toHaveAttribute("aria-disabled", "true");
-    await expect(row).toContainText("Not available in Claude chats yet");
+    await expect(row).toContainText("Not available in folder chats yet");
     await emptyClear(page, true);
     // a dimmed row looks dimmed all the way: the typed part has no underline and the row's colour
     const mark = await row.locator("mark").evaluate((m) => ({ deco: getComputedStyle(m).textDecorationLine, color: getComputedStyle(m).color, row: getComputedStyle(m.closest(".mi")!).color }));
@@ -153,22 +153,22 @@ for (const width of [1200, 420]) {
     await shot(page, "A-claude-disabled", width);
     await box(page).fill("/compact");
     await box(page).press("Enter");
-    await expect(page.locator(`${pane} .hint`)).toContainText("/compact isn’t available in Claude chats yet. Nothing was sent.");
+    await expect(page.locator(`${pane} .hint`)).toContainText("/compact isn’t available in folder chats yet. Nothing was sent.");
     await expect(box(page)).toHaveValue("/compact");
     expect(await calls(page, "chat_send")).toBe(0);
-    expect(await calls(page, "chat_compact")).toBe(0); // a Claude chat never asks Rust to compact
+    expect(await calls(page, "chat_compact")).toBe(0); // a Claude folder chat never asks Rust to compact (R7)
     await shot(page, "A-claude-notice", width);
     // any other /command (#216: the CLI would run it): the same line and look, a shorter text, nothing sent, the text stays
     await box(page).fill("/model opus");
     await expect(page.locator(`${pane} .hint`)).not.toContainText("Nothing was sent");
     await box(page).press("Enter");
-    await expect(page.locator(`${pane} .hint`)).toHaveText("Slash commands aren’t available in Claude chats. Nothing was sent.");
+    await expect(page.locator(`${pane} .hint`)).toHaveText("Only /compact works in Claude chats. Nothing was sent.");
     await expect(box(page)).toHaveValue("/model opus");
     expect(await calls(page, "chat_send")).toBe(0);
     await shot(page, "B-claude-slash-notice", width);
     await box(page).fill("\n/clear");
     await box(page).press("Enter");
-    await expect(page.locator(`${pane} .hint`)).toContainText("Slash commands aren’t available in Claude chats.");
+    await expect(page.locator(`${pane} .hint`)).toContainText("Only /compact works in Claude chats.");
     expect(await calls(page, "chat_send")).toBe(0);
     await box(page).fill("/usr/bin/x");
     await expect(page.locator(`${pane} .hint`)).not.toContainText("Nothing was sent");

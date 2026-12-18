@@ -5,14 +5,15 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { ChatPane as App } from "./ChatPane.tsx";
-import { type Api, type Seg, type BoxState, PIECE, emptyBox, putBack, edited, queueLines, waitingText, startingText, restartingText, errorCopy, paragraphs, addPiece, applyParts, answerParts, answerText, joinBack } from "../features/chat/chat.ts";
+import { type Api, type Seg, type BoxState, COMPACTED, PIECE, emptyBox, putBack, edited, queueLines, waitingText, startingText, restartingText, errorCopy, paragraphs, addPiece, applyParts, answerParts, answerText, joinBack } from "../features/chat/chat.ts";
 import { T } from "../copy/strings.ts";
 import { COPY_MS } from "../ui/Copy.tsx";
-import { compactCodex } from "../features/chat/compact.ts";
+import { compactChat } from "../features/chat/compact.ts";
+import { CONTEXT } from "../features/chat/ContextRing.tsx";
 
-// S19: the one place the box would ask Codex to compact; the real one does nothing yet (PR 2 connects it), so tests set its answer
+// S19, S25: the one place the box asks Rust to compact (either engine); tests set its answer
 const slashMock = vi.hoisted(() => ({ fn: vi.fn(), plain: null as null | (() => Promise<unknown>) })); // `plain`: not a vi.fn, which reports its own rejected promise as an error of the test
-vi.mock("../features/chat/compact.ts", () => ({ compactCodex: () => (slashMock.plain ?? slashMock.fn)() }));
+vi.mock("../features/chat/compact.ts", () => ({ compactChat: () => (slashMock.plain ?? slashMock.fn)() }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -24,6 +25,7 @@ function fakeTauri() {
   const calls: [string, unknown][] = [];
   const pending: Record<string, Pending[]> = {};
   const listened: string[] = [];
+  const handlers: Record<string, ((e: { payload: unknown }) => void)[]> = {};
   let onPiece: ((e: { payload: unknown }) => void) | null = null;
   let turns = 0;
   const api: Api = {
@@ -36,7 +38,11 @@ function fakeTauri() {
     listen: async (event, handler) => {
       listened.push(event);
       if (event === PIECE) onPiece = handler as (e: { payload: unknown }) => void;
-      return () => (onPiece = null);
+      (handlers[event] ??= []).push(handler as (e: { payload: unknown }) => void);
+      return () => {
+        handlers[event] = (handlers[event] ?? []).filter((h) => h !== handler);
+        if (event === PIECE) onPiece = null;
+      };
     },
   };
   const settle = async (cmd: string, how: "resolve" | "reject", value: unknown, at = 0) => {
@@ -57,6 +63,8 @@ function fakeTauri() {
     reject: (cmd: string, kind: string, at = 0) => settle(cmd, "reject", { kind, message: `SECRET english text for ${kind}` }, at),
     /** A piece of the last chat_send, or of the given turn */
     piece: async (item: string, text: string, turn = turns) => act(async () => onPiece?.({ payload: { turn, item, text } })),
+    /** Any other event Rust sends (`chat://context`, `chat://compacted`) */
+    emit: async (event: string, payload: unknown) => act(async () => (handlers[event] ?? []).forEach((h) => h({ payload }))),
   };
 }
 
@@ -2579,7 +2587,7 @@ describe("Claude text chat", () => {
 });
 
 describe("S19 the / command menu (owner decision 2026-12-13, direction A)", () => {
-  const compact = vi.mocked(slashMock.fn as typeof compactCodex);
+  const compact = vi.mocked(slashMock.fn as typeof compactChat);
   const menu = () => $('[role="listbox"]');
   const row = () => $<HTMLElement>('[role="option"]');
   const hint = () => $(".hint")!;
@@ -2928,8 +2936,88 @@ describe("S19 the / command menu (owner decision 2026-12-13, direction A)", () =
     expect(box().value).toBe("/");
   });
 
-  test("Claude: the row is dimmed with the reason; Enter sends nothing to Claude and says so; the text stays", async () => {
+  test("Claude: the row is open like Codex's; Enter on it, the typed command and the send button ask Rust to compact and send nothing (S25)", async () => {
+    compact.mockResolvedValue({ ok: true });
     await claudeChat();
+    await type("/");
+    expect(row()!.getAttribute("aria-disabled")).toBeNull();
+    expect(row()!.getAttribute("aria-selected")).toBe("true");
+    expect(row()!.textContent).toBe(`/compact${T.slash.compact}`);
+    expect($(".pick-keys")!.textContent).toBe(T.slash.keys);
+    await key(box(), { key: "Enter" });
+    expect(compact).toHaveBeenCalledTimes(1);
+    expect(box().value).toBe("");
+    await type("/compact");
+    await key(box(), { key: "Escape" });
+    await key(box(), { key: "Enter" });
+    expect(compact).toHaveBeenCalledTimes(2);
+    await type("/compact  ");
+    await click($("button.send"));
+    expect(compact).toHaveBeenCalledTimes(3);
+    await type("/");
+    await press(row()!); // a click on the row runs it too
+    expect(compact).toHaveBeenCalledTimes(4);
+    expect(tauri.count("chat_send")).toBe(0);
+    expect(hint().className).toBe("hint sr");
+  });
+
+  test("Claude: /compact with text after it, or after spaces or a newline, sends nothing and says to type it alone (D1); the text stays", async () => {
+    await claudeChat();
+    for (const text of ["/compact with notes", " /compact", "\n/compact", "  \n /COMPACT", " /compact with notes"]) {
+      await type(text);
+      await key(box(), { key: "Enter" });
+      expect(hint().textContent, text).toBe(T.notice.compact_args);
+      expect(hint().getAttribute("role")).toBe("status");
+      expect(box().value).toBe(text);
+      await type("hi"); // a change clears the line
+      expect(hint().className).toBe("hint sr");
+    }
+    await type(" /compact");
+    await click($("button.send"));
+    expect(hint().textContent).toBe(T.notice.compact_args);
+    await type("/compact with notes");
+    await key(box(), { key: "Escape" });
+    await click($("button.send"));
+    expect(hint().textContent).toBe(T.notice.compact_args);
+    expect(tauri.count("chat_send")).toBe(0);
+    expect(compact).not.toHaveBeenCalled();
+    await type(" /compacted");
+    await key(box(), { key: "Enter" }); // another word: stopped too, with the general line
+    expect(hint().textContent).toBe(T.notice.slash_claude);
+    expect(tauri.count("chat_send")).toBe(0);
+  });
+
+  test("Claude: while a reply runs the row says the same as Codex's, and Enter, a click and Tab send, steer, queue and compact nothing (S25)", async () => {
+    await claudeChat();
+    await tauri.resolve("chat_capabilities", { codex: "midturn", claude: "queue" });
+    await sendText("q");
+    await tauri.piece("m1", "Part one.");
+    await type("/");
+    expect(row()!.getAttribute("aria-disabled")).toBe("true");
+    expect(row()!.getAttribute("aria-selected")).toBe("false");
+    expect(row()!.textContent).toBe(`/compact${T.slash.busy}`);
+    expect($(".pick-keys")!.textContent).toBe(T.slash.keysOff);
+    await key(box(), { key: "Enter" });
+    await press(row()!);
+    expect(box().value).toBe("/");
+    for (const text of ["/compact", "/compact with notes", " /compact"]) {
+      await type(text);
+      await key(box(), { key: "Enter" });
+      expect((await key(box(), { key: "Tab" })).defaultPrevented, text).toBe(true); // Tab keeps the text and queues nothing
+      expect($(".queued"), text).toBeNull();
+      expect(box().value).toBe(text);
+    }
+    expect(tauri.count("chat_send")).toBe(1);
+    expect(tauri.count("chat_steer")).toBe(0);
+    expect(compact).not.toHaveBeenCalled();
+    await type("later");
+    await key(box(), { key: "Tab" });
+    expect($(".queued")).not.toBeNull(); // a normal message still queues
+  });
+
+  test("Claude folder chat: the row says folder chats are not there yet; Enter, the typed command and a click say so, send nothing and keep the text (R7)", async () => {
+    await mount(true);
+    await tauri.resolve("chat_start", { chat: "c", engine: "claude", model: "claude-haiku-5-5", loaded: false, turns: [], lastTurn: 0, folder: "/work/demo" });
     await type("/");
     expect(row()!.getAttribute("aria-disabled")).toBe("true");
     expect(row()!.textContent).toBe(`/compact${T.slash.claude}`);
@@ -2937,38 +3025,91 @@ describe("S19 the / command menu (owner decision 2026-12-13, direction A)", () =
     await key(box(), { key: "Enter" });
     expect(hint().textContent).toBe(T.notice.compact_claude);
     expect(box().value).toBe("/");
+    await press(row()!);
+    expect(hint().textContent).toBe(T.notice.compact_claude);
     await type("/compact");
     await key(box(), { key: "Escape" });
     await key(box(), { key: "Enter" });
     await click($("button.send"));
-    await type("/compact with notes");
+    expect(hint().textContent).toBe(T.notice.compact_claude);
+    expect(box().value).toBe("/compact");
+    await type("/clear");
     await key(box(), { key: "Enter" });
+    expect(hint().textContent).toBe(T.notice.slash_claude); // another word: the general line, as anywhere in Claude
     expect(tauri.count("chat_send")).toBe(0);
     expect(compact).not.toHaveBeenCalled();
-    expect(box().value).toBe("/compact with notes");
-    expect(hint().textContent).toBe(T.notice.compact_claude);
-    await type("hello");
-    expect(hint().className).toBe("hint sr");
   });
 
-  test("Claude: /compact after leading spaces or a newline is stopped as well (the Rust side refuses it too; Tester, PR 211)", async () => {
+  test("a Codex folder chat compacts as before: the row is open", async () => {
+    await mount();
+    await tauri.resolve("chat_start", { chat: "c", loaded: false, turns: [], lastTurn: 0, folder: "/work/demo" });
+    await type("/");
+    expect(row()!.getAttribute("aria-disabled")).toBeNull();
+    expect(row()!.textContent).toBe(`/compact${T.slash.compact}`);
+  });
+
+  test.each([
+    ["compact_empty", "compact_empty", "", "status"],
+    ["timeout", "compact_failed", "", "alert"],
+    ["turn_failed", "compact_failed", "", "alert"],
+    ["stopped", "compact_stopped", "", "alert"],
+    ["busy", "compact_busy", "/compact", "status"],
+    ["unsupported", "compact_claude", "/compact", undefined],
+  ] as const)("Claude: Rust's %s says %s; the box ends up as %j", async (kind, notice, left, role) => {
+    compact.mockResolvedValue({ ok: false, kind });
     await claudeChat();
-    for (const text of [" /compact", "\n/compact", "  \n /COMPACT", " /compact with notes"]) {
-      await type(text);
-      await key(box(), { key: "Enter" });
-      expect(hint().textContent).toBe(T.notice.compact_claude);
-      expect(box().value).toBe(text);
-      await type("");
-      await type("hi"); // a normal message clears the notice
-    }
-    await type(" /compact");
-    await click($("button.send"));
+    await type("/compact");
+    await key(box(), { key: "Enter" });
+    expect(hint().textContent).toBe(T.notice[notice]);
+    expect(hint().getAttribute("role")).toBe(role ?? null);
+    expect(box().value).toBe(left);
+    expect($(".col > p.compacted")).toBeNull(); // the pending line is gone
     expect(tauri.count("chat_send")).toBe(0);
-    expect(compact).not.toHaveBeenCalled();
-    await type(" /compacted");
-    await key(box(), { key: "Enter" }); // another word: stopped too, with the general line
-    expect(hint().textContent).toBe(T.notice.slash_claude);
-    expect(tauri.count("chat_send")).toBe(0);
+  });
+
+  test.each(["codex", "claude"] as const)("%s: /compact in a chat with a message: the pending line, then one divider with no numbers in its place, and the ring comes from chat://context", async (engine) => {
+    let done: (r: { ok: true }) => void = () => {};
+    compact.mockReturnValue(new Promise<{ ok: true }>((r) => (done = r)));
+    if (engine === "claude") await claudeChat();
+    else await ready();
+    await sendText("first question");
+    await tauri.resolve("chat_send", "first answer");
+    await tauri.emit(CONTEXT, { chat: "c", turn: 1, used: 100_000, window: 258_000 });
+    expect($(".ctx")!.getAttribute("aria-label")).toBe("Context 39% used · 100k of 258k tokens");
+    await type("/compact");
+    await key(box(), { key: "Enter" });
+    expect($(".col > p.compacted")!.textContent).toBe(T.compacting);
+    expect($(".col > p.compacted")!.getAttribute("role")).toBe("status");
+    expect($(".col > p.compacted > .spin-s")!.getAttribute("aria-hidden")).toBe("true"); // a decorative spinner while it works
+    const lines = () => [...host.querySelectorAll("p.compacted")].map((e) => e.textContent);
+    const place = (el: Element | null) => el?.previousElementSibling?.matches(".reply") && el.previousElementSibling.querySelector(".acts") !== null;
+    expect(place($(".col > p.compacted"))).toBe(true); // the pending line sits after the whole reply, its actions included
+    await tauri.emit(COMPACTED, { chat: "c", turn: 1 });
+    expect(lines()).toEqual([T.compacted]); // the divider took the pending line's place
+    expect($(".reply p.compacted")).toBeNull(); // not inside the reply, above its actions
+    expect($(".compacted .spin-s")).toBeNull(); // the divider has no spinner
+    expect(place($(".col > p.compacted"))).toBe(true); // the same place as the pending line: nothing jumps
+    expect(lines()[0]).not.toMatch(/\d/);
+    expect($(".ctx")).toBeNull(); // the old number is gone until the new one comes
+    await tauri.emit(CONTEXT, { chat: "c", turn: 1, used: 20_000, window: 258_000 });
+    expect($(".ctx")!.getAttribute("aria-label")).toBe("Context 8% used · 20k of 258k tokens");
+    await act(async () => done({ ok: true }));
+    expect(lines()).toEqual([T.compacted]);
+    expect($(".ctx")).not.toBeNull();
+    expect(answers().join("|")).toContain("first answer");
+  });
+
+  test("an engine change clears the ring: Codex's number never sits on a Claude chat", async () => {
+    await ready(true);
+    await tauri.emit(CONTEXT, { chat: "c", turn: 0, used: 100_000, window: 258_000 });
+    expect($(".ctx")).not.toBeNull();
+    await click($(".pick-in[aria-haspopup=menu]"));
+    await tauri.resolve("claude_status", "ready");
+    await click($('[role="tab"][data-provider="claude"]'));
+    await click(chooseHaiku());
+    await tauri.resolve("chat_new_claude", { chat: "claude-1" });
+    expect(status()).toContain("Claude ·");
+    expect($(".ctx")).toBeNull();
   });
 
   test("Codex: /compact after a space is a normal message (the menu and the command need the / first)", async () => {
@@ -2991,9 +3132,9 @@ describe("S19 the / command menu (owner decision 2026-12-13, direction A)", () =
     await type("/clear");
     await click($("button.send"));
     expect(hint().textContent).toBe(T.notice.slash_claude);
-    await type("/compact");
+    await type("/compact notes");
     await key(box(), { key: "Enter" });
-    expect(hint().textContent).toBe(T.notice.compact_claude); // /compact keeps its own line
+    expect(hint().textContent).toBe(T.notice.compact_args); // /compact keeps its own line
     expect(tauri.count("chat_send")).toBe(0);
     expect(compact).not.toHaveBeenCalled();
   });

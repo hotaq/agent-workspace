@@ -31,7 +31,7 @@ export const T = {
   youSteered: "You added: ",
   steerLabel: "Added during reply",
   compacting: "Compacting the context…", // S19 spec 4 (S19-slash-menu): the pending line from Enter on /compact until Codex answers
-  compacted: "Context compacted", // S19: the line between the messages before and after Codex compacted the chat
+  compacted: "Context compacted", // S19: the line between the messages before and after the chat was compacted (both engines, auto compaction too; no numbers: S25)
   stopped: "Stopped",
   stoppedKept: "Stopped. The partial reply is kept.",
   notSaved: "Reply not saved because this turn stopped before it finished.",
@@ -84,9 +84,12 @@ export const T = {
     claude_signed_out: "You’re signed out of Claude. Your message is back in the box. Sign in, then send it again.",
     steer_back: "Couldn’t add it to the reply. Your message is back in the box.",
     // S19: the box's `/compact` (copy: UX/UI, S19-slash-menu)
-    compact_claude: "/compact isn’t available in Claude chats yet. Nothing was sent.",
-    slash_claude: "Slash commands aren’t available in Claude chats. Nothing was sent.", // any other /word (copy: UX/UI); no "yet": only /compact is planned
-    compact_busy: "Wait until Codex finishes this reply, then press Enter again. Nothing was sent.",
+    // S25 (copy: UX/UI, S25-claude-compact-copy): `/compact` works in Claude chats, except folder chats (R7)
+    compact_claude: "/compact isn’t available in folder chats yet. Nothing was sent.", // Enter in a folder chat
+    slash_claude: "Only /compact works in Claude chats. Nothing was sent.", // any other /word
+    compact_busy: "Wait until this reply finishes, then press Enter again. Nothing was sent.", // both engines
+    compact_empty: "Nothing to compact yet. Send a message first.", // the CLI had no message to compact: retrying would fail again
+    compact_args: "Type /compact on its own. Instructions after it aren’t supported yet. Nothing was sent.", // `/compact text`, or spaces before it (D1)
     compact_not_open: "This chat isn’t open yet. Nothing was sent.",
     compact_stopped: "Compacting was stopped. Your messages are unchanged.",
     compact_failed: "Couldn’t compact the context. Your messages are unchanged. Type /compact to try again.",
@@ -97,9 +100,9 @@ export const T = {
     compact: "Summarize earlier messages to free up context",
     keys: "↑↓ to choose · Enter runs · Esc closes",
     keysOff: "Esc closes",
-    busy: "Wait until Codex finishes this reply",
-    starting: "Wait until Codex is ready",
-    claude: "Not available in Claude chats yet",
+    busy: "Wait until this reply finishes", // both engines (S25)
+    starting: "Wait until this chat is ready", // both engines (S25)
+    claude: "Not available in folder chats yet", // the menu row of a folder chat (R7)
   },
   queue: {
     group: "Queued message",

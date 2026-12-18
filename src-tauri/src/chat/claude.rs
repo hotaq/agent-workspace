@@ -11,6 +11,9 @@ pub(super) const STATUS_TTL: Duration = Duration::from_secs(20);
 /// the folder that points there is only as safe as the CLI's own check, so notes go to text chats only unless that is proven.
 pub(super) const NOTES_IN_FOLDER_CHATS: bool = false;
 
+/// S25: how long a compaction may take (a model request over the whole chat, not a quick reply; 2.5 s on a tiny chat in the probe)
+const COMPACT_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(2) } else { Duration::from_secs(600) };
+
 #[derive(Default)]
 struct StatusCache {
     checking: bool,
@@ -892,6 +895,83 @@ impl Chats {
         self.record_turn(chat, EngineId::Claude, entry.claude.as_ref().map(|s| s.model()), user, &answer.text);
     }
 
+    /// What must hold before a Claude process of `chat`'s session starts (a reply's and a compaction's alike)
+    fn claude_before_spawn(&self, chat: &str, session: &claude::ClaudeSession, since: u64, resume: bool) -> Result<(), CodexError> {
+        if self.epoch() != since {
+            return Err(CodexError::Closed);
+        }
+        if self.claude_status() != ClaudeStatus::Ready {
+            return Err(CodexError::NotSignedIn);
+        }
+        if resume {
+            if !codex::valid_id(session.id()) || !protocol::is_allowed_model(session.model()) {
+                return Err(CodexError::NotOurs);
+            }
+            let owned = self
+                .index
+                .get(chat)?
+                .is_some_and(|e| e.active() == (EngineId::Claude, session.id()) && e.folder.as_deref() == session.folder() && !e.archived);
+            if !owned {
+                return Err(CodexError::NotOurs);
+            }
+        } else {
+            self.index.check_room_claude()?;
+        }
+        if let Some(folder) = session.folder() {
+            self.claude_folder_still(folder)?;
+        }
+        Ok(())
+    }
+
+    /// S25: compacts a Claude chat's context as a turn of its own (label 0, like Codex). The line is the constant `/compact`, written by
+    /// [`claude::ClaudeSession::compact_with_hooks`], never the screen's text. `Busy` while a turn runs; a folder chat is `Unsupported`
+    /// (R7: `--disable-slash-commands`, not probed); a chat the CLI has no message of is `compact_empty` and nothing starts. A failed
+    /// compaction closes the CLI process and says so; the chat's next turn starts it again from its saved session.
+    pub(super) fn compact_claude(&self, chat: &str, entry: &Entry, since: u64, mut on_compacted: impl FnMut(), mut on_context: impl FnMut(ContextUse)) -> Result<(), ErrorPayload> {
+        let session = entry.claude.as_ref().ok_or(CodexError::ContextLost).map_err(|e| ErrorPayload::from(&e).in_chat(chat))?;
+        if session.folder().is_some() {
+            return Err(ErrorPayload::from(&CodexError::Unsupported).in_chat(chat));
+        }
+        let guard = entry.turn.begin(0, COMPACT_TIMEOUT).map_err(|e| ErrorPayload::from(&e).in_chat(chat))?;
+        if !entry.turn.saved() {
+            return Err(error("compact_empty", "Nothing to compact yet").in_chat(chat));
+        }
+        let boundary = std::cell::Cell::new(false);
+        let outcome = session.compact_with_hooks(
+            &guard,
+            |resume| self.claude_before_spawn(chat, session, since, resume),
+            || if self.epoch() == since { Ok(()) } else { Err(CodexError::Closed) },
+            &mut |event| {
+                match event {
+                    Event::Compacted { .. } => {
+                        boundary.set(true);
+                        on_compacted();
+                    }
+                    // the ring after a compaction: the use after the summary, asked for like any turn's (S25 PR 1b)
+                    Event::Usage(c) if c.window.is_some() => on_context(c),
+                    _ => {}
+                }
+            },
+        );
+        // a `result` with no boundary before it is no compaction we can vouch for (the CLI's failure texts are not known)
+        let outcome = outcome.and_then(|()| boundary.get().then_some(()).ok_or(CodexError::TurnFailed { reason: "compaction_failed".into() }));
+        outcome.map_err(|e| {
+            if !matches!(e, CodexError::Busy | CodexError::TextTooLong | CodexError::NotSent | CodexError::Stopped) {
+                self.invalidate_claude_status();
+            }
+            match e {
+                CodexError::NotSignedIn => error("claude_not_ready", "Set up and sign in to Claude first"),
+                CodexError::TurnFailed { reason } if reason == protocol::SIGNED_OUT => {
+                    self.claude.signed_out.store(true, std::sync::atomic::Ordering::SeqCst);
+                    error("claude_signed_out", "Claude is signed out. Sign in again")
+                }
+                CodexError::Busy => error("claude_max_chats", "Three Claude sessions are answering right now. Try again when one finishes."),
+                e => ErrorPayload::from(&e),
+            }
+            .in_chat(chat)
+        })
+    }
+
     /// Core Claude send logic (separated from `AppHandle` emission for direct unit tests).
     pub(super) fn send_claude_with(
         self: &Arc<Self>,
@@ -930,32 +1010,7 @@ impl Chats {
             if let Some(source) = self.with_handoff(chat, notes) {
                 guard.set_notes(source);
             }
-            let before_spawn = |resume: bool| -> Result<(), CodexError> {
-                if self.epoch() != since {
-                    return Err(CodexError::Closed);
-                }
-                if self.claude_status() != ClaudeStatus::Ready {
-                    return Err(CodexError::NotSignedIn);
-                }
-                if resume {
-                    if !codex::valid_id(session.id()) || !protocol::is_allowed_model(session.model()) {
-                        return Err(CodexError::NotOurs);
-                    }
-                    let owned = self
-                        .index
-                        .get(chat)?
-                        .is_some_and(|e| e.active() == (EngineId::Claude, session.id()) && e.folder.as_deref() == session.folder() && !e.archived);
-                    if !owned {
-                        return Err(CodexError::NotOurs);
-                    }
-                } else {
-                    self.index.check_room_claude()?;
-                }
-                if let Some(folder) = session.folder() {
-                    self.claude_folder_still(folder)?;
-                }
-                Ok(())
-            };
+            let before_spawn = |resume: bool| self.claude_before_spawn(chat, session, since, resume);
             let before_send = |ids: &[String]| -> Result<(), CodexError> {
                 if self.epoch() != since {
                     return Err(CodexError::Closed);

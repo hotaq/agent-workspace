@@ -641,6 +641,30 @@ impl ClaudeSession {
         before_send: impl FnOnce(&[String]) -> Result<(), CodexError>,
         on_event: &mut dyn FnMut(Event),
     ) -> Result<Vec<String>, CodexError> {
+        self.run_turn(turn, text, false, before_spawn, before_send, on_event)
+    }
+
+    /// S25: the chat's compaction, a turn of its own: Rust writes the bare `/compact` (a constant, no notes in front) and only this
+    /// turn lets the decoder take the compaction's records (R9). Same process, same turn guard and Stop as a reply.
+    pub(crate) fn compact_with_hooks(
+        self: &Arc<Self>,
+        turn: &TurnGuard,
+        before_spawn: impl FnOnce(bool) -> Result<(), CodexError>,
+        before_send: impl FnOnce() -> Result<(), CodexError>,
+        on_event: &mut dyn FnMut(Event),
+    ) -> Result<(), CodexError> {
+        self.run_turn(turn, protocol::COMPACT, true, before_spawn, |_| before_send(), on_event).map(drop)
+    }
+
+    fn run_turn(
+        self: &Arc<Self>,
+        turn: &TurnGuard,
+        text: &str,
+        compaction: bool,
+        before_spawn: impl FnOnce(bool) -> Result<(), CodexError>,
+        before_send: impl FnOnce(&[String]) -> Result<(), CodexError>,
+        on_event: &mut dyn FnMut(Event),
+    ) -> Result<Vec<String>, CodexError> {
         let deadline =
             turn.claude_deadline(&self.turns, || self.stopped.store(false, Ordering::SeqCst))?;
         {
@@ -731,6 +755,7 @@ impl ClaudeSession {
             // that is neither in `ps` nor lost on a restart, so this is the prompt, and `storage` hides it again.
             // the turn's text and its cards both go to the one `on_event`, never at the same time
             let on_event = std::cell::RefCell::new(&mut *on_event);
+            // (a compaction begins a fresh turn, which has no notes: its line is the bare command)
             let notes = turn
                 .notes_source()
                 .and_then(|read| read())
@@ -738,6 +763,7 @@ impl ClaudeSession {
             let prompt = notes.as_ref().map(|n| format!("{}\n{text}", n.text));
             let result = live.transport.turn_asking(
                 prompt.as_deref().unwrap_or(text),
+                compaction,
                 timeout,
                 || before_send(notes.as_ref().map_or(&[], |n| n.ids.as_slice())),
                 |event| {

@@ -207,8 +207,6 @@ pub(super) struct Transport {
     effort_sent: Option<String>,
     /// S23: the level the chat's next message must run at; written as one `apply_flag_settings` just before it if it is not `effort_sent`
     effort_want: Option<String>,
-    /// S25: the next turn is a compaction that Rust asked for (set by [`Transport::ask_compaction`], used up by that turn)
-    compaction_asked: bool,
 }
 impl Transport {
     /// Child is owned by this transport and must lead a private process group.
@@ -315,7 +313,6 @@ impl Transport {
                 taken: false,
                 effort_sent: None,
                 effort_want: None,
-                compaction_asked: false,
             }),
             Err(e) => {
                 unsafe {
@@ -440,29 +437,27 @@ impl Transport {
         before_send: impl FnOnce() -> Result<(), CodexError>,
         on_event: impl FnMut(Message),
     ) -> Result<String, CodexError> {
-        self.turn_asking(prompt, timeout, before_send, on_event, &mut |_, _, _| None)
-    }
-    /// S25: the next turn is the compaction that Rust asked for, so its two `user` records and its boundary are expected (the
-    /// decoder takes them only then, R9). Used up by that turn, also when it fails before it sends
-    #[cfg_attr(not(test), allow(dead_code))] // PR 2 (`chat_compact`) is the one caller; no screen path reaches it before
-    pub(super) fn ask_compaction(&mut self) {
-        self.compaction_asked = true;
+        self.turn_asking(prompt, false, timeout, before_send, on_event, &mut |_, _, _| None)
     }
     pub(super) fn taken(&self) -> bool {
         self.taken
     }
     /// [`Transport::turn_with_hook`] for a folder chat whose writes ask the owner through `ask`. While a card waits, the
     /// turn's own clock stands still (the card has its own timer), and a Stop ends the wait.
+    ///
+    /// S25: `compaction` makes this turn the compaction Rust asks for: it writes [`protocol::COMPACT`] (whatever `prompt` is) and only
+    /// then does the decoder take the compaction's records (R9). The allowance belongs to this one call, so no other turn can use it.
     pub(super) fn turn_asking(
         &mut self,
         prompt: &str,
+        compaction: bool,
         timeout: Duration,
         before_send: impl FnOnce() -> Result<(), CodexError>,
         mut on_event: impl FnMut(Message),
         ask: Asker<'_>,
     ) -> Result<String, CodexError> {
         self.taken = false;
-        let compaction = std::mem::take(&mut self.compaction_asked);
+        let prompt = if compaction { super::protocol::COMPACT } else { prompt };
         if self.closed {
             return Err(CodexError::ContextLost);
         }
@@ -1222,11 +1217,8 @@ int main(int argc, char **argv) {
 
     /// What `turn` told, one text each: the order of a turn's events
     fn events_of(process: &mut Transport, ask: bool, text: &str) -> (Result<String, CodexError>, Vec<String>) {
-        if ask {
-            process.ask_compaction();
-        }
         let mut seen = Vec::new();
-        let result = process.turn(text, Duration::from_secs(3), |event| seen.push(format!("{event:?}")));
+        let result = process.turn_asking(text, ask, Duration::from_secs(3), || Ok(()), |event| seen.push(format!("{event:?}")), &mut |_, _, _| None);
         (result, seen)
     }
 
@@ -1255,14 +1247,13 @@ int main(int argc, char **argv) {
     }
 
     #[test]
-    fn the_ask_is_used_up_by_the_turn_that_follows_even_when_that_turn_sends_nothing() {
+    fn the_compaction_writes_its_own_constant_line_whatever_text_it_is_given() {
         let mut process = fixture("compact");
         events_of(&mut process, false, "first").0.unwrap();
-        process.ask_compaction();
-        let too_long = "x".repeat(crate::codex::MAX_TEXT_BYTES + 1);
-        assert_eq!(process.turn(&too_long, Duration::from_secs(1), |_| {}).unwrap_err(), CodexError::TextTooLong);
-        let (result, _) = events_of(&mut process, false, "/compact");
-        assert_eq!(result.unwrap_err(), CodexError::Unsafe("Claude emitted a tool or hook event"));
+        // the text is not the line: the constant is (the fake answers a compaction only to `/compact`; a prompt of "hello" would be an answer)
+        let (result, seen) = events_of(&mut process, true, "not the line");
+        assert_eq!(result.unwrap(), "");
+        assert_eq!(seen, ["Compacted { pre: Some(2800) }", "Usage(ContextUse { used: 2796, window: Some(1000000) })"]);
     }
 
     #[test]

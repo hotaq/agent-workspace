@@ -90,9 +90,15 @@ for (const width of [1200, 420]) {
     await expect(page.locator(`${pane} .ctx`)).toHaveAttribute("aria-label", "Context 83% used · 215k of 258k tokens");
     await shot(page, "ring-before", width);
     await run(page);
-    await emit(page, "chat://compacted", { chat: "c", turn: 1 });
     const line = page.locator(`${pane} .compacted`);
+    await expect(line).toHaveText("Compacting the context…");
+    const pendingTop = (await line.boundingBox())!.y;
+    await emit(page, "chat://compacted", { chat: "c", turn: 1 });
     await expect(line).toHaveCount(1);
+    await expect(line).toHaveText("Context compacted");
+    // nothing jumps: the divider takes the pending line's place, below the reply and its actions ("…")
+    expect(Math.abs((await line.boundingBox())!.y - pendingTop)).toBeLessThan(1);
+    expect((await page.locator(`${pane} .reply .acts`).last().boundingBox())!.y).toBeLessThan(pendingTop);
     await expect(line).toHaveText("Context compacted");
     expect(await line.textContent()).not.toMatch(/\d/);
     await expect(page.locator(`${pane} .ctx`)).toHaveCount(0); // not the old 83 %, and no guess

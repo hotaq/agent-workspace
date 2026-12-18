@@ -1670,11 +1670,17 @@ const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, 
   const actions = (t.state === "done" || t.state === "stopped") && text !== "";
   const card = t.cards?.[0];
   let body: React.ReactNode;
+  // S25: a divider at the end of a finished turn belongs after the whole turn, after its reply actions, where the pending line is
+  let tail: ReturnType<typeof groups> = [];
   // S10: while a card waits, the card is what waits (the status says Needs you): no waiting line under it
   if (t.state === "waiting" && t.segs.length === 0) body = card ? null : <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>;
   else if (t.state === "unsaved" && t.segs.length === 0) body = <p className="after">{NOT_SAVED}</p>;
   else {
-    const blocks = groups(t.segs);
+    const all = groups(t.segs);
+    let end = all.length;
+    if (t.state === "done" || t.state === "stopped") while (end > 0 && all[end - 1]!.kind === "compact") end--;
+    const blocks = all.slice(0, end);
+    tail = all.slice(end);
     const last = blocks.at(-1);
     body = (
       <>
@@ -1718,6 +1724,7 @@ const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, 
         </div>
         {actions && <ReplyActions text={() => shownText(t.segs)} markdown={text} />}
       </div>
+      {tail.map((b) => <p className="compacted" role="status" key={`c${b.kind === "compact" ? b.key : 0}`}>{T.compacted}</p>)}
     </>
   );
 });

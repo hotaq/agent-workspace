@@ -3080,8 +3080,12 @@ describe("S19 the / command menu (owner decision 2026-12-13, direction A)", () =
     await key(box(), { key: "Enter" });
     expect($(".col > p.compacted")!.textContent).toBe(T.compacting);
     const lines = () => [...host.querySelectorAll("p.compacted")].map((e) => e.textContent);
+    const place = (el: Element | null) => el?.previousElementSibling?.matches(".reply") && el.previousElementSibling.querySelector(".acts") !== null;
+    expect(place($(".col > p.compacted"))).toBe(true); // the pending line sits after the whole reply, its actions included
     await tauri.emit(COMPACTED, { chat: "c", turn: 1 });
     expect(lines()).toEqual([T.compacted]); // the divider took the pending line's place
+    expect($(".reply p.compacted")).toBeNull(); // not inside the reply, above its actions
+    expect(place($(".col > p.compacted"))).toBe(true); // the same place as the pending line: nothing jumps
     expect(lines()[0]).not.toMatch(/\d/);
     expect($(".ctx")).toBeNull(); // the old number is gone until the new one comes
     await tauri.emit(CONTEXT, { chat: "c", turn: 1, used: 20_000, window: 258_000 });

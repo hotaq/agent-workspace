@@ -311,7 +311,8 @@ pub async fn chat_compact<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Ch
     work(move || {
         if entry.engine == EngineId::Claude {
             let compacted = || drop(app.emit(COMPACTED, CompactedPayload { chat: chat.clone(), turn }));
-            return chats.compact_claude(&chat, &entry, since, compacted);
+            let context = |c: ContextUse| drop(app.emit(CONTEXT, ContextPayload { chat: chat.clone(), turn, used: c.used, window: c.window }));
+            return chats.compact_claude(&chat, &entry, since, compacted, context);
         }
         chats
             .compact(

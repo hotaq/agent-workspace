@@ -3483,7 +3483,7 @@ fn compact_setup(tag: &str, mode: &'static str) -> (PathBuf, DirCleanup, Arc<Spa
 fn compact_sync(chats: &Arc<Chats>, chat: &str) -> (Result<(), ErrorPayload>, usize) {
     let entry = chats.entry(chat).unwrap();
     let mut seen = 0;
-    let result = chats.compact_claude(chat, &entry, chats.epoch(), || seen += 1);
+    let result = chats.compact_claude(chat, &entry, chats.epoch(), || seen += 1, |_| {});
     (result, seen)
 }
 
@@ -3497,6 +3497,32 @@ fn a_compaction_tells_the_screen_once_and_the_chat_answers_after_it() {
     assert_eq!(log.count(), 1, "the compaction ran in the process the chat had");
     assert_eq!(send_claude_sync(&chats, &chat, "second").unwrap().text, "new:second");
     chats.close();
+}
+
+/// S25: the ring comes back after a compaction: the use asked for after the compaction's `result` reaches `on_context`, once
+#[test]
+fn a_compaction_gives_the_screen_the_new_use_once_and_a_bad_answer_gives_none() {
+    let good = r#"{"totalTokens":900,"maxTokens":1000000,"rawMaxTokens":1000000,"autoCompactThreshold":967000}"#;
+    for (tag, ctx, want) in [
+        ("compact-ring", good, vec![crate::codex::ContextUse { used: 900, window: Some(1_000_000) }]),
+        // an error answer: no ring, and the compaction is still a compaction
+        ("compact-ring-err", "error", vec![]),
+    ] {
+        let data = new_data_dir(tag);
+        let _clean = DirCleanup(data.clone());
+        let log = Arc::new(SpawnLog::default());
+        *log.compact.lock().unwrap() = Some("compact");
+        *log.ctx.lock().unwrap() = Some(ctx.to_owned());
+        let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+        let chat = chats.new_claude_chat(chats.epoch(), Some("claude-sonnet-5-5")).unwrap().chat;
+        assert_eq!(send_claude_sync(&chats, &chat, "first").unwrap().text, "new:first");
+        let entry = chats.entry(&chat).unwrap();
+        let (mut told, mut seen) = (0, Vec::new());
+        let result = chats.compact_claude(&chat, &entry, chats.epoch(), || told += 1, |c| seen.push(c));
+        assert_eq!(result, Ok(()), "{tag}");
+        assert_eq!((told, seen), (1, want), "{tag}");
+        chats.close();
+    }
 }
 
 #[test]
@@ -3620,7 +3646,7 @@ fn a_folder_chat_is_not_compacted() {
     let t = FolderSetup::new("compact-folder", serde_json::json!([]));
     let made = t.new_chat().unwrap();
     let entry = t.chats.entry(&made.chat).unwrap();
-    let err = t.chats.compact_claude(&made.chat, &entry, t.chats.epoch(), || panic!("no divider")).unwrap_err();
+    let err = t.chats.compact_claude(&made.chat, &entry, t.chats.epoch(), || panic!("no divider"), |_| panic!("no ring")).unwrap_err();
     assert_eq!(err.kind, "unsupported");
     assert_eq!(t.spawns.load(Ordering::SeqCst), 1, "only the chat's own start");
     t.chats.close();

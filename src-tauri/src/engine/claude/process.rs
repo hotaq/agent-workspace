@@ -1253,7 +1253,7 @@ int main(int argc, char **argv) {
         // the text is not the line: the constant is (the fake answers a compaction only to `/compact`; a prompt of "hello" would be an answer)
         let (result, seen) = events_of(&mut process, true, "not the line");
         assert_eq!(result.unwrap(), "");
-        assert_eq!(seen, ["Compacted { pre: Some(2800) }"]);
+        assert_eq!(seen, ["Compacted { pre: Some(2800) }", "Usage(ContextUse { used: 2796, window: Some(1000000) })"]);
     }
 
     #[test]

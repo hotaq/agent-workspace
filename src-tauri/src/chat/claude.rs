@@ -927,7 +927,7 @@ impl Chats {
     /// [`claude::ClaudeSession::compact_with_hooks`], never the screen's text. `Busy` while a turn runs; a folder chat is `Unsupported`
     /// (R7: `--disable-slash-commands`, not probed); a chat the CLI has no message of is `compact_empty` and nothing starts. A failed
     /// compaction closes the CLI process and says so; the chat's next turn starts it again from its saved session.
-    pub(super) fn compact_claude(&self, chat: &str, entry: &Entry, since: u64, mut on_compacted: impl FnMut()) -> Result<(), ErrorPayload> {
+    pub(super) fn compact_claude(&self, chat: &str, entry: &Entry, since: u64, mut on_compacted: impl FnMut(), mut on_context: impl FnMut(ContextUse)) -> Result<(), ErrorPayload> {
         let session = entry.claude.as_ref().ok_or(CodexError::ContextLost).map_err(|e| ErrorPayload::from(&e).in_chat(chat))?;
         if session.folder().is_some() {
             return Err(ErrorPayload::from(&CodexError::Unsupported).in_chat(chat));
@@ -942,9 +942,14 @@ impl Chats {
             |resume| self.claude_before_spawn(chat, session, since, resume),
             || if self.epoch() == since { Ok(()) } else { Err(CodexError::Closed) },
             &mut |event| {
-                if matches!(event, Event::Compacted { .. }) {
-                    boundary.set(true);
-                    on_compacted();
+                match event {
+                    Event::Compacted { .. } => {
+                        boundary.set(true);
+                        on_compacted();
+                    }
+                    // the ring after a compaction: the use after the summary, asked for like any turn's (S25 PR 1b)
+                    Event::Usage(c) if c.window.is_some() => on_context(c),
+                    _ => {}
                 }
             },
         );

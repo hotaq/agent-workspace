@@ -92,12 +92,18 @@ for (const width of [1200, 420]) {
     await run(page);
     const line = page.locator(`${pane} .compacted`);
     await expect(line).toHaveText("Compacting the context…");
-    const pendingTop = (await line.boundingBox())!.y;
+    const spin = page.locator(`${pane} .compacted .spin-s`);
+    await expect(spin).toHaveCount(1);
+    await expect(spin).toHaveAttribute("aria-hidden", "true");
+    const pendingBox = (await line.boundingBox())!;
+    const pendingTop = pendingBox.y;
     await emit(page, "chat://compacted", { chat: "c", turn: 1 });
     await expect(line).toHaveCount(1);
     await expect(line).toHaveText("Context compacted");
     // nothing jumps: the divider takes the pending line's place, below the reply and its actions ("…")
     expect(Math.abs((await line.boundingBox())!.y - pendingTop)).toBeLessThan(1);
+    expect(Math.abs((await line.boundingBox())!.height - pendingBox.height)).toBeLessThan(1); // the spinner does not make the line taller
+    await expect(spin).toHaveCount(0); // gone once the divider is there
     expect((await page.locator(`${pane} .reply .acts`).last().boundingBox())!.y).toBeLessThan(pendingTop);
     await expect(line).toHaveText("Context compacted");
     expect(await line.textContent()).not.toMatch(/\d/);
@@ -201,5 +207,25 @@ for (const width of [1200, 420]) {
     await expect(hint(page)).toHaveText("/compact isn’t available in folder chats yet. Nothing was sent.");
     expect(await calls(page, "chat_compact")).toBe(0);
     await shot(page, "folder-notice", width);
+  });
+
+  test(`${width} px: Claude: reduced motion: the pending spinner is a still mark, not a gap, and the line does not shift`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await open(page, width);
+    await run(page);
+    const line = page.locator(`${pane} .compacted`);
+    const spin = page.locator(`${pane} .compacted .spin-s`);
+    await expect(spin).toHaveCount(1);
+    expect(await spin.evaluate((e) => getComputedStyle(e).animationName)).toBe("none"); // it does not turn
+    const m = (await spin.boundingBox())!;
+    expect(m.width).toBeGreaterThan(8); // still drawn
+    expect(await spin.evaluate((e) => getComputedStyle(e).borderTopWidth)).not.toBe("0px");
+    const before = (await line.boundingBox())!;
+    await shot(page, "pending-reduced-motion", width);
+    await emit(page, "chat://compacted", { chat: "c", turn: 1 });
+    await expect(line).toHaveText("Context compacted");
+    const after = (await line.boundingBox())!;
+    expect(Math.abs(after.y - before.y)).toBeLessThan(1);
+    expect(Math.abs(after.height - before.height)).toBeLessThan(1);
   });
 }

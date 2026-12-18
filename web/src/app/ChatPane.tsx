@@ -1543,7 +1543,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             {claudeStartError === "full" && <ClosedCard why="full" />}
             {claudeStartError === "failed" && <p role="alert">{T.claude.startFailed}</p>}
             {backError !== null && <p role="alert">{backError}</p>}
-            {compactState === "running" && <p className="compacted" role="status">{T.compacting}</p>}
+            {compactState === "running" && <p className="compacted" role="status"><span className="spin-s" aria-hidden="true" />{T.compacting}</p>}
             {!signIn && claude && (opening === undefined || phase === "ready") && <ClaudeEmpty folder={folder === null ? null : baseName(folder)} />}
             {!signIn && !claude && (phase === "ready" || working) && (
               <>
@@ -1566,7 +1566,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
               </Fragment>
             ))}
             {pending === null && turns.length > 0 && engineOf(turns.at(-1)!) !== (claude ? "claude" : "codex") && <EngineDivider engine={claude ? "claude" : "codex"} load={loadHandoff} />}
-            {compactState === "running" && <p className="compacted" role="status">{T.compacting}</p>}
+            {compactState === "running" && <p className="compacted" role="status"><span className="spin-s" aria-hidden="true" />{T.compacting}</p>}
             {switchError !== null && <p role="alert">{switchError}</p>}
             {phase === "starting" && turns.length > 0 && <p className="after starting">{restartingText(now - startedAt)}</p>}
             {startError}

@@ -57,6 +57,9 @@ for (const width of [1200, 420]) {
     await page.getByRole("button", { name: "Edit demo-notes" }).click();
     await settle(page, "mcp_server_edit_info", true, [{ name: "DEMO_API_KEY", set: true }]);
     await expect(page.locator(".set .v")).toHaveText(["set", "set"]);
+    // wait for the focus to move into the form before Esc, as the add form does: the clicked Edit button is gone and the focus is on
+    // the page body until the app's effect runs; an Esc in that gap goes nowhere, the form stays open and its row has no Edit button
+    await expect(page.locator(".srv-form input").first()).toBeFocused();
     expect(await fits(page)).toBe(true);
     await shot(page, "edit", width);
     await page.keyboard.press("Escape");

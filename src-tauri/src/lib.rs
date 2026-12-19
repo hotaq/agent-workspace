@@ -116,7 +116,7 @@ pub fn app<R: Runtime>(builder: tauri::Builder<R>, codex: &str) -> tauri::Builde
         let notes = std::sync::Arc::new(notes::Notes::in_background(&data));
         let mut chats = chat::Chats::with_workspace(&codex, folder, workspace).with_memory(memory::Memory::at(&data)).with_claude_home(memory::claude_home());
         // S26: a notes file that a crash left behind is removed now (no Claude process is running yet)
-        memory::prompt_file::sweep(&data.join("accounts").join("default"));
+        memory::prompt_file::sweep(&data.join("accounts").join(chat::CLAUDE_ACCOUNT));
         if let Some(source) = notes.source() {
             chats = chats.with_notes(source);
         }

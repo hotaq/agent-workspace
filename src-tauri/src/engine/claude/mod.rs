@@ -350,7 +350,8 @@ pub(crate) struct ClaudeSession {
     /// A read-only folder chat's real folder; none in a text chat
     folder: Option<PathBuf>,
     /// S26: the owner's notes this chat was told at its start, written fresh to a private file at every process start
-    /// (the first one and one after the process was put to sleep). A chat opened from the saved list has none
+    /// (the first one and one after the process was put to sleep). A chat opened from the saved list gets the notes as
+    /// they are when it is opened; the CLI keeps the first text it was given on a resume, so this matters again after `/compact`
     instructions: Option<String>,
     /// S21: this chat can run shell commands (the server `thoth`). Off for every chat until a later PR turns it on; it is
     /// read when the process starts, so a change applies to the next process
@@ -435,6 +436,11 @@ impl ClaudeSession {
         }
         *self.effort.lock().unwrap() = Some(level.to_owned());
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn instructions(&self) -> Option<&str> {
+        self.instructions.as_deref()
     }
 
     /// The real folder of a folder chat

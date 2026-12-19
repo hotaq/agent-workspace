@@ -1063,6 +1063,66 @@ fn s26_the_notes_go_in_one_private_file_that_goes_with_the_process() {
     }
 }
 
+/// S26 (Tester M13): a read-only folder chat gets the notes file by the same rules as a text chat
+#[cfg(target_os = "macos")]
+#[test]
+fn s26_a_folder_chat_gets_the_notes_in_the_same_private_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TestDir::new();
+    let work = TestDir::new(); // the folder is not in the app's data
+    let folder = fs::canonicalize(&work.0).unwrap().join("proj");
+    fs::create_dir_all(&folder).unwrap();
+    let fake = fake_binary(
+        &dir,
+        r#"
+        const char *cfg = getenv("CLAUDE_CONFIG_DIR");
+        char p[4096];
+        snprintf(p, sizeof(p), "%s/argv", cfg);
+        FILE *a = fopen(p, "w");
+        if (!a) return 3;
+        const char *file = 0;
+        for (int i = 1; i < argc; i++) {
+            fprintf(a, "%s\n", argv[i]);
+            if (!strcmp(argv[i], "--append-system-prompt-file") && i + 1 < argc) file = argv[i + 1];
+        }
+        fclose(a);
+        if (!file) return 0;
+        FILE *in = fopen(file, "r");
+        if (!in) return 5;
+        snprintf(p, sizeof(p), "%s/seen", cfg);
+        FILE *out = fopen(p, "w");
+        if (!out) return 6;
+        int c;
+        while ((c = fgetc(in)) != EOF) fputc(c, out);
+        fclose(in);
+        fclose(out);
+        return 0;
+        "#,
+    );
+    let expected = sha(&fake);
+    install_bytes(&dir.0, &fake, &expected).unwrap();
+    let id = "01234567-89ab-cdef-0123-456789abcdef";
+    let account = dir.0.join("accounts/first");
+    let text = "# Saved user notes (Thoth Memory)\n- only this folder HERON";
+
+    let mut rt = spawn_test_folder_with(&dir.0, "first", "claude-haiku-5-5", id, false, &folder, &expected, Some(text)).unwrap();
+    assert!(rt.take_child().unwrap().wait().unwrap().success(), "the folder chat's own CLI reads the file");
+    let argv = std::fs::read_to_string(account.join("argv")).unwrap();
+    let at = argv.lines().position(|a| a == "--append-system-prompt-file").expect("the flag");
+    let file = PathBuf::from(argv.lines().nth(at + 1).unwrap());
+    assert!(!argv.contains("HERON"), "the notes are never on the command line");
+    assert_eq!(std::fs::read_to_string(account.join("seen")).unwrap(), text, "the process read the file whole");
+    assert_eq!(std::fs::canonicalize(file.parent().unwrap()).unwrap(), std::fs::canonicalize(&account).unwrap().join("memory-prompt"));
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    drop(rt);
+    assert!(!file.exists(), "the file goes with its process");
+
+    // nothing to tell: no flag
+    let mut rt = spawn_test_folder_with(&dir.0, "first", "claude-haiku-5-5", id, false, &folder, &expected, None).unwrap();
+    assert!(rt.take_child().unwrap().wait().unwrap().success());
+    assert!(!std::fs::read_to_string(account.join("argv")).unwrap().contains("--append-system-prompt-file"));
+}
+
 /// S17 PR 4: a fake Claude that writes down what it was given: its arguments, its environment names, its folder
 #[cfg(target_os = "macos")]
 fn spawn_folder_dump(dir: &TestDir, folder: &std::path::Path, account: &str) -> (Vec<String>, Vec<String>, String, i32) {

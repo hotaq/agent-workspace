@@ -912,6 +912,7 @@ mod tests {
         let settings = args.iter().position(|arg| arg == "--settings").unwrap();
         let settings: Value = serde_json::from_str(&args[settings + 1]).unwrap();
         assert_eq!(settings["autoMemoryEnabled"], false);
+        assert!(settings.get("autoMemoryDirectory").is_none(), "S26 Q5: no folder for the CLI's own memory");
         assert_eq!(settings["cleanupPeriodDays"], 36500);
         assert_eq!(settings["disableClaudeAiConnectors"], true);
         assert_eq!(settings["syncClaudeAiPlugins"], false);
@@ -1171,6 +1172,7 @@ mod tests {
         }
         assert_eq!(settings["disableClaudeAiConnectors"], true);
         assert_eq!(settings["autoMemoryEnabled"], false);
+        assert!(settings.get("autoMemoryDirectory").is_none());
         for bad in ["/a(b", "/a*b", "/a]b", "/a{b", "/a\\b", "/a\nb", "relative", ""] {
             assert!(folder_settings(&[PathBuf::from(bad)]).is_err(), "{bad:?}");
         }

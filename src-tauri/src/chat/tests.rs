@@ -1655,6 +1655,32 @@ fn saved_notes_reach_new_chats_after_the_apps_rules_and_the_preview_is_what_code
     assert!(hub.start_instructions().last().unwrap().as_str().unwrap().ends_with("- Answer in English."));
 }
 
+/// S26 (Tester M15): the preview of a Claude chat is what a Claude chat is told; no engine keeps the Codex text
+#[test]
+fn memory_preview_for_claude_is_the_notes_then_the_owners_file_and_no_engine_stays_the_codex_text() {
+    use std::os::unix::fs::PermissionsExt;
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::build(|data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let home = data.join("fake-home/.claude");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(home.join("CLAUDE.md"), "Call me Boss CONDOR.").unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_memory(Memory::at(data)).with_claude_home(Some(home)))
+    });
+    t.call("memory_add", json!({ "text": "Answer in Thai." })).unwrap();
+    let header = crate::memory::HEADER;
+    let claude = t.call("memory_preview", json!({ "engine": "claude" })).unwrap();
+    assert_eq!(claude["text"], json!(format!("{header}\n\n## All chats\n- Answer in Thai.\n\n{}\n\nCall me Boss CONDOR.", crate::memory::CLAUDE_FILE_HEADING)));
+    assert_eq!(claude["preamble"], json!(""), "Claude is told no Codex rules");
+    assert_eq!(claude["claudeFileSent"], json!(true));
+    // no engine (and Codex): the text Codex gets, with no owner file of Claude's in it
+    let codex = t.call("memory_preview", json!({})).unwrap();
+    assert!(!codex["text"].as_str().unwrap().contains("CONDOR") && !codex["preamble"].as_str().unwrap().is_empty());
+    assert_eq!(codex["claudeFileSent"], json!(true), "the file is reported either way, for the screen");
+}
+
 #[test]
 fn memory_commands_check_in_rust_and_never_echo_a_secret() {
     let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));

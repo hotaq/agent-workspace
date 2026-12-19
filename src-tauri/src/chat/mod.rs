@@ -380,6 +380,11 @@ impl Chats {
         (!text.is_empty()).then_some(text)
     }
 
+    /// The folder the owner's own Claude files are read from (the preview reads the same place the chats do)
+    pub(crate) fn claude_home(&self) -> Option<PathBuf> {
+        self.claude_home.clone()
+    }
+
     /// The saved notes a new chat is told: all chats, plus `folder`'s in a folder chat (empty without a store)
     fn notes(&self, folder: Option<&Path>) -> String {
         self.memory.as_ref().map(|m| m.section_for(folder)).unwrap_or_default()

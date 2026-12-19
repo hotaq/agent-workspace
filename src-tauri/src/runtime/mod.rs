@@ -1099,6 +1099,21 @@ pub(crate) fn spawn_test_folder(
     folder: &Path,
     expected: &str,
 ) -> io::Result<TextProcess> {
+    spawn_test_folder_with(data, account, model, session, resume, folder, expected, None)
+}
+
+/// [`spawn_test_folder`] with the owner's notes (S26)
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn spawn_test_folder_with(
+    data: &Path,
+    account: &str,
+    model: &str,
+    session: &str,
+    resume: bool,
+    folder: &Path,
+    expected: &str,
+    instructions: Option<&str>,
+) -> io::Result<TextProcess> {
     spawn_text_with_cache(
         data,
         account,
@@ -1107,7 +1122,7 @@ pub(crate) fn spawn_test_folder(
         resume,
         Some(folder),
         None,
-        None,
+        instructions,
         expected,
         Some(&VERIFIED),
         expected == BINARY_SHA,

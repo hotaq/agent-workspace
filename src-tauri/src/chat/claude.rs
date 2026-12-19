@@ -2,7 +2,8 @@ use super::*;
 use crate::engine::claude::{self, ClaudeEngine, protocol, storage};
 use crate::runtime::LoginControl;
 
-const ACCOUNT: &str = "default";
+pub const CLAUDE_ACCOUNT: &str = "default";
+const ACCOUNT: &str = CLAUDE_ACCOUNT;
 /// How long a cached Claude CLI status probe stays valid for `new_claude_chat` / `switch_to_claude` without a 2nd `auth status`.
 pub(super) const STATUS_TTL: Duration = Duration::from_secs(20);
 

@@ -854,6 +854,7 @@ pub struct Preview {
 #[tauri::command]
 pub async fn memory_preview(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, engine: Option<String>) -> Result<Preview, ErrorPayload> {
     let claude = engine.as_deref() == Some("claude");
+    let claude_dir = state.claude_home();
     on_store(state.inner().clone(), folder, move |m, scope| {
         let folder = match scope {
             Scope::All => None,
@@ -861,7 +862,7 @@ pub async fn memory_preview(state: tauri::State<'_, Arc<Chats>>, folder: Option<
         };
         let notes = m.section_for(folder);
         let codex_file = codex_home().and_then(|h| codex_file(&h));
-        let claude_file = claude_home().and_then(|h| claude_file(&h));
+        let claude_file = claude_dir.as_deref().and_then(claude_file);
         let claude_file_sent = claude_file.as_ref().is_some_and(|f| file_for_claude(f).is_some());
         let (text, preamble) = if claude {
             (claude_text(&notes, claude_file.as_ref()), String::new())

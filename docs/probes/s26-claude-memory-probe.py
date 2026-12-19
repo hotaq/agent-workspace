@@ -77,7 +77,9 @@ def profile_for(work, config, fake_home, real_home):
                        + [f'(literal {sbpl(p)})' for p in dict.fromkeys((real_cfg + '.json', os.path.realpath(real_cfg + '.json')))])
     deny = ' '.join(f'(subpath {sbpl(p)})' for p in dict.fromkeys((fake_home, os.path.realpath(fake_home), real_home, os.path.realpath(real_home))))
     allow = ' '.join(f'(subpath {sbpl(p)})' for p in dict.fromkeys((work, os.path.realpath(work), config, os.path.realpath(config))))
-    return f'(version 1) (allow default) (deny file-read* {no_read}) (deny file-write* {deny}) (allow file-write* {allow})'
+    # Security L7: the real `security` can never run, so even a CLI that called it by full path could not touch the Keychain
+    return (f'(version 1) (allow default) (deny file-read* {no_read}) (deny file-write* {deny}) (allow file-write* {allow})'
+            ' (deny process-exec (literal "/usr/bin/security"))')
 
 
 # the app's own credential helper (runtime/mod.rs CredentialHelper::SCRIPT): a `security` that finds nothing and fails every

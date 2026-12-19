@@ -138,6 +138,8 @@ pub struct Chats {
     memory: Option<Arc<Memory>>,
     /// S26: the owner's `~/.claude`, whose `CLAUDE.md` a new Claude chat is told with the notes (Q4); `None` reads nothing (tests)
     claude_home: Option<PathBuf>,
+    /// S26: the owner's Codex folder, whose `AGENTS.md` the Memory screen shows (nothing is sent from it); `None` reads nothing (tests)
+    codex_home: Option<PathBuf>,
     /// S14: the models of the latest `model/list` that answered; `None` before it answered and after one failed, and
     /// then nothing that was not in a list is sent. Kept in memory only.
     models: Mutex<Option<Arc<Vec<ModelInfo>>>>,
@@ -308,6 +310,7 @@ impl Chats {
             card_timeout: CARD_TIMEOUT,
             memory: None,
             claude_home: None,
+            codex_home: None,
             models: Mutex::new(None),
             last_pick: Mutex::new(None),
             last_claude_effort: Mutex::new(None),
@@ -377,6 +380,12 @@ impl Chats {
         self
     }
 
+    /// [`Chats`] whose Memory screen shows the owner's Codex file found in `home` (S26 L8); like `claude_home`, a test names its own folder
+    pub fn with_codex_home(mut self, home: Option<PathBuf>) -> Self {
+        self.codex_home = home;
+        self
+    }
+
     /// What a new Claude chat is told, in one string for one private file: the suggestion line, the saved notes (all chats, plus `folder`'s in a
     /// folder chat) and the owner's `CLAUDE.md` when it can be sent ([`crate::memory::claude_text`]). `None` when there is
     /// nothing, so no file is made and no flag is passed
@@ -391,6 +400,11 @@ impl Chats {
     /// The folder the owner's own Claude files are read from (the preview reads the same place the chats do)
     pub(crate) fn claude_home(&self) -> Option<PathBuf> {
         self.claude_home.clone()
+    }
+
+    /// The folder the owner's Codex file is shown from (the preview)
+    pub(crate) fn codex_home(&self) -> Option<PathBuf> {
+        self.codex_home.clone()
     }
 
     /// The saved notes a new chat is told: all chats, plus `folder`'s in a folder chat (empty without a store)

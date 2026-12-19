@@ -913,14 +913,14 @@ pub struct Preview {
 
 #[tauri::command]
 pub async fn memory_preview(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>) -> Result<Preview, ErrorPayload> {
-    let claude_dir = state.claude_home();
+    let (claude_dir, codex_dir) = (state.claude_home(), state.codex_home());
     on_store(state.inner().clone(), folder, move |m, scope| {
         let folder = match scope {
             Scope::All => None,
             Scope::Folder(real) => Some(real.as_path()),
         };
         let notes = m.section_for(folder);
-        let codex_file = codex_view(codex_home().and_then(|h| codex_file(&h)).as_ref());
+        let codex_file = codex_view(codex_dir.as_deref().and_then(codex_file).as_ref());
         let claude_file = claude_view(claude_dir.as_deref().and_then(claude_file).as_ref());
         Ok(Preview { notes, codex_file, claude_file })
     })

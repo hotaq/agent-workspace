@@ -32,15 +32,15 @@ This retro covers eight merged PRs, all merged on 2026-12-19 (UTC):
 - **The P2 probe (resume with changed notes) kept the session's first snapshot.** This matches Q6: edits reach new chats only.
 - **Probe run 1 returned empty answers, for an unknown reason.** #261 added a masked error print (three Security rounds: L4/L5, then L6, then PASS). The next call showed `401 OAuth token revoked` on the app's account, and the owner signed in again.
   - We then found that the probe ran the real `security` binary.
-  - #262 put the app's stub on PATH and denied running `/usr/bin/security` (L7). Security confirmed that nothing touched the owner's own login.
+  - #262 put the app's stub on PATH and denied running `/usr/bin/security` (L7). Security found nothing in the code that would read, change or delete the owner's own login (code reading only; Keychain was not opened, and the shared device-keys item was not fully ruled out).
   - The cause of the revocation is not proven.
 
 ## What went well
 - **The owner chose the screen from two mock directions in one round** (A: both files at once; B: an engine switch). Then the owner approved the real-app shots with one copy fix ("…come first. They aren’t repeated here.").
-- **Security found and closed real leaks before they shipped:**
-  - #266 round 1: a secret-looking `CLAUDE.md` sent its text to the web view even though the UI hid it. Fixed: text only when the state is `sent`.
-  - #266 round 3, L9: a set-but-wrong `THOTH_DEV_CLAUDE_HOME` silently fell back to the owner's real `~/.claude`. Fixed: if the variable is set, there is never a fallback. This was caught before any shot was posted.
-  - I36: `cargo check --release` showed the debug hook string 0 times in the release library and 2 times in the debug control.
+- **Reviews found and closed real leaks before they shipped:**
+  - #266 round 1: UX/UI flagged it, and Security confirmed that PR 3 closed an older path (since #263) where the text of a `CLAUDE.md` that is not sent (e.g. secret-looking) went to the web view even though the UI didn't show it. Now: text only when the state is `sent`.
+  - #266 round 3, L9: a set-but-wrong `THOTH_DEV_CLAUDE_HOME` silently fell back to the owner's real `~/.claude`. Fixed: if the variable is set, there is never a fallback. UX/UI's real-app shots were taken only after the fix (at `54c1f810`).
+  - I36 (Security asked for a release check): Dev's `cargo check --release` showed the debug hook string 0 times in the release library and 2 times in the debug control.
 - **The real run proved what mocks could not:**
   - A new Claude chat in a folder answered `HERON-7` from a Memory note (M13).
   - The real card showed "Remember this for s26-prc?", the full note and "in s26-prc only". It was dismissed, so nothing was saved.

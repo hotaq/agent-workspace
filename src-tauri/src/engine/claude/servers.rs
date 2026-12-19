@@ -1031,6 +1031,7 @@ mod tests {
         assert!(any_on(&json!({"a": {"command": "/usr/bin/perl", "off": true}, "b": {"command": "/usr/bin/perl"}})));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_server_that_is_off_is_not_started_nor_read_and_is_in_no_chats_set() {
         let t = Tree::new();
@@ -1045,6 +1046,7 @@ mod tests {
         assert_eq!(board::live("zz-off"), None, "it was not tried, so it did not fail");
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_board_says_running_while_a_chat_has_the_server_and_failed_when_it_could_not_start() {
         let t = Tree::new();

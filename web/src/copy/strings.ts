@@ -428,7 +428,7 @@ export const T = {
     full: (scope: string) => `Memory for ${scope} is full (8,192 bytes). Shorten or delete a note on the Memory page, then try again.`,
     storeFull: "All memory on this Mac is full (4 MiB). Delete notes you don’t need on the Memory page, then try again.",
     allChats: "all chats",
-    secret: "This looks like a key or token, so it wasn’t saved. Keep secrets out of memory: Codex would read it in every chat.",
+    secret: "This looks like a key or token, so it wasn’t saved. Keep secrets out of memory: Codex and Claude would read it in every new chat.",
     failed: (reason: string) => `Couldn’t save the note: ${reason}`,
     reason: {
       memory_unsafe: "the app couldn’t write its memory file",

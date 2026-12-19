@@ -592,7 +592,15 @@ pre.diff .d-at { color: var(--ink-2); }
 .chats-bottom:has(.notes-entry) .new-row .keys { display: none; }
 .mem header .memory-close { order: 3; margin-left: auto; }
 .mem .count[data-over] { color: var(--ink); }
-.mem-new-only, .mem-file-warning { margin: var(--s1) 0 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.mem-new-only { margin: var(--s1) 0 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+/* S26 PR 3 (owner chose direction A): each owner file is a path, one status line, then its text or nothing. A file that
+   isn't sent is ink with ⊘; the red error colour stays for failures (S26-pr3-shots/README.md) */
+.mem .mem-file { margin-top: var(--s4); }
+.mem .mem-file h3 code { font: inherit; color: var(--ink); padding: 0; background: none; }
+.mem .mem-file-line { display: flex; align-items: flex-start; gap: var(--s1); margin: 0 0 var(--s2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.mem .mem-file-line.warn { color: var(--ink); }
+.mem .mem-file-line .ico { margin-top: 1px; }
+.mem .mem-file-line.hint { margin: var(--s1) 0 0; }
 
 /* S18 notes (UX/UI, docs/design/S18-sidebar-memory/spec.md §3; the owner saw notes-new-1200, notes-access-1200). Tokens only.
    The list (264 px) beside the open note; a narrow window shows one of them (data-show). Icon buttons are .icon: 32 px. */

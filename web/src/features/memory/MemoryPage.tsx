@@ -30,13 +30,13 @@ type Change =
   | { kind: "save"; edit: Edit; showRing: boolean }
   | { kind: "delete" | "restore"; note: NoteRow; showRing: boolean };
 type Failure = { kind: string; change: Change };
-type CodexFile = {
-  name: "AGENTS.md" | "AGENTS.override.md";
+type OwnerFile = {
+  name: "AGENTS.md" | "AGENTS.override.md" | "CLAUDE.md";
   text: string | null;
   cut: boolean;
   problem: "link" | "permissions" | "unreadable" | null;
 };
-type Preview = { notes: string; codexFile: CodexFile | null };
+type Preview = { notes: string; codexFile: OwnerFile | null; claudeFile: OwnerFile | null; claudeFileSent: boolean };
 
 const encoder = new TextEncoder();
 const bytes = (text: string) => encoder.encode(text).length;
@@ -44,8 +44,18 @@ const fmt = new Intl.NumberFormat("en");
 const oneLine = (text: string) => text.replace(/[\r\n\t]/g, " ");
 const noteChars = 500;
 const full = "full: shorten or delete a note to add one";
-const secret = "This looks like a key or token, so it wasn’t saved. Keep secrets out of memory: Codex would read it in every chat.";
+const secret = "This looks like a key or token, so it wasn’t saved. Keep secrets out of memory: Codex and Claude would read it in every new chat.";
 const problems = { link: "symbolic link", permissions: "permissions", unreadable: "unreadable" } as const;
+/** S26 PR 3 (owner chose direction A): why the app doesn't send the owner's CLAUDE.md. The app reads it, so a failed check sends nothing. */
+const claudeNotSent = {
+  link: "it’s a symbolic link. Put the file itself here to send it.",
+  permissions: "its permissions let other users change it.",
+  unreadable: "Thoth couldn’t read it.",
+  tooLong: "it’s longer than 32 KiB. Shorten it to send it.",
+  secret: "it looks like it holds a key or password. Remove that to send the file.",
+} as const;
+const hasAtLine = (text: string) => /^\s*@/m.test(text);
+const NotSent = ({ why }: { why: string }) => <p className="mem-file-line warn"><Glyph name="no" /><span>Not sent: {why}</span></p>;
 
 const EditIcon = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3.5 14.5l.8-3.2 7.9-7.9 2.4 2.4-7.9 7.9-3.2.8z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /></svg>;
 const CloseIcon = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
@@ -62,17 +72,35 @@ function ReadOnlyPreview({ api, folder }: { api: Api; folder: string | null }) {
   }, [api, folder]);
   if (preview === null) return <p role="status">Loading preview…</p>;
   if (preview === "failed") return <p className="mem-err" role="alert">Couldn’t load the preview. Close and reopen it to try again.</p>;
-  const file = preview.codexFile;
+  const codex = preview.codexFile;
+  const claude = preview.claudeFile;
+  // Not sent: never show its text then (a secret's text and line stay hidden too). `text: ""` is an empty file, `null` none.
+  const claudeEmpty = !!claude && !preview.claudeFileSent && !claude.problem && !claude.cut && claude.text?.trim() === "";
+  const claudeWhy = !claude || preview.claudeFileSent || claudeEmpty ? null
+    : claude.problem ? claudeNotSent[claude.problem] : claude.cut ? claudeNotSent.tooLong : claudeNotSent.secret;
   return <>
-    <h3>Sent by the app (the same text Codex gets)</h3>
+    <h3>Sent by the app to Codex and Claude</h3>
     <pre>
       {folder ? "[The UTC time line and the app’s folder rules (S10) come first: not repeated here.]" : "[The UTC time line comes first: not repeated here.]"}
       {preview.notes && `\n\n${preview.notes}`}
     </pre>
-    {file && (file.problem
-      ? <p className="mem-file-warning">Your Codex file can’t be shown here ({problems[file.problem]}). Codex may still read it.</p>
-      : <><h3>Also sent: your Codex file ~/.codex/{file.name} (read-only here)</h3>
-        <pre>{file.text}{file.cut && <>{"\n"}<span>… (cut at 32 KiB)</span></>}</pre></>)}
+    {codex && <div className="mem-file">
+      <h3>Your Codex file <code>~/.codex/{codex.name}</code> · read-only here</h3>
+      {codex.problem
+        ? <p className="mem-file-line">Can’t be shown here ({problems[codex.problem]}). Codex may still read it.</p>
+        : <><p className="mem-file-line">Codex reads it itself at the start of every new chat.</p>
+          <pre>{codex.text}{codex.cut && <>{"\n"}<span>… (cut at 32 KiB)</span></>}</pre></>}
+    </div>}
+    <div className="mem-file">
+      <h3>Your Claude file <code>~/.claude/CLAUDE.md</code> · read-only here</h3>
+      {!claude || claudeEmpty
+        ? <p className="mem-file-line">{claude ? "The file is empty" : "There’s no file here"}, so nothing from it is sent.</p>
+        : claudeWhy
+          ? <NotSent why={claudeWhy} />
+          : <><p className="mem-file-line">Sent to Claude in every new chat.</p>
+            <pre>{claude.text}</pre>
+            {hasAtLine(claude.text ?? "") && <p className="mem-file-line hint">Lines starting with @ are sent as plain text. Thoth doesn’t open the files they name.</p>}</>}
+    </div>
   </>;
 }
 
@@ -232,7 +260,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite }: {
         : <p className="mem-lead" role="status">Loading notes…</p>
       : <>
         {rows.length === 0 && !edit && <div className="mem-empty">
-          <p>No notes yet. Add short things Codex should always know, for example <q>Reply in Thai unless I write in English.</q></p>
+          <p>No notes yet. Add short things Codex and Claude should always know, for example <q>Reply in Thai unless I write in English.</q></p>
         </div>}
         {(rows.length > 0 || edit) && <ul className="notes" aria-label="Notes">
           {rows.map((note) => edit?.note?.id === note.id ? editor() : note.deleted
@@ -266,7 +294,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite }: {
           {failure?.kind === "memory_store_full" && <span className="sr" role="alert">All memory is full.</span>}
         </div>
       </>}
-    <p className="mem-new-only">Edits reach new chats only. Open chats keep the notes they started with.</p>
+    <p className="mem-new-only">Edits and deletions reach new chats only. Open chats keep what they started with.</p>
   </div>;
 }
 
@@ -312,7 +340,7 @@ export function MemoryPage({ api, folder, toolbar, behind, onClose }: {
     <main ref={main}>
       <div className="col">
         <div className="mem-head"><h2>Memory</h2></div>
-        <p className="mem-lead">Codex reads these notes at the start of every new chat. Only you write them.</p>
+        <p className="mem-lead">Codex and Claude read these notes at the start of every new chat. Only you write them.</p>
         <div className="scopes" role="tablist" aria-label="Memory for" onKeyDown={(event) => {
           if (!folder || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
           event.preventDefault();
@@ -329,7 +357,7 @@ export function MemoryPage({ api, folder, toolbar, behind, onClose }: {
         <MemoryNotes key={tabId} api={api} folder={inFolder ? folder : null} panelId={panelId} tabId={tabId}
           onWrite={() => setRevision((value) => value + 1)} />
         <details className="sees" onToggle={(e) => setPreview(e.currentTarget.open)}>
-          <summary><Chevron to="right" />What Codex sees in a new chat {label}</summary>
+          <summary><Chevron to="right" />What a new chat sees {label}</summary>
           {preview && <ReadOnlyPreview key={revision} api={api} folder={folder} />}
         </details>
       </div>

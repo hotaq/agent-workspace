@@ -85,6 +85,7 @@ The notes the owner keeps on the Memory page (S11) reach Claude chats the way th
 | 5 | CLI auto-memory | **Stays off**, both in the settings string and in the env (Security I3) |
 | 6 | "Edits reach new chats only" for Claude | **Yes**; the Memory page line says "**edits and deletions**" (Security I4): an old chat keeps a deleted note until `/compact`, as Codex does today. Known behaviour, no code change |
 | 7 | A chat that moves between engines | The new engine's channel applies when its process starts |
+| PR 3 | How the Memory page shows the owner files | **Direction A, both at once** (owner, 2026-12-19): one disclosure shows the app's text, then the Codex file, then the Claude file, each with one status line (⊘ when not sent; red only for failures). No engine switch (direction B dropped). Mocks and copy: `S26-pr3-shots/README.md` |
 
 ## Q4 spec: the owner's `~/.claude/CLAUDE.md` (Claude reads it through the app)
 **One rule for both engines:** the Memory preview shows exactly the text the engine is given from that file, labelled as the owner's file, read-only. The difference is who reads: Codex reads its file itself (the app can only show it and warn, F1.7); for Claude **the app is the reader**, so a file that fails a check is **not sent** and the preview says why. The Codex side is unchanged.
@@ -184,7 +185,8 @@ Script: `docs/probes/s26-claude-memory-probe.py` (offline checks: `docs/probes/t
 - [x] Security reads the probe script and the Q4 spec (passed; fixes L4 to L7 merged in #261 and #262).
 - [x] Run the probe: verdict A (see "Probe result").
 - [x] PR 1 (Rust: notes and owner file in one private file, env var, preview per engine), merged as #263.
-- [ ] PR 2 (this change), PR 3, PR C.
+- [x] PR 2 (Rust: suggestion cards for Claude), merged as #264.
+- [ ] PR 3 (screen, direction A), PR C.
 
 ## Numbers
 | Measure | Value | Source |
@@ -210,3 +212,4 @@ Script: `docs/probes/s26-claude-memory-probe.py` (offline checks: `docs/probes/t
 - 2026-12-19: final probe run (P1 + P2): **verdict A**; a resumed chat keeps its first text, so the notes channel works as "new chats only". PR 1 written: one private file per process start (also on resume; the text is the notes as they were when the chat was made in this run, or as they are when a saved chat is opened), `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, the owner's `~/.claude/CLAUDE.md` in the same file under a fixed heading.
 - 2026-12-19: PR 1 review (Tester, Security): tests added for the chat call sites (new text, new folder, saved text, saved folder), the runtime folder path and the Claude preview; the sweep uses the chats' account name; no real-CLI call changed. The line that passes the notes from the engine to the real folder start (`spawn_folder`) has no test of its own (a test spawner stands in for the real start); PR C's real run covers it.
 - 2026-12-19: PR 2 written (fake CLI only, **0 real calls**; the total stays 5 of 6). Rust only: the screen is unchanged. Tests: text chat to all chats, folder chat to its own folder (and the folder moved: refused, the card stays open; a secret on Edit refused), the block never shows live, in DONE, in the transcript or in saved history, expiry on Stop, release, archive, delete and close for both kinds of chat, a turn that began before a Stop offers nothing, a turn that dies inside a block shows what the gate held, the suggestion line with and without a store. One call-site mutation survives (`chat_send` taking its expiry count late): a Stop that lands during a turn that still answers cannot be made with the fake; the count is checked inside `send_claude` instead.
+- 2026-12-19: owner chose PR 3 = direction A (both owner files at once, no engine switch). PR 2 merged as #264.

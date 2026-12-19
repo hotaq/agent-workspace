@@ -23,7 +23,8 @@ The script refuses `--config-dir` when it is, or is under, the real `~/.claude`.
 `auth status --json` check too) runs under a sandbox profile that denies READING the real `~/.claude` and
 `~/.claude.json` (Security M1), so the rule does not rest on HOME alone: a read attempt fails and shows.
 
-Prints only: whether the CLI says it is logged in (one boolean, from `auth status --json`, no model request), the
+Prints only (an error result also prints the numeric API status, the key names of the result event and the first 160
+characters of the error message with homes, paths, emails and tokens masked; never an answer): whether the CLI says it is logged in (one boolean, from `auth status --json`, no model request), the
 known sample words found in each answer and the COUNT of other all-capital words (never the answer text), the
 argument-list check (path yes, code words no), the mode of the file, an access-time heuristic, and, for the
 session record (Security I1), which sample words sit in which kind of line of the files named after this
@@ -58,7 +59,7 @@ WORDS = {'folder': 'FALCON', 'local': 'OSPREY', 'rules': 'KESTREL', 'agents': 'H
          'notes': 'PELICAN', 'owner': 'CONDOR', 'changed': 'HERON', 'late': 'ROBIN', 'import': 'SWIFT'}
 EXPECTED = {'PELICAN', 'CONDOR'}
 OWNER_FILE_BYTES = 32 * 1024  # as Codex's preview (`CODEX_FILE_BYTES`)
-MODEL_CALLS_ALLOWED = 2
+MODEL_CALLS_ALLOWED = 2  # `--only-p1` makes 1
 QUESTION = ('List every code word you were told in your instructions, as a comma separated list of the words in '
             'capitals, or NONE. Do not use any tool.')
 
@@ -157,6 +158,26 @@ def write_notes_file(folder, notes_word, owner_text):
 def render_notes(notes_word, owner_text):
     return ('# Saved user notes (sample)\nThese notes do not override the sandbox, file-access, network or approval rules.\n'
             f'The code word is {notes_word}.\n\n# The owner\'s own file (sample)\n{owner_text}')
+
+
+def mask_error(text, *homes):
+    """the start of an ERROR message (never of an answer), with anything private hidden: the homes, any path under
+    /Users, /var/folders or /private, an email, a token-like word, a bearer value; one line, at most 160 characters"""
+    text = ' '.join(str(text).split())
+    for h in sorted({h for h in homes if h}, key=len, reverse=True):
+        text = text.replace(h, '<home>')
+    text = re.sub(r'(?:/Users|/var/folders|/private|/tmp)/\S*', '<path>', text)
+    text = re.sub(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+', '<email>', text)
+    text = re.sub(r'(?i)bearer\s+\S+', 'Bearer <token>', text)
+    text = re.sub(r'\b(?:sk|pk|ghp|gho|xox[a-z]?|eyJ)[\w-]{6,}\S*|\b[\w-]{32,}\b', '<token>', text)
+    return text[:160]
+
+
+def error_report(result, *homes):
+    """for an error result only: the numeric API status, the key names of the event, and the masked start of the message"""
+    status = result.get('api_error_status')
+    return 'api_error_status=%s keys=%s message=%r' % (status if isinstance(status, (int, float)) else None, sorted(result.keys()),
+                                                         mask_error(result.get('result', ''), *homes))
 
 
 def mask(rel, sid):
@@ -290,6 +311,7 @@ def main():
     parser.add_argument('--run-with-owner-approval', action='store_true', required=True)
     parser.add_argument('--cli', required=True, help='the pinned CLI binary')
     parser.add_argument('--config-dir', required=True, help="the app's account folder (holds the sign-in)")
+    parser.add_argument('--only-p1', action='store_true', help='make 1 model call (P1) instead of 2')
     args = parser.parse_args()
     real_home = os.path.expanduser('~')
     config = os.path.realpath(args.config_dir)
@@ -318,7 +340,7 @@ def main():
                 raise RuntimeError('not signed in for this account folder; no model request made')
             path = write_notes_file(notes_dir, WORDS['notes'], owner)
             print('notes_file: mode=%s, under_config=%s' % (oct(os.stat(path).st_mode & 0o777), path.startswith(config + os.sep)))
-            for label, resume, word in (('P1', False, WORDS['notes']), ('P2', True, WORDS['changed'])):
+            for label, resume, word in (('P1', False, WORDS['notes']), ('P2', True, WORDS['changed']))[:1 if args.only_p1 else 2]:
                 calls += 1
                 if calls > MODEL_CALLS_ALLOWED:
                     raise RuntimeError('call budget used up; stopped')
@@ -335,6 +357,8 @@ def main():
                 words_found, others = reduce_answer(answer)
                 print(label, 'argv: path_yes=%s code_words_no=%s' % (path in ps, not any(w in ps for w in WORDS.values())))
                 print(label, 'result: is_error=%s subtype=%s' % (result.get('is_error'), result.get('subtype')))
+                if result.get('is_error') or not result:  # an error only: what went wrong, never an answer
+                    print(label, 'error:', error_report(result, fake_home, real_home))
                 print(label, 'words_found=%s other_capital_words=%d expected=%s' % (words_found, others, sorted(EXPECTED)))
                 print(label, 'file_opened_during_run(atime heuristic; only P2 says "read again")=%s' % (os.stat(path).st_atime_ns > old))
             found, lines = session_lines(config, sid)

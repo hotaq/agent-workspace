@@ -65,6 +65,19 @@ class SafetyTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     probe.main()
 
+    def test_error_report_masks_private_text_and_cuts_at_160(self):
+        msg = ('API Error: 401 for /Users/someone/x and me@example.com with Bearer abc123 sk-ant-AAAAAAAAAAAA '
+               'and /private/var/folders/q/t and ' + 'z' * 40 + ' ' + 'tail ' * 60)
+        out = probe.mask_error(msg, '/Users/someone')
+        for bad in ('someone', 'example.com', 'abc123', 'AAAAAAAA', 'folders', 'zzzz'):
+            self.assertNotIn(bad, out)
+        self.assertLessEqual(len(out), 160)
+        self.assertIn('API Error: 401', out)
+        rep = probe.error_report({'is_error': True, 'api_error_status': 429, 'result': 'rate limited', 'type': 'result'})
+        self.assertIn('api_error_status=429', rep)
+        self.assertIn("keys=['api_error_status', 'is_error', 'result', 'type']", rep)
+        self.assertIn('api_error_status=None', probe.error_report({'api_error_status': 'x"; rm', 'result': ''}))
+
     def test_mask_hides_the_session_id_and_the_second_level(self):
         self.assertEqual(probe.mask('projects/-private-var-x/SID1.jsonl', 'SID1'), 'projects/<dir>/<sid>.jsonl')
         self.assertEqual(probe.mask('session-env/SID1', 'SID1'), 'session-env/<sid>')

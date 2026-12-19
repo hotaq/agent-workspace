@@ -186,12 +186,13 @@ Script: `docs/probes/s26-claude-memory-probe.py` (offline checks: `docs/probes/t
 - [x] Run the probe: verdict A (see "Probe result").
 - [x] PR 1 (Rust: notes and owner file in one private file, env var, preview per engine), merged as #263.
 - [x] PR 2 (Rust: suggestion cards for Claude), merged as #264.
-- [ ] PR 3 (screen, direction A), PR C.
+- [x] PR 3 (screen, direction A), merged as #266 (with #267).
+- [x] PR C, real run: all pass, 1 real call (6 of 6), see `docs/probes/S26-prc-real-run.md`.
 
 ## Numbers
 | Measure | Value | Source |
 |---|---|---|
-| Real calls so far | 5 (2 + 1 diagnostic + 2 final probe; budget for the feature is 6 with PR C's 1) | probe runs |
+| Real calls so far | 6 of 6 (2 + 1 diagnostic + 2 final probe + 1 PR C) | probe runs, PR C |
 | Notes caps (reuse) | 500 characters a note, 8 KiB a scope, 16 KiB a chat | S11 |
 
 ## Reviews
@@ -215,3 +216,4 @@ Script: `docs/probes/s26-claude-memory-probe.py` (offline checks: `docs/probes/t
 - 2026-12-19: owner chose PR 3 = direction A (both owner files at once, no engine switch). PR 2 merged as #264.
 - 2026-12-19: PR 3 written (fake CLI only, **0 real calls**; total stays 5 of 6). Preview is neutral: both owner files, each with a state Rust decides (a secret or too long Claude file never sends its text over the screen link); a blank-only file now shows as empty. Security I27: the Claude card names Claude, shows the whole note and where it goes. Follow-ups from #264: I29 comment at the expiry count; Tester P13 test (a saved reply that is only the block shows no answer; mutation killed); Tester P15 test (the parent folder became a link, so the path now leads elsewhere; Accept refuses; mutation killed). P15 is one shared `save_suggestion` check, so it holds for Codex (S11) as well. Known and old: `memory_preview` reads the Codex file from the real `~/.codex` even in tests (nothing asserted on it).
 - 2026-12-19: L8 (Security follow-up of PR 3): the Memory screen reads the Codex file from a folder the app is given (`Chats::with_codex_home`, set in `lib.rs` from `memory::codex_home()`), like `claude_home`; tests name their own folder or none, so no test opens the real `~/.codex`. A test with a fake Codex home and a sample `AGENTS.md` shows it in the preview; a build that reads the real folder again fails it. Rust only, no screen change, **0 real calls** (total stays 5 of 6).
+- 2026-12-19: PR C real run in the release app at `c05b3f05` (**1 real call, 6 of 6**): M13, card, Claude state, Codex state (with the `CODEX_HOME` wiring), copy and cleanup pass. Evidence: `docs/probes/S26-prc-real-run.md`.

@@ -10,7 +10,7 @@ import { T } from "../../copy/strings.ts";
 import { S } from "../../copy/settings.ts";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
 import { DRAG } from "../../app/titlebar.ts";
-import { type McpErrors, type McpServer, type McpStatus, type McpVar, McpServers, ServerForm } from "./McpLook.tsx";
+import { type McpErrors, type McpServer, type McpStatus, type McpVar, McpHead, McpServers, ServerForm } from "./McpLook.tsx";
 
 /** How long a removed server shows Undo here (Rust keeps its copy a little longer, then forgets it) */
 export const UNDO_MS = 10_000;
@@ -27,7 +27,7 @@ const kindOf = (e: unknown) => (typeof e === "object" && e !== null && "kind" in
 /** The field an error belongs under; everything else goes above the buttons */
 const place = (kind: string): McpErrors =>
   kind === "name_invalid" || kind === "name_reserved" || kind === "name_taken" ? { name: kind }
-    : kind === "program_missing" || kind === "program_unsafe" ? { target: kind }
+    : kind === "program_missing" || kind === "program_unsafe" || kind === "program_shell" ? { target: kind }
       : { form: kind };
 
 export function SettingsPage({ api, toolbar, behind, onClose }: {
@@ -125,8 +125,8 @@ export function SettingsPage({ api, toolbar, behind, onClose }: {
     setOpen(null);
   };
 
+  // the form is empty whenever it is closed (`shut` empties it, a value never waits in state), so Add starts from nothing
   const beginAdd = () => {
-    emptyForm();
     setProblem(null);
     setOpen({ mode: "add" });
   };
@@ -260,11 +260,17 @@ export function SettingsPage({ api, toolbar, behind, onClose }: {
       <main>
         <div className="col">
           {loadFailed && rows === null
-            ? <p className="field-err" role="alert">{S.mcp.loadFailed}</p>
+            ? <>
+                <McpHead />
+                <div className="mem-err" role="alert">
+                  <p>{S.mcp.loadFailed}</p>
+                  <button type="button" className="act quiet" onClick={() => void refresh()}>{S.mcp.retry}</button>
+                </div>
+              </>
             : rows !== null && (
               <>
-                {problem && <p className="field-err" role="alert">{S.mcp.error[problem] ?? S.mcp.error.other}</p>}
-                <McpServers servers={shown} editing={open?.mode === "edit" ? open.name : undefined} form={form || undefined}
+                <McpServers servers={shown}
+                  notice={problem ? <p className="field-err" role="alert">{S.mcp.error[problem] ?? S.mcp.error.other}</p> : undefined} editing={open?.mode === "edit" ? open.name : undefined} form={form || undefined}
                   onToggle={(n) => void toggle(n)} onEdit={(n) => void beginEdit(n)} onRemove={(n) => void remove(n)} onUndo={(n) => void undo(n)} onAdd={beginAdd} />
               </>
             )}

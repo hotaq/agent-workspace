@@ -122,8 +122,27 @@ describe("the list", () => {
     const b = backend();
     b.st.fail.set("mcp_servers_list", { kind: "other" });
     await mount(b.api);
-    expect($("[role=alert]")!.textContent).toBe(S.mcp.loadFailed);
+    expect($("[role=alert]")!.textContent).toContain(S.mcp.loadFailed);
     expect($(".srv-empty")).toBeNull();
+    // the title and the lead stay; Try again reads the list again, as Memory's does
+    expect($("h2")!.textContent).toBe(S.mcp.title);
+    expect($(".mem-lead")!.textContent).toBe(S.mcp.lead);
+    b.st.fail.delete("mcp_servers_list");
+    await click(btn(S.mcp.retry));
+    await flush();
+    expect(names()).toEqual(["demo-notes", "demo-weather", "demo-files"]);
+    expect($("[role=alert]")).toBeNull();
+  });
+
+  test("a change that fails is said under the lead, above the list, never above the title", async () => {
+    const b = backend();
+    b.st.fail.set("mcp_server_toggle", { kind: "other" });
+    await mount(b.api);
+    await click(btn(S.mcp.use("demo-weather")));
+    const note = $("[role=alert]")!;
+    expect(note.textContent).toBe(S.mcp.error.other);
+    expect(note.previousElementSibling).toBe($(".mem-lead"));
+    expect(note.nextElementSibling).toBe($(".srv-list"));
   });
 
   test("on/off sends the name and the wanted state only", async () => {
@@ -188,13 +207,27 @@ describe("adding", () => {
     expect($$(".fld .field-err").map((e) => e.textContent)).toEqual([S.mcp.error.name_taken]);
   });
 
-  test("not confirmed on the Mac, too many servers and an unknown error are said above the buttons", async () => {
+  test("a shell as the program is said under Program, in Thoth's words", async () => {
+    const b = backend([]);
+    b.st.fail.set("mcp_server_save", { kind: "program_shell", message: "a shell is not a server" });
+    await mount(b.api);
+    await click(btn(S.mcp.add));
+    await text(field("Name"), "demo-notes");
+    await text(field("Program"), "/bin/sh");
+    await click(btn(S.mcp.addServer));
+    await flush();
+    expect($$(".fld .field-err").map((e) => e.textContent)).toEqual([S.mcp.error.program_shell]);
+    expect(S.mcp.error.program_shell).toBe("Thoth doesn’t run a shell. Use the server’s own program.");
+    expect(host.textContent).not.toContain("a shell is not a server");
+  });
+
+  test("not confirmed on the Mac, too many servers, a variable Thoth does not pass and an unknown error are said above the buttons", async () => {
     const b = backend([]);
     await mount(b.api);
     await click(btn(S.mcp.add));
     await text(field("Name"), "demo-notes");
     await text(field("Program"), "/usr/local/bin/demo-notes");
-    for (const [kind, words] of [["declined", S.mcp.error.declined], ["too_many", S.mcp.error.too_many], ["weird", S.mcp.error.other]]) {
+    for (const [kind, words] of [["declined", S.mcp.error.declined], ["too_many", S.mcp.error.too_many], ["var_not_allowed", S.mcp.error.var_not_allowed], ["weird", S.mcp.error.other]]) {
       b.st.fail.set("mcp_server_save", { kind, message: "x" });
       await click(btn(S.mcp.addServer));
       await flush();
@@ -261,6 +294,31 @@ describe("editing", () => {
     expect(b.last("mcp_server_save")).toEqual({
       input: { name: "demo-notes", edit: "demo-notes", program: "/usr/local/bin/demo-notes", args: [], env: [{ name: "DEMO_API_KEY", value: SECRET }] },
     });
+  });
+
+  test("Cancel and Esc empty the form: what was typed, a secret value too, is not there when Add opens again", async () => {
+    const b = backend([]);
+    await mount(b.api);
+    const typed = async () => {
+      await click(btn(S.mcp.add));
+      await text(field("Name"), "demo-notes");
+      await text(field("Program"), "/usr/local/bin/demo-notes");
+      await text(field("Arguments"), "--stdio");
+      await click(btn(S.mcp.addVar));
+      await text($<HTMLInputElement>("input[aria-label='Name']")!, "DEMO_API_KEY");
+      await text($<HTMLInputElement>("input[aria-label='Value']")!, SECRET);
+    };
+    for (const leave of [async () => click(btn(S.mcp.cancel)), async () => key($("input")!, { key: "Escape" })]) {
+      await typed();
+      await leave();
+      expect($(".srv-form")).toBeNull();
+      await click(btn(S.mcp.add));
+      expect([field("Name").value, field("Program").value, field("Arguments").value]).toEqual(["", "", ""]);
+      expect($$(".kv")).toHaveLength(0);
+      expect(host.textContent).not.toContain(SECRET);
+      await click(btn(S.mcp.cancel));
+    }
+    expect(b.count("mcp_server_save")).toBe(0);
   });
 
   test("Esc closes the form first and the page next; Cancel puts the focus back on the row's Edit", async () => {

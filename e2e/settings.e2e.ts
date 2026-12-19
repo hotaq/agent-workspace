@@ -67,3 +67,33 @@ for (const width of [1200, 420]) {
     await expect(button).toBeFocused();
   });
 }
+
+// UX/UI (#274): with four icons "New chat" showed as "New ch". It is now the pen only, still a named button with its tooltip.
+test("1200: with Settings the bottom bar has four 32 px icons and New chat is a pen with its name, never clipped words", async ({ page }) => {
+  await fakeTauri(page);
+  await page.addInitScript(() => { (globalThis as unknown as { isTauri: boolean }).isTauri = true; });
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.goto("/");
+  await settle(page, "chat_list", true, { chats: [], next: null });
+  await settle(page, "chat_folders", true, { chats: [], partial: false });
+  await settle(page, "chat_new", true, { chat: "new-1" });
+  const bar = page.locator("nav .chats-bottom");
+  const fresh = bar.getByRole("button", { name: "New chat" });
+  await expect(fresh).toHaveCount(1);
+  await expect(fresh).toHaveAttribute("title", /New chat/);
+  const box = (await fresh.boundingBox())!;
+  expect(box.height).toBeGreaterThanOrEqual(32);
+  expect(box.width).toBeGreaterThanOrEqual(32);
+  // the words are not drawn: nothing of the title is wider than a pixel, so nothing is cut
+  expect(await page.locator("nav .new-row .title").evaluate((e) => e.getBoundingClientRect().width)).toBeLessThanOrEqual(1);
+  const icons = bar.locator("button.icon");
+  await expect(icons).toHaveCount(4);
+  for (const b of await icons.all()) {
+    const r = (await b.boundingBox())!;
+    expect([Math.round(r.width), Math.round(r.height)]).toEqual([32, 32]);
+  }
+  const edge = (await bar.boundingBox())!;
+  const last = (await icons.last().boundingBox())!;
+  expect(last.x + last.width).toBeLessThanOrEqual(edge.x + edge.width);
+  if (SHOTS) await bar.screenshot({ path: `${SHOTS}/settings-bar-1200.png` });
+});

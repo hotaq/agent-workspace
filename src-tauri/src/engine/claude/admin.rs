@@ -24,6 +24,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// An OK sooner than this after the dialog opened is taken as a Cancel: nobody can read the line in that time, and a Return
+/// meant for another window must not confirm (the Mac's dialog makes OK the default button)
+const MIN_READ: Duration = Duration::from_secs(1);
+/// After a refusal the dialog is not shown again for this long (a page that asks again and again gets `declined` at once)
+const COOL_OFF: Duration = Duration::from_secs(10);
 /// How long a removed server can be brought back; its copy is dropped on the screen's word (`forget`) or by this time
 const UNDO_FOR: Duration = Duration::from_secs(120);
 /// A rendered program line the owner can read whole in the dialog; a longer one is refused, never cut
@@ -56,6 +61,10 @@ pub struct McpAdmin {
     /// one change at a time, from the first read to the last write
     gate: Mutex<()>,
     removed: Mutex<BTreeMap<String, Removed>>,
+    /// (the least time before an OK counts, the quiet time after a refusal)
+    guard: (Duration, Duration),
+    /// when the owner last refused (or answered too fast)
+    refused: Mutex<Option<Instant>>,
 }
 
 /// A server of the list as the screen shows it
@@ -104,6 +113,8 @@ fn error(kind: &'static str) -> ErrorPayload {
         "name_taken" => "there is a server with this name",
         "program_missing" => "there is no program at this path",
         "program_unsafe" => "the program can be changed by others",
+        "program_shell" => "a shell is not a server",
+        "var_not_allowed" => "the variable is not passed to servers",
         "too_many" => "there are too many servers",
         "declined" => "the owner did not confirm",
         _ => "the change was not made",
@@ -111,8 +122,20 @@ fn error(kind: &'static str) -> ErrorPayload {
     ErrorPayload { kind, message: message.into(), turn: None, chat: None, path: None, why: None, note: None }
 }
 
+/// A text the dialog shows as it is: no control character (Cc), no character that is not drawn or that turns the line
+/// (format Cf: bidi marks and overrides, zero-width, joiners, the soft hyphen, tags; line and paragraph separators; private use;
+/// noncharacters), and no space but the plain one. Letters of any script stay (a folder may be in Thai).
 fn no_control(text: &str) -> bool {
-    !text.chars().any(char::is_control)
+    !text.chars().any(|c| {
+        c.is_control()
+            || (c.is_whitespace() && c != ' ')
+            || matches!(c,
+                '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{08E2}' | '\u{180E}'
+                | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}' | '\u{110BD}' | '\u{110CD}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E007F}' | '\u{E000}'..='\u{F8FF}' | '\u{FDD0}'..='\u{FDEF}' | '\u{FFFE}' | '\u{FFFF}'
+                | '\u{F0000}'..='\u{10FFFF}')
+    })
 }
 
 /// An argument as the dialog shows it: bare when plain, else in single quotes
@@ -166,13 +189,38 @@ fn remove_secret_file(data: &Path, name: &str) {
     let _ = std::fs::remove_file(data.join("mcp-secrets").join(format!("{name}.json")));
 }
 
+/// Whether two names are one file on this disk (a case-blind disk: `Notes` and `notes`)
+fn same_secret_file(data: &Path, a: &str, b: &str) -> bool {
+    let at = |n: &str| std::fs::symlink_metadata(data.join("mcp-secrets").join(format!("{n}.json"))).ok().map(|m| (m.dev(), m.ino()));
+    matches!((at(a), at(b)), (Some(x), Some(y)) if x == y)
+}
+
 fn wipe(bytes: &mut [u8]) {
     bytes.iter_mut().for_each(|b| *b = 0);
 }
 
 impl McpAdmin {
     pub fn new(settings: Arc<Settings>, data: PathBuf, confirm: Confirm) -> Self {
-        Self { settings, data, confirm, gate: Mutex::new(()), removed: Mutex::new(BTreeMap::new()) }
+        Self { settings, data, confirm, gate: Mutex::new(()), removed: Mutex::new(BTreeMap::new()), guard: (MIN_READ, COOL_OFF), refused: Mutex::new(None) }
+    }
+
+    /// Other times for the dialog guard (tests, whose confirmation answers at once)
+    #[cfg(test)]
+    fn with_guard(mut self, min_read: Duration, cool_off: Duration) -> Self {
+        self.guard = (min_read, cool_off);
+        self
+    }
+
+    /// Shows the dialog: `true` only for an OK that came after the owner could read, and not while a refusal is cooling off
+    fn confirmed(&self, ask: &Ask) -> bool {
+        let mut refused = self.refused.lock().unwrap_or_else(|e| e.into_inner());
+        if refused.is_some_and(|at| at.elapsed() < self.guard.1) {
+            return false;
+        }
+        let shown = Instant::now();
+        let ok = (self.confirm)(ask) && shown.elapsed() >= self.guard.0;
+        *refused = if ok { None } else { Some(Instant::now()) };
+        ok
     }
 
     fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -300,6 +348,8 @@ impl McpAdmin {
         let config = servers::parse_one(&name, &Value::Object(entry.clone())).map_err(|why| match why {
             "the name is not allowed" => error("name_invalid"),
             "the command is not an absolute path" => error("program_missing"),
+            "a shell is not a server" | "a command string is not an argument of a server" => error("program_shell"),
+            "a variable name is not allowed" => error("var_not_allowed"),
             _ => error("other"),
         })?;
         let line = std::iter::once(config.command.to_string_lossy().into_owned()).chain(config.args.iter().map(|a| shown(a))).collect::<Vec<_>>().join(" ");
@@ -340,7 +390,7 @@ impl McpAdmin {
             ),
             ok: if edit.is_some() { "Save" } else { "Add Server" },
         };
-        if !(self.confirm)(&ask) {
+        if !self.confirmed(&ask) {
             return Err(error("declined"));
         }
         // the secrets first; the file of the name before it (an edit keeps its name or moves to a new one) is kept to put back
@@ -369,7 +419,11 @@ impl McpAdmin {
             return Err(error("other"));
         }
         if let Some(from) = renamed {
-            remove_secret_file(&self.data, &from);
+            // a Mac's disk does not tell `Notes.json` from `notes.json`: after a change of case only, the old name is the file just
+            // written, and it stays
+            if !same_secret_file(&self.data, &from, &name) {
+                remove_secret_file(&self.data, &from);
+            }
             board::clear(&from);
         }
         board::clear(&name);
@@ -419,6 +473,10 @@ impl McpAdmin {
         let Some(removed) = all.get(name) else { return Err(error("other")) };
         if self.entries().keys().any(|k| k.eq_ignore_ascii_case(name)) {
             return Err(error("name_taken"));
+        }
+        // a server added since the removal may have taken its place in the list: Undo never goes over the limit
+        if self.entries().len() >= servers::MAX_SERVERS {
+            return Err(error("too_many"));
         }
         if let Some(bytes) = &removed.secrets {
             write_secret_file(&self.data, name, bytes).map_err(|_| error("other"))?;
@@ -553,7 +611,7 @@ mod tests {
                 log.lock().unwrap().push((ask.title.clone(), ask.body.clone(), ask.ok));
                 answer.load(Ordering::SeqCst)
             });
-            let admin = Arc::new(McpAdmin::new(settings.clone(), base.0.clone(), confirm));
+            let admin = Arc::new(McpAdmin::new(settings.clone(), base.0.clone(), confirm).with_guard(Duration::ZERO, Duration::ZERO));
             Self { base, admin, settings, asked, yes }
         }
         fn dir(&self) -> &Path {
@@ -612,6 +670,46 @@ mod tests {
         assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1, "no temp file is left");
     }
 
+    /// An admin with the real guard (an OK needs 1 s, a refusal cools off for 10 s) over a confirmation that answers `yes` after `after`
+    fn guarded(after: Duration, min_read: Duration, cool_off: Duration) -> (T, Arc<std::sync::atomic::AtomicUsize>) {
+        let t = T::new();
+        let shown = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = shown.clone();
+        let confirm: Confirm = Arc::new(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(after);
+            true
+        });
+        let admin = Arc::new(McpAdmin::new(t.settings.clone(), t.dir().to_path_buf(), confirm).with_guard(min_read, cool_off));
+        (T { admin, ..t }, shown)
+    }
+
+    #[test]
+    fn an_ok_that_comes_before_anyone_could_read_is_a_cancel_and_the_dialog_then_waits() {
+        let (t, shown) = guarded(Duration::ZERO, Duration::from_millis(300), Duration::from_secs(30));
+        assert_eq!(kind(t.admin.save(t.input("notes"))), "declined", "an OK at once (a Return meant for another window)");
+        assert!(t.names().is_empty() && !t.secret_file("notes").exists());
+        // asked again at once: refused without showing the dialog again
+        assert_eq!(kind(t.admin.save(t.input("notes"))), "declined");
+        assert_eq!(shown.load(Ordering::SeqCst), 1, "no second dialog while it cools off");
+        assert!(t.names().is_empty());
+    }
+
+    #[test]
+    fn an_ok_after_the_time_to_read_counts_and_a_refusal_cools_off_only_for_its_time() {
+        let (t, shown) = guarded(Duration::from_millis(120), Duration::from_millis(60), Duration::from_millis(150));
+        assert_eq!(t.admin.save(t.input("notes")).unwrap().len(), 1, "a slow OK confirms");
+        // a refusal: the next ask within the quiet time is not shown, a later one is
+        let (t, shown2) = guarded(Duration::ZERO, Duration::from_millis(60), Duration::from_millis(150));
+        assert_eq!(kind(t.admin.save(t.input("a"))), "declined");
+        assert_eq!(kind(t.admin.save(t.input("b"))), "declined");
+        assert_eq!(shown2.load(Ordering::SeqCst), 1);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(kind(t.admin.save(t.input("c"))), "declined");
+        assert_eq!(shown2.load(Ordering::SeqCst), 2, "after the quiet time the dialog is shown again");
+        assert_eq!(shown.load(Ordering::SeqCst), 1);
+    }
+
     #[test]
     fn nothing_is_written_when_the_owner_does_not_confirm() {
         let t = T::new();
@@ -640,12 +738,16 @@ mod tests {
             ("a program that is not there", "program_missing", Box::new(|i| i.program = Some("/usr/bin/no-such-thoth-program".into()))),
             ("a folder as the program", "program_missing", Box::new(|i| i.program = Some("/usr/bin".into()))),
             ("a program that cannot run", "program_missing", Box::new(|i| i.program = Some("/etc/hosts".into()))),
-            ("a shell", "other", Box::new(|i| i.program = Some("/bin/sh".into()))),
-            ("-c", "other", Box::new(|i| i.args = Some(vec!["-c".into(), "x".into()]))),
+            ("a shell", "program_shell", Box::new(|i| i.program = Some("/bin/sh".into()))),
+            ("-c", "program_shell", Box::new(|i| i.args = Some(vec!["-c".into(), "x".into()]))),
             ("a line break in the program", "other", Box::new(|i| i.program = Some("/usr/bin/perl\nProgram: /bin/ls".into()))),
             ("a control character in an argument", "other", Box::new(|i| i.args = Some(vec!["a\u{1b}[2J".into()]))),
-            ("a loader variable", "other", Box::new(|i| i.env[0].name = "NODE_OPTIONS".into())),
-            ("a core variable", "other", Box::new(|i| i.env[0].name = "PATH".into())),
+            ("a right-to-left override in an argument", "other", Box::new(|i| i.args = Some(vec!["a\u{202E}b".into()]))),
+            ("a line separator in an argument", "other", Box::new(|i| i.args = Some(vec!["a\u{2028}Variables it gets: none".into()]))),
+            ("a zero-width space in an argument", "other", Box::new(|i| i.args = Some(vec!["a\u{200B}b".into()]))),
+            ("a no-break space in the program", "other", Box::new(|i| i.program = Some("/usr/bin/perl\u{00A0}".into()))),
+            ("a loader variable", "var_not_allowed", Box::new(|i| i.env[0].name = "NODE_OPTIONS".into())),
+            ("a core variable", "var_not_allowed", Box::new(|i| i.env[0].name = "PATH".into())),
             ("a variable name twice", "other", Box::new(|i| i.env.push(EnvIn { name: "TOKEN".into(), value: None }))),
             ("a value with a NUL", "other", Box::new(|i| i.env[0].value = Some("a\0b".into()))),
             ("a value that is too long", "other", Box::new(|i| i.env[0].value = Some("x".repeat(MAX_VALUE + 1)))),
@@ -745,6 +847,64 @@ mod tests {
         assert!(!t.secret_file("notes").exists());
         assert_eq!(std::fs::read_to_string(t.secret_file("notes2")).unwrap(), json!({"TOKEN": SECRET}).to_string());
         assert!(t.asked.lock().unwrap().last().unwrap().1.contains("Program: /usr/bin/python3\n"));
+    }
+
+    #[test]
+    fn a_rename_that_only_changes_the_case_keeps_the_secret() {
+        let t = T::new();
+        t.admin.save(t.input("Notes")).unwrap();
+        let mut renamed = t.input("notes");
+        renamed.edit = Some("Notes".into());
+        renamed.program = None;
+        renamed.env = vec![EnvIn { name: "TOKEN".into(), value: None }];
+        t.admin.save(renamed).unwrap();
+        assert_eq!(t.names(), ["notes"]);
+        // whatever the disk calls the file (it does not tell the two names apart), the value is there and one file only
+        let files: Vec<_> = std::fs::read_dir(t.dir().join("mcp-secrets")).unwrap().flatten().collect();
+        assert_eq!(files.len(), 1, "one secret file");
+        assert_eq!(std::fs::read_to_string(t.secret_file("notes")).unwrap(), json!({"TOKEN": SECRET}).to_string());
+        assert_eq!(t.admin.edit_info("notes").unwrap(), [EnvInfo { name: "TOKEN".into(), set: true }]);
+    }
+
+    #[test]
+    fn undo_never_goes_over_the_limit_and_keeps_the_copy_for_later() {
+        let t = T::new();
+        for i in 0..servers::MAX_SERVERS {
+            let mut input = t.input(&format!("s{i}"));
+            input.env = Vec::new();
+            t.admin.save(input).unwrap();
+        }
+        t.admin.remove("s0").unwrap();
+        let mut input = t.input("extra");
+        input.env = Vec::new();
+        t.admin.save(input).unwrap();
+        assert_eq!(t.names().len(), servers::MAX_SERVERS);
+        assert_eq!(kind(t.admin.undo("s0")), "too_many");
+        assert_eq!(t.names().len(), servers::MAX_SERVERS, "still 8");
+        t.admin.remove("extra").unwrap();
+        assert_eq!(t.admin.undo("s0").unwrap().len(), servers::MAX_SERVERS, "with room, Undo works");
+    }
+
+    #[test]
+    fn a_save_says_nothing_of_the_last_start_of_the_server_before_it() {
+        let t = T::new();
+        t.admin.save(t.input("zz-board-save")).unwrap();
+        servers::board::note::<()>("zz-board-save", Err("the server is gone"));
+        assert_eq!(t.admin.list()[0].status, "failed");
+        let mut again = t.input("zz-board-save");
+        again.edit = Some("zz-board-save".into());
+        again.program = None;
+        again.env = vec![EnvIn { name: "TOKEN".into(), value: None }];
+        let after = t.admin.save(again).unwrap();
+        assert_eq!(after[0].status, "on", "a changed entry has not been started yet");
+        // a rename: what was said of the old name is gone too
+        servers::board::note::<()>("zz-board-save", Err("the server is gone"));
+        let mut moved = t.input("zz-board-save2");
+        moved.edit = Some("zz-board-save".into());
+        moved.program = None;
+        moved.env = vec![EnvIn { name: "TOKEN".into(), value: None }];
+        t.admin.save(moved).unwrap();
+        assert!(servers::board::live("zz-board-save").is_none());
     }
 
     #[test]

@@ -17,8 +17,9 @@ export const S = {
       tools: "Its tool list was refused. Check the server, then start a new chat.",
       other: "Couldn’t start. Check it, then start a new chat.",
     } as Record<string, string>,
-    /** Dev 2 (not yet checked by UX/UI): the list could not be read */
+    /** The list could not be read (UX/UI, review of #274) */
     loadFailed: "Couldn’t load the servers.",
+    retry: "Try again",
     removed: "Removed",
     undo: "Undo",
     use: (name: string) => `Use ${name}`,
@@ -60,6 +61,8 @@ export const S = {
       name_taken: "There’s a server with this name already.",
       program_missing: "There’s no program at this path.",
       program_unsafe: "Others can change this program. Use one only you can change.",
+      program_shell: "Thoth doesn’t run a shell. Use the server’s own program.",
+      var_not_allowed: "Thoth doesn’t pass this variable to servers. Remove it.",
       too_many: "You can have up to 8 servers. Remove one to add another.",
       declined: "Not saved: you didn’t confirm it on your Mac.",
       other: "Couldn’t save. Nothing was changed.",

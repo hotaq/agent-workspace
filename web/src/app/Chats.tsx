@@ -1079,7 +1079,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
                   <Glyph name="note" />
                 </button>
                 {allowClaude && (
-                  <button type="button" ref={settingsButton} className="icon memory-entry notes-entry" aria-label={S.page} title={S.page}
+                  <button type="button" ref={settingsButton} className="icon memory-entry notes-entry settings-entry" aria-label={S.page} title={S.page}
                     aria-current={settingsOpen ? "page" : undefined} onClick={openSettings}>
                     <Glyph name="settings" />
                   </button>

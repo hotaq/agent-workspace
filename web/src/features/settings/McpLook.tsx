@@ -21,16 +21,24 @@ export type McpErrors = { name?: string; target?: string; form?: string };
 const X = <svg className="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>;
 const say = (kind: string) => M.error[kind] ?? M.error.other;
 
-/** The section: title, lead, the list (or the empty line), the form or Add a server, then when changes apply.
- *  `editing`: the server whose form is open; the form takes its row's place. Otherwise an open `form` (adding)
- *  takes the place of Add a server, so there is never a second Add. */
-export const McpServers = ({ servers, editing, form, onToggle, onEdit, onRemove, onUndo, onAdd }: {
-  servers: McpServer[]; editing?: string; form?: ReactNode;
-  onToggle: (name: string) => void; onEdit: (name: string) => void; onRemove: (name: string) => void; onUndo: (name: string) => void; onAdd: () => void;
-}) => (
+/** The section's head: title and lead (also shown when the list could not be read) */
+export const McpHead = ({ notice }: { notice?: ReactNode }) => (
   <>
     <div className="mem-head"><h2>{M.title}</h2></div>
     <p className="mem-lead">{M.lead}</p>
+    {notice}
+  </>
+);
+
+/** The section: title, lead, the list (or the empty line), the form or Add a server, then when changes apply.
+ *  `editing`: the server whose form is open; the form takes its row's place. Otherwise an open `form` (adding)
+ *  takes the place of Add a server, so there is never a second Add. */
+export const McpServers = ({ servers, editing, form, notice, onToggle, onEdit, onRemove, onUndo, onAdd }: {
+  servers: McpServer[]; editing?: string; form?: ReactNode; notice?: ReactNode;
+  onToggle: (name: string) => void; onEdit: (name: string) => void; onRemove: (name: string) => void; onUndo: (name: string) => void; onAdd: () => void;
+}) => (
+  <>
+    <McpHead notice={notice} />
     {servers.length
       ? <ul className="srv-list" aria-label={M.title}>
           {servers.map((s) => s.name === editing

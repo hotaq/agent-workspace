@@ -100,3 +100,33 @@ test("1200: with Settings the bottom bar has four 32 px icons and New chat is a 
   expect(last.x + last.width).toBeLessThanOrEqual(edge.x + edge.width);
   if (SHOTS) await bar.screenshot({ path: `${SHOTS}/settings-bar-1200.png` });
 });
+
+// Owner (#274): the On knob sat in the middle of the track (the button's default padding moved the track). On = the knob fills the
+// right end, Off = the left end, at 1200 and 420. The track and the knob are the button's ::before and ::after, so their placed
+// boxes are read from the computed style (left, top, width), all in the button's own box.
+for (const width of [1200, 420]) {
+  test(`${width}: the switch knob is at the right end of the track when On and at the left end when Off`, async ({ page }) => {
+    await open(page, width);
+    const parts = (name: string) => page.locator(".srv", { hasText: name }).locator(".sw").evaluate((b) => {
+      const px = (e: Element, pseudo: "::before" | "::after") => {
+        const c = getComputedStyle(e, pseudo);
+        return { left: parseFloat(c.left), top: parseFloat(c.top), width: parseFloat(c.width), height: parseFloat(c.height) };
+      };
+      const r = b.getBoundingClientRect();
+      return { checked: b.getAttribute("aria-checked"), padding: getComputedStyle(b).paddingLeft, box: { width: r.width, height: r.height }, track: px(b, "::before"), knob: px(b, "::after") };
+    });
+    for (const [name, checked] of [["demo-calendar", "true"], ["demo-weather", "false"]] as const) {
+      const s = await parts(name);
+      expect(s.checked).toBe(checked);
+      expect(s.padding).toBe("0px");
+      expect([s.track.width, s.track.height, s.knob.width, s.knob.height]).toEqual([28, 16, 10, 10]); // the same size as before
+      expect(s.track.left).toBeGreaterThanOrEqual(0); // the track is inside the 32 px target
+      expect(s.track.left + s.track.width).toBeLessThanOrEqual(s.box.width);
+      expect(Math.abs(s.knob.top + s.knob.height / 2 - (s.track.top + s.track.height / 2))).toBeLessThanOrEqual(1); // in the middle of the track's height
+      if (checked === "true") expect(s.track.left + s.track.width - (s.knob.left + s.knob.width)).toBeLessThanOrEqual(4);
+      else expect(s.knob.left - s.track.left).toBeLessThanOrEqual(4);
+      expect(s.knob.left).toBeGreaterThanOrEqual(s.track.left); // the knob never leaves the track
+      expect(s.knob.left + s.knob.width).toBeLessThanOrEqual(s.track.left + s.track.width);
+    }
+  });
+}

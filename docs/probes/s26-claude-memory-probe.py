@@ -317,12 +317,14 @@ def main():
                 print('  ', rel, kinds)
             print('model_calls=%d' % calls)
         finally:
-            shutil.rmtree(notes_dir, ignore_errors=True)
             found_now, _ = session_lines(config, sid)
             ours = found_now or found
             print('to_delete (made by this run, named after its session id):')
             for item in sorted(ours):  # listed BEFORE anything is deleted; the sid is hidden, the folder shape stays
                 print('  ', os.path.relpath(item, config).replace(sid, '<sid>'))
+            if os.path.isdir(notes_dir):
+                print('  ', os.path.relpath(notes_dir, config).replace(os.path.basename(notes_dir), 'thoth-probe-<random>') + '/ (the notes file folder)')
+            shutil.rmtree(notes_dir, ignore_errors=True)
             print('removed_session_items=%d' % remove_ours(ours))
             print('notes_folder_left=%s' % os.path.exists(notes_dir))
 

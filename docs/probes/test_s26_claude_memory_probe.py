@@ -39,6 +39,36 @@ class SafetyTests(unittest.TestCase):
         self.assertIn('"/Users/x"', p.split('(allow file-write*')[0])
         self.assertNotIn('"/Users/x"', p.split('(allow file-write*')[1])
 
+    def test_profile_denies_reading_the_real_dot_claude_and_json_before_any_allow(self):
+        with tempfile.TemporaryDirectory(prefix='s26-test-real-') as real:
+            p = probe.profile_for('/w/work', '/cfg', '/w/fake', real)
+            deny_read = p.split('(deny file-read*')[1].split('(deny file-write*')[0]
+            for path in (os.path.join(real, '.claude'), os.path.realpath(os.path.join(real, '.claude'))):
+                self.assertIn('(subpath "%s")' % path, deny_read)
+            self.assertIn('(literal "%s")' % os.path.realpath(os.path.join(real, '.claude.json')), deny_read)
+            self.assertLess(p.index('(allow default)'), p.index('(deny file-read*'))
+            self.assertNotIn('file-read', p.split('(allow file-write*')[1])
+
+    def test_auth_status_runs_under_the_sandbox_profile(self):
+        calls = []
+        class R: stdout = '{"loggedIn": true}'
+        with patch.object(probe.subprocess, 'run', lambda cmd, **kw: calls.append(cmd) or R()):
+            self.assertTrue(probe.auth_logged_in('/cli', '/w', {}, 'PROFILE'))
+        self.assertEqual(calls[0][:3], ['/usr/bin/sandbox-exec', '-p', 'PROFILE'])
+        self.assertEqual(calls[0][3:], ['/cli', 'auth', 'status', '--json'])
+
+    def test_config_dir_under_the_real_dot_claude_is_refused(self):
+        with tempfile.TemporaryDirectory(prefix='s26-test-home-') as home:
+            sub = os.path.join(home, '.claude', 'accounts')
+            os.makedirs(sub)
+            with patch.dict(os.environ, {'HOME': home}), patch.object(sys, 'argv', ['p', '--run-with-owner-approval', '--cli', 'x', '--config-dir', sub]):
+                with self.assertRaises(SystemExit):
+                    probe.main()
+
+    def test_mask_hides_the_session_id_and_the_second_level(self):
+        self.assertEqual(probe.mask('projects/-private-var-x/SID1.jsonl', 'SID1'), 'projects/<dir>/<sid>.jsonl')
+        self.assertEqual(probe.mask('session-env/SID1', 'SID1'), 'session-env/<sid>')
+
     def test_args_hold_the_path_never_a_note_and_no_tools(self):
         a = probe.tail_args('/cfg/p/abc.md', 'sid', False)
         self.assertEqual(a[a.index('--append-system-prompt-file') + 1], '/cfg/p/abc.md')
@@ -96,6 +126,12 @@ class ReadTests(unittest.TestCase):
             self.assertEqual(probe.owner_file(home)[1], None)
             for rel in ('CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', '.claude/rules/x.md', '../CLAUDE.md'):
                 self.assertTrue(os.path.isfile(os.path.join(work, rel)), rel)
+            owner = probe.owner_file(home)[0]
+            swift = os.path.join(root, 'import', 'swift.md')
+            self.assertIn('\n@' + swift + '\n', owner)  # an `@path` line that points at a fixture inside the temp root
+            self.assertIn('SWIFT', open(swift).read())
+            self.assertNotIn('SWIFT', owner)
+            self.assertNotIn('ROBIN', owner)  # ROBIN is added to the fake file only after it was read
             path = probe.write_notes_file(os.path.join(root, 'n'), 'PELICAN', 'CONDOR text')
             self.assertEqual(oct(os.stat(path).st_mode & 0o777), '0o600')
             self.assertEqual(oct(os.stat(os.path.dirname(path)).st_mode & 0o777), '0o700')

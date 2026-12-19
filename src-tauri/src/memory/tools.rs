@@ -24,7 +24,6 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// Saves in one turn, refused ones too (same number as the old suggestions)
 /// S28: the one switch of model memory. Off: the app behaves as before (the `thoth-memory-suggest` card path, no memory tools, no index from
 /// the model store). PR 4 (UI) turns it on together with the "Saved memory" line, Undo and Keep as mine; it is a build constant, not a setting.
 pub const ENABLED: bool = false;
@@ -34,6 +33,7 @@ pub fn model_store(app_data: &std::path::Path) -> Option<super::Memory> {
     ENABLED.then(|| super::Memory::model_at(app_data))
 }
 
+/// Saves in one turn, refused ones too (same number as the old suggestions)
 pub const MAX_PER_TURN: usize = super::suggest::MAX_PER_TURN;
 /// Model memories in one scope
 pub const MODEL_PER_SCOPE: usize = 20;

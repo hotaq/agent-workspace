@@ -684,8 +684,8 @@ impl Chats {
             self.invalidate_claude_status();
             in_chat(start_error(e))
         })?;
-        // S28: a chat that was marked as holding outside content keeps the mark when it moves here (one with no mark held none)
-        if row.tainted == Some(true) && let Some(tools) = session.memory() {
+        // S28: a chat that holds outside content keeps the mark when it moves here; a row with no mark (every Codex row) counts as marked
+        if row.is_tainted() && let Some(tools) = session.memory() {
             tools.start_tainted();
         }
         let mut map = self.chats.lock().unwrap();

@@ -13,6 +13,9 @@ Turn texts: "do work" (activity, then one request of each kind), "ask files <pat
 leaving a background job in the group), "tracked command" (the background job leaves the folder, then its shell exits),
 "command during stop" (another command starts as the Stop comes in), "say:<a>|<b>|…" (answers exactly "<a><b>…",
 one piece each).
+S28: "memory script" plays the model of a chat with the memory tools: the steps of FAKE_DIR/script (a JSON list; "$THREAD" and "$TURN" in it are the
+chat's and the turn's ids) are sent in order, a step with an id and a method (`item/tool/call`) waits for the app's answer, and every answer is
+appended to FAKE_DIR/replies.jsonl; then the turn ends. requests.jsonl has each `thread/start` with its `dynamicTools`.
 """
 import json, os, queue, subprocess, sys, threading, uuid
 
@@ -242,6 +245,26 @@ def write_refused(tid, turn, paths):
     note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "completed", "items": []}})
 
 
+def memory_script(tid, turn):
+    """S28: the steps of FAKE_DIR/script, as a model would produce them, and then the end of the turn"""
+    with open(os.path.join(out_dir, "script")) as f:
+        steps = json.loads(f.read().replace("$THREAD", tid).replace("$TURN", turn))
+    for step in steps:
+        send(step)
+        if step.get("id") is not None and step.get("method"):
+            while True:
+                msg = inbox.get()
+                if msg is None:
+                    os._exit(0)
+                if msg.get("id") == step["id"] and "method" not in msg:
+                    with open(os.path.join(out_dir, "replies.jsonl"), "a") as f:
+                        f.write(json.dumps(msg) + "\n")
+                    break
+                waiting.append(msg)
+    note(tid, turn, "item/completed", {"item": {"type": "agentMessage", "id": "a9", "text": "ok"}})
+    note(tid, turn, "turn/completed", {"turn": {"id": turn, "status": "completed", "items": []}})
+
+
 late = []
 
 
@@ -348,6 +371,8 @@ while True:
             ask_files(tid, turn, text[len("ask files "):])
         elif text.startswith("write refused "):
             write_refused(tid, turn, text[len("write refused "):])
+        elif text == "memory script":
+            memory_script(tid, turn)
         elif text == "late request":
             late_requests(tid, turn)
         elif text == "report late":

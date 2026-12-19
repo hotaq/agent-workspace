@@ -279,20 +279,35 @@ pub(super) fn folder_initialize_params() -> Value {
 }
 
 /// `thread/start` of a folder chat: no `sandbox` (it would switch the profile off), the granular policy, a saved chat.
-/// `notes`: the owner's saved notes for this chat (S11), after the S10 rules
-pub(super) fn thread_start_params(folder: &Path, notes: &str) -> Value {
-    json!({
+/// `notes`: the owner's saved notes for this chat (S11), after the S10 rules. S28: `tools` (the chat has the three memory tools) declares them
+/// with the thread (`dynamicTools`: the experimental API this process already opted into) and `notes` is then the short memory index, with no
+/// suggestion line
+pub(super) fn thread_start_params(folder: &Path, notes: &str, tools: bool) -> Value {
+    let mut p = json!({
         "cwd": folder,
         "approvalPolicy": granular(),
         "approvalsReviewer": "user",
         "ephemeral": false,
-        "developerInstructions": crate::memory::instructions(&folder_preamble(), notes),
-    })
+        "developerInstructions": crate::memory::instructions(&preamble(!tools), notes),
+    });
+    if tools {
+        // the three tools as Codex's `dynamicTools` lists them (`type: function`, probed on 0.169.0 in a folder process: docs/probes/S28-memory-tools.md)
+        p["dynamicTools"] = crate::memory::tools::specs().into_iter().map(|mut t| {
+            t["type"] = json!("function");
+            t
+        }).collect();
+    }
+    p
 }
 
 /// What a folder chat is always told first: the time and the S10 rules
 pub fn folder_preamble() -> String {
-    format!("The current time is {} UTC. {INSTRUCTIONS}\n{}", utc_now(), crate::memory::suggest::INSTRUCTION)
+    preamble(true)
+}
+
+fn preamble(suggest: bool) -> String {
+    let rules = format!("The current time is {} UTC. {INSTRUCTIONS}", utc_now());
+    if suggest { format!("{rules}\n{}", crate::memory::suggest::INSTRUCTION) } else { rules }
 }
 
 /// `thread/resume` of a folder chat: the same settings again, no instructions (they are kept from the start)

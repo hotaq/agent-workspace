@@ -105,7 +105,7 @@ impl Turns {
     }
 
     /// S28: a new thread of the chat has its own memory tools (or none)
-    pub(super) fn set_memory(&self, host: Option<Arc<MemoryHost>>) {
+    pub(crate) fn set_memory(&self, host: Option<Arc<MemoryHost>>) {
         *self.memory.lock().unwrap_or_else(|e| e.into_inner()) = host;
     }
 

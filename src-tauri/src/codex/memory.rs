@@ -1,4 +1,4 @@
-//! S28 PR 3: the three memory tools in a Codex text chat (`dynamicTools`, `item/tool/call`). Everything the model may do here is
+//! S28 PR 3 and 3b: the three memory tools in a Codex text chat (PR 3, the hub) and in a Codex folder chat (PR 3b, one process per chat) (`dynamicTools`, `item/tool/call`). Everything the model may do here is
 //! decided in Rust, in this file: which thread, which turn, which tool, which call (Security G1-G7 in docs/probes/S28-memory-tools.md).
 //!
 //! Off unless the app was built with [`crate::memory::tools::ENABLED`]: no [`MemoryLink`] is made then, so none of this runs.
@@ -23,22 +23,22 @@ pub(crate) struct MemoryLink {
 }
 
 impl MemoryLink {
-    /// The index of the memories, for a new chat's instructions (the owner's section, then the lower-trust one)
-    pub(super) fn index_text(&self) -> String {
-        Tools { owner: &self.owner, model: &self.model, folder: None, engine: "codex", chat_id: "" }.index().text
+    /// The index of the memories, for a new chat's instructions (the owner's section, then the lower-trust one); `folder`: a folder chat's
+    pub(crate) fn index_text(&self, folder: Option<&Path>) -> String {
+        Tools { owner: &self.owner, model: &self.model, folder, engine: "codex", chat_id: "" }.index().text
     }
 
-    /// The tools of the chat whose thread is `thread`. `tainted`: what its record says; a new chat has none (`None`)
-    pub(super) fn host(&self, thread: &str, tainted: Option<bool>) -> Arc<MemoryHost> {
+    /// The tools of the chat whose thread is `thread` (in `folder` for a folder chat). `tainted`: what its record says; a new chat has none (`None`)
+    pub(crate) fn host(&self, thread: &str, folder: Option<&Path>, tainted: Option<bool>) -> Arc<MemoryHost> {
         let (index, native) = (Arc::clone(&self.index), thread.to_owned());
-        let chat = Chat::new(Arc::clone(&self.owner), Arc::clone(&self.model), None, "codex", thread, tainted, Box::new(move || index.set_tainted(EngineId::Codex, &native).is_ok()));
+        let chat = Chat::new(Arc::clone(&self.owner), Arc::clone(&self.model), folder.map(Path::to_owned), "codex", thread, tainted, Box::new(move || index.set_tainted(EngineId::Codex, &native).is_ok()));
         Arc::new(MemoryHost { chat: Arc::new(chat), calls: Mutex::default() })
     }
 
     /// What the chat's record says about `thread` when it is opened again: whether it has held outside content, or none for a record that
     /// says nothing (a chat from before the tools, or one whose record is gone or unreadable). Only a chat this build started with the
     /// tools has a flag, so only that one gets its tools again (fail closed: no flag, no tools and no saves)
-    pub(super) fn recorded(&self, thread: &str) -> Option<bool> {
+    pub(crate) fn recorded(&self, thread: &str) -> Option<bool> {
         self.index.get(thread).ok().flatten().and_then(|row| row.tainted)
     }
 }

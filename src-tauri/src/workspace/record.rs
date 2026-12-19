@@ -57,6 +57,11 @@ impl FolderRecord {
         self.index.put(Entry::codex_folder(thread, folder))
     }
 
+    /// [`FolderRecord::add`] for a chat with the memory tools (S28): its row says whether it has held outside content
+    pub(super) fn add_with_memory(&self, thread: &str, folder: &Path, tainted: bool) -> Result<(), CodexError> {
+        self.index.put(Entry::codex_folder(thread, folder).with_tainted(tainted))
+    }
+
     pub fn remove(&self, thread: &str) -> Result<(), CodexError> {
         self.index.remove_folder(thread)
     }

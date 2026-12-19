@@ -136,6 +136,19 @@ Each chat starts with an index of its scopes only. A folder chat sees All chats 
 - Codex's own `memories` feature stays **off** (`--disable memories`, and `external_agent_memory_import` off). Two memory systems in one chat would give the model two places to write.
 - **B rule from Security:** if the app server cannot let Thoth answer the call with Thoth keeping the gate, **Codex gets no `memory_save`** and keeps today's suggestion path (fenced block + card).
 
+**Codex folder chats (PR 3b; owner reversed the scope on 2026-12-20: no-folder and folder chats, both engines).** Each folder chat has its own `codex app-server` (S10, `src/workspace/`), so the same rules apply to it as to the text hub, with these rows:
+
+| # | Folder-chat row (3b) | How |
+|---|---|---|
+| F1 | `thread/start` of a folder chat declares the three `dynamicTools` | `workspace::config::thread_start_params(.., tools)`; the folder process already sends `capabilities.experimentalApi:true`, so **no handshake change**. The settings Thoth checks (`check_effective`: granular approvals, profile `aw_folder`, no `sandbox_mode`) are the same with and without the tools (probe F1) |
+| F2 | The chat is told the memory index in place of the notes and the suggestion line | same `MemoryLink::index_text`, now with the chat's folder (All plus this folder) |
+| F3 | `item/tool/call` of a folder process reaches the chat's lane and is answered by `Conversation::memory_call` | the reader's `item/tool/call` arm is no longer text-hub only; a chat with no memory host answers with a JSON-RPC error (G1) |
+| F4 | G1 to G7 and I60 unchanged (live chat of this build, running turn, exact tool and null namespace, Rust-checked arguments, per-thread call id seen once, fixed refusal texts) | same `MemoryHost::answer` |
+| F5 | **Taint** (G5): any item that is not the chat's own talk or our three tools (`commandExecution`, `fileChange`, `mcpToolCall`, `webSearch`, `imageView`, any unknown type, a `dynamicToolCall` of another tool or namespace) taints the chat and its **row** before the next call is answered. A tainted folder chat's save (also `all_chats:true`) goes to the folder **with the tag**, never an All card | allowlist `own_item`; row flag via `ChatIndex::set_tainted` |
+| F6 | The new chat's row is written with `tainted` clean or tagged; a reopened chat gets its tools again from the row; **a row with no flag (made before the tools or with the switch off) gets none** and every call is an error | `FolderRecord::add_with_memory`, `Workspace::open_chat`; tools survive `thread/resume` in a new process (probe F4), so resume sends no `dynamicTools` |
+| F7 | The switch stays off (`memory::tools::ENABLED = false`); with no link the folder chat is exactly today's (no `dynamicTools`, suggestion line, no row flag) | `Workspace::memory` is set only by `Chats::with_memory` plus `with_model_memory` |
+| F8 | **0 real model calls.** The probe (`docs/probes/s28-codex-folder-probe.py`) and the tests use the fake model; the 2 real calls stay in PR 4 | see `docs/probes/S28-codex-folder.md` |
+
 ### 7. What happens to the suggestion path (S11/S26), and the old store
 - Where a chat has the tools, the fenced block, `suggest::INSTRUCTION`, `split` and `Gate` are retired (one code path less, about 79 tokens less).
 - The **card and `suggestionId` stay**: they are now the way an **All chats** save (and every save of a chat with no folder) is confirmed (owner decisions 6 and 8).
@@ -241,7 +254,8 @@ Run on a fake HOME with sample memories, not the owner's data; the Mac lock is t
 - [ ] 0-call probe (Codex loopback, Claude loopback) and `docs/probes/S28-memory-tools.md`
 - [ ] PR 1 Rust store, index, tools, limits
 - [ ] PR 2 Claude wiring
-- [ ] PR 3 Codex wiring
+- [ ] PR 3 Codex wiring (text-only hub, #291)
+- [ ] PR 3b Codex folder-chat wiring (0-call probe passed; tests in `workspace/tests.rs`, `chat/tests.rs`)
 - [ ] PR 4 UI (after UX/UI's mocks)
 - [ ] Real-app run (1 Claude, 1 Codex; tell the Lead before each)
 
@@ -266,3 +280,4 @@ Run on a fake HOME with sample memories, not the owner's data; the Mac lock is t
 - 2026-12-19: created (draft). Owner decisions 1 to 4 recorded. Security's threat model folded in as requirements.
 - 2026-12-19: owner decided 1a ("always save + tag") and 1d (folder only; All needs a card). Written in as decisions 5 and 6; test 1 changed; the taint gate is replaced by the tag.
 - 2026-12-19: Security's review of #285 folded in: addendum T1 to T11, `all_chats` conditions, sticky tag and laundering rule, fail-closed text-only gate, Codex `item/tool/call` checks, L1 ref, L2 migration delete, L3 search. Owner decisions 7 to 9 added (direction A, no-folder card, index 20 lines and 2 KiB, Undo deletes). Tests grew from 8 to 20.
+- 2026-12-20: owner reversed the scope: no-folder chats stay in S28 and Codex folder chats are added (PR 3b, after #291). Section 6 got the folder-chat rows F1 to F8; PR 3b task added. Nothing removed.

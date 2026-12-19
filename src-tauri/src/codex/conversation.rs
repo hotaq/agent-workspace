@@ -78,13 +78,13 @@ impl Conversation {
     /// `notes`: the owner's saved notes for this chat (S11, [`crate::memory::section`]; empty for none)
     /// S28: `memory`: the chat has the three memory tools (declared with the thread), and is told their index in place of `notes` and the suggestion line
     pub(super) fn new_thread(proc: &Arc<Proc>, cwd: &Path, ephemeral: bool, deadline: Instant, turns: Arc<Turns>, notes: &str, memory: Option<&MemoryLink>) -> Result<Self, CodexError> {
-        let index = memory.map(MemoryLink::index_text);
+        let index = memory.map(|m| m.index_text(None));
         let params = thread_start_params(cwd, ephemeral, index.as_deref().unwrap_or(notes), memory.is_some());
         let started = proc.request("thread/start", params, deadline).map_err(|e| proc.open_error(e, deadline))?;
         check_effective(&started, cwd)?;
         let thread_id = started["thread"]["id"].as_str().ok_or(CodexError::Protocol("thread/start without thread.id"))?.to_owned();
         // a new chat has no record yet: its own index says whether it starts tainted
-        let host = memory.map(|m| m.host(&thread_id, None));
+        let host = memory.map(|m| m.host(&thread_id, None, None));
         turns.set_memory(host.clone());
         let lane = proc.lane_with(&thread_id, host)?;
         Ok(Self::on(proc, thread_id, lane, !ephemeral, turns))

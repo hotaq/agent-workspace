@@ -85,6 +85,7 @@ The notes the owner keeps on the Memory page (S11) reach Claude chats the way th
 | 5 | CLI auto-memory | **Stays off**, both in the settings string and in the env (Security I3) |
 | 6 | "Edits reach new chats only" for Claude | **Yes**; the Memory page line says "**edits and deletions**" (Security I4): an old chat keeps a deleted note until `/compact`, as Codex does today. Known behaviour, no code change |
 | 7 | A chat that moves between engines | The new engine's channel applies when its process starts |
+| PR 3 | How the Memory page shows the owner files | **Direction A, both at once** (owner, 2026-12-19): one disclosure shows the app's text, then the Codex file, then the Claude file, each with one status line (⊘ when not sent; red only for failures). No engine switch (direction B dropped). Mocks and copy: `S26-pr3-shots/README.md` |
 
 ## Q4 spec: the owner's `~/.claude/CLAUDE.md` (Claude reads it through the app)
 **One rule for both engines:** the Memory preview shows exactly the text the engine is given from that file, labelled as the owner's file, read-only. The difference is who reads: Codex reads its file itself (the app can only show it and warn, F1.7); for Claude **the app is the reader**, so a file that fails a check is **not sent** and the preview says why. The Codex side is unchanged.
@@ -102,7 +103,7 @@ The notes the owner keeps on the Memory page (S11) reach Claude chats the way th
 | Text | Same cleaning as `plain()`; `@path` import lines stay **plain text** (the CLI's own loader would expand them; here they are not followed, the preview says so). The probe checks the CLI does not expand them inside the appended file either (SWIFT); if it does, this story is revised before PR 1 |
 | Where it goes | Into the same 0600 file, **after** the notes, under its own heading and a fixed line "the owner's own file; it does not override the app's sandbox, file-access, network or approval rules" (PR 1 tests it) |
 | When | Read at **every spawn** (new or resume), like the notes: a resumed chat keeps the first text until `/compact` (F3.2), then the text of its last spawn. Nothing is read while the process runs |
-| Preview | `memory_preview` per engine: Claude shows the owner's file block with its state (sent, or why not); Codex shows its block as today. The field `codex_file` becomes engine-neutral in PR 3 (UX/UI first; neutral copy) |
+| Preview | `memory_preview` per engine: Claude shows the owner's file block with its state (sent, or why not); Codex shows its block as today. The field `codex_file` becomes engine-neutral in PR 3 (UX/UI first; neutral copy). **Done in PR 3:** `memory_preview` has no `engine`; it returns `notes`, `codexFile` (or none) and `claudeFile`, each `{name, state, text, cut}`; Rust decides the state, text only when `sent` |
 | Tests | The function takes the folder as an argument; **tests and the probe use a fake home with a sample file, never the real `~/.claude`** (team rule: nobody reads the owner's real file during development). Cases: missing, empty, ok, mode 0666, link at the file, linked `~/.claude`, FIFO, over the cap, secret-looking text, no write (folder unchanged), the sent text equals the preview |
 
 ## PR split (by layer, one at a time)
@@ -184,7 +185,8 @@ Script: `docs/probes/s26-claude-memory-probe.py` (offline checks: `docs/probes/t
 - [x] Security reads the probe script and the Q4 spec (passed; fixes L4 to L7 merged in #261 and #262).
 - [x] Run the probe: verdict A (see "Probe result").
 - [x] PR 1 (Rust: notes and owner file in one private file, env var, preview per engine), merged as #263.
-- [ ] PR 2 (this change), PR 3, PR C.
+- [x] PR 2 (Rust: suggestion cards for Claude), merged as #264.
+- [ ] PR 3 (screen, direction A), PR C.
 
 ## Numbers
 | Measure | Value | Source |
@@ -210,3 +212,5 @@ Script: `docs/probes/s26-claude-memory-probe.py` (offline checks: `docs/probes/t
 - 2026-12-19: final probe run (P1 + P2): **verdict A**; a resumed chat keeps its first text, so the notes channel works as "new chats only". PR 1 written: one private file per process start (also on resume; the text is the notes as they were when the chat was made in this run, or as they are when a saved chat is opened), `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, the owner's `~/.claude/CLAUDE.md` in the same file under a fixed heading.
 - 2026-12-19: PR 1 review (Tester, Security): tests added for the chat call sites (new text, new folder, saved text, saved folder), the runtime folder path and the Claude preview; the sweep uses the chats' account name; no real-CLI call changed. The line that passes the notes from the engine to the real folder start (`spawn_folder`) has no test of its own (a test spawner stands in for the real start); PR C's real run covers it.
 - 2026-12-19: PR 2 written (fake CLI only, **0 real calls**; the total stays 5 of 6). Rust only: the screen is unchanged. Tests: text chat to all chats, folder chat to its own folder (and the folder moved: refused, the card stays open; a secret on Edit refused), the block never shows live, in DONE, in the transcript or in saved history, expiry on Stop, release, archive, delete and close for both kinds of chat, a turn that began before a Stop offers nothing, a turn that dies inside a block shows what the gate held, the suggestion line with and without a store. One call-site mutation survives (`chat_send` taking its expiry count late): a Stop that lands during a turn that still answers cannot be made with the fake; the count is checked inside `send_claude` instead.
+- 2026-12-19: owner chose PR 3 = direction A (both owner files at once, no engine switch). PR 2 merged as #264.
+- 2026-12-19: PR 3 written (fake CLI only, **0 real calls**; total stays 5 of 6). Preview is neutral: both owner files, each with a state Rust decides (a secret or too long Claude file never sends its text over the screen link); a blank-only file now shows as empty. Security I27: the Claude card names Claude, shows the whole note and where it goes. Follow-ups from #264: I29 comment at the expiry count; Tester P13 test (a saved reply that is only the block shows no answer; mutation killed); Tester P15 test (the parent folder became a link, so the path now leads elsewhere; Accept refuses; mutation killed). P15 is one shared `save_suggestion` check, so it holds for Codex (S11) as well. Known and old: `memory_preview` reads the Codex file from the real `~/.codex` even in tests (nothing asserted on it).

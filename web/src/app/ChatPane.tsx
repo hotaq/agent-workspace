@@ -1719,7 +1719,7 @@ const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, 
           {/* S11: after the reply, the lines of answered suggestions, then the one that waits (one at a time in the chat) */}
           {sugLines.map((l) => <p key={l.id} className="after" role="status">{T.memo[l.how]}</p>)}
           {sug && (
-            <SuggestCard key={sug.suggestionId} s={sug} more={sugMore} focus={sugFocus} onSave={(text) => onSaveSuggestion!(sug, text)} onEnd={(how) => onEndSuggestion?.(sug, how)} />
+            <SuggestCard key={sug.suggestionId} s={sug} engine={claude ? "claude" : "codex"} more={sugMore} focus={sugFocus} onSave={(text) => onSaveSuggestion!(sug, text)} onEnd={(how) => onEndSuggestion?.(sug, how)} />
           )}
         </div>
         {actions && <ReplyActions text={() => shownText(t.segs)} markdown={text} />}

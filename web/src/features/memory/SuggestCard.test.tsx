@@ -83,13 +83,13 @@ async function send(text: string) {
 const sug = (id: string, text: string, turn = tauri.turn, folder?: string): Suggestion => ({ chat: "c", turn, suggestionId: id, text, ...(folder ? { folder } : {}) });
 
 /** A chat with one answered turn whose suggestions are `notes` (the events come before the answer, as they may) */
-async function answered(notes: Suggestion[] | ((turn: number) => Suggestion[])) {
+async function answered(notes: Suggestion[] | ((turn: number) => Suggestion[]), claude = false) {
   tauri = fakeTauri();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
   mounted = true;
-  await act(async () => root.render(<App api={tauri.api} />));
+  await act(async () => root.render(<App api={tauri.api} claude={claude} />));
   await tauri.resolve("chat_start", { chat: "c", loaded: false, turns: [], lastTurn: 0 });
   await send("Seed the demo table");
   for (const s of typeof notes === "function" ? notes(tauri.turn) : notes) await tauri.emit(SUGGESTION, s);
@@ -114,7 +114,7 @@ describe("S11 suggestion card", () => {
     expect(c.classList.contains("ask-card")).toBe(true);
     expect(c.getAttribute("role")).toBe("alertdialog");
     expect(c.querySelector("h2")!.textContent).toBe(T.memo.title("demo-app"));
-    expect(c.querySelector("p.why")!.textContent).toBe(`${T.memo.suggests}The demo data lives in fixtures/demo.json.`);
+    expect(c.querySelector("p.why")!.textContent).toBe(`${T.memo.suggests(T.engine.codex)}The demo data lives in fixtures/demo.json.`);
     expect(buttons().map((b) => b.textContent)).toEqual([T.memo.dismiss, T.memo.edit, T.memo.accept]);
     expect(buttons().map((b) => b.className)).toEqual(["act", "act quiet", "act quiet"]);
     expect(document.activeElement).toBe(button(T.memo.dismiss));
@@ -124,6 +124,13 @@ describe("S11 suggestion card", () => {
     expect(c.querySelector(".ask-note")!.textContent).toBe(T.memo.note("demo-app"));
     expect(c.querySelector(".ask-more")!.textContent).toBe("1 more suggestion after this one");
     expect(host.querySelectorAll('[data-testid="suggest-card"]')).toHaveLength(1);
+  });
+
+  test("S26 a Claude chat's card names Claude, shows the whole note and says where it goes (I27)", async () => {
+    const whole = `${"Sample note. ".repeat(38)}End.`.slice(0, 500);
+    await answered((n) => [sug("a", whole, n, "demo-app")], true);
+    expect(card()!.querySelector("p.why")!.textContent).toBe(`${T.memo.suggests(T.engine.claude)}${whole}`);
+    expect(card()!.querySelector(".ask-note")!.textContent).toBe(T.memo.note("demo-app"));
   });
 
   test("a text-only chat's card names all chats", async () => {

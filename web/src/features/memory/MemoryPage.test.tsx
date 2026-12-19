@@ -84,3 +84,41 @@ test("a reply that ends behind Memory is unread until the chat is displayed agai
   await click($(".memory-close"));
   expect(marks()).toEqual([]);
 });
+
+test("the preview shows each owner file's state and never the text of a Claude file it doesn't send", async () => {
+  const notes = { notes: [], bytes: 0, limit: 8192 };
+  const sample = "Sample line\n@docs/sample.md";
+  const file = (state: string, over: Record<string, unknown> = {}) => ({ name: "CLAUDE.md", state, text: null, cut: false, ...over });
+  const cases: [Record<string, unknown>, string][] = [
+    [file("missing"), "There’s no file here, so nothing from it is sent."],
+    [file("empty"), "The file is empty, so nothing from it is sent."],
+    [file("link"), "Not sent: it’s a symbolic link."],
+    [file("permissions"), "Not sent: its permissions let other users change it."],
+    [file("unreadable"), "Not sent: Thoth couldn’t read it."],
+    [file("too_long"), "Not sent: it’s longer than 32 KiB."],
+    [file("secret"), "Not sent: it looks like it holds a key or password."],
+    [file("sent", { text: sample }), "Sent to Claude in every new chat."],
+  ];
+  for (const [claudeFile, line] of cases) {
+    const sent = claudeFile.state === "sent";
+    const preview = { notes: "", codexFile: { name: "AGENTS.md", state: "link", text: null, cut: false }, claudeFile };
+    const invoke = vi.fn(async (command: string) => command === "memory_list" ? notes : preview);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<MemoryPage api={{ invoke, listen: async () => () => {} } as Api} folder={null} behind={false} onClose={() => {}} />));
+      const sees = host.querySelector<HTMLDetailsElement>("details.sees")!;
+      await act(async () => { sees.open = true; sees.dispatchEvent(new Event("toggle")); });
+      const text = sees.textContent ?? "";
+      expect(text).toContain(line);
+      expect(text).toContain("Can’t be shown here (symbolic link). Codex may still read it.");
+      expect(text.includes("Sample line"), line).toBe(sent);
+      expect(text.includes("Lines starting with @"), line).toBe(sent);
+      expect(sees.querySelector(".mem-file-line.warn") !== null, line).toBe(line.startsWith("Not sent"));
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  }
+});

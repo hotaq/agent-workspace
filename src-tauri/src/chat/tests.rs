@@ -1637,7 +1637,7 @@ fn saved_notes_reach_new_chats_after_the_apps_rules_and_the_preview_is_what_code
     assert_eq!(after_time(&told), format!("\n{line}\n\n{header}\n\n## All chats\n- Answer in Thai."));
     let preview = t.call("memory_preview", json!({})).unwrap();
     assert_eq!(preview["notes"], json!(format!("{header}\n\n## All chats\n- Answer in Thai.")));
-    assert_eq!(after_time(preview["text"].as_str().unwrap()), after_time(&told), "the preview is the string Codex got");
+    assert!(told.ends_with(preview["notes"].as_str().unwrap()), "the preview's notes are the end of what Codex got");
 
     // a folder chat: the S10 rules, then all chats, then this folder
     t.call("chat_new", json!({ "folder": project })).unwrap();
@@ -1645,8 +1645,8 @@ fn saved_notes_reach_new_chats_after_the_apps_rules_and_the_preview_is_what_code
     let rules = after_time(&crate::workspace::folder_preamble());
     assert_eq!(after_time(&told), format!("{rules}\n\n{header}\n\n## All chats\n- Answer in Thai.\n\n## This folder: project\n- Run npm test first."));
     let preview = t.call("memory_preview", json!({ "folder": project })).unwrap();
-    assert_eq!(after_time(preview["text"].as_str().unwrap()), after_time(&told));
-    assert_eq!(after_time(preview["preamble"].as_str().unwrap()), rules);
+    assert!(told.ends_with(preview["notes"].as_str().unwrap()), "{told}");
+    assert!(preview["notes"].as_str().unwrap().contains("## This folder: project"), "the folder's notes too");
 
     // an edit reaches new chats only: the next one is told the new text
     let id = t.call("memory_list", json!({})).unwrap()["notes"][0]["id"].clone();
@@ -1655,9 +1655,10 @@ fn saved_notes_reach_new_chats_after_the_apps_rules_and_the_preview_is_what_code
     assert!(hub.start_instructions().last().unwrap().as_str().unwrap().ends_with("- Answer in English."));
 }
 
-/// S26 (Tester M15): the preview of a Claude chat is what a Claude chat is told; no engine keeps the Codex text
+/// S26 PR 3: one preview for every engine: the notes both are told, and each engine's own file with its state. A file the
+/// app reads and does not send (Claude's) never has its text in the preview
 #[test]
-fn memory_preview_for_claude_is_the_notes_then_the_owners_file_and_no_engine_stays_the_codex_text() {
+fn memory_preview_is_the_notes_and_each_engines_file_with_its_state() {
     use std::os::unix::fs::PermissionsExt;
     let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
     let t = TestApp::build(|data| {
@@ -1671,15 +1672,30 @@ fn memory_preview_for_claude_is_the_notes_then_the_owners_file_and_no_engine_sta
     });
     t.call("memory_add", json!({ "text": "Answer in Thai." })).unwrap();
     let header = crate::memory::HEADER;
-    let claude = t.call("memory_preview", json!({ "engine": "claude" })).unwrap();
-    let line = crate::memory::suggest::INSTRUCTION;
-    assert_eq!(claude["text"], json!(format!("{line}\n\n{header}\n\n## All chats\n- Answer in Thai.\n\n{}\n\nCall me Boss CONDOR.", crate::memory::CLAUDE_FILE_HEADING)));
-    assert_eq!(claude["preamble"], json!(line), "Claude is told the suggestion line and no Codex rules");
-    assert_eq!(claude["claudeFileSent"], json!(true));
-    // no engine (and Codex): the text Codex gets, with no owner file of Claude's in it
-    let codex = t.call("memory_preview", json!({})).unwrap();
-    assert!(!codex["text"].as_str().unwrap().contains("CONDOR") && !codex["preamble"].as_str().unwrap().is_empty());
-    assert_eq!(codex["claudeFileSent"], json!(true), "the file is reported either way, for the screen");
+    let preview = t.call("memory_preview", json!({})).unwrap();
+    assert_eq!(preview["notes"], json!(format!("{header}\n\n## All chats\n- Answer in Thai.")));
+    assert_eq!(preview["claudeFile"], json!({ "name": "CLAUDE.md", "state": "sent", "text": "Call me Boss CONDOR.", "cut": false }));
+    // what a new Claude chat is told holds the same notes, then the file
+    let told = t.app.state::<Arc<Chats>>().claude_instructions(None).unwrap();
+    assert!(told.contains(preview["notes"].as_str().unwrap()) && told.ends_with("Call me Boss CONDOR."), "{told}");
+    // an old caller that still names an engine gets the same answer
+    assert_eq!(t.call("memory_preview", json!({ "engine": "claude" })).unwrap()["notes"], preview["notes"]);
+    // every state of the Claude file, and never its text unless it is sent
+    let file = t.data.join("fake-home/.claude/CLAUDE.md");
+    let state = |t: &TestApp| t.call("memory_preview", json!({})).unwrap()["claudeFile"].clone();
+    for (text, want) in [("", "empty"), (" \n", "empty"), ("my token: sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789", "secret"), (&"x ".repeat(40_000), "too_long")] {
+        std::fs::write(&file, text).unwrap();
+        let got = state(&t);
+        assert_eq!((got["state"].clone(), got["text"].clone()), (json!(want), Value::Null), "{want}");
+    }
+    std::fs::write(&file, "ok").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+    assert_eq!(state(&t)["state"], "permissions");
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(state(&t), json!({ "name": "CLAUDE.md", "state": "missing", "text": null, "cut": false }));
+    std::fs::write(t.data.join("elsewhere.md"), "x").unwrap();
+    std::os::unix::fs::symlink(t.data.join("elsewhere.md"), &file).unwrap();
+    assert_eq!(state(&t)["state"], "link");
 }
 
 #[test]
@@ -2521,6 +2537,31 @@ fn a_folder_chat_proposes_into_its_own_folder_only_whatever_the_text_says() {
     let here = t.call("memory_list", json!({ "folder": project })).unwrap()["notes"].clone();
     assert_eq!(here.as_array().unwrap().len(), 2);
     assert_eq!(t.call("memory_list", json!({})).unwrap()["notes"], json!([]), "never into all chats");
+}
+
+/// S26 PR 3 (Tester P15, from S11): a folder that became a link to another folder is refused on Accept, the same for a
+/// Codex folder chat and (in `claude_tests`) a Claude one. Nothing is saved there, and the card stays open
+#[test]
+fn accept_refuses_a_folder_whose_path_now_leads_somewhere_else() {
+    // S26 Tester P15, for both engines: the guard accepts a path whose parent became a link (it only refuses a link as the
+    // last part), so only the `real != path` check in `save_suggestion` stops the note going to the other folder
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::folder_memory(&hub.program(), &folder.program());
+    let outer = t.data.join("outer");
+    std::fs::create_dir_all(outer.join("project")).unwrap();
+    let project = std::fs::canonicalize(outer.join("project")).unwrap();
+    let chat = t.call("chat_new", json!({ "folder": project })).unwrap()["chat"].as_str().unwrap().to_owned();
+    t.call("chat_send", json!({ "chat": chat, "text": format!("say:Done.\n{}", block(&["- Run npm test first."])) })).unwrap();
+    wait_for(&t.events, |e| e.iter().any(|(n, _)| *n == SUGGESTION));
+    let id = suggestions(&t, &chat)[0]["suggestionId"].clone();
+    let moved = t.data.join("outer-moved");
+    std::fs::rename(&outer, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &outer).unwrap();
+    assert_eq!(t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": id })).unwrap_err()["kind"], "folder_refused");
+    std::fs::remove_file(&outer).unwrap();
+    std::fs::rename(&moved, &outer).unwrap();
+    assert_eq!(t.call("memory_list", json!({ "folder": project })).unwrap()["notes"], json!([]), "nothing was saved");
+    assert_eq!(t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": id })).unwrap()["text"], "Run npm test first.", "the card stayed open");
 }
 
 #[test]

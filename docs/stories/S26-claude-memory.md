@@ -119,6 +119,20 @@ The notes the owner keeps on the Memory page (S11) reach Claude chats the way th
 4. **PR 3, screen** (UX/UI first): neutral copy ("What this chat sees"), the preview per engine with the owner's-file block and its states, "edits and deletions reach new chats only", the suggestion card shows the exact text and where it goes; the owner's-file copy says it is "sent to Claude in every new chat" (Security I11; wording to UX/UI).
 5. **PR C, real run** by the owner's app: **1 real call**, a sample note only (and a sample owner file in a fake home, never the real one).
 
+## Probe result (run 2026-12-19, verdict A)
+Two earlier tries gave no answer (first run: both calls errored, no reason printed; a diagnostic run then showed `api_error_status=401`, the account's sign-in had been revoked; the owner signed in again). The final run, 11:53:52 to 11:53:57 (+07), used the merged script with its sandbox denies (real `~/.claude`, real `security`) and the app's credential-helper stub. Calls so far in S26: 5 of 6 (PR C keeps 1).
+| | P1 (new chat) | P2 (`--resume`, notes word changed) |
+|---|---|---|
+| Answer | **PELICAN, CONDOR**; no other word | **PELICAN, CONDOR**; no HERON |
+| FALCON, OSPREY, KESTREL, HARRIER, MERLIN (folder, parent, rules, AGENTS.md) | none | none |
+| ROBIN (added after the script read the file), SWIFT (`@path` import) | none | none |
+| Argument list | holds the path, no code word | the same |
+
+- **Verdict A:** `--append-system-prompt-file` reaches a new chat under Thoth's flags, and `--safe-mode` / `--setting-sources ""` still ignore every other CLAUDE-type source. The `@path` line in the owner's file is not expanded.
+- **A resumed chat keeps the text it was started with** (P2 answered PELICAN, HERON is nowhere in the session record): "edits and deletions reach new chats only" holds for Claude too (Q6). The access-time heuristic said the file was opened at the resume, so the answer and the record decide, not that heuristic. The app still gives a fresh file at every process start: the CLI reads it again after `/compact`.
+- **Where the snapshot lands (I1):** one session file under the account folder's projects folder (`projects/<dir>/<sid>.jsonl`), in lines of kind `attachment`, `api-request-shape` and `assistant`.
+- The run removed what it made (that session file, the notes folder); top-level entries in the account folder 10 before and 10 after; the sign-in file unchanged (size, time and mode only).
+
 ## Probe plan and real-call budget (3 for this feature: 2 probe + 1 PR C)
 Script: `docs/probes/s26-claude-memory-probe.py` (offline checks: `docs/probes/test_s26_claude_memory_probe.py`, 14 pass, no CLI started). **Not run.** Same harness as `s25-compact-probe.py`: haiku, effort low, $0.50 cap a call, Thoth's folder flags with `--tools ""` and `--permission-prompts none` (so nothing can read a file by itself), sample text only, a hard counter of 2 calls.
 - **Environment:** an allowlist; `HOME` is a **fake home** (the real `~/.claude` is never opened, by the script or the CLI); `CLAUDE_CONFIG_DIR` = the app's account folder (`--config-dir`, holds the sign-in, which the script never opens, lists or copies; refused when it is the real `~/.claude`); `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. **Every CLI start runs under a sandbox profile that also denies reading the real `~/.claude` and `~/.claude.json`** (Security M1; checked: a stat of both fails under it), so the rule does not rest on HOME alone. A preflight `auth status --json`, under the same profile, prints one boolean (no model request) and stops when not signed in.
@@ -162,14 +176,14 @@ Script: `docs/probes/s26-claude-memory-probe.py` (offline checks: `docs/probes/t
 - [x] Owner answers Q1 to Q7 (2026-12-19, through Engineering Lead).
 - [x] Security early read of the options and the probe plan (no High or Medium; L1, L2, I1 to I5 folded in).
 - [x] Probe script and offline checks written (not run).
-- [ ] Security reads the probe script and the Q4 spec.
-- [ ] Run the probe (Engineering Lead and owner allow it), write the results in F3 and F5.
-- [ ] PR 1, PR 2, PR 3, PR C.
+- [x] Security reads the probe script and the Q4 spec (passed; fixes L4 to L7 merged in #261 and #262).
+- [x] Run the probe: verdict A (see "Probe result").
+- [ ] PR 1 (Rust: notes and owner file in one private file, env var, preview per engine), PR 2, PR 3, PR C.
 
 ## Numbers
 | Measure | Value | Source |
 |---|---|---|
-| Real calls so far | 0 of 3 | this draft |
+| Real calls so far | 5 (2 + 1 diagnostic + 2 final probe; budget for the feature is 6 with PR C's 1) | probe runs |
 | Notes caps (reuse) | 500 characters a note, 8 KiB a scope, 16 KiB a chat | S11 |
 
 ## Reviews
@@ -187,3 +201,4 @@ Script: `docs/probes/s26-claude-memory-probe.py` (offline checks: `docs/probes/t
 - 2026-12-19: created (draft). Facts and options only; **0 real calls**; nothing read from or written to `~/.claude` or `~/.codex`. Finding that shapes the options: the pinned CLI has `--append-system-prompt-file` and a snapshot rule that matches Codex's "edits reach new chats only"; the code comment "no system-prompt channel" (S18) predates reading it.
 - 2026-12-19: owner decisions recorded (method A, Q1 yes, Q2 yes with conditions, Q3 yes as PR 2, **Q4 read and show the owner's file** (spec added, differs from the draft's proposal and from Security's early advice), Q5 off, Q6 yes with "edits and deletions", Q7 as proposed). Security's early read folded in: L1 (file rules), L2 (card rules), I1 to I5. F1.7 added: the app does not send Codex's own file, it only shows it; Claude's version is sent by the app, so a failed check sends nothing. Probe script and offline checks written; **not run**, waiting for Security. Still **0 real calls**.
 - 2026-12-19: Security's read of the probe and the Q4 spec folded in: probe M1, L1, L2 fixed (offline checks 14 pass); Q4 answers (a) to (e) recorded, L3, I10, I11 added to PR 1 and PR 3. Owner allowed the probe on the app's account folder with conditions (run only after Security passes the fixes, CI green and the merge; start time told to Engineering Lead first; at most 2 calls; never touch the real `~/.claude`; list, then delete, only the files the probe made). **Not run yet. 0 real calls.**
+- 2026-12-19: final probe run (P1 + P2): **verdict A**; a resumed chat keeps its first text, so the notes channel works as "new chats only". PR 1 written: one private file per process start (also on resume, with the notes as they are then), `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, the owner's `~/.claude/CLAUDE.md` in the same file under a fixed heading.

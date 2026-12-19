@@ -1070,6 +1070,105 @@ fn group_alive(group: i32) -> bool {
     unsafe { libc::kill(-group, 0) == 0 }
 }
 
+/// A stand-in for a folder process: a `/bin/sh` that starts `sandboxed` commands (each in its own process group and in
+/// a Seatbelt sandbox, as Codex runs them; the first has a background member too) and `helpers` children outside the
+/// sandbox (as MCP servers run), then waits. Its children are only the ones this test makes, so `kill_command_groups`
+/// can be called on it directly, without reaching a command of another test in this same process.
+#[cfg(target_os = "macos")]
+struct FakeFolderProcess(std::process::Child);
+
+#[cfg(target_os = "macos")]
+impl FakeFolderProcess {
+    fn start(sandboxed: usize, helpers: usize) -> Self {
+        use std::os::unix::process::CommandExt;
+        const IN_SANDBOX: &str = "/usr/bin/sandbox-exec -p '(version 1)(allow default)'";
+        // `set -m`: each background job leads its own process group, as every command of Codex does
+        let mut script = String::from("set -m;");
+        for i in 0..sandboxed {
+            script += &if i == 0 { format!("{IN_SANDBOX} /bin/sh -c 'sleep 30 & sleep 30' &") } else { format!("{IN_SANDBOX} /bin/sleep 30 &") };
+        }
+        script += &"/bin/sleep 30 &".repeat(helpers);
+        script += "wait";
+        let child = std::process::Command::new("/bin/sh").args(["-c", &script]).process_group(0).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let parent = Self(child);
+        // every child is its own group leader, and the sandboxed ones are in the sandbox (sandbox-exec enters it within a few ms)
+        let ready = || {
+            let kids = children(parent.id());
+            kids.len() == sandboxed + helpers
+                && kids.iter().all(|&k| unsafe { libc::getpgid(k) } == k)
+                && kids.iter().filter(|&&k| sandboxed_group(k)).count() == sandboxed
+        };
+        let until = Instant::now() + Duration::from_secs(10);
+        while !ready() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(ready(), "the fake folder process did not start its commands: {:?}", children(parent.id()));
+        parent
+    }
+
+    fn id(&self) -> u32 {
+        self.0.id()
+    }
+
+    /// The process groups of its children that run in the sandbox, and those that do not
+    fn groups(&self) -> (Vec<libc::pid_t>, Vec<libc::pid_t>) {
+        children(self.id()).into_iter().partition(|&k| sandboxed_group(k))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for FakeFolderProcess {
+    fn drop(&mut self) {
+        // also when an assert failed: no sleep outlives the test
+        for kid in children(self.id()) {
+            // SAFETY: a group of this test's own child process.
+            unsafe { libc::kill(-kid, libc::SIGKILL) };
+        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// `kill_command_groups(parent)` ends every command (the whole group, background members too) that folder process
+/// `parent` runs in the sandbox. It leaves alone the parent itself, its children outside the sandbox, and the commands
+/// of any other folder process.
+#[cfg(target_os = "macos")] // Seatbelt (sandbox-exec, sandbox_check)
+#[test]
+fn kill_command_groups_ends_every_command_of_that_folder_process_and_nothing_else() {
+    let (this, other) = (FakeFolderProcess::start(2, 1), FakeFolderProcess::start(1, 0));
+    let (commands, helpers) = this.groups();
+    let (others, _) = other.groups();
+    assert_eq!((commands.len(), helpers.len(), others.len()), (2, 1, 1));
+    let members = |g: libc::pid_t| group_members(g).len();
+    assert!(members(commands[0]) + members(commands[1]) >= 3, "one command has a background member too");
+
+    kill_command_groups(this.id());
+
+    for &g in &commands {
+        assert!(!group_alive(g), "command group {g} is gone, background members too");
+    }
+    assert!(group_alive(helpers[0]), "a child outside the sandbox is left alone");
+    assert!(group_alive(others[0]), "the command of another folder process is left alone");
+    // SAFETY: signal 0 checks that the process exists.
+    assert_eq!(unsafe { libc::kill(this.id() as libc::pid_t, 0) }, 0, "the folder process itself is not killed");
+}
+
+/// Stop with nothing to end does nothing: no commands, no such process, and the ids that must never be listed
+#[cfg(target_os = "macos")] // Seatbelt (sandbox-exec, sandbox_check)
+#[test]
+fn kill_command_groups_with_no_command_to_end_does_nothing() {
+    let helper_only = FakeFolderProcess::start(0, 2);
+    let (none, helpers) = helper_only.groups();
+    assert_eq!((none.len(), helpers.len()), (0, 2));
+    kill_command_groups(helper_only.id());
+    assert!(helpers.iter().all(|&g| group_alive(g)), "children outside the sandbox are left alone");
+    // a process id that does not fit, and 0 (the kernel's children): nothing is listed, so nothing is signalled
+    for parent in [u32::MAX, 0] {
+        assert!(command_groups(parent).is_empty(), "{parent}");
+        kill_command_groups(parent);
+    }
+}
+
 /// The real Codex 0.169.0 takes every folder setting and passes every check (no model turn, so nothing is saved
 /// and no MCP server starts). Run by hand: `cargo test real_codex -- --ignored`.
 #[test]

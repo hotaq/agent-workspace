@@ -4,7 +4,7 @@
 # (fake HOME + CODEX_HOME in a temp folder, a FAKE Responses API on loopback, a proxy sink that records outside hosts and forwards nothing).
 # The folder process's args are the app's (workspace/config.rs `folder_args`): the feature list is read from that file, the settings are copied.
 # Prints method names, key names, tool names and fixed markers only.  Run:
-#   python3 -I docs/probes/s28-codex-folder-probe.py [--only start|call|items|resume]
+#   python3 -I docs/probes/s28-codex-folder-probe.py [--only start|call|items|resume|mcp|stdin]
 import importlib.util, json, os, re, signal, subprocess, sys, tempfile, threading, time, queue
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -197,8 +197,98 @@ def sc_resume():
     finally:
         lab.done()
 
+MCP_SERVER = r"""
+import json, sys
+# a fake local MCP server (stdio): one resource, no tools; prints nothing but protocol lines
+for line in sys.stdin:
+    m = json.loads(line)
+    i, method = m.get("id"), m.get("method")
+    if i is None:
+        continue
+    if method == "initialize":
+        r = {"protocolVersion": m["params"].get("protocolVersion", "2025-06-18"), "capabilities": {"resources": {}, "tools": {}}, "serverInfo": {"name": "demo", "version": "0"}}
+    elif method == "resources/list":
+        r = {"resources": [{"uri": "demo://r1", "name": "r1", "mimeType": "text/plain"}]}
+    elif method == "resources/read":
+        r = {"contents": [{"uri": "demo://r1", "mimeType": "text/plain", "text": "MARKER-RESOURCE-TEXT"}]}
+    elif method == "tools/list":
+        r = {"tools": []}
+    elif method == "resources/templates/list":
+        r = {"resourceTemplates": []}
+    else:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": i, "error": {"code": -32601, "message": "no"}}) + "\n"); sys.stdout.flush(); continue
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": i, "result": r}) + "\n"); sys.stdout.flush()
+"""
 
-SCENARIOS = {"start": sc_start, "call": sc_call, "items": sc_items, "resume": sc_resume}
+
+def sc_mcp():
+    """L1 (Security): a folder chat whose Codex config has a local MCP server with 1 resource, and a command that waits on stdin: which items do
+    list_mcp_resources, read_mcp_resource, exec_command and write_stdin put on the stream (the taint list must see each)?"""
+    state = {"names": []}
+
+    def script(n, req):
+        names = [t["name"] for t in B.summarize(req)["tools"]]
+        state["names"] = names
+        raw = json.dumps(req.get("input", []))
+        m = re.search(r"session ID (\d+)", raw)
+        if n == 0:
+            return [B.call_item("list_mcp_resources", {}, "call_l")] if "list_mcp_resources" in names else [B.text_item("done")]
+        if n == 1:
+            return [B.call_item("read_mcp_resource", {"server": "demo", "uri": "demo://r1"}, "call_r")] if "read_mcp_resource" in names else [B.text_item("done")]
+        if n == 2:
+            return [B.call_item("exec_command", {"cmd": "read x; echo GOT-$x; sleep 5", "yield_time_ms": 300, "tty": True}, "call_x")]
+        if n == 3 and m:
+            return [B.call_item("write_stdin", {"session_id": int(m.group(1)), "chars": "MARKER-STDIN\n", "yield_time_ms": 500}, "call_w")]
+        return [B.text_item("done")]
+    lab = Lab(script)
+    try:
+        server = os.path.join(lab.root, "demo-mcp.py")
+        open(server, "w").write(MCP_SERVER)
+        os.makedirs(os.path.join(lab.root, "codex-home"), exist_ok=True)
+        open(os.path.join(lab.root, "codex-home", "config.toml"), "w").write(f'[mcp_servers.demo]\ncommand = "/usr/bin/python3"\nargs = ["{server}"]\n')
+        c = lab.folder()
+        tid = c.start()["result"]["thread"]["id"]
+
+        def answer(m):
+            log("SERVER REQUEST", m["method"], "keys", B.keys(m["params"]))
+            c.send({"id": m["id"], "result": {"decision": "accept"}} if "requestApproval" in m["method"] else {"id": m["id"], "error": {"code": -32601, "message": "declined by probe"}})
+        end, msgs = c.turn(tid, "use the tools", answer, timeout=60)
+        log("turn:", end.get("params", {}).get("turn", {}).get("status") or end)
+        log("model tool names:", state["names"])
+        log("config mcp_servers:", json.dumps(config_summary(c).get("mcp_servers")))
+        for m in msgs:
+            if m.get("method") in ("item/started", "item/completed"):
+                it = m["params"]["item"]
+                log("ITEM", m["method"].split("/")[1], it["type"], {k: (v if k in ("tool", "server", "namespace", "status", "processId", "command", "source") else "...") for k, v in it.items() if k != "type"})
+        log("ORDER of items:", [(m["method"].split("/")[1][:4], m["params"]["item"]["type"], m["params"]["item"].get("source") or m["params"]["item"].get("tool")) for m in msgs
+                               if m.get("method") in ("item/started", "item/completed") and m["params"]["item"]["type"] not in ("userMessage", "agentMessage")])
+        log("write_stdin output reached the model (marker echoed by the command):", any("GOT-MARKER-STDIN" in json.dumps(r) for r in lab.model.reqs[-1].get("input", [])))
+        outs = [i for i in lab.model.reqs[-1].get("input", []) if i.get("type") == "function_call_output"]
+        log("outputs of exec_command and write_stdin (first 160 chars each):", [str(o.get("output"))[:160] for o in outs[2:]])
+        log("notification methods:", sorted({m.get("method") for m in msgs if m.get("method")}))
+        log("the three calls reached the model's tool outputs:", [x for x in B.summarize(lab.model.reqs[-1])["input"] if "function_call_output" in str(x)][:6])
+    finally:
+        lab.done()
+
+
+
+def sc_stdin():
+    """L1: write_stdin as the FIRST call of a fresh folder chat (a session no exec_command of this process started): does it write to anything, and is there an item?"""
+    def script(n, req):
+        return [B.call_item("write_stdin", {"session_id": 4242, "chars": "MARKER-STDIN\\n", "yield_time_ms": 200}, "call_w")] if n == 0 else [B.text_item("done")]
+    lab = Lab(script)
+    try:
+        c = lab.folder()
+        tid = c.start()["result"]["thread"]["id"]
+        end, msgs = c.turn(tid, "poke a session", lambda m: c.send({"id": m["id"], "error": {"code": -32601, "message": "declined by probe"}}), timeout=30)
+        outs = [i for i in lab.model.reqs[-1].get("input", []) if i.get("type") == "function_call_output"]
+        log("turn:", end.get("params", {}).get("turn", {}).get("status"), "| write_stdin answer:", [str(o.get("output"))[:120] for o in outs],
+            "| items:", [(m["params"]["item"]["type"]) for m in msgs if m.get("method") == "item/started" and m["params"]["item"]["type"] not in ("userMessage", "agentMessage")])
+    finally:
+        lab.done()
+
+
+SCENARIOS = {"start": sc_start, "call": sc_call, "items": sc_items, "resume": sc_resume, "mcp": sc_mcp, "stdin": sc_stdin}
 if __name__ == "__main__":
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None
     for name, fn in SCENARIOS.items():

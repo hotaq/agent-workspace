@@ -233,9 +233,19 @@ fn thread_replies_must_show_the_profile_policy_reviewer_and_folder() {
 
 #[test]
 fn folder_requests_match_the_schema() {
-    let start = thread_start_params(Path::new("/tmp/x"), "");
+    let start = thread_start_params(Path::new("/tmp/x"), "", false);
     assert_fits(&start, &schema("v2/ThreadStartParams.json"));
     assert!(start.get("sandbox").is_none());
+    // S28: with the memory tools only `dynamicTools` is added (no schema lists it: it is the experimental API, probed on 0.169.0), the
+    // instructions have no suggestion line, and nothing else changes
+    let with = thread_start_params(Path::new("/tmp/x"), "# index", true);
+    let mut rest = with.clone();
+    let tools = rest.as_object_mut().unwrap().remove("dynamicTools").unwrap();
+    assert_eq!(tools.as_array().unwrap().iter().map(|t| (t["type"].as_str().unwrap(), t["name"].as_str().unwrap())).collect::<Vec<_>>(), [("function", "memory_read"), ("function", "memory_search"), ("function", "memory_save")]);
+    assert_eq!(rest.as_object().unwrap().keys().collect::<Vec<_>>(), start.as_object().unwrap().keys().collect::<Vec<_>>());
+    let (plain, tooled) = (start["developerInstructions"].as_str().unwrap(), with["developerInstructions"].as_str().unwrap());
+    assert!(plain.contains(crate::memory::suggest::INSTRUCTION) && !tooled.contains(crate::memory::suggest::INSTRUCTION) && tooled.contains("# index"));
+    assert_eq!((rest["cwd"].clone(), rest["approvalPolicy"].clone(), rest["ephemeral"].clone()), (start["cwd"].clone(), start["approvalPolicy"].clone(), start["ephemeral"].clone()));
     assert_fits(&thread_resume_params("01a23c62-33c1-7d61-99f5-20e3981d2012", Path::new("/tmp/x")), &schema("v2/ThreadResumeParams.json"));
     assert_fits(&json!({ "cwd": "/tmp/x", "includeLayers": true }), &schema("v2/ConfigReadParams.json"));
     let init = folder_initialize_params();
@@ -1298,4 +1308,231 @@ fn s26_a_codex_folder_chat_is_never_granted_the_owners_claude_md() {
     }
     let other = home.join(".claude/new.md");
     assert_eq!(g.path(other.to_str().unwrap(), Access::Write), None);
+}
+
+// ---- S28 PR 3b: the memory tools in a Codex folder chat (0 real calls: the fake plays the model, "memory script") ----
+
+/// The two memory stores and the chat index of a test root, linked to `ws` the way `Chats::with_model_memory` does
+struct Memories {
+    owner: Arc<crate::memory::Memory>,
+    model: Arc<crate::memory::Memory>,
+}
+
+fn with_memory(ws: &Workspace, root: &Root) -> Memories {
+    let data = root.0.join("data");
+    let m = Memories { owner: Arc::new(crate::memory::Memory::at(&data)), model: Arc::new(crate::memory::Memory::model_at(&data)) };
+    ws.set_memory(m.owner.clone(), m.model.clone());
+    m
+}
+
+fn tool_call(id: u64, call: &str, tool: &str, args: Value) -> Value {
+    json!({ "id": id, "method": "item/tool/call", "params": { "arguments": args, "callId": call, "namespace": null, "threadId": "$THREAD", "tool": tool, "turnId": "$TURN" } })
+}
+
+fn item_event(method: &str, item: Value) -> Value {
+    json!({ "method": method, "params": { "threadId": "$THREAD", "turnId": "$TURN", "item": item } })
+}
+
+/// A turn of `chat` in which the fake sends `steps`; the app's answers to the requests among them, by request id
+fn memory_turn(fake: &FolderFake, chat: &FolderChat, steps: Vec<Value>) -> std::collections::HashMap<u64, Value> {
+    fake.script(&Value::Array(steps));
+    let turn = chat.conversation.turns().begin(1, SHORT).unwrap();
+    chat.conversation.run_with(&turn, "memory script", |_| {}, |_| {}).unwrap();
+    drop(turn);
+    fake.replies().into_iter().map(|r| (r["id"].as_u64().unwrap(), r)).collect()
+}
+
+/// `(success, text)` of an answer that is a result; `None` for a JSON-RPC error
+fn tool_result(reply: &Value) -> Option<(bool, String)> {
+    let r = reply.get("result")?;
+    assert_eq!(r["contentItems"].as_array().map(Vec::len), Some(1), "{reply}");
+    assert_eq!(r["contentItems"][0]["type"], "inputText");
+    Some((r["success"].as_bool().unwrap(), r["contentItems"][0]["text"].as_str().unwrap().to_owned()))
+}
+
+fn is_error(reply: &Value) -> bool {
+    reply.get("error").is_some() && reply.get("result").is_none()
+}
+
+fn folder_notes(m: &Memories, root: &Root) -> Vec<crate::memory::Note> {
+    m.model.list(&crate::memory::Scope::Folder(root.project())).unwrap().notes
+}
+
+#[test]
+fn s28_a_folder_chat_declares_the_tools_with_its_thread_and_is_recorded_clean_and_with_no_link_nothing_changes() {
+    // no link (the switch off): nothing of the tools, and the old suggestion line
+    let (root, fake) = (Root::new(), FolderFake::new("ok"));
+    let ws = root.workspace(&fake);
+    let plain = new_chat(&ws, &root).unwrap();
+    let start = fake.request("thread/start");
+    assert!(start.get("dynamicTools").is_none());
+    assert!(start["developerInstructions"].as_str().unwrap().contains(crate::memory::suggest::INSTRUCTION));
+    let row = ws.record().index().get(plain.conversation.thread_id()).unwrap().unwrap();
+    assert_eq!(row.tainted, None, "a record with no flag: no tools when it is opened again");
+    drop(plain);
+    // linked: the three tools, the index in place of the notes, no suggestion line, the experimental API the folder process already asks for
+    let (root, fake) = (Root::new(), FolderFake::new("ok"));
+    let ws = root.workspace(&fake);
+    let m = with_memory(&ws, &root);
+    m.owner.add(&crate::memory::Scope::All, "owner note PELICAN").unwrap();
+    let chat = new_chat(&ws, &root).unwrap();
+    assert_eq!(fake.request("initialize")["capabilities"]["experimentalApi"], true);
+    let start = fake.request("thread/start");
+    let tools = start["dynamicTools"].as_array().unwrap();
+    assert_eq!(tools.iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), crate::memory::tools::NAMES);
+    assert!(tools.iter().all(|t| t["type"] == "function" && t["inputSchema"]["additionalProperties"] == false));
+    let told = start["developerInstructions"].as_str().unwrap();
+    assert!(told.contains("PELICAN") && !told.contains(crate::memory::suggest::INSTRUCTION), "{told}");
+    // the folder settings are the same: granular approvals, no sandbox field, our own cwd
+    assert_eq!((start["approvalPolicy"].clone(), start["cwd"].clone()), (granular(), json!(root.project())));
+    assert!(start.get("sandbox").is_none());
+    assert_eq!(ws.record().index().get(chat.conversation.thread_id()).unwrap().unwrap().tainted, Some(false));
+}
+
+#[test]
+fn s28_a_clean_folder_chat_saves_to_its_folder_with_no_card_and_all_chats_is_a_card_with_nothing_saved() {
+    let (root, fake) = (Root::new(), FolderFake::new("ok"));
+    let ws = root.workspace(&fake);
+    let m = with_memory(&ws, &root);
+    let chat = new_chat(&ws, &root).unwrap();
+    let got = memory_turn(&fake, &chat, vec![
+        tool_call(901, "c1", "memory_save", json!({ "text": "uses pnpm" })),
+        tool_call(902, "c2", "memory_save", json!({ "text": "prefers tabs", "all_chats": true })),
+        tool_call(903, "c3", "memory_search", json!({ "query": "pnpm" })),
+    ]);
+    let (success, text) = tool_result(&got[&901]).expect("answered");
+    assert!(success, "{text}");
+    let notes = folder_notes(&m, &root);
+    assert_eq!(notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["uses pnpm"]);
+    let by = notes[0].by.as_ref().unwrap();
+    assert_eq!((by.engine.as_str(), by.chat_id.as_str(), by.outside), ("codex", chat.conversation.thread_id(), false));
+    let (success, text) = tool_result(&got[&902]).unwrap();
+    assert!(success && text.contains("proposed"), "{text}");
+    assert_eq!(chat.conversation.turns().memory().unwrap().chat().take_proposals(), ["prefers tabs"]);
+    assert!(m.model.list(&crate::memory::Scope::All).unwrap().notes.is_empty() && m.owner.list(&crate::memory::Scope::All).unwrap().notes.is_empty());
+    assert!(tool_result(&got[&903]).unwrap().0 && tool_result(&got[&903]).unwrap().1.contains("pnpm"));
+    // an owner note that is not in this folder is never in the folder's own store
+    assert!(!notes.iter().any(|n| n.by.is_none()));
+}
+
+#[test]
+fn s28_g1_g3_g7_a_wrong_thread_turn_tool_or_namespace_and_a_used_call_id_are_json_rpc_errors_that_never_reach_the_store() {
+    let (root, fake) = (Root::new(), FolderFake::new("ok"));
+    let ws = root.workspace(&fake);
+    let m = with_memory(&ws, &root);
+    let chat = new_chat(&ws, &root).unwrap();
+    let mut other = tool_call(902, "c2", "memory_save", json!({ "text": "x" }));
+    other["params"]["threadId"] = json!("01a23c62-33c1-7d61-99f5-20e3981d2012");
+    let mut turn = tool_call(903, "c3", "memory_save", json!({ "text": "x" }));
+    turn["params"]["turnId"] = json!("another-turn");
+    let mut namespace = tool_call(904, "c4", "memory_save", json!({ "text": "x" }));
+    namespace["params"]["namespace"] = json!("mcp__thoth");
+    let got = memory_turn(&fake, &chat, vec![
+        other,
+        turn,
+        tool_call(906, "c6", "memory_delete", json!({})),
+        tool_call(907, "c7", "request_user_input", json!({})),
+        namespace,
+        tool_call(908, "same", "memory_save", json!({ "text": "once" })),
+        tool_call(909, "same", "memory_save", json!({ "text": "twice" })),
+    ]);
+    for id in [902, 903, 904, 906, 907, 909] {
+        assert!(is_error(&got[&id]), "{id}: {}", got[&id]);
+    }
+    assert!(tool_result(&got[&908]).unwrap().0);
+    assert_eq!(folder_notes(&m, &root).iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["once"], "only the one good call reached the store");
+    let got = memory_turn(&fake, &chat, vec![tool_call(910, "same", "memory_search", json!({ "query": "once" }))]);
+    assert!(is_error(&got[&910]), "a later turn: the call id is still used");
+}
+
+#[test]
+fn s28_g4_g6_a_call_with_arguments_the_tool_does_not_take_gets_a_fixed_text_that_never_repeats_the_model() {
+    let (root, fake) = (Root::new(), FolderFake::new("ok"));
+    let ws = root.workspace(&fake);
+    let m = with_memory(&ws, &root);
+    let chat = new_chat(&ws, &root).unwrap();
+    let got = memory_turn(&fake, &chat, vec![
+        tool_call(901, "c1", "memory_search", json!({ "query": "x", "extra": "SWIFT" })),
+        tool_call(902, "c2", "memory_save", json!({ "text": "ROBIN", "path": "/etc/passwd" })),
+        tool_call(903, "c3", "memory_save", json!({ "text": "x".repeat(501) })),
+    ]);
+    for id in [901, 902, 903] {
+        let (success, text) = tool_result(&got[&id]).unwrap_or_else(|| panic!("{id}: {}", got[&id]));
+        assert!(!success && !text.contains("SWIFT") && !text.contains("ROBIN") && !text.contains("xxxxx"), "{id}: {text}");
+    }
+    assert!(folder_notes(&m, &root).is_empty());
+}
+
+#[test]
+fn s28_g5_an_item_that_is_not_the_chats_own_talk_or_our_tools_taints_the_chat_and_its_row_and_a_save_goes_to_the_folder_with_the_tag() {
+    let items = [
+        json!({ "type": "commandExecution", "id": "i", "command": "ls", "cwd": "/", "status": "inProgress" }),
+        json!({ "type": "fileChange", "id": "i", "status": "inProgress", "changes": [] }),
+        json!({ "type": "mcpToolCall", "id": "i", "server": "demo", "tool": "echo" }),
+        json!({ "type": "webSearch", "id": "i", "query": "q" }),
+        json!({ "type": "imageView", "id": "i", "path": "/tmp/x.png" }),
+        json!({ "type": "somethingCodexAddsLater", "id": "i" }),
+        json!({ "type": "dynamicToolCall", "id": "i", "tool": "request_user_input", "namespace": null }),
+        json!({ "type": "dynamicToolCall", "id": "i", "tool": "memory_save", "namespace": "other" }),
+    ];
+    for item in items {
+        for method in ["item/started", "item/completed"] {
+            let (root, fake) = (Root::new(), FolderFake::new("ok"));
+            let ws = root.workspace(&fake);
+            let m = with_memory(&ws, &root);
+            let chat = new_chat(&ws, &root).unwrap();
+            let got = memory_turn(&fake, &chat, vec![item_event(method, item.clone()), tool_call(901, "c1", "memory_save", json!({ "text": "from outside", "all_chats": true }))]);
+            let (success, text) = tool_result(&got[&901]).unwrap();
+            assert!(success, "{item} {method}: {text}");
+            assert!(chat.conversation.turns().memory().unwrap().chat().take_proposals().is_empty(), "{item}: a tainted chat gets no All card");
+            let notes = folder_notes(&m, &root);
+            assert_eq!(notes.len(), 1, "{item} {method}: saved to the folder");
+            assert!(notes[0].by.as_ref().unwrap().outside, "{item} {method}: with the from-file/web tag");
+            assert!(m.model.list(&crate::memory::Scope::All).unwrap().notes.is_empty());
+            assert_eq!(ws.record().index().get(chat.conversation.thread_id()).unwrap().unwrap().tainted, Some(true), "{item} {method}: the row says so");
+        }
+    }
+    // the chat's own talk and our own three tools do not
+    let (root, fake) = (Root::new(), FolderFake::new("ok"));
+    let ws = root.workspace(&fake);
+    let m = with_memory(&ws, &root);
+    let chat = new_chat(&ws, &root).unwrap();
+    let got = memory_turn(&fake, &chat, vec![
+        item_event("item/started", json!({ "type": "reasoning", "id": "r" })),
+        item_event("item/completed", json!({ "type": "agentMessage", "id": "m", "text": "hi" })),
+        item_event("item/completed", json!({ "type": "dynamicToolCall", "id": "d", "tool": "memory_search", "namespace": null, "arguments": {}, "success": true })),
+        tool_call(990, "c1", "memory_save", json!({ "text": "clean" })),
+    ]);
+    assert!(tool_result(&got[&990]).unwrap().0);
+    assert!(!folder_notes(&m, &root)[0].by.as_ref().unwrap().outside);
+    assert_eq!(ws.record().index().get(chat.conversation.thread_id()).unwrap().unwrap().tainted, Some(false));
+}
+
+#[test]
+fn s28_a_reopened_folder_chat_has_its_tools_as_its_record_says_and_one_with_no_flag_has_none() {
+    let (root, fake) = (Root::new(), FolderFake::new("ok"));
+    let ws = root.workspace(&fake);
+    let m = with_memory(&ws, &root);
+    let (clean, tainted, flagless) = (new_chat(&ws, &root).unwrap(), new_chat(&ws, &root).unwrap(), new_chat(&ws, &root).unwrap());
+    let ids: Vec<String> = [&clean, &tainted, &flagless].iter().map(|c| c.conversation.thread_id().to_owned()).collect();
+    ws.record().index().set_tainted(crate::engine::EngineId::Codex, &ids[1]).unwrap();
+    // a record with no flag (made before the tools, or with the switch off): no tools
+    ws.record().index().put(crate::store::Entry::codex_folder(&ids[2], &root.project())).unwrap();
+    drop((clean, tainted, flagless));
+    let reopen = |id: &str| ws.open_chat(id, Arc::default(), SHORT, &StartHandle::default()).unwrap().0;
+    let chat = reopen(&ids[0]);
+    assert!(fake.request("thread/resume").get("dynamicTools").is_none(), "Codex keeps the tools with the thread");
+    let got = memory_turn(&fake, &chat, vec![tool_call(901, "c1", "memory_save", json!({ "text": "clean again" }))]);
+    assert!(tool_result(&got[&901]).unwrap().0);
+    assert!(!folder_notes(&m, &root)[0].by.as_ref().unwrap().outside);
+    let chat = reopen(&ids[1]);
+    let got = memory_turn(&fake, &chat, vec![tool_call(902, "c1", "memory_save", json!({ "text": "still tainted", "all_chats": true }))]);
+    assert!(tool_result(&got[&902]).unwrap().0);
+    assert!(chat.conversation.turns().memory().unwrap().chat().take_proposals().is_empty());
+    assert!(folder_notes(&m, &root).iter().any(|n| n.text == "still tainted" && n.by.as_ref().unwrap().outside), "the flag in the row held");
+    let chat = reopen(&ids[2]);
+    assert!(chat.conversation.turns().memory().is_none());
+    let got = memory_turn(&fake, &chat, vec![tool_call(903, "c1", "memory_save", json!({ "text": "no tools" }))]);
+    assert!(is_error(&got[&903]), "{}", got[&903]);
+    assert!(!folder_notes(&m, &root).iter().any(|n| n.text == "no tools"));
 }

@@ -326,9 +326,9 @@ impl Proc {
                         let lane = value["params"]["threadId"].as_str().and_then(|t| to_lanes.lock().unwrap().get(t).map(|l| l.1.clone()));
                         lane.is_some_and(|lane| lane.send(value.clone()).is_ok())
                     } => {}
-                    // S28: a memory tool call goes to its thread's running turn (which answers it, G1-G7); a hub only: a folder process has no
-                    // memory tools, and a call with no lane is declined below
-                    (Some(_), Some("item/tool/call")) if !forwards && {
+                    // S28: a memory tool call goes to its thread's running turn (which answers it, G1-G7), in a hub and in a folder process alike
+                    // (a chat of either with no memory tools declines it there); a call with no lane is declined below
+                    (Some(_), Some("item/tool/call")) if {
                         let lane = value["params"]["threadId"].as_str().and_then(|t| to_lanes.lock().unwrap().get(t).map(|l| l.1.clone()));
                         lane.is_some_and(|lane| lane.send(value.clone()).is_ok())
                     } => {}
@@ -634,7 +634,7 @@ impl Proc {
     }
 
     /// [`Proc::lane`] for a chat with the memory tools (`host`): the reader taints it by what the thread's stream shows
-    pub(super) fn lane_with(&self, thread_id: &str, host: Option<Arc<MemoryHost>>) -> Result<Lane, CodexError> {
+    pub(crate) fn lane_with(&self, thread_id: &str, host: Option<Arc<MemoryHost>>) -> Result<Lane, CodexError> {
         static GEN: AtomicU64 = AtomicU64::new(0);
         let generation = GEN.fetch_add(1, SeqCst);
         let (tx, lines) = mpsc::channel();

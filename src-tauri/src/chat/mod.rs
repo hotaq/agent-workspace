@@ -382,12 +382,20 @@ impl Chats {
     /// [`Chats`] that tell every new chat the owner's saved notes in `memory` (S11)
     pub fn with_memory(mut self, memory: Memory) -> Self {
         self.memory = Some(Arc::new(memory));
-        self
+        self.link_memory_tools()
     }
 
     /// S28: [`Chats`] whose chats also have the three memory tools, saving into `model` (the owner's store stays the owner's)
     pub fn with_model_memory(mut self, model: Memory) -> Self {
         self.model_memory = Some(Arc::new(model));
+        self.link_memory_tools()
+    }
+
+    /// S28 PR 3b: with both stores, the folder chats of Codex get the three memory tools too (the text chats' hub gets them from `hub()`)
+    fn link_memory_tools(self) -> Self {
+        if let (Some((owner, model)), Some(ws)) = (self.memory_stores(), &self.workspace) {
+            ws.set_memory(owner, model);
+        }
         self
     }
 

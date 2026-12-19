@@ -154,6 +154,16 @@ impl FolderFake {
         self.read("args")
     }
 
+    /// S28: the steps the next "memory script" turn sends (see the fake's header)
+    pub fn script(&self, steps: &serde_json::Value) {
+        std::fs::write(self.dir.join("script"), steps.to_string()).unwrap();
+    }
+
+    /// S28: what the app answered to each request of the script, in order
+    pub fn replies(&self) -> Vec<serde_json::Value> {
+        self.read("replies.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
     /// The environment variable names of the latest start
     pub fn env(&self) -> Vec<String> {
         self.read("env").lines().map(str::to_owned).collect()

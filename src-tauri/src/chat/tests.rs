@@ -2402,6 +2402,33 @@ fn s28_a_text_chat_with_the_memory_tools_proposes_through_its_tool_and_the_gate_
 }
 
 #[test]
+fn s28_a_codex_folder_chat_with_the_memory_tools_saves_to_its_folder_and_proposes_all_chats_as_a_card() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = {
+        let (hub, folder) = (hub.program(), folder.program());
+        TestApp::build(move |data| {
+            std::fs::create_dir_all(data.join("project")).unwrap();
+            let ws = Workspace::for_tests(&folder, data);
+            crate::app_with(mock_builder(), Chats::with_workspace(&hub, data.join("chats"), Some(ws)).with_memory(Memory::at(data)).with_model_memory(Memory::model_at(data)))
+        })
+    };
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    assert_eq!(folder.request("thread/start")["dynamicTools"].as_array().map(Vec::len), Some(3));
+    let call = |id: u64, args: Value| json!({ "id": id, "method": "item/tool/call", "params": { "arguments": args, "callId": format!("c{id}"),
+        "namespace": null, "threadId": "$THREAD", "tool": "memory_save", "turnId": "$TURN" } });
+    folder.script(&json!([call(700, json!({ "text": "uses pnpm" })), call(701, json!({ "text": "Answer in Thai.", "all_chats": true }))]));
+    t.call("chat_send", json!({ "chat": chat, "text": "memory script" })).unwrap();
+    wait_for(&t.events, |e| e.iter().any(|(n, _)| *n == SUGGESTION));
+    let offered = suggestions(&t, &chat);
+    assert_eq!(offered.iter().map(|s| s["text"].clone()).collect::<Vec<_>>(), [json!("Answer in Thai.")], "only the All-chats save is a card: {offered:?}");
+    let model = Memory::model_at(&t.data);
+    assert!(model.list(&crate::memory::Scope::All).unwrap().notes.is_empty(), "nothing in All before the owner accepts");
+    let kept = model.list(&crate::memory::Scope::Folder(t.project())).unwrap().notes;
+    assert_eq!(kept.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["uses pnpm"], "the folder save is kept with no card");
+    assert!(Memory::at(&t.data).list(&crate::memory::Scope::All).unwrap().notes.is_empty());
+}
+
+#[test]
 fn a_text_chat_proposes_into_all_chats_and_never_shows_the_block() {
     let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
     let t = TestApp::folder_memory(&hub.program(), &folder.program());

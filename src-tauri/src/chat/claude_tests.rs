@@ -4090,7 +4090,7 @@ fn s28_a_claude_folder_chat_with_the_memory_tools_saves_in_the_model_store_and_w
     assert!(owner.list(&scope).unwrap().notes.is_empty(), "the owner's store is not touched");
     assert!(rows.iter().any(|r| r.kind == "memory" && r.detail["text"] == "prefers tabs"), "{rows:?}");
     let row = t.chats.index.get(&made.chat).unwrap().expect("the chat has a row");
-    assert!(!row.is_tainted(), "a chat that saw nothing outside is written clean");
+    assert_eq!(row.tainted, Some(false), "a chat that saw nothing outside is written clean");
     t.chats.close();
 }
 
@@ -4106,7 +4106,7 @@ fn s28_a_chat_that_starts_with_a_tagged_memory_in_its_scope_is_tainted_from_its_
     let notes = model.list(&scope).unwrap().notes;
     let second = notes.iter().find(|n| n.text == "second note").expect("saved");
     assert!(second.by.as_ref().unwrap().outside, "tagged: the chat started with the tagged memory in its index");
-    assert!(t.chats.index.get(&made.chat).unwrap().unwrap().is_tainted());
+    assert_eq!(t.chats.index.get(&made.chat).unwrap().unwrap().tainted, Some(true));
     t.chats.close();
 }
 
@@ -4179,6 +4179,43 @@ fn s28_a_codex_chat_that_changes_to_claude_starts_tainted_and_its_save_is_refuse
     t.chats.close();
 }
 
+/// Tester Low gap: the first message of a chat that came from Codex adds its Claude session to the row, and the taint it started with is written to it
+#[test]
+fn s28_the_first_message_of_a_chat_that_came_from_codex_writes_its_taint_to_the_row_under_the_new_session() {
+    let t = FolderSetup::with_memory_tools("s28-switch-row", serde_json::json!([]));
+    t.init_env.lock().unwrap().push(("FAKE_INIT_TOOLS", r#"["mcp__thoth__memory_read","mcp__thoth__memory_search","mcp__thoth__memory_save"]"#));
+    let since = t.chats.epoch();
+    let (home, _) = open_tracked_codex_chat(&t.chats);
+    assert_eq!(t.chats.index.get(&home).unwrap().unwrap().tainted, None, "a Codex row has no flag yet");
+    t.chats.switch_to_claude(&home, since, HAIKU).unwrap();
+    let (answer, _) = memory_send(&t, &home, "go");
+    assert!(answer.is_ok(), "{answer:?}");
+    let row = t.chats.index.get(&home).unwrap().unwrap();
+    assert_eq!(row.later.len(), 1, "the Claude session was added");
+    assert_eq!(row.tainted, Some(true), "the chat started tainted, and the row now says so");
+    t.chats.close();
+}
+
+/// Tester Low gap: a saved chat opened again is tainted when its record says so or says nothing, and clean only when it says clean
+#[test]
+fn s28_a_saved_claude_chat_opens_tainted_unless_its_record_says_it_is_clean() {
+    let t = FolderSetup::with_memory_tools("s28-reopen-taint", serde_json::json!([]));
+    let since = t.chats.epoch();
+    let rows = [
+        ("77777777-7777-4777-8777-777777777777", crate::store::Entry::claude_folder("77777777-7777-4777-8777-777777777777", &t.folder), true),
+        ("88888888-8888-4888-8888-888888888888", crate::store::Entry::claude_folder("88888888-8888-4888-8888-888888888888", &t.folder).with_tainted(false), false),
+        ("99999999-9999-4999-8999-999999999999", crate::store::Entry::claude_folder("99999999-9999-4999-8999-999999999999", &t.folder).with_tainted(true), true),
+    ];
+    for (id, row, tainted) in rows {
+        t.chats.index.put(row).unwrap();
+        write_folder_session(&t, id, "Saved");
+        t.chats.open(id, since).unwrap();
+        let tools = t.chats.entry(id).unwrap().claude.as_ref().unwrap().memory().unwrap().clone();
+        assert_eq!(tools.tainted(), tainted, "{id}");
+    }
+    t.chats.close();
+}
+
 /// Tester M1 (I55): the host marks the chat when a tool that is not a memory tool shows up, before the same message's save is handled
 #[test]
 fn s28_a_file_read_before_a_save_tags_the_note_and_marks_the_row_in_the_same_message_or_an_earlier_one() {
@@ -4203,7 +4240,7 @@ fn s28_a_file_read_before_a_save_tags_the_note_and_marks_the_row_in_the_same_mes
         let notes = crate::memory::Memory::model_at(&t.data).list(&crate::memory::Scope::Folder(t.folder.clone())).unwrap().notes;
         assert_eq!(notes.len(), 1, "{name}: {notes:?}");
         assert!(notes[0].by.as_ref().unwrap().outside, "{name}: the note is tagged");
-        assert!(t.chats.index.get(&made.chat).unwrap().unwrap().is_tainted(), "{name}: the row says so");
+        assert_eq!(t.chats.index.get(&made.chat).unwrap().unwrap().tainted, Some(true), "{name}: the row says so");
         t.chats.close();
     }
 }

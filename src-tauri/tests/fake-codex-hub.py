@@ -39,6 +39,11 @@ list_slow (pages after the first answer after 8 s) | start_slow (initialize answ
 resume_wait (`thread/resume` makes FAKE_LOG + ".resume" and waits, up to 20 s, for FAKE_LOG + ".go" to exist: a chat that is being
 opened again, held; it blocks the fake, as everything here is one thread) |
 models_many (`model/list` has 100 models on its first page and an error on the second: nothing past the first page is needed).
+S28: FAKE_LOG + ".inits" gets one JSON line of each `initialize` params, FAKE_LOG + ".startparams" one of each `thread/start` params, and
+FAKE_LOG + ".replies" one of each reply Thoth sends to a request of ours (`item/tool/call`). FAKE_MODE memory: when FAKE_STORE + ".script" exists,
+the next turn sends its steps right after it starts, then the file is removed and the turn runs as usual. The file is a JSON list; a step is a
+message (any string "$THREAD" / "$TURN" in it is the thread's and the turn's id), `{"big": N}` (one line of N bytes that is no JSON), or
+`{"wait": N}` (N ms: the replies so far are recorded, as everything here is one thread).
 FAKE_STORE: the JSON file holding the saved threads; FAKE_SEED="<ours>,<cli>" fills an empty store with that many
 threads in this folder and in another folder; FAKE_MISSING="<i>,…" marks seeded threads whose file is gone. FAKE_LOG: every method received is appended, one per line.
 FAKE_PID_FILE: this process id and its folder are appended, as in fake-codex.py.
@@ -253,12 +258,46 @@ def end_turn(tid, status):
         loaded.pop(tid, None)
 
 
+def script(tid, turn_id):
+    """S28: the steps of FAKE_STORE + '.script' (once), with the thread's and the turn's ids put in."""
+    path = STORE + ".script"
+    if mode != "memory" or not os.path.exists(path):
+        return
+    with open(path) as f:
+        steps = json.loads(f.read().replace("$THREAD", tid).replace("$TURN", turn_id))
+    os.remove(path)
+    for step in steps:
+        if "big" in step:
+            sys.stdout.write("x" * step["big"] + "\n")
+            sys.stdout.flush()
+        elif "wait" in step:
+            deadline = time.monotonic() + step["wait"] / 1000
+            while time.monotonic() < deadline:
+                try:
+                    req = inbox.get(timeout=0.01)
+                except queue.Empty:
+                    continue
+                if req is None:
+                    os._exit(0)
+                handle(req)
+        else:
+            send(step)
+
+
 def handle(req):
     method, p = req.get("method"), req.get("params") or {}
+    if method is None and ("result" in req or "error" in req):  # S28: Thoth's answer to a request of ours
+        if LOG:
+            with open(LOG + ".replies", "a") as f:
+                f.write(json.dumps(req) + "\n")
+        return
     if LOG and method:
         with open(LOG, "a") as f:
             f.write(method + "\n")
     if method == "initialize":
+        if LOG:
+            with open(LOG + ".inits", "a") as f:
+                f.write(json.dumps(p) + "\n")
         if mode == "start_slow":
             time.sleep(3)
         reply(req, {"userAgent": "agent-workspace/0.169.0 (fake hub)", "codexHome": "/nonexistent", "platformFamily": "unix", "platformOs": "fake"})
@@ -275,6 +314,9 @@ def handle(req):
         if LOG:  # S11: the instructions each new thread was given
             with open(LOG + ".starts", "a") as f:
                 f.write(json.dumps(p.get("developerInstructions")) + "\n")
+        if LOG:
+            with open(LOG + ".startparams", "a") as f:
+                f.write(json.dumps(p) + "\n")
         tid = str(uuid.uuid4())
         t = {"id": tid, "cwd": here, "createdAt": now(), "updatedAt": clock[0], "preview": "", "missing": False, "turns": []}
         loaded[tid] = t
@@ -413,6 +455,7 @@ def handle(req):
         send({"method": "turn/started", "params": {"threadId": tid, "turn": {"id": tr["id"], "status": "inProgress", "items": []}}})
         send({"method": "item/started", "params": {"threadId": tid, "turnId": tr["id"], "startedAtMs": 0, "item": {
             "type": "userMessage", "id": f"{tr['id']}-i0", "content": [{"type": "text", "text": text}], "clientId": None}}})
+        script(tid, tr["id"])
         text = text_flags
         running[tid] = {"turn": tr, "left": 5, "text": "", "item": f"{tr['id']}-m", "say": say,
                         "slow_until": time.monotonic() + (20 if "numb" in text else 2 if "late" in text else 0.6 if "brief" in text else 10) if any(w in text for w in ("slow", "deaf", "numb", "late", "stay", "brief")) else None,

@@ -187,8 +187,38 @@ impl Drop for WorkDir {
 
 // ---- one app-server process, shared by its threads ----
 
-/// Thread id → (registration number, the sender of that thread's lane)
-pub(super) type Lanes = Arc<Mutex<HashMap<String, (u64, Sender<Value>)>>>;
+/// Thread id → (registration number, the sender of that thread's lane, S28: the chat's memory tools when it has them: the reader
+/// taints it by what the thread's stream shows)
+pub(super) type Lanes = Arc<Mutex<HashMap<String, (u64, Sender<Value>, Option<Arc<MemoryHost>>)>>>;
+
+/// S28 (Security I59): the longest line the reader keeps, in bytes. A longer one is skipped to its end, so no message can make the app hold
+/// more than this. The model cannot make one this long (its output is far shorter); one that is is taken as outside content.
+pub(super) const MAX_LINE: usize = 16 * 1024 * 1024;
+
+/// The next line of `r` (without its newline), at most `cap` bytes: `None` at the end, `Some(None)` for a line that was longer
+/// (skipped to its end, nothing of it kept)
+pub(super) fn read_capped(r: &mut impl BufRead, cap: usize) -> std::io::Result<Option<Option<Vec<u8>>>> {
+    let (mut line, mut over, mut any) = (Vec::new(), false, false);
+    loop {
+        let buf = r.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(any.then(|| (!over).then_some(line))); // an end with no newline: the last line
+        }
+        any = true;
+        let (take, done) = buf.iter().position(|b| *b == b'\n').map_or((buf.len(), false), |i| (i + 1, true));
+        if !over {
+            if line.len() + take > cap {
+                (over, line) = (true, Vec::new());
+            } else {
+                line.extend_from_slice(&buf[..take]);
+            }
+        }
+        r.consume(take);
+        if done {
+            return Ok(Some((!over).then_some(line)));
+        }
+    }
+}
 
 /// One app-server process. Its reader thread routes every line:
 /// - a reply → the caller waiting for that request id
@@ -280,12 +310,25 @@ impl Proc {
         let (routes, to_lanes, out, gone) = (replies.clone(), lanes.clone(), writer.clone(), dead.clone());
         let forwards = folder.is_some();
         std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
+            let mut stdout = BufReader::new(stdout);
+            while let Ok(Some(line)) = read_capped(&mut stdout, MAX_LINE) {
+                let Some(line) = line else {
+                    // S28 (I59): too long to keep: it may have been any item, so every chat with the memory tools is tainted
+                    for host in to_lanes.lock().unwrap().values().filter_map(|l| l.2.clone()) {
+                        host.unread();
+                    }
+                    continue;
+                };
+                let Ok(value) = serde_json::from_slice::<Value>(&line) else { continue };
                 match (value.get("id"), value.get("method").and_then(Value::as_str)) {
                     // S10: a request the owner may answer goes to its thread's running turn (which answers it)
                     (Some(_), Some(method)) if forwards && forwarded(method, &value["params"]) && {
+                        let lane = value["params"]["threadId"].as_str().and_then(|t| to_lanes.lock().unwrap().get(t).map(|l| l.1.clone()));
+                        lane.is_some_and(|lane| lane.send(value.clone()).is_ok())
+                    } => {}
+                    // S28: a memory tool call goes to its thread's running turn (which answers it, G1-G7); a hub only: a folder process has no
+                    // memory tools, and a call with no lane is declined below
+                    (Some(_), Some("item/tool/call")) if !forwards && {
                         let lane = value["params"]["threadId"].as_str().and_then(|t| to_lanes.lock().unwrap().get(t).map(|l| l.1.clone()));
                         lane.is_some_and(|lane| lane.send(value.clone()).is_ok())
                     } => {}
@@ -304,9 +347,14 @@ impl Proc {
                             let _ = waiting.send(value);
                         }
                     }
-                    (None, Some(_)) => {
+                    (None, Some(method)) => {
                         let thread = value["params"]["threadId"].as_str().or_else(|| value["params"]["thread"]["id"].as_str());
-                        if let Some(lane) = thread.and_then(|t| to_lanes.lock().unwrap().get(t).map(|l| l.1.clone())) {
+                        let route = thread.and_then(|t| to_lanes.lock().unwrap().get(t).map(|l| (l.1.clone(), l.2.clone())));
+                        if let Some((lane, host)) = route {
+                            // S28 (G5): what the thread's stream shows is seen here, for every turn and whether or not anyone reads the lane
+                            if let (Some(host), "item/started" | "item/completed") = (host, method) {
+                                host.watch(&value["params"]["item"]);
+                            }
                             let _ = lane.send(value);
                         }
                     }
@@ -403,8 +451,13 @@ impl Proc {
     /// config would start MCP servers, it starts again with each one turned off (an empty `mcp_servers` override does
     /// not remove them; MCP servers only start with a turn, so none ran).
     pub(super) fn open(program: &str, cwd: &Path, deadline: Instant, handle: &StartHandle) -> Result<Self, CodexError> {
+        Self::open_with(program, cwd, deadline, handle, &initialize_params())
+    }
+
+    /// [`Proc::open`] with other `initialize` params (S28: a hub with the memory tools opts into the experimental API, which `dynamicTools` needs)
+    pub(super) fn open_with(program: &str, cwd: &Path, deadline: Instant, handle: &StartHandle, init: &Value) -> Result<Self, CodexError> {
         let proc = handle.spawn(|| Self::spawn(program, cwd, &[], handle.abort(deadline)))?;
-        proc.handshake(deadline)?;
+        proc.handshake_with(init.clone(), deadline, false)?;
         let user_mcp = proc.read_config(cwd, deadline)?;
         if user_mcp.is_empty() {
             return Ok(proc);
@@ -415,7 +468,7 @@ impl Proc {
         }
         drop(proc); // stopped before the next one starts
         let proc = handle.spawn(|| Self::spawn(program, cwd, &user_mcp, handle.abort(deadline)))?;
-        proc.handshake(deadline)?;
+        proc.handshake_with(init.clone(), deadline, false)?;
         if !proc.read_config(cwd, deadline)?.is_empty() {
             return Err(CodexError::Unsafe("an MCP server from the Codex config could not be turned off"));
         }
@@ -500,13 +553,8 @@ impl Proc {
         msg.get("result").cloned().ok_or(CodexError::Protocol("response without a result"))
     }
 
-    /// initialize + version check + initialized. The config probe never needs an account.
-    pub(crate) fn handshake(&self, deadline: Instant) -> Result<(), CodexError> {
-        self.handshake_with(initialize_params(), deadline, false)
-    }
-
-    /// [`Proc::handshake`] with other `initialize` params (an S10 folder process opts into the experimental API: its
-    /// thread replies report the active permission profile only then)
+    /// initialize (with `params`) + version check + initialized. The config probe never needs an account. An S10 folder process opts into
+    /// the experimental API (its thread replies report the active permission profile only then), and so does an S28 hub with the memory tools
     /// `account`: also check that Codex is signed in (`account/read`: about 1.4 s on the real Codex 0.169.0)
     pub(crate) fn handshake_with(&self, params: Value, deadline: Instant, account: bool) -> Result<(), CodexError> {
         let init = self.request("initialize", params, deadline)?;
@@ -582,10 +630,15 @@ impl Proc {
 
     /// Routes `thread_id`'s notifications to a new lane (replacing an older lane of the same thread)
     pub(crate) fn lane(&self, thread_id: &str) -> Result<Lane, CodexError> {
+        self.lane_with(thread_id, None)
+    }
+
+    /// [`Proc::lane`] for a chat with the memory tools (`host`): the reader taints it by what the thread's stream shows
+    pub(super) fn lane_with(&self, thread_id: &str, host: Option<Arc<MemoryHost>>) -> Result<Lane, CodexError> {
         static GEN: AtomicU64 = AtomicU64::new(0);
         let generation = GEN.fetch_add(1, SeqCst);
         let (tx, lines) = mpsc::channel();
-        self.lanes.lock().unwrap().insert(thread_id.to_owned(), (generation, tx));
+        self.lanes.lock().unwrap().insert(thread_id.to_owned(), (generation, tx, host));
         if self.dead.load(SeqCst) {
             self.lanes.lock().unwrap().remove(thread_id);
             return Err(CodexError::ProcessDied);

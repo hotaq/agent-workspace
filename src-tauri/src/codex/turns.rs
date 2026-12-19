@@ -29,6 +29,8 @@ pub struct Turns {
     /// S10: clean-ups still ending a stopped turn's commands; no turn begins until they are done, so a clean-up
     /// never meets the next turn's commands (each one only ends the groups it listed when it began)
     pub(super) cleaning: Arc<std::sync::atomic::AtomicUsize>,
+    /// S28: the chat's memory tools, when it has them (set when its thread starts or is opened again, never taken away)
+    memory: Mutex<Option<Arc<MemoryHost>>>,
 }
 
 /// The phases of [`Turns`], for tests and docs
@@ -97,6 +99,16 @@ impl TurnState {
 }
 
 impl Turns {
+    /// S28: the chat's memory tools (its thread was started or opened with them by this build), or none
+    pub(crate) fn memory(&self) -> Option<Arc<MemoryHost>> {
+        self.memory.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// S28: a new thread of the chat has its own memory tools (or none)
+    pub(super) fn set_memory(&self, host: Option<Arc<MemoryHost>>) {
+        *self.memory.lock().unwrap_or_else(|e| e.into_inner()) = host;
+    }
+
     /// True while a turn has begun or a chat-management change owns the chat.
     pub(crate) fn is_busy(&self) -> bool {
         let state = self.state.lock().unwrap();

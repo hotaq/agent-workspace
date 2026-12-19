@@ -336,3 +336,307 @@ fn codex_dying_ends_every_running_chat_and_a_new_hub_opens_them_again() {
     }
     fake.assert_no_process_but_one();
 }
+
+// ---- S28 PR 3: the memory tools in a Codex text chat (0 real calls: the fake plays the model, FAKE_MODE memory) ----
+
+fn memory_link(data: &Data) -> MemoryLink {
+    MemoryLink {
+        owner: Arc::new(crate::memory::Memory::at(&data.0)),
+        model: Arc::new(crate::memory::Memory::model_at(&data.0)),
+        index: Arc::new(crate::store::ChatIndex::at(&data.0)),
+    }
+}
+
+fn memory_hub(fake: &HubFake, data: &Data, link: &MemoryLink) -> Hub {
+    let folder = app_folder(&data.chats()).unwrap();
+    Hub::open_with(&fake.program(), &folder, SHORT, &StartHandle::default(), Some(link.clone())).unwrap().with_index(link.index.clone())
+}
+
+fn tool_call(id: u64, call: &str, tool: &str, args: Value) -> Value {
+    json!({ "id": id, "method": "item/tool/call", "params": { "arguments": args, "callId": call, "namespace": null, "threadId": "$THREAD", "tool": tool, "turnId": "$TURN" } })
+}
+
+fn item_event(method: &str, item: Value) -> Value {
+    json!({ "method": method, "params": { "threadId": "$THREAD", "turnId": "$TURN", "item": item } })
+}
+
+/// A turn of `chat` in which the fake sends `steps` first; the app's answers to the requests among them, by request id
+fn memory_turn(fake: &HubFake, chat: &Conversation, steps: Vec<Value>) -> HashMap<u64, Value> {
+    let asked: Vec<u64> = steps.iter().filter(|s| s["method"] == "item/tool/call").map(|s| s["id"].as_u64().unwrap()).collect();
+    fake.script(&Value::Array(steps));
+    chat.send("say:ok", SHORT, |_| {}).unwrap();
+    let until = Instant::now() + SHORT;
+    loop {
+        let got: HashMap<u64, Value> = fake.lines("replies").into_iter().map(|r| (r["id"].as_u64().unwrap(), r)).collect();
+        if asked.iter().all(|id| got.contains_key(id)) {
+            return got;
+        }
+        assert!(Instant::now() < until, "the app answered {:?} of {asked:?}", got.keys());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// `(success, text)` of an answer that is a result; `None` for a JSON-RPC error
+fn tool_result(reply: &Value) -> Option<(bool, String)> {
+    let r = reply.get("result")?;
+    assert_eq!(r["contentItems"].as_array().map(Vec::len), Some(1), "{reply}");
+    assert_eq!(r["contentItems"][0]["type"], "inputText");
+    Some((r["success"].as_bool().unwrap(), r["contentItems"][0]["text"].as_str().unwrap().to_owned()))
+}
+
+fn is_error(reply: &Value) -> bool {
+    reply.get("error").is_some() && reply.get("result").is_none()
+}
+
+#[test]
+fn a_hub_with_the_memory_tools_declares_them_with_the_thread_and_a_plain_hub_is_what_it_was() {
+    // the switch off (no link): nothing of the tools is sent, and the old suggestion line is
+    let (fake, data) = (HubFake::new("memory", (0, 0), &[]), Data::new());
+    let plain = hub(&fake, &data);
+    plain.new_chat(SHORT).unwrap();
+    assert_eq!(fake.lines("inits"), [initialize_params()], "no capabilities");
+    let started = fake.lines("startparams");
+    assert_eq!(started.len(), 1);
+    assert!(started[0].get("dynamicTools").is_none());
+    assert!(started[0]["developerInstructions"].as_str().unwrap().contains(crate::memory::suggest::INSTRUCTION));
+    // the switch on: the experimental API (dynamicTools needs it), the three tools, the index and no suggestion line
+    let (fake, data) = (HubFake::new("memory", (0, 0), &[]), Data::new());
+    let link = memory_link(&data);
+    link.owner.add(&crate::memory::Scope::All, "owner note PELICAN").unwrap();
+    let hub = memory_hub(&fake, &data, &link);
+    hub.new_chat(SHORT).unwrap();
+    assert_eq!(fake.lines("inits"), [json!({ "clientInfo": initialize_params()["clientInfo"], "capabilities": { "experimentalApi": true } })]);
+    let started = fake.lines("startparams");
+    let tools = started[0]["dynamicTools"].as_array().unwrap();
+    assert_eq!(tools.iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), crate::memory::tools::NAMES);
+    assert!(tools.iter().all(|t| t["type"] == "function" && t["inputSchema"]["additionalProperties"] == false));
+    let told = started[0]["developerInstructions"].as_str().unwrap();
+    assert!(told.contains("PELICAN") && !told.contains(crate::memory::suggest::INSTRUCTION) && !told.contains("thoth-memory-suggest"), "{told}");
+    // the rest of the settings are the text-only ones
+    assert_eq!((started[0]["sandbox"].as_str(), started[0]["approvalPolicy"].as_str()), (Some("read-only"), Some("never")));
+}
+
+#[test]
+fn a_new_chat_with_the_tools_writes_its_record_clean_and_its_save_is_a_card_with_nothing_saved() {
+    let (fake, data) = (HubFake::new("memory", (0, 0), &[]), Data::new());
+    let link = memory_link(&data);
+    let hub = memory_hub(&fake, &data, &link);
+    let chat = hub.new_chat(SHORT).unwrap();
+    assert_eq!(link.index.get(chat.thread_id()).unwrap().unwrap().tainted, Some(false), "a chat that saw nothing outside is written clean");
+    let got = memory_turn(&fake, &chat, vec![tool_call(901, "c1", "memory_save", json!({ "text": "prefers tabs" }))]);
+    let (success, text) = tool_result(&got[&901]).expect("answered");
+    assert!(success && text.contains("proposed"), "{text}");
+    let host = chat.turns().memory().unwrap();
+    assert_eq!(host.chat().take_proposals(), ["prefers tabs"], "the text Thoth kept, for the owner's card");
+    assert!(link.model.list(&crate::memory::Scope::All).unwrap().notes.is_empty() && link.owner.list(&crate::memory::Scope::All).unwrap().notes.is_empty());
+}
+
+#[test]
+fn g1_g3_a_call_for_another_thread_turn_tool_or_namespace_is_a_json_rpc_error_and_never_reaches_the_store() {
+    let (fake, data) = (HubFake::new("memory", (0, 0), &[]), Data::new());
+    let link = memory_link(&data);
+    let chat = memory_hub(&fake, &data, &link).new_chat(SHORT).unwrap();
+    let mut other = tool_call(902, "c2", "memory_save", json!({ "text": "x" }));
+    other["params"]["threadId"] = json!("01a23c62-33c1-7d61-99f5-20e3981d2012");
+    let mut turn = tool_call(903, "c3", "memory_save", json!({ "text": "x" }));
+    turn["params"]["turnId"] = json!("another-turn");
+    let mut namespace = tool_call(904, "c4", "memory_save", json!({ "text": "x" }));
+    namespace["params"]["namespace"] = json!("mcp__thoth");
+    let mut no_call = tool_call(905, "", "memory_save", json!({ "text": "x" }));
+    no_call["params"]["callId"] = json!("");
+    let got = memory_turn(&fake, &chat, vec![
+        other,
+        turn,
+        tool_call(906, "c6", "memory_delete", json!({})), // a tool that is not one of ours
+        tool_call(907, "c7", "request_user_input", json!({})),
+        namespace,
+        no_call,
+        tool_call(908, "c8", "memory_save", json!({ "text": "ok" })), // and then one that is fine: the chat still works
+    ]);
+    for id in [902, 903, 904, 905, 906, 907] {
+        assert!(is_error(&got[&id]), "{id}: {}", got[&id]);
+    }
+    assert!(tool_result(&got[&908]).unwrap().0);
+    assert_eq!(chat.turns().memory().unwrap().chat().take_proposals(), ["ok"], "only the good call reached the store");
+}
+
+#[test]
+fn g1_a_chat_of_a_hub_without_the_tools_answers_every_call_with_an_error() {
+    let (fake, data) = (HubFake::new("memory", (0, 0), &[]), Data::new());
+    let chat = hub(&fake, &data).new_chat(SHORT).unwrap();
+    let got = memory_turn(&fake, &chat, vec![tool_call(901, "c1", "memory_save", json!({ "text": "x" }))]);
+    assert!(is_error(&got[&901]), "{}", got[&901]);
+}
+
+#[test]
+fn g2_a_call_with_no_running_turn_or_after_a_stop_is_refused() {
+    let data = Data::new();
+    let host = memory_link(&data).host("th-1", Some(false));
+    let call = |turn: &str, id: &str| json!({ "threadId": "th-1", "turnId": turn, "callId": id, "tool": "memory_read", "namespace": null, "arguments": { "ref": "a1234567" } });
+    let turns = Turns::default();
+    assert!(host.answer(&turns, "th-1", true, &call("t1", "c1")).is_none(), "no turn runs");
+    {
+        let mut t = turns.state.lock().unwrap();
+        (t.running, t.sent, t.id) = (1, true, Some("t1".into()));
+    }
+    assert!(host.answer(&turns, "th-1", true, &call("t1", "c1")).is_some(), "the running turn");
+    assert!(host.answer(&turns, "th-1", true, &call("t0", "c2")).is_none(), "another turn");
+    assert!(host.answer(&turns, "th-1", true, &call("t1", "c3")).is_some());
+    assert!(host.answer(&turns, "th-1", false, &call("t1", "c4")).is_none(), "the conversation that reads is not open, or the call is not for its turn");
+    assert!(host.answer(&turns, "th-2", true, &call("t1", "c5")).is_none(), "another thread's call");
+    turns.state.lock().unwrap().ending = true;
+    assert!(host.answer(&turns, "th-1", true, &call("t1", "c6")).is_none(), "the turn is ending");
+    {
+        let mut t = turns.state.lock().unwrap();
+        (t.ending, t.stop_asked) = (false, true);
+    }
+    assert!(host.answer(&turns, "th-1", true, &call("t1", "c7")).is_none(), "after Stop");
+    {
+        let mut t = turns.state.lock().unwrap();
+        (t.stop_asked, t.running) = (false, 0);
+    }
+    assert!(host.answer(&turns, "th-1", true, &call("t1", "c8")).is_none(), "after the turn ended");
+}
+
+#[test]
+fn g4_g6_a_call_with_arguments_the_tool_does_not_take_answers_a_fixed_text_that_never_repeats_the_model() {
+    let (fake, data) = (HubFake::new("memory", (0, 0), &[]), Data::new());
+    let link = memory_link(&data);
+    let chat = memory_hub(&fake, &data, &link).new_chat(SHORT).unwrap();
+    let got = memory_turn(&fake, &chat, vec![
+        tool_call(901, "c1", "memory_search", json!({ "query": "x", "extra": "SWIFT" })),
+        tool_call(902, "c2", "memory_read", json!({ "ref": 5 })),
+        tool_call(903, "c3", "memory_read", json!("SWIFT")),
+        tool_call(904, "c4", "memory_save", json!({ "text": "ROBIN", "all_chats": "yes" })),
+        tool_call(905, "c5", "memory_save", json!({ "text": "x".repeat(501) })),
+        tool_call(906, "c6", "memory_save", json!({ "text": "a" })), // the 3rd save of the turn: it counts the two refused ones
+        tool_call(907, "c7", "memory_save", json!({ "text": "b" })), // the 4th is refused
+    ]);
+    for id in [901, 902, 903, 904, 905] {
+        let (success, text) = tool_result(&got[&id]).unwrap_or_else(|| panic!("{id}: {}", got[&id]));
+        assert!(!success, "{id}");
+        assert!(!text.contains("SWIFT") && !text.contains("ROBIN") && !text.contains("xxxxx"), "{id}: {text}");
+    }
+    assert!(tool_result(&got[&906]).unwrap().0);
+    let (success, text) = tool_result(&got[&907]).unwrap();
+    assert!(!success && text.contains(crate::memory::MemoryError::TurnLimit.message()), "{text}");
+    assert_eq!(chat.turns().memory().unwrap().chat().take_proposals(), ["a"], "a refused call proposed nothing");
+}
+
+#[test]
+fn g7_i60_a_call_id_is_answered_once_in_a_chat_even_in_a_later_turn() {
+    let (fake, data) = (HubFake::new("memory", (0, 0), &[]), Data::new());
+    let link = memory_link(&data);
+    let chat = memory_hub(&fake, &data, &link).new_chat(SHORT).unwrap();
+    let got = memory_turn(&fake, &chat, vec![
+        tool_call(901, "same", "memory_save", json!({ "text": "once" })),
+        tool_call(902, "same", "memory_save", json!({ "text": "twice" })),
+        tool_call(903, "other", "memory_search", json!({ "query": "zzz" })),
+    ]);
+    assert!(tool_result(&got[&901]).unwrap().0);
+    assert!(is_error(&got[&902]), "the same call id again: refused");
+    assert!(tool_result(&got[&903]).unwrap().0, "another id is fine");
+    assert_eq!(chat.turns().memory().unwrap().chat().take_proposals(), ["once"]);
+    let got = memory_turn(&fake, &chat, vec![tool_call(904, "same", "memory_search", json!({ "query": "zzz" }))]);
+    assert!(is_error(&got[&904]), "a later turn: still refused");
+}
+
+#[test]
+fn g5_an_item_that_is_not_the_chats_own_talk_or_our_tools_taints_the_chat_and_its_record_before_the_next_call() {
+    let (fake, data) = (HubFake::new("memory", (0, 0), &[]), Data::new());
+    let link = memory_link(&data);
+    let hub = memory_hub(&fake, &data, &link);
+    let items = [
+        json!({ "type": "imageView", "id": "i", "path": "/tmp/x.png" }),
+        json!({ "type": "collabAgentToolCall", "id": "i" }),
+        json!({ "type": "commandExecution", "id": "i", "command": "ls" }),
+        json!({ "type": "webSearch", "id": "i", "query": "q" }),
+        json!({ "type": "mcpToolCall", "id": "i" }),
+        json!({ "type": "fileChange", "id": "i" }),
+        json!({ "type": "somethingCodexAddsLater", "id": "i" }),
+        json!({ "type": "dynamicToolCall", "id": "i", "tool": "request_user_input", "namespace": null }),
+        json!({ "type": "dynamicToolCall", "id": "i", "tool": "memory_save", "namespace": "other" }),
+    ];
+    for (n, item) in items.into_iter().enumerate() {
+        for method in ["item/started", "item/completed"] {
+            let chat = hub.new_chat(SHORT).unwrap();
+            let id = 900 + 2 * n as u64;
+            let got = memory_turn(&fake, &chat, vec![item_event(method, item.clone()), tool_call(id, "c1", "memory_save", json!({ "text": "from outside" }))]);
+            let (success, text) = tool_result(&got[&id]).unwrap();
+            assert!(!success && text.contains(crate::memory::MemoryError::NotAllowed.message()), "{item} {method}: {text}");
+            assert!(chat.turns().memory().unwrap().chat().take_proposals().is_empty(), "{item}: no card");
+            assert_eq!(link.index.get(chat.thread_id()).unwrap().unwrap().tainted, Some(true), "{item} {method}: the record says so");
+        }
+    }
+    // the chat's own talk and our own three tools do not
+    let chat = hub.new_chat(SHORT).unwrap();
+    let own = [
+        item_event("item/started", json!({ "type": "reasoning", "id": "r" })),
+        item_event("item/completed", json!({ "type": "agentMessage", "id": "m", "text": "hi" })),
+        item_event("item/started", json!({ "type": "dynamicToolCall", "id": "d", "tool": "memory_search", "namespace": null, "arguments": {} })),
+        item_event("item/completed", json!({ "type": "dynamicToolCall", "id": "d", "tool": "memory_search", "namespace": null, "arguments": {}, "success": true })),
+        tool_call(990, "c1", "memory_save", json!({ "text": "clean" })),
+    ];
+    let got = memory_turn(&fake, &chat, own.to_vec());
+    assert!(tool_result(&got[&990]).unwrap().0);
+    assert_eq!(link.index.get(chat.thread_id()).unwrap().unwrap().tainted, Some(false));
+}
+
+#[test]
+fn i59_a_line_longer_than_the_cap_is_skipped_to_its_end_and_taints_the_chat_and_the_next_message_is_read() {
+    let mut r = std::io::BufReader::with_capacity(4, std::io::Cursor::new(b"ab\nabcdefgh\nijklm\ncd\nlast".to_vec()));
+    assert_eq!(proc::read_capped(&mut r, 5).unwrap(), Some(Some(b"ab\n".to_vec())));
+    assert_eq!(proc::read_capped(&mut r, 5).unwrap(), Some(None), "9 bytes with its newline: skipped");
+    assert_eq!(proc::read_capped(&mut r, 5).unwrap(), Some(None), "6 bytes with its newline: too long; 5 would be read");
+    assert_eq!(proc::read_capped(&mut r, 5).unwrap(), Some(Some(b"cd\n".to_vec())), "the one after is read whole");
+    assert_eq!(proc::read_capped(&mut r, 5).unwrap(), Some(Some(b"last".to_vec())), "an end with no newline: the last line");
+    assert_eq!(proc::read_capped(&mut r, 5).unwrap(), None);
+    // through a real reader: 16 MiB of nothing JSON, then a call that is fine
+    let (fake, data) = (HubFake::new("memory", (0, 0), &[]), Data::new());
+    let link = memory_link(&data);
+    let chat = memory_hub(&fake, &data, &link).new_chat(SHORT).unwrap();
+    let got = memory_turn(&fake, &chat, vec![json!({ "big": proc::MAX_LINE }), tool_call(901, "c1", "memory_save", json!({ "text": "after the big line" }))]);
+    let (success, text) = tool_result(&got[&901]).expect("the message after it was read");
+    assert!(!success && text.contains(crate::memory::MemoryError::NotAllowed.message()), "{text}");
+    assert_eq!(link.index.get(chat.thread_id()).unwrap().unwrap().tainted, Some(true));
+}
+
+#[test]
+fn thread_read_state_changed_is_ignored_and_taints_nothing() {
+    let (fake, data) = (HubFake::new("memory", (0, 0), &[]), Data::new());
+    let link = memory_link(&data);
+    let chat = memory_hub(&fake, &data, &link).new_chat(SHORT).unwrap();
+    let state = json!({ "method": "thread/readState/changed", "params": { "threadId": "$THREAD", "readState": { "unread": true } } });
+    let got = memory_turn(&fake, &chat, vec![state, tool_call(901, "c1", "memory_save", json!({ "text": "fine" }))]);
+    assert!(tool_result(&got[&901]).unwrap().0);
+    assert_eq!(link.index.get(chat.thread_id()).unwrap().unwrap().tainted, Some(false));
+    assert!(chat.alive());
+}
+
+#[test]
+fn a_chat_opened_again_has_its_tools_as_its_record_says_and_none_when_the_record_says_nothing() {
+    let (fake, data) = (HubFake::new("memory", (0, 0), &[]), Data::new());
+    let link = memory_link(&data);
+    let hub = memory_hub(&fake, &data, &link);
+    let (clean, tainted, legacy) = (hub.new_chat(SHORT).unwrap(), hub.new_chat(SHORT).unwrap(), hub.new_chat(SHORT).unwrap());
+    let ids: Vec<String> = [&clean, &tainted, &legacy].iter().map(|c| c.thread_id().to_owned()).collect();
+    for chat in [&clean, &tainted, &legacy] {
+        chat.send("say:hi", SHORT, |_| {}).unwrap(); // a thread is saved from its first turn
+    }
+    link.index.set_tainted(crate::engine::EngineId::Codex, &ids[1]).unwrap();
+    let mut row = link.index.get(&ids[2]).unwrap().unwrap();
+    row.tainted = None; // a chat from before the tools (or whose record lost the flag)
+    link.index.put(row).unwrap();
+    drop((clean, tainted, legacy));
+    drop(hub);
+    // a new hub (a new process): each chat is opened again, as the chat layer does
+    let hub = memory_hub(&fake, &data, &link);
+    let host = |id: &str| hub.open_chat(id, SHORT).map(|(chat, _)| chat.turns().memory());
+    assert!(!host(&ids[0]).unwrap().expect("the clean chat has its tools again").chat().tainted());
+    assert!(host(&ids[1]).unwrap().expect("a tainted one has them, tainted").chat().tainted(), "it stays tainted");
+    assert!(host(&ids[2]).unwrap().is_none(), "a record with no flag: no tools, so no saves (fail closed)");
+    link.index.remove(&ids[0]).unwrap();
+    if let Ok(none) = host(&ids[0]) {
+        assert!(none.is_none(), "no record at all: never clean");
+    }
+}

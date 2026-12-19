@@ -2366,6 +2366,42 @@ fn suggestions(t: &TestApp, chat: &str) -> Vec<Value> {
 }
 
 #[test]
+fn s28_a_text_chat_with_the_memory_tools_proposes_through_its_tool_and_the_gate_stays_out_of_its_text() {
+    let hub = HubFake::new("memory", (0, 0), &[]);
+    let t = {
+        let program = hub.program();
+        TestApp::build(move |data| {
+            std::fs::create_dir_all(data.join("project")).unwrap();
+            let ws = Workspace::for_tests(&program, data);
+            let chats = Chats::with_workspace(&program, data.join("chats"), Some(ws))
+                .with_memory(Memory::at(data))
+                .with_model_memory(Memory::model_at(data));
+            crate::app_with(mock_builder(), chats)
+        })
+    };
+    let chat = t.new_chat();
+    // the model asks to save one note through its tool, and then answers with text that looks like the old block
+    let call = json!({ "id": 700, "method": "item/tool/call", "params": { "arguments": { "text": "Answer in Thai." }, "callId": "c1",
+        "namespace": null, "threadId": "$THREAD", "tool": "memory_save", "turnId": "$TURN" } });
+    hub.script(&json!([call]));
+    let said = format!("say:Sure.\n\n{}", block(&["- Not from the tool."]));
+    let answer = t.call("chat_send", json!({ "chat": chat, "text": said })).unwrap();
+    assert!(answer["text"].as_str().unwrap().contains("thoth-memory-suggest"), "the Gate does not cut the text of a chat with tools: {answer}");
+    wait_for(&t.events, |e| e.iter().any(|(n, _)| *n == SUGGESTION));
+    let offered = suggestions(&t, &chat);
+    assert_eq!(offered.iter().map(|s| s["text"].clone()).collect::<Vec<_>>(), [json!("Answer in Thai.")], "only the tool's proposal, never the block: {offered:?}");
+    assert!(t.call("memory_list", json!({})).unwrap()["notes"].as_array().unwrap().is_empty(), "nothing is saved before the owner accepts");
+    // Accept saves it into the model's store as Codex's note, and the owner's store stays the owner's
+    let id = offered[0]["suggestionId"].clone();
+    let saved = t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": id })).unwrap();
+    assert_eq!(saved["text"], "Answer in Thai.");
+    let model = Memory::model_at(&t.data);
+    let notes = model.list(&crate::memory::Scope::All).unwrap().notes;
+    assert_eq!(notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["Answer in Thai."]);
+    assert!(Memory::at(&t.data).list(&crate::memory::Scope::All).unwrap().notes.is_empty());
+}
+
+#[test]
 fn a_text_chat_proposes_into_all_chats_and_never_shows_the_block() {
     let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
     let t = TestApp::folder_memory(&hub.program(), &folder.program());

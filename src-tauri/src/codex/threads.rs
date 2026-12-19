@@ -135,14 +135,22 @@ pub struct Hub {
     /// S15 PR 2: the app's chat index. The chats this hub makes or sees are put in it, and a chat in it needs no walk
     /// through Codex's lists to be known as the app's. `None` in tests of the hub alone.
     index: Option<Arc<crate::store::ChatIndex>>,
+    /// S28: every chat of this hub has the three memory tools (its process opted into the experimental API); none: as before
+    memory: Option<MemoryLink>,
 }
 
 impl Hub {
     /// Starts Codex in `folder` (already checked by [`app_folder`]) with the safe settings.
     pub fn open(program: &str, folder: &Path, timeout: Duration, handle: &StartHandle) -> Result<Self, CodexError> {
+        Self::open_with(program, folder, timeout, handle, None)
+    }
+
+    /// [`Hub::open`] whose chats have the three memory tools when `memory` is given (S28)
+    pub(crate) fn open_with(program: &str, folder: &Path, timeout: Duration, handle: &StartHandle, memory: Option<MemoryLink>) -> Result<Self, CodexError> {
         let deadline = Instant::now() + timeout;
-        let proc = Proc::open(program, folder, deadline, handle).map_err(|e| if handle.cancelled() { CodexError::Closed } else { e })?;
-        Ok(Self { proc: Arc::new(proc), folder: folder.to_owned(), made: Mutex::default(), index: None })
+        let init = if memory.is_some() { initialize_params_with_tools() } else { initialize_params() };
+        let proc = Proc::open_with(program, folder, deadline, handle, &init).map_err(|e| if handle.cancelled() { CodexError::Closed } else { e })?;
+        Ok(Self { proc: Arc::new(proc), folder: folder.to_owned(), made: Mutex::default(), index: None, memory })
     }
 
     /// This hub keeps the app's chat index up to date and asks it first (S15 PR 2)
@@ -185,10 +193,16 @@ impl Hub {
     /// [`Hub::new_chat`] for a chat that has its [`Turns`] already (a new thread that stands in for it), told the
     /// owner's saved `notes` (S11)
     pub fn new_chat_in(&self, turns: Arc<Turns>, timeout: Duration, notes: &str) -> Result<Conversation, CodexError> {
-        let chat = Conversation::new_thread(&self.proc, &self.folder, false, Instant::now() + timeout, turns, notes)?;
+        let chat = Conversation::new_thread(&self.proc, &self.folder, false, Instant::now() + timeout, turns, notes, self.memory.as_ref())?;
         self.made.lock().unwrap().insert(chat.thread_id.clone());
         if let Some(index) = &self.index {
-            let _ = index.observe(&[crate::store::Entry::codex_text(&chat.thread_id).tracked()]);
+            let row = crate::store::Entry::codex_text(&chat.thread_id).tracked();
+            // S28: a chat with the memory tools says in its record whether it has held outside content; none says so for a chat without
+            let row = match chat.turns.memory() {
+                Some(host) => row.with_tainted(host.chat().tainted()),
+                None => row,
+            };
+            let _ = index.observe(&[row]);
         }
         Ok(chat)
     }
@@ -342,7 +356,10 @@ impl Hub {
         if !self.owns(id, deadline).map_err(|e| self.proc.open_error(e, deadline))? {
             return Err(self.proc.open_error(CodexError::NotOurs, deadline));
         }
-        let lane = self.proc.lane(id)?; // before resume: its events come here
+        // S28: a chat with the memory tools gets them again, as its record says; a record with no flag (the chat has none) gets none. A chat
+        // that already has them (the hub restarted) keeps its own, with the call ids it has seen
+        let host = self.memory.as_ref().and_then(|m| turns.memory().or_else(|| m.recorded(id).map(|tainted| m.host(id, Some(tainted)))));
+        let lane = self.proc.lane_with(id, host.clone())?; // before resume: its events come here
         let resumed = match self.proc.request("thread/resume", thread_resume_params(id, &self.folder), deadline).map_err(|e| self.proc.open_error(e, deadline)) {
             Err(CodexError::Rpc { code: -32600, .. }) => {
                 // Codex refuses it: gone, or archived. A chat the index believed is looked up in the list once more: if
@@ -366,6 +383,7 @@ impl Hub {
                 return Err(e);
             }
         };
+        turns.set_memory(host);
         Ok((Conversation::on(&self.proc, id.to_owned(), lane, true, turns), history))
     }
 

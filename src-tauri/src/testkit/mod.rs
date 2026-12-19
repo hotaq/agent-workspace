@@ -271,6 +271,17 @@ impl HubFake {
         std::fs::read_to_string(self.dir.join("methods.starts")).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
     }
 
+    /// S28: the JSON lines of `FAKE_LOG` + `.<ext>`: `inits` (the `initialize` params), `startparams` (each `thread/start`'s), `replies` (what the app
+    /// answered to each request of the fake)
+    pub fn lines(&self, ext: &str) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(self.dir.join(format!("methods.{ext}"))).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    /// S28, with FAKE_MODE `memory`: what the next turn sends right after it starts (see the fake's header)
+    pub fn script(&self, steps: &serde_json::Value) {
+        std::fs::write(self.dir.join("store.json.script"), steps.to_string()).unwrap();
+    }
+
     /// The saved threads (what `~/.codex` would hold), by id
     pub fn store(&self) -> serde_json::Value {
         serde_json::from_str(

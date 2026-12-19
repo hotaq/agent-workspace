@@ -1,0 +1,144 @@
+//! S28 PR 3: the three memory tools in a Codex text chat (`dynamicTools`, `item/tool/call`). Everything the model may do here is
+//! decided in Rust, in this file: which thread, which turn, which tool, which call (Security G1-G7 in docs/probes/S28-memory-tools.md).
+//!
+//! Off unless the app was built with [`crate::memory::tools::ENABLED`]: no [`MemoryLink`] is made then, so none of this runs.
+
+use super::*;
+use crate::memory::tools::{Chat, NAMES, Tools};
+use crate::memory::Memory;
+use crate::{engine::EngineId, store::ChatIndex};
+use std::collections::HashSet;
+
+/// Longest `callId` we accept, in bytes (Codex's are about 40)
+const CALL_ID_BYTES: usize = 128;
+/// Most call ids a chat remembers (G7); a chat past it gets no more answers (fail closed), a chat makes far fewer calls than that
+const MAX_CALLS: usize = 4096;
+
+/// What a Codex chat's memory tools are made of: both stores and the chat index (where "this chat is tainted" is kept)
+#[derive(Clone)]
+pub(crate) struct MemoryLink {
+    pub owner: Arc<Memory>,
+    pub model: Arc<Memory>,
+    pub index: Arc<ChatIndex>,
+}
+
+impl MemoryLink {
+    /// The index of the memories, for a new chat's instructions (the owner's section, then the lower-trust one)
+    pub(super) fn index_text(&self) -> String {
+        Tools { owner: &self.owner, model: &self.model, folder: None, engine: "codex", chat_id: "" }.index().text
+    }
+
+    /// The tools of the chat whose thread is `thread`. `tainted`: what its record says; a new chat has none (`None`)
+    pub(super) fn host(&self, thread: &str, tainted: Option<bool>) -> Arc<MemoryHost> {
+        let (index, native) = (Arc::clone(&self.index), thread.to_owned());
+        let chat = Chat::new(Arc::clone(&self.owner), Arc::clone(&self.model), None, "codex", thread, tainted, Box::new(move || index.set_tainted(EngineId::Codex, &native).is_ok()));
+        Arc::new(MemoryHost { chat: Arc::new(chat), calls: Mutex::default() })
+    }
+
+    /// What the chat's record says about `thread` when it is opened again: whether it has held outside content, or none for a record that
+    /// says nothing (a chat from before the tools, or one whose record is gone or unreadable). Only a chat this build started with the
+    /// tools has a flag, so only that one gets its tools again (fail closed: no flag, no tools and no saves)
+    pub(super) fn recorded(&self, thread: &str) -> Option<bool> {
+        self.index.get(thread).ok().flatten().and_then(|row| row.tainted)
+    }
+}
+
+/// One chat's memory tools and the call ids it has seen
+pub(crate) struct MemoryHost {
+    chat: Arc<Chat>,
+    calls: Mutex<HashSet<String>>,
+}
+
+impl MemoryHost {
+    pub(crate) fn chat(&self) -> &Arc<Chat> {
+        &self.chat
+    }
+
+    /// G5, from the reader thread: one item Codex reports for this thread. Anything that is not the chat's own talk or one of our three
+    /// tools is outside content (an image, a sub-agent's result, a question to the owner, a command, a page, a goal tool, an item type we
+    /// do not know): the chat is tainted, and written so before any later call is answered
+    pub(super) fn watch(&self, item: &Value) {
+        if !own_item(item) {
+            self.chat.outside_content();
+        }
+    }
+
+    /// A line Codex sent that was too long to read: it may have been any item, so the chat is tainted (fail closed)
+    pub(super) fn unread(&self) {
+        self.chat.outside_content();
+    }
+
+    /// G1-G4 and G7: the reply to one `item/tool/call` of `thread`, or `None` for a JSON-RPC error (the model then sees only
+    /// "dynamic tool request failed"). `ours`: the conversation is open and the call is for the turn it is reading. The call must be for the
+    /// running turn of the chat, not stopped; the tool one of our three, with no namespace; the call id new. The tool itself checks the
+    /// arguments (`Tools::call`, G4) and answers a refusal with its fixed text (G6): `success: false`, never the model's own text.
+    pub(super) fn answer(&self, turns: &Turns, thread: &str, ours: bool, p: &Value) -> Option<Value> {
+        if !ours || p["threadId"] != thread {
+            return None;
+        }
+        let running = {
+            let t = turns.state.lock().unwrap();
+            t.running != 0 && !t.stop_asked && !t.ending && t.id.is_some() && t.id.as_deref() == p["turnId"].as_str()
+        };
+        let tool = p["tool"].as_str().filter(|t| NAMES.contains(t));
+        let call = p["callId"].as_str().filter(|c| !c.is_empty() && c.len() <= CALL_ID_BYTES);
+        let (true, Some(tool), Some(call), true) = (running, tool, call, p["namespace"].is_null()) else { return None };
+        {
+            let mut seen = self.calls.lock().unwrap_or_else(|e| e.into_inner());
+            if seen.len() >= MAX_CALLS || !seen.insert(call.to_owned()) {
+                return None; // a call id seen before (or too many seen): never answered twice
+            }
+        }
+        let done = self.chat.call(tool, &p["arguments"]);
+        Some(json!({ "contentItems": [{ "type": "inputText", "text": done.result.to_string() }], "success": !done.is_error }))
+    }
+}
+
+/// An item the chat may have without being tainted: its own messages and thinking, and a call of one of our three tools
+fn own_item(item: &Value) -> bool {
+    match item["type"].as_str() {
+        Some("userMessage" | "agentMessage" | "reasoning" | "plan" | "contextCompaction") => true,
+        Some("dynamicToolCall") => item["tool"].as_str().is_some_and(|t| NAMES.contains(&t)) && item["namespace"].is_null(),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_chats_own_items_and_our_three_tools_leave_it_clean() {
+        for ok in [
+            json!({ "type": "userMessage" }),
+            json!({ "type": "agentMessage" }),
+            json!({ "type": "reasoning" }),
+            json!({ "type": "plan" }),
+            json!({ "type": "contextCompaction" }),
+            json!({ "type": "dynamicToolCall", "tool": "memory_save", "namespace": null }),
+            json!({ "type": "dynamicToolCall", "tool": "memory_read", "namespace": null }),
+            json!({ "type": "dynamicToolCall", "tool": "memory_search", "namespace": null }),
+        ] {
+            assert!(own_item(&ok), "{ok}");
+        }
+        for outside in [
+            json!({ "type": "imageView" }),
+            json!({ "type": "collabAgentToolCall" }),
+            json!({ "type": "commandExecution" }),
+            json!({ "type": "fileChange" }),
+            json!({ "type": "webSearch" }),
+            json!({ "type": "mcpToolCall" }),
+            json!({ "type": "hookPrompt" }),
+            json!({ "type": "imageGeneration" }),
+            json!({ "type": "somethingNew" }),
+            json!({ "type": "dynamicToolCall", "tool": "request_user_input", "namespace": null }),
+            json!({ "type": "dynamicToolCall", "tool": "memory_save", "namespace": "x" }),
+            json!({ "type": "dynamicToolCall", "tool": "memory_delete", "namespace": null }),
+            json!({ "type": "dynamicToolCall" }),
+            json!({}),
+            json!("userMessage"),
+        ] {
+            assert!(!own_item(&outside), "{outside}");
+        }
+    }
+}

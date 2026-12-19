@@ -565,6 +565,27 @@ if($m eq "x"){exec($a) or exit 3}"#;
         assert!(t.run(&profile, "w", &proj.join("x.mcp.json.txt"), none));
     }
 
+    /// S26 I10: the owner's `~/.claude/CLAUDE.md` is sent to Claude by the app, so a Claude folder chat must not be
+    /// able to read or change it, while the app's private notes file (in the account folder) stays readable
+    #[test]
+    fn s26_a_claude_folder_chat_cannot_touch_the_owners_claude_md_but_reads_its_notes_file() {
+        let t = Tree::new("owner-claude-md");
+        let proj = t.p("home/proj");
+        let acct = t.p("home/Library/Application Support/app/acct");
+        fs::create_dir_all(t.p("home/.claude")).unwrap();
+        fs::write(t.p("home/.claude/CLAUDE.md"), "owner").unwrap();
+        let notes = crate::memory::prompt_file::write(&acct, "notes").unwrap();
+        assert!(notes.starts_with(&acct));
+        let profile = t.profile(&proj).unwrap();
+        let none = Path::new("");
+        let owner = t.p("home/.claude/CLAUDE.md");
+        assert!(!t.run(&profile, "r", &owner, none), "read");
+        assert!(!t.run(&profile, "w", &owner, none), "append");
+        assert!(!t.run(&profile, "w", &t.p("home/.claude/other.md"), none), "a new file next to it");
+        assert_eq!(fs::read_to_string(&owner).unwrap(), "owner");
+        assert!(t.run(&profile, "r", &notes, none), "the notes file is readable by the chat's own CLI");
+    }
+
     #[test]
     fn ln_and_cp_clone_cannot_bring_a_denied_file_in() {
         let t = Tree::new("ln");

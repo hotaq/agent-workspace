@@ -136,6 +136,8 @@ pub struct Chats {
     card_timeout: Duration,
     /// S11: the owner's saved notes, told to every new chat; `None` tells nothing (tests)
     memory: Option<Arc<Memory>>,
+    /// S26: the owner's `~/.claude`, whose `CLAUDE.md` a new Claude chat is told with the notes (Q4); `None` reads nothing (tests)
+    claude_home: Option<PathBuf>,
     /// S14: the models of the latest `model/list` that answered; `None` before it answered and after one failed, and
     /// then nothing that was not in a list is sent. Kept in memory only.
     models: Mutex<Option<Arc<Vec<ModelInfo>>>>,
@@ -299,6 +301,7 @@ impl Chats {
             before_keep: Mutex::default(),
             card_timeout: CARD_TIMEOUT,
             memory: None,
+            claude_home: None,
             models: Mutex::new(None),
             last_pick: Mutex::new(None),
             last_claude_effort: Mutex::new(None),
@@ -360,6 +363,26 @@ impl Chats {
     pub fn with_memory(mut self, memory: Memory) -> Self {
         self.memory = Some(Arc::new(memory));
         self
+    }
+
+    /// [`Chats`] that also tell a new Claude chat the owner's own `CLAUDE.md` found in `home` (S26 Q4)
+    pub fn with_claude_home(mut self, home: Option<PathBuf>) -> Self {
+        self.claude_home = home;
+        self
+    }
+
+    /// What a new Claude chat is told, in one string for one private file: the saved notes (all chats, plus `folder`'s in a
+    /// folder chat) and the owner's `CLAUDE.md` when it can be sent ([`crate::memory::claude_text`]). `None` when there is
+    /// nothing, so no file is made and no flag is passed
+    pub(crate) fn claude_instructions(&self, folder: Option<&Path>) -> Option<String> {
+        let file = self.claude_home.as_deref().and_then(crate::memory::claude_file);
+        let text = crate::memory::claude_text(&self.notes(folder), file.as_ref());
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// The folder the owner's own Claude files are read from (the preview reads the same place the chats do)
+    pub(crate) fn claude_home(&self) -> Option<PathBuf> {
+        self.claude_home.clone()
     }
 
     /// The saved notes a new chat is told: all chats, plus `folder`'s in a folder chat (empty without a store)

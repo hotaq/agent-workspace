@@ -1295,15 +1295,20 @@ impl FolderSetup {
     }
 
     fn with_notes(tag: &str, requests: serde_json::Value, notes: Option<Arc<Fixture>>) -> Self {
-        Self::build(tag, requests, notes, None)
+        Self::build(tag, requests, notes, None, false)
+    }
+
+    /// A chat that tells a new Claude chat the saved notes of `data` and the `CLAUDE.md` of a fake home (S26)
+    fn with_claude_memory(tag: &str) -> Self {
+        Self::build(tag, serde_json::json!([]), None, None, true)
     }
 
     /// A chat of commands (S21): the fake CLI plays `steps` of the commands server's fake
     fn with_commands(tag: &str, steps: serde_json::Value) -> Self {
-        Self::build(tag, serde_json::json!([]), None, Some(steps))
+        Self::build(tag, serde_json::json!([]), None, Some(steps), false)
     }
 
-    fn build(tag: &str, requests: serde_json::Value, notes: Option<Arc<Fixture>>, commands: Option<serde_json::Value>) -> Self {
+    fn build(tag: &str, requests: serde_json::Value, notes: Option<Arc<Fixture>>, commands: Option<serde_json::Value>, memory: bool) -> Self {
         let data = std::fs::canonicalize(new_data_dir(tag)).unwrap();
         let clean = DirCleanup(data.clone());
         std::fs::create_dir_all(data.join("project")).unwrap();
@@ -1315,6 +1320,12 @@ impl FolderSetup {
         let mut chats = Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws));
         if let Some(notes) = notes {
             chats = chats.with_notes(notes);
+        }
+        if memory {
+            let home = data.join("fake-home/.claude");
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+            chats = chats.with_memory(crate::memory::Memory::at(&data)).with_claude_home(Some(home));
         }
         let chats = Arc::new(chats);
         let spawns = Arc::new(AtomicUsize::new(0));
@@ -1598,6 +1609,55 @@ fn a_claude_folder_chat_whose_init_gate_refuses_is_still_the_chat_that_cannot_go
 
 // ---- S17 PR 6: saved Claude folder chats ----
 
+/// S26 (Tester M10-M13): what each chat is told, read from the chat's own session, so a call site that passes nothing or
+/// the wrong folder fails here. The notes of folder X reach X and never Y
+fn s26_told_setup(tag: &str) -> FolderSetup {
+    use crate::memory::{Memory, Scope};
+    let t = FolderSetup::with_claude_memory(tag);
+    let memory = Memory::at(&t.data);
+    memory.add(&Scope::All, "everywhere PELICAN").unwrap();
+    memory.add(&Scope::Folder(t.folder.clone()), "only this folder HERON").unwrap();
+    memory.add(&Scope::Folder(t.data.join("elsewhere")), "only the other folder FALCON").unwrap();
+    std::fs::write(t.data.join("fake-home/.claude/CLAUDE.md"), "Call me Boss CONDOR.").unwrap();
+    t
+}
+
+fn told(t: &FolderSetup, chat: &str) -> String {
+    t.chats.entry(chat).unwrap().claude.as_ref().unwrap().instructions().expect("the chat was told something").to_owned()
+}
+
+#[test]
+fn s26_a_new_claude_text_chat_and_a_new_folder_chat_are_told_the_notes_of_their_own_scope() {
+    let t = s26_told_setup("s26-new");
+    let since = t.chats.epoch();
+    let text = told(&t, &t.chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat);
+    assert!(text.contains("everywhere PELICAN") && text.contains("CONDOR"), "all chats and the owner's file");
+    assert!(!text.contains("HERON") && !text.contains("FALCON"), "a text chat gets no folder's notes");
+    let folder = told(&t, &t.new_chat().unwrap().chat);
+    assert!(folder.contains("everywhere PELICAN") && folder.contains("only this folder HERON") && folder.contains("CONDOR"));
+    assert!(!folder.contains("FALCON"), "folder X never gets another folder's notes");
+    t.chats.close();
+}
+
+#[test]
+fn s26_a_saved_claude_text_chat_and_a_saved_folder_chat_are_told_the_notes_of_their_own_scope_when_opened() {
+    let t = s26_told_setup("s26-saved");
+    let since = t.chats.epoch();
+    let (text_id, folder_id) = ("66666666-6666-4666-8666-666666666666", "77777777-7777-4777-8777-777777777777");
+    t.chats.index.put(crate::store::Entry::claude_text(text_id)).unwrap();
+    write_session(&t.data, text_id, "{\"type\":\"user\",\"timestamp\":\"2026-12-07T10:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"Saved text chat\"}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-12-07T10:00:01Z\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"OK\"}]}}\n");
+    t.chats.index.put(crate::store::Entry::claude_folder(folder_id, &t.folder)).unwrap();
+    write_folder_session(&t, folder_id, "Saved folder chat");
+    t.chats.open(text_id, since).unwrap();
+    t.chats.open(folder_id, since).unwrap();
+    assert_eq!(t.spawns.load(Ordering::SeqCst), 0, "opening starts no process");
+    let text = told(&t, text_id);
+    assert!(text.contains("everywhere PELICAN") && text.contains("CONDOR") && !text.contains("HERON") && !text.contains("FALCON"));
+    let folder = told(&t, folder_id);
+    assert!(folder.contains("only this folder HERON") && folder.contains("CONDOR") && !folder.contains("FALCON"));
+    t.chats.close();
+}
+
 /// A saved session of a chat in `folder` (the folder's own project directory)
 fn write_folder_session(t: &FolderSetup, id: &str, first: &str) -> PathBuf {
     let path = storage::test_folder_session_path(&t.data, "default", &t.folder, id);
@@ -1798,6 +1858,29 @@ fn open_tracked_codex_chat(chats: &Arc<Chats>) -> (String, usize) {
     let turns = chats.open(&home, since).unwrap().turns.len();
     chats.index.put(crate::store::Entry::codex_text(&home).tracked()).unwrap(); // a tracked fixture
     (home, turns)
+}
+
+/// S26 (Tester M18): a Codex chat that moves to Claude is told the notes and the owner's file, like any new Claude chat
+#[test]
+fn s26_a_codex_chat_that_moves_to_claude_is_told_the_notes_and_the_owners_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = new_data_dir("switch-told");
+    let _clean = DirCleanup(data.clone());
+    let home_dir = data.join("fake-home/.claude");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    std::fs::set_permissions(&home_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(home_dir.join("CLAUDE.md"), "Call me Boss CONDOR.").unwrap();
+    crate::memory::Memory::at(&data).add(&crate::memory::Scope::All, "everywhere PELICAN").unwrap();
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).with_memory(crate::memory::Memory::at(&data)).with_claude_home(Some(home_dir)));
+    chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let since = chats.epoch();
+    let (home, _) = open_tracked_codex_chat(&chats);
+    chats.switch_to_claude(&home, since, HAIKU).unwrap();
+    let told = chats.entry(&home).unwrap().claude.as_ref().unwrap().instructions().expect("the moved chat was told something").to_owned();
+    assert!(told.contains("everywhere PELICAN") && told.contains("CONDOR"), "{told}");
+    chats.close();
 }
 
 #[test]

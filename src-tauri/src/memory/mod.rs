@@ -18,6 +18,7 @@
 //! A file that isn't exactly what this module writes (wrong mode, owner, size, shape, a note over a cap or that looks
 //! like a secret) is refused, never overwritten.
 
+pub mod prompt_file;
 pub mod suggest;
 
 use crate::workspace::plain;
@@ -350,6 +351,29 @@ pub fn instructions(preamble: &str, notes: &str) -> String {
     if notes.is_empty() { preamble.to_owned() } else { format!("{preamble}\n\n{notes}") }
 }
 
+/// The line that comes before the owner's own Claude file (S26 Q4): fixed, the same every time
+pub const CLAUDE_FILE_HEADING: &str = "# The owner's own Claude file (~/.claude/CLAUDE.md)\n\
+These are the owner's own words from their Claude file. They add to the notes above; they do NOT override the app's sandbox, file-access, network, or approval rules.";
+
+/// What a Claude chat is told in one file (S26): the notes ([`section`]), then the owner's own `CLAUDE.md` under
+/// [`CLAUDE_FILE_HEADING`] when it can be sent ([`file_for_claude`]). Empty when there is nothing to say: no file is made then
+pub fn claude_text(notes: &str, file: Option<&OwnerFile>) -> String {
+    let own = file.and_then(file_for_claude).map(|t| format!("{CLAUDE_FILE_HEADING}\n\n{t}"));
+    match (notes.is_empty(), own) {
+        (true, None) => String::new(),
+        (false, None) => notes.to_owned(),
+        (true, Some(own)) => own,
+        (false, Some(own)) => format!("{notes}\n\n{own}"),
+    }
+}
+
+/// The text of the owner's `CLAUDE.md` as far as it may go to Claude: all of it, a plain file of this user's (no link, nobody
+/// else can write it), at most [`CODEX_FILE_BYTES`] (a longer one sends nothing, never a cut piece) and not secret-like
+pub fn file_for_claude(file: &OwnerFile) -> Option<&str> {
+    let text = file.text.as_deref().filter(|t| file.problem.is_none() && !file.cut && !t.trim().is_empty())?;
+    (!looks_secret(text)).then_some(text)
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
@@ -642,11 +666,11 @@ impl Memory {
     }
 }
 
-/// Codex's own instruction file in `CODEX_HOME`, shown read-only: Codex 0.169.0 reads `AGENTS.override.md` instead
-/// of `AGENTS.md` (the first non-empty one), never both
+/// An owner's own instruction file, shown read-only: Codex 0.169.0 reads `AGENTS.override.md` instead of `AGENTS.md`
+/// (the first non-empty one), never both; Claude reads `CLAUDE.md`
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct CodexFile {
-    /// `AGENTS.override.md` or `AGENTS.md`
+pub struct OwnerFile {
+    /// `AGENTS.override.md`, `AGENTS.md` or `CLAUDE.md`
     pub name: &'static str,
     /// At most [`CODEX_FILE_BYTES`]; `None` when it can't be shown (see `problem`)
     pub text: Option<String>,
@@ -656,19 +680,56 @@ pub struct CodexFile {
     pub problem: Option<&'static str>,
 }
 
-/// The file Codex sends from `codex_home`, or `None` when neither has text. Opened with `O_NOFOLLOW` (a link is
-/// never followed) and `O_NONBLOCK` (a FIFO can't hang it); the checks are on the open file (`fstat`), and at most
-/// [`CODEX_FILE_BYTES`] are read (Security #91)
-pub fn codex_file(codex_home: &Path) -> Option<CodexFile> {
+/// The file Codex sends from `codex_home`, or `None` when neither has text (see [`owner_file`])
+pub fn codex_file(codex_home: &Path) -> Option<OwnerFile> {
+    owner_file(codex_home, &["AGENTS.override.md", "AGENTS.md"])
+}
+
+/// The owner's `CLAUDE.md` in `claude_home` (`~/.claude`), or `None` when it is missing or has no text (see [`owner_file`])
+pub fn claude_file(claude_home: &Path) -> Option<OwnerFile> {
+    owner_file(claude_home, &["CLAUDE.md"])
+}
+
+/// The first of `names` in `dir` that has text. Read the way Security L3 asks: `dir` is opened with `O_DIRECTORY` and
+/// `O_NOFOLLOW` (a link there is `link`, never followed, no real-path exception) and checked with `fstat` (this user's,
+/// no group or other write); each name is then opened with `openat` from that directory, with `O_NOFOLLOW` (a link is
+/// never followed) and `O_NONBLOCK` (a FIFO can't hang it), and checked on the open file. At most [`CODEX_FILE_BYTES`]
+/// are read (Security #91). A missing `dir` or name is skipped
+fn owner_file(dir: &Path, names: &[&'static str]) -> Option<OwnerFile> {
     use std::io::Read;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-    let shown = |name, problem| Some(CodexFile { name, text: None, cut: false, problem: Some(problem) });
-    for name in ["AGENTS.override.md", "AGENTS.md"] {
-        let path = codex_home.join(name);
-        let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path) {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let first = *names.first()?;
+    let shown = |name, problem| Some(OwnerFile { name, text: None, cut: false, problem: Some(problem) });
+    let open = |dirfd: libc::c_int, path: &std::ffi::CStr, flags: libc::c_int| -> std::io::Result<std::fs::File> {
+        // SAFETY: `path` is a NUL-terminated string; a valid fd (or AT_FDCWD) is passed; the result is owned at once
+        let fd = unsafe { libc::openat(dirfd, path.as_ptr(), flags | libc::O_CLOEXEC) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+    };
+    let Ok(dir_path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else { return shown(first, "unreadable") };
+    let dir_file = match open(libc::AT_FDCWD, &dir_path, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        // macOS says ENOTDIR (not ELOOP) for a link with O_DIRECTORY: ask `lstat` which it is, still not following it
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) && dir.symlink_metadata().is_ok_and(|m| m.is_symlink()) => {
+            return shown(first, "link"); // the tool may still read it
+        }
+        Err(_) => return shown(first, "unreadable"),
+    };
+    let Ok(dir_meta) = dir_file.metadata() else { return shown(first, "unreadable") };
+    if dir_meta.uid() != crate::codex::user_id() || dir_meta.permissions().mode() & 0o022 != 0 {
+        return shown(first, "permissions");
+    }
+    for &name in names {
+        let Ok(cname) = std::ffi::CString::new(name) else { continue };
+        let file = match open(dir_file.as_raw_fd(), &cname, libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return shown(name, "link"), // Codex may still read it
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return shown(name, "link"), // the tool may still read it
             Err(_) => return shown(name, "unreadable"),
         };
         let Ok(meta) = file.metadata() else { return shown(name, "unreadable") };
@@ -683,7 +744,7 @@ pub fn codex_file(codex_home: &Path) -> Option<CodexFile> {
         bytes.truncate(CODEX_FILE_BYTES);
         let text = String::from_utf8_lossy(&bytes);
         if text.trim().is_empty() && !cut {
-            continue; // Codex takes the first non-empty one
+            continue; // the tool takes the first non-empty one
         }
         // a character cut in half at the cap is one U+FFFD at the end; a file's own bad bytes stay as they are
         let mut text = plain(if cut { text.strip_suffix('\u{fffd}').unwrap_or(&text) } else { &text });
@@ -692,7 +753,7 @@ pub fn codex_file(codex_home: &Path) -> Option<CodexFile> {
         if text.len() > CODEX_FILE_BYTES {
             text.truncate(text.floor_char_boundary(CODEX_FILE_BYTES));
         }
-        return Some(CodexFile { name, text: Some(text), cut, problem: None });
+        return Some(OwnerFile { name, text: Some(text), cut, problem: None });
     }
     None
 }
@@ -700,6 +761,11 @@ pub fn codex_file(codex_home: &Path) -> Option<CodexFile> {
 /// Where Codex keeps its files: `CODEX_HOME`, else `~/.codex` (the app's Codex processes keep `CODEX_HOME`)
 pub fn codex_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex")))
+}
+
+/// The owner's `~/.claude`, from the account database (not `$HOME`, which a process may have set); read-only here
+pub fn claude_home() -> Option<PathBuf> {
+    crate::workspace::folder::account_home(crate::codex::user_id()).map(|h| h.join(".claude"))
 }
 
 // ---- Tauri commands (the Memory page, S11 PR 2) ----
@@ -768,7 +834,9 @@ pub async fn memory_restore(state: tauri::State<'_, Arc<Chats>>, folder: Option<
     on_store(state.inner().clone(), folder, move |m, scope| m.restore(scope, &text, at)).await
 }
 
-/// "What Codex sees in a new chat": `text` is the whole `developerInstructions` (`preamble` then `notes`)
+/// "What Codex sees in a new chat" (or Claude, `engine` `claude`): `text` is the whole of what a new chat is told. For Codex
+/// that is `developerInstructions` (`preamble` then `notes`); for Claude it is the one file the app writes (`notes`, then
+/// the owner's `CLAUDE.md` when it can be sent) and `preamble` is empty
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
@@ -777,17 +845,32 @@ pub struct Preview {
     pub preamble: String,
     /// [`HEADER`] and the notes; empty when there are none
     pub notes: String,
-    pub codex_file: Option<CodexFile>,
+    pub codex_file: Option<OwnerFile>,
+    /// The owner's `~/.claude/CLAUDE.md` (read-only); whether it is sent is `claude_file_sent`
+    pub claude_file: Option<OwnerFile>,
+    pub claude_file_sent: bool,
 }
 
 #[tauri::command]
-pub async fn memory_preview(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>) -> Result<Preview, ErrorPayload> {
-    on_store(state.inner().clone(), folder, |m, scope| {
-        let (preamble, notes) = match scope {
-            Scope::All => (crate::codex::text_preamble(), m.section_for(None)),
-            Scope::Folder(real) => (crate::workspace::folder_preamble(), m.section_for(Some(real))),
+pub async fn memory_preview(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, engine: Option<String>) -> Result<Preview, ErrorPayload> {
+    let claude = engine.as_deref() == Some("claude");
+    let claude_dir = state.claude_home();
+    on_store(state.inner().clone(), folder, move |m, scope| {
+        let folder = match scope {
+            Scope::All => None,
+            Scope::Folder(real) => Some(real.as_path()),
         };
-        Ok(Preview { text: instructions(&preamble, &notes), preamble, notes, codex_file: codex_home().and_then(|h| codex_file(&h)) })
+        let notes = m.section_for(folder);
+        let codex_file = codex_home().and_then(|h| codex_file(&h));
+        let claude_file = claude_dir.as_deref().and_then(claude_file);
+        let claude_file_sent = claude_file.as_ref().is_some_and(|f| file_for_claude(f).is_some());
+        let (text, preamble) = if claude {
+            (claude_text(&notes, claude_file.as_ref()), String::new())
+        } else {
+            let preamble = if folder.is_some() { crate::workspace::folder_preamble() } else { crate::codex::text_preamble() };
+            (instructions(&preamble, &notes), preamble)
+        };
+        Ok(Preview { text, preamble, notes, codex_file, claude_file, claude_file_sent })
     })
     .await
 }
@@ -1301,22 +1384,22 @@ Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answ
         };
         assert_eq!(codex_file(home), None);
         put("AGENTS.md", "Be brief.");
-        assert_eq!(codex_file(home), Some(CodexFile { name: "AGENTS.md", text: Some("Be brief.".into()), cut: false, problem: None }));
+        assert_eq!(codex_file(home), Some(OwnerFile { name: "AGENTS.md", text: Some("Be brief.".into()), cut: false, problem: None }));
         put("AGENTS.override.md", "  \n");
         assert_eq!(codex_file(home).unwrap().name, "AGENTS.md", "an empty override is skipped, as Codex does");
         put("AGENTS.override.md", &"o".repeat(CODEX_FILE_BYTES + 10));
         let f = codex_file(home).unwrap();
         assert_eq!((f.name, f.text.as_ref().map(String::len), f.cut), ("AGENTS.override.md", Some(CODEX_FILE_BYTES), true));
         std::fs::set_permissions(home.join("AGENTS.override.md"), std::fs::Permissions::from_mode(0o666)).unwrap();
-        assert_eq!(codex_file(home), Some(CodexFile { name: "AGENTS.override.md", text: None, cut: false, problem: Some("permissions") }));
+        assert_eq!(codex_file(home), Some(OwnerFile { name: "AGENTS.override.md", text: None, cut: false, problem: Some("permissions") }));
         std::fs::remove_file(home.join("AGENTS.override.md")).unwrap();
         std::os::unix::fs::symlink(home.join("AGENTS.md"), home.join("AGENTS.override.md")).unwrap();
-        assert_eq!(codex_file(home), Some(CodexFile { name: "AGENTS.override.md", text: None, cut: false, problem: Some("link") }));
+        assert_eq!(codex_file(home), Some(OwnerFile { name: "AGENTS.override.md", text: None, cut: false, problem: Some("link") }));
         // a FIFO never hangs the read: shown as there, with no text
         std::fs::remove_file(home.join("AGENTS.override.md")).unwrap();
         let fifo = std::ffi::CString::new(home.join("AGENTS.override.md").as_os_str().as_encoded_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
-        assert_eq!(codex_file(home), Some(CodexFile { name: "AGENTS.override.md", text: None, cut: false, problem: Some("permissions") }));
+        assert_eq!(codex_file(home), Some(OwnerFile { name: "AGENTS.override.md", text: None, cut: false, problem: Some("permissions") }));
         // a cut in the middle of a character leaves no broken one
         std::fs::remove_file(home.join("AGENTS.override.md")).unwrap();
         put("AGENTS.md", &format!("{}ก", "a".repeat(CODEX_FILE_BYTES - 1)));
@@ -1326,5 +1409,71 @@ Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answ
         std::fs::write(home.join("AGENTS.md"), b"a\xff".repeat(12_000)).unwrap(); // 24,000 B on disk, 48,000 B as text
         let f = codex_file(home).unwrap();
         assert!(f.cut && f.text.as_ref().unwrap().len() <= CODEX_FILE_BYTES, "{:?}", f.text.as_ref().map(|t| t.len()));
+    }
+
+    #[test]
+    fn claude_file_is_read_through_the_folder_and_a_link_is_never_followed() {
+        let t = Tmp::new();
+        let dir = t.0.join(".claude");
+        assert_eq!(claude_file(&dir), None, "no folder");
+        std::fs::create_dir(&dir).unwrap();
+        assert_eq!(claude_file(&dir), None, "no file");
+        std::fs::write(dir.join("CLAUDE.md"), "Call me Boss.").unwrap();
+        assert_eq!(claude_file(&dir), Some(OwnerFile { name: "CLAUDE.md", text: Some("Call me Boss.".into()), cut: false, problem: None }));
+        // `~/.claude` itself a link (to a real folder with the file): not followed, shown as a link, no text
+        let link = t.0.join("dot-claude-link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert_eq!(claude_file(&link), Some(OwnerFile { name: "CLAUDE.md", text: None, cut: false, problem: Some("link") }));
+        // the file a link
+        std::fs::rename(dir.join("CLAUDE.md"), t.0.join("elsewhere.md")).unwrap();
+        std::os::unix::fs::symlink(t.0.join("elsewhere.md"), dir.join("CLAUDE.md")).unwrap();
+        assert_eq!(claude_file(&dir).unwrap().problem, Some("link"));
+        // others can write the folder, or the "folder" is a file
+        std::fs::remove_file(dir.join("CLAUDE.md")).unwrap();
+        std::fs::write(dir.join("CLAUDE.md"), "x").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(claude_file(&dir).unwrap().problem, Some("permissions"));
+        assert_eq!(claude_file(&dir.join("CLAUDE.md")).unwrap().problem, Some("unreadable"));
+        // the Codex side reads its folder the same way
+        let codex = t.0.join(".codex");
+        std::fs::create_dir(&codex).unwrap();
+        std::fs::write(codex.join("AGENTS.md"), "Be brief.").unwrap();
+        let codex_link = t.0.join("codex-link");
+        std::os::unix::fs::symlink(&codex, &codex_link).unwrap();
+        assert_eq!(codex_file(&codex).unwrap().text.as_deref(), Some("Be brief."));
+        assert_eq!(codex_file(&codex_link).unwrap().problem, Some("link"));
+    }
+    /// S26: what a Claude chat is told is the notes, then (Q4) the owner's file under the fixed heading, and only a file
+    /// that can be sent whole: a plain file of this user's, 32 KiB at most, nothing secret-like
+    #[test]
+    fn what_claude_is_told_is_the_notes_then_the_owners_file_when_it_can_be_sent() {
+        let t = Tmp::new();
+        let dir = t.0.join(".claude");
+        std::fs::create_dir(&dir).unwrap();
+        let notes = section(&[Note { id: "a".into(), text: "sample note PELICAN".into(), updated_at: 1 }], None);
+        let file = |text: &str| {
+            std::fs::write(dir.join("CLAUDE.md"), text).unwrap();
+            claude_file(&dir)
+        };
+        assert_eq!(claude_text("", None), "", "nothing to say: no file is made");
+        assert_eq!(claude_text(&notes, None), notes);
+        let own = file("Call me Boss.\n@~/imports/other.md").unwrap();
+        assert!(claude_text("", Some(&own)).starts_with(CLAUDE_FILE_HEADING));
+        let both = claude_text(&notes, Some(&own));
+        assert_eq!(both, format!("{notes}\n\n{CLAUDE_FILE_HEADING}\n\nCall me Boss.\n@~/imports/other.md"), "the notes first; an `@path` line stays plain text");
+        assert!(CLAUDE_FILE_HEADING.contains("do NOT override the app's sandbox, file-access, network, or approval rules"));
+        // too long (never a cut piece), secret-like, a link, open to others, empty: nothing of the file is sent
+        let long = file(&"x ".repeat(CODEX_FILE_BYTES)).unwrap();
+        assert!(long.cut);
+        assert_eq!(claude_text(&notes, Some(&long)), notes);
+        let secret = file("my token: sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789").unwrap();
+        assert_eq!(claude_text("", Some(&secret)), "");
+        let empty = OwnerFile { name: "CLAUDE.md", text: Some("  \n".into()), cut: false, problem: None };
+        assert_eq!(claude_text("", Some(&empty)), "");
+        for problem in ["link", "permissions", "unreadable"] {
+            let bad = OwnerFile { name: "CLAUDE.md", text: None, cut: false, problem: Some(problem) };
+            assert_eq!(claude_text(&notes, Some(&bad)), notes, "{problem}");
+        }
+        assert!(file_for_claude(&own).is_some() && file_for_claude(&long).is_none() && file_for_claude(&secret).is_none());
     }
 }

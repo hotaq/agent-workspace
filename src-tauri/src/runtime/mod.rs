@@ -285,7 +285,7 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn private_dir(parent: &Path, name: &str) -> io::Result<PathBuf> {
+pub(crate) fn private_dir(parent: &Path, name: &str) -> io::Result<PathBuf> {
     let parent_meta = fs::symlink_metadata(parent)?;
     if !parent_meta.is_dir()
         || parent_meta.uid() != unsafe { libc::geteuid() }
@@ -999,6 +999,8 @@ pub(crate) struct TextProcess {
     deny: Vec<PathBuf>,
     _temp: ProcessTemp,
     _helper: CredentialHelper,
+    /// S26: the file of the owner's notes this process was started with; removed with the process
+    _notes: Option<crate::memory::prompt_file::Guard>,
 }
 
 #[cfg(target_os = "macos")]
@@ -1039,6 +1041,7 @@ pub(crate) fn spawn_text(
     session: &str,
     resume: bool,
     effort: Option<&str>,
+    instructions: Option<&str>,
 ) -> io::Result<TextProcess> {
     spawn_text_with_cache(
         data,
@@ -1048,6 +1051,7 @@ pub(crate) fn spawn_text(
         resume,
         None,
         effort,
+        instructions,
         BINARY_SHA,
         Some(&VERIFIED),
         true,
@@ -1067,6 +1071,7 @@ pub(crate) fn spawn_folder(
     resume: bool,
     folder: &Path,
     effort: Option<&str>,
+    instructions: Option<&str>,
 ) -> io::Result<TextProcess> {
     spawn_text_with_cache(
         data,
@@ -1076,6 +1081,7 @@ pub(crate) fn spawn_folder(
         resume,
         Some(folder),
         effort,
+        instructions,
         BINARY_SHA,
         Some(&VERIFIED),
         true,
@@ -1093,6 +1099,21 @@ pub(crate) fn spawn_test_folder(
     folder: &Path,
     expected: &str,
 ) -> io::Result<TextProcess> {
+    spawn_test_folder_with(data, account, model, session, resume, folder, expected, None)
+}
+
+/// [`spawn_test_folder`] with the owner's notes (S26)
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn spawn_test_folder_with(
+    data: &Path,
+    account: &str,
+    model: &str,
+    session: &str,
+    resume: bool,
+    folder: &Path,
+    expected: &str,
+    instructions: Option<&str>,
+) -> io::Result<TextProcess> {
     spawn_text_with_cache(
         data,
         account,
@@ -1101,6 +1122,7 @@ pub(crate) fn spawn_test_folder(
         resume,
         Some(folder),
         None,
+        instructions,
         expected,
         Some(&VERIFIED),
         expected == BINARY_SHA,
@@ -1117,6 +1139,20 @@ pub(crate) fn spawn_test_text(
     resume: bool,
     expected: &str,
 ) -> io::Result<TextProcess> {
+    spawn_test_text_with(data, account, model, session, resume, expected, None)
+}
+
+/// [`spawn_test_text`] with the owner's notes (S26)
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn spawn_test_text_with(
+    data: &Path,
+    account: &str,
+    model: &str,
+    session: &str,
+    resume: bool,
+    expected: &str,
+    instructions: Option<&str>,
+) -> io::Result<TextProcess> {
     spawn_text_with_cache(
         data,
         account,
@@ -1125,6 +1161,7 @@ pub(crate) fn spawn_test_text(
         resume,
         None,
         None,
+        instructions,
         expected,
         Some(&VERIFIED),
         expected == BINARY_SHA,
@@ -1141,6 +1178,7 @@ fn spawn_text_with_cache(
     resume: bool,
     folder: Option<&Path>,
     effort: Option<&str>,
+    instructions: Option<&str>,
     expected: &str,
     cache: Option<&BinaryCache>,
     require_signature: bool,
@@ -1166,7 +1204,7 @@ fn spawn_text_with_cache(
         let home = crate::workspace::folder::account_home(crate::codex::user_id())
             .ok_or_else(|| invalid("account home missing"))?;
         let env_home = std::env::var_os("HOME").map(PathBuf::from);
-        let (mut profile, args, cwd, deny) = match folder {
+        let (mut profile, mut args, cwd, deny) = match folder {
             None => {
                 let args = crate::engine::claude::protocol::text_args(model, session, resume, effort)
                     .map_err(|_| invalid("invalid Claude model or session"))?;
@@ -1199,6 +1237,16 @@ fn spawn_text_with_cache(
                 (profile, args, folder.to_path_buf(), deny)
             }
         };
+        // S26: the owner's notes go in one private file, never on the command line (`ps` shows that). A fresh file for this
+        // process; it is removed with the process ([`TextProcess`] drops it) and at the next app start if a crash left it
+        let notes = match instructions.filter(|t| !t.is_empty()) {
+            Some(text) => Some(crate::memory::prompt_file::Guard(crate::memory::prompt_file::write(&config, text)?)),
+            None => None,
+        };
+        if let Some(file) = &notes {
+            args.push("--append-system-prompt-file".to_owned());
+            args.push(file.0.to_string_lossy().into_owned());
+        }
         let helper = CredentialHelper::new(data)?;
         helper.allow_in(&mut profile)?;
         prepared.check_unchanged_with(cache)?;
@@ -1212,6 +1260,7 @@ fn spawn_text_with_cache(
             .env("DISABLE_AUTOUPDATER", "1")
             .env("CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS", "1")
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+            .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1") // S26 Q5: with `autoMemoryEnabled: false`, the CLI never keeps its own memory
             .current_dir(&cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1242,6 +1291,7 @@ fn spawn_text_with_cache(
             deny,
             _temp: temp,
             _helper: helper,
+            _notes: notes,
         })
     })();
     if result.is_err()

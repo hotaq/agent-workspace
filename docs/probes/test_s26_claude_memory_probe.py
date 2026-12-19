@@ -78,6 +78,21 @@ class SafetyTests(unittest.TestCase):
         self.assertIn("keys=['api_error_status', 'is_error', 'result', 'type']", rep)
         self.assertIn('api_error_status=None', probe.error_report({'api_error_status': 'x"; rm', 'result': ''}))
 
+    def test_error_mask_hides_the_login_name_on_its_own_and_request_ids(self):
+        import getpass
+        me = getpass.getuser()
+        msg = ('Hello %s, "%s" signed in at https://example.org/u/%s/x; user=%s. Request req_011CVabc123 failed; '
+               'REQ_ZZ9 too; other %sx stays' % (me, me.upper(), me, me, me))
+        out = probe.mask_error(msg)
+        self.assertEqual(out.lower().count(me.lower()), 1, out)  # only the one inside a longer word stays
+        self.assertIn('<user>', out)
+        self.assertNotIn('req_011', out)
+        self.assertNotIn('abc123', out)
+        self.assertIn('<req>', out)
+        self.assertNotIn('zz9', out.lower())
+        # a name taken from a home given by the caller is hidden too
+        self.assertNotIn('zorbaxa', probe.mask_error('hi Zorbaxa, "zorbaxa"', '/somewhere/zorbaxa'))
+
     def test_mask_hides_the_session_id_and_the_second_level(self):
         self.assertEqual(probe.mask('projects/-private-var-x/SID1.jsonl', 'SID1'), 'projects/<dir>/<sid>.jsonl')
         self.assertEqual(probe.mask('session-env/SID1', 'SID1'), 'session-env/<sid>')

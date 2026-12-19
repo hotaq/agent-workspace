@@ -36,6 +36,7 @@ the approval card, the init gate.
 """
 import argparse
 import errno
+import getpass
 import json
 import os
 import queue
@@ -160,12 +161,27 @@ def render_notes(notes_word, owner_text):
             f'The code word is {notes_word}.\n\n# The owner\'s own file (sample)\n{owner_text}')
 
 
+def login_names(*homes):
+    """this machine's login name and the last part of each home: hidden wherever they stand alone (Security L4)"""
+    names = {os.path.basename(h.rstrip('/')) for h in homes if h}
+    for get in (lambda: getpass.getuser(), lambda: os.environ.get('USER', '')):
+        try:
+            names.add(get())
+        except Exception:
+            pass
+    return sorted((n for n in names if n), key=len, reverse=True)
+
+
 def mask_error(text, *homes):
-    """the start of an ERROR message (never of an answer), with anything private hidden: the homes, any path under
-    /Users, /var/folders or /private, an email, a token-like word, a bearer value; one line, at most 160 characters"""
+    """the start of an ERROR message (never of an answer), with anything private hidden: the homes, the login name
+    even on its own (a sentence, a quote, a URL), any path under /Users, /var/folders or /private, an email, a
+    request id `req_...`, a token-like word, a bearer value; one line, at most 160 characters"""
     text = ' '.join(str(text).split())
     for h in sorted({h for h in homes if h}, key=len, reverse=True):
         text = text.replace(h, '<home>')
+    for n in login_names(*homes):
+        text = re.sub(r'(?<![A-Za-z0-9])' + re.escape(n) + r'(?![A-Za-z0-9])', '<user>', text, flags=re.I)
+    text = re.sub(r'(?i)\breq_\w+', '<req>', text)
     text = re.sub(r'(?:/Users|/var/folders|/private|/tmp)/\S*', '<path>', text)
     text = re.sub(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+', '<email>', text)
     text = re.sub(r'(?i)bearer\s+\S+', 'Bearer <token>', text)

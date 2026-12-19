@@ -3,7 +3,7 @@
 # Setup: fake HOME + fake CODEX_HOME in a temp folder, a FAKE Responses API on loopback (the model is a script), and a proxy sink
 # (HTTPS_PROXY) that only records which outside hosts Codex tried to reach (it never forwards). Nothing real is contacted.
 # The owner's ~/.codex, ~/.claude and sign-in are never read or written. Prints method names, key names, tool names and fixed
-# marker strings only.  Run:  python3 -I docs/probes/s28-codex-dynamic-tools-probe.py [--only gate|tools|call|resume|threads|args]
+# marker strings only.  Run:  python3 -I docs/probes/s28-codex-dynamic-tools-probe.py [--only gate|tools|call|resume|threads|args|side]
 import json, os, queue, shutil, signal, socketserver, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -436,7 +436,6 @@ def sc_side():
         out = {}
         for exp in (False, True):
             c = lab.codex(exp)
-            init = c.seen[0] if c.seen else {}
             r = c.request("thread/start", start_params(c, tools=False))
             tid = r["result"]["thread"]["id"]
             end, msgs = c.turn(tid, "hello")
@@ -445,7 +444,7 @@ def sc_side():
                 if m.get("method") == "item/completed":
                     it = m["params"]["item"]
                     items[it["type"]] = keys(it)
-            out[exp] = {"initialize keys": keys(init.get("result")), "start result keys": keys(r["result"]),
+            out[exp] = {"start result keys": keys(r["result"]),
                         "methods": sorted({m.get("method") for m in msgs if m.get("method")}), "item keys": items,
                         "turn keys": keys(end.get("params", {}).get("turn"))}
             c.close()

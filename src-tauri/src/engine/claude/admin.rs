@@ -117,6 +117,7 @@ fn error(kind: &'static str) -> ErrorPayload {
         "var_not_allowed" => "the variable is not passed to servers",
         "too_many" => "there are too many servers",
         "declined" => "the owner did not confirm",
+        "wait" => "the last refusal is still cooling off",
         _ => "the change was not made",
     };
     ErrorPayload { kind, message: message.into(), turn: None, chat: None, path: None, why: None, note: None }
@@ -211,16 +212,17 @@ impl McpAdmin {
         self
     }
 
-    /// Shows the dialog: `true` only for an OK that came after the owner could read, and not while a refusal is cooling off
-    fn confirmed(&self, ask: &Ask) -> bool {
+    /// Shows the dialog: `Ok` only for an OK that came after the owner could read. While a refusal cools off the dialog is not
+    /// shown and the answer is `wait` (the owner was not asked); a refusal itself is `declined`
+    fn confirmed(&self, ask: &Ask) -> Result<(), &'static str> {
         let mut refused = self.refused.lock().unwrap_or_else(|e| e.into_inner());
         if refused.is_some_and(|at| at.elapsed() < self.guard.1) {
-            return false;
+            return Err("wait");
         }
         let shown = Instant::now();
         let ok = (self.confirm)(ask) && shown.elapsed() >= self.guard.0;
         *refused = if ok { None } else { Some(Instant::now()) };
-        ok
+        if ok { Ok(()) } else { Err("declined") }
     }
 
     fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -354,7 +356,8 @@ impl McpAdmin {
         })?;
         let line = std::iter::once(config.command.to_string_lossy().into_owned()).chain(config.args.iter().map(|a| shown(a))).collect::<Vec<_>>().join(" ");
         let files = config.files.iter().map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>();
-        if line.chars().count() > MAX_LINE_CHARS || files.iter().any(|f| !no_control(f)) {
+        // the whole line, also a command and arguments an edit keeps: what the dialog shows is what runs (Security I46)
+        if line.chars().count() > MAX_LINE_CHARS || !no_control(&line) || files.iter().any(|f| !no_control(f)) {
             return Err(error("other"));
         }
         // the values after this save: a new value, else the saved one; a name with none is simply not set
@@ -390,9 +393,7 @@ impl McpAdmin {
             ),
             ok: if edit.is_some() { "Save" } else { "Add Server" },
         };
-        if !self.confirmed(&ask) {
-            return Err(error("declined"));
-        }
+        self.confirmed(&ask).map_err(error)?;
         // the secrets first; the file of the name before it (an edit keeps its name or moves to a new one) is kept to put back
         let before = read_secret_bytes(&self.data, &name);
         let write = match &body {
@@ -690,7 +691,7 @@ mod tests {
         assert_eq!(kind(t.admin.save(t.input("notes"))), "declined", "an OK at once (a Return meant for another window)");
         assert!(t.names().is_empty() && !t.secret_file("notes").exists());
         // asked again at once: refused without showing the dialog again
-        assert_eq!(kind(t.admin.save(t.input("notes"))), "declined");
+        assert_eq!(kind(t.admin.save(t.input("notes"))), "wait", "not asked again: the page says to wait, not that the owner refused");
         assert_eq!(shown.load(Ordering::SeqCst), 1, "no second dialog while it cools off");
         assert!(t.names().is_empty());
     }
@@ -702,7 +703,7 @@ mod tests {
         // a refusal: the next ask within the quiet time is not shown, a later one is
         let (t, shown2) = guarded(Duration::ZERO, Duration::from_millis(60), Duration::from_millis(150));
         assert_eq!(kind(t.admin.save(t.input("a"))), "declined");
-        assert_eq!(kind(t.admin.save(t.input("b"))), "declined");
+        assert_eq!(kind(t.admin.save(t.input("b"))), "wait");
         assert_eq!(shown2.load(Ordering::SeqCst), 1);
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(kind(t.admin.save(t.input("c"))), "declined");
@@ -864,6 +865,26 @@ mod tests {
         assert_eq!(files.len(), 1, "one secret file");
         assert_eq!(std::fs::read_to_string(t.secret_file("notes")).unwrap(), json!({"TOKEN": SECRET}).to_string());
         assert_eq!(t.admin.edit_info("notes").unwrap(), [EnvInfo { name: "TOKEN".into(), set: true }]);
+    }
+
+    #[test]
+    fn an_edit_that_keeps_the_saved_command_refuses_a_line_the_dialog_would_not_show_as_it_is() {
+        let t = T::new();
+        t.admin.save(t.input("notes")).unwrap();
+        // a settings file edited by hand: an argument with a right-to-left override
+        t.settings
+            .mcp_edit(|list| {
+                list.get_mut("notes").and_then(Value::as_object_mut).unwrap().insert("args".into(), json!(["a\u{202E}b"]));
+                Ok(())
+            })
+            .unwrap();
+        let asked = t.asked.lock().unwrap().len();
+        let mut keep = t.input("notes");
+        keep.edit = Some("notes".into());
+        keep.program = None;
+        keep.env = vec![EnvIn { name: "TOKEN".into(), value: None }];
+        assert_eq!(kind(t.admin.save(keep)), "other");
+        assert_eq!(t.asked.lock().unwrap().len(), asked, "the owner is not asked to confirm a line that is not shown as it is");
     }
 
     #[test]

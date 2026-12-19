@@ -227,13 +227,14 @@ describe("adding", () => {
     await click(btn(S.mcp.add));
     await text(field("Name"), "demo-notes");
     await text(field("Program"), "/usr/local/bin/demo-notes");
-    for (const [kind, words] of [["declined", S.mcp.error.declined], ["too_many", S.mcp.error.too_many], ["var_not_allowed", S.mcp.error.var_not_allowed], ["weird", S.mcp.error.other]]) {
+    for (const [kind, words] of [["declined", S.mcp.error.declined], ["wait", S.mcp.error.wait], ["too_many", S.mcp.error.too_many], ["var_not_allowed", S.mcp.error.var_not_allowed], ["weird", S.mcp.error.other]]) {
       b.st.fail.set("mcp_server_save", { kind, message: "x" });
       await click(btn(S.mcp.addServer));
       await flush();
       expect($(".srv-form > .field-err")!.textContent).toBe(words);
     }
     expect(S.mcp.error.too_many).toBe("You can have up to 8 servers. Remove one to add another.");
+    expect(S.mcp.error.wait).toBe("Not saved. Wait a few seconds, then save again.");
   });
 
   test("a variable with a name but no value cannot be saved", async () => {

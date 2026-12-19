@@ -593,6 +593,8 @@ pre.diff .d-at { color: var(--ink-2); }
 /* S27: with Settings the bar has four icons and "New chat" no longer fits in 185 px (it showed "New ch"). The row keeps its
    pen, its 32 px target, its title (the tooltip) and its name for screen readers; the words are only not drawn (UX/UI, S27 review) */
 .chats-bottom:has(.settings-entry) .new-row .title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* the pen sits in the middle of its row, not at the left edge (UX/UI, round 2) */
+.chats-bottom:has(.settings-entry) .row.new-row { justify-content: center; padding-left: 0; padding-right: 0; }
 .mem header .memory-close { order: 3; margin-left: auto; }
 .mem .count[data-over] { color: var(--ink); }
 .mem-new-only { margin: var(--s1) 0 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }

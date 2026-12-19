@@ -65,6 +65,7 @@ export const S = {
       var_not_allowed: "Thoth doesn’t pass this variable to servers. Remove it.",
       too_many: "You can have up to 8 servers. Remove one to add another.",
       declined: "Not saved: you didn’t confirm it on your Mac.",
+      wait: "Not saved. Wait a few seconds, then save again.",
       other: "Couldn’t save. Nothing was changed.",
     } as Record<string, string>,
   },

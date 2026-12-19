@@ -86,6 +86,9 @@ test("1200: with Settings the bottom bar has four 32 px icons and New chat is a 
   expect(box.width).toBeGreaterThanOrEqual(32);
   // the words are not drawn: nothing of the title is wider than a pixel, so nothing is cut
   expect(await page.locator("nav .new-row .title").evaluate((e) => e.getBoundingClientRect().width)).toBeLessThanOrEqual(1);
+  // UX/UI round 2: the pen is in the middle of its row
+  const pen = (await page.locator("nav .new-row .pen").boundingBox())!;
+  expect(Math.abs(pen.x + pen.width / 2 - (box.x + box.width / 2))).toBeLessThanOrEqual(1.5);
   const icons = bar.locator("button.icon");
   await expect(icons).toHaveCount(4);
   for (const b of await icons.all()) {

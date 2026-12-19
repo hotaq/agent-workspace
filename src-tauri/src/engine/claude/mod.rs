@@ -1729,9 +1729,32 @@ mod tests {
         assert_eq!(engine.live_process_count(), 0);
     }
 
+    /// The scratch folder of a test engine: removed when the test ends, also when it fails (a panic unwinds and drops it).
+    /// Bind it first (`let (_base, engine, ..)`): locals drop in reverse order, so it goes after the engine.
+    struct TempBase(PathBuf);
+
+    impl Drop for TempBase {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn temp_base_is_removed_when_a_test_panics() {
+        let dir = std::env::temp_dir().join(format!("aw-folder-engine-{}-guard", std::process::id()));
+        std::fs::create_dir_all(dir.join("project")).unwrap();
+        let guarded = dir.clone();
+        let result = std::panic::catch_unwind(move || {
+            let _base = TempBase(guarded);
+            panic!("a failing test");
+        });
+        assert!(result.is_err());
+        assert!(!dir.exists());
+    }
+
     /// A read-only folder chat in a fresh folder, driven by `tests/fake-claude-folder.py`: `requests(folder)` are the
     /// tool requests the fake makes, `env` changes its init. Gives the engine, the folder and the file the answers go to.
-    fn folder_engine(requests: impl FnOnce(&Path) -> serde_json::Value, env: Vec<(&'static str, &'static str)>) -> (ClaudeEngine, PathBuf, PathBuf) {
+    fn folder_engine(requests: impl FnOnce(&Path) -> serde_json::Value, env: Vec<(&'static str, &'static str)>) -> (TempBase, ClaudeEngine, PathBuf, PathBuf) {
         use std::sync::atomic::AtomicUsize;
         static N: AtomicUsize = AtomicUsize::new(0);
         let base = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("aw-folder-engine-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
@@ -1760,7 +1783,7 @@ mod tests {
         });
         let engine = ClaudeEngine::with_test_spawner(PathBuf::new(), "test".into(), Duration::from_secs(60), spawner);
         engine.set_test_deny(vec![folder.join(".private")]);
-        (engine, folder, log)
+        (TempBase(base), engine, folder, log)
     }
 
     fn ask_folder(session: &Arc<ClaudeSession>, text: &str) -> Result<Vec<String>, CodexError> {
@@ -1782,7 +1805,7 @@ mod tests {
 
     #[test]
     fn a_folder_chat_refuses_what_is_not_a_write_inside_the_folder_with_no_card() {
-        let (engine, folder, log) = folder_engine(
+        let (_base, engine, folder, log) = folder_engine(
             |f| {
                 serde_json::json!([
                     ["Read", {"file_path": f.join("a.txt")}],
@@ -1842,7 +1865,7 @@ mod tests {
     fn a_file_that_is_asked_about_every_time_waits_for_a_card_and_only_an_allow_for_that_file_lets_it_through() {
         use crate::engine::approval::{Answer, Request};
         use crate::workspace::{Access, Grant};
-        let (engine, folder, log) = folder_engine(
+        let (_base, engine, folder, log) = folder_engine(
             |f| {
                 serde_json::json!([
                     ["Write", {"file_path": f.join("AGENTS.md"), "content": "one"}, "u1"],
@@ -1895,7 +1918,7 @@ mod tests {
     #[test]
     fn an_ordinary_file_inside_the_folder_is_written_with_no_card_and_the_files_asked_every_time_still_open_one() {
         use crate::engine::approval::Request;
-        let (engine, folder, log) = folder_engine(
+        let (_base, engine, folder, log) = folder_engine(
             |f| {
                 std::fs::create_dir_all(f.join("sub")).unwrap();
                 std::fs::create_dir_all(f.join("new/dir")).unwrap();
@@ -1942,7 +1965,7 @@ mod tests {
     fn without_the_build_gate_an_ordinary_file_still_opens_a_card_and_is_written_only_on_an_allow() {
         use crate::engine::approval::{Answer, Request};
         use crate::workspace::{Access, Grant};
-        let (engine, folder, log) = folder_engine(
+        let (_base, engine, folder, log) = folder_engine(
             |f| {
                 serde_json::json!([
                     ["Write", {"file_path": f.join("a.txt"), "content": "one"}, "u1"],
@@ -1978,7 +2001,7 @@ mod tests {
     #[test]
     fn the_judge_of_a_folder_session_writes_an_ordinary_file_without_a_card_only_when_the_default_or_the_test_switch_says_so() {
         use crate::runtime::Verdict;
-        let (engine, folder, _log) = folder_engine(|_| serde_json::json!([]), vec![]);
+        let (_base, engine, folder, _log) = folder_engine(|_| serde_json::json!([]), vec![]);
         let session = engine.new_folder_session("claude-haiku-5-5", None, &folder, Arc::default(), None).unwrap();
         let write = serde_json::json!({"file_path": folder.join("a.txt"), "content": "x"});
         assert!(!COMMANDS_BY_DEFAULT);
@@ -2010,7 +2033,7 @@ mod tests {
     #[test]
     fn a_write_that_arrives_after_a_stop_is_not_made_even_with_no_card() {
         use crate::engine::approval::Request;
-        let (engine, folder, log) = folder_engine(
+        let (_base, engine, folder, log) = folder_engine(
             |f| {
                 serde_json::json!([
                     ["Write", {"file_path": f.join("AGENTS.md"), "content": "x"}, "u1"],
@@ -2052,7 +2075,7 @@ mod tests {
             vec![("FAKE_TOOLS", r#"["Read","Edit","Glob","Grep"]"#)],
             vec![("FAKE_TOOLS", "[]")],
         ] {
-            let (engine, folder, _log) = folder_engine(|_| serde_json::json!([]), env.clone());
+            let (_base, engine, folder, _log) = folder_engine(|_| serde_json::json!([]), env.clone());
             let session = engine.new_folder_session("claude-haiku-5-5", None, &folder, Arc::default(), None).unwrap();
             assert!(ask_folder(&session, "hi").is_err(), "{env:?} must not pass the init gate");
             session.close();
@@ -2063,7 +2086,7 @@ mod tests {
     #[test]
     fn a_text_chat_still_refuses_a_tool_request() {
         // the generic fake never asks; the folder fake against a text session must fail at its init (it lists tools)
-        let (engine, _folder, _log) = folder_engine(|_| serde_json::json!([]), vec![]);
+        let (_base, engine, _folder, _log) = folder_engine(|_| serde_json::json!([]), vec![]);
         let session = engine.new_session("claude-haiku-5-5", None, Arc::default(), None).unwrap();
         assert!(ask_folder(&session, "hi").is_err());
         engine.close();
@@ -2083,7 +2106,7 @@ mod tests {
         pre: Value,
         steps: impl FnOnce(&Path) -> Value,
         env: Vec<(&'static str, &'static str)>,
-    ) -> (ClaudeEngine, PathBuf, PathBuf) {
+    ) -> (TempBase, ClaudeEngine, PathBuf, PathBuf) {
         use std::os::unix::fs::DirBuilderExt;
         use std::sync::atomic::AtomicUsize;
         static N: AtomicUsize = AtomicUsize::new(0);
@@ -2118,10 +2141,10 @@ mod tests {
         });
         let engine = ClaudeEngine::with_test_spawner(data, "test".into(), Duration::from_secs(60), spawner);
         engine.set_test_deny(vec![folder.join(".private")]);
-        (engine, folder, log)
+        (TempBase(base), engine, folder, log)
     }
 
-    fn commands_engine(steps: impl FnOnce(&Path) -> Value) -> (ClaudeEngine, PathBuf, PathBuf) {
+    fn commands_engine(steps: impl FnOnce(&Path) -> Value) -> (TempBase, ClaudeEngine, PathBuf, PathBuf) {
         commands_engine_with(json!([]), json!([]), steps, vec![])
     }
 
@@ -2175,7 +2198,7 @@ mod tests {
 
     #[test]
     fn a_chat_has_no_commands_until_its_mode_is_turned_on() {
-        let (engine, folder, log) = commands_engine_with(json!([]), json!([["mcp", rpc(0, "initialize", json!({})), {}, null]]), |_| json!([]), vec![]);
+        let (_base, engine, folder, log) = commands_engine_with(json!([]), json!([["mcp", rpc(0, "initialize", json!({})), {}, null]]), |_| json!([]), vec![]);
         let session = commands_session(&engine, &folder, false);
         // nothing was asked for, so an MCP message is not a message of the CLI this chat speaks with
         assert!(ask_folder(&session, "hi").is_err());
@@ -2204,7 +2227,7 @@ mod tests {
             ["mcp", rpc(4, "tools/call", json!({"name": "Bash", "arguments": {"command": "touch NOPE"}})), {}, null],
             ["mcp", rpc(5, "tools/call", json!({"name": "run_command", "arguments": {"command": "touch NOPE"}})), {}, null],
         ]);
-        let (engine, folder, log) = commands_engine_with(json!([]), early, |_| steps, vec![]);
+        let (_base, engine, folder, log) = commands_engine_with(json!([]), early, |_| steps, vec![]);
         let session = commands_session(&engine, &folder, true);
         assert_eq!(ask_folder(&session, "hi").unwrap(), ["commands:hi"]);
         let (init, answers) = commands_log(&log);
@@ -2237,7 +2260,7 @@ mod tests {
         let long = "a".repeat(16 * 1024);
         let too_long = "a".repeat(16 * 1024 + 1);
         let sub_abs = std::cell::RefCell::new(String::new());
-        let (engine, folder, log) = commands_engine(|f| {
+        let (_base, engine, folder, log) = commands_engine(|f| {
             std::fs::create_dir_all(f.join("sub")).unwrap();
             std::fs::write(f.join("file.txt"), "x").unwrap();
             std::os::unix::fs::symlink(f.parent().unwrap().join("outside"), f.join("out")).unwrap();
@@ -2297,7 +2320,7 @@ mod tests {
 
     #[test]
     fn at_most_sixteen_allowed_commands_wait_for_their_call() {
-        let (engine, folder, log) = commands_engine(|_| {
+        let (_base, engine, folder, log) = commands_engine(|_| {
             Value::Array((1..=17).map(|n| ask_run(json!({"command": format!("echo {n}")}), format!("tu-{n}"))).collect())
         });
         let session = commands_session(&engine, &folder, true);
@@ -2333,7 +2356,7 @@ mod tests {
             // a key twice in the arguments
             ["rawmcp", r#"{"type":"control_request","request_id":"raw-1","request":{"subtype":"mcp_message","server_name":"thoth","tool_use_id":"tu-3","message":{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"run_command","arguments":{"command":"touch NOPE-6","command":"touch NOPE-5"}}}}}"#],
         ]);
-        let (engine, folder, log) = commands_engine_with(json!([]), early, |_| steps, vec![]);
+        let (_base, engine, folder, log) = commands_engine_with(json!([]), early, |_| steps, vec![]);
         let session = commands_session(&engine, &folder, true);
         assert_eq!(ask_folder(&session, "hi").unwrap(), ["commands:hi"]);
         let (_, answers) = commands_log(&log);
@@ -2367,7 +2390,7 @@ mod tests {
             ("another mode", vec![("FAKE_PERMISSION_MODE", "acceptEdits")]),
             ("a plugin", vec![("FAKE_INIT_EXTRA", r#"{"plugins":[{"name":"x"}]}"#)]),
         ] {
-            let (engine, folder, _log) = commands_engine_with(json!([]), json!([]), |_| json!([]), env);
+            let (_base, engine, folder, _log) = commands_engine_with(json!([]), json!([]), |_| json!([]), env);
             let session = commands_session(&engine, &folder, true);
             assert!(ask_folder(&session, "hi").is_err(), "{why}");
             commands_done(&engine, &session, &folder);
@@ -2377,7 +2400,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn an_allowed_call_runs_once_in_the_folder_and_its_result_goes_back_to_claude() {
-        let (engine, folder, log) = commands_engine(|f| {
+        let (_base, engine, folder, log) = commands_engine(|f| {
             std::fs::create_dir_all(f.join("sub")).unwrap();
             json!([
                 ask_run(json!({"command": "echo hi"}), "tu-1"),
@@ -2406,7 +2429,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_folder_swapped_for_a_link_after_the_allow_is_not_used() {
-        let (engine, folder, log) = commands_engine(|f| {
+        let (_base, engine, folder, log) = commands_engine(|f| {
             std::fs::create_dir_all(f.join("swap")).unwrap();
             json!([
                 ask_run(json!({"command": "touch pwned", "cwd": "swap"}), "tu-1"),
@@ -2452,7 +2475,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn stop_ends_a_running_command_and_the_turn() {
-        let (engine, folder, log) = commands_engine(|_| {
+        let (_base, engine, folder, log) = commands_engine(|_| {
             json!([ask_run(json!({"command": LONG}), "tu-1"), call_run(1, json!({"command": LONG}), "tu-1"), ["interrupt"]])
         });
         let session = commands_session(&engine, &folder, true);
@@ -2475,7 +2498,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn closing_the_chat_ends_a_running_command() {
-        let (engine, folder, _log) = commands_engine(|_| json!([ask_run(json!({"command": LONG}), "tu-1"), call_run(1, json!({"command": LONG}), "tu-1")]));
+        let (_base, engine, folder, _log) = commands_engine(|_| json!([ask_run(json!({"command": LONG}), "tu-1"), call_run(1, json!({"command": LONG}), "tu-1")]));
         let session = commands_session(&engine, &folder, true);
         let asking = Arc::clone(&session);
         let thread = std::thread::spawn(move || ask_folder(&asking, "hi"));
@@ -2491,7 +2514,7 @@ mod tests {
     fn the_turns_clock_stands_still_while_a_command_runs() {
         // the turn of `ask_folder` ends after 10 s: a command of 11 s must not be cut by it
         let slow = "sleep 11; echo late";
-        let (engine, folder, log) = commands_engine(|_| json!([ask_run(json!({"command": slow}), "tu-1"), call_run(1, json!({"command": slow}), "tu-1")]));
+        let (_base, engine, folder, log) = commands_engine(|_| json!([ask_run(json!({"command": slow}), "tu-1"), call_run(1, json!({"command": slow}), "tu-1")]));
         let session = commands_session(&engine, &folder, true);
         assert_eq!(ask_folder(&session, "hi").unwrap(), ["commands:hi"]);
         let (_, answers) = commands_log(&log);
@@ -2523,7 +2546,7 @@ mod tests {
     #[test]
     fn a_running_command_is_a_row_with_its_own_text_its_output_as_it_comes_and_its_end() {
         let command = "printf 'one\\n'; sleep 0.4; printf 'tw\\303\\251\\n'; exit 3";
-        let (engine, folder, log) = commands_engine(|_| json!([ask_run(json!({"command": command}), "tu-1"), call_run(1, json!({"command": command}), "tu-1")]));
+        let (_base, engine, folder, log) = commands_engine(|_| json!([ask_run(json!({"command": command}), "tu-1"), call_run(1, json!({"command": command}), "tu-1")]));
         let session = commands_session(&engine, &folder, true);
         let (result, rows) = ask_rows(&session, "hi");
         assert_eq!(result.unwrap(), ["commands:hi"]);
@@ -2548,7 +2571,7 @@ mod tests {
 
     #[test]
     fn a_command_that_thoth_refuses_is_a_declined_row_and_a_request_that_is_no_command_is_none() {
-        let (engine, folder, _log) = commands_engine(|_| {
+        let (_base, engine, folder, _log) = commands_engine(|_| {
             json!([
                 ask_run(json!({"command": "ls", "cwd": "/etc"}), "tu-1"),                // outside the folder
                 ask_run(json!({"command": "ls -la", "timeout_s": 601}), "tu-2"),         // arguments that do not fit
@@ -2580,7 +2603,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_folder_swapped_for_a_link_after_the_allow_is_a_declined_row_and_nothing_runs() {
-        let (engine, folder, _log) = commands_engine(|f| {
+        let (_base, engine, folder, _log) = commands_engine(|f| {
             std::fs::create_dir_all(f.join("swap")).unwrap();
             json!([
                 ask_run(json!({"command": "touch pwned", "cwd": "swap"}), "tu-1"),
@@ -2600,7 +2623,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn stop_ends_the_row_of_a_running_command_as_failed_with_no_exit_even_after_the_stop() {
-        let (engine, folder, _log) = commands_engine(|_| {
+        let (_base, engine, folder, _log) = commands_engine(|_| {
             json!([ask_run(json!({"command": LONG}), "tu-1"), call_run(1, json!({"command": LONG}), "tu-1"), ["interrupt"]])
         });
         let session = commands_session(&engine, &folder, true);
@@ -2626,7 +2649,7 @@ mod tests {
     #[test]
     fn the_pieces_of_a_long_output_stop_at_the_cap_and_the_end_of_the_row_has_the_cut_output() {
         let command = "head -c 2000000 /dev/zero | tr '\\0' 'a'";
-        let (engine, folder, log) = commands_engine(|_| json!([ask_run(json!({"command": command}), "tu-1"), call_run(1, json!({"command": command}), "tu-1")]));
+        let (_base, engine, folder, log) = commands_engine(|_| json!([ask_run(json!({"command": command}), "tu-1"), call_run(1, json!({"command": command}), "tu-1")]));
         let session = commands_session(&engine, &folder, true);
         let (result, rows) = ask_rows(&session, "hi");
         assert_eq!(result.unwrap(), ["commands:hi"]);
@@ -2646,7 +2669,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_command_that_runs_past_its_time_is_a_failed_row_with_no_exit() {
-        let (engine, folder, log) = commands_engine(|_| {
+        let (_base, engine, folder, log) = commands_engine(|_| {
             json!([ask_run(json!({"command": "echo start; sleep 30", "timeout_s": 1}), "tu-1"), call_run(1, json!({"command": "echo start; sleep 30", "timeout_s": 1}), "tu-1")])
         });
         let session = commands_session(&engine, &folder, true);
@@ -2670,7 +2693,7 @@ mod tests {
             [ask_run(json!({"command": a}), "tu-1"), call_run(1, json!({"command": a}), "tu-1"), ask_run(json!({"command": b}), "tu-2"), call_run(2, json!({"command": b}), "tu-2")],
             [ask_run(json!({"command": c}), "tu-3"), call_run(3, json!({"command": c}), "tu-3")],
         ]);
-        let (engine, folder, log) = commands_engine_with(json!([]), json!([]), |_| json!([]), turns_env(turns));
+        let (_base, engine, folder, log) = commands_engine_with(json!([]), json!([]), |_| json!([]), turns_env(turns));
         let session = commands_session(&engine, &folder, true);
         session.budget_ms.store(1000, Ordering::SeqCst);
         let (result, rows) = ask_rows(&session, "one");
@@ -2701,7 +2724,7 @@ mod tests {
             [ask_run(json!({"command": "touch late"}), "tu-1")],
             [call_run(1, json!({"command": "touch late"}), "tu-1")],
         ]);
-        let (engine, folder, log) = commands_engine_with(json!([]), json!([]), |_| json!([]), turns_env(turns));
+        let (_base, engine, folder, log) = commands_engine_with(json!([]), json!([]), |_| json!([]), turns_env(turns));
         let session = commands_session(&engine, &folder, true);
         assert_eq!(ask_folder(&session, "one").unwrap(), ["commands:one"]);
         assert_eq!(ask_folder(&session, "two").unwrap(), ["commands:two"]);
@@ -2714,7 +2737,7 @@ mod tests {
 
     #[test]
     fn a_call_that_comes_while_a_stop_is_going_on_is_not_run() {
-        let (engine, folder, log) = commands_engine(|_| {
+        let (_base, engine, folder, log) = commands_engine(|_| {
             json!([ask_run(json!({"command": "touch late"}), "tu-1"), ["interrupt", [call_run(1, json!({"command": "touch late"}), "tu-1")]]])
         });
         let session = commands_session(&engine, &folder, true);
@@ -2793,10 +2816,10 @@ mod tests {
         std::fs::set_permissions(data.join("settings.json"), std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 
-    fn servers_engine(steps: impl FnOnce(&Path) -> Value, env: Vec<(&'static str, &'static str)>) -> (ClaudeEngine, PathBuf, PathBuf) {
-        let (engine, folder, log) = commands_engine_with(json!([]), json!([]), steps, env);
+    fn servers_engine(steps: impl FnOnce(&Path) -> Value, env: Vec<(&'static str, &'static str)>) -> (TempBase, ClaudeEngine, PathBuf, PathBuf) {
+        let (base, engine, folder, log) = commands_engine_with(json!([]), json!([]), steps, env);
         write_servers(&folder);
-        (engine, folder, log)
+        (base, engine, folder, log)
     }
 
     fn ask_fake(tool: &str, arguments: Value, use_id: &str) -> Value {
@@ -2834,7 +2857,7 @@ mod tests {
     #[test]
     fn a_server_call_asks_on_every_call_and_a_yes_is_for_exactly_that_call() {
         use crate::engine::approval::Request;
-        let (engine, folder, log) = servers_engine(
+        let (_base, engine, folder, log) = servers_engine(
             |_| {
                 json!([
                     ["mcp", rpc(0, "initialize", json!({"protocolVersion": "2025-11-25"})), {}, "fake"],           // 0 the handshake is answered
@@ -2910,7 +2933,7 @@ mod tests {
     #[test]
     fn a_stop_denies_the_call_that_waits_and_any_call_after_it_with_no_card() {
         use crate::engine::approval::Answer;
-        let (engine, folder, log) = servers_engine(
+        let (_base, engine, folder, log) = servers_engine(
             |_| json!([ask_fake("echo", json!({}), "tu-1"), ["interrupt", [ask_fake("echo", json!({}), "tu-2"), call_fake(1, "echo", json!({}), "tu-2")]]]),
             servers_env(false, &[], &[], None),
         );
@@ -2939,7 +2962,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_server_is_run_in_the_sandbox_and_what_it_says_is_text_with_no_secret_in_the_cli_s_view() {
-        let (engine, folder, log) = servers_engine(
+        let (_base, engine, folder, log) = servers_engine(
             |f| {
                 let base = f.parent().unwrap();
                 let calls = [
@@ -2992,7 +3015,7 @@ mod tests {
     fn the_init_must_name_exactly_the_servers_and_tools_that_started() {
         // the right init passes, with commands on or off; `broken` and `shell` never started and are not in it
         for commands in [false, true] {
-            let (engine, folder, log) = servers_engine(|_| json!([]), servers_env(commands, &[], &[], None));
+            let (_base, engine, folder, log) = servers_engine(|_| json!([]), servers_env(commands, &[], &[], None));
             let session = commands_session(&engine, &folder, commands);
             assert_eq!(ask_folder(&session, "hi").unwrap(), ["commands:hi"], "{commands}");
             let (init, _) = commands_log(&log);
@@ -3007,7 +3030,7 @@ mod tests {
             ("an extra tool of a started server", servers_env(false, &["mcp__fake__more"], &[], None)),
             ("an extra tool", servers_env(false, &["Bash"], &[], None)),
         ] {
-            let (engine, folder, _log) = servers_engine(|_| json!([]), env);
+            let (_base, engine, folder, _log) = servers_engine(|_| json!([]), env);
             let session = commands_session(&engine, &folder, false);
             assert!(ask_folder(&session, "hi").is_err(), "{name} must not pass");
             commands_done(&engine, &session, &folder);
@@ -3017,7 +3040,7 @@ mod tests {
         let mut env = servers_env(false, &[], &[], None);
         env.retain(|(k, _)| *k != "FAKE_INIT_SERVERS");
         env.push(("FAKE_INIT_SERVERS", failed));
-        let (engine, folder, _log) = servers_engine(|_| json!([]), env);
+        let (_base, engine, folder, _log) = servers_engine(|_| json!([]), env);
         let session = commands_session(&engine, &folder, false);
         assert!(ask_folder(&session, "hi").is_err());
         commands_done(&engine, &session, &folder);
@@ -3027,14 +3050,14 @@ mod tests {
     #[test]
     fn a_chat_without_a_list_is_the_chat_it_was_and_a_name_the_cli_would_change_never_starts() {
         // no list: the same line of arguments as before, and a server message for any name is refused
-        let (engine, folder, log) = commands_engine(|_| json!([["mcp", rpc(0, "initialize", json!({})), {}, "fake"]]));
+        let (_base, engine, folder, log) = commands_engine(|_| json!([["mcp", rpc(0, "initialize", json!({})), {}, "fake"]]));
         let session = commands_session(&engine, &folder, true);
         let _ = ask_folder(&session, "hi");
         let (init, _) = commands_log(&log);
         assert_eq!(init["request"]["sdkMcpServers"], json!(["thoth"]));
         commands_done(&engine, &session, &folder);
         // a list whose only entries are not allowed (names the CLI changes, `thoth`, a shell): none of it starts
-        let (engine, folder, log) = commands_engine(|_| json!([]));
+        let (_base, engine, folder, log) = commands_engine(|_| json!([]));
         let data = folder.parent().unwrap().join("data");
         let list = json!({"my_server": {"command": "/usr/bin/perl"}, "a__b": {"command": "/usr/bin/perl"}, "Thoth": {"command": "/usr/bin/perl"}, "sh": {"command": "/bin/sh"}, "x.y": {"command": "/usr/bin/perl"}});
         std::fs::write(data.join("settings.json"), json!({"version": 1, "mcpServers": list}).to_string()).unwrap();

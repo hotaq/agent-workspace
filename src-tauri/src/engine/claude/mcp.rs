@@ -157,7 +157,7 @@ pub(super) enum Step {
     Call { id: Value, call: Call, use_id: Option<String> },
 }
 
-fn valid_use_id(id: &str) -> bool {
+pub(super) fn valid_use_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 

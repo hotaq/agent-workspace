@@ -35,7 +35,7 @@ pub const HOME_DENY: [&str; 18] = [
 ];
 
 /// Environment variables a folder process keeps (everything else is dropped); MCP servers add the names they declare
-pub(super) const CORE_ENV: [&str; 10] = ["HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "CODEX_HOME"];
+pub(crate) const CORE_ENV: [&str; 10] = ["HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "CODEX_HOME"];
 
 /// Told to Codex at `thread/start` (it survives `thread/resume`, which cannot replace it: S10 probe 8)
 pub(super) const INSTRUCTIONS: &str = "Commands run in a sandbox: writes only inside the working folder, no network. Never ask to \
@@ -116,7 +116,7 @@ pub(super) fn folder_args(deny: &[PathBuf], mcp: &Mcp) -> Vec<String> {
 }
 
 /// A plain environment variable name (`A-Z a-z 0-9 _`, not starting with a digit)
-pub(super) fn env_name(name: &str) -> bool {
+pub(crate) fn env_name(name: &str) -> bool {
     !name.is_empty() && !name.as_bytes()[0].is_ascii_digit() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 

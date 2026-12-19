@@ -1,6 +1,7 @@
 //! Persistent transport of a Claude process: a text chat (no tools) or a read-only folder chat (S17).
 use super::mcp;
 use super::protocol::{Decoder, Message};
+use super::servers;
 use crate::codex::{CodexError, ContextUse};
 use crate::workspace::Activity;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -15,10 +16,17 @@ use std::time::{Duration, Instant};
 
 pub(super) type Group = Arc<Mutex<Option<libc::pid_t>>>;
 
-/// Shows the owner a card for `tool` writing `path`, with what it will put in the file; the receiver gets the answer
-/// (`true`: allowed). `None`: no card can be shown, so the request is refused. The receiver closing without an answer is a
-/// refusal.
-pub(super) type Asker<'a> = &'a mut dyn FnMut(&str, &std::path::Path, crate::engine::approval::Shown) -> Option<Receiver<bool>>;
+/// What a card asks the owner
+pub(super) enum Asking<'a> {
+    /// `tool` writing `path`, with what it will put in the file
+    Path { tool: &'a str, path: &'a std::path::Path, shown: crate::engine::approval::Shown },
+    /// S27: one call of an MCP server of the owner's: the server and tool as Rust's own start list names them, and the raw arguments
+    Mcp { server: &'a str, tool: &'a str, arguments: &'a str },
+}
+
+/// Shows the owner a card for what is asked; the receiver gets the answer (`true`: allowed). `None`: no card can be shown, so
+/// the request is refused. The receiver closing without an answer is a refusal.
+pub(super) type Asker<'a> = &'a mut dyn FnMut(Asking<'_>) -> Option<Receiver<bool>>;
 
 /// What a Write or Edit will put in its file, from the very input the judge checked; `None` when the input does not say
 /// it in text (then there is nothing to show, so nothing is asked)
@@ -194,6 +202,11 @@ pub(super) struct Transport {
     judge: Option<Arc<crate::runtime::Judge>>,
     /// Set when the chat has commands on: it serves the SDK MCP server `thoth`
     commands: Option<Commands>,
+    /// S27: the owner's servers to start before the CLI is asked to (taken at the first `initialize`), the ones that started,
+    /// and the cards' "yes" that no `tools/call` has used yet
+    servers: Option<servers::Plan>,
+    bridge: Option<servers::Bridge>,
+    bridge_allows: servers::Allowed,
     /// What the judge allowed that no `tools/call` has used yet
     allows: mcp::Allows,
     /// Every `tool_use_id` that asked in this process: it asks once (a second request for it is refused)
@@ -228,9 +241,12 @@ impl Transport {
         stop: Arc<AtomicBool>,
         judge: Arc<crate::runtime::Judge>,
         commands: Option<Commands>,
+        servers: Option<servers::Plan>,
     ) -> Result<Self, CodexError> {
         let decoder = if commands.is_some() { Decoder::for_commands(model, cwd, session) } else { Decoder::for_folder(model, cwd, session) };
-        Self::start(child, decoder, session, stop, Some(judge), commands)
+        let mut transport = Self::start(child, decoder, session, stop, Some(judge), commands)?;
+        transport.servers = servers;
+        Ok(transport)
     }
     fn start(
         mut child: Child,
@@ -306,6 +322,9 @@ impl Transport {
                 stop,
                 judge,
                 commands,
+                servers: None,
+                bridge: None,
+                bridge_allows: Default::default(),
                 allows: Default::default(),
                 used: Default::default(),
                 command_time: Duration::ZERO,
@@ -437,7 +456,7 @@ impl Transport {
         before_send: impl FnOnce() -> Result<(), CodexError>,
         on_event: impl FnMut(Message),
     ) -> Result<String, CodexError> {
-        self.turn_asking(prompt, false, timeout, before_send, on_event, &mut |_, _, _| None)
+        self.turn_asking(prompt, false, timeout, before_send, on_event, &mut |_| None)
     }
     pub(super) fn taken(&self) -> bool {
         self.taken
@@ -467,9 +486,11 @@ impl Transport {
         let mut deadline = Instant::now() + timeout;
         let outcome = (|| {
             if !self.control_ready {
+                // S27: the owner's servers start first, so that the decoder holds the CLI to exactly their names and tools
+                let started = self.start_bridge(&mut deadline)?;
                 send(
                     &mut self.stdin,
-                    &super::protocol::initialize(self.commands.is_some()),
+                    &super::protocol::initialize(self.commands.is_some(), &started),
                     deadline,
                     None,
                 )?;
@@ -555,6 +576,7 @@ impl Transport {
                 self.decoder.compaction_asked();
             }
             self.allows.clear();
+            self.bridge_allows.clear();
             self.command_time = Duration::ZERO;
             let sent = send(
                 &mut self.stdin,
@@ -585,6 +607,7 @@ impl Transport {
                     .map_err(|_| CodexError::ContextLost)?;
                     self.decoder.interrupt_sent();
                     self.allows.clear(); // what was allowed for the old turn runs no more
+                    self.bridge_allows.clear();
                     interrupt_deadline = Some(stop_deadline);
                 }
                 let active_deadline = interrupt_deadline.unwrap_or(deadline);
@@ -738,6 +761,37 @@ impl Transport {
             }
             return Ok(super::protocol::tool_allowed(id));
         }
+        // S27: a tool of one of the owner's servers. It is on the start list or it is refused; every call asks the owner, whatever the
+        // tool says about itself; the "yes" is for exactly this server, tool and these raw arguments, and for this one call
+        // (a name that is not on the list goes on to the judge, which refuses every tool but the five)
+        let found = if tool.starts_with("mcp__") {
+            self.bridge.as_ref().and_then(|b| b.lookup(tool)).map(|(server, name)| (server.to_owned(), name.to_owned()))
+        } else {
+            None
+        };
+        if let Some((server, name)) = found {
+            let arguments = input.to_string();
+            if arguments.len() > servers::MAX_ARGUMENTS_BYTES {
+                return denied("These arguments are too long.");
+            }
+            let mut refuse = |reason: &str, stopped: bool| -> Result<String, CodexError> {
+                emit(servers::declined(&use_id, &server, &name, &arguments));
+                Ok(super::protocol::tool_denied(id, reason, stopped))
+            };
+            if self.stop.load(Ordering::SeqCst) {
+                return refuse("The turn was stopped.", true);
+            }
+            let Some(answer) = ask(Asking::Mcp { server: &server, tool: &name, arguments: &arguments }) else {
+                return refuse("No approval can be shown now.", false);
+            };
+            return match self.wait_card(&answer, deadline)? {
+                None => refuse("The turn was stopped.", true),
+                Some(false) => refuse("The owner did not allow this.", false),
+                // a bare allow: no `updatedPermissions`, and the allow serves this one call
+                Some(true) if self.bridge_allows.add(&use_id, &server, &name, &arguments) => Ok(super::protocol::tool_allowed(id)),
+                Some(true) => refuse("Too many calls are waiting.", false),
+            };
+        }
         let path = match judge.verdict(tool, input) {
             Verdict::Deny(reason) => return denied(reason),
             // an ordinary file of the folder: no card (S21 PR 6). The CLI's own profile still holds it to the folder.
@@ -749,9 +803,20 @@ impl Transport {
         let Some(shown) = shown_of(tool, input) else {
             return denied("This request does not say what it writes.");
         };
-        let Some(answer) = ask(tool, &path, shown) else {
+        let Some(answer) = ask(Asking::Path { tool, path: &path, shown }) else {
             return denied("No approval can be shown now.");
         };
+        match self.wait_card(&answer, deadline)? {
+            None => Ok(super::protocol::tool_denied(id, "The turn was stopped.", true)),
+            Some(false) => denied("The owner did not allow this."),
+            // the folder may have changed while the card waited: the same file, or nothing
+            Some(true) if judge.verdict(tool, input) == Verdict::Ask(path) => Ok(super::protocol::tool_allowed(id)),
+            Some(true) => denied("This path changed while it was asked."),
+        }
+    }
+    /// Waits for the owner's answer to a card: `Some(allowed)`, or `None` when a Stop ended the wait. A card nobody answers is a
+    /// refusal at [`ASK_LIMIT`] (the card's own timer, 300 s, comes first). The turn's clock stands still meanwhile.
+    fn wait_card(&self, answer: &Receiver<bool>, deadline: &mut Instant) -> Result<Option<bool>, CodexError> {
         let began = Instant::now();
         let outcome = loop {
             if self.stop.load(Ordering::SeqCst) {
@@ -766,13 +831,26 @@ impl Transport {
             }
         };
         *deadline += began.elapsed();
-        match outcome {
-            None => Ok(super::protocol::tool_denied(id, "The turn was stopped.", true)),
-            Some(false) => denied("The owner did not allow this."),
-            // the folder may have changed while the card waited: the same file, or nothing
-            Some(true) if judge.verdict(tool, input) == Verdict::Ask(path) => Ok(super::protocol::tool_allowed(id)),
-            Some(true) => denied("This path changed while it was asked."),
+        Ok(outcome)
+    }
+    /// S27: starts the owner's servers (once, before the CLI's `initialize`) and tells the decoder which servers and tools are
+    /// this chat's; gives the servers' names. A Stop that comes while they start ends the process with the stopped message, so no
+    /// chat goes on with a half list.
+    fn start_bridge(&mut self, deadline: &mut Instant) -> Result<Vec<String>, CodexError> {
+        let Some(plan) = self.servers.take() else { return Ok(Vec::new()) };
+        let began = Instant::now();
+        let bridge = servers::Bridge::start(&plan, &self.stop);
+        *deadline += began.elapsed();
+        if self.stop.load(Ordering::SeqCst) {
+            drop(bridge);
+            self.stop.store(false, Ordering::SeqCst);
+            self.close();
+            return Err(CodexError::NotSent);
         }
+        let names = bridge.names();
+        self.decoder.expect_servers(names.clone(), bridge.full_names());
+        self.bridge = Some(bridge);
+        Ok(names)
     }
     /// The answer line to one `mcp_message` of the server `thoth`. `run` is false before the first turn, once a Stop was
     /// sent and while it drains: a call is then answered as not run. A call runs only on an allow of the judge that its arguments match
@@ -795,6 +873,9 @@ impl Transport {
             return mcp_refused(request_id, why);
         }
         if server != mcp::SERVER || self.commands.is_none() {
+            if self.bridge.as_ref().is_some_and(|b| b.has(server)) {
+                return self.bridge_answer(request_id, server, message, outer_use_id, deadline, run, emit);
+            }
             return mcp_refused(request_id, "no such server");
         }
         let (id, call, use_id) = match mcp::step(message, outer_use_id) {
@@ -830,6 +911,42 @@ impl Transport {
         *deadline += took;
         mcp_response(request_id, &mcp::call_result(&id, &text, is_error))
     }
+    /// The answer to one `mcp_message` of a server of the owner's (S27): its handshake and tool list come from what was checked at
+    /// start; a `tools/call` runs only on the allow of the card that named exactly this server, tool and these raw arguments
+    /// (one allow, one call), never before the first turn, after a Stop or while it drains.
+    #[allow(clippy::too_many_arguments)]
+    fn bridge_answer(
+        &mut self,
+        request_id: &str,
+        server: &str,
+        message: &serde_json::Value,
+        outer_use_id: Option<&serde_json::Value>,
+        deadline: &mut Instant,
+        run: bool,
+        emit: &mut dyn FnMut(Activity),
+    ) -> String {
+        use super::protocol::mcp_response;
+        let Some(bridge) = self.bridge.as_mut() else { return super::protocol::mcp_refused(request_id, "no such server") };
+        let (id, tool, arguments, use_id) = match servers::step(bridge, server, message, outer_use_id) {
+            servers::Step::Reply(reply) => return mcp_response(request_id, &reply),
+            servers::Step::Call { id, tool, arguments, use_id } => (id, tool, arguments, use_id),
+        };
+        let refused = |why: &str| mcp_response(request_id, &mcp::call_refused(&id, why));
+        let Some(use_id) = use_id else { return refused(mcp::NR_ALLOW_NONE) };
+        let text = arguments.to_string();
+        if !run {
+            return refused(mcp::NR_NOT_NOW);
+        }
+        if let Err(why) = self.bridge_allows.take(&use_id, server, &tool, &text) {
+            return refused(why);
+        }
+        emit(servers::started(&use_id, server, &tool, &text));
+        let began = Instant::now();
+        let (answer, is_error) = bridge.call(server, &tool, &arguments, &self.stop);
+        *deadline += began.elapsed();
+        emit(servers::finished(&use_id, server, &tool, &text, &answer, is_error));
+        mcp_response(request_id, &mcp::call_result(&id, &answer, is_error))
+    }
     pub(super) fn group(&self) -> Group {
         Arc::clone(&self.group)
     }
@@ -848,6 +965,8 @@ impl Transport {
         if !self.closed {
             self.closed = true;
             signal(&self.group);
+            // the owner's servers end with the chat's process (their groups are ended when the bridge is dropped)
+            self.bridge = None;
             // backup layer: each command ends its own group when the turn stops; this catches one that was still running when the process went away
             if let Some(commands) = &self.commands {
                 let groups: Vec<_> = commands.running.lock().unwrap().drain(..).collect();
@@ -1218,7 +1337,7 @@ int main(int argc, char **argv) {
     /// What `turn` told, one text each: the order of a turn's events
     fn events_of(process: &mut Transport, ask: bool, text: &str) -> (Result<String, CodexError>, Vec<String>) {
         let mut seen = Vec::new();
-        let result = process.turn_asking(text, ask, Duration::from_secs(3), || Ok(()), |event| seen.push(format!("{event:?}")), &mut |_, _, _| None);
+        let result = process.turn_asking(text, ask, Duration::from_secs(3), || Ok(()), |event| seen.push(format!("{event:?}")), &mut |_| None);
         (result, seen)
     }
 

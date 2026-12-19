@@ -1,7 +1,7 @@
 //! Seatbelt policy for the unconnected Claude runtime. Never relax HOME_DENY or other accounts.
 use super::invalid;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(super) fn quote(path: &Path) -> io::Result<String> {
     let text = path
@@ -332,6 +332,62 @@ fn command_profile_with(home: &Path, data: &Path, account: &Path, tmp: &Path, fo
     // a protected name of the root that is a link to a place inside the folder: Seatbelt checks the resolved path, so the
     // target is denied too (a file, or a whole tree). Read again for every command; an error is an error, never a weaker profile
     link_denies(&mut profile, &real)?;
+    profile.push_str("(deny file-link)(deny file-write-create (vnode-type SYMLINK))(deny signal (target others))");
+    Ok(profile)
+}
+
+/// More Mach services a server needs for the network it is allowed (DNS and the system's trust store), on top of
+/// [`COMMAND_MACH`]. Proven with a real server at S27 PR C, not before.
+const SERVER_MACH: [&str; 4] = [
+    "com.apple.dnssd.service",
+    "com.apple.SystemConfiguration.configd",
+    "com.apple.SystemConfiguration.DNSConfiguration",
+    "com.apple.trustd",
+];
+
+/// Seatbelt policy for one MCP server of a Claude folder chat (S27 PR 1, Security rule 8 and G3). The network is on (the
+/// card of every call is the guard); everything else is as narrow as a command's: no Launch Services, Apple Events,
+/// IOKit, preferences, and only the Mach services above. Reads are deny-default: the system paths, `read` (the runtime's
+/// install folder and the server's own files, each a canonical path the caller has checked) and `private` (the server's
+/// own home, caches and temp); the only place it may write is `private` (and `/dev/null` and friends). No work folder, no
+/// account, no home: nothing else is on the list, and the caller refuses a path that overlaps them. No hard link, no new
+/// symbolic link, no signal to another process.
+pub(crate) fn server_profile(read: &[PathBuf], private: &Path) -> io::Result<String> {
+    for path in read.iter().map(PathBuf::as_path).chain([private]) {
+        if std::fs::canonicalize(path)? != path {
+            return Err(invalid("server path is not canonical"));
+        }
+    }
+    let mut profile = String::from("(version 1)(allow default)");
+    profile.push_str("(deny lsopen)(deny appleevent-send)(deny mach-lookup)(deny mach-register)(deny iokit-open)");
+    profile.push_str("(deny user-preference-write)(deny user-preference-read)");
+    for name in COMMAND_MACH.iter().chain(SERVER_MACH.iter()) {
+        profile.push_str(&format!("(allow mach-lookup (global-name {}))", quote(Path::new(name))?));
+    }
+    profile.push_str(&format!("(deny file-write*)(allow file-write* (subpath {}))", quote(private)?));
+    for path in COMMAND_DEV_WRITE {
+        profile.push_str(&format!("(allow file-write* (literal {}))", quote(Path::new(path))?));
+    }
+    system_read(&mut profile)?;
+    profile.push_str(&format!("(allow file-read* (subpath {}))", quote(private)?));
+    let mut walk: std::collections::BTreeSet<&Path> = std::collections::BTreeSet::new();
+    for path in read {
+        // a system folder is already readable, and allowing it again would reopen what `usr_local` shut (the last rule wins)
+        if SYSTEM_READ.iter().any(|s| path.starts_with(s)) && !path.starts_with("/usr/local") {
+            continue;
+        }
+        profile.push_str(&format!("(allow file-read* (subpath {}))", quote(path)?));
+        walk.insert(path);
+    }
+    walk.insert(private);
+    // names of the parents only (metadata), so the allowed paths can be walked to
+    let mut parents: std::collections::BTreeSet<&Path> = std::collections::BTreeSet::new();
+    for path in walk {
+        parents.extend(path.ancestors().skip(1));
+    }
+    for parent in parents {
+        profile.push_str(&format!("(allow file-read-metadata (literal {}))", quote(parent)?));
+    }
     profile.push_str("(deny file-link)(deny file-write-create (vnode-type SYMLINK))(deny signal (target others))");
     Ok(profile)
 }

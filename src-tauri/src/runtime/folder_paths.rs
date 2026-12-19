@@ -606,6 +606,28 @@ mod tests {
         assert!(deny_list(&t.p("nope"), &t.p("home"), &t.p("home")).is_err());
     }
 
+    /// S27 G1: the MCP secret files (`<data>/mcp-secrets`) are in the data folder, so no file tool reaches them, even from a chat whose
+    /// own folder is the home, with the path as written, as a pattern, or through a link inside the folder
+    #[test]
+    fn the_mcp_secret_store_is_out_of_reach_of_every_file_tool() {
+        let t = Tree::new("mcp-secrets");
+        let secrets = t.p("home/Library/Application Support/app/mcp-secrets");
+        fs::create_dir_all(&secrets).unwrap();
+        fs::write(secrets.join("s.json"), "{}").unwrap();
+        symlink(secrets.join("s.json"), t.p("home/proj/link.json")).unwrap();
+        let judge = Judge::new(fs::canonicalize(t.p("home")).unwrap(), t.deny(), true);
+        let denied = Verdict::Deny("This place is protected and cannot be used.");
+        let file = secrets.join("s.json").to_string_lossy().into_owned();
+        for tool in ["Read", "Edit", "Write"] {
+            assert_eq!(judge.verdict(tool, &serde_json::json!({"file_path": file})), denied, "{tool}");
+            assert_eq!(judge.verdict(tool, &serde_json::json!({"file_path": t.p("home/proj/link.json")})), denied, "{tool} by a link");
+        }
+        assert_eq!(judge.verdict("Read", &serde_json::json!({"file_path": secrets})), denied);
+        assert_eq!(judge.verdict("Grep", &serde_json::json!({"pattern": "x", "path": secrets})), denied);
+        assert_eq!(judge.verdict("Glob", &serde_json::json!({"pattern": format!("{}/*", secrets.display())})), denied);
+        assert_eq!(judge.verdict("Glob", &serde_json::json!({"pattern": "*.json", "path": secrets})), denied);
+    }
+
     #[test]
     fn the_judge_says_protected_first_then_outside_and_a_write_inside_is_allowed_unless_the_file_is_asked_every_time() {
         const PROTECTED: Verdict = Verdict::Deny("This place is protected and cannot be used.");

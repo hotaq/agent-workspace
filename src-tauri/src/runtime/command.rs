@@ -1153,6 +1153,20 @@ mod sandbox_tests {
         assert_eq!(t.temps(), 0, "the temp is deleted all the same");
     }
 
+    /// S27 G1: a command cannot read the MCP secret files, as a file, by listing the folder or by searching the data folder
+    #[test]
+    fn a_command_cannot_read_the_mcp_secret_store() {
+        let t = Tree::new("mcp-secrets");
+        let store = t.data().join("mcp-secrets");
+        fs::create_dir_all(&store).unwrap();
+        fs::write(store.join("s.json"), "{\"TOKEN\": \"s3cr3t-s27\"}").unwrap();
+        let o = t.quick(&format!("cat '{0}/s.json' 2>&1; echo \"cat $?\"; ls '{0}' 2>&1; echo \"ls $?\"; grep -r s3cr3t-s27 '{1}' 2>&1; echo \"grep $?\"", store.display(), t.data().display()));
+        assert!(!o.output.contains("s3cr3t-s27"), "{}", o.output);
+        for want in ["cat 1", "ls 1"] {
+            assert!(o.output.contains(want), "{want} in {}", o.output);
+        }
+    }
+
     #[test]
     fn the_command_is_in_the_sandbox() {
         let t = Tree::new("walls");

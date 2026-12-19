@@ -285,7 +285,7 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn private_dir(parent: &Path, name: &str) -> io::Result<PathBuf> {
+pub(crate) fn private_dir(parent: &Path, name: &str) -> io::Result<PathBuf> {
     let parent_meta = fs::symlink_metadata(parent)?;
     if !parent_meta.is_dir()
         || parent_meta.uid() != unsafe { libc::geteuid() }

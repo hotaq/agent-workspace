@@ -1176,3 +1176,23 @@ fn the_vault_and_its_access_file_cannot_be_granted_to_codex() {
         }
     }
 }
+
+/// S26 I10: the owner's `~/.claude/CLAUDE.md` reaches Claude through the app, so a Codex folder chat must not be
+/// granted it to read or write (`.claude` is in the profile's deny list and never granted)
+#[test]
+fn s26_a_codex_folder_chat_is_never_granted_the_owners_claude_md() {
+    let t = Root::new();
+    let g = t.guard();
+    let home = t.0.join("home");
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(home.join(".claude/CLAUDE.md"), "owner").unwrap();
+    assert!(g.deny().contains(&real_path(&home.join(".claude"))));
+    let raw = home.join(".claude/CLAUDE.md");
+    let raw = raw.to_str().unwrap();
+    for access in [Access::Read, Access::Write] {
+        assert_eq!(g.path(raw, access), None, "{access:?}");
+        assert!(g.check_path(raw, access).is_err(), "{access:?}");
+    }
+    let other = home.join(".claude/new.md");
+    assert_eq!(g.path(other.to_str().unwrap(), Access::Write), None);
+}

@@ -18,6 +18,7 @@
 //! A file that isn't exactly what this module writes (wrong mode, owner, size, shape, a note over a cap or that looks
 //! like a secret) is refused, never overwritten.
 
+pub mod prompt_file;
 pub mod suggest;
 
 use crate::workspace::plain;
@@ -642,11 +643,11 @@ impl Memory {
     }
 }
 
-/// Codex's own instruction file in `CODEX_HOME`, shown read-only: Codex 0.169.0 reads `AGENTS.override.md` instead
-/// of `AGENTS.md` (the first non-empty one), never both
+/// An owner's own instruction file, shown read-only: Codex 0.169.0 reads `AGENTS.override.md` instead of `AGENTS.md`
+/// (the first non-empty one), never both; Claude reads `CLAUDE.md`
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct CodexFile {
-    /// `AGENTS.override.md` or `AGENTS.md`
+pub struct OwnerFile {
+    /// `AGENTS.override.md`, `AGENTS.md` or `CLAUDE.md`
     pub name: &'static str,
     /// At most [`CODEX_FILE_BYTES`]; `None` when it can't be shown (see `problem`)
     pub text: Option<String>,
@@ -656,19 +657,56 @@ pub struct CodexFile {
     pub problem: Option<&'static str>,
 }
 
-/// The file Codex sends from `codex_home`, or `None` when neither has text. Opened with `O_NOFOLLOW` (a link is
-/// never followed) and `O_NONBLOCK` (a FIFO can't hang it); the checks are on the open file (`fstat`), and at most
-/// [`CODEX_FILE_BYTES`] are read (Security #91)
-pub fn codex_file(codex_home: &Path) -> Option<CodexFile> {
+/// The file Codex sends from `codex_home`, or `None` when neither has text (see [`owner_file`])
+pub fn codex_file(codex_home: &Path) -> Option<OwnerFile> {
+    owner_file(codex_home, &["AGENTS.override.md", "AGENTS.md"])
+}
+
+/// The owner's `CLAUDE.md` in `claude_home` (`~/.claude`), or `None` when it is missing or has no text (see [`owner_file`])
+pub fn claude_file(claude_home: &Path) -> Option<OwnerFile> {
+    owner_file(claude_home, &["CLAUDE.md"])
+}
+
+/// The first of `names` in `dir` that has text. Read the way Security L3 asks: `dir` is opened with `O_DIRECTORY` and
+/// `O_NOFOLLOW` (a link there is `link`, never followed, no real-path exception) and checked with `fstat` (this user's,
+/// no group or other write); each name is then opened with `openat` from that directory, with `O_NOFOLLOW` (a link is
+/// never followed) and `O_NONBLOCK` (a FIFO can't hang it), and checked on the open file. At most [`CODEX_FILE_BYTES`]
+/// are read (Security #91). A missing `dir` or name is skipped
+fn owner_file(dir: &Path, names: &[&'static str]) -> Option<OwnerFile> {
     use std::io::Read;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-    let shown = |name, problem| Some(CodexFile { name, text: None, cut: false, problem: Some(problem) });
-    for name in ["AGENTS.override.md", "AGENTS.md"] {
-        let path = codex_home.join(name);
-        let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path) {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let first = *names.first()?;
+    let shown = |name, problem| Some(OwnerFile { name, text: None, cut: false, problem: Some(problem) });
+    let open = |dirfd: libc::c_int, path: &std::ffi::CStr, flags: libc::c_int| -> std::io::Result<std::fs::File> {
+        // SAFETY: `path` is a NUL-terminated string; a valid fd (or AT_FDCWD) is passed; the result is owned at once
+        let fd = unsafe { libc::openat(dirfd, path.as_ptr(), flags | libc::O_CLOEXEC) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+    };
+    let Ok(dir_path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else { return shown(first, "unreadable") };
+    let dir_file = match open(libc::AT_FDCWD, &dir_path, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        // macOS says ENOTDIR (not ELOOP) for a link with O_DIRECTORY: ask `lstat` which it is, still not following it
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) && dir.symlink_metadata().is_ok_and(|m| m.is_symlink()) => {
+            return shown(first, "link"); // the tool may still read it
+        }
+        Err(_) => return shown(first, "unreadable"),
+    };
+    let Ok(dir_meta) = dir_file.metadata() else { return shown(first, "unreadable") };
+    if dir_meta.uid() != crate::codex::user_id() || dir_meta.permissions().mode() & 0o022 != 0 {
+        return shown(first, "permissions");
+    }
+    for &name in names {
+        let Ok(cname) = std::ffi::CString::new(name) else { continue };
+        let file = match open(dir_file.as_raw_fd(), &cname, libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return shown(name, "link"), // Codex may still read it
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return shown(name, "link"), // the tool may still read it
             Err(_) => return shown(name, "unreadable"),
         };
         let Ok(meta) = file.metadata() else { return shown(name, "unreadable") };
@@ -683,7 +721,7 @@ pub fn codex_file(codex_home: &Path) -> Option<CodexFile> {
         bytes.truncate(CODEX_FILE_BYTES);
         let text = String::from_utf8_lossy(&bytes);
         if text.trim().is_empty() && !cut {
-            continue; // Codex takes the first non-empty one
+            continue; // the tool takes the first non-empty one
         }
         // a character cut in half at the cap is one U+FFFD at the end; a file's own bad bytes stay as they are
         let mut text = plain(if cut { text.strip_suffix('\u{fffd}').unwrap_or(&text) } else { &text });
@@ -692,7 +730,7 @@ pub fn codex_file(codex_home: &Path) -> Option<CodexFile> {
         if text.len() > CODEX_FILE_BYTES {
             text.truncate(text.floor_char_boundary(CODEX_FILE_BYTES));
         }
-        return Some(CodexFile { name, text: Some(text), cut, problem: None });
+        return Some(OwnerFile { name, text: Some(text), cut, problem: None });
     }
     None
 }
@@ -777,7 +815,7 @@ pub struct Preview {
     pub preamble: String,
     /// [`HEADER`] and the notes; empty when there are none
     pub notes: String,
-    pub codex_file: Option<CodexFile>,
+    pub codex_file: Option<OwnerFile>,
 }
 
 #[tauri::command]
@@ -1301,22 +1339,22 @@ Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answ
         };
         assert_eq!(codex_file(home), None);
         put("AGENTS.md", "Be brief.");
-        assert_eq!(codex_file(home), Some(CodexFile { name: "AGENTS.md", text: Some("Be brief.".into()), cut: false, problem: None }));
+        assert_eq!(codex_file(home), Some(OwnerFile { name: "AGENTS.md", text: Some("Be brief.".into()), cut: false, problem: None }));
         put("AGENTS.override.md", "  \n");
         assert_eq!(codex_file(home).unwrap().name, "AGENTS.md", "an empty override is skipped, as Codex does");
         put("AGENTS.override.md", &"o".repeat(CODEX_FILE_BYTES + 10));
         let f = codex_file(home).unwrap();
         assert_eq!((f.name, f.text.as_ref().map(String::len), f.cut), ("AGENTS.override.md", Some(CODEX_FILE_BYTES), true));
         std::fs::set_permissions(home.join("AGENTS.override.md"), std::fs::Permissions::from_mode(0o666)).unwrap();
-        assert_eq!(codex_file(home), Some(CodexFile { name: "AGENTS.override.md", text: None, cut: false, problem: Some("permissions") }));
+        assert_eq!(codex_file(home), Some(OwnerFile { name: "AGENTS.override.md", text: None, cut: false, problem: Some("permissions") }));
         std::fs::remove_file(home.join("AGENTS.override.md")).unwrap();
         std::os::unix::fs::symlink(home.join("AGENTS.md"), home.join("AGENTS.override.md")).unwrap();
-        assert_eq!(codex_file(home), Some(CodexFile { name: "AGENTS.override.md", text: None, cut: false, problem: Some("link") }));
+        assert_eq!(codex_file(home), Some(OwnerFile { name: "AGENTS.override.md", text: None, cut: false, problem: Some("link") }));
         // a FIFO never hangs the read: shown as there, with no text
         std::fs::remove_file(home.join("AGENTS.override.md")).unwrap();
         let fifo = std::ffi::CString::new(home.join("AGENTS.override.md").as_os_str().as_encoded_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
-        assert_eq!(codex_file(home), Some(CodexFile { name: "AGENTS.override.md", text: None, cut: false, problem: Some("permissions") }));
+        assert_eq!(codex_file(home), Some(OwnerFile { name: "AGENTS.override.md", text: None, cut: false, problem: Some("permissions") }));
         // a cut in the middle of a character leaves no broken one
         std::fs::remove_file(home.join("AGENTS.override.md")).unwrap();
         put("AGENTS.md", &format!("{}ก", "a".repeat(CODEX_FILE_BYTES - 1)));
@@ -1326,5 +1364,38 @@ Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answ
         std::fs::write(home.join("AGENTS.md"), b"a\xff".repeat(12_000)).unwrap(); // 24,000 B on disk, 48,000 B as text
         let f = codex_file(home).unwrap();
         assert!(f.cut && f.text.as_ref().unwrap().len() <= CODEX_FILE_BYTES, "{:?}", f.text.as_ref().map(|t| t.len()));
+    }
+
+    #[test]
+    fn claude_file_is_read_through_the_folder_and_a_link_is_never_followed() {
+        let t = Tmp::new();
+        let dir = t.0.join(".claude");
+        assert_eq!(claude_file(&dir), None, "no folder");
+        std::fs::create_dir(&dir).unwrap();
+        assert_eq!(claude_file(&dir), None, "no file");
+        std::fs::write(dir.join("CLAUDE.md"), "Call me Boss.").unwrap();
+        assert_eq!(claude_file(&dir), Some(OwnerFile { name: "CLAUDE.md", text: Some("Call me Boss.".into()), cut: false, problem: None }));
+        // `~/.claude` itself a link (to a real folder with the file): not followed, shown as a link, no text
+        let link = t.0.join("dot-claude-link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert_eq!(claude_file(&link), Some(OwnerFile { name: "CLAUDE.md", text: None, cut: false, problem: Some("link") }));
+        // the file a link
+        std::fs::rename(dir.join("CLAUDE.md"), t.0.join("elsewhere.md")).unwrap();
+        std::os::unix::fs::symlink(t.0.join("elsewhere.md"), dir.join("CLAUDE.md")).unwrap();
+        assert_eq!(claude_file(&dir).unwrap().problem, Some("link"));
+        // others can write the folder, or the "folder" is a file
+        std::fs::remove_file(dir.join("CLAUDE.md")).unwrap();
+        std::fs::write(dir.join("CLAUDE.md"), "x").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(claude_file(&dir).unwrap().problem, Some("permissions"));
+        assert_eq!(claude_file(&dir.join("CLAUDE.md")).unwrap().problem, Some("unreadable"));
+        // the Codex side reads its folder the same way
+        let codex = t.0.join(".codex");
+        std::fs::create_dir(&codex).unwrap();
+        std::fs::write(codex.join("AGENTS.md"), "Be brief.").unwrap();
+        let codex_link = t.0.join("codex-link");
+        std::os::unix::fs::symlink(&codex, &codex_link).unwrap();
+        assert_eq!(codex_file(&codex).unwrap().text.as_deref(), Some("Be brief."));
+        assert_eq!(codex_file(&codex_link).unwrap().problem, Some("link"));
     }
 }

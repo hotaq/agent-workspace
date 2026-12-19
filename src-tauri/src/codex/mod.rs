@@ -27,11 +27,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 mod adapter;
+mod memory;
 mod turns;
 mod conversation;
 mod proc;
 mod protocol;
 mod threads;
+pub(crate) use memory::{MemoryHost, MemoryLink};
 pub use turns::*;
 pub use conversation::*;
 pub use proc::*;

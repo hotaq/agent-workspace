@@ -750,8 +750,8 @@ fn methods(file: &str) -> Vec<String> {
 fn requests_match_schema() {
     assert_fits(&initialize_params(), &schema("v1/InitializeParams.json"));
     assert_fits(&initialize_params()["clientInfo"], &schema("v1/InitializeParams.json")["definitions"]["ClientInfo"]);
-    assert_fits(&thread_start_params(Path::new("/tmp/x"), false, ""), &schema("v2/ThreadStartParams.json"));
-    assert_fits(&thread_start_params(Path::new("/tmp/x"), false, "# notes"), &schema("v2/ThreadStartParams.json"));
+    assert_fits(&thread_start_params(Path::new("/tmp/x"), false, "", false), &schema("v2/ThreadStartParams.json"));
+    assert_fits(&thread_start_params(Path::new("/tmp/x"), false, "# notes", false), &schema("v2/ThreadStartParams.json"));
     assert_fits(&config_read_params(Path::new("/tmp/x")), &schema("v2/ConfigReadParams.json"));
     let turn = turn_start_params("t1", "hi", None);
     assert_fits(&turn, &schema("v2/TurnStartParams.json"));

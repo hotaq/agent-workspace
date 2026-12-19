@@ -204,6 +204,14 @@ struct Entry {
 }
 
 impl Entry {
+    /// S28: the chat's memory tools: a Claude session's, or the Codex thread's host (none: the old suggestion path)
+    fn memory_chat(&self) -> Option<Arc<crate::memory::tools::Chat>> {
+        match &self.claude {
+            Some(s) => s.memory().cloned(),
+            None => self.turn.memory().map(|h| h.chat().clone()),
+        }
+    }
+
     fn new(thread: &str, conv: Option<(Arc<dyn Session>, u64)>, turn: Arc<Turns>) -> Arc<Self> {
         Arc::new(Self {
             engine: EngineId::Codex,
@@ -521,7 +529,9 @@ impl Chats {
             }
             *slot = Slot::Starting(handle.clone());
         }
-        let started = Hub::open(&self.program, &folder, DEFAULT_TIMEOUT, &handle).map(|hub| hub.with_index(self.index.clone()));
+        // S28: Codex text chats get the memory tools only when the build's switch is on (then the stores exist)
+        let link = self.memory_stores().map(|(owner, model)| codex::MemoryLink { owner, model, index: self.index.clone() });
+        let started = Hub::open_with(&self.program, &folder, DEFAULT_TIMEOUT, &handle, link).map(|hub| hub.with_index(self.index.clone()));
         let mut slot = self.hub.lock().unwrap();
         let ours = matches!(&*slot, Slot::Starting(h) if Arc::ptr_eq(h, &handle));
         match started {

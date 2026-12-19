@@ -258,7 +258,8 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
                 turn,
                 &text,
                 |p| {
-                    let text = gate.pass(&p.item, &p.text);
+                    // S28: a chat with the memory tools has no suggestion block (the tools replace it), so nothing is cut
+                    let text = if entry.turn.memory().is_some() { p.text.clone() } else { gate.pass(&p.item, &p.text) };
                     if !text.is_empty() {
                         drop(app.emit(PIECE, PiecePayload { chat: chat.clone(), turn, item: p.item.clone(), text }));
                     }
@@ -272,8 +273,13 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
                 || drop(app.emit(FOLDER_RESTARTED, serde_json::json!({ "chat": chat }))),
             )
         });
+        let tools = entry.memory_chat();
         let result = result.map(|parts| {
-            let (parts, notes) = Chats::split_answer(parts);
+            // S28: the cards the memory tools raised, else the old suggestion block cut from what is shown
+            let (parts, notes) = match &tools {
+                Some(tools) => (parts, tools.take_proposals()),
+                None => Chats::split_answer(parts),
+            };
             (Answer::new(turn, parts), notes)
         });
         match result {
@@ -283,7 +289,7 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
                 // thread (after a restart the screen's id is the thread's)
                 let thread = entry.thread.lock().unwrap().clone();
                 chats.record_turn(&chats.transcript_key(&chat, &thread), EngineId::Codex, model.as_deref(), &text, &a.text);
-                chats.offer(&entry, expiries, &chat, turn, notes.clone(), false, |s| drop(app.emit(SUGGESTION, s)));
+                chats.offer(&entry, expiries, &chat, turn, notes.clone(), tools.is_some(), |s| drop(app.emit(SUGGESTION, s)));
             }
             Err(CodexError::Busy) => {}
             Err(ref e) => {

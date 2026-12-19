@@ -10,24 +10,46 @@ pub(crate) fn initialize_params() -> Value {
     json!({ "clientInfo": { "name": "agent-workspace", "version": env!("CARGO_PKG_VERSION") } })
 }
 
+/// S28: `initialize` of a hub whose chats have the memory tools: `dynamicTools` needs the experimental API. Its only other effect in a text-only
+/// process is the notification `thread/readState/changed`, which nothing here reads.
+pub(super) fn initialize_params_with_tools() -> Value {
+    let mut p = initialize_params();
+    p["capabilities"] = json!({ "experimentalApi": true });
+    p
+}
+
 pub(super) fn config_read_params(cwd: &Path) -> Value {
     json!({ "cwd": cwd })
 }
 
-pub(super) fn thread_start_params(cwd: &Path, ephemeral: bool, notes: &str) -> Value {
-    json!({
+/// `notes`: the notes the chat is told (S11), or with `tools` the memory index (S28: the three memory tools replace the suggestion line)
+pub(super) fn thread_start_params(cwd: &Path, ephemeral: bool, notes: &str, tools: bool) -> Value {
+    let mut p = json!({
         "approvalPolicy": "never",
         "sandbox": "read-only",
         "ephemeral": ephemeral, // true: nothing saved in Codex's session history; false: a saved chat (S8)
         "cwd": cwd, // the same private folder the server runs in and the config was checked for
-        "developerInstructions": crate::memory::instructions(&text_preamble(), notes),
-    })
+        "developerInstructions": crate::memory::instructions(&preamble(if tools { "" } else { crate::memory::suggest::INSTRUCTION }), notes),
+    });
+    if tools {
+        // the three tools, as Codex's `dynamicTools` lists them (`type: function`, probed on 0.169.0: docs/probes/S28-memory-tools.md)
+        p["dynamicTools"] = crate::memory::tools::specs().into_iter().map(|mut t| {
+            t["type"] = json!("function");
+            t
+        }).collect();
+    }
+    p
 }
 
 /// What a text-only chat is always told first: Codex has no tools here, so it can only know the time if we tell it
 pub fn text_preamble() -> String {
+    preamble(crate::memory::suggest::INSTRUCTION)
+}
+
+fn preamble(line: &str) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    format!("The current time is {} UTC.\n{}", utc(now), crate::memory::suggest::INSTRUCTION)
+    let time = format!("The current time is {} UTC.", utc(now));
+    if line.is_empty() { time } else { format!("{time}\n{line}") }
 }
 
 /// Unix seconds → "2026-12-02 10:05" (UTC), days-to-date from Howard Hinnant's `civil_from_days`

@@ -64,7 +64,7 @@ impl Chats {
         };
         // (c) M2 + M3 again, on the text as it will be saved. A card the model's tool raised saves the text Thoth kept (never one from the screen)
         // as the model's memory; an edited text is the owner's own words, so it goes to the owner's store
-        let kept = open.list[at].model.then(|| entry.claude.as_ref().and_then(|s| s.memory())).flatten();
+        let kept = open.list[at].model.then(|| entry.memory_chat()).flatten();
         let note = match (kept, text) {
             (Some(tools), None) => tools.accept(&open.list[at].text),
             (Some(tools), Some(own)) => memory.add(&Scope::All, own).inspect(|_| tools.card_done()),
@@ -80,7 +80,7 @@ impl Chats {
         let mut open = entry.suggestions.lock().unwrap();
         let at = open.list.iter().position(|s| s.id == id).ok_or_else(suggestion_gone)?;
         if open.list.remove(at).model
-            && let Some(tools) = entry.claude.as_ref().and_then(|s| s.memory())
+            && let Some(tools) = entry.memory_chat()
         {
             tools.card_done();
         }

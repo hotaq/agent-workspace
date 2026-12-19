@@ -69,18 +69,24 @@ impl Conversation {
         let dir = WorkDir::new()?;
         let proc = Arc::new(Proc::open(program, &dir.0, deadline, handle)?);
         proc.check_account(deadline)?; // standalone callers receive startup errors directly
-        let mut chat = Self::new_thread(&proc, &dir.0, true, deadline, Arc::default(), "")?;
+        let mut chat = Self::new_thread(&proc, &dir.0, true, deadline, Arc::default(), "", None)?;
         chat._dir = Some(dir);
         Ok(chat)
     }
 
     /// `thread/start` in `cwd` with the safe settings; the effective settings Codex reports are checked.
     /// `notes`: the owner's saved notes for this chat (S11, [`crate::memory::section`]; empty for none)
-    pub(super) fn new_thread(proc: &Arc<Proc>, cwd: &Path, ephemeral: bool, deadline: Instant, turns: Arc<Turns>, notes: &str) -> Result<Self, CodexError> {
-        let started = proc.request("thread/start", thread_start_params(cwd, ephemeral, notes), deadline).map_err(|e| proc.open_error(e, deadline))?;
+    /// S28: `memory`: the chat has the three memory tools (declared with the thread), and is told their index in place of `notes` and the suggestion line
+    pub(super) fn new_thread(proc: &Arc<Proc>, cwd: &Path, ephemeral: bool, deadline: Instant, turns: Arc<Turns>, notes: &str, memory: Option<&MemoryLink>) -> Result<Self, CodexError> {
+        let index = memory.map(MemoryLink::index_text);
+        let params = thread_start_params(cwd, ephemeral, index.as_deref().unwrap_or(notes), memory.is_some());
+        let started = proc.request("thread/start", params, deadline).map_err(|e| proc.open_error(e, deadline))?;
         check_effective(&started, cwd)?;
         let thread_id = started["thread"]["id"].as_str().ok_or(CodexError::Protocol("thread/start without thread.id"))?.to_owned();
-        let lane = proc.lane(&thread_id)?;
+        // a new chat has no record yet: its own index says whether it starts tainted
+        let host = memory.map(|m| m.host(&thread_id, None));
+        turns.set_memory(host.clone());
+        let lane = proc.lane_with(&thread_id, host)?;
         Ok(Self::on(proc, thread_id, lane, !ephemeral, turns))
     }
 
@@ -204,6 +210,15 @@ impl Conversation {
     ) -> Result<Vec<String>, CodexError> {
         if text.len() > MAX_TEXT_BYTES {
             return Err(CodexError::TextTooLong);
+        }
+        // S28: a call of a memory tool is answered here, in Rust (G1-G7); every other request goes on as before
+        let mut on_request = |req: &Value, this_turn: bool| {
+            if !self.memory_call(req, this_turn) {
+                on_request(req, this_turn);
+            }
+        };
+        if let Some(host) = self.turns.memory() {
+            host.chat().new_turn(); // the three saves a turn start again
         }
         self.drive(turn, |lane, until| {
             // read now, after any resume and outside the lock (the source takes the chat's own locks)
@@ -463,6 +478,20 @@ impl Conversation {
 
     pub(super) fn interrupt(&self, turn_id: &str) {
         interrupt_on(&self.proc, &self.thread_id, turn_id);
+    }
+
+    /// S28: answers `req` when it is an `item/tool/call` (true): the reply of [`MemoryHost::answer`], or a JSON-RPC error for a chat with no memory
+    /// tools and for any call that fails G1-G3 or G7 (the model sees only "dynamic tool request failed"). False for any other request.
+    fn memory_call(&self, req: &Value, this_turn: bool) -> bool {
+        if req["method"] != "item/tool/call" {
+            return false;
+        }
+        let result = self.turns.memory().and_then(|host| host.answer(&self.turns, &self.thread_id, this_turn && self.alive(), &req["params"]));
+        match result {
+            Some(result) => drop(self.proc.send(&json!({ "id": req["id"], "result": result }))),
+            None => self.decline_request(req),
+        }
+        true
     }
 
     /// Answers a server request with no (see [`decline`])

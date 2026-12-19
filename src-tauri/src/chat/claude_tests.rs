@@ -3899,6 +3899,15 @@ fn s26_a_claude_folder_chat_proposes_into_its_own_folder_only_whatever_the_text_
     let id = offered[0]["suggestionId"].clone();
     assert_eq!(a.save(&chat, &id).unwrap_err()["kind"], "folder_refused");
     std::fs::rename(&moved, &a.folder).unwrap();
+    // the folder became a link (the guard refuses it; the parent-link case, Tester P15, is in chat/tests.rs), nothing saved, the card stays open
+    let elsewhere = a.folder.with_file_name("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::rename(&a.folder, &moved).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &a.folder).unwrap();
+    assert_eq!(a.save(&chat, &id).unwrap_err()["kind"], "folder_refused");
+    std::fs::remove_file(&a.folder).unwrap();
+    std::fs::rename(&moved, &a.folder).unwrap();
+    assert_eq!(a.notes(Some(&a.folder)), Vec::<Value>::new());
     // Edit → Save checks M2 and M3 again on Accept: a secret is refused, not echoed, and the card stays open
     let key = concat!("sk-", "proj", "AbCdEfGhIjKlMnOpQrStUv12"); // made up
     let err = t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": id, "text": format!("Run it {key}") })).unwrap_err();
@@ -3997,6 +4006,25 @@ fn s26_a_saved_claude_answer_is_shown_without_its_block_in_a_text_chat_and_a_fol
         let opened = t.chats.open(id, since).unwrap();
         let answers: Vec<_> = opened.turns.iter().flat_map(|turn| turn.items.iter()).filter(|i| i.kind == "answer").map(|i| i.text.as_str()).collect();
         assert_eq!(answers, ["Done."], "{id}");
+    }
+    t.chats.close();
+}
+
+/// Tester P13: a saved reply that is only the block shows no empty answer
+#[test]
+fn s26_a_saved_claude_reply_that_is_only_the_block_shows_no_answer() {
+    let t = FolderSetup::with_claude_memory("s26-saved-only-block");
+    let since = t.chats.epoch();
+    let b = format!("{}\n- Use tabs.\n```", crate::memory::suggest::OPEN).replace('\n', "\\n");
+    let (text_id, folder_id) = ("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+    t.chats.index.put(crate::store::Entry::claude_text(text_id)).unwrap();
+    write_session(&t.data, text_id, &format!("{{\"type\":\"user\",\"timestamp\":\"2026-12-07T10:00:00Z\",\"message\":{{\"role\":\"user\",\"content\":\"Saved\"}}}}\n{{\"type\":\"assistant\",\"timestamp\":\"2026-12-07T10:00:01Z\",\"message\":{{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{{\"type\":\"text\",\"text\":\"{b}\"}}]}}}}\n"));
+    t.chats.index.put(crate::store::Entry::claude_folder(folder_id, &t.folder)).unwrap();
+    write_folder_session_saying(&t.data, &t.folder, folder_id, "Saved", &b);
+    for id in [text_id, folder_id] {
+        let opened = t.chats.open(id, since).unwrap();
+        let items: Vec<_> = opened.turns.iter().flat_map(|turn| turn.items.iter()).map(|i| (i.kind, i.text.as_str())).collect();
+        assert!(items.iter().all(|(kind, text)| *kind != "answer" && !text.contains("thoth-memory-suggest") && !text.contains("Use tabs")), "{id}: {items:?}");
     }
     t.chats.close();
 }

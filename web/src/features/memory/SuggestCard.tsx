@@ -1,4 +1,4 @@
-// S11 PR 3: the card for a note Codex suggests (docs/design/S11-memory/spec.md, "Suggestion card"; Security #87 block 2).
+// S11 PR 3: the card for a note Codex suggests (S26 PR 2: or Claude: the same card, and it names the engine; Security I27) (docs/design/S11-memory/spec.md, "Suggestion card"; Security #87 block 2).
 // It is the S10 card (.ask-card). Dismiss is first, the default, focused when the card comes (unless you are typing in
 // the box) with its ring after a key (focusWithDeferredRing), and Esc. Nothing is saved unless you press Accept or
 // Save note; Rust checks the size and secrets again and saves into the chat's own scope (the screen sends no scope).
@@ -11,7 +11,7 @@ import { focusWithDeferredRing } from "../../ui/focus.ts";
 
 export const SUGGESTION = "chat://suggestion";
 
-/** `chat://suggestion`: one note Codex proposes; `folder` is a folder chat's folder name (absent: all chats) */
+/** `chat://suggestion`: one note Codex or Claude proposes; `folder` is a folder chat's folder name (absent: all chats) */
 export type Suggestion = { chat: string; turn: number; suggestionId: string; text: string; folder?: string };
 
 /** How a card ended: the line it leaves */
@@ -32,8 +32,10 @@ export function problemOf(e: ErrorPayload | undefined, scope: string): Problem {
   return { kind: "failed", text: T.memo.failed(T.memo.reason[kind] ?? T.memo.reason.other) };
 }
 
-export function SuggestCard({ s, more, focus, onSave, onEnd }: {
+export function SuggestCard({ s, engine, more, focus, onSave, onEnd }: {
   s: Suggestion;
+  /** Who suggested it: the card says so, then shows the whole note and where it goes (Accept is the only guard) */
+  engine: "codex" | "claude";
   more: number;
   focus: boolean;
   /** Accept (no text) or Save note (the edited text): resolves once saved, rejects with Rust's error */
@@ -114,7 +116,7 @@ export function SuggestCard({ s, more, focus, onSave, onEnd }: {
         ) : (
           <>
             <p className="why">
-              {T.memo.suggests}
+              {T.memo.suggests(T.engine[engine])}
               <q>{s.text}</q>
             </p>
             {err}

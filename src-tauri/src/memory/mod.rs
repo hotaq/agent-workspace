@@ -681,17 +681,17 @@ pub struct OwnerFile {
     pub problem: Option<&'static str>,
 }
 
-/// The file Codex sends from `codex_home`, or `None` when neither has text (see [`owner_file`])
+/// The file Codex reads from `codex_home`, or `None` when there is none (see [`owner_file`]; a blank one has empty text)
 pub fn codex_file(codex_home: &Path) -> Option<OwnerFile> {
     owner_file(codex_home, &["AGENTS.override.md", "AGENTS.md"])
 }
 
-/// The owner's `CLAUDE.md` in `claude_home` (`~/.claude`), or `None` when it is missing or has no text (see [`owner_file`])
+/// The owner's `CLAUDE.md` in `claude_home` (`~/.claude`), or `None` when it is missing (see [`owner_file`]; a blank one has empty text)
 pub fn claude_file(claude_home: &Path) -> Option<OwnerFile> {
     owner_file(claude_home, &["CLAUDE.md"])
 }
 
-/// The first of `names` in `dir` that has text. Read the way Security L3 asks: `dir` is opened with `O_DIRECTORY` and
+/// The first of `names` in `dir` that has text (else the first blank one, with empty text). Read the way Security L3 asks: `dir` is opened with `O_DIRECTORY` and
 /// `O_NOFOLLOW` (a link there is `link`, never followed, no real-path exception) and checked with `fstat` (this user's,
 /// no group or other write); each name is then opened with `openat` from that directory, with `O_NOFOLLOW` (a link is
 /// never followed) and `O_NONBLOCK` (a FIFO can't hang it), and checked on the open file. At most [`CODEX_FILE_BYTES`]
@@ -725,6 +725,7 @@ fn owner_file(dir: &Path, names: &[&'static str]) -> Option<OwnerFile> {
     if dir_meta.uid() != crate::codex::user_id() || dir_meta.permissions().mode() & 0o022 != 0 {
         return shown(first, "permissions");
     }
+    let mut blank = None;
     for &name in names {
         let Ok(cname) = std::ffi::CString::new(name) else { continue };
         let file = match open(dir_file.as_raw_fd(), &cname, libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK) {
@@ -745,7 +746,8 @@ fn owner_file(dir: &Path, names: &[&'static str]) -> Option<OwnerFile> {
         bytes.truncate(CODEX_FILE_BYTES);
         let text = String::from_utf8_lossy(&bytes);
         if text.trim().is_empty() && !cut {
-            continue; // the tool takes the first non-empty one
+            blank.get_or_insert(name); // the tool takes the first non-empty one
+            continue;
         }
         // a character cut in half at the cap is one U+FFFD at the end; a file's own bad bytes stay as they are
         let mut text = plain(if cut { text.strip_suffix('\u{fffd}').unwrap_or(&text) } else { &text });
@@ -756,7 +758,8 @@ fn owner_file(dir: &Path, names: &[&'static str]) -> Option<OwnerFile> {
         }
         return Some(OwnerFile { name, text: Some(text), cut, problem: None });
     }
-    None
+    // only blank files: reported with no text, so the screen can say "empty" (S26 PR 3)
+    blank.map(|name| OwnerFile { name, text: Some(String::new()), cut: false, problem: None })
 }
 
 /// Where Codex keeps its files: `CODEX_HOME`, else `~/.codex` (the app's Codex processes keep `CODEX_HOME`)
@@ -776,8 +779,8 @@ pub fn claude_home() -> Option<PathBuf> {
 // - `memory_add { folder?, text }`, `memory_edit { folder?, id, text }`, `memory_restore { folder?, text, at }`
 //   → [`Note`]; `memory_delete { folder?, id }`. Kinds: `memory_empty`, `memory_too_long`, `secret_detected`,
 //   `memory_full`, `memory_store_full`, `memory_not_found`, `memory_unsafe` (with `path`)
-// - `memory_preview { folder? }` → [`Preview`]: what a new chat there is told, from the same functions
-//   `thread/start` uses, and Codex's own instruction file (read-only)
+// - `memory_preview { folder? }` → [`Preview`]: the notes a new chat there is told (the same function `thread/start` and
+//   a new Claude chat use) and each engine's own instruction file with its state (read-only)
 
 use crate::chat::{Chats, ErrorPayload};
 use std::sync::Arc;
@@ -835,26 +838,61 @@ pub async fn memory_restore(state: tauri::State<'_, Arc<Chats>>, folder: Option<
     on_store(state.inner().clone(), folder, move |m, scope| m.restore(scope, &text, at)).await
 }
 
-/// "What Codex sees in a new chat" (or Claude, `engine` `claude`): `text` is the whole of what a new chat is told. For Codex
-/// that is `developerInstructions` (`preamble` then `notes`); for Claude it is the one file the app writes (`notes`, then
-/// the owner's `CLAUDE.md` when it can be sent) and `preamble` is empty
+/// One owner file as the Memory page shows it (S26 PR 3): the same shape for both engines, and the state is decided here,
+/// not by the screen
+#[derive(Debug, Serialize, PartialEq)]
+pub struct FileView {
+    /// `AGENTS.override.md`, `AGENTS.md` or `CLAUDE.md`
+    pub name: &'static str,
+    /// `sent`, `missing`, `empty`, `link`, `permissions`, `unreadable`; for Claude also `too_long` and `secret`
+    /// (a file the app reads and does not send)
+    pub state: &'static str,
+    /// Only in state `sent`: for Claude the whole text that goes, for Codex the text Codex reads (cut at [`CODEX_FILE_BYTES`])
+    pub text: Option<String>,
+    /// `text` is a cut of a longer Codex file
+    pub cut: bool,
+}
+
+/// The Claude file as the screen shows it: why it is not sent, or its text when it is ([`file_for_claude`])
+fn claude_view(file: Option<&OwnerFile>) -> FileView {
+    let Some(f) = file else { return FileView { name: "CLAUDE.md", state: "missing", text: None, cut: false } };
+    let sent = file_for_claude(f);
+    let state = match f.problem {
+        Some(problem) => problem,
+        None if sent.is_some() => "sent",
+        None if f.cut => "too_long",
+        None if f.text.as_deref().is_none_or(|t| t.trim().is_empty()) => "empty",
+        None => "secret",
+    };
+    FileView { name: f.name, state, text: sent.map(str::to_owned), cut: false }
+}
+
+/// The Codex file as the screen shows it; `None` when there is nothing to mention (no file, or a blank one)
+fn codex_view(file: Option<&OwnerFile>) -> Option<FileView> {
+    let f = file?;
+    let state = match f.problem {
+        Some(problem) => problem,
+        None if f.text.as_deref().is_none_or(|t| t.trim().is_empty()) => return None,
+        None => "sent",
+    };
+    Some(FileView { name: f.name, state, text: if f.problem.is_some() { None } else { f.text.clone() }, cut: f.cut })
+}
+
+/// "What a new chat sees" (S26 PR 3: the same for every engine): the notes the app sends to Codex and to Claude (their
+/// scope's [`section`], the one string both are told), and each engine's owner file with its state. Each engine adds its
+/// own lines first; the screen says so in one line and does not repeat them
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
-    pub text: String,
-    /// The time line and, in folder chats, the S10 rules (the screen shows one bracketed line for them)
-    pub preamble: String,
     /// [`HEADER`] and the notes; empty when there are none
     pub notes: String,
-    pub codex_file: Option<OwnerFile>,
-    /// The owner's `~/.claude/CLAUDE.md` (read-only); whether it is sent is `claude_file_sent`
-    pub claude_file: Option<OwnerFile>,
-    pub claude_file_sent: bool,
+    /// `None` when there is no Codex file to mention
+    pub codex_file: Option<FileView>,
+    pub claude_file: FileView,
 }
 
 #[tauri::command]
-pub async fn memory_preview(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, engine: Option<String>) -> Result<Preview, ErrorPayload> {
-    let claude = engine.as_deref() == Some("claude");
+pub async fn memory_preview(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>) -> Result<Preview, ErrorPayload> {
     let claude_dir = state.claude_home();
     on_store(state.inner().clone(), folder, move |m, scope| {
         let folder = match scope {
@@ -862,17 +900,9 @@ pub async fn memory_preview(state: tauri::State<'_, Arc<Chats>>, folder: Option<
             Scope::Folder(real) => Some(real.as_path()),
         };
         let notes = m.section_for(folder);
-        let codex_file = codex_home().and_then(|h| codex_file(&h));
-        let claude_file = claude_dir.as_deref().and_then(claude_file);
-        let claude_file_sent = claude_file.as_ref().is_some_and(|f| file_for_claude(f).is_some());
-        let (text, preamble) = if claude {
-            let preamble = suggest::INSTRUCTION.to_owned();
-            (claude_text(&preamble, &notes, claude_file.as_ref()), preamble)
-        } else {
-            let preamble = if folder.is_some() { crate::workspace::folder_preamble() } else { crate::codex::text_preamble() };
-            (instructions(&preamble, &notes), preamble)
-        };
-        Ok(Preview { text, preamble, notes, codex_file, claude_file, claude_file_sent })
+        let codex_file = codex_view(codex_home().and_then(|h| codex_file(&h)).as_ref());
+        let claude_file = claude_view(claude_dir.as_deref().and_then(claude_file).as_ref());
+        Ok(Preview { notes, codex_file, claude_file })
     })
     .await
 }
@@ -1445,6 +1475,47 @@ Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answ
         assert_eq!(codex_file(&codex).unwrap().text.as_deref(), Some("Be brief."));
         assert_eq!(codex_file(&codex_link).unwrap().problem, Some("link"));
     }
+    /// S26 PR 3: a file with only blanks is reported (so the screen says "empty"), never taken over one with text
+    #[test]
+    fn a_blank_owner_file_is_reported_empty_and_the_views_name_every_state() {
+        let t = Tmp::new();
+        let dir = t.0.join(".claude");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("CLAUDE.md"), " \n\t").unwrap();
+        let blank = claude_file(&dir);
+        assert_eq!(blank, Some(OwnerFile { name: "CLAUDE.md", text: Some(String::new()), cut: false, problem: None }));
+        assert_eq!(claude_view(blank.as_ref()), FileView { name: "CLAUDE.md", state: "empty", text: None, cut: false });
+        // Codex: a blank override with a real AGENTS.md is the AGENTS.md; two blank ones are the first, and nothing to mention
+        let codex = t.0.join(".codex");
+        std::fs::create_dir(&codex).unwrap();
+        std::fs::write(codex.join("AGENTS.override.md"), "\n").unwrap();
+        assert_eq!(codex_file(&codex).unwrap().name, "AGENTS.override.md");
+        assert_eq!(codex_view(codex_file(&codex).as_ref()), None, "a blank Codex file is not mentioned");
+        std::fs::write(codex.join("AGENTS.md"), "Be brief.").unwrap();
+        assert_eq!(codex_view(codex_file(&codex).as_ref()), Some(FileView { name: "AGENTS.md", state: "sent", text: Some("Be brief.".into()), cut: false }));
+        // Claude: the text only when it is sent
+        let own = |text: &str, cut: bool, problem| OwnerFile { name: "CLAUDE.md", text: Some(text.into()), cut, problem };
+        let state = |f: OwnerFile| claude_view(Some(&f));
+        assert_eq!(claude_view(None).state, "missing");
+        assert_eq!(state(own("Call me Boss.", false, None)), FileView { name: "CLAUDE.md", state: "sent", text: Some("Call me Boss.".into()), cut: false });
+        for (f, want) in [
+            (own("x", true, None), "too_long"),
+            (own("token sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789", false, None), "secret"),
+            (own("", false, None), "empty"),
+            (OwnerFile { name: "CLAUDE.md", text: None, cut: false, problem: Some("link") }, "link"),
+            (OwnerFile { name: "CLAUDE.md", text: None, cut: false, problem: Some("permissions") }, "permissions"),
+            (OwnerFile { name: "CLAUDE.md", text: None, cut: false, problem: Some("unreadable") }, "unreadable"),
+        ] {
+            let v = state(f);
+            assert_eq!((v.state, v.text), (want, None), "{want}: a file that isn't sent shows no text");
+        }
+        // a Codex file the app can't check is named, with no text
+        let bad = OwnerFile { name: "AGENTS.md", text: None, cut: false, problem: Some("link") };
+        assert_eq!(codex_view(Some(&bad)), Some(FileView { name: "AGENTS.md", state: "link", text: None, cut: false }));
+        let long = OwnerFile { name: "AGENTS.md", text: Some("y".into()), cut: true, problem: None };
+        assert_eq!(codex_view(Some(&long)).unwrap().cut, true);
+    }
+
     /// S26: what a Claude chat is told is the notes, then (Q4) the owner's file under the fixed heading, and only a file
     /// that can be sent whole: a plain file of this user's, 32 KiB at most, nothing secret-like
     #[test]

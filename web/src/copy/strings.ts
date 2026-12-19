@@ -421,7 +421,7 @@ export const T = {
   memo: {
     title: (folder: string) => `Remember this for ${folder}?`,
     titleAll: "Remember this for all chats?",
-    suggests: "Codex suggests a note: ",
+    suggests: (engine: string) => `${engine} suggests a note: `,
     note: (folder: string) => `Nothing is saved unless you accept. It goes to new chats in ${folder} only.`,
     noteAll: "Nothing is saved unless you accept. It goes to all new chats.",
     more: (n: number) => `${n} more suggestion${n === 1 ? "" : "s"} after this one`,

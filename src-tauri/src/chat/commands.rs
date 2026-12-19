@@ -228,7 +228,9 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
     let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
     // reserved here, before the worker: a Stop that comes after this finds the turn (one before it is kept by number)
     let reserved = Chats::reserve(&entry, turn, &text);
-    let expiries = entry.expiries(); // S11: a Stop or release from here on drops this turn's suggestions
+    // S11: a Stop or release from here on drops this turn's suggestions. Taken here, before the turn starts (not when it ends):
+    // a count read late would hide a Stop that came during the turn, and its cards would be offered (Security I29)
+    let expiries = entry.expiries();
     // S14: the pick this message goes with is the one saved now, when the command came in (a pick made while the chat
     // is opened again, or while the turn waits, is for the next message); it is checked against the latest list again
     // when `turn/start` goes out

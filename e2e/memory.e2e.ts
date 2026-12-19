@@ -123,14 +123,13 @@ test("folder Memory opens on its own scope, uses the Rust preview and forgets Un
   await settle(page, "memory_list", true, listing([n]));
   const folder = page.getByRole("tab", { name: "demo-app" });
   await expect(folder).toHaveAttribute("aria-selected", "true");
-  await page.getByText("What Codex sees in a new chat in demo-app").click();
+  await page.getByText("What a new chat sees in demo-app").click();
   expect(await argsOf(page, "memory_preview")).toEqual({ folder: path });
-  const label = "Also sent: your Codex file ~/.codex/AGENTS.override.md (read-only here)";
+  const label = "Your Codex file ~/.codex/AGENTS.override.md · read-only here";
   await settle(page, "memory_preview", true, {
-    text: "Full preamble\n\nNotes as formatted in Rust",
-    preamble: "Full preamble",
     notes: "Notes as formatted in Rust",
-    codexFile: { name: "AGENTS.override.md", text: "Sample instruction. <b>Plain text.</b>", cut: true, problem: null },
+    codexFile: { name: "AGENTS.override.md", state: "sent", text: "Sample instruction. <b>Plain text.</b>", cut: true },
+    claudeFile: { name: "CLAUDE.md", state: "missing", text: null, cut: false },
   });
   await expect(page.getByText("Notes as formatted in Rust")).toBeVisible();
   await expect(page.getByText(label)).toBeVisible();
@@ -206,14 +205,15 @@ test("a full scope still permits shortening, and restricted Codex files show a w
   await expect(page.getByText("7,699 of 8,192 bytes")).toBeVisible();
   await expect(page.getByRole("button", { name: "Add a note" })).toBeEnabled();
 
-  const preview = page.getByText("What Codex sees in a new chat in a text-only chat");
+  const preview = page.getByText("What a new chat sees in a text-only chat");
   for (const [problem, label] of [["link", "symbolic link"], ["permissions", "permissions"], ["unreadable", "unreadable"]]) {
     await preview.click();
     await settle(page, "memory_preview", true, {
       notes: "Notes",
-      codexFile: { name: "AGENTS.md", text: "content is unavailable", cut: false, problem },
+      codexFile: { name: "AGENTS.md", state: problem, text: null, cut: false },
+      claudeFile: { name: "CLAUDE.md", state: problem, text: null, cut: false },
     });
-    await expect(page.getByText(`Your Codex file can’t be shown here (${label}). Codex may still read it.`)).toBeVisible();
+    await expect(page.getByText(`Can’t be shown here (${label}). Codex may still read it.`)).toBeVisible();
     await expect(page.getByText("content is unavailable")).toHaveCount(0);
     await preview.click();
   }

@@ -1191,13 +1191,19 @@ mod tests {
     /// S27 G1: the data folder holds the MCP secret files; the CLI's own deny rules cover it for Read, Glob and Grep (and Edit, Write)
     #[test]
     fn the_cli_s_deny_rules_cover_the_mcp_secret_store() {
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
         let root = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("thoth-s27-deny-{}", std::process::id()));
+        let _clean = Cleanup(root.clone()); // removed when the test ends, also when an assert fails
         let (home, data, account) = (root.join("home"), root.join("home/Library/Application Support/app"), root.join("home/Library/Application Support/app/acct"));
         std::fs::create_dir_all(&account).unwrap();
         let deny = crate::runtime::deny_list_for_tests(&home, &data, &account).unwrap();
         let settings: Value = serde_json::from_str(&folder_settings(&deny).unwrap()).unwrap();
         let rules: Vec<&str> = settings["permissions"]["deny"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-        let _ = std::fs::remove_dir_all(&root);
         for tool in ["Read", "Edit", "Write", "Glob", "Grep"] {
             let tree = format!("{tool}(/{}/**)", data.display());
             assert!(rules.contains(&tree.as_str()), "{tree}: the whole data folder, `mcp-secrets` with it");

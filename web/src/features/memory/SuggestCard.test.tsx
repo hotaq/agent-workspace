@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { ChatPane as App } from "../../app/ChatPane.tsx";
 import { type Api } from "../chat/chat.ts";
 import { T } from "../../copy/strings.ts";
+import { ACTIVITY } from "../folder/folder.ts";
 import { SUGGESTION, type Suggestion, chars, problemOf } from "./SuggestCard.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -349,5 +350,54 @@ describe("S11 suggestion card", () => {
     await tauri.emit(SUGGESTION, sug("n", "new one"));
     await tauri.resolve("chat_send", "Done again.");
     expect(card()!.querySelector("q")!.textContent).toBe("new one");
+  });
+});
+
+describe("S28 PR 4 the model's All-chats card", () => {
+  const model = (id: string, text: string, turn = tauri.turn): Suggestion => ({ ...sug(id, text, turn), model: true });
+  const memLine = () => $('[data-testid="mem-line"]');
+
+  test("Cancel is the default; Save for all chats leaves a line with Undo; Undo removes it and sends nothing to the model", async () => {
+    await answered((n) => [model("a", "Deploys go through staging.", n)]);
+    expect(card()!.querySelector("h2")!.textContent).toBe(T.memo.all.title);
+    expect(buttons().map((b) => b.textContent)).toEqual([`${T.memo.all.cancel}Esc`, T.memo.all.save]);
+    expect(document.activeElement).toBe(buttons()[0]);
+    await click(button(T.memo.all.save));
+    await tauri.resolve("memory_suggestion_save", { id: "m1", text: "Deploys go through staging.", updatedAt: 1 });
+    expect(card()).toBeNull();
+    expect(memLine()!.textContent).toContain(`${T.memo.line.savedAll}“Deploys go through staging.”`);
+    const sent = tauri.count("chat_send");
+    await click([...host.querySelectorAll<HTMLButtonElement>(".mem-step button")].find((b) => b.textContent === T.memo.line.undo)!);
+    expect(tauri.calls.at(-1)).toEqual(["memory_undo", { folder: null, id: "m1", confirmed: false }]);
+    await tauri.resolve("memory_undo", true);
+    expect(memLine()!.textContent).toContain(T.memo.line.removed);
+    expect(tauri.count("chat_send")).toBe(sent);
+  });
+
+  test("Cancel leaves a struck line and no Undo", async () => {
+    await answered((n) => [model("a", "Deploys go through staging.", n)]);
+    await click(buttons()[0]);
+    expect(card()).toBeNull();
+    expect(memLine()!.textContent).toContain(T.memo.line.notSaved);
+    expect(memLine()!.textContent).toContain(T.memo.line.cancelled);
+    expect(host.querySelector(".mem-step .mini")).toBeNull();
+  });
+
+  test("a memory tool's save in a turn's steps: Undo takes it out of its store and marks the line", async () => {
+    tauri = fakeTauri();
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    mounted = true;
+    await act(async () => root.render(<App api={tauri.api} />));
+    await tauri.resolve("chat_start", { chat: "c", loaded: false, turns: [], lastTurn: 0 });
+    await send("Seed the demo table");
+    await tauri.emit(ACTIVITY, { chat: "c", turn: tauri.turn, item: "i1", kind: "memory", phase: "completed", status: "completed", detail: { tool: "memory_save", id: "m7", scope: "all", text: "Uses pnpm, not npm." } });
+    await tauri.resolve("chat_send", "Done.");
+    expect(memLine()!.textContent).toContain(`${T.memo.line.savedAll}“Uses pnpm, not npm.”`);
+    await click([...host.querySelectorAll<HTMLButtonElement>(".mem-step button")].find((b) => b.textContent === T.memo.line.undo)!);
+    expect(tauri.calls.at(-1)).toEqual(["memory_undo", { folder: null, id: "m7", confirmed: false }]);
+    await tauri.resolve("memory_undo", true);
+    expect(memLine()!.textContent).toContain(T.memo.line.removed);
   });
 });

@@ -184,7 +184,7 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
 /** One pane: its scoped Api lives as long as it does */
 /** `behind`: the drawer is open over this pane: it is inert (no focus, no clicks, hidden from screen readers) until the
  *  drawer closes (Engineering Lead, S9) */
-function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, onMemory, allowClaude, claudeStatus, onClaudeStatus, onRefreshClaude }: { allowClaude: boolean; claudeStatus: ClaudeStatus | null; onClaudeStatus: (s: ClaudeStatus) => void; onRefreshClaude: (force?: boolean) => void; api: Api; pane: Pane; active: boolean; behind: boolean; released: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null, claude?: boolean) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string) => void }) {
+function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, onMemory, allowClaude, claudeStatus, onClaudeStatus, onRefreshClaude }: { allowClaude: boolean; claudeStatus: ClaudeStatus | null; onClaudeStatus: (s: ClaudeStatus) => void; onRefreshClaude: (force?: boolean) => void; api: Api; pane: Pane; active: boolean; behind: boolean; released: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null, claude?: boolean) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string | null) => void }) {
   const [scoped] = useState(() => scopedApi(api, { chat: pane.chat, folder: pane.folder }, (chat, old, claude) => made(pane.key, chat, old ?? null, claude)));
   return (
     <section className="pane" hidden={!active} inert={behind || undefined} data-chat={pane.chat ?? undefined}>
@@ -1096,7 +1096,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
         <PaneHost allowClaude={allowClaude} claudeStatus={claudeStatus} onClaudeStatus={setClaudeStatus} onRefreshClaude={refreshClaudeStatus} key={p.key} api={api} pane={p} active={!page && p.key === open} behind={narrow && listShown} released={letGo(p)} toolbar={!page && p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
       ))}
       {memory && <MemoryPage key={memory.folder ?? ""} api={memoryApi} folder={memory.folder}
-        toolbar={toolbar} behind={narrow && listShown} onClose={closeMemory} />}
+        toolbar={toolbar} behind={narrow && listShown} onClose={closeMemory} titleOf={(chat) => rows.find((r) => r.chat === chat)?.title ?? null} />}
       {notesOpen && (
         <Suspense fallback={null}>
           <NotesPage api={api} toolbar={toolbar} behind={narrow && listShown} onClose={closeNotes} shelf={noteShelf} />

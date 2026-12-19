@@ -179,11 +179,11 @@ def mask_error(text, *homes):
     text = ' '.join(str(text).split())
     for h in sorted({h for h in homes if h}, key=len, reverse=True):
         text = text.replace(h, '<home>')
+    text = re.sub(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+', '<email>', text)
     for n in login_names(*homes):
         text = re.sub(r'(?<![A-Za-z0-9])' + re.escape(n) + r'(?![A-Za-z0-9])', '<user>', text, flags=re.I)
     text = re.sub(r'(?i)\breq_\w+', '<req>', text)
     text = re.sub(r'(?:/Users|/var/folders|/private|/tmp)/\S*', '<path>', text)
-    text = re.sub(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+', '<email>', text)
     text = re.sub(r'(?i)bearer\s+\S+', 'Bearer <token>', text)
     text = re.sub(r'\b(?:sk|pk|ghp|gho|xox[a-z]?|eyJ)[\w-]{6,}\S*|\b[\w-]{32,}\b', '<token>', text)
     return text[:160]

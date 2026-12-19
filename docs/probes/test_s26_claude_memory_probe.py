@@ -90,6 +90,10 @@ class SafetyTests(unittest.TestCase):
         self.assertNotIn('abc123', out)
         self.assertIn('<req>', out)
         self.assertNotIn('zz9', out.lower())
+        # an email with the login name in it is hidden whole, before the name (Security L6)
+        out = probe.mask_error('mail %s@corp.example.com now' % me)
+        self.assertNotIn('corp', out)
+        self.assertIn('<email>', out)
         # a name taken from a home given by the caller is hidden too
         self.assertNotIn('zorbaxa', probe.mask_error('hi Zorbaxa, "zorbaxa"', '/somewhere/zorbaxa'))
 

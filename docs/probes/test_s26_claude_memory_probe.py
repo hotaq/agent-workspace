@@ -33,6 +33,19 @@ class SafetyTests(unittest.TestCase):
             env = probe.safe_env('/cfg', '/fake')
         self.assertEqual(env, {'PATH': '/usr/bin', 'HOME': '/fake', 'CLAUDE_CONFIG_DIR': '/cfg', 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'})
 
+    def test_the_cli_gets_the_apps_own_credential_helper_first_in_path(self):
+        with tempfile.TemporaryDirectory() as root:
+            h = probe.make_helper(root)
+            with patch.dict(os.environ, {'PATH': '/usr/bin'}, clear=True):
+                env = probe.safe_env('/cfg', '/fake', h)
+            self.assertEqual(env['PATH'], h + os.pathsep + '/usr/bin')
+            exe = os.path.join(h, 'security')
+            self.assertEqual(os.stat(exe).st_mode & 0o777, 0o500)
+            run = lambda *a: subprocess.run([exe, *a]).returncode
+            self.assertEqual(run('find-generic-password', '-s', 'x'), 44)
+            self.assertEqual(run('add-generic-password', '-U'), 1)
+            self.assertEqual(run('-i'), 1)
+
     def test_profile_denies_writes_under_both_homes(self):
         p = probe.profile_for('/w/work', '/cfg', '/w/fake', '/Users/x')
         self.assertLess(p.index('(deny file-write*'), p.index('(allow file-write*'))

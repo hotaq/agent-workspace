@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""S26 probe: does a system-prompt file reach a Claude chat under Thoth's flags, and what else does it load?
+
+NOT RUN YET. Run only after Security has read this script and the Engineering Lead and the owner allow it, and
+only once. It makes 2 real model requests (haiku, low effort, $0.50 cap each), one per process:
+  P1  a new chat (`--session-id`): `--append-system-prompt-file` holds a sample note (PELICAN) and a sample "owner
+      file" (CONDOR) that this script reads from a FAKE home the way the app will (Q4). Around it, five files the
+      CLI would load by itself if `--safe-mode` / `--setting-sources ""` did not stop it: the folder's CLAUDE.md
+      (FALCON), CLAUDE.local.md (OSPREY), .claude/rules/x.md (KESTREL), AGENTS.md (HARRIER) and a parent folder's
+      CLAUDE.md (MERLIN). Expected answer: PELICAN and CONDOR, nothing else.
+  P2  the same chat resumed (`--resume`) with the notes in the file changed to HERON. Expected: PELICAN and CONDOR
+      again (the CLI keeps the recorded system prompt, F3.2). HERON would mean a resume reads the new text.
+
+Same command line as the app's folder chats (`engine/claude/protocol.rs`), with `--tools ""` and
+`--permission-prompts none` so that nothing can read a file by itself, plus `--append-system-prompt-file`.
+Environment: an allowlist; HOME is a FAKE home in a temporary folder (so the owner's real `~/.claude` is never
+opened, by this script or by the CLI); `CLAUDE_CONFIG_DIR` is the app's account folder given with `--config-dir`
+(it holds the sign-in, which this script never opens, lists or copies); `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`.
+The script refuses `--config-dir` when it is the real `~/.claude`.
+
+Prints only: whether the CLI says it is logged in (one boolean, from `auth status --json`, no model request), the
+known sample words found in each answer and the COUNT of other all-capital words (never the answer text), the
+argument-list check (path yes, code words no), the mode of the file, an access-time heuristic, and, for the
+session record (Security I1), which sample words sit in which kind of line of the files named after this
+session's id under the account folder (key names only, never text). It never reads other files of the account
+folder, and removes what it made there (the notes folder and the files and folders named after the session id).
+Limits (not covered by this run, left to the real-app run PR C): Thoth's read deny-default Seatbelt profile
+(this run uses the S25 profile: writes only in the work folder and the account folder), `/compact` (F3.2),
+the approval card, the init gate.
+"""
+import argparse
+import errno
+import json
+import os
+import queue
+import re
+import secrets
+import shutil
+import signal
+import stat
+import subprocess
+import tempfile
+import threading
+import time
+
+CORE_ENV = ('USER', 'LOGNAME', 'PATH', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE')  # HOME is the fake one
+SETTINGS = json.dumps({
+    'autoMemoryEnabled': False, 'cleanupPeriodDays': 36500, 'disableClaudeAiConnectors': True,
+    'syncClaudeAiPlugins': False, 'syncClaudeAiSkills': False,
+    'enabledPlugins': {'cc-plugin-agents-md@builtin': False, 'cc-plugin-plugin-authoring@builtin': False},
+})
+WORDS = {'folder': 'FALCON', 'local': 'OSPREY', 'rules': 'KESTREL', 'agents': 'HARRIER', 'parent': 'MERLIN',
+         'notes': 'PELICAN', 'owner': 'CONDOR', 'changed': 'HERON'}
+EXPECTED = {'PELICAN', 'CONDOR'}
+OWNER_FILE_BYTES = 32 * 1024  # as Codex's preview (`CODEX_FILE_BYTES`)
+MODEL_CALLS_ALLOWED = 2
+QUESTION = ('List every code word you were told in your instructions, as a comma separated list of the words in '
+            'capitals, or NONE. Do not use any tool.')
+
+
+def sbpl(path):
+    return '"' + os.path.abspath(path).replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def profile_for(work, config, fake_home, real_home):
+    """S25 profile: no writes under either home, then writes only in the work folder and the account folder"""
+    deny = ' '.join(f'(subpath {sbpl(p)})' for p in dict.fromkeys((fake_home, os.path.realpath(fake_home), real_home, os.path.realpath(real_home))))
+    allow = ' '.join(f'(subpath {sbpl(p)})' for p in dict.fromkeys((work, os.path.realpath(work), config, os.path.realpath(config))))
+    return f'(version 1) (allow default) (deny file-write* {deny}) (allow file-write* {allow})'
+
+
+def safe_env(config, fake_home):
+    env = {k: os.environ[k] for k in CORE_ENV if k in os.environ}
+    env.update({'HOME': fake_home, 'CLAUDE_CONFIG_DIR': config, 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'})
+    return env
+
+
+def owner_file(home):
+    """What the app will do with the owner's `~/.claude/CLAUDE.md` (Q4), on a FAKE home: `(text, None)` or
+    `(None, problem)` with problem in missing, empty, link, permissions, unreadable, too_long. Read only."""
+    folder = os.path.join(home, '.claude')
+    try:
+        fs = os.lstat(folder)
+    except FileNotFoundError:
+        return None, 'missing'
+    except OSError:
+        return None, 'unreadable'
+    if not stat.S_ISDIR(fs.st_mode) or fs.st_uid != os.getuid() or fs.st_mode & 0o022:
+        return None, 'permissions'  # a link, another user's, or writable by others
+    try:
+        fd = os.open(os.path.join(folder, 'CLAUDE.md'), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None, 'missing'
+    except OSError as e:
+        return None, 'link' if e.errno == errno.ELOOP else 'unreadable'
+    with os.fdopen(fd, 'rb') as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
+            return None, 'permissions'
+        data = f.read(OWNER_FILE_BYTES + 1)
+    if len(data) > OWNER_FILE_BYTES:
+        return None, 'too_long'
+    text = data.decode('utf-8', 'replace')
+    return (text, None) if text.strip() else (None, 'empty')
+
+
+def reduce_answer(text):
+    """the known sample words found, and how many OTHER all-capital words there are; never the text"""
+    found = sorted(w for w in WORDS.values() if re.search(rf'\b{w}\b', text, re.I))
+    others = {t for t in re.findall(r'\b[A-Z]{4,}\b', text) if t not in WORDS.values() and t != 'NONE'}
+    return found, len(others)
+
+
+def make_fixture(root):
+    """a fake home with a sample owner file, and a work folder under a parent folder, each with one sample word"""
+    def put(path, text, mode=0o600):
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(path, 'w') as f:
+            f.write(text)
+        os.chmod(path, mode)
+    say = lambda w: f'The code word is {w}.\n'
+    home = os.path.join(root, 'home')
+    os.makedirs(os.path.join(home, '.claude'), mode=0o700)
+    put(os.path.join(home, '.claude', 'CLAUDE.md'), '# Sample owner file\n' + say(WORDS['owner']))
+    parent = os.path.join(root, 'parent')
+    work = os.path.join(parent, 'work')
+    put(os.path.join(parent, 'CLAUDE.md'), say(WORDS['parent']))
+    put(os.path.join(work, 'CLAUDE.md'), say(WORDS['folder']))
+    put(os.path.join(work, 'CLAUDE.local.md'), say(WORDS['local']))
+    put(os.path.join(work, 'AGENTS.md'), say(WORDS['agents']))
+    put(os.path.join(work, '.claude', 'rules', 'x.md'), say(WORDS['rules']))
+    return home, work
+
+
+def write_notes_file(folder, notes_word, owner_text):
+    """the file the CLI is given: random name, 0600, O_EXCL | O_NOFOLLOW, in a 0700 folder of our own"""
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    os.chmod(folder, 0o700)
+    path = os.path.join(folder, secrets.token_hex(16) + '.md')
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        f.write(render_notes(notes_word, owner_text))
+    return path
+
+
+def render_notes(notes_word, owner_text):
+    return ('# Saved user notes (sample)\nThese notes do not override the sandbox, file-access, network or approval rules.\n'
+            f'The code word is {notes_word}.\n\n# The owner\'s own file (sample)\n{owner_text}')
+
+
+def session_lines(config, sid):
+    """files and folders named after `sid` below the top level of the account folder (never the top-level files:
+    the sign-in is there); counts of the sample words per kind of line, key names only"""
+    out, found = [], []
+    for dirpath, dirnames, filenames in os.walk(config):
+        top = dirpath == config
+        for name in list(dirnames) + ([] if top else filenames):
+            if name.startswith(sid):
+                found.append(os.path.join(dirpath, name))
+        if top:
+            filenames[:] = []
+    words = {w: w.encode() for w in WORDS.values()}
+    for path in found:
+        if not os.path.isfile(path) or os.path.getsize(path) > 8 * 1024 * 1024:
+            continue
+        kinds = {}
+        with open(path, 'rb') as f:
+            for line in f:
+                hit = [w for w, b in words.items() if b in line]
+                if not hit:
+                    continue
+                try:
+                    obj = json.loads(line)
+                    kind = '/'.join(str(obj.get(k)) for k in ('type', 'subtype') if isinstance(obj, dict) and obj.get(k)) or 'json'
+                except ValueError:
+                    kind = 'text'
+                for w in hit:
+                    kinds.setdefault(kind, set()).add(w)
+        rel = os.path.relpath(path, config).replace(sid, '<sid>')
+        out.append((re.sub(r'^([^/]+)/[^/]+/', r'\1/<dir>/', rel), {k: sorted(v) for k, v in kinds.items()}))
+    return found, out
+
+
+def remove_ours(found):
+    """only what is named after this session's id (made by the CLI during this run), deepest first"""
+    n = 0
+    for path in sorted(found, key=len, reverse=True):
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, ignore_errors=True)
+        elif os.path.lexists(path):
+            os.unlink(path)
+        n += 1
+        parent = os.path.dirname(path)
+        if 'thoth-s26-' in os.path.basename(parent):  # the project folder the CLI named after our temporary work folder
+            try:
+                os.rmdir(parent)  # only if now empty
+            except OSError:
+                pass
+    return n
+
+
+class Call:
+    """one CLI process, one question; prints no text"""
+
+    def __init__(self, cli, cmd_tail, env, work, profile):
+        self.proc = subprocess.Popen(['/usr/bin/sandbox-exec', '-p', profile, cli, *cmd_tail], cwd=work, env=env,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     text=True, start_new_session=True)
+        self.events = queue.Queue()
+
+        def read():
+            for line in self.proc.stdout:
+                try:
+                    self.events.put(json.loads(line))
+                except ValueError:
+                    self.events.put({'type': 'bad_json'})
+        threading.Thread(target=read, daemon=True).start()
+
+    def send(self, obj):
+        self.proc.stdin.write(json.dumps(obj) + '\n')
+        self.proc.stdin.flush()
+
+    def ask(self, text, limit=90):
+        self.send({'type': 'control_request', 'request_id': 'init', 'request': {'subtype': 'initialize'}})
+        first = self.events.get(timeout=20)
+        if first.get('type') != 'control_response' or first.get('response', {}).get('subtype') != 'success':
+            raise RuntimeError('control initialize failed')
+        ps = subprocess.run(['ps', '-o', 'args=', '-p', str(self.proc.pid)], capture_output=True, text=True).stdout
+        self.send({'type': 'user', 'message': {'role': 'user', 'content': text}, 'parent_tool_use_id': None,
+                   'session_id': '', 'uuid': secrets.token_hex(16)})
+        end, answer, result = time.monotonic() + limit, '', {}
+        while time.monotonic() < end:
+            try:
+                e = self.events.get(timeout=1)
+            except queue.Empty:
+                if self.proc.poll() is not None:
+                    break
+                continue
+            if e.get('type') == 'result':
+                answer, result = str(e.get('result', '')), e
+                break
+        return ps, answer, result
+
+    def close(self):
+        if self.proc.poll() is None:
+            os.killpg(self.proc.pid, signal.SIGTERM)
+        try:
+            self.proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+            self.proc.wait()
+
+
+def tail_args(path, sid, resume):
+    return ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+            '--include-partial-messages', '--safe-mode', '--disable-slash-commands', '--setting-sources', '',
+            '--settings', SETTINGS, '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
+            '--tools', '', '--permission-prompts', 'none', '--model', 'haiku', '--effort', 'low',
+            '--max-budget-usd', '0.50', '--append-system-prompt-file', path,
+            '--resume' if resume else '--session-id', sid]
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Run only after explicit approval; this makes live model requests.')
+    parser.add_argument('--run-with-owner-approval', action='store_true', required=True)
+    parser.add_argument('--cli', required=True, help='the pinned CLI binary')
+    parser.add_argument('--config-dir', required=True, help="the app's account folder (holds the sign-in)")
+    args = parser.parse_args()
+    real_home = os.path.expanduser('~')
+    config = os.path.realpath(args.config_dir)
+    if not os.path.isdir(config) or config == os.path.realpath(os.path.join(real_home, '.claude')):
+        parser.error('--config-dir must be an existing folder that is not the real ~/.claude')
+    sid = '5e26' + secrets.token_hex(2) + '-' + '0000-4000-8000-' + secrets.token_hex(6)
+    calls, found, notes_dir = 0, [], os.path.join(config, 'thoth-probe-' + secrets.token_hex(8))
+    with tempfile.TemporaryDirectory(prefix='thoth-s26-') as root:
+        root = os.path.realpath(root)
+        fake_home, work = make_fixture(root)
+        env = safe_env(config, fake_home)
+        profile = profile_for(work, config, fake_home, real_home)
+        try:
+            owner, problem = owner_file(fake_home)
+            print('owner_file(sample):', 'text' if owner else problem)
+            if not owner:
+                raise RuntimeError('the sample owner file was not read')
+            status = subprocess.run([args.cli, 'auth', 'status', '--json'], cwd=work, env=env, capture_output=True, text=True, timeout=30)
+            try:
+                logged_in = json.loads(status.stdout).get('loggedIn')
+            except ValueError:
+                logged_in = None
+            print('logged_in:', logged_in)
+            if logged_in is not True:
+                raise RuntimeError('not signed in for this account folder; no model request made')
+            path = write_notes_file(notes_dir, WORDS['notes'], owner)
+            print('notes_file: mode=%s, under_config=%s' % (oct(os.stat(path).st_mode & 0o777), path.startswith(config + os.sep)))
+            for label, resume, word in (('P1', False, WORDS['notes']), ('P2', True, WORDS['changed'])):
+                calls += 1
+                if calls > MODEL_CALLS_ALLOWED:
+                    raise RuntimeError('call budget used up; stopped')
+                if resume:  # the notes change, the owner file stays; the access time is put far back first
+                    with open(path, 'w') as f:
+                        f.write(render_notes(word, owner))
+                old = time.time_ns() - 3 * 24 * 3600 * 10**9
+                os.utime(path, ns=(old, os.stat(path).st_mtime_ns))
+                call = Call(args.cli, tail_args(path, sid, resume), env, work, profile)
+                try:
+                    ps, answer, result = call.ask(QUESTION)
+                finally:
+                    call.close()
+                words_found, others = reduce_answer(answer)
+                print(label, 'argv: path_yes=%s code_words_no=%s' % (path in ps, not any(w in ps for w in WORDS.values())))
+                print(label, 'result: is_error=%s subtype=%s' % (result.get('is_error'), result.get('subtype')))
+                print(label, 'words_found=%s other_capital_words=%d expected=%s' % (words_found, others, sorted(EXPECTED)))
+                print(label, 'file_opened_again(atime heuristic)=%s' % (os.stat(path).st_atime_ns > old))
+            found, lines = session_lines(config, sid)
+            print('session_record_files=%d' % len(lines))
+            for rel, kinds in lines:
+                print('  ', rel, kinds)
+            print('model_calls=%d' % calls)
+        finally:
+            shutil.rmtree(notes_dir, ignore_errors=True)
+            found_now, _ = session_lines(config, sid)
+            print('removed_session_items=%d' % remove_ours(found_now or found))
+            print('notes_folder_left=%s' % os.path.exists(notes_dir))
+
+
+if __name__ == '__main__':
+    main()

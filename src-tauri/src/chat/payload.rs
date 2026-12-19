@@ -83,6 +83,9 @@ pub struct SuggestionPayload {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// S28: a card the model's tool raised: it is always for all chats (a folder chat's `folder` stays absent) and the card asks "Save to memory for all chats?"
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub model: bool,
 }
 
 /// An open suggestion of one chat

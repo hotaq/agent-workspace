@@ -11,7 +11,9 @@ test("a folder list that arrives after switching to All chats never populates th
   const folder = "/sample/demo-app";
   const waits = Promise.withResolvers<unknown>();
   const list = (text: string) => ({ notes: [{ id: "same", text, updatedAt: 0 }], bytes: text.length, limit: 8192 });
-  const invoke = vi.fn().mockReturnValueOnce(waits.promise).mockResolvedValueOnce(list("All chat note"));
+  const none = { notes: [], bytes: 0, limit: 8192 };
+  const lists = [waits.promise, Promise.resolve(list("All chat note"))];
+  const invoke = vi.fn(async (command: string) => (command === "memory_model_list" ? none : lists.shift()) as never);
   const api: Api = { invoke, listen: async () => () => {} };
   const host = document.createElement("div");
   document.body.appendChild(host);
@@ -20,7 +22,7 @@ test("a folder list that arrives after switching to All chats never populates th
     await act(async () => root.render(<MemoryPage api={api} folder={folder} behind={false} onClose={() => {}} />));
     await click(host.querySelector('[role="tab"]'));
     await act(async () => waits.resolve(list("Former folder note")));
-    expect(invoke.mock.calls).toEqual([["memory_list", { folder }], ["memory_list", { folder: null }]]);
+    expect(invoke.mock.calls.filter(([command]) => command === "memory_list")).toEqual([["memory_list", { folder }], ["memory_list", { folder: null }]]);
     expect(host.querySelector('[role="tabpanel"]')?.textContent).toContain("All chat note");
     expect(host.querySelector('[role="tabpanel"]')?.textContent).not.toContain("Former folder note");
   } finally {
@@ -38,9 +40,9 @@ for (const route of ["switch tabs", "close and reopen"]) {
     await hub.resolve("chat_new", undefined, { chat: "made", folder: "/sample/demo-app" });
     await click($(".memory-entry"));
     await hub.resolve("memory_list", undefined, {
-      notes: [{ id: "local", text: "Deleted note sample", updatedAt: 0 }], bytes: 19, limit: 8192,
+      notes: [{ id: "local", text: "Deleted memory sample", updatedAt: 0 }], bytes: 19, limit: 8192,
     });
-    await click($('button[aria-label="Delete note"]'));
+    await click($('button[aria-label="Delete memory"]'));
     if (route === "switch tabs") {
       await click($('[role="tab"]:first-child'));
       await click($('[role="tab"]:last-child'));
@@ -54,7 +56,7 @@ for (const route of ["switch tabs", "close and reopen"]) {
     if (route === "switch tabs") await hub.resolve("memory_list", undefined, { notes: [], bytes: 0, limit: 8192 });
     await hub.resolve("memory_list", undefined, { notes: [], bytes: 0, limit: 8192 });
     expect($('[role="tabpanel"]')?.textContent).toContain("0 of 8,192 bytes");
-    expect($('[role="tabpanel"]')?.textContent).not.toContain("Deleted note sample");
+    expect($('[role="tabpanel"]')?.textContent).not.toContain("Deleted memory sample");
     expect($(".undo")).toBeNull();
   });
 }
@@ -102,7 +104,7 @@ test("the preview shows each owner file's state and never the text of a Claude f
   for (const [claudeFile, line] of cases) {
     const sent = claudeFile.state === "sent";
     const preview = { notes: "", codexFile: { name: "AGENTS.md", state: "link", text: null, cut: false }, codexDir: "/opt/sample/codex-home", claudeFile };
-    const invoke = vi.fn(async (command: string) => command === "memory_list" ? notes : preview);
+    const invoke = vi.fn(async (command: string) => command === "memory_list" || command === "memory_model_list" ? notes : preview);
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);

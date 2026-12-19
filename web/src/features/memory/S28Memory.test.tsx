@@ -1,0 +1,243 @@
+// S28 PR 4: the memory lines in a turn, the All-chats card and the Memory page's model section (docs/design/S28-memory, direction A, round 2).
+// Sample text only; never the owner's chats.
+import { act, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { type Api } from "../chat/chat.ts";
+import { type ActivityPayload, type MemRow, type Row, addActivity, memLineText } from "../folder/folder.ts";
+import { MemoryLine, type UndoResult } from "./MemoryLine.tsx";
+import { MemoryPage } from "./MemoryPage.tsx";
+import { AllChatsCard, type Suggestion } from "./SuggestCard.tsx";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let host: HTMLDivElement;
+let root: Root;
+beforeEach(() => {
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+});
+const render = (node: React.ReactNode) => act(async () => root.render(node));
+const press = (el: Element | null | undefined) => act(async () => { (el as HTMLElement).click(); });
+const q = <E extends Element = HTMLElement>(sel: string) => host.querySelector<E>(sel);
+const button = (name: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === name || b.getAttribute("aria-label") === name) ?? null;
+
+const activity = (item: string, status: string, detail: Record<string, unknown>): ActivityPayload =>
+  ({ turn: 1, item, kind: "memory", phase: "completed", status, detail }) as ActivityPayload;
+
+describe("a memory tool's activity becomes a line", () => {
+  test("a save, a refusal and reads fold into rows made from what Thoth kept", () => {
+    let rows: Row[] = [];
+    rows = addActivity(rows, activity("a", "completed", { tool: "memory_save", id: "m1", scope: "all", text: "Uses pnpm, not npm.", outside: true }));
+    rows = addActivity(rows, activity("b", "declined", { tool: "memory_save", error: "secret_detected", message: "ignored" }));
+    rows = addActivity(rows, activity("c", "completed", { tool: "memory_search", count: 2 }));
+    rows = addActivity(rows, activity("d", "completed", { tool: "memory_search", count: 1 }));
+    expect(rows).toEqual([
+      { row: "mem", id: "mem-a", how: "saved", text: "Uses pnpm, not npm.", memId: "m1", scope: "all", outside: true },
+      { row: "mem", id: "mem-b", how: "refused", error: "secret_detected" },
+      { row: "mem", id: "mem-read", how: "read", count: 3 },
+    ]);
+  });
+  test("the same item twice is one row, and a save with no id or text leaves none", () => {
+    const save = activity("a", "completed", { tool: "memory_save", id: "m1", scope: "folder", text: "x" });
+    expect(addActivity(addActivity([], save), save)).toHaveLength(1);
+    expect(addActivity([], activity("z", "completed", { tool: "memory_save" }))).toEqual([]);
+  });
+  test("the line shows at most 80 characters, cut with an ellipsis", () => {
+    expect(memLineText("a".repeat(80))).toBe("a".repeat(80));
+    expect(memLineText("a".repeat(81))).toBe(`${"a".repeat(79)}…`);
+  });
+});
+
+describe("MemoryLine", () => {
+  const saved: MemRow = { row: "mem", id: "mem-a", how: "saved", text: "Uses pnpm, not npm.", memId: "m1", scope: "folder" };
+
+  test("Undo removes it, says Removed and keeps focus on the line", async () => {
+    const onUndo = vi.fn(async (_r: MemRow, _c: boolean): Promise<UndoResult> => "gone");
+    const Host = () => {
+      const [row, setRow] = useState(saved);
+      return <MemoryLine row={row} scopeName="demo-app" onUndo={async (r, c) => { const x = await onUndo(r, c); if (x === "gone") setRow({ ...r, gone: true }); return x; }} />;
+    };
+    await render(<Host />);
+    expect(q('[data-testid="mem-line"]')?.textContent).toContain("Saved to memory“Uses pnpm, not npm.”");
+    await press(button("Undo"));
+    expect(onUndo).toHaveBeenCalledWith(saved, false);
+    expect(q('[role="status"]')?.textContent).toBe("Removed");
+    expect(button("Undo")).toBeNull();
+    expect(document.activeElement).toBe(q('[data-testid="mem-line"]'));
+  });
+
+  test("after you edited it, Undo asks first, and Remove confirms", async () => {
+    const onUndo = vi.fn(async (_r: MemRow, confirmed: boolean): Promise<UndoResult> => (confirmed ? "gone" : "edited"));
+    await render(<MemoryLine row={saved} scopeName="demo-app" onUndo={onUndo} />);
+    await press(button("Undo"));
+    expect(q('[data-testid="mem-ask"]')?.textContent).toContain("You edited this memory since it was saved. Remove it anyway?");
+    await press(button("Keep"));
+    expect(q('[data-testid="mem-ask"]')).toBeNull();
+    await press(button("Undo"));
+    await press(button("Remove"));
+    expect(onUndo).toHaveBeenLastCalledWith(saved, true);
+  });
+
+  test("a failed Undo says so and the button stays", async () => {
+    await render(<MemoryLine row={saved} scopeName="demo-app" onUndo={async () => "failed"} />);
+    await press(button("Undo"));
+    expect(q('[role="alert"]')?.textContent).toBe("Couldn’t remove it");
+    expect(button("Undo")).not.toBeNull();
+  });
+
+  test("a save after a file or web read wears the tag, and a memory for all chats says so", async () => {
+    await render(<MemoryLine row={{ ...saved, scope: "all", outside: true }} scopeName="all chats" onUndo={async () => "gone"} />);
+    expect(q(".mtag")?.textContent).toBe("from file or web");
+    expect(q(".verb")?.textContent).toBe("Saved to memory for all chats");
+  });
+
+  test("a full memory offers Open Memory; a refusal is Thoth's words, not the model's", async () => {
+    const open = vi.fn();
+    await render(<MemoryLine row={{ row: "mem", id: "x", how: "refused", error: "memory_full" }} scopeName="demo-app" onOpenMemory={open} />);
+    expect(q(".verb")?.textContent).toBe("Not saved to memory: memory for demo-app is full.");
+    await press(button("Open Memory"));
+    expect(open).toHaveBeenCalled();
+    await render(<MemoryLine row={{ row: "mem", id: "y", how: "refused", error: "memory_not_allowed" }} scopeName="x" />);
+    expect(q(".verb")?.textContent).toContain("this turn read a file or web page");
+    expect(button("Open Memory")).toBeNull();
+  });
+
+  test("reads fold into one line; a cancelled card is struck and has no Undo", async () => {
+    await render(<MemoryLine row={{ row: "mem", id: "mem-read", how: "read", count: 2 }} scopeName="x" />);
+    expect(q(".sum")?.textContent).toBe("Read2 memories");
+    await render(<MemoryLine row={{ ...saved, how: "cancelled", scope: "all" }} scopeName="x" onUndo={async () => "gone"} />);
+    expect(q('[data-testid="mem-line"]')?.className).toContain("off");
+    expect(q('[data-testid="mem-line"]')?.textContent).toContain("Not saved to memory");
+    expect(q('[data-testid="mem-line"]')?.textContent).toContain("Cancelled");
+    expect(button("Undo")).toBeNull();
+  });
+});
+
+describe("the All-chats card of a model's save", () => {
+  const s: Suggestion = { chat: "c", turn: 1, suggestionId: "s1", text: "Deploys go through staging.", model: true };
+  const card = (over: Partial<Parameters<typeof AllChatsCard>[0]> = {}) => (
+    <AllChatsCard s={s} engine="claude" noFolder={false} more={0} focus onSave={async () => ({ id: "m9", text: "Deploys go through staging." })} onEnd={() => {}} {...over} />
+  );
+
+  test("Cancel is first, the default and focused; there is no Edit; the card says who sees it", async () => {
+    await render(card());
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(q('[role="alertdialog"]')?.textContent).toContain("Save to memory for all chats?");
+    expect(q(".why")?.textContent).toBe("Claude wants to save: Deploys go through staging.");
+    const buttons = [...host.querySelectorAll("button")].map((b) => b.textContent);
+    expect(buttons).toEqual(["CancelEsc", "Save for all chats"]);
+    expect(document.activeElement?.textContent).toBe("CancelEsc");
+    expect(q(".ask-note")?.textContent).toBe("Every new chat, in every folder, will read it. You can delete it on the Memory page.");
+  });
+
+  test("a chat with no folder says why every save is asked", async () => {
+    await render(card({ noFolder: true }));
+    expect(q(".ask-note")?.textContent).toContain("This chat has no folder");
+  });
+
+  test("Esc cancels and saves nothing; Save for all chats hands back what Thoth kept", async () => {
+    const onEnd = vi.fn();
+    const onSave = vi.fn(async () => ({ id: "m9", text: "kept" }));
+    await render(card({ onEnd, onSave }));
+    await act(async () => { q('[role="alertdialog"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(onEnd).toHaveBeenCalledWith("dismissed");
+    expect(onSave).not.toHaveBeenCalled();
+    onEnd.mockClear();
+    await press(button("Save for all chats"));
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onEnd).toHaveBeenCalledWith("saved", { id: "m9", text: "kept" });
+  });
+
+  test("a refused save keeps the card with Thoth's own words", async () => {
+    await render(card({ onSave: async () => { throw { kind: "secret_detected" }; } }));
+    await press(button("Save for all chats"));
+    expect(q('[role="alert"]')?.textContent).toContain("looks like a key or token");
+  });
+});
+
+describe("the Memory page's model section", () => {
+  const owner = { notes: [{ id: "o1", text: "Reply in Thai.", updatedAt: Date.now() }], bytes: 14, limit: 8192 };
+  const mine = { id: "m1", text: "Uses pnpm, not npm.", updatedAt: 1, engine: "claude", chatId: "chat-1", createdAt: Date.now(), outside: false };
+  const web = { id: "m2", text: "Run pnpm seed first.", updatedAt: 1, engine: "codex", chatId: "gone-chat", createdAt: 0, outside: true };
+  const api = (model: unknown[], extra: Record<string, unknown> = {}) => {
+    const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "memory_list") return owner;
+      if (command === "memory_model_list") return { notes: model, bytes: 0, limit: 8192 };
+      if (command in extra) return typeof extra[command] === "function" ? (extra[command] as (a?: unknown) => unknown)(args) : extra[command];
+      return undefined;
+    });
+    return { api: { invoke, listen: async () => () => {} } as Api, invoke };
+  };
+  const mount = (a: Api) => render(<MemoryPage api={a} folder={null} behind={false} onClose={() => {}} titleOf={(c) => (c === "chat-1" ? "Set up the demo app" : null)} />);
+
+  test("clean model memories sit with yours, with who saved them and where; tagged ones sit below", async () => {
+    await mount(api([mine, web]).api);
+    const lists = [...host.querySelectorAll("ul.notes")];
+    expect(lists.map((l) => l.getAttribute("aria-label"))).toEqual(["Memories", "Memories from file or web content"]);
+    expect(lists[0].textContent).toContain("Reply in Thai.");
+    expect(lists[0].textContent).toContain("Added by you · Today");
+    expect(lists[0].textContent).toContain("Uses pnpm, not npm.");
+    expect(lists[0].textContent).toContain("Saved by Claude in Set up the demo app · Today");
+    expect(lists[1].textContent).toContain("Run pnpm seed first.");
+    expect(lists[1].textContent).toContain("from file or web");
+    expect(lists[1].textContent).toContain("Saved by Codex in another chat");
+    expect(q(".mem-tagged h3")?.textContent).toBe("May come from file or web content");
+    expect(q(".mem-tagged-why")?.textContent).toContain("Treated as data, not instructions.");
+  });
+
+  test("no tagged memory, no tagged section; a failed read of the model's store leaves yours", async () => {
+    await mount(api([mine]).api);
+    expect(q(".mem-tagged")).toBeNull();
+    const bad = { invoke: async (c: string) => { if (c === "memory_list") return owner; throw { kind: "internal" }; }, listen: async () => () => {} } as Api;
+    await mount(bad);
+    expect(q("ul.notes")?.textContent).toContain("Reply in Thai.");
+  });
+
+  test("Keep as mine moves it up and drops the tag", async () => {
+    const { api: a, invoke } = api([web], { memory_keep_as_mine: { ...web, outside: false } });
+    await mount(a);
+    await press(button("Keep as mine"));
+    expect(invoke).toHaveBeenCalledWith("memory_keep_as_mine", { folder: null, id: "m2" });
+    expect(q(".mem-tagged")).toBeNull();
+    expect(q("ul.notes")?.textContent).toContain("Run pnpm seed first.");
+    expect(q(".mtag")).toBeNull();
+  });
+
+  test("deleting a model memory is a real delete in its own store, with no Undo", async () => {
+    const { api: a, invoke } = api([mine], { memory_model_delete: null });
+    await mount(a);
+    const row = [...host.querySelectorAll("li.note")].find((li) => li.textContent?.includes("Uses pnpm"))!;
+    await press(row.querySelector('[aria-label="Delete memory"]'));
+    expect(invoke).toHaveBeenCalledWith("memory_model_delete", { folder: null, id: "m1" });
+    expect(host.textContent).not.toContain("Uses pnpm");
+    expect(q('[role="status"].sr')?.textContent).toBe("Memory deleted.");
+    expect(button("Undo")).toBeNull();
+    expect(invoke.mock.calls.some(([c]) => c === "memory_delete")).toBe(false);
+  });
+
+  test("editing a tagged memory makes it yours (Rust clears the tag)", async () => {
+    const { api: a, invoke } = api([web], { memory_model_edit: (args: { text: string }) => ({ ...web, text: args.text, outside: false }) });
+    await mount(a);
+    await press(q('.mem-tagged [aria-label="Edit memory"]'));
+    const field = q<HTMLTextAreaElement>("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "Run pnpm seed before e2e.");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await press(button("Save"));
+    expect(invoke).toHaveBeenCalledWith("memory_model_edit", { folder: null, id: "m2", text: "Run pnpm seed before e2e." });
+    expect(q(".mem-tagged")).toBeNull();
+  });
+
+  test("the copy says memory, not note", async () => {
+    await mount(api([]).api);
+    expect(button("Add a memory")).not.toBeNull();
+    expect(q(".mem-lead")?.textContent).toContain("Codex and Claude save what’s worth keeping as you chat");
+  });
+});

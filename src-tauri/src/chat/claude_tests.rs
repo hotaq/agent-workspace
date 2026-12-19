@@ -4161,6 +4161,23 @@ fn s28_the_all_chats_card_of_a_text_chat_saves_the_text_thoth_kept_as_the_models
     }
 }
 
+#[test]
+fn s28_pr4_a_model_card_in_a_folder_chat_says_it_saves_for_all_chats_and_an_old_suggestion_names_the_folder() {
+    let t = FolderSetup::with_memory_tools("s28-card-folder", memory_save_steps("likes short answers"));
+    let made = t.new_chat().unwrap();
+    let entry = t.chats.entry(&made.chat).unwrap();
+    let expiries = entry.expiries();
+    let (mut model, mut old) = (Vec::new(), Vec::new());
+    t.chats.offer(&entry, expiries, &made.chat, 1, vec!["likes short answers".into()], true, |s| model.push(s));
+    t.chats.offer(&entry, expiries, &made.chat, 1, vec!["use tabs".into()], false, |s| old.push(s));
+    assert_eq!((model[0].folder.as_deref(), model[0].model), (None, true), "a model card saves for all chats: no folder name");
+    assert_eq!((old[0].folder.is_some(), old[0].model), (true, false));
+    let json = serde_json::to_value(&old[0]).unwrap();
+    assert!(json.get("model").is_none(), "the old card's payload is as it was: {json}");
+    assert_eq!(serde_json::to_value(&model[0]).unwrap()["model"], true);
+    t.chats.close();
+}
+
 /// Security M1: a Codex row has no taint flag, and no flag counts as tainted, so a chat that moves from Codex to Claude starts tainted
 #[test]
 fn s28_a_codex_chat_that_changes_to_claude_starts_tainted_and_its_save_is_refused_with_no_card() {

@@ -1536,3 +1536,48 @@ fn s28_a_reopened_folder_chat_has_its_tools_as_its_record_says_and_one_with_no_f
     assert!(is_error(&got[&903]), "{}", got[&903]);
     assert!(!folder_notes(&m, &root).iter().any(|n| n.text == "no tools"));
 }
+
+#[test]
+fn s28_pr4_a_new_folder_chat_starts_tainted_when_its_folder_holds_a_tagged_memory_and_its_index_has_the_folders_memories() {
+    let (root, fake) = (Root::new(), FolderFake::new("ok"));
+    let ws = root.workspace(&fake);
+    let m = with_memory(&ws, &root);
+    let scope = crate::memory::Scope::Folder(root.project());
+    m.model.add_model(&scope, "Deploy is run by ship.sh LANTERN", "claude", "chat-0", true).unwrap();
+    let chat = new_chat(&ws, &root).unwrap();
+    // the folder's memories are in the index the new chat is told (a chat with a folder reads its folder's, not only All chats)
+    let told = fake.request("thread/start")["developerInstructions"].as_str().unwrap().to_owned();
+    assert!(told.contains("LANTERN"), "{told}");
+    // it starts tainted, and its row says so before its first message
+    assert_eq!(ws.record().index().get(chat.conversation.thread_id()).unwrap().unwrap().tainted, Some(true));
+    let got = memory_turn(&fake, &chat, vec![tool_call(901, "c1", "memory_save", json!({ "text": "uses pnpm" })), tool_call(902, "c2", "memory_save", json!({ "text": "wants all", "all_chats": true }))]);
+    assert!(tool_result(&got[&901]).unwrap().0);
+    assert!(folder_notes(&m, &root).iter().any(|n| n.text == "uses pnpm" && n.by.as_ref().unwrap().outside), "the save of a tainted chat is tagged");
+    assert!(chat.conversation.turns().memory().unwrap().chat().take_proposals().is_empty(), "a tainted chat gets no All chats card");
+}
+
+#[test]
+fn s28_pr4_a_codex_folder_chat_shows_a_row_for_a_save_a_refusal_and_a_read_made_by_thoth_before_the_model_is_answered() {
+    let (root, fake) = (Root::new(), FolderFake::new("ok"));
+    let ws = root.workspace(&fake);
+    let _m = with_memory(&ws, &root);
+    let chat = new_chat(&ws, &root).unwrap();
+    fake.script(&json!([
+        tool_call(901, "c1", "memory_save", json!({ "text": "uses pnpm, not npm" })),
+        tool_call(902, "c2", "memory_save", json!({ "text": "token = AKIAIOSFODNN7EXAMPLE1234" })),
+        tool_call(903, "c3", "memory_search", json!({ "query": "pnpm" })),
+        tool_call(904, "c4", "memory_save", json!({ "text": "prefers tabs", "all_chats": true })),
+    ]));
+    let turn = chat.conversation.turns().begin(1, SHORT).unwrap();
+    let mut rows = vec![];
+    chat.conversation.run_with(&turn, "memory script", |_| {}, |msg| rows.extend(Activity::read(msg).filter(|a| a.kind == "memory"))).unwrap();
+    drop(turn);
+    assert_eq!(rows.len(), 3, "the All chats card is its own card, not a row: {rows:?}");
+    assert_eq!((rows[0].item.as_str(), rows[0].status.as_deref()), ("c1", Some("completed")));
+    assert_eq!((rows[0].detail["text"].as_str(), rows[0].detail["scope"].as_str(), rows[0].detail["outside"].as_bool()), (Some("uses pnpm, not npm"), Some("folder"), Some(false)));
+    assert_eq!(rows[1].status.as_deref(), Some("declined"));
+    assert!(rows[1].detail["error"].is_string() && !rows[1].detail.to_string().contains("AKIA"), "{}", rows[1].detail);
+    assert_eq!((rows[2].status.as_deref(), rows[2].detail["tool"].as_str(), rows[2].detail["count"].as_u64()), (Some("completed"), Some("memory_search"), Some(1)));
+    // a message of Codex's own with that method is no row of a call (the row's item must be a string, nothing else is read)
+    assert!(Activity::read(&json!({ "method": MEMORY_ROW, "params": {} })).is_none());
+}

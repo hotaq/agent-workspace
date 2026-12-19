@@ -4,16 +4,21 @@
 import { memo, useState } from "react";
 import { T } from "../../copy/strings.ts";
 import { Chevron, Glyph, type GlyphName } from "../../ui/icons.tsx";
-import { type LogLine, type Row, type Step, type StepKind, diffLines, hasBody, logState, logText, outputLines, shownPath, stepView } from "./folder.ts";
+import { MemoryLine, type UndoResult } from "../memory/MemoryLine.tsx";
+import { type LogLine, type MemRow, type Row, type Step, type StepKind, baseName, diffLines, hasBody, logState, logText, outputLines, shownPath, stepView } from "./folder.ts";
 
 const KIND_GLYPH: Record<StepKind, GlyphName> = { cmd: "term", file: "file", edit: "file", web: "web", mcp: "plug", blocked: "no" };
 
-/** `folder`: the chat's folder (real path): a file inside it is named from there (mock A) */
-export const Steps = memo(function Steps({ rows, folder = null }: { rows: Row[]; folder?: string | null }) {
+/** `folder`: the chat's folder (real path): a file inside it is named from there (mock A). S28: `onUndo` and `onOpenMemory` are the memory
+ *  lines' (Undo, "Open Memory"); with none, a memory line has no button */
+export const Steps = memo(function Steps({ rows, folder = null, onUndo, onOpenMemory }: { rows: Row[]; folder?: string | null; onUndo?: (row: MemRow, confirmed: boolean) => Promise<UndoResult>; onOpenMemory?: () => void }) {
   if (rows.length === 0) return null;
+  const scopeName = folder ? baseName(folder) : T.memo.allChats;
   return (
     <div className="steps" data-testid="steps">
-      {rows.map((r) => (r.row === "log" ? <Log key={r.id} line={r} /> : <StepLine key={r.id} step={r} folder={folder} />))}
+      {rows.map((r) =>
+        r.row === "log" ? <Log key={r.id} line={r} /> : r.row === "mem" ? <MemoryLine key={r.id} row={r} scopeName={scopeName} onUndo={onUndo} onOpenMemory={onOpenMemory} /> : <StepLine key={r.id} step={r} folder={folder} />,
+      )}
     </div>
   );
 });

@@ -3067,4 +3067,48 @@ mod tests {
         assert_eq!(init["request"]["sdkMcpServers"], json!(["thoth"]), "none of them started");
         commands_done(&engine, &session, &folder);
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_call_that_was_allowed_before_a_stop_does_not_run_after_it() {
+        // Tester's gap on #271: the allow of tu-1 is open when the owner presses Stop at the card of tu-2; the call of tu-1 that comes after
+        // the Stop is not run and the server never sees it
+        let (_base, engine, folder, log) = servers_engine(
+            |_| {
+                json!([
+                    ask_fake("echo", json!({"a": 1}), "tu-1"),
+                    ask_fake("echo", json!({"b": 1}), "tu-2"),
+                    ["interrupt", [call_fake(1, "echo", json!({"a": 1}), "tu-1")]],
+                ])
+            },
+            servers_env(false, &[], &[], None),
+        );
+        let session = commands_session(&engine, &folder, false);
+        let (mut cards, mut held) = (0, Vec::new());
+        let mut rows = Vec::new();
+        let result = ask_folder_with(&session, "hi", &mut |event| match event {
+            Event::Request { responder, .. } => {
+                cards += 1;
+                if cards == 1 {
+                    responder.answer(crate::engine::approval::Answer::Yes);
+                } else {
+                    session.stopped.store(true, Ordering::SeqCst);
+                    held.push(responder);
+                }
+            }
+            Event::Activity(row) => rows.push(row),
+            _ => (),
+        });
+        assert_eq!(result.err(), Some(CodexError::Stopped));
+        assert_eq!(cards, 2);
+        drop(held);
+        let (_, answers) = commands_log(&log);
+        assert_eq!(answers[0]["response"]["response"], json!({"behavior": "allow"}));
+        assert_eq!(answers[1]["response"]["response"]["behavior"], "deny");
+        let (text, is_error) = call_text(answers.last().unwrap());
+        assert!(is_error && text.starts_with("not run: "), "{text}");
+        assert!(rows.iter().all(|r| r.item != "tu-1"), "the server was not called: no row {rows:?}");
+        commands_done(&engine, &session, &folder);
+    }
 }
+

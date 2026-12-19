@@ -114,7 +114,9 @@ pub fn app<R: Runtime>(builder: tauri::Builder<R>, codex: &str) -> tauri::Builde
         // S18 L3: the notes page; always managed, a vault that cannot open answers `notes_unavailable`. The chats read the
         // same vault and the same rules (L2): a chat is told of a note only as far as the page lets its bot see it.
         let notes = std::sync::Arc::new(notes::Notes::in_background(&data));
-        let mut chats = chat::Chats::with_workspace(&codex, folder, workspace).with_memory(memory::Memory::at(&data));
+        let mut chats = chat::Chats::with_workspace(&codex, folder, workspace).with_memory(memory::Memory::at(&data)).with_claude_home(memory::claude_home());
+        // S26: a notes file that a crash left behind is removed now (no Claude process is running yet)
+        memory::prompt_file::sweep(&data.join("accounts").join("default"));
         if let Some(source) = notes.source() {
             chats = chats.with_notes(source);
         }

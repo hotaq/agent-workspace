@@ -2405,6 +2405,49 @@ fn a_turn_with_no_answer_still_shows_what_the_gate_held_before_its_error() {
     assert!(suggestions(&t, &chat).is_empty());
 }
 
+/// S26: what a new Claude chat is told: the one set of notes (Q1), a folder's own only in that folder (Q2), then the owner's
+/// `~/.claude/CLAUDE.md` (Q4). A fake home here: no test reads the owner's real one
+#[test]
+fn a_new_claude_chat_is_told_the_notes_of_its_scope_and_the_owners_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = std::env::temp_dir().join(format!("aw-claude-told-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let data = std::fs::canonicalize(&data).unwrap();
+    let home = data.join("fake-home/.claude");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (x, y) = (data.join("x"), data.join("y"));
+    let memory = Memory::at(&data);
+    memory.add(&Scope::All, "everywhere PELICAN").unwrap();
+    memory.add(&Scope::Folder(x.clone()), "only x HERON").unwrap();
+    memory.add(&Scope::Folder(y.clone()), "only y FALCON").unwrap();
+
+    let none = Chats::new("codex", data.join("chats")).with_memory(Memory::at(&data));
+    let told = none.claude_instructions(None).unwrap();
+    assert!(told.contains("everywhere PELICAN") && !told.contains("HERON") && !told.contains("FALCON"), "a text chat: all chats only");
+    let in_x = none.claude_instructions(Some(&x)).unwrap();
+    assert!(in_x.contains("everywhere PELICAN") && in_x.contains("only x HERON") && !in_x.contains("FALCON"), "folder X never gets Y's notes");
+    assert!(none.claude_instructions(Some(&y)).unwrap().contains("only y FALCON"));
+    assert!(!in_x.contains("CLAUDE.md"), "no home given: no owner file read");
+    // the same string the store gives Codex, so one Memory page serves both
+    assert_eq!(none.claude_instructions(Some(&x)).unwrap(), Memory::at(&data).section_for(Some(&x)));
+
+    std::fs::write(home.join("CLAUDE.md"), "Call me Boss CONDOR.").unwrap();
+    let with = Chats::new("codex", data.join("chats")).with_memory(Memory::at(&data)).with_claude_home(Some(home.clone()));
+    let told = with.claude_instructions(None).unwrap();
+    assert!(told.starts_with(&Memory::at(&data).section_for(None)));
+    assert!(told.ends_with(&format!("{}\n\nCall me Boss CONDOR.", crate::memory::CLAUDE_FILE_HEADING)));
+    // the owner's file alone still makes a file; nothing at all makes none
+    let alone = Chats::new("codex", data.join("chats2")).with_memory(Memory::at(&data.join("empty-store"))).with_claude_home(Some(home.clone()));
+    assert_eq!(alone.claude_instructions(None).unwrap(), format!("{}\n\nCall me Boss CONDOR.", crate::memory::CLAUDE_FILE_HEADING));
+    std::fs::remove_file(home.join("CLAUDE.md")).unwrap();
+    assert_eq!(alone.claude_instructions(None), None);
+    assert_eq!(Chats::new("codex", data.join("chats3")).claude_instructions(None), None, "no store at all");
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 #[test]
 fn a_turn_offers_nothing_once_its_chat_expired_and_only_its_last_part_can_propose() {
     let data = std::env::temp_dir().join(format!("aw-offer-{}", std::process::id()));

@@ -978,6 +978,91 @@ fn text_sandbox_denies_cwd_writes_refuses_nonempty_cwd_and_sets_private_umask() 
     assert!(rt2.take_child().unwrap().wait().unwrap().success());
 }
 
+/// S26 (Security L1): the owner's notes reach the process only in a file of its own: private, fresh, inside the account
+/// folder, named by chance, given by path (never as text on the command line), and gone with the process
+#[cfg(target_os = "macos")]
+#[test]
+fn s26_the_notes_go_in_one_private_file_that_goes_with_the_process() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TestDir::new();
+    let fake = fake_binary(
+        &dir,
+        r#"
+        const char *cfg = getenv("CLAUDE_CONFIG_DIR");
+        char p[4096];
+        snprintf(p, sizeof(p), "%s/argv", cfg);
+        FILE *a = fopen(p, "w");
+        if (!a) return 3;
+        const char *file = 0;
+        for (int i = 1; i < argc; i++) {
+            fprintf(a, "%s\n", argv[i]);
+            if (!strcmp(argv[i], "--append-system-prompt-file") && i + 1 < argc) file = argv[i + 1];
+        }
+        fclose(a);
+        snprintf(p, sizeof(p), "%s/auto", cfg);
+        FILE *e = fopen(p, "w");
+        if (!e) return 4;
+        const char *v = getenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY");
+        fputs(v ? v : "unset", e);
+        fclose(e);
+        if (file) {
+            FILE *in = fopen(file, "r");
+            if (!in) return 5;
+            snprintf(p, sizeof(p), "%s/seen", cfg);
+            FILE *out = fopen(p, "w");
+            if (!out) return 6;
+            int c;
+            while ((c = fgetc(in)) != EOF) fputc(c, out);
+            fclose(in);
+            fclose(out);
+        }
+        return 0;
+        "#,
+    );
+    let expected = sha(&fake);
+    install_bytes(&dir.0, &fake, &expected).unwrap();
+    let id = "01234567-89ab-cdef-0123-456789abcdef";
+    let account = dir.0.join("accounts/first");
+    let read = |name: &str| std::fs::read_to_string(account.join(name)).unwrap();
+    let text = "# Saved user notes (Thoth Memory)\n- sample note PELICAN";
+
+    let mut rt = spawn_test_text_with(&dir.0, "first", "claude-haiku-5-5", id, false, &expected, Some(text)).unwrap();
+    assert!(rt.take_child().unwrap().wait().unwrap().success());
+    let argv = read("argv");
+    let args: Vec<&str> = argv.lines().collect();
+    let at = args.iter().position(|a| *a == "--append-system-prompt-file").expect("the flag");
+    let file = std::path::PathBuf::from(args[at + 1]);
+    assert!(!argv.contains("PELICAN") && !argv.contains("Saved user notes"), "the notes are never on the command line");
+    assert_eq!(read("seen"), text, "the process read the file whole");
+    assert_eq!(read("auto"), "1", "the CLI's own memory is off in its environment too (Q5)");
+    let config = std::fs::canonicalize(&account).unwrap();
+    assert_eq!(std::fs::canonicalize(file.parent().unwrap()).unwrap(), config.join("memory-prompt"), "inside the account folder, which the deny list covers");
+    let name = file.file_stem().unwrap().to_str().unwrap();
+    assert!(name.len() == 32 && name.bytes().all(|c| c.is_ascii_hexdigit()), "a random name, no chat or folder in it");
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::metadata(file.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+    // the same chat starting a process again (a resume) gets a file of its own, never the old one rewritten
+    let mut again = spawn_test_text_with(&dir.0, "first", "claude-haiku-5-5", id, true, &expected, Some(text)).unwrap();
+    assert!(again.take_child().unwrap().wait().unwrap().success());
+    let second = read("argv").lines().skip_while(|a| *a != "--append-system-prompt-file").nth(1).map(std::path::PathBuf::from).unwrap();
+    assert_ne!(second, file);
+    assert!(read("argv").lines().any(|a| a == "--resume"));
+    assert!(file.exists() && second.exists(), "both files stay while their processes (the handles) live");
+    drop(rt);
+    assert!(!file.exists() && second.exists(), "the file goes with its process only");
+    drop(again);
+    assert!(!second.exists());
+    assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 0);
+
+    // nothing to tell: no flag and no file
+    for none in [None, Some("")] {
+        let mut rt = spawn_test_text_with(&dir.0, "first", "claude-haiku-5-5", id, false, &expected, none).unwrap();
+        assert!(rt.take_child().unwrap().wait().unwrap().success());
+        assert!(!read("argv").contains("--append-system-prompt-file"));
+        assert_eq!(std::fs::read_dir(config.join("memory-prompt")).unwrap().count(), 0);
+    }
+}
+
 /// S17 PR 4: a fake Claude that writes down what it was given: its arguments, its environment names, its folder
 #[cfg(target_os = "macos")]
 fn spawn_folder_dump(dir: &TestDir, folder: &std::path::Path, account: &str) -> (Vec<String>, Vec<String>, String, i32) {
@@ -1442,6 +1527,7 @@ fn spawn_text_clears_cache_on_every_error_and_fails_closed() {
             model,
             session,
             false,
+            None,
             None,
             None,
             &expected,

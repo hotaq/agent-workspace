@@ -453,7 +453,7 @@ impl Chats {
         self.index.check_room_claude().map_err(fail)?;
         let engine = self.claude_engine(since).map_err(fail)?;
         let turn = Arc::new(Turns::default());
-        let session = engine.new_session(model, self.claude_start_effort(model).as_deref(), turn.clone()).map_err(|e| {
+        let session = engine.new_session(model, self.claude_start_effort(model).as_deref(), turn.clone(), self.claude_instructions(None)).map_err(|e| {
             self.invalidate_claude_status();
             start_error(e)
         })?;
@@ -495,7 +495,7 @@ impl Chats {
         self.index.check_room(&real).map_err(fail)?;
         let engine = self.claude_engine(since).map_err(fail)?;
         let turn = Arc::new(Turns::default());
-        let session = engine.new_folder_session(model, self.claude_start_effort(model).as_deref(), &real, turn.clone()).map_err(|e| {
+        let session = engine.new_folder_session(model, self.claude_start_effort(model).as_deref(), &real, turn.clone(), self.claude_instructions(Some(&real))).map_err(|e| {
             self.invalidate_claude_status();
             match e {
                 CodexError::Busy => error(
@@ -670,7 +670,7 @@ impl Chats {
         let block = handoff::build(&self.said(&row.chat, &thread, since)).ok_or_else(|| in_chat(error("handoff_failed", "The talk so far could not be collected for Claude")))?;
         let engine = self.claude_engine(since).map_err(|e| in_chat(ErrorPayload::from(&e)))?;
         let turn = Arc::new(Turns::default());
-        let session = engine.new_session(model, self.claude_start_effort(model).as_deref(), turn.clone()).map_err(|e| {
+        let session = engine.new_session(model, self.claude_start_effort(model).as_deref(), turn.clone(), self.claude_instructions(None)).map_err(|e| {
             self.invalidate_claude_status();
             in_chat(start_error(e))
         })?;
@@ -818,7 +818,7 @@ impl Chats {
                 let turn = Arc::new(Turns::default());
                 turn.mark_saved();
                 let session = engine
-                    .open_lazy_session(&native, &saved.model, folder.as_deref(), turn.clone())
+                    .open_lazy_session(&native, &saved.model, folder.as_deref(), turn.clone(), self.claude_instructions(folder.as_deref()))
                     .map_err(in_chat)?;
                 let entry = match &folder {
                     Some(_) => Entry::new_claude_folder(chat, session, turn, self.claude_approvals_for(chat, emit)),

@@ -33,9 +33,21 @@ pub fn remove(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
+/// The file of one process: gone when this is dropped, with the process
+pub struct Guard(pub PathBuf);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        remove(&self.0);
+    }
+}
+
 /// App start: removes every file left in the folder (a crash leaves one). Only names are removed, never what a link
 /// points to; folders are left alone. How many were removed. A missing folder is none
 pub fn sweep(account_dir: &Path) -> usize {
+    if !account_dir.join(DIR).is_dir() {
+        return 0; // nothing was ever written: do not make the folder only to sweep it
+    }
     let Ok(dir) = crate::runtime::private_dir(account_dir, DIR) else { return 0 };
     let Ok(entries) = std::fs::read_dir(&dir) else { return 0 };
     entries.flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()) && std::fs::remove_file(e.path()).is_ok()).count()

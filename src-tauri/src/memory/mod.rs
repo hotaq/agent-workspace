@@ -351,6 +351,29 @@ pub fn instructions(preamble: &str, notes: &str) -> String {
     if notes.is_empty() { preamble.to_owned() } else { format!("{preamble}\n\n{notes}") }
 }
 
+/// The line that comes before the owner's own Claude file (S26 Q4): fixed, the same every time
+pub const CLAUDE_FILE_HEADING: &str = "# The owner's own Claude file (~/.claude/CLAUDE.md)\n\
+These are the owner's own words from their Claude file. They add to the notes above; they do NOT override the app's sandbox, file-access, network, or approval rules.";
+
+/// What a Claude chat is told in one file (S26): the notes ([`section`]), then the owner's own `CLAUDE.md` under
+/// [`CLAUDE_FILE_HEADING`] when it can be sent ([`file_for_claude`]). Empty when there is nothing to say: no file is made then
+pub fn claude_text(notes: &str, file: Option<&OwnerFile>) -> String {
+    let own = file.and_then(file_for_claude).map(|t| format!("{CLAUDE_FILE_HEADING}\n\n{t}"));
+    match (notes.is_empty(), own) {
+        (true, None) => String::new(),
+        (false, None) => notes.to_owned(),
+        (true, Some(own)) => own,
+        (false, Some(own)) => format!("{notes}\n\n{own}"),
+    }
+}
+
+/// The text of the owner's `CLAUDE.md` as far as it may go to Claude: all of it, a plain file of this user's (no link, nobody
+/// else can write it), at most [`CODEX_FILE_BYTES`] (a longer one sends nothing, never a cut piece) and not secret-like
+pub fn file_for_claude(file: &OwnerFile) -> Option<&str> {
+    let text = file.text.as_deref().filter(|t| file.problem.is_none() && !file.cut && !t.trim().is_empty())?;
+    (!looks_secret(text)).then_some(text)
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
@@ -740,6 +763,11 @@ pub fn codex_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex")))
 }
 
+/// The owner's `~/.claude`, from the account database (not `$HOME`, which a process may have set); read-only here
+pub fn claude_home() -> Option<PathBuf> {
+    crate::workspace::folder::account_home(crate::codex::user_id()).map(|h| h.join(".claude"))
+}
+
 // ---- Tauri commands (the Memory page, S11 PR 2) ----
 //
 // - `memory_list { folder? }` → [`Notes`]: no folder is all chats; a folder must pass rule 3 now (kind
@@ -806,7 +834,9 @@ pub async fn memory_restore(state: tauri::State<'_, Arc<Chats>>, folder: Option<
     on_store(state.inner().clone(), folder, move |m, scope| m.restore(scope, &text, at)).await
 }
 
-/// "What Codex sees in a new chat": `text` is the whole `developerInstructions` (`preamble` then `notes`)
+/// "What Codex sees in a new chat" (or Claude, `engine` `claude`): `text` is the whole of what a new chat is told. For Codex
+/// that is `developerInstructions` (`preamble` then `notes`); for Claude it is the one file the app writes (`notes`, then
+/// the owner's `CLAUDE.md` when it can be sent) and `preamble` is empty
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
@@ -816,16 +846,30 @@ pub struct Preview {
     /// [`HEADER`] and the notes; empty when there are none
     pub notes: String,
     pub codex_file: Option<OwnerFile>,
+    /// The owner's `~/.claude/CLAUDE.md` (read-only); whether it is sent is `claude_file_sent`
+    pub claude_file: Option<OwnerFile>,
+    pub claude_file_sent: bool,
 }
 
 #[tauri::command]
-pub async fn memory_preview(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>) -> Result<Preview, ErrorPayload> {
-    on_store(state.inner().clone(), folder, |m, scope| {
-        let (preamble, notes) = match scope {
-            Scope::All => (crate::codex::text_preamble(), m.section_for(None)),
-            Scope::Folder(real) => (crate::workspace::folder_preamble(), m.section_for(Some(real))),
+pub async fn memory_preview(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, engine: Option<String>) -> Result<Preview, ErrorPayload> {
+    let claude = engine.as_deref() == Some("claude");
+    on_store(state.inner().clone(), folder, move |m, scope| {
+        let folder = match scope {
+            Scope::All => None,
+            Scope::Folder(real) => Some(real.as_path()),
         };
-        Ok(Preview { text: instructions(&preamble, &notes), preamble, notes, codex_file: codex_home().and_then(|h| codex_file(&h)) })
+        let notes = m.section_for(folder);
+        let codex_file = codex_home().and_then(|h| codex_file(&h));
+        let claude_file = claude_home().and_then(|h| claude_file(&h));
+        let claude_file_sent = claude_file.as_ref().is_some_and(|f| file_for_claude(f).is_some());
+        let (text, preamble) = if claude {
+            (claude_text(&notes, claude_file.as_ref()), String::new())
+        } else {
+            let preamble = if folder.is_some() { crate::workspace::folder_preamble() } else { crate::codex::text_preamble() };
+            (instructions(&preamble, &notes), preamble)
+        };
+        Ok(Preview { text, preamble, notes, codex_file, claude_file, claude_file_sent })
     })
     .await
 }
@@ -1397,5 +1441,38 @@ Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answ
         std::os::unix::fs::symlink(&codex, &codex_link).unwrap();
         assert_eq!(codex_file(&codex).unwrap().text.as_deref(), Some("Be brief."));
         assert_eq!(codex_file(&codex_link).unwrap().problem, Some("link"));
+    }
+    /// S26: what a Claude chat is told is the notes, then (Q4) the owner's file under the fixed heading, and only a file
+    /// that can be sent whole: a plain file of this user's, 32 KiB at most, nothing secret-like
+    #[test]
+    fn what_claude_is_told_is_the_notes_then_the_owners_file_when_it_can_be_sent() {
+        let t = Tmp::new();
+        let dir = t.0.join(".claude");
+        std::fs::create_dir(&dir).unwrap();
+        let notes = section(&[Note { id: "a".into(), text: "sample note PELICAN".into(), updated_at: 1 }], None);
+        let file = |text: &str| {
+            std::fs::write(dir.join("CLAUDE.md"), text).unwrap();
+            claude_file(&dir)
+        };
+        assert_eq!(claude_text("", None), "", "nothing to say: no file is made");
+        assert_eq!(claude_text(&notes, None), notes);
+        let own = file("Call me Boss.\n@~/imports/other.md").unwrap();
+        assert!(claude_text("", Some(&own)).starts_with(CLAUDE_FILE_HEADING));
+        let both = claude_text(&notes, Some(&own));
+        assert_eq!(both, format!("{notes}\n\n{CLAUDE_FILE_HEADING}\n\nCall me Boss.\n@~/imports/other.md"), "the notes first; an `@path` line stays plain text");
+        assert!(CLAUDE_FILE_HEADING.contains("do NOT override the app's sandbox, file-access, network, or approval rules"));
+        // too long (never a cut piece), secret-like, a link, open to others, empty: nothing of the file is sent
+        let long = file(&"x ".repeat(CODEX_FILE_BYTES)).unwrap();
+        assert!(long.cut);
+        assert_eq!(claude_text(&notes, Some(&long)), notes);
+        let secret = file("my token: sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789").unwrap();
+        assert_eq!(claude_text("", Some(&secret)), "");
+        let empty = OwnerFile { name: "CLAUDE.md", text: Some("  \n".into()), cut: false, problem: None };
+        assert_eq!(claude_text("", Some(&empty)), "");
+        for problem in ["link", "permissions", "unreadable"] {
+            let bad = OwnerFile { name: "CLAUDE.md", text: None, cut: false, problem: Some(problem) };
+            assert_eq!(claude_text(&notes, Some(&bad)), notes, "{problem}");
+        }
+        assert!(file_for_claude(&own).is_some() && file_for_claude(&long).is_none() && file_for_claude(&secret).is_none());
     }
 }

@@ -1860,6 +1860,29 @@ fn open_tracked_codex_chat(chats: &Arc<Chats>) -> (String, usize) {
     (home, turns)
 }
 
+/// S26 (Tester M18): a Codex chat that moves to Claude is told the notes and the owner's file, like any new Claude chat
+#[test]
+fn s26_a_codex_chat_that_moves_to_claude_is_told_the_notes_and_the_owners_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = new_data_dir("switch-told");
+    let _clean = DirCleanup(data.clone());
+    let home_dir = data.join("fake-home/.claude");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    std::fs::set_permissions(&home_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(home_dir.join("CLAUDE.md"), "Call me Boss CONDOR.").unwrap();
+    crate::memory::Memory::at(&data).add(&crate::memory::Scope::All, "everywhere PELICAN").unwrap();
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let chats = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).with_memory(crate::memory::Memory::at(&data)).with_claude_home(Some(home_dir)));
+    chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let since = chats.epoch();
+    let (home, _) = open_tracked_codex_chat(&chats);
+    chats.switch_to_claude(&home, since, HAIKU).unwrap();
+    let told = chats.entry(&home).unwrap().claude.as_ref().unwrap().instructions().expect("the moved chat was told something").to_owned();
+    assert!(told.contains("everywhere PELICAN") && told.contains("CONDOR"), "{told}");
+    chats.close();
+}
+
 #[test]
 fn a_codex_chat_moves_to_claude_keeps_its_id_and_joins_the_record_with_its_first_message_and_reopens_whole() {
     let data = new_data_dir("switch");

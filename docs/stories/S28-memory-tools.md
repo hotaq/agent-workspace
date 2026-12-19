@@ -140,7 +140,7 @@ Each chat starts with an index of its scopes only. A folder chat sees All chats 
 - Where a chat has the tools, the fenced block, `suggest::INSTRUCTION`, `split` and `Gate` are retired (one code path less, about 79 tokens less).
 - The **card and `suggestionId` stay**: they are now the way an **All chats** save (and every save of a chat with no folder) is confirmed (owner decisions 6 and 8).
 - If Codex dynamic tools fail the probe, Codex keeps the whole old path, unchanged.
-- **Migration of the store (no data loss).** Store schema v2 adds `by`, `engine`, `chat_id`, `created_at`, `source`. Existing notes become `by=owner`, `source=clean`, with no engine or chat. Today's code **refuses to touch files that are not exactly what it writes**, so an older build must not read a v2 file as corrupt and must not clobber it, and the new build must not overwrite v1 files. So v2 is written **beside** v1 (a new versioned folder) and the v1 files are left alone, **with one exception (L2):** a **delete** (including Undo) also removes the memory from the v1 file, rewritten exactly the way v1 writes it, so the old build still reads it. Otherwise a deleted memory would stay on disk and come back if the owner downgrades. Edits and new memories go to v2 only, so after a downgrade an edited memory shows its old text; the Memory page says so while v1 files exist. A later release removes the v1 files. Tests: a v1 store opens in the new code with every note intact (same text and id); a delete removes the id from both v2 and v1; v2 data opened by the old reader is refused without any write. The index line of an existing note is the first 80 chars of its text (there is no title).
+- **Migration of the store (no data loss) — changed in PR 1 to an overlay.** The owner's notes stay exactly where they are: `memory/` (v1 files, never rewritten by model code, `by` absent = written by the owner). Model memories live in a **separate folder** `memory-model/` (same layout, file `version: 2`, every note must carry provenance: `engine`, `chatId`, `createdAt`, `outside`). So there is no migration and no delete rule: an owner delete only touches v1, a model delete (Undo) only touches `memory-model/`, an older build ignores the new folder, and a v2 file read as a v1 store is refused without a write. Reads merge both stores; the model section of the prompt index is the lower-trust section. Tests: a v1 store is byte-identical after model saves; a model store refuses a note without provenance; the model store is never created by owner-only use. The index line of an existing note is the first 80 chars of its text (there is no title).
 - `CHAT_BYTES` (16 KiB) stops being a prompt cap and becomes the index budget (2 KiB). Whether to raise the 8 KiB scope cap is an open question (Q5).
 
 ## Security requirements (B unless marked L)
@@ -174,7 +174,7 @@ From `sec-s28.md` (1 to 8) and the addendum and review (9 to 20). Number 1 is ch
 15. **Ref:** a prefix that matches two ids gives `memory_not_found`.
 16. **Text-only gate:** `tools/list` = exactly the 3 memory tools with commands on and with commands off; an extra tool or an extra server in init → the chat refuses to start; a text-only chat sees the All scope only.
 17. **Codex `item/tool/call`:** refused when `threadId` is not a live chat, `turnId` is not the current turn, `callId` was already used, or `tool`/`namespace` is not on the allowlist; extra or too long arguments are refused by Rust.
-18. **Migration:** a v1 store opens with every note intact; a delete removes the id from both v2 and v1; the old reader refuses v2 data without a write.
+18. **Overlay:** the owner's v1 file is byte-identical after model saves; the model store refuses a note without provenance; the old reader refuses v2 data without a write.
 19. `memory_search` returns only this chat's scopes, only index-style lines (never full text), and treats the query as a literal string.
 20. (L) At most 10 tagged memories per scope.
 
@@ -182,7 +182,7 @@ From `sec-s28.md` (1 to 8) and the addendum and review (9 to 20). Number 1 is ch
 | PR | Content | Tests |
 |---|---|---|
 | 0 | This story (docs only) | Security PASS, CI |
-| 1 | **Rust store and tools:** store v2 beside v1 (with the delete rule), provenance and tag, index builder (bytes, 8-hex ref, `plain()`), the three tool handlers, limits, sticky taint with the chat record, the new `HEADER` and lower-trust section | 2, 3 (store part), 5, 6, 7, 9 to 15, 18 to 20; unit tests, no engine |
+| 1 | **Rust store and tools:** model store `memory-model/` beside the untouched v1 store (overlay, no migration), provenance and tag, index builder (bytes, 8-hex ref, `plain()`), the three tool handlers, limits, sticky taint with the chat record, the new `HEADER` and lower-trust section | 2, 3 (store part), 5, 6, 7, 9 to 15, 18 to 20; unit tests, no engine |
 | 2 | **Claude wiring:** `thoth` always on, both init gates (fail closed), allow records, taint in the decoder, the chat line event | 1, 4, 8, 16 against a fake model API on loopback (0 real calls) |
 | 3 | **Codex wiring:** `experimentalApi` in the text-only process, `dynamicTools` at `thread/start`, `item/tool/call` handler with its checks, resume behaviour | 17 and the same tests against a fake Responses API on loopback |
 | 4 | **UI (direction A):** Memory page ("memories", source column, "from file/web" filter, "Keep as mine", delete), inline steps ("Read N memories", "Saved memory “…” [Undo]"), the All-chats card, the rename | UX/UI mocks first (Q6); Tester on the real app |
@@ -204,7 +204,7 @@ Run on a fake HOME with sample memories, not the owner's data; the Mac lock is t
 - [ ] A save to All chats, and every save in a chat with no folder, shows a card (Accept not the default) and writes nothing until the owner accepts; a tainted chat shows no All card (a folder chat saves to the folder with the tag; a no-folder chat gets the fixed refusal).
 - [ ] After outside content, every save in that chat is tagged (also after compaction and resume); the tag shows in the chat line, on the Memory page and in the index; only an owner edit or "Keep as mine" clears it.
 - [ ] A new chat gets only the index (≤ 20 lines and ≤ 2 KiB); the old 16 KiB prompt cap is gone; the measured token count is lower than today's for the same data (numbers from the PR 1 perf run).
-- [ ] The required tests 1 to 20 pass; the old `HEADER` text is gone.
+- [ ] The required tests 1 to 20 pass; the old `HEADER` ("saved by the user") sits only over the owner's notes and never over a model memory.
 - [ ] Existing notes show on the Memory page as the owner's, with no loss; a delete also leaves no copy in the v1 files.
 - [ ] The screen says "memories"; the Notes vault is unchanged.
 - [ ] Claude's own auto memory and Codex's `memories` stay off.
@@ -216,7 +216,7 @@ Run on a fake HOME with sample memories, not the owner's data; the Mac lock is t
 - **The CLI control protocol is not a stable interface (S15).** Only CLI 2.1.309 and Codex 0.169.0 were looked at.
 - **Codex resume and `experimentalApi`** are not proven. The fallback is the old suggestion path for Codex.
 - **A snapshot index** can be out of date in a long chat; `memory_search` covers it.
-- **Two writers** (old and new builds) on one data folder; handled by v2 beside v1 and the delete rule.
+- **Two writers** (old and new builds) on one data folder; handled by the overlay: the old build never sees `memory-model/`.
 
 ## Out of scope
 - Model edit or delete of memories; a pinned memory; embeddings or any search beyond a literal match.

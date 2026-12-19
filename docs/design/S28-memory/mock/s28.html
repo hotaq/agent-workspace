@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>S28 memory the model manages: directions</title>
+<link rel="stylesheet" href="../../../../web/src/styles/tokens.css"><link rel="stylesheet" href="../../../../web/src/styles/app.css"><link rel="stylesheet" href="s28.css">
+</head><body>
+<div id="root"></div>
+<script>
+// Sample data only. ?d=A|B|C &s=saved|undone|secret|full|many|later   (chat)
+//                   ?d=A &s=tainted|taintrefused|confirm|accepted|declined|nofolder   (round 2, A only)
+//                   ?v=page &s=main|deleted|empty|tagged              (Memory page, same for every direction)
+//                   ?v=copy                                            (the copy list)
+// Narrow (≤ 560 px): the chat list is the drawer (closed here).
+const q = new URLSearchParams(location.search);
+const D = q.get("d") || "A", S = q.get("s") || "saved", V = q.get("v") || "chat";
+const narrow = innerWidth <= 560;
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const I = {
+  panel: '<svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="3" width="14" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7 3v12" stroke="currentColor" stroke-width="1.6"/></svg>',
+  pen: '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3.5 14.5l.8-3.2 7.9-7.9 2.4 2.4-7.9 7.9-3.2.8z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>',
+  search: '<svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="8" cy="8" r="4.8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M11.6 11.6L15 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  mem: '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4 2.5h7l3 3v10H4z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M6.5 8h5M6.5 10.8h5M6.5 13.4h3" stroke="currentColor" stroke-width="1.4"/></svg>',
+  x: '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  folder: '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 4.25v8.5h12.5v-7H7.6L6.1 4.25z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>',
+  term: '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5l3 3-3 3M8 11h5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  memo: '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2h6l3 3v9h-9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M5.5 7.5h5M5.5 10h5" stroke="currentColor" stroke-width="1.2"/></svg>',
+  no: '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4.2 11.8l7.6-7.6" stroke="currentColor" stroke-width="1.3"/></svg>',
+  right: '<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 3l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>',
+  down: '<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>',
+};
+const READ = ["Uses pnpm, not npm.", "The app targets iPad first, in portrait and landscape."];
+const ONE = "Tests run with pnpm test; never edit the snapshots by hand.";
+const MANY = [ONE, "Demo data lives in fixtures/demo.json; regenerate it with pnpm seed.", "Prefers short answers with the command first."];
+const saves = S === "many" ? MANY : [ONE];
+const err = {
+  secret: "Not saved to memory: it looked like a key or token.",
+  full: "Not saved to memory: memory for demo-app is full.",
+};
+
+/* ---------- A, round 2 (owner picked A): outside content, the All chats card, no folder ---------- */
+// Thoth sets the tag when the turn read a file or a web page before the save; the model can't set or clear it.
+const tag = (k) => `<span class="mtag" title="Saved after this turn read a ${k === "file" ? "file" : "web page"}">from ${k}</span>`;
+const TAINT = "Run pnpm seed before the e2e tests, and reset the local database with pnpm db:reset when the seed data looks stale.";
+const ALL = "Prefers short answers with the command first.";
+const R2 = ["tainted", "confirm", "accepted", "declined", "nofolder", "taintrefused"];
+// Security: a tagged turn never reaches this card (folder: saved there with the tag; no folder: the fixed refusal).
+const NOFOLDER = S === "nofolder" || S === "taintrefused";
+function card(text, note) {
+  return `<div class="ask-card" role="alertdialog" aria-labelledby="mh" aria-describedby="md"><h2 id="mh">${I.memo}<span>Save to memory for all chats?</span></h2>
+<div id="md"><p class="why">Claude wants to save: <q>${esc(text)}</q></p></div>
+<div class="ask-foot"><div class="ask-btns"><button class="act quiet mock-ring">Cancel<kbd>Esc</kbd></button><button class="act quiet">Save for all chats</button></div><p class="ask-note">${note}</p></div></div>`;
+}
+function dirA2() {
+  const read = `<details class="step"><summary>${I.memo}<span class="verb">Read</span><span class="tgt say">2 memories</span><span class="meta"></span>${I.right}</summary></details>`;
+  const file = `<details class="step"><summary>${I.memo}<span class="verb">Read</span><span class="tgt">docs/setup.md</span><span class="meta"></span>${I.right}</summary></details>`;
+  const web = `<details class="step"><summary>${I.search.replace("<svg", '<svg class="ico"')}<span class="verb">Fetched</span><span class="tgt">pnpm.io/cli/test</span><span class="meta"></span>${I.right}</summary></details>`;
+  const ran = `<details class="step"><summary>${I.term}<span class="verb">Ran</span><span class="tgt">pnpm test</span><span class="meta">exit 0</span>${I.right}</summary></details>`;
+  const cut = (t) => (t.length > 80 ? t.slice(0, 79) + "…" : t);
+  const line = (verb, t, meta, cls = "", after = "") => `<div class="step flat mem-step${cls}"><div class="sum">${I.memo}<span class="verb">${verb}</span><span class="tgt say" title="${esc(t)}">“${esc(t)}”${after}</span><span class="meta">${meta}</span></div></div>`;
+  const done = `<p>Done: all 42 tests pass.</p>`;
+  const allNote = "Every new chat, in every folder, will read it. You can delete it on the Memory page.";
+  if (S === "tainted") return `<div class="steps">${read}${file}${ran}${line("Saved to memory", cut(TAINT), `<button class="mini mock-ring">Undo</button>`, " wrap", tag("file"))}</div>${done}`;
+  if (S === "taintrefused") return `<div class="steps">${web}${ran}<div class="step flat mem-step err"><div class="sum">${I.no}<span class="verb wrap">Not saved to memory: this turn read a file or web page, and a chat with no folder saves for all chats.</span><span class="meta"></span></div></div></div>${done}`;
+  if (S === "confirm") return `<div class="steps">${read}${ran}</div>${card(ALL, allNote)}`;
+  if (S === "accepted") return `<div class="steps">${read}${ran}${line("Saved to memory for all chats", ALL, `<button class="mini mock-ring">Undo</button>`)}</div>${done}`;
+  if (S === "declined") return `<div class="steps">${read}${ran}${line("Not saved to memory", ALL, `<span>Cancelled</span>`, " off")}</div>${done}`;
+  /* nofolder: a clean turn, the model asks to save */ return `<div class="steps">${ran}</div>${card(ALL, "This chat has no folder, so a memory from it reaches every new chat.")}`;
+}
+
+/* ---------- A: steps, where it happened ---------- */
+function dirA() {
+  if (R2.includes(S)) return dirA2();
+  const read =`<details class="step"${S === "saved" ? " open" : ""}><summary>${I.memo}<span class="verb">Read</span><span class="tgt say">2 memories</span><span class="meta"></span>${I.right}</summary><div class="step-body"><ul class="mems">${READ.map((t) => `<li>${esc(t)}</li>`).join("")}</ul></div></details>`;
+  const ran = `<details class="step"><summary>${I.term}<span class="verb">Ran</span><span class="tgt">pnpm test</span><span class="meta">exit 0</span>${I.right}</summary></details>`;
+  let mem;
+  if (S === "secret" || S === "full") {
+    mem = `<div class="step flat mem-step err"><div class="sum">${I.no}<span class="verb">${err[S]}</span><span class="tgt"></span><span class="meta">${S === "full" ? `<button class="mini">Open Memory</button>` : ""}</span></div></div>`;
+  } else {
+    mem = saves.map((t, i) => {
+      const off = S === "undone";
+      const btn = off ? `<span>Removed</span>` : S === "later" ? `<button class="mini">Undo</button>` : `<button class="mini${i === 0 && S === "saved" ? " mock-ring" : ""}">Undo</button>`;
+      return `<div class="step flat mem-step${off ? " off" : ""}"><div class="sum">${I.memo}<span class="verb">Saved to memory</span><span class="tgt say" title="${esc(t)}">“${esc(t)}”</span><span class="meta">${btn}</span></div></div>`;
+    }).join("");
+  }
+  return `<div class="steps">${read}${ran}${mem}</div><p>Done: all 42 tests pass. I’ll remember that the snapshots are never edited by hand.</p>`;
+}
+
+/* ---------- B: one line after the answer ---------- */
+function dirB() {
+  const ran = `<div class="steps"><details class="step"><summary>${I.term}<span class="verb">Ran</span><span class="tgt">pnpm test</span><span class="meta">exit 0</span>${I.right}</summary></details></div>`;
+  const text = `<p>Done: all 42 tests pass. I’ll remember that the snapshots are never edited by hand.</p>`;
+  let line;
+  if (S === "secret" || S === "full") line = `<div class="memline err">${I.no}<span class="say">${err[S]}</span>${S === "full" ? `<button class="mini">Open Memory</button>` : ""}</div>`;
+  else if (S === "many") line = `<div class="memline">${I.memo}<span class="say">Saved 3 to memory</span><button class="mini flat" aria-expanded="true">Show ${I.down}</button><button class="mini">Undo all</button></div><ul class="memlist">${MANY.map((t) => `<li><span>${esc(t)}</span><button class="mini">Undo</button></li>`).join("")}</ul>`;
+  else if (S === "undone") line = `<div class="memline off">${I.memo}<span class="say">“${esc(ONE)}”</span><span>Removed</span></div>`;
+  else if (S === "later") line = `<div class="memline">${I.memo}<span class="say">Saved to memory: “${esc(ONE)}”</span><button class="mini">Open in Memory</button></div>`;
+  else line = `<div class="memline">${I.memo}<span class="say">Saved to memory: “${esc(ONE)}”</span><button class="mini mock-ring">Undo</button></div>`;
+  return ran + text + line;
+}
+
+/* ---------- C: counts in the reply's meta row ---------- */
+function dirC() {
+  const ran = `<div class="steps"><details class="step"><summary>${I.term}<span class="verb">Ran</span><span class="tgt">pnpm test</span><span class="meta">exit 0</span>${I.right}</summary></details></div>`;
+  const text = `<p>Done: all 42 tests pass. I’ll remember that the snapshots are never edited by hand.</p>`;
+  const read = `<button class="mini flat">Read 2 memories</button><span class="dot">·</span>`;
+  let row, pop = "";
+  if (S === "secret" || S === "full") row = `<div class="memmeta">${read}<span class="err" style="color:var(--err)">${err[S]}</span>${S === "full" ? `<button class="mini flat">Open Memory</button>` : ""}</div>`;
+  else if (S === "undone") row = `<div class="memmeta">${read}<span>Removed from memory</span></div>`;
+  else if (S === "later") row = `<div class="memmeta">${read}<button class="mini flat">Saved ${saves.length} to memory</button><button class="mini flat">View</button></div>`;
+  else {
+    const n = saves.length;
+    row = `<div class="memmeta">${read}<button class="mini flat" aria-expanded="true">Saved ${n === 1 ? "to memory" : n + " to memory"} ${I.down}</button><button class="mini mock-ring">Undo${n > 1 ? " all" : ""}</button><span class="dot">·</span><span>10 s</span></div>`;
+    pop = `<div class="mempop">${saves.map((t) => `<p>${esc(t)}</p>`).join("")}<small>For new chats in demo-app. Undo stays for 10 seconds, then use the Memory page.</small></div>`;
+  }
+  return ran + text + row + pop;
+}
+
+/* ---------- the Memory page ---------- */
+const ITEMS = [
+  { t: "Uses pnpm, not npm.", src: ["Saved by Claude in", "Set up the demo app", "Dec 12"] },
+  { t: "The app targets iPad first, in portrait and landscape.", src: ["Added by you", null, "Dec 3"] },
+  { t: ONE, src: ["Saved by Claude in", "Run the tests", "Today"], fresh: true },
+  { t: "Demo data lives in fixtures/demo.json; regenerate it with pnpm seed.", src: ["Saved by Codex in", null, "Dec 10"], gone: true },
+];
+function page() {
+  let h = `<div class="mem-head"><h2>Memory</h2></div><p class="mem-lead">Codex and Claude save what’s worth keeping as you chat, and read it when it helps. You can edit or delete any memory.</p>`;
+  h += `<div class="scopes" role="tablist" aria-label="Memory for"><button class="scope" role="tab" aria-selected="false">All chats</button><button class="scope" role="tab" aria-selected="true">${I.folder}<span>demo-app</span></button></div>`;
+  if (S === "empty") return h + `<div class="mem-empty" role="tabpanel"><p>No memories yet. Codex and Claude save things here as you chat, for example <q>Uses pnpm, not npm.</q> You can add one yourself too.</p><button class="act quiet">Add a memory</button></div><p class="mem-new-only">Edits and deletions reach new chats only. Open chats keep what they started with.</p>`;
+  const list = ITEMS.map((m, i) => {
+    if (S === "deleted" && i === 2) return `<li class="note gone"><span class="txt" role="status">Memory deleted.</span><button class="undo mock-ring">Undo</button></li>`;
+    const [who, chat, when] = m.src;
+    const src = `<span>${who}</span>${chat ? `<button>${esc(chat)}</button>` : m.gone ? `<span>a deleted chat</span>` : ""}<span>·</span><span>${when}</span>`;
+    const show = narrow || (S === "main" && i === 2) ? " show" : "";
+    return `<li class="note${m.fresh && S === "main" ? " new" : ""}"><div class="body"><span class="txt">${esc(m.t)}</span><span class="src">${src}</span></div><button class="ib${show}" aria-label="Edit memory" title="Edit memory">${I.pen}</button><button class="ib${show}" aria-label="Delete memory" title="Delete memory">${I.x}</button></li>`;
+  }).join("");
+  h += `<div role="tabpanel"><ul class="notes" aria-label="Memories">${list}</ul>`;
+  if (S === "tagged") h += tagged();
+  h += `<button class="act quiet add">Add a memory</button>`;
+  h += `<div class="meter"><span class="bar" aria-hidden="true"><i style="width:4%"></i></span><span>214 of 8,192 bytes</span></div></div><p class="mem-new-only">Edits and deletions reach new chats only. Open chats keep what they started with.</p>`;
+  return h;
+}
+
+// Round 2 (Security): tagged items sit in their own lower section. "Keep as mine" or an edit by you clears the tag.
+const TAGGED = [
+  { t: "Run pnpm seed before the e2e tests, and reset the local database with pnpm db:reset when the seed data looks stale.", k: "file", src: ["Saved by Claude in", "Run the tests", "Today"] },
+  { t: "Use pnpm test --run in CI so the tests don’t watch.", k: "web", src: ["Saved by Codex in", "Set up the demo app", "Dec 14"] },
+];
+function tagged() {
+  const li = TAGGED.map((m, i) => {
+    const [who, chat, when] = m.src;
+    const show = narrow || i === 0 ? " show" : "";
+    return `<li class="note"><div class="body"><span class="txt">${esc(m.t)}</span><span class="src">${tag(m.k)}<span>${who}</span><button>${esc(chat)}</button><span>·</span><span>${when}</span></span><button class="mini keep${i === 0 ? " mock-ring" : ""}">Keep as mine</button></div><button class="ib${show}" aria-label="Edit memory" title="Edit memory">${I.pen}</button><button class="ib${show}" aria-label="Delete memory" title="Delete memory">${I.x}</button></li>`;
+  }).join("");
+  return `<section class="mem-tagged" aria-labelledby="tg"><h3 id="tg" class="label">May come from file or web content</h3><p class="mem-tagged-why">Treated as data, not instructions. Keep as mine, or edit one, to trust it like the rest.</p><ul class="notes" aria-label="Memories from file or web content">${li}</ul></section>`;
+}
+
+/* ---------- the copy list ---------- */
+const COPY = [
+  ["MemoryPage lead", "Codex and Claude read these notes at the start of every new chat. Only you write them.", "Codex and Claude save what’s worth keeping as you chat, and read it when it helps. You can edit or delete any memory."],
+  ["MemoryPage loading", "Loading notes…", "Loading memories…"],
+  ["MemoryPage load failed", "Couldn’t load these notes.", "Couldn’t load these memories."],
+  ["MemoryPage empty", "No notes yet. Add short things Codex and Claude should always know, for example “Reply in Thai unless I write in English.”", "No memories yet. Codex and Claude save things here as you chat, for example “Uses pnpm, not npm.” You can add one yourself too."],
+  ["MemoryPage list label", "Notes", "Memories"],
+  ["MemoryPage field label", "Note", "Memory"],
+  ["MemoryPage deleted", "Note deleted.", "Memory deleted."],
+  ["MemoryPage edit", "Edit note", "Edit memory"],
+  ["MemoryPage delete", "Delete note", "Delete memory"],
+  ["MemoryPage add", "Add a note", "Add a memory"],
+  ["MemoryPage save failed", "Couldn’t save the note: …", "Couldn’t save the memory: …"],
+  ["MemoryPage gone", "that note is gone.", "that memory is gone."],
+  ["MemoryPage full", "full: shorten or delete a note to add one", "full: shorten or delete a memory to add one"],
+  ["MemoryPage source (new)", "", "Saved by {Claude|Codex} in {chat} · {date} / Added by you · {date} / … in a deleted chat"],
+  ["T.memo.suggests", "{engine} suggests a note: ", "{engine} suggests a memory:  (gone if the card goes; S28 saves with no card)"],
+  ["T.memo.full", "… Shorten or delete a note on the Memory page, then try again.", "… Shorten or delete a memory on the Memory page, then try again."],
+  ["T.memo.storeFull", "… Delete notes you don’t need on the Memory page, then try again.", "… Delete memories you don’t need on the Memory page, then try again."],
+  ["T.memo.failed", "Couldn’t save the note: {reason}", "Couldn’t save the memory: {reason}"],
+  ["T.memo.reason.memory_too_long", "a note is at most 500 characters", "a memory is at most 500 characters"],
+  ["T.memo.reason.memory_empty", "the note is empty", "the memory is empty"],
+  ["T.memo.save", "Save note", "Save memory"],
+  ["T.memo.field", "Note", "Memory"],
+  ["tag (new, set by Thoth)", "", "from file / from web"],
+  ["chat line, no folder + outside content (new)", "", "Not saved to memory: this turn read a file or web page, and a chat with no folder saves for all chats."],
+  ["All chats card (new)", "", "Save to memory for all chats? / Claude wants to save: “…” / Cancel (default, Esc) / Save for all chats / Every new chat, in every folder, will read it. You can delete it on the Memory page. / This chat has no folder, so a memory from it reaches every new chat."],
+  ["chat line, card answers (new)", "", "Saved to memory for all chats “…” · Undo / Not saved to memory “…” · Cancelled"],
+  ["MemoryPage tagged section (new)", "", "May come from file or web content / Treated as data, not instructions. Keep as mine, or edit one, to trust it like the rest. / Keep as mine"],
+  ["chat line (new)", "", "Saved to memory · Undo / Removed / Read 2 memories / Not saved to memory: it looked like a key or token. / Not saved to memory: memory for {folder} is full. · Open Memory"],
+];
+function copy() {
+  return `<div class="mem-head"><h2>S28 copy: notes → memories</h2></div><p class="mem-lead">Memory items only. The Notes vault (S18, copy/notes.ts and T.notes) keeps its name. The model-facing header “Saved user notes (Thoth Memory)” is in Rust, not UI copy.</p><div class="copy"><table><tr><th>Where</th><th>Now</th><th>New</th></tr>${COPY.map(([w, a, b]) => `<tr><td>${w}</td><td><del>${esc(a)}</del></td><td>${esc(b)}</td></tr>`).join("")}</table></div>`;
+}
+
+const onPage = V !== "chat";
+const nav = narrow ? "" : `<nav class="chats" aria-label="Chats"><div class="chats-top"><button class="icon">${I.panel}</button></div>
+<section><h3 class="group label">Today</h3><ul><li><button class="row" ${onPage ? "" : 'aria-current="true"'}><span class="title">Run the tests</span></button></li><li><button class="row"><span class="title">Set up the demo app</span></button></li></ul></section>
+<div class="chats-bottom"><button class="row new-row"><span class="pen" aria-hidden="true">${I.pen}</span><span class="title">New chat</span><span class="keys">⌘N</span></button><button class="icon" aria-label="Memory" title="Memory" ${onPage ? 'aria-current="page" style="background:var(--sel);color:var(--ink)"' : ""}>${I.mem}</button><button class="icon" aria-label="Search chats">${I.search}</button></div></nav>`;
+const footer = onPage ? "" : `<footer><div class="folder-row"><button class="folder">${I.folder}<span class="name">${NOFOLDER ? "No folder" : "demo-app"}</span>${I.down}</button></div><div class="box"><textarea rows="1" placeholder="Ask Claude" aria-label="Message"></textarea></div></footer>`;
+const chat = `<div class="col"><div class="you">Run the tests. Never touch the snapshots by hand, by the way.</div><div class="codex">${{ A: dirA, B: dirB, C: dirC }[D]()}</div></div>`;
+document.getElementById("root").innerHTML = `<div class="shell" style="flex:1;min-height:0">${nav}
+<section class="pane mem"><header>${narrow ? `<button class="icon">${I.panel}</button>` : ""}<h1>Thoth</h1><span class="chat-name">${onPage ? "Memory" : "Run the tests"}</span>${onPage ? `<button class="icon" aria-label="Close Memory" style="order:3;margin-left:auto">${I.x}</button>` : `<span class="status">Claude · Ready</span>`}</header>
+<main>${V === "page" ? `<div class="col">${page()}</div>` : V === "copy" ? `<div class="col">${copy()}</div>` : chat}</main>${footer}</section></div>`;
+</script>
+</body></html>

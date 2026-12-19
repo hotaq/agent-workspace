@@ -769,7 +769,18 @@ pub fn codex_home() -> Option<PathBuf> {
 
 /// The owner's `~/.claude`, from the account database (not `$HOME`, which a process may have set); read-only here
 pub fn claude_home() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = dev_claude_home(std::env::var_os("THOTH_DEV_CLAUDE_HOME")) {
+        return Some(dir);
+    }
     crate::workspace::folder::account_home(crate::codex::user_id()).map(|h| h.join(".claude"))
+}
+
+/// Debug builds only (the code is not in a release build): `THOTH_DEV_CLAUDE_HOME` names a sample folder to read instead of
+/// the owner's `~/.claude`, so screenshots and checks never open the owner's real file. Only an absolute path counts.
+#[cfg(debug_assertions)]
+fn dev_claude_home(var: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    var.map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
 // ---- Tauri commands (the Memory page, S11 PR 2) ----
@@ -1476,6 +1487,15 @@ Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answ
         assert_eq!(codex_file(&codex_link).unwrap().problem, Some("link"));
     }
     /// S26 PR 3: a file with only blanks is reported (so the screen says "empty"), never taken over one with text
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_debug_only_claude_home_names_a_sample_folder_and_only_when_absolute() {
+        assert_eq!(dev_claude_home(Some("/tmp/sample-claude".into())), Some(PathBuf::from("/tmp/sample-claude")));
+        assert_eq!(dev_claude_home(Some("relative/dir".into())), None);
+        assert_eq!(dev_claude_home(Some("".into())), None);
+        assert_eq!(dev_claude_home(None), None);
+    }
+
     #[test]
     fn a_blank_owner_file_is_reported_empty_and_the_views_name_every_state() {
         let t = Tmp::new();

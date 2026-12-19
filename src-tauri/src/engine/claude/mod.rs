@@ -140,6 +140,31 @@ impl Drop for Permit {
     }
 }
 
+/// S28: what a chat's memory tools are made of: the owner's store and the model's, and how a chat that has held outside content is
+/// written to its record (by the Claude session id; false when it could not be)
+#[derive(Clone)]
+pub(crate) struct MemoryLink {
+    pub owner: Arc<crate::memory::Memory>,
+    pub model: Arc<crate::memory::Memory>,
+    pub keep: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+}
+
+impl MemoryLink {
+    /// The memory tools of one chat. `tainted`: what its record says (a new chat has none: its own index decides)
+    fn chat(&self, id: &str, folder: Option<&Path>, tainted: Option<bool>) -> Arc<crate::memory::tools::Chat> {
+        let (keep, session) = (Arc::clone(&self.keep), id.to_owned());
+        Arc::new(crate::memory::tools::Chat::new(
+            Arc::clone(&self.owner),
+            Arc::clone(&self.model),
+            folder.map(Path::to_owned),
+            "claude",
+            id,
+            tainted,
+            Box::new(move || keep(&session)),
+        ))
+    }
+}
+
 /// Manages Claude sessions for one account with a shared 3-process cap and LRU idle eviction.
 pub(crate) struct ClaudeEngine {
     data: PathBuf,
@@ -147,6 +172,8 @@ pub(crate) struct ClaudeEngine {
     default_model: String,
     closed: AtomicBool,
     pool: Arc<Pool>,
+    /// S28: set when the app has both memory stores; then every chat of this engine has the three memory tools
+    memory: Mutex<Option<MemoryLink>>,
 }
 
 impl ClaudeEngine {
@@ -157,7 +184,17 @@ impl ClaudeEngine {
             default_model,
             closed: AtomicBool::new(false),
             pool: Pool::new(IDLE),
+            memory: Mutex::new(None),
         }
+    }
+
+    /// S28: gives the chats started from now on the three memory tools
+    pub(crate) fn set_memory(&self, link: MemoryLink) {
+        *self.memory.lock().unwrap() = Some(link);
+    }
+
+    fn memory_chat(&self, id: &str, folder: Option<&Path>, tainted: Option<bool>) -> Option<Arc<crate::memory::tools::Chat>> {
+        self.memory.lock().unwrap().as_ref().map(|link| link.chat(id, folder, tainted))
     }
 
     #[cfg(test)]
@@ -173,6 +210,7 @@ impl ClaudeEngine {
             default_model: protocol::MODELS[2].into(),
             closed: AtomicBool::new(false),
             pool: Pool::with_spawner(idle, spawner),
+            memory: Mutex::new(None),
         }
     }
 
@@ -189,6 +227,7 @@ impl ClaudeEngine {
             return Err(CodexError::Closed);
         }
         let id = new_id()?;
+        let memory = self.memory_chat(&id, None, None);
         let session = ClaudeSession::create(
             self.data.clone(),
             self.account.clone(),
@@ -200,6 +239,7 @@ impl ClaudeEngine {
             false,
             None,
             instructions,
+            memory,
         );
         self.pool.register(&session);
         session.spawn_now(false)?;
@@ -223,10 +263,12 @@ impl ClaudeEngine {
         if !self.alive() {
             return Err(CodexError::Closed);
         }
+        let id = new_id()?;
+        let memory = self.memory_chat(&id, Some(folder), None);
         let session = ClaudeSession::create(
             self.data.clone(),
             self.account.clone(),
-            new_id()?,
+            id,
             model.to_owned(),
             effort.map(str::to_owned),
             turns,
@@ -234,6 +276,7 @@ impl ClaudeEngine {
             false,
             Some(folder.to_owned()),
             instructions,
+            memory,
         );
         self.pool.register(&session);
         session.spawn_now(false)?;
@@ -247,7 +290,8 @@ impl ClaudeEngine {
     /// Creates a handle for an already-saved Claude chat WITHOUT starting a process.
     /// The process starts with `--resume <id>` on its first send.
     /// A saved folder chat has `folder` (its real folder, checked by the caller). `instructions`: the notes as they are now;
-    /// the CLI keeps what the chat was told at its start (S26 probe P2), so these only reach a chat after `/compact`
+    /// the CLI keeps what the chat was told at its start (S26 probe P2), so these only reach a chat after `/compact`.
+    /// `tainted` (S28): what the chat's record says about outside content; a record that says nothing is tainted
     pub(crate) fn open_lazy_session(
         &self,
         id: &str,
@@ -255,6 +299,7 @@ impl ClaudeEngine {
         folder: Option<&Path>,
         turns: Arc<Turns>,
         instructions: Option<String>,
+        tainted: bool,
     ) -> Result<Arc<ClaudeSession>, CodexError> {
         if !self.alive() {
             return Err(CodexError::Closed);
@@ -262,6 +307,7 @@ impl ClaudeEngine {
         if !crate::codex::valid_id(id) {
             return Err(CodexError::BadId);
         }
+        let memory = self.memory_chat(id, folder, Some(tainted));
         let session = ClaudeSession::create(
             self.data.clone(),
             self.account.clone(),
@@ -273,6 +319,7 @@ impl ClaudeEngine {
             true,
             folder.map(Path::to_owned),
             instructions,
+            memory,
         );
         self.pool.register(&session);
         Ok(session)
@@ -355,6 +402,8 @@ pub(crate) struct ClaudeSession {
     /// (the first one and one after the process was put to sleep). A chat opened from the saved list gets the notes as
     /// they are when it is opened; the CLI keeps the first text it was given on a resume, so this matters again after `/compact`
     instructions: Option<String>,
+    /// S28: the chat's memory tools (the three tools of `thoth`, run in Rust); none when the app has no model store
+    memory: Option<Arc<crate::memory::tools::Chat>>,
     /// S21: this chat can run shell commands (the server `thoth`). Off for every chat until a later PR turns it on; it is
     /// read when the process starts, so a change applies to the next process
     commands: AtomicBool,
@@ -385,6 +434,7 @@ impl ClaudeSession {
         saved: bool,
         folder: Option<PathBuf>,
         instructions: Option<String>,
+        memory: Option<Arc<crate::memory::tools::Chat>>,
     ) -> Arc<Self> {
         #[cfg(test)]
         let commands_on = COMMANDS_BY_DEFAULT || pool.test_commands.load(Ordering::SeqCst);
@@ -400,6 +450,7 @@ impl ClaudeSession {
             pool,
             folder,
             instructions,
+            memory,
             commands: AtomicBool::new(commands_on),
             running: Arc::default(),
             #[cfg(test)]
@@ -443,6 +494,11 @@ impl ClaudeSession {
     #[cfg(test)]
     pub(crate) fn instructions(&self) -> Option<&str> {
         self.instructions.as_deref()
+    }
+
+    /// S28: the chat's memory tools; none when it has none
+    pub(crate) fn memory(&self) -> Option<&Arc<crate::memory::tools::Chat>> {
+        self.memory.as_ref()
     }
 
     /// The real folder of a folder chat
@@ -544,6 +600,13 @@ impl ClaudeSession {
         Arc::new(crate::runtime::Judge::new(folder.to_path_buf(), deny, free_edits))
     }
 
+    fn with_memory(&self, transport: process::Transport) -> process::Transport {
+        match &self.memory {
+            Some(chat) => transport.with_memory(Arc::clone(chat)),
+            None => transport,
+        }
+    }
+
     fn spawn_transport(
         &self,
         resume: bool,
@@ -572,13 +635,13 @@ impl ClaudeSession {
                 )?,
             }
             .started_with(effort);
-            return Ok((transport, None));
+            return Ok((self.with_memory(transport), None));
         }
         #[cfg(target_os = "macos")]
         {
             let started = match &self.folder {
                 Some(folder) => crate::runtime::spawn_folder(&self.data, &self.account, &self.model, &self.id, resume, folder, effort.as_deref(), self.instructions.as_deref()),
-                None => crate::runtime::spawn_text(&self.data, &self.account, &self.model, &self.id, resume, effort.as_deref(), self.instructions.as_deref()),
+                None => crate::runtime::spawn_text(&self.data, &self.account, &self.model, &self.id, resume, effort.as_deref(), self.instructions.as_deref(), self.memory.is_some()),
             };
             let mut runtime = started.map_err(|_| CodexError::Unsafe("Claude sandbox could not start"))?;
             let cwd = runtime
@@ -607,7 +670,7 @@ impl ClaudeSession {
                 )?,
             }
             .started_with(effort);
-            Ok((transport, Some(runtime)))
+            Ok((self.with_memory(transport), Some(runtime)))
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -1257,7 +1320,7 @@ mod tests {
         let model = "claude-haiku-5-5";
         let account = "default";
         let spawn = |id: &str, resume: bool| -> (process::Transport, crate::runtime::TextProcess) {
-            let mut rt = crate::runtime::spawn_text(&data, account, model, id, resume, None, None)
+            let mut rt = crate::runtime::spawn_text(&data, account, model, id, resume, None, None, false)
                 .unwrap_or_else(|e| panic!("spawn_text(resume={resume}): {e}"));
             let cwd = rt.cwd().unwrap();
             let child = rt.take_child().unwrap();
@@ -1394,7 +1457,7 @@ mod tests {
             std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         }
         let pool = Pool::with_spawner(idle, fake_spawner(mode));
-        let session = ClaudeSession::create(data.0.clone(), "test".into(), id, "model-a".into(), None, Arc::default(), Arc::clone(&pool), false, None, None);
+        let session = ClaudeSession::create(data.0.clone(), "test".into(), id, "model-a".into(), None, Arc::default(), Arc::clone(&pool), false, None, None, None);
         pool.register(&session);
         session.spawn_now(false).unwrap();
         (session, data)
@@ -1412,6 +1475,7 @@ mod tests {
             Arc::default(),
             Arc::clone(&pool),
             false,
+            None,
             None,
             None,
         );
@@ -1669,7 +1733,7 @@ mod tests {
         let folder = std::env::temp_dir();
         let folder_chat = engine.new_folder_session("model-a", None, &folder, Arc::default(), Some(text.to_owned())).unwrap();
         let plain = engine.new_session("model-a", None, Arc::default(), None).unwrap();
-        let saved = engine.open_lazy_session("01234567-89ab-cdef-0123-456789abcdef", "model-a", None, Arc::default(), Some(text.to_owned())).unwrap();
+        let saved = engine.open_lazy_session("01234567-89ab-cdef-0123-456789abcdef", "model-a", None, Arc::default(), Some(text.to_owned()), false).unwrap();
         assert_eq!(text_chat.instructions.as_deref(), Some(text));
         assert_eq!(folder_chat.instructions.as_deref(), Some(text));
         assert_eq!(saved.instructions.as_deref(), Some(text));
@@ -2148,7 +2212,7 @@ mod tests {
     }
 
     fn commands_session(engine: &ClaudeEngine, folder: &Path, on: bool) -> Arc<ClaudeSession> {
-        let session = engine.open_lazy_session(COMMANDS_CHAT, "claude-haiku-5-5", Some(folder), Arc::default(), None).unwrap();
+        let session = engine.open_lazy_session(COMMANDS_CHAT, "claude-haiku-5-5", Some(folder), Arc::default(), None, false).unwrap();
         if on {
             session.set_commands(true);
         }
@@ -3109,5 +3173,223 @@ mod tests {
         assert!(rows.iter().all(|r| r.item != "tu-1"), "the server was not called: no row {rows:?}");
         commands_done(&engine, &session, &folder);
     }
-}
 
+    // ---- S28 PR 2: the three memory tools of `thoth`, against the fake CLI (0 real calls) ----
+
+    const MEMORY_TOOLS: &str = r#"["mcp__thoth__memory_read","mcp__thoth__memory_search","mcp__thoth__memory_save"]"#;
+    const FOLDER_AND_MEMORY: &str = r#"["Read","Edit","Write","Glob","Grep","mcp__thoth__memory_read","mcp__thoth__memory_search","mcp__thoth__memory_save"]"#;
+    const FOLDER_MEMORY_AND_RUN: &str = r#"["Read","Edit","Write","Glob","Grep","mcp__thoth__run_command","mcp__thoth__memory_read","mcp__thoth__memory_search","mcp__thoth__memory_save"]"#;
+
+    struct MemoryRig {
+        owner: Arc<crate::memory::Memory>,
+        model: Arc<crate::memory::Memory>,
+        marks: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    /// The two stores in a private folder of the test's, given to the engine; `marks` counts how often a chat was written down as tainted
+    fn with_memory(engine: &ClaudeEngine, base: &Path) -> MemoryRig {
+        use std::os::unix::fs::DirBuilderExt;
+        let app = base.join("app");
+        std::fs::DirBuilder::new().mode(0o700).create(&app).unwrap();
+        let (owner, model) = (Arc::new(crate::memory::Memory::at(&app)), Arc::new(crate::memory::Memory::model_at(&app)));
+        let marks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&marks);
+        engine.set_memory(MemoryLink {
+            owner: Arc::clone(&owner),
+            model: Arc::clone(&model),
+            keep: Arc::new(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                true
+            }),
+        });
+        MemoryRig { owner, model, marks }
+    }
+
+    fn mem_ask(tool: &str, arguments: Value, use_id: &str) -> Value {
+        json!(["ask", format!("mcp__thoth__{tool}"), arguments, use_id])
+    }
+
+    fn mem_call(call_id: u64, tool: &str, arguments: Value, use_id: &str) -> Value {
+        json!(["mcp", rpc(call_id, "tools/call", json!({"name": tool, "arguments": arguments})), {"tool_use_id": use_id}, null])
+    }
+
+    fn handshake() -> Value {
+        json!([
+            ["mcp", rpc(0, "initialize", json!({"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "claude-code"}})), {}, null],
+            ["mcp", {"jsonrpc": "2.0", "method": "notifications/initialized"}, {}, null],
+            ["mcp", rpc(1, "tools/list", json!({})), {}, null],
+        ])
+    }
+
+    fn tool_names(answer: &Value) -> Vec<String> {
+        mcp_reply(answer)["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect()
+    }
+
+    fn collect_rows(session: &Arc<ClaudeSession>, text: &str) -> (Result<Vec<String>, CodexError>, Vec<crate::workspace::Activity>, usize) {
+        let (mut rows, mut cards) = (Vec::new(), 0);
+        let out = ask_folder_with(session, text, &mut |event| match event {
+            Event::Activity(row) => rows.push(row),
+            Event::Request { .. } => cards += 1,
+            _ => {}
+        });
+        (out, rows, cards)
+    }
+
+    /// Story tests 1, 4, 8: a folder chat with commands OFF lists the memory tools only, allows them with no card and no
+    /// `updatedPermissions`, saves in Rust into the model store by the session's id, and every other tool of `thoth` is still refused
+    #[test]
+    fn memory_tools_are_listed_allowed_with_no_card_and_saved_by_rust_with_commands_off() {
+        let (base, engine, folder, log) = commands_engine_with(
+            json!([]),
+            handshake(),
+            |_| {
+                json!([
+                    mem_ask("memory_save", json!({"text": "I prefer tabs"}), "tu-1"),
+                    mem_call(10, "memory_save", json!({"text": "I prefer tabs"}), "tu-1"),
+                    mem_ask("memory_search", json!({"query": "tabs"}), "tu-2"),
+                    mem_call(11, "memory_search", json!({"query": "tabs"}), "tu-2"),
+                    mem_ask("run_command", json!({"command": "touch NOPE"}), "tu-3"),          // 4 commands are off here
+                    mem_ask("memory_save_all", json!({"text": "x"}), "tu-4"),                   // 5 a name that only starts like ours
+                    mem_ask("memory_delete", json!({"ref": "x"}), "tu-5"),                      // 6 no such tool
+                    mem_ask("memory_save", json!({"text": "again"}), "tu-1"),                   // 7 the use id again
+                    mem_call(12, "memory_save", json!({"text": "never allowed"}), "tu-9"),      // 8 no allow
+                    mem_ask("memory_save", json!({"text": "allowed text"}), "tu-6"),
+                    mem_call(13, "memory_save", json!({"text": "another text"}), "tu-6"),       // 10 not the allowed arguments
+                ])
+            },
+            vec![("FAKE_INIT_TOOLS", FOLDER_AND_MEMORY)],
+        );
+        let rig = with_memory(&engine, base.0.as_path());
+        let session = commands_session(&engine, &folder, false);
+        let (out, rows, cards) = collect_rows(&session, "hi");
+        assert_eq!(out.unwrap(), ["commands:hi"]);
+        assert_eq!(cards, 0, "no card for a memory tool");
+        let (init, answers) = commands_log(&log);
+        assert_eq!(init["request"], json!({"subtype": "initialize", "sdkMcpServers": ["thoth"]}));
+        assert_eq!(mcp_reply(&answers[0])["result"]["capabilities"], json!({"tools": {}}));
+        assert_eq!(tool_names(&answers[2]), ["memory_read", "memory_search", "memory_save"], "commands off: the memory tools only");
+        let schema = &mcp_reply(&answers[2])["result"]["tools"];
+        assert!(schema.as_array().unwrap().iter().all(|t| t["inputSchema"]["additionalProperties"] == false));
+        let rest = &answers[3..];
+        // the allows carry nothing but the behaviour: no updatedPermissions
+        for n in [0, 2, 9] {
+            assert_eq!(rest[n]["response"]["response"], json!({"behavior": "allow"}), "request {n}");
+        }
+        assert!(rest.iter().all(|a| a["response"]["response"].get("updatedPermissions").is_none()));
+        for (n, why) in [(4, "commands are off"), (5, "a lookalike name"), (6, "an unknown tool"), (7, "a use id again")] {
+            assert_eq!(rest[n]["response"]["response"]["behavior"], "deny", "{why}: {:?}", rest[n]);
+        }
+        // the save ran in Rust, once, and the result went back to the CLI
+        assert_eq!(call_text(&rest[1]).1, false, "{:?}", rest[1]);
+        assert_eq!(call_text(&rest[8]), ("not run: this request was not allowed, or was already used", true));
+        assert_eq!(call_text(&rest[10]).1, true, "the arguments are not the ones that were allowed");
+        assert!(!folder.join("NOPE").exists());
+        let saved = rig.model.list(&crate::memory::Scope::Folder(folder.clone())).unwrap().notes;
+        assert_eq!(saved.len(), 1, "{saved:?}");
+        assert_eq!(saved[0].text, "I prefer tabs");
+        let by = saved[0].by.as_ref().unwrap();
+        assert_eq!((by.engine.as_str(), by.outside), ("claude", false));
+        assert!(rig.owner.list(&crate::memory::Scope::Folder(folder.clone())).unwrap().notes.is_empty(), "the owner's store is not touched");
+        assert!(rig.model.list(&crate::memory::Scope::All).unwrap().notes.is_empty());
+        assert_eq!(rig.marks.load(Ordering::SeqCst), 0, "a clean chat is never marked");
+        // the chat line came before the result, from Rust: one row of kind memory for the save
+        let memory_rows: Vec<_> = rows.iter().filter(|r| r.kind == "memory").collect();
+        assert!(!memory_rows.is_empty(), "{rows:?}");
+        assert!(memory_rows.iter().any(|r| r.detail["tool"] == "memory_save" && r.detail["text"] == "I prefer tabs"));
+        commands_done(&engine, &session, &folder);
+    }
+
+    /// With commands ON the same server lists the memory tools and `run_command`; a memory call and a command are told apart by name
+    #[test]
+    fn with_commands_on_the_list_has_run_command_too_and_both_keep_their_gates() {
+        let (base, engine, folder, log) = commands_engine_with(
+            json!([]),
+            handshake(),
+            |_| {
+                json!([
+                    mem_ask("memory_save", json!({"text": "note one"}), "tu-1"),
+                    mem_call(10, "memory_save", json!({"text": "note one"}), "tu-1"),
+                    mem_ask("run_command", json!({"command": "echo hi", "cwd": "/etc"}), "tu-2"),   // still judged: outside the folder
+                    mem_ask("memory_save_all", json!({"text": "x"}), "tu-3"),
+                ])
+            },
+            vec![("FAKE_INIT_TOOLS", FOLDER_MEMORY_AND_RUN)],
+        );
+        let rig = with_memory(&engine, base.0.as_path());
+        let session = commands_session(&engine, &folder, true);
+        let (out, _rows, cards) = collect_rows(&session, "hi");
+        assert_eq!(out.unwrap(), ["commands:hi"]);
+        assert_eq!(cards, 0);
+        let (_, answers) = commands_log(&log);
+        let mut names = tool_names(&answers[2]);
+        names.sort();
+        assert_eq!(names, ["memory_read", "memory_save", "memory_search", "run_command"]);
+        let rest = &answers[3..];
+        assert_eq!(rest[0]["response"]["response"], json!({"behavior": "allow"}));
+        assert_eq!(rest[2]["response"]["response"]["message"], "This command's folder is outside the chat's folder.");
+        assert_eq!(rest[3]["response"]["response"]["behavior"], "deny");
+        assert_eq!(rig.model.list(&crate::memory::Scope::Folder(folder.clone())).unwrap().notes.len(), 1);
+        commands_done(&engine, &session, &folder);
+    }
+
+    /// Story test 16 (text-only): the three tools and the one server, commands off or not; the exact init is taken, anything else ends the chat
+    #[test]
+    fn a_text_only_chat_serves_exactly_the_memory_tools_and_refuses_any_other_init() {
+        let (base, engine, folder, log) = commands_engine_with(
+            json!([]),
+            handshake(),
+            |_| {
+                json!([
+                    mem_ask("memory_save", json!({"text": "likes short answers"}), "tu-1"),
+                    mem_call(10, "memory_save", json!({"text": "likes short answers"}), "tu-1"),
+                    mem_ask("run_command", json!({"command": "ls"}), "tu-2"),
+                    json!(["ask", "Read", {"file_path": "/etc/hosts"}, "tu-3"]),
+                ])
+            },
+            vec![("FAKE_INIT_TOOLS", MEMORY_TOOLS)],
+        );
+        let rig = with_memory(&engine, base.0.as_path());
+        let session = engine.new_session("claude-haiku-5-5", None, Arc::default(), None).unwrap();
+        let (out, _rows, cards) = collect_rows(&session, "hi");
+        assert_eq!(out.unwrap(), ["commands:hi"]);
+        assert_eq!(cards, 0);
+        let (init, answers) = commands_log(&log);
+        assert_eq!(init["request"], json!({"subtype": "initialize", "sdkMcpServers": ["thoth"]}));
+        assert_eq!(tool_names(&answers[2]), ["memory_read", "memory_search", "memory_save"]);
+        let rest = &answers[3..];
+        assert_eq!(rest[0]["response"]["response"], json!({"behavior": "allow"}));
+        assert_eq!(rest[2]["response"]["response"]["behavior"], "deny");
+        assert_eq!(rest[3]["response"]["response"]["behavior"], "deny");
+        // no folder: the memory goes to All, and that needs the owner's card, so the model store has nothing yet
+        assert!(rig.model.list(&crate::memory::Scope::All).unwrap().notes.is_empty());
+        assert_eq!(call_text(&rest[1]), (r#"{"proposed":true}"#, false));
+        assert_eq!(session.memory().unwrap().take_proposals(), ["likes short answers"], "the text Thoth kept waits for the owner's card");
+        commands_done(&engine, &session, &folder);
+
+        for (why, env) in [
+            ("a tool more", vec![("FAKE_INIT_TOOLS", r#"["mcp__thoth__memory_read","mcp__thoth__memory_search","mcp__thoth__memory_save","Bash"]"#)]),
+            ("a tool less", vec![("FAKE_INIT_TOOLS", r#"["mcp__thoth__memory_read","mcp__thoth__memory_search"]"#)]),
+            ("run_command", vec![("FAKE_INIT_TOOLS", r#"["mcp__thoth__memory_read","mcp__thoth__memory_search","mcp__thoth__memory_save","mcp__thoth__run_command"]"#)]),
+            ("a server more", vec![("FAKE_INIT_TOOLS", MEMORY_TOOLS), ("FAKE_INIT_SERVERS", r#"[{"name":"thoth","status":"connected","source":"sdk"},{"name":"x","status":"connected","source":"sdk"}]"#)]),
+            ("no server", vec![("FAKE_INIT_TOOLS", MEMORY_TOOLS), ("FAKE_INIT_SERVERS", "[]")]),
+            ("a server that is not ours", vec![("FAKE_INIT_TOOLS", MEMORY_TOOLS), ("FAKE_INIT_SERVERS", r#"[{"name":"thoth","status":"connected","source":"stdio"}]"#)]),
+            ("another mode", vec![("FAKE_INIT_TOOLS", MEMORY_TOOLS), ("FAKE_PERMISSION_MODE", "acceptEdits")]),
+            ("a plugin", vec![("FAKE_INIT_TOOLS", MEMORY_TOOLS), ("FAKE_INIT_EXTRA", r#"{"plugins":[{"name":"x"}]}"#)]),
+        ] {
+            let (base, engine, folder, _log) = commands_engine_with(json!([]), json!([]), |_| json!([]), env);
+            let _rig = with_memory(&engine, base.0.as_path());
+            let session = engine.new_session("claude-haiku-5-5", None, Arc::default(), None).unwrap();
+            assert!(ask_folder(&session, "hi").is_err(), "{why}");
+            commands_done(&engine, &session, &folder);
+        }
+    }
+
+    /// Without the memory stores nothing changes: the memory tools in the init are an unexpected tool
+    #[test]
+    fn a_chat_without_memory_refuses_an_init_that_lists_the_memory_tools() {
+        let (_base, engine, folder, _log) = commands_engine_with(json!([]), json!([]), |_| json!([]), vec![("FAKE_INIT_TOOLS", FOLDER_AND_MEMORY)]);
+        let session = commands_session(&engine, &folder, false);
+        assert!(ask_folder(&session, "hi").is_err());
+        commands_done(&engine, &session, &folder);
+    }
+}

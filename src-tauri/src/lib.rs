@@ -122,6 +122,10 @@ pub fn app<R: Runtime>(builder: tauri::Builder<R>, codex: &str) -> tauri::Builde
         // same vault and the same rules (L2): a chat is told of a note only as far as the page lets its bot see it.
         let notes = std::sync::Arc::new(notes::Notes::in_background(&data));
         let mut chats = chat::Chats::with_workspace(&codex, folder, workspace).with_memory(memory::Memory::at(&data)).with_claude_home(memory::claude_home()).with_codex_home(memory::codex_home());
+        // S28: model memory is behind one build switch (off until the UI of PR 4 is in)
+        if let Some(model) = memory::tools::model_store(&data) {
+            chats = chats.with_model_memory(model);
+        }
         // S26: a notes file that a crash left behind is removed now (no Claude process is running yet)
         memory::prompt_file::sweep(&data.join("accounts").join(chat::CLAUDE_ACCOUNT));
         if let Some(source) = notes.source() {

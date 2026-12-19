@@ -92,7 +92,15 @@ fn valid_model_and_session(model: &str, session: &str) -> Result<(), CodexError>
 }
 
 /// Fixed text-only command arguments. The cwd is a fixed, private, empty read-only directory.
+#[cfg(test)]
 pub(crate) fn text_args(model: &str, session: &str, resume: bool, effort: Option<&str>) -> Result<Vec<String>, CodexError> {
+    text_args_with(model, session, resume, effort, false)
+}
+
+/// The text-only arguments; with `memory` (S28) the permission flags of a folder chat instead of `--permission-prompts none`,
+/// because that flag denies every tool before the host sees it, and the three memory tools need the host's one-use allow.
+/// `--tools ""` stays: the CLI has no tool of its own in this chat.
+pub(crate) fn text_args_with(model: &str, session: &str, resume: bool, effort: Option<&str>, memory: bool) -> Result<Vec<String>, CodexError> {
     valid_model_and_session(model, session)?;
     let session_flag = if resume { "--resume" } else { "--session-id" };
     let effort = effort_args(model, effort)?;
@@ -114,14 +122,14 @@ pub(crate) fn text_args(model: &str, session: &str, resume: bool, effort: Option
         r#"{"mcpServers":{}}"#,
         "--tools",
         "",
-        "--permission-prompts",
-        "none",
-        "--model",
-        model,
-        session_flag,
-        session,
     ]
     .into_iter()
+    .chain(if memory {
+        ["--permission-mode", FOLDER_MODE, "--permission-prompts", "host", "--permission-prompt-tool", "stdio"].as_slice()
+    } else {
+        ["--permission-prompts", "none"].as_slice()
+    }.iter().copied())
+    .chain(["--model", model, session_flag, session])
     .map(str::to_owned)
     .chain(effort)
     .collect())
@@ -224,10 +232,10 @@ pub(crate) fn folder_args(model: &str, session: &str, resume: bool, deny: &[Path
 }
 
 /// The `initialize` request; the SDK MCP servers a chat serves are the only difference from a chat without (S21 §1): `thoth`
-/// with commands on, and the owner's servers that Thoth started itself and that passed (`servers`, S27)
-pub(super) fn initialize(commands: bool, servers: &[String]) -> String {
+/// with commands or memory on, and the owner's servers that Thoth started itself and that passed (`servers`, S27)
+pub(super) fn initialize(thoth: bool, servers: &[String]) -> String {
     let mut request = serde_json::json!({"subtype":"initialize"});
-    let names: Vec<&str> = commands.then_some(super::mcp::SERVER).into_iter().chain(servers.iter().map(String::as_str)).collect();
+    let names: Vec<&str> = thoth.then_some(super::mcp::SERVER).into_iter().chain(servers.iter().map(String::as_str)).collect();
     if !names.is_empty() {
         request["sdkMcpServers"] = serde_json::json!(names);
     }
@@ -365,6 +373,10 @@ pub(super) struct Decoder {
     /// both are set before `initialize` is written and are what the init gate and the tool gate hold the CLI to
     servers: Vec<String>,
     server_tools: Vec<String>,
+    /// S28: the chat has the three memory tools of `thoth` (text-only or folder): its init gate is exact, and its tool records are read
+    memory: bool,
+    /// S28: a tool of this chat that is not a memory tool was used (a file, a command, an owner server): the chat has seen outside content
+    outside: bool,
 }
 
 impl Decoder {
@@ -383,7 +395,34 @@ impl Decoder {
             commands: false,
             servers: Vec::new(),
             server_tools: Vec::new(),
+            memory: false,
+            outside: false,
         }
+    }
+
+    /// S28: this chat has the memory tools
+    pub(super) fn set_memory(&mut self) {
+        self.memory = true;
+    }
+
+    /// Did a tool other than the memory tools show up since this was last asked? Read once, then false. The host reads it after each
+    /// line and marks the chat before the same message's `memory_save` is handled
+    pub(super) fn take_outside(&mut self) -> bool {
+        std::mem::take(&mut self.outside)
+    }
+
+    /// Does this chat have tools of its own to read (a folder, or the memory tools)?
+    fn tools_on(&self) -> bool {
+        self.folder || self.memory
+    }
+
+    /// A `tool_use` of this chat's own, by the name the model sees; one that is not a memory tool marks the chat as having seen outside content
+    fn own_tool_use(&mut self, name: &str) -> bool {
+        let own = self.own_tool_name(name);
+        if own && !(self.memory && super::mcp::memory_bare(name).is_some()) {
+            self.outside = true;
+        }
+        own
     }
 
     /// The servers and tools of this chat's bridge (S27), fixed before the CLI is asked to start; nothing else is accepted
@@ -394,7 +433,7 @@ impl Decoder {
 
     /// Does this chat serve any SDK MCP server (`thoth` or the owner's)?
     fn mcp(&self) -> bool {
-        self.commands || !self.servers.is_empty()
+        self.commands || self.memory || !self.servers.is_empty()
     }
 
     /// The decoder of a read-only folder chat in `cwd` (the folder's real path)
@@ -409,7 +448,9 @@ impl Decoder {
 
     /// A tool of this chat's own: the file tools, with commands on `run_command` of `thoth`, and the tools of the bridge's start list
     fn own_tool_name(&self, name: &str) -> bool {
-        FOLDER_TOOLS.contains(&name) || (self.commands && name == super::mcp::FULL_TOOL) || self.server_tools.iter().any(|t| t == name)
+        (self.folder && FOLDER_TOOLS.contains(&name))
+            || (self.memory && super::mcp::memory_bare(name).is_some())
+            || (self.commands && name == super::mcp::FULL_TOOL) || self.server_tools.iter().any(|t| t == name)
     }
 
     pub(super) fn start_turn(&mut self) {
@@ -502,8 +543,8 @@ impl Decoder {
             self.interrupt_marker_pending = false;
             return Ok(Message::Ignore);
         }
-        if self.folder && self.initialized {
-            // what a folder chat's own tools report back: a record of what a tool read, never an instruction to the app
+        if self.tools_on() && self.initialized {
+            // what a chat's own tools report back: a record of what a tool read, never an instruction to the app
             let results_only = kind == "user"
                 && value["message"]["content"].as_array().is_some_and(|parts| {
                     !parts.is_empty() && parts.iter().all(|part| part["type"] == "tool_result")
@@ -566,7 +607,7 @@ impl Decoder {
                 });
             }
             let twice = self.mcp() && super::mcp::has_duplicate_key(line);
-            return match (self.folder && self.initialized, id, request["subtype"].as_str(), request["tool_name"].as_str()) {
+            return match (self.tools_on() && self.initialized, id, request["subtype"].as_str(), request["tool_name"].as_str()) {
                 (true, Some(id), Some("can_use_tool"), Some(tool)) if request["input"].is_object() => {
                     self.content_seen = true;
                     // a request that names a key twice has no id: it is refused
@@ -622,7 +663,7 @@ impl Decoder {
                     .get(name)
                     .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
             };
-            if self.folder && !self.folder_init_ok(&value) {
+            if self.tools_on() && !self.folder_init_ok(&value) {
                 return Err(CodexError::Unsafe("Claude init does not match safe configuration"));
             }
             let cwd = value
@@ -641,7 +682,7 @@ impl Decoder {
                 || value.get("model").and_then(Value::as_str) != Some(self.model.as_str())
                 || value.get("session_id").and_then(Value::as_str) != Some(self.session.as_str())
                 || cwd.as_deref() != Some(self.cwd.as_path())
-                || (!self.folder && !empty("tools"))
+                || (!self.tools_on() && !empty("tools"))
                 || (!self.mcp() && !empty("mcp_servers"))
                 || !empty("plugins")
                 || !optional_empty("agents")
@@ -713,16 +754,16 @@ impl Decoder {
                 }
                 let block = event["content_block"]["type"].as_str();
                 let delta = event["delta"]["type"].as_str();
-                let own_tool = self.folder
+                let own_tool = self.tools_on()
                     && block == Some("tool_use")
-                    && event["content_block"]["name"].as_str().is_some_and(|n| self.own_tool_name(n));
+                    && event["content_block"]["name"].as_str().is_some_and(|n| self.own_tool_use(n));
                 if (block.is_some_and(|kind| {
                     matches!(
                         kind,
                         "tool_use" | "server_tool_use" | "mcp_tool_use" | "tool_result"
                     ) || kind.ends_with("_tool_result")
                 }) && !own_tool)
-                    || (delta == Some("input_json_delta") && !self.folder)
+                    || (delta == Some("input_json_delta") && !self.tools_on())
                 {
                     return Err(CodexError::Unsafe("Claude attempted tool use"));
                 }
@@ -743,15 +784,16 @@ impl Decoder {
                 let content = value["message"]["content"]
                     .as_array()
                     .ok_or(CodexError::Protocol("invalid Claude assistant message"))?;
+                let tools_on = self.tools_on();
                 if content.iter().any(|block| {
                     block["type"].as_str().is_some_and(|kind| {
                         (matches!(
                             kind,
                             "tool_use" | "server_tool_use" | "mcp_tool_use" | "tool_result"
                         ) || kind.ends_with("_tool_result"))
-                            && !(self.folder
+                            && !(tools_on
                                 && kind == "tool_use"
-                                && block["name"].as_str().is_some_and(|n| self.own_tool_name(n)))
+                                && block["name"].as_str().is_some_and(|n| self.own_tool_use(n)))
                     })
                 }) {
                     return Err(CodexError::Unsafe("Claude attempted tool use"));
@@ -803,16 +845,18 @@ impl Decoder {
         let empty = |name: &str| init.get(name).is_none_or(|v| v.as_array().is_some_and(Vec::is_empty));
         // the five file tools, and with commands on also `run_command` of `thoth`: exactly these, as a set
         // (S27: and the tools of the servers Thoth started; a tool or a server that is not on the start list fails the gate)
-        let want = FOLDER_TOOLS.len() + usize::from(self.commands) + self.server_tools.len();
+        // S28: and with memory on, the three memory tools of `thoth`; a text-only chat has these and nothing else
+        let files = if self.folder { FOLDER_TOOLS.len() } else { 0 };
+        let want = files + usize::from(self.commands) + if self.memory { crate::memory::tools::NAMES.len() } else { 0 } + self.server_tools.len();
         let has = |name: &str| init["tools"].as_array().is_some_and(|t| t.iter().any(|v| v.as_str() == Some(name)));
         let tools_ok = init["tools"].as_array().is_some_and(|t| t.len() == want)
-            && FOLDER_TOOLS.iter().all(|name| has(name))
+            && (!self.folder || FOLDER_TOOLS.iter().all(|name| has(name)))
             && (!self.commands || has(super::mcp::FULL_TOOL))
+            && (!self.memory || crate::memory::tools::NAMES.iter().all(|name| has(&format!("{}__{name}", super::mcp::MEMORY_PREFIX))))
             && self.server_tools.iter().all(|name| has(name));
         // no server at all; else exactly the SDK servers of this chat (`thoth` with commands on, the bridge's), each connected
         let servers_ok = if self.mcp() {
-            let want: Vec<Value> = self
-                .commands
+            let want: Vec<Value> = (self.commands || self.memory)
                 .then_some(super::mcp::SERVER)
                 .into_iter()
                 .chain(self.servers.iter().map(String::as_str))
@@ -1539,6 +1583,109 @@ mod tests {
         assert!(started(false).read(&stream("mcp__thoth__run_command")).is_err());
         assert!(started(false).read(&assistant("mcp__thoth__run_command")).is_err());
         assert!(started(false).read(&stream("Read")).is_ok());
+    }
+
+    // ---- S28: the memory tools of the text-only and folder chats ----
+    const MEM: [&str; 3] = ["mcp__thoth__memory_read", "mcp__thoth__memory_search", "mcp__thoth__memory_save"];
+
+    fn memory_init(files: bool, change: impl FnOnce(&mut Value)) -> String {
+        let mut tools: Vec<&str> = if files { FOLDER_TOOLS.to_vec() } else { Vec::new() };
+        tools.extend(MEM);
+        let mut init = serde_json::json!({"type":"system","subtype":"init","model":"claude-haiku-5-5","cwd":std::env::temp_dir(),"session_id":SESSION,
+            "tools":tools,"mcp_servers":[{"name":"thoth","source":"sdk","status":"connected"}],"plugins":[],"agents":[],"permissionMode":"default"});
+        change(&mut init);
+        init.to_string()
+    }
+    fn memory_decoder(files: bool) -> Decoder {
+        let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let mut d = if files { Decoder::for_folder("claude-haiku-5-5", cwd, SESSION) } else { Decoder::new("claude-haiku-5-5", cwd, SESSION) };
+        d.set_memory();
+        d
+    }
+
+    #[test]
+    fn text_only_memory_arguments_ask_the_host_and_keep_every_other_lock() {
+        let args = text_args_with("claude-haiku-5-5", SESSION, false, None, true).unwrap();
+        let value = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].as_str());
+        assert_eq!(value("--permission-mode"), Some("default"));
+        assert_eq!(value("--permission-prompts"), Some("host"));
+        assert_eq!(value("--permission-prompt-tool"), Some("stdio"));
+        assert_eq!(value("--tools"), Some(""));
+        assert_eq!(value("--mcp-config"), Some(r#"{"mcpServers":{}}"#));
+        assert_eq!(value("--setting-sources"), Some(""));
+        assert!(args.iter().any(|a| a == "--strict-mcp-config" || a == "--safe-mode"));
+        assert!(!args.iter().any(|a| a == "none"), "the flag that denies the memory tool is not used");
+        // without memory the lock is the old one
+        let plain = text_args_with("claude-haiku-5-5", SESSION, false, None, false).unwrap();
+        assert!(plain.windows(2).any(|w| w == ["--permission-prompts", "none"]));
+        assert!(!plain.iter().any(|a| a == "--permission-prompt-tool"));
+    }
+
+    #[test]
+    fn the_text_only_memory_init_is_exactly_the_three_tools_and_the_one_server() {
+        assert_eq!(memory_decoder(false).read(&memory_init(false, |_| {})).unwrap(), Message::Init);
+        for (what, change) in [
+            ("an extra tool", Box::new(|i: &mut Value| i["tools"].as_array_mut().unwrap().push("Bash".into())) as Box<dyn Fn(&mut Value)>),
+            ("a file tool", Box::new(|i| i["tools"].as_array_mut().unwrap().push("Read".into()))),
+            ("run_command", Box::new(|i| i["tools"].as_array_mut().unwrap().push("mcp__thoth__run_command".into()))),
+            ("a lookalike", Box::new(|i| i["tools"][2] = "mcp__thoth__memory_save_all".into())),
+            ("a missing tool", Box::new(|i| { i["tools"].as_array_mut().unwrap().pop(); })),
+            ("no server", Box::new(|i| i["mcp_servers"] = serde_json::json!([]))),
+            ("an extra server", Box::new(|i| i["mcp_servers"].as_array_mut().unwrap().push(serde_json::json!({"name":"s27","source":"sdk","status":"connected"})))),
+            ("a server that is not connected", Box::new(|i| i["mcp_servers"][0]["status"] = "failed".into())),
+            ("a server not of the SDK", Box::new(|i| i["mcp_servers"][0]["source"] = "user".into())),
+            ("another permission mode", Box::new(|i| i["permissionMode"] = "acceptEdits".into())),
+            ("a plugin", Box::new(|i| i["plugins"] = serde_json::json!(["p"]))),
+        ] {
+            let mut change_once = Some(change);
+            let line = memory_init(false, |i| (change_once.take().unwrap())(i));
+            assert!(memory_decoder(false).read(&line).is_err(), "{what}");
+        }
+        // a chat without memory must not take the memory tools
+        assert!(decoder().read(&memory_init(false, |_| {})).is_err());
+        // and the folder chat's gate is its files and these three, nothing more
+        assert_eq!(memory_decoder(true).read(&memory_init(true, |_| {})).unwrap(), Message::Init);
+        assert!(memory_decoder(true).read(&memory_init(false, |_| {})).is_err(), "a folder chat misses its file tools");
+        assert!(memory_decoder(true).read(&memory_init(true, |i| i["tools"].as_array_mut().unwrap().push("Bash".into()))).is_err());
+    }
+
+    #[test]
+    fn initialize_names_thoth_for_memory_even_without_commands() {
+        let v: Value = serde_json::from_str(&initialize(true, &[])).unwrap();
+        assert_eq!(v["request"]["sdkMcpServers"], serde_json::json!(["thoth"]));
+        let v: Value = serde_json::from_str(&initialize(false, &[])).unwrap();
+        assert!(v["request"].get("sdkMcpServers").is_none());
+    }
+
+    #[test]
+    fn outside_content_is_any_tool_that_is_not_a_memory_tool_and_is_read_once() {
+        let assistant = |tools: &[&str]| {
+            let content: Vec<Value> = tools.iter().map(|n| serde_json::json!({"type":"tool_use","id":"tu-1","name":n,"input":{}})).collect();
+            serde_json::json!({"type":"assistant","message":{"content":content}}).to_string()
+        };
+        let stream = |name: &str| serde_json::json!({"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"tu-1","name":name}}}).to_string();
+        let started = || {
+            let mut d = memory_decoder(true);
+            d.read(&memory_init(true, |_| {})).unwrap();
+            d
+        };
+        // the memory tools are not outside content
+        for name in MEM {
+            let mut d = started();
+            d.read(&stream(name)).unwrap();
+            d.read(&assistant(&[name])).unwrap();
+            assert!(!d.take_outside(), "{name}");
+        }
+        // a file tool is, from the stream and from the whole message; so is one that comes in the same message as a save
+        for line in [stream("Read"), assistant(&["Read"]), assistant(&["Grep", "mcp__thoth__memory_save"]), assistant(&["mcp__thoth__memory_save", "Read"])] {
+            let mut d = started();
+            d.read(&line).unwrap();
+            assert!(d.take_outside(), "{line}");
+            assert!(!d.take_outside(), "read once");
+        }
+        // a tool that is not this chat's stops the chat; it never reaches the flag as an allowed tool
+        assert!(started().read(&stream("mcp__thoth__run_command")).is_err());
+        assert!(started().read(&assistant(&["Bash"])).is_err());
     }
 
     #[test]

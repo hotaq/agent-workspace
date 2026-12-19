@@ -16,6 +16,15 @@ pub(super) const SERVER: &str = "thoth";
 pub(super) const TOOL: &str = "run_command";
 /// The tool's name as the CLI lists it and asks about it
 pub(super) const FULL_TOOL: &str = "mcp__thoth__run_command";
+/// What the CLI puts before a bare tool name of the server `thoth`
+pub(super) const MEMORY_PREFIX: &str = "mcp__thoth";
+
+/// S28: the bare name of one of the three memory tools, from the name the model sees (`mcp__thoth__memory_save`); None for
+/// anything else. An exact match against the list of three, never a prefix, so another tool of `thoth` is not this one
+pub(super) fn memory_bare(full: &str) -> Option<&'static str> {
+    let bare = full.strip_prefix(MEMORY_PREFIX)?.strip_prefix("__")?;
+    crate::memory::tools::NAMES.iter().copied().find(|name| *name == bare)
+}
 /// A control request that carries an `mcp_message` is refused over this many bytes
 pub(super) const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_COMMAND_BYTES: usize = 16384;
@@ -155,6 +164,8 @@ pub(super) enum Step {
     Reply(Value),
     /// A `tools/call` whose arguments fit the schema; the allow records decide whether it runs
     Call { id: Value, call: Call, use_id: Option<String> },
+    /// S28: a `tools/call` of one of the three memory tools (the arguments are checked by the memory tools, not here)
+    Memory { id: Value, tool: &'static str, arguments: Value, use_id: Option<String> },
 }
 
 pub(super) fn valid_use_id(id: &str) -> bool {
@@ -164,7 +175,14 @@ pub(super) fn valid_use_id(id: &str) -> bool {
 /// Reads one JSON-RPC message of the CLI. `outer_use_id` is a `tool_use_id` that came with the control request itself.
 /// Only `initialize`, `notifications/initialized`, `tools/list` and `tools/call` are answered; the capability is `tools`
 /// alone; anything else is an error, and nothing here ever runs a command.
+#[cfg(test)]
 pub(super) fn step(message: &Value, outer_use_id: Option<&Value>) -> Step {
+    step_with(message, outer_use_id, true, false)
+}
+
+/// [`step`] for a chat that has `run_command` (`commands`) and/or the three memory tools (`memory`); `tools/list` shows
+/// exactly these, and a call of a tool the chat does not have is an unknown tool
+pub(super) fn step_with(message: &Value, outer_use_id: Option<&Value>, commands: bool, memory: bool) -> Step {
     let id = message.get("id").cloned().unwrap_or(Value::Null);
     let has_id = message.get("id").is_some();
     let Some(object) = message.as_object().filter(|m| m.get("jsonrpc") == Some(&json!("2.0"))) else {
@@ -186,19 +204,21 @@ pub(super) fn step(message: &Value, outer_use_id: Option<&Value>) -> Step {
             ))
         }
         ("notifications/initialized", false) => Step::Reply(result(&id, json!({}))),
-        ("tools/list", true) => Step::Reply(result(&id, json!({"tools": [tool_entry()]}))),
+        ("tools/list", true) => {
+            let mut tools: Vec<Value> = Vec::new();
+            if memory {
+                tools.extend(crate::memory::tools::specs());
+            }
+            if commands {
+                tools.push(tool_entry());
+            }
+            Step::Reply(result(&id, json!({"tools": tools})))
+        }
         ("tools/call", true) => {
             let params = object.get("params").and_then(Value::as_object);
-            let Some(params) = params.filter(|p| p.get("name").and_then(Value::as_str) == Some(TOOL)) else {
+            let name = params.and_then(|p| p.get("name")).and_then(Value::as_str);
+            let Some(params) = params.filter(|_| (commands && name == Some(TOOL)) || (memory && name.is_some_and(|n| crate::memory::tools::NAMES.contains(&n)))) else {
                 return Step::Reply(error(&id, -32602, "unknown tool"));
-            };
-            let call = match params.get("arguments") {
-                Some(arguments) => parse_call(arguments),
-                None => Err("the call has no arguments"),
-            };
-            let call = match call {
-                Ok(call) => call,
-                Err(why) => return Step::Reply(error(&id, -32602, why)),
             };
             // the id may come with the control request, in the message's `_meta`, both or neither; two ids must agree
             let inner = params.get("_meta").and_then(|m| m.get("claudecode/toolUseId"));
@@ -209,10 +229,43 @@ pub(super) fn step(message: &Value, outer_use_id: Option<&Value>) -> Step {
                     _ => return Step::Reply(error(&id, -32602, "the call's tool_use_id is not usable")),
                 }
             }
+            if let Some(tool) = name.and_then(|n| crate::memory::tools::NAMES.iter().copied().find(|t| *t == n)) {
+                let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+                return Step::Memory { id, tool, arguments, use_id: use_id.map(str::to_owned) };
+            }
+            let call = match params.get("arguments") {
+                Some(arguments) => parse_call(arguments),
+                None => Err("the call has no arguments"),
+            };
+            let call = match call {
+                Ok(call) => call,
+                Err(why) => return Step::Reply(error(&id, -32602, why)),
+            };
             Step::Call { id, call, use_id: use_id.map(str::to_owned) }
         }
         _ => Step::Reply(error(&id, -32601, "method not available")),
     }
+}
+
+// ---- S28: the row of a memory call on the screen ----
+
+/// The row a memory call shows, or None where nothing shows: a save is "Saved memory “…” [Undo]" (or the fixed refusal), a read or a
+/// search is one step that the screen folds into "Read N memories". It is built from what Thoth kept, never from the model's words.
+pub(super) fn memory_row(item: &str, tool: &str, done: &crate::memory::tools::Done) -> Option<Activity> {
+    let (status, detail) = match (tool, &done.saved) {
+        (_, Some(saved)) => (
+            "completed",
+            json!({"tool": tool, "ref": saved.reference, "id": saved.id, "scope": if matches!(saved.scope, crate::memory::Scope::All) { "all" } else { "folder" }, "text": plain(&saved.text), "outside": saved.outside}),
+        ),
+        ("memory_save", None) if done.proposal.is_some() => return None, // the All-chats card is its own row
+        ("memory_save", None) => ("declined", json!({"tool": tool, "error": done.result["error"], "message": done.result["message"]})),
+        _ if done.is_error => return None,
+        (_, None) => {
+            let count = done.result["results"].as_array().map_or(1, Vec::len);
+            ("completed", json!({"tool": tool, "count": count}))
+        }
+    };
+    Some(Activity { item: item.to_owned(), kind: "memory", phase: "completed", status: Some(status.to_owned()), detail })
 }
 
 // ---- the row of a command on the screen: the same `command` activity Codex's folder chat gives (S21 PR 5) ----
@@ -386,6 +439,45 @@ impl Allows {
         };
         let (_, allowed) = self.open.remove(at);
         if &allowed == call { Ok(()) } else { Err("the arguments are not the ones that were allowed") }
+    }
+}
+
+/// S28: what the host allowed of a memory tool and no `tools/call` has used yet: one record per `tool_use_id`, with the tool
+/// and the arguments as they were allowed. The same one-use rule as [`Allows`]
+#[derive(Default)]
+pub(super) struct MemoryAllows {
+    open: Vec<(String, &'static str, Value)>,
+}
+
+impl MemoryAllows {
+    pub(super) fn add(&mut self, use_id: &str, tool: &'static str, arguments: Value) -> bool {
+        if self.open.len() >= MAX_OPEN_ALLOWS || self.open.iter().any(|(id, ..)| id == use_id) {
+            return false;
+        }
+        self.open.push((use_id.to_owned(), tool, arguments));
+        true
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.open.clear();
+    }
+
+    /// Spends the allow a `tools/call` stands on: by id, that one (the tool and the arguments must be the allowed ones);
+    /// without an id, the only open allow that matches. An allow serves one call.
+    pub(super) fn take(&mut self, use_id: Option<&str>, tool: &str, arguments: &Value) -> Result<(), &'static str> {
+        let at = match use_id {
+            Some(id) => self.open.iter().position(|(open, ..)| open == id).ok_or(NR_ALLOW_GONE)?,
+            None => {
+                let mut matching = self.open.iter().enumerate().filter(|(_, (_, t, a))| *t == tool && a == arguments).map(|(at, _)| at);
+                match (matching.next(), matching.next()) {
+                    (Some(at), None) => at,
+                    (None, _) => return Err(NR_ALLOW_NONE),
+                    _ => return Err(NR_ALLOW_MANY),
+                }
+            }
+        };
+        let (_, allowed_tool, allowed) = self.open.remove(at);
+        if allowed_tool == tool && &allowed == arguments { Ok(()) } else { Err("the arguments are not the ones that were allowed") }
     }
 }
 
@@ -748,5 +840,103 @@ mod tests {
         assert_eq!(pieces.finish(), "\u{fffd}");
         assert_eq!(pieces.finish(), "");
         assert_eq!(pieces.push(b"ok"), "ok");
+    }
+
+    // ---- S28: the three memory tools of `thoth` ----
+
+    fn names_of(step: Step) -> Vec<String> {
+        reply(step)["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect()
+    }
+
+    #[test]
+    fn the_memory_names_are_exactly_the_three_of_thoth_and_nothing_that_merely_starts_like_them() {
+        assert_eq!(memory_bare("mcp__thoth__memory_save"), Some("memory_save"));
+        assert_eq!(memory_bare("mcp__thoth__memory_read"), Some("memory_read"));
+        assert_eq!(memory_bare("mcp__thoth__memory_search"), Some("memory_search"));
+        for other in ["memory_save", "mcp__thoth__memory_save2", "mcp__thoth__memory_", "mcp__thoth__run_command", "mcp__other__memory_save", "mcp__thoth__memory_save ", "MCP__thoth__memory_save", "mcp__thoth__memory_delete", ""] {
+            assert_eq!(memory_bare(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn tools_list_has_the_memory_tools_alone_with_commands_off_and_with_run_command_when_on() {
+        let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+        assert_eq!(names_of(step_with(&list, None, false, true)), ["memory_read", "memory_search", "memory_save"]);
+        assert_eq!(names_of(step_with(&list, None, true, true)), ["memory_read", "memory_search", "memory_save", "run_command"]);
+        assert_eq!(names_of(step_with(&list, None, true, false)), ["run_command"]);
+        let tools = reply(step_with(&list, None, false, true))["result"]["tools"].clone();
+        for tool in tools.as_array().unwrap() {
+            assert_eq!(tool["inputSchema"]["additionalProperties"], false, "{tool}");
+            let keys: Vec<&str> = tool["inputSchema"]["properties"].as_object().unwrap().keys().map(String::as_str).collect();
+            for banned in ["scope", "folder", "path", "chat", "author", "engine", "source", "tag", "id"] {
+                assert!(!keys.contains(&banned), "{} has {banned}", tool["name"]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_memory_call_is_a_memory_step_only_for_a_chat_that_has_the_tools_and_run_command_only_for_one_with_commands() {
+        let save = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "memory_save", "arguments": {"text": "Use tabs"}}});
+        let id = json!("tu-1");
+        match step_with(&save, Some(&id), false, true) {
+            Step::Memory { tool, arguments, use_id, .. } => assert_eq!((tool, arguments, use_id.as_deref()), ("memory_save", json!({"text": "Use tabs"}), Some("tu-1"))),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(reply(step_with(&save, None, true, false))["error"]["code"], -32602, "a chat without the memory tools");
+        let run = tools_call(8, json!({"command": "ls"}));
+        assert_eq!(reply(step_with(&run, None, false, true))["error"]["code"], -32602, "a chat without commands");
+        assert!(matches!(step_with(&run, None, true, true), Step::Call { .. }));
+        // two ids that disagree are no call
+        let meta = json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "memory_read", "arguments": {"ref": "a1234567"}, "_meta": {"claudecode/toolUseId": "tu-2"}}});
+        assert_eq!(reply(step_with(&meta, Some(&id), false, true))["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn a_memory_allow_serves_one_call_with_the_arguments_that_were_allowed() {
+        let mut allows = MemoryAllows::default();
+        let args = json!({"text": "one"});
+        assert!(allows.add("tu-1", "memory_save", args.clone()));
+        assert!(!allows.add("tu-1", "memory_save", args.clone()), "an id asks once");
+        assert_eq!(allows.take(Some("tu-1"), "memory_save", &json!({"text": "two"})), Err("the arguments are not the ones that were allowed"));
+        assert_eq!(allows.take(Some("tu-1"), "memory_save", &args), Err(NR_ALLOW_GONE), "spent even by a call that did not fit");
+        assert!(allows.add("tu-2", "memory_save", args.clone()));
+        assert_eq!(allows.take(Some("tu-2"), "memory_save", &args), Ok(()));
+        assert_eq!(allows.take(Some("tu-2"), "memory_save", &args), Err(NR_ALLOW_GONE), "one allow, one call");
+        // without an id: the only open allow that matches
+        assert!(allows.add("tu-3", "memory_search", json!({"query": "a"})));
+        assert_eq!(allows.take(None, "memory_save", &args), Err(NR_ALLOW_NONE));
+        assert_eq!(allows.take(None, "memory_search", &json!({"query": "a"})), Ok(()));
+        // a new turn starts with none
+        assert!(allows.add("tu-4", "memory_read", json!({"ref": "a1234567"})));
+        allows.clear();
+        assert_eq!(allows.take(Some("tu-4"), "memory_read", &json!({"ref": "a1234567"})), Err(NR_ALLOW_GONE));
+        // never more than the cap are open
+        for n in 0..MAX_OPEN_ALLOWS {
+            assert!(allows.add(&format!("u{n}"), "memory_read", json!({"ref": "a1234567"})));
+        }
+        assert!(!allows.add("one-more", "memory_read", json!({"ref": "a1234567"})));
+    }
+
+    #[test]
+    fn the_row_of_a_memory_call_comes_from_what_thoth_kept() {
+        use crate::memory::tools::{Done, Saved};
+        use crate::memory::Scope;
+        let saved = Done {
+            result: json!({"saved": true}),
+            is_error: false,
+            saved: Some(Saved { scope: Scope::All, id: "i".into(), reference: "a1234567".into(), text: "Use tabs".into(), outside: true }),
+            proposal: None,
+        };
+        let row = memory_row("tu-1", "memory_save", &saved).unwrap();
+        assert_eq!((row.kind, row.phase, row.status.as_deref()), ("memory", "completed", Some("completed")));
+        assert_eq!((row.detail["scope"].as_str(), row.detail["text"].as_str(), row.detail["outside"].as_bool()), (Some("all"), Some("Use tabs"), Some(true)));
+        let refused = Done { result: json!({"error": "memory_not_allowed", "message": "No."}), is_error: true, saved: None, proposal: None };
+        assert_eq!(memory_row("tu-2", "memory_save", &refused).unwrap().status.as_deref(), Some("declined"));
+        let card = Done { result: json!({"proposed": true}), is_error: false, saved: None, proposal: Some("x".into()) };
+        assert!(memory_row("tu-3", "memory_save", &card).is_none(), "the card is its own row");
+        let search = Done { result: json!({"results": [1, 2]}), is_error: false, saved: None, proposal: None };
+        assert_eq!(memory_row("tu-4", "memory_search", &search).unwrap().detail["count"], 2);
+        let bad = Done { result: json!({"error": "memory_bad_arguments"}), is_error: true, saved: None, proposal: None };
+        assert!(memory_row("tu-5", "memory_read", &bad).is_none());
     }
 }

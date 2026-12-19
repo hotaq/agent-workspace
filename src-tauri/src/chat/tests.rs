@@ -2511,11 +2511,11 @@ fn a_turn_offers_nothing_once_its_chat_expired_and_only_its_last_part_can_propos
     let since = entry.expiries();
     entry.expire_suggestions();
     let mut sent = vec![];
-    chats.offer(&entry, since, "c", 1, vec!["Use tabs.".into()], |s| sent.push(s));
+    chats.offer(&entry, since, "c", 1, vec!["Use tabs.".into()], false, |s| sent.push(s));
     assert!(sent.is_empty() && entry.suggestions.lock().unwrap().list.is_empty(), "no id opened after the expiry");
     // none since: opened and sent under the one lock, so no expiry falls between the two
     let since = entry.expiries();
-    chats.offer(&entry, since, "c", 2, vec!["Use tabs.".into(), "Be brief.".into()], |s| {
+    chats.offer(&entry, since, "c", 2, vec!["Use tabs.".into(), "Be brief.".into()], false, |s| {
         assert!(entry.suggestions.try_lock().is_err(), "sent under the lock");
         sent.push(s);
     });

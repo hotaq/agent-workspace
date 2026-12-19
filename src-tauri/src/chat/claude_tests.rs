@@ -1308,7 +1308,19 @@ impl FolderSetup {
         Self::build(tag, serde_json::json!([]), None, Some(steps), false)
     }
 
+    /// S28: a folder chat with the three memory tools (both stores in `data`), driven by the fake of the commands server
+    fn with_memory_tools(tag: &str, steps: serde_json::Value) -> Self {
+        let t = Self::build_with(tag, serde_json::json!([]), None, Some(steps), true, true);
+        let tools = r#"["Read","Edit","Write","Glob","Grep","mcp__thoth__memory_read","mcp__thoth__memory_search","mcp__thoth__memory_save"]"#;
+        t.init_env.lock().unwrap().push(("FAKE_INIT_TOOLS", tools));
+        t
+    }
+
     fn build(tag: &str, requests: serde_json::Value, notes: Option<Arc<Fixture>>, commands: Option<serde_json::Value>, memory: bool) -> Self {
+        Self::build_with(tag, requests, notes, commands, memory, false)
+    }
+
+    fn build_with(tag: &str, requests: serde_json::Value, notes: Option<Arc<Fixture>>, commands: Option<serde_json::Value>, memory: bool, model: bool) -> Self {
         let data = std::fs::canonicalize(new_data_dir(tag)).unwrap();
         let clean = DirCleanup(data.clone());
         std::fs::create_dir_all(data.join("project")).unwrap();
@@ -1326,6 +1338,9 @@ impl FolderSetup {
             std::fs::create_dir_all(&home).unwrap();
             std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
             chats = chats.with_memory(crate::memory::Memory::at(&data)).with_claude_home(Some(home));
+        }
+        if model {
+            chats = chats.with_model_memory(crate::memory::Memory::model_at(&data));
         }
         let chats = Arc::new(chats);
         let spawns = Arc::new(AtomicUsize::new(0));
@@ -4039,4 +4054,156 @@ fn s26_a_claude_turn_that_dies_inside_a_block_shows_what_the_gate_held_and_offer
     let seen: Vec<_> = a.t.events.lock().unwrap().iter().filter(|(n, p)| p["chat"] == chat && [PIECE, ERROR].contains(n)).map(|(n, p)| (*n, p["text"].clone())).collect();
     assert_eq!(seen, [(PIECE, json!("new:Hi.\n")), (PIECE, json!("```thoth-memory-suggest\n- ha")), (ERROR, Value::Null)], "held text first, then the error");
     assert!(suggestions(&a.t, &chat).is_empty());
+}
+
+// ---- S28 PR 2: a Claude chat with the memory tools (0 real calls; the fake CLI plays the model) ----
+
+fn memory_save_steps(text: &str) -> serde_json::Value {
+    serde_json::json!([
+        ["ask", "mcp__thoth__memory_save", {"text": text}, "tu-1"],
+        ["mcp", {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "memory_save", "arguments": {"text": text}}}, {"tool_use_id": "tu-1"}, null],
+    ])
+}
+
+fn memory_send(t: &FolderSetup, chat: &str, text: &str) -> (Result<Answer, ErrorPayload>, Vec<crate::workspace::Activity>) {
+    let entry = t.chats.entry(chat).unwrap();
+    let (since, turn) = (t.chats.epoch(), entry.turns.fetch_add(1, Ordering::SeqCst) + 1);
+    let reserved = Chats::reserve(&entry, turn, text);
+    let mut rows = Vec::new();
+    let answer = t.chats.send_claude_with(chat, &entry, since, turn, reserved, text, |_| {}, |_| {}, |row| rows.push(row), |_| {});
+    (answer, rows)
+}
+
+#[test]
+fn s28_a_claude_folder_chat_with_the_memory_tools_saves_in_the_model_store_and_writes_its_row_clean() {
+    let t = FolderSetup::with_memory_tools("s28-memory-tools", memory_save_steps("prefers tabs"));
+    let made = t.new_chat().unwrap();
+    let (answer, rows) = memory_send(&t, &made.chat, "go");
+    assert!(answer.is_ok(), "{answer:?}");
+    let model = crate::memory::Memory::model_at(&t.data);
+    let owner = crate::memory::Memory::at(&t.data);
+    let scope = crate::memory::Scope::Folder(t.folder.clone());
+    let saved = model.list(&scope).unwrap().notes;
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    let by = saved[0].by.as_ref().unwrap();
+    assert_eq!((saved[0].text.as_str(), by.engine.as_str(), by.outside), ("prefers tabs", "claude", false));
+    assert!(owner.list(&scope).unwrap().notes.is_empty(), "the owner's store is not touched");
+    assert!(rows.iter().any(|r| r.kind == "memory" && r.detail["text"] == "prefers tabs"), "{rows:?}");
+    let row = t.chats.index.get(&made.chat).unwrap().expect("the chat has a row");
+    assert!(!row.is_tainted(), "a chat that saw nothing outside is written clean");
+    t.chats.close();
+}
+
+#[test]
+fn s28_a_chat_that_starts_with_a_tagged_memory_in_its_scope_is_tainted_from_its_first_save_and_its_row_says_so() {
+    let t = FolderSetup::with_memory_tools("s28-memory-tainted", memory_save_steps("second note"));
+    let model = crate::memory::Memory::model_at(&t.data);
+    let scope = crate::memory::Scope::Folder(t.folder.clone());
+    model.add_model(&scope, "from a file", "claude", "older-chat", true).unwrap();
+    let made = t.new_chat().unwrap();
+    let (answer, _rows) = memory_send(&t, &made.chat, "go");
+    assert!(answer.is_ok(), "{answer:?}");
+    let notes = model.list(&scope).unwrap().notes;
+    let second = notes.iter().find(|n| n.text == "second note").expect("saved");
+    assert!(second.by.as_ref().unwrap().outside, "tagged: the chat started with the tagged memory in its index");
+    assert!(t.chats.index.get(&made.chat).unwrap().unwrap().is_tainted());
+    t.chats.close();
+}
+
+#[test]
+fn s28_a_claude_chat_with_the_memory_tools_is_told_the_index_and_never_the_suggestion_line() {
+    let t = FolderSetup::with_memory_tools("s28-memory-index", serde_json::json!([]));
+    let owner = crate::memory::Memory::at(&t.data);
+    let model = crate::memory::Memory::model_at(&t.data);
+    owner.add(&crate::memory::Scope::All, "owner note PELICAN").unwrap();
+    model.add_model(&crate::memory::Scope::All, "model note HERON", "codex", "c1", false).unwrap();
+    let told = t.chats.claude_instructions(None).unwrap();
+    assert!(told.contains("PELICAN") && told.contains("HERON"), "{told}");
+    assert!(told.find("PELICAN").unwrap() < told.find("HERON").unwrap(), "the owner's section first, the lower-trust one after");
+    assert!(!told.contains(crate::memory::suggest::INSTRUCTION) && !told.contains("thoth-memory-suggest"), "{told}");
+    t.chats.close();
+}
+
+#[test]
+fn s28_the_all_chats_card_of_a_text_chat_saves_the_text_thoth_kept_as_the_models_and_an_edit_as_the_owners() {
+    for edit in [false, true] {
+        let t = FolderSetup::with_memory_tools(if edit { "s28-card-edit" } else { "s28-card-accept" }, memory_save_steps("likes short answers"));
+        t.init_env.lock().unwrap().push(("FAKE_INIT_TOOLS", r#"["mcp__thoth__memory_read","mcp__thoth__memory_search","mcp__thoth__memory_save"]"#));
+        let made = t.chats.new_claude_chat(t.chats.epoch(), Some("claude-haiku-5-5")).unwrap();
+        let entry = t.chats.entry(&made.chat).unwrap();
+        let (since, turn) = (t.chats.epoch(), entry.turns.fetch_add(1, Ordering::SeqCst) + 1);
+        let reserved = Chats::reserve(&entry, turn, "go");
+        let expiries = entry.expiries();
+        let answer = t.chats.send_claude_with(&made.chat, &entry, since, turn, reserved, "go", |_| {}, |_| {}, |_| {}, |_| {});
+        assert!(answer.is_ok(), "{answer:?}");
+        let (model, owner) = (crate::memory::Memory::model_at(&t.data), crate::memory::Memory::at(&t.data));
+        let all = crate::memory::Scope::All;
+        assert!(model.list(&all).unwrap().notes.is_empty() && owner.list(&all).unwrap().notes.is_empty(), "nothing is saved before the owner decides");
+        // what the chat layer does with the answer: the kept text becomes a card
+        let notes = entry.claude.as_ref().unwrap().memory().unwrap().take_proposals();
+        assert_eq!(notes, ["likes short answers"]);
+        let mut cards = Vec::new();
+        t.chats.offer(&entry, expiries, &made.chat, turn, notes, true, |s| cards.push(s));
+        assert_eq!(cards.len(), 1);
+        let saved = t.chats.save_suggestion(&made.chat, &cards[0].suggestion_id, edit.then_some("my own words")).unwrap();
+        if edit {
+            assert_eq!(saved.text, "my own words");
+            assert_eq!(owner.list(&all).unwrap().notes.len(), 1, "an edited text is the owner's own");
+            assert!(model.list(&all).unwrap().notes.is_empty());
+        } else {
+            assert_eq!(saved.text, "likes short answers");
+            let kept = model.list(&all).unwrap().notes;
+            assert_eq!(kept.len(), 1);
+            assert_eq!(kept[0].by.as_ref().unwrap().engine, "claude");
+            assert!(owner.list(&all).unwrap().notes.is_empty());
+        }
+        t.chats.close();
+    }
+}
+
+/// Security M1: a Codex row has no taint flag, and no flag counts as tainted, so a chat that moves from Codex to Claude starts tainted
+#[test]
+fn s28_a_codex_chat_that_changes_to_claude_starts_tainted_and_its_save_is_refused_with_no_card() {
+    let t = FolderSetup::with_memory_tools("s28-switch-taint", serde_json::json!([]));
+    t.init_env.lock().unwrap().push(("FAKE_INIT_TOOLS", r#"["mcp__thoth__memory_read","mcp__thoth__memory_search","mcp__thoth__memory_save"]"#));
+    let since = t.chats.epoch();
+    let (home, _) = open_tracked_codex_chat(&t.chats);
+    assert!(t.chats.index.get(&home).unwrap().unwrap().is_tainted(), "a Codex row has no flag");
+    t.chats.switch_to_claude(&home, since, HAIKU).unwrap();
+    let tools = t.chats.entry(&home).unwrap().claude.as_ref().unwrap().memory().unwrap().clone();
+    assert!(tools.tainted());
+    let done = tools.call("memory_save", &serde_json::json!({"text": "from the old talk"}));
+    assert!(done.is_error && done.saved.is_none() && done.proposal.is_none(), "{done:?}");
+    assert!(tools.take_proposals().is_empty(), "no card");
+    assert!(crate::memory::Memory::model_at(&t.data).list(&crate::memory::Scope::All).unwrap().notes.is_empty());
+    t.chats.close();
+}
+
+/// Tester M1 (I55): the host marks the chat when a tool that is not a memory tool shows up, before the same message's save is handled
+#[test]
+fn s28_a_file_read_before_a_save_tags_the_note_and_marks_the_row_in_the_same_message_or_an_earlier_one() {
+    let assistant = |tools: &[(&str, &str)]| {
+        let content: Vec<_> = tools.iter().map(|(id, name)| serde_json::json!({"type": "tool_use", "id": id, "name": name, "input": {}})).collect();
+        serde_json::json!(["emit", {"type": "assistant", "message": {"content": content}}])
+    };
+    let save = |id: &str| {
+        serde_json::json!([
+            ["ask", "mcp__thoth__memory_save", {"text": "from a file"}, id],
+            ["mcp", {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "memory_save", "arguments": {"text": "from a file"}}}, {"tool_use_id": id}, null],
+        ])
+    };
+    let read = ("tu-r", "Read");
+    let same = [assistant(&[read, ("tu-1", "mcp__thoth__memory_save")]), save("tu-1")[0].clone(), save("tu-1")[1].clone()];
+    let earlier = [assistant(&[read]), assistant(&[("tu-1", "mcp__thoth__memory_save")]), save("tu-1")[0].clone(), save("tu-1")[1].clone()];
+    for (name, steps) in [("same", same.to_vec()), ("earlier", earlier.to_vec())] {
+        let t = FolderSetup::with_memory_tools(&format!("s28-outside-{name}"), serde_json::Value::Array(steps));
+        let made = t.new_chat().unwrap();
+        let (answer, _rows) = memory_send(&t, &made.chat, "go");
+        assert!(answer.is_ok(), "{name}: {answer:?}");
+        let notes = crate::memory::Memory::model_at(&t.data).list(&crate::memory::Scope::Folder(t.folder.clone())).unwrap().notes;
+        assert_eq!(notes.len(), 1, "{name}: {notes:?}");
+        assert!(notes[0].by.as_ref().unwrap().outside, "{name}: the note is tagged");
+        assert!(t.chats.index.get(&made.chat).unwrap().unwrap().is_tainted(), "{name}: the row says so");
+        t.chats.close();
+    }
 }

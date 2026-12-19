@@ -1590,6 +1590,7 @@ fn spawn_text_clears_cache_on_every_error_and_fails_closed() {
             None,
             None,
             None,
+            false,
             &expected,
             Some(&cache),
             false,

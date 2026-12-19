@@ -89,6 +89,8 @@ pub struct SuggestionPayload {
 pub(super) struct Suggested {
     pub(super) id: String,
     pub(super) text: String,
+    /// S28: a note the model proposed with its tool: Accept saves the text Thoth kept, into the model's store
+    pub(super) model: bool,
 }
 
 /// A chat's open suggestions, and how many times they all expired: a turn offers its notes only if none expired

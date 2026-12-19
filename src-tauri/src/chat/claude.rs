@@ -182,6 +182,15 @@ impl Chats {
             ACCOUNT.into(),
             protocol::MODELS[2].into(),
         ));
+        // S28: with both stores the chats have the three memory tools; a chat that held outside content is written to its record by session id
+        if let Some((owner, model)) = self.memory_stores() {
+            let index = Arc::clone(&self.index);
+            engine.set_memory(crate::engine::claude::MemoryLink {
+                owner,
+                model,
+                keep: Arc::new(move |native| index.set_tainted(EngineId::Claude, native).is_ok()),
+            });
+        }
         *slot = Some(Arc::clone(&engine));
         Ok(engine)
     }
@@ -675,6 +684,10 @@ impl Chats {
             self.invalidate_claude_status();
             in_chat(start_error(e))
         })?;
+        // S28: a chat that holds outside content keeps the mark when it moves here; a row with no mark (every Codex row) counts as marked
+        if row.is_tainted() && let Some(tools) = session.memory() {
+            tools.start_tainted();
+        }
         let mut map = self.chats.lock().unwrap();
         if self.epoch() != since {
             session.close();
@@ -805,6 +818,7 @@ impl Chats {
             other => in_chat(other),
         })?;
         let engine = self.claude_engine(since).map_err(in_chat)?;
+        let tainted = self.index.get(chat).ok().flatten().is_none_or(|row| row.is_tainted()); // S28: a record that says nothing is tainted
         let mut map = self.chats.lock().unwrap();
         if self.epoch() != since {
             return Err(in_chat(CodexError::Closed));
@@ -819,7 +833,7 @@ impl Chats {
                 let turn = Arc::new(Turns::default());
                 turn.mark_saved();
                 let session = engine
-                    .open_lazy_session(&native, &saved.model, folder.as_deref(), turn.clone(), self.claude_instructions(folder.as_deref()))
+                    .open_lazy_session(&native, &saved.model, folder.as_deref(), turn.clone(), self.claude_instructions(folder.as_deref()), tainted)
                     .map_err(in_chat)?;
                 let entry = match &folder {
                     Some(_) => Entry::new_claude_folder(chat, session, turn, self.claude_approvals_for(chat, emit)),
@@ -852,9 +866,11 @@ impl Chats {
         text: &str,
         app: &AppHandle<R>,
     ) -> Result<Answer, ErrorPayload> {
+        // S28: a chat with the memory tools has no suggestion block (the tools replace it), so nothing is cut from what it says
+        let tools = entry.claude.as_ref().and_then(|s| s.memory().cloned());
         let mut gate = crate::memory::suggest::Gate::default(); // S26 PR 2: the suggestion block never shows while it streams
         let on_piece = |p: &Piece| {
-            let text = gate.pass(&p.item, &p.text);
+            let text = if tools.is_some() { p.text.clone() } else { gate.pass(&p.item, &p.text) };
             if !text.is_empty() {
                 drop(app.emit(PIECE, PiecePayload { chat: chat.into(), turn, item: p.item.clone(), text }));
             }
@@ -868,11 +884,14 @@ impl Chats {
         match answer {
             Ok(a) => {
                 // the same split as a Codex answer: the block is cut from what is shown and kept, the notes become cards
-                let (parts, notes) = Chats::split_answer(a.parts);
+                let (parts, notes) = match &tools {
+                    Some(tools) => (a.parts, tools.take_proposals()),
+                    None => Chats::split_answer(a.parts),
+                };
                 let a = Answer::new(a.turn, parts);
                 drop(app.emit(DONE, DonePayload { chat: chat.into(), turn, text: a.text.clone(), parts: a.parts.clone() }));
                 self.keep_claude_turn(chat, entry, text, &a);
-                self.offer(entry, expiries, chat, turn, notes, |s| drop(app.emit(SUGGESTION, s)));
+                self.offer(entry, expiries, chat, turn, notes, tools.is_some(), |s| drop(app.emit(SUGGESTION, s)));
                 Ok(a)
             }
             Err(payload) => {
@@ -1019,11 +1038,23 @@ impl Chats {
                 if !entry.turn.saved() {
                     match self.index.get(chat)? {
                         // S18 L4: the chat is in the record already, so it changed engine: this session is its newest
-                        Some(row) => self.index.add_segment(chat, row.active(), crate::store::Segment { engine: EngineId::Claude, native: session.id().to_owned() })?,
-                        None => self.index.put(match session.folder() {
-                            Some(folder) => crate::store::Entry::claude_folder(chat, folder),
-                            None => crate::store::Entry::claude_text(chat).tracked(),
-                        })?,
+                        Some(row) => {
+                            self.index.add_segment(chat, row.active(), crate::store::Segment { engine: EngineId::Claude, native: session.id().to_owned() })?;
+                            // S28: a chat that came from another engine and holds outside content says so in its record
+                            if session.memory().is_some_and(|m| m.tainted()) {
+                                self.index.set_tainted(EngineId::Claude, session.id())?;
+                            }
+                        }
+                        None => {
+                            let row = match session.folder() {
+                                Some(folder) => crate::store::Entry::claude_folder(chat, folder),
+                                None => crate::store::Entry::claude_text(chat).tracked(),
+                            };
+                            self.index.put(match session.memory() {
+                                Some(m) => row.with_tainted(m.tainted()),
+                                None => row,
+                            })?
+                        }
                     }
                     entry.turn.mark_saved();
                     session.mark_saved();

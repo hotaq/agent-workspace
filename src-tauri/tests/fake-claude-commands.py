@@ -9,6 +9,7 @@ message and before `system/init`, FAKE_STEPS after `system/init`:
   ["mcp", message, extra, server]  an `mcp_message` request (extra: more fields of the request; server: default "thoth")
   ["rawmcp", text]                 a line written as it is (an `mcp_message` made by hand: a duplicate key, a huge one)
   ["ask", tool, input, use_id]     a `can_use_tool` request (use_id null: none is sent; "dup": the line names `input` twice)
+  ["emit", line]                   a line of the stream written as it is, with no answer from the app (an `assistant` message)
   ["link", dir, target]            replaces the folder `dir` by a symbolic link to `target` (a swap between allow and call)
   ["sleep", seconds]
   ["interrupt", [steps]]           waits for the host's `interrupt` request, logs it, runs the steps given (a call that arrives
@@ -82,6 +83,9 @@ def run(step):
             if use_id is not None:
                 request["tool_use_id"] = use_id
             emit({"type": "control_request", "request_id": f"req-{counter}", "request": request})
+    elif kind == "emit":
+        emit(step[1])
+        return
     elif kind == "link":
         os.rmdir(step[1])
         os.symlink(step[2], step[1])

@@ -77,7 +77,7 @@ function ReadOnlyPreview({ api, folder }: { api: Api; folder: string | null }) {
   return <>
     <h3>Sent by the app to Codex and Claude</h3>
     <pre>
-      {"[The app’s own instructions come first: aren’t repeated here.]"}
+      {"[The app’s own instructions come first. They aren’t repeated here.]"}
       {preview.notes && `\n\n${preview.notes}`}
     </pre>
     {codex && <div className="mem-file">

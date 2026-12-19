@@ -908,7 +908,19 @@ pub struct Preview {
     pub notes: String,
     /// `None` when there is no Codex file to mention
     pub codex_file: Option<FileView>,
+    /// The folder Codex's file was read from, as the screen's heading names it ([`shown_dir`]); `None` when no Codex folder is known
+    pub codex_dir: Option<String>,
     pub claude_file: FileView,
+}
+
+/// A folder as the heading names it: `~/rest` under the owner's home (the usual `~/.codex`), else its whole path (a `CODEX_HOME`
+/// elsewhere). Names the folder that was read; it reads nothing
+fn shown_dir(dir: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|h| dir.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => dir.display().to_string(),
+    }
 }
 
 #[tauri::command]
@@ -922,7 +934,8 @@ pub async fn memory_preview(state: tauri::State<'_, Arc<Chats>>, folder: Option<
         let notes = m.section_for(folder);
         let codex_file = codex_view(codex_dir.as_deref().and_then(codex_file).as_ref());
         let claude_file = claude_view(claude_dir.as_deref().and_then(claude_file).as_ref());
-        Ok(Preview { notes, codex_file, claude_file })
+        let codex_dir = codex_dir.as_deref().map(|d| shown_dir(d, std::env::var_os("HOME").map(PathBuf::from).as_deref()));
+        Ok(Preview { notes, codex_file, codex_dir, claude_file })
     })
     .await
 }
@@ -1425,6 +1438,19 @@ Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answ
     }
 
     // ---- Codex's own file ----
+
+    /// The heading names the folder that was read: under the home `~/..`, elsewhere the whole path (a `CODEX_HOME` set to another place)
+    #[test]
+    fn the_heading_names_the_codex_folder_that_was_read() {
+        let home = Path::new("/Users/sample");
+        let shown = |dir: &str, home: Option<&Path>| shown_dir(Path::new(dir), home);
+        assert_eq!(shown("/Users/sample/.codex", Some(home)), "~/.codex", "the usual place");
+        assert_eq!(shown("/Users/sample/work/codex-home", Some(home)), "~/work/codex-home", "a CODEX_HOME inside the home");
+        assert_eq!(shown("/opt/other/codex", Some(home)), "/opt/other/codex", "a CODEX_HOME elsewhere: the real path, not ~/.codex");
+        assert_eq!(shown("/Users/sample2/.codex", Some(home)), "/Users/sample2/.codex", "a folder that only starts with the same letters");
+        assert_eq!(shown("/Users/sample", Some(home)), "~");
+        assert_eq!(shown("/Users/sample/.codex", None), "/Users/sample/.codex", "no home known");
+    }
 
     #[test]
     fn codex_file_is_the_override_when_it_has_text_else_agents_md() {

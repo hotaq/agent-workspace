@@ -129,6 +129,7 @@ test("folder Memory opens on its own scope, uses the Rust preview and forgets Un
   await settle(page, "memory_preview", true, {
     notes: "Notes as formatted in Rust",
     codexFile: { name: "AGENTS.override.md", state: "sent", text: "Sample instruction. <b>Plain text.</b>", cut: true },
+    codexDir: "~/.codex",
     claudeFile: { name: "CLAUDE.md", state: "missing", text: null, cut: false },
   });
   await expect(page.getByText("Notes as formatted in Rust")).toBeVisible();

@@ -37,7 +37,7 @@ type FileView = {
   text: string | null;
   cut: boolean;
 };
-type Preview = { notes: string; codexFile: FileView | null; claudeFile: FileView };
+type Preview = { notes: string; codexFile: FileView | null; codexDir: string | null; claudeFile: FileView };
 
 const encoder = new TextEncoder();
 const bytes = (text: string) => encoder.encode(text).length;
@@ -81,7 +81,7 @@ function ReadOnlyPreview({ api, folder }: { api: Api; folder: string | null }) {
       {preview.notes && `\n\n${preview.notes}`}
     </pre>
     {codex && <div className="mem-file">
-      <h3>Your Codex file <code>~/.codex/{codex.name}</code> · read-only here</h3>
+      <h3>Your Codex file <code>{preview.codexDir ?? "~/.codex"}/{codex.name}</code> · read-only here</h3>
       {codex.state === "sent"
         ? <><p className="mem-file-line">Codex reads it itself at the start of every new chat.</p>
           <pre>{codex.text}{codex.cut && <>{"\n"}<span>… (cut at 32 KiB)</span></>}</pre></>

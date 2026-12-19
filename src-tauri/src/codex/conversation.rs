@@ -205,15 +205,16 @@ impl Conversation {
         turn: &TurnGuard,
         text: &str,
         mut on_piece: impl FnMut(&Piece),
-        mut on_activity: impl FnMut(&Value),
+        on_activity: impl FnMut(&Value),
         mut on_request: impl FnMut(&Value, bool),
     ) -> Result<Vec<String>, CodexError> {
         if text.len() > MAX_TEXT_BYTES {
             return Err(CodexError::TextTooLong);
         }
         // S28: a call of a memory tool is answered here, in Rust (G1-G7); every other request goes on as before
+        let on_activity = std::cell::RefCell::new(on_activity);
         let mut on_request = |req: &Value, this_turn: bool| {
-            if !self.memory_call(req, this_turn) {
+            if !self.memory_call(req, this_turn, &mut |row| (on_activity.borrow_mut())(row)) {
                 on_request(req, this_turn);
             }
         };
@@ -248,7 +249,7 @@ impl Conversation {
                 self.turns.state.lock().unwrap().shown.insert(client_id.to_owned(), after);
                 self.turns.changed.notify_all();
             };
-            lane.answer(&turn_id, until, &mut on_piece, &mut shown, &mut on_activity, &mut on_request)
+            lane.answer(&turn_id, until, &mut on_piece, &mut shown, &mut |msg| (on_activity.borrow_mut())(msg), &mut on_request)
         })
     }
 
@@ -482,11 +483,16 @@ impl Conversation {
 
     /// S28: answers `req` when it is an `item/tool/call` (true): the reply of [`MemoryHost::answer`], or a JSON-RPC error for a chat with no memory
     /// tools and for any call that fails G1-G3 or G7 (the model sees only "dynamic tool request failed"). False for any other request.
-    fn memory_call(&self, req: &Value, this_turn: bool) -> bool {
+    fn memory_call(&self, req: &Value, this_turn: bool, on_activity: &mut dyn FnMut(&Value)) -> bool {
         if req["method"] != "item/tool/call" {
             return false;
         }
-        let result = self.turns.memory().and_then(|host| host.answer(&self.turns, &self.thread_id, this_turn && self.alive(), &req["params"]));
+        let host = self.turns.memory();
+        let result = host.as_ref().and_then(|host| host.answer(&self.turns, &self.thread_id, this_turn && self.alive(), &req["params"]));
+        // the chat line goes to the screen first, then the result goes back to the model (Security 1f)
+        for row in host.iter().flat_map(|host| host.take_rows()) {
+            on_activity(&row);
+        }
         match result {
             Some(result) => drop(self.proc.send(&json!({ "id": req["id"], "result": result }))),
             None => self.decline_request(req),

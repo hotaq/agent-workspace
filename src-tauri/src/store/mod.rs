@@ -540,6 +540,11 @@ impl ChatIndex {
         Ok(self.all()?.into_iter().find(|e| e.chat == chat))
     }
 
+    /// S28: whether a chat opens with the memory tools tainted: no row at all, an unreadable index, or a row that says nothing means tainted
+    pub fn starts_tainted(&self, chat: &str) -> bool {
+        self.get(chat).ok().flatten().is_none_or(|row| row.is_tainted())
+    }
+
     /// The chat as the newest (an existing one moves to the end)
     pub fn put(&self, entry: Entry) -> Result<(), CodexError> {
         if !entry.valid() {

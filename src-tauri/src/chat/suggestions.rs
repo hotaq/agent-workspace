@@ -29,7 +29,8 @@ impl Chats {
         if self.memory.is_none() || notes.is_empty() {
             return;
         }
-        let folder = entry.folder_path().map(crate::memory::folder_name);
+        // a card of the model's tool saves for all chats, in any chat; the old suggestion saves into the chat's own scope
+        let folder = if model { None } else { entry.folder_path().map(crate::memory::folder_name) };
         let mut open = entry.suggestions.lock().unwrap();
         if open.expiries != since {
             return; // stopped, released, archived, deleted or closed while it ran
@@ -37,7 +38,7 @@ impl Chats {
         for text in notes.into_iter().take(crate::memory::suggest::MAX_PER_TURN) {
             let Some(id) = crate::workspace::approvals::nonce() else { continue }; // no random bits from the system: no card
             open.list.push(Suggested { id: id.clone(), text: text.clone(), model });
-            emit(SuggestionPayload { chat: chat.to_owned(), turn, suggestion_id: id, text, folder: folder.clone() });
+            emit(SuggestionPayload { chat: chat.to_owned(), turn, suggestion_id: id, text, folder: folder.clone(), model });
         }
         let extra = open.list.len().saturating_sub(MAX_OPEN_SUGGESTIONS);
         open.list.drain(..extra);

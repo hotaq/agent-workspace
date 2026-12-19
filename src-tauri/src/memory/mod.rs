@@ -939,8 +939,18 @@ async fn on_store<T: Send + 'static>(
     folder: Option<String>,
     work: impl FnOnce(&Memory, &Scope) -> Result<T, MemoryError> + Send + 'static,
 ) -> Result<T, ErrorPayload> {
+    on_store_of(chats, folder, false, work).await
+}
+
+/// [`on_store`] on the owner's store (`model` false) or the model's (S28)
+async fn on_store_of<T: Send + 'static>(
+    chats: Arc<Chats>,
+    folder: Option<String>,
+    model: bool,
+    work: impl FnOnce(&Memory, &Scope) -> Result<T, MemoryError> + Send + 'static,
+) -> Result<T, ErrorPayload> {
     tauri::async_runtime::spawn_blocking(move || {
-        let memory = chats.memory().ok_or_else(unavailable)?;
+        let memory = if model { chats.model_memory() } else { chats.memory() }.ok_or_else(unavailable)?;
         let scope = chats.memory_scope(folder.as_deref()).map_err(|e| ErrorPayload::from(&e))?;
         work(&memory, &scope).map_err(|e| payload(&e))
     })
@@ -966,6 +976,40 @@ pub async fn memory_edit(state: tauri::State<'_, Arc<Chats>>, folder: Option<Str
 #[tauri::command]
 pub async fn memory_delete(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, id: String) -> Result<(), ErrorPayload> {
     on_store(state.inner().clone(), folder, move |m, scope| m.delete(scope, &id)).await
+}
+
+/// S28: the memories the model saved in one scope, with where they came from (empty when the app has no model store)
+#[tauri::command]
+pub async fn memory_model_list(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>) -> Result<Notes, ErrorPayload> {
+    if state.model_memory().is_none() {
+        return Ok(Notes { notes: vec![], bytes: 0, limit: SCOPE_BYTES });
+    }
+    on_store_of(state.inner().clone(), folder, true, |m, scope| m.list(scope)).await
+}
+
+/// S28: the owner deletes a model memory on the Memory page (a real delete)
+#[tauri::command]
+pub async fn memory_model_delete(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, id: String) -> Result<(), ErrorPayload> {
+    on_store_of(state.inner().clone(), folder, true, move |m, scope| m.delete(scope, &id)).await
+}
+
+/// S28: "Keep as mine": the owner clears the file/web tag of a model memory, its words unchanged
+#[tauri::command]
+pub async fn memory_keep_as_mine(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, id: String) -> Result<Note, ErrorPayload> {
+    on_store_of(state.inner().clone(), folder, true, move |m, scope| m.keep_as_mine(scope, &id)).await
+}
+
+/// S28: an edit of a model memory by the owner (clears the tag, T2)
+#[tauri::command]
+pub async fn memory_model_edit(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, id: String, text: String) -> Result<Note, ErrorPayload> {
+    on_store_of(state.inner().clone(), folder, true, move |m, scope| m.edit(scope, &id, &text)).await
+}
+
+/// S28: Undo of a memory the chat line shows: deletes it; `false` means the owner changed it since it was saved, so the screen asks and calls
+/// again with `confirmed` (a memory that is gone is `memory_not_found`)
+#[tauri::command]
+pub async fn memory_undo(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, id: String, confirmed: Option<bool>) -> Result<bool, ErrorPayload> {
+    on_store_of(state.inner().clone(), folder, true, move |m, scope| m.undo(scope, &id, confirmed == Some(true))).await
 }
 
 /// Undo of a delete: the note back at `at`, through every check of an add

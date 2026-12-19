@@ -4,6 +4,9 @@ use super::*;
 
 // ---- activity ----
 
+/// The method of the message Thoth makes for the row of a memory call in a Codex chat (a message of its own, never one of Codex's)
+pub const MEMORY_ROW: &str = "thoth/memoryRow";
+
 /// Longest text of one activity field we pass on (bytes); longer text ends with "…"
 pub const MAX_ACTIVITY_TEXT: usize = 64 * 1024;
 
@@ -96,10 +99,34 @@ pub(super) fn text_of(v: &Value) -> Value {
 }
 
 impl Activity {
+    /// The row of a memory tool call (S28), built from what Thoth kept, never from the model's words. `None` where nothing shows: the
+    /// All-chats card is its own row, and a refused read or search shows nothing
+    /// (S28: shown as "Saved to memory", a refusal, or one folded "Read N memories").
+    pub fn memory(item: &str, tool: &str, done: &crate::memory::tools::Done) -> Option<Self> {
+        let (status, detail) = match (tool, &done.saved) {
+            (_, Some(saved)) => (
+                "completed",
+                json!({"tool": tool, "ref": saved.reference, "id": saved.id, "scope": if matches!(saved.scope, crate::memory::Scope::All) { "all" } else { "folder" }, "text": plain(&saved.text), "outside": saved.outside}),
+            ),
+            ("memory_save", None) if done.proposal.is_some() => return None, // the All-chats card is its own row
+            ("memory_save", None) => ("declined", json!({"tool": tool, "error": done.result["error"], "message": done.result["message"]})),
+            _ if done.is_error => return None,
+            (_, None) => {
+                let count = done.result["results"].as_array().map_or(1, Vec::len);
+                ("completed", json!({"tool": tool, "count": count}))
+            }
+        };
+        Some(Self { item: item.to_owned(), kind: "memory", phase: "completed", status: Some(status.to_owned()), detail })
+    }
+
     /// The activity in one notification [`Conversation::run_with`] passed on, or `None`
     pub fn read(msg: &Value) -> Option<Self> {
         let p = &msg["params"];
         let method = msg["method"].as_str()?;
+        // S28: the row of a memory call, made by Thoth itself ([`MEMORY_ROW`]); Codex never sends this method
+        if method == MEMORY_ROW {
+            return Some(Self { item: p["item"].as_str()?.into(), kind: "memory", phase: "completed", status: p["status"].as_str().map(str::to_owned), detail: p["detail"].clone() });
+        }
         if method == "item/commandExecution/outputDelta" {
             return Some(Self { item: p["itemId"].as_str()?.into(), kind: "command", phase: "output", status: None, detail: json!({ "delta": text_of(&p["delta"]) }) });
         }

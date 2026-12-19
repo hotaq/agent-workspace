@@ -818,7 +818,7 @@ impl Chats {
             other => in_chat(other),
         })?;
         let engine = self.claude_engine(since).map_err(in_chat)?;
-        let tainted = self.index.get(chat).ok().flatten().is_none_or(|row| row.is_tainted()); // S28: a record that says nothing is tainted
+        let tainted = self.index.starts_tainted(chat); // S28: a record that says nothing is tainted
         let mut map = self.chats.lock().unwrap();
         if self.epoch() != since {
             return Err(in_chat(CodexError::Closed));

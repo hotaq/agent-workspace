@@ -252,20 +252,7 @@ pub(super) fn step_with(message: &Value, outer_use_id: Option<&Value>, commands:
 /// The row a memory call shows, or None where nothing shows: a save is "Saved memory “…” [Undo]" (or the fixed refusal), a read or a
 /// search is one step that the screen folds into "Read N memories". It is built from what Thoth kept, never from the model's words.
 pub(super) fn memory_row(item: &str, tool: &str, done: &crate::memory::tools::Done) -> Option<Activity> {
-    let (status, detail) = match (tool, &done.saved) {
-        (_, Some(saved)) => (
-            "completed",
-            json!({"tool": tool, "ref": saved.reference, "id": saved.id, "scope": if matches!(saved.scope, crate::memory::Scope::All) { "all" } else { "folder" }, "text": plain(&saved.text), "outside": saved.outside}),
-        ),
-        ("memory_save", None) if done.proposal.is_some() => return None, // the All-chats card is its own row
-        ("memory_save", None) => ("declined", json!({"tool": tool, "error": done.result["error"], "message": done.result["message"]})),
-        _ if done.is_error => return None,
-        (_, None) => {
-            let count = done.result["results"].as_array().map_or(1, Vec::len);
-            ("completed", json!({"tool": tool, "count": count}))
-        }
-    };
-    Some(Activity { item: item.to_owned(), kind: "memory", phase: "completed", status: Some(status.to_owned()), detail })
+    Activity::memory(item, tool, done)
 }
 
 // ---- the row of a command on the screen: the same `command` activity Codex's folder chat gives (S21 PR 5) ----

@@ -928,6 +928,8 @@ mod tests {
         assert!(one(json!({"command": t.p("srv/prog")})).is_ok(), "the owner's own file");
         std::fs::set_permissions(t.p("srv/prog"), std::fs::Permissions::from_mode(0o757)).unwrap();
         assert!(one(json!({"command": t.p("srv/prog")})).is_err(), "writable by others");
+        std::fs::set_permissions(t.p("srv/prog"), std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(one(json!({"command": t.p("srv/prog")})).is_err(), "writable by its group");
         std::fs::set_permissions(t.p("srv/prog"), std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::set_permissions(t.p("srv"), std::fs::Permissions::from_mode(0o777)).unwrap();
         assert!(one(json!({"command": t.p("srv/prog")})).is_err(), "its folder is writable by others");

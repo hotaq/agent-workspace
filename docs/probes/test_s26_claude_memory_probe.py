@@ -65,6 +65,38 @@ class SafetyTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     probe.main()
 
+    def test_error_report_masks_private_text_and_cuts_at_160(self):
+        msg = ('API Error: 401 for /Users/someone/x and me@example.com with Bearer abc123 sk-ant-AAAAAAAAAAAA '
+               'and /private/var/folders/q/t and ' + 'z' * 40 + ' ' + 'tail ' * 60)
+        out = probe.mask_error(msg, '/Users/someone')
+        for bad in ('someone', 'example.com', 'abc123', 'AAAAAAAA', 'folders', 'zzzz'):
+            self.assertNotIn(bad, out)
+        self.assertLessEqual(len(out), 160)
+        self.assertIn('API Error: 401', out)
+        rep = probe.error_report({'is_error': True, 'api_error_status': 429, 'result': 'rate limited', 'type': 'result'})
+        self.assertIn('api_error_status=429', rep)
+        self.assertIn("keys=['api_error_status', 'is_error', 'result', 'type']", rep)
+        self.assertIn('api_error_status=None', probe.error_report({'api_error_status': 'x"; rm', 'result': ''}))
+
+    def test_error_mask_hides_the_login_name_on_its_own_and_request_ids(self):
+        import getpass
+        me = getpass.getuser()
+        msg = ('Hello %s, "%s" signed in at https://example.org/u/%s/x; user=%s. Request req_011CVabc123 failed; '
+               'REQ_ZZ9 too; other %sx stays' % (me, me.upper(), me, me, me))
+        out = probe.mask_error(msg)
+        self.assertEqual(out.lower().count(me.lower()), 1, out)  # only the one inside a longer word stays
+        self.assertIn('<user>', out)
+        self.assertNotIn('req_011', out)
+        self.assertNotIn('abc123', out)
+        self.assertIn('<req>', out)
+        self.assertNotIn('zz9', out.lower())
+        # an email with the login name in it is hidden whole, before the name (Security L6)
+        out = probe.mask_error('mail %s@corp.example.com now' % me)
+        self.assertNotIn('corp', out)
+        self.assertIn('<email>', out)
+        # a name taken from a home given by the caller is hidden too
+        self.assertNotIn('zorbaxa', probe.mask_error('hi Zorbaxa, "zorbaxa"', '/somewhere/zorbaxa'))
+
     def test_mask_hides_the_session_id_and_the_second_level(self):
         self.assertEqual(probe.mask('projects/-private-var-x/SID1.jsonl', 'SID1'), 'projects/<dir>/<sid>.jsonl')
         self.assertEqual(probe.mask('session-env/SID1', 'SID1'), 'session-env/<sid>')

@@ -101,7 +101,7 @@ test("the preview shows each owner file's state and never the text of a Claude f
   ];
   for (const [claudeFile, line] of cases) {
     const sent = claudeFile.state === "sent";
-    const preview = { notes: "", codexFile: { name: "AGENTS.md", state: "link", text: null, cut: false }, claudeFile };
+    const preview = { notes: "", codexFile: { name: "AGENTS.md", state: "link", text: null, cut: false }, codexDir: "/opt/sample/codex-home", claudeFile };
     const invoke = vi.fn(async (command: string) => command === "memory_list" ? notes : preview);
     const host = document.createElement("div");
     document.body.appendChild(host);
@@ -113,6 +113,8 @@ test("the preview shows each owner file's state and never the text of a Claude f
       const text = sees.textContent ?? "";
       expect(text).toContain(line);
       expect(text).toContain("Can’t be shown here (symbolic link). Codex may still read it.");
+      expect(text, "the heading names the folder that was read").toContain("Your Codex file /opt/sample/codex-home/AGENTS.md");
+      expect(text).not.toContain("~/.codex/AGENTS.md");
       expect(text.includes("Sample line"), line).toBe(sent);
       expect(text.includes("Lines starting with @"), line).toBe(sent);
       expect(sees.querySelector(".mem-file-line.warn") !== null, line).toBe(line.startsWith("Not sent"));

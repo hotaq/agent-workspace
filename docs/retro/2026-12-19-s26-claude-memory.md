@@ -56,7 +56,7 @@ This retro covers eight merged PRs, all merged on 2026-12-19 (UTC):
 
 ## Gaps, stated
 - **Not seen live:** the Claude states other than the owner's real one, which the release run saw as a state line only. They were seen in the debug build with sample homes (14 shots).
-- **The heading says `~/.codex/AGENTS.md` even when `CODEX_HOME` points elsewhere** (Tester, low, not fixed).
+- **The heading said `~/.codex/AGENTS.md` even when `CODEX_HOME` points elsewhere** (Tester, low). Fixed afterwards: the preview names the folder that was read (`codexDir`).
 - **Claude added "(folder: s26-prc)" into the note text it proposed.** This is the model's wording, not an app bug. The card's own destination line is correct.
 - **Pre-existing, not from S26:** two processes refreshing the token at the same time could revoke one of them.
 - **Flaky test:** `runtime::command::sandbox_tests::several_fast_writers_hit_the_output_limit…` is still flaky.

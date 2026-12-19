@@ -1639,6 +1639,7 @@ fn saved_notes_reach_new_chats_after_the_apps_rules_and_the_preview_is_what_code
     assert_eq!(preview["notes"], json!(format!("{header}\n\n## All chats\n- Answer in Thai.")));
     assert!(told.ends_with(preview["notes"].as_str().unwrap()), "the preview's notes are the end of what Codex got");
     assert_eq!(preview["codexFile"], Value::Null, "no Codex folder was named, so no file of the real ~/.codex is read (S26 L8)");
+    assert_eq!(preview["codexDir"], Value::Null, "and no folder is named");
 
     // a folder chat: the S10 rules, then all chats, then this folder
     t.call("chat_new", json!({ "folder": project })).unwrap();
@@ -1682,6 +1683,8 @@ fn memory_preview_is_the_notes_and_each_engines_file_with_its_state() {
     assert_eq!(preview["claudeFile"], json!({ "name": "CLAUDE.md", "state": "sent", "text": "Call me Boss CONDOR.", "cut": false }));
     // S26 L8: the Codex file is the one in the folder the app was given, never the real `~/.codex`
     assert_eq!(preview["codexFile"], json!({ "name": "AGENTS.md", "state": "sent", "text": "Be brief, CODEX sample.", "cut": false }));
+    // the heading names the folder that was read (the one the app was given), not a fixed `~/.codex`
+    assert!(preview["codexDir"].as_str().unwrap().ends_with("fake-home/.codex"), "{}", preview["codexDir"]);
     // what a new Claude chat is told holds the same notes, then the file
     let told = t.app.state::<Arc<Chats>>().claude_instructions(None).unwrap();
     assert!(told.contains(preview["notes"].as_str().unwrap()) && told.ends_with("Call me Boss CONDOR."), "{told}");

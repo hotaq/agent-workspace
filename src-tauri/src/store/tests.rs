@@ -50,7 +50,7 @@ fn the_index_keeps_every_engines_chats_privately_and_in_order() {
     let i = t.index();
     assert_eq!(i.all().unwrap(), vec![], "none yet, and nothing written to say so");
     assert!(!t.file().exists());
-    let claude = Entry { chat: id(3), engine: EngineId::Claude, native: "sess_01-AbC.x".into(), folder: None, archived: false, title: None, later: vec![], sent_notes: None };
+    let claude = Entry { chat: id(3), engine: EngineId::Claude, native: "sess_01-AbC.x".into(), folder: None, archived: false, title: None, later: vec![], sent_notes: None, tainted: None };
     i.put(Entry::codex_text(&id(1))).unwrap();
     i.put(Entry::codex_folder(&id(2), Path::new("/work/a"))).unwrap();
     i.put(claude.clone()).unwrap();
@@ -125,7 +125,7 @@ fn an_unsafe_or_odd_index_file_is_refused_whole_and_never_overwritten() {
     }
     // an older index without "title" and one with a Claude custom title both read back cleanly
     write_private(&file, &format!(r#"{{"version": 1, "chats": [{good}, {{"chat": "{0}", "engine": "claude", "native": "s-1", "archived": true, "title": "Saved Claude"}}]}}"#, id(2)));
-    assert_eq!(i.all().unwrap()[1], Entry { chat: id(2), engine: EngineId::Claude, native: "s-1".into(), folder: None, archived: true, title: Some("Saved Claude".into()), later: vec![], sent_notes: None });
+    assert_eq!(i.all().unwrap()[1], Entry { chat: id(2), engine: EngineId::Claude, native: "s-1".into(), folder: None, archived: true, title: Some("Saved Claude".into()), later: vec![], sent_notes: None, tainted: None });
 }
 
 #[test]
@@ -369,7 +369,7 @@ fn a_full_file_drops_only_text_chats_a_list_can_bring_back_and_refuses_what_it_c
     assert!(std::fs::metadata(t.file()).unwrap().len() <= MAX_BYTES as u64);
 
     // only chats that cannot be dropped are left (folder chats, and one of another engine): nothing is dropped, ever
-    let claude = Entry { chat: id(900_000), engine: EngineId::Claude, native: "sess-1".into(), folder: None, archived: false, title: None, later: vec![], sent_notes: None };
+    let claude = Entry { chat: id(900_000), engine: EngineId::Claude, native: "sess-1".into(), folder: None, archived: false, title: None, later: vec![], sent_notes: None, tainted: None };
     let mut all = vec![claude.clone()];
     all.extend(nearly_full(0, &long));
     ChatIndex::fill_to_the_brim(&mut all); // not even a short one fits any more
@@ -746,4 +746,35 @@ fn sent_notes_are_private_deduplicated_and_bound_to_the_chat() {
     assert_eq!(reloaded.note_ids(), None);
     assert!(index.remember_notes(&chat, &["not an id".into()]).is_err());
     println!("note history bytes: empty {empty}, one {one}, two {}", size());
+}
+
+#[test]
+fn a_chat_that_held_outside_content_says_so_in_its_row_only_once_and_never_goes_back() {
+    let t = Tmp::new();
+    let i = t.index();
+    i.put(Entry::claude_text(&id(1)).with_tainted(false)).unwrap();
+    i.put(Entry::claude_text(&id(2))).unwrap();
+    assert_eq!(i.get(&id(1)).unwrap().unwrap().tainted, Some(false));
+    assert!(!i.get(&id(1)).unwrap().unwrap().is_tainted());
+    assert!(i.get(&id(2)).unwrap().unwrap().is_tainted(), "a row that says nothing is tainted");
+    assert_eq!(i.set_tainted(EngineId::Claude, &id(1)), Ok(()));
+    assert_eq!(i.set_tainted(EngineId::Claude, &id(1)), Ok(()), "again: the same");
+    assert!(i.get(&id(1)).unwrap().unwrap().is_tainted());
+    assert_eq!(i.set_tainted(EngineId::Claude, &id(9)), Err(CodexError::NotOurs), "no row has this session");
+    assert_eq!(i.set_tainted(EngineId::Codex, &id(1)), Err(CodexError::NotOurs), "another engine's session");
+    // it is in the file, a bool, and a row of another type is not read
+    let file = std::fs::read_to_string(t.file()).unwrap();
+    assert!(file.contains(r#""tainted": true"#) || file.contains(r#""tainted":true"#), "{file}");
+    write_private(&t.file(), &file.replace("true", r#""yes""#));
+    assert!(matches!(t.index().all(), Err(CodexError::UnsafeFolder(_))), "not a bool");
+}
+
+#[test]
+fn a_session_of_a_later_segment_finds_its_chat_for_the_mark() {
+    let t = Tmp::new();
+    let i = t.index();
+    i.put(Entry::codex_text(&id(1))).unwrap();
+    i.add_segment(&id(1), (EngineId::Codex, &id(1)), Segment { engine: EngineId::Claude, native: id(5) }).unwrap();
+    assert_eq!(i.set_tainted(EngineId::Claude, &id(5)), Ok(()));
+    assert!(i.get(&id(1)).unwrap().unwrap().is_tainted());
 }

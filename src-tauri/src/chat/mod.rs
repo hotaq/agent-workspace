@@ -136,6 +136,8 @@ pub struct Chats {
     card_timeout: Duration,
     /// S11: the owner's saved notes, told to every new chat; `None` tells nothing (tests)
     memory: Option<Arc<Memory>>,
+    /// S28: what the model has saved (its own store, beside the owner's); with both, a chat has the three memory tools
+    model_memory: Option<Arc<Memory>>,
     /// S26: the owner's `~/.claude`, whose `CLAUDE.md` a new Claude chat is told with the notes (Q4); `None` reads nothing (tests)
     claude_home: Option<PathBuf>,
     /// S26: the owner's Codex folder, whose `AGENTS.md` the Memory screen shows (nothing is sent from it); `None` reads nothing (tests)
@@ -309,6 +311,7 @@ impl Chats {
             before_keep: Mutex::default(),
             card_timeout: CARD_TIMEOUT,
             memory: None,
+            model_memory: None,
             claude_home: None,
             codex_home: None,
             models: Mutex::new(None),
@@ -374,6 +377,17 @@ impl Chats {
         self
     }
 
+    /// S28: [`Chats`] whose chats also have the three memory tools, saving into `model` (the owner's store stays the owner's)
+    pub fn with_model_memory(mut self, model: Memory) -> Self {
+        self.model_memory = Some(Arc::new(model));
+        self
+    }
+
+    /// The two stores the memory tools use: none unless the app has both
+    pub(crate) fn memory_stores(&self) -> Option<(Arc<Memory>, Arc<Memory>)> {
+        self.memory.clone().zip(self.model_memory.clone())
+    }
+
     /// [`Chats`] that also tell a new Claude chat the owner's own `CLAUDE.md` found in `home` (S26 Q4)
     pub fn with_claude_home(mut self, home: Option<PathBuf>) -> Self {
         self.claude_home = home;
@@ -393,7 +407,14 @@ impl Chats {
         let file = self.claude_home.as_deref().and_then(crate::memory::claude_file);
         // the suggestion line only where the chat has a store to save into (S26 PR 2)
         let line = if self.memory.is_some() { crate::memory::suggest::INSTRUCTION } else { "" };
-        let text = crate::memory::claude_text(line, &self.notes(folder), file.as_ref());
+        // S28: a chat with the memory tools gets the short index instead (the owner's section, then the lower-trust one), and no suggestion line
+        let text = match self.memory_stores() {
+            Some((owner, model)) => {
+                let index = crate::memory::tools::Tools { owner: &owner, model: &model, folder, engine: "claude", chat_id: "" }.index();
+                crate::memory::claude_text("", &index.text, file.as_ref())
+            }
+            None => crate::memory::claude_text(line, &self.notes(folder), file.as_ref()),
+        };
         (!text.is_empty()).then_some(text)
     }
 

@@ -68,9 +68,23 @@ pub struct Entry {
     /// Absent on legacy and rediscovered chats. Preserve a malformed record verbatim,
     /// but never trust it. Verify only when adding notes or checking a handoff.
     pub(crate) sent_notes: Option<Value>,
+    /// S28: the chat has held outside content (a file, a command's output, a page, a tagged memory): its model memories carry the tag.
+    /// Only ever goes from false to true; a row without it (an older app's, or one an engine listed) is read as tainted (fail closed).
+    pub(crate) tainted: Option<bool>,
 }
 
 impl Entry {
+    /// S28: whether the chat starts with the memory tools tainted: a row that does not say is tainted
+    pub fn is_tainted(&self) -> bool {
+        self.tainted != Some(false)
+    }
+
+    /// S28: the chat's flag as it is when its row is first written
+    pub fn with_tainted(mut self, tainted: bool) -> Self {
+        self.tainted = Some(tainted);
+        self
+    }
+
     /// Only at creation, never when Codex lists or resumes an existing thread.
     pub(crate) fn tracked(mut self) -> Self {
         self.sent_notes = Some(self.note_record(&BTreeSet::new()));
@@ -109,7 +123,7 @@ impl Entry {
 
     /// A Codex text chat
     pub fn codex_text(thread: &str) -> Self {
-        Self { chat: thread.to_owned(), engine: EngineId::Codex, native: thread.to_owned(), folder: None, archived: false, title: None, later: vec![], sent_notes: None }
+        Self { chat: thread.to_owned(), engine: EngineId::Codex, native: thread.to_owned(), folder: None, archived: false, title: None, later: vec![], sent_notes: None, tainted: None }
     }
 
     /// A Codex folder chat
@@ -119,7 +133,7 @@ impl Entry {
 
     /// A Claude text chat
     pub fn claude_text(session: &str) -> Self {
-        Self { chat: session.to_owned(), engine: EngineId::Claude, native: session.to_owned(), folder: None, archived: false, title: None, later: vec![], sent_notes: None }
+        Self { chat: session.to_owned(), engine: EngineId::Claude, native: session.to_owned(), folder: None, archived: false, title: None, later: vec![], sent_notes: None, tainted: None }
     }
 
     /// A Claude read-only folder chat (`folder` is a real path)
@@ -160,6 +174,9 @@ impl Entry {
         if let Some(record) = &self.sent_notes {
             v["sentNotes"] = record.clone();
         }
+        if let Some(tainted) = self.tainted {
+            v["tainted"] = json!(tainted);
+        }
         if !self.later.is_empty() {
             v["later"] = json!(self.later.iter().map(|s| json!({ "engine": s.engine.as_str(), "native": s.native })).collect::<Vec<_>>());
         }
@@ -168,7 +185,7 @@ impl Entry {
 
     /// An entry exactly as the app writes it, or `None`
     fn read(v: &Value) -> Option<Self> {
-        let known = ["chat", "engine", "native", "folder", "archived", "title", "later", "sentNotes"];
+        let known = ["chat", "engine", "native", "folder", "archived", "title", "later", "sentNotes", "tainted"];
         if !v.as_object()?.keys().all(|k| known.contains(&k.as_str())) {
             return None; // a field this version does not know would be lost on the next write
         }
@@ -200,7 +217,11 @@ impl Entry {
                 })
                 .collect::<Option<Vec<_>>>()?,
         };
-        let entry = Self { chat, engine, native, folder, archived, title, later, sent_notes: v.get("sentNotes").cloned() };
+        let tainted = match v.get("tainted") {
+            None => None,
+            Some(t) => Some(t.as_bool()?),
+        };
+        let entry = Self { chat, engine, native, folder, archived, title, later, sent_notes: v.get("sentNotes").cloned(), tainted };
         // the app writes `later` only when it has a session in it, and only ones that are valid
         if v.get("later").is_some() && (entry.later.is_empty() || !entry.valid()) {
             return None;
@@ -652,6 +673,20 @@ impl ChatIndex {
             e.title = Some(title.to_owned());
             true
         })
+    }
+
+    /// S28: the chat whose session is `native` (of any of its sessions) has held outside content. Written before the call that
+    /// follows is answered; never undone. Fails when no row has this session (nothing is kept then, and the caller refuses saves).
+    pub fn set_tainted(&self, engine: EngineId, native: &str) -> Result<(), CodexError> {
+        let mut found = false;
+        self.edit(|all| {
+            let Some(e) = all.iter_mut().find(|e| e.segments().any(|(en, n)| en == engine && n == native)) else { return false };
+            found = true;
+            let changed = e.tainted != Some(true);
+            e.tainted = Some(true);
+            changed
+        })?;
+        if found { Ok(()) } else { Err(CodexError::NotOurs) }
     }
 
     /// Archives or unarchives a saved Claude chat in the index (requiring the opposite prior state).

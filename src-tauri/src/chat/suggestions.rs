@@ -25,7 +25,7 @@ impl Chats {
     /// Opens `notes` in `entry`, each under a new one-use id, and emits each through `emit`, all under the chat's
     /// suggestions lock: none if an expiry came since the turn began (`since`, from [`Entry::expiries`]), and an
     /// expiry never falls between a note being opened and its event. Without a store none is offered.
-    pub(super) fn offer(&self, entry: &Entry, since: u64, chat: &str, turn: u64, notes: Vec<String>, mut emit: impl FnMut(SuggestionPayload)) {
+    pub(super) fn offer(&self, entry: &Entry, since: u64, chat: &str, turn: u64, notes: Vec<String>, model: bool, mut emit: impl FnMut(SuggestionPayload)) {
         if self.memory.is_none() || notes.is_empty() {
             return;
         }
@@ -36,7 +36,7 @@ impl Chats {
         }
         for text in notes.into_iter().take(crate::memory::suggest::MAX_PER_TURN) {
             let Some(id) = crate::workspace::approvals::nonce() else { continue }; // no random bits from the system: no card
-            open.list.push(Suggested { id: id.clone(), text: text.clone() });
+            open.list.push(Suggested { id: id.clone(), text: text.clone(), model });
             emit(SuggestionPayload { chat: chat.to_owned(), turn, suggestion_id: id, text, folder: folder.clone() });
         }
         let extra = open.list.len().saturating_sub(MAX_OPEN_SUGGESTIONS);
@@ -62,8 +62,15 @@ impl Chats {
                 Scope::Folder(real)
             }
         };
-        // (c) M2 + M3 again, on the text as it will be saved
-        let note = memory.add(&scope, text.unwrap_or(&open.list[at].text)).map_err(|e| crate::memory::payload(&e))?;
+        // (c) M2 + M3 again, on the text as it will be saved. A card the model's tool raised saves the text Thoth kept (never one from the screen)
+        // as the model's memory; an edited text is the owner's own words, so it goes to the owner's store
+        let kept = open.list[at].model.then(|| entry.claude.as_ref().and_then(|s| s.memory())).flatten();
+        let note = match (kept, text) {
+            (Some(tools), None) => tools.accept(&open.list[at].text),
+            (Some(tools), Some(own)) => memory.add(&Scope::All, own).inspect(|_| tools.card_done()),
+            (None, _) => memory.add(&scope, text.unwrap_or(&open.list[at].text)),
+        }
+        .map_err(|e| crate::memory::payload(&e))?;
         open.list.remove(at);
         Ok(note)
     }
@@ -72,7 +79,11 @@ impl Chats {
         let entry = self.entry(chat).ok_or_else(suggestion_gone)?;
         let mut open = entry.suggestions.lock().unwrap();
         let at = open.list.iter().position(|s| s.id == id).ok_or_else(suggestion_gone)?;
-        open.list.remove(at);
+        if open.list.remove(at).model
+            && let Some(tools) = entry.claude.as_ref().and_then(|s| s.memory())
+        {
+            tools.card_done();
+        }
         Ok(())
     }
 }

@@ -283,7 +283,7 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
                 // thread (after a restart the screen's id is the thread's)
                 let thread = entry.thread.lock().unwrap().clone();
                 chats.record_turn(&chats.transcript_key(&chat, &thread), EngineId::Codex, model.as_deref(), &text, &a.text);
-                chats.offer(&entry, expiries, &chat, turn, notes.clone(), |s| drop(app.emit(SUGGESTION, s)));
+                chats.offer(&entry, expiries, &chat, turn, notes.clone(), false, |s| drop(app.emit(SUGGESTION, s)));
             }
             Err(CodexError::Busy) => {}
             Err(ref e) => {

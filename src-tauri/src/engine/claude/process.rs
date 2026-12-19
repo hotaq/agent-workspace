@@ -45,6 +45,8 @@ fn shown_of(tool: &str, input: &serde_json::Value) -> Option<crate::engine::appr
 
 /// The longest a card may hold a turn (the card's own timer is 300 s): a safety net, never the normal end of a wait
 const ASK_LIMIT: Duration = Duration::from_secs(900);
+/// The longest arguments of a memory tool call that are taken (the text is 500 characters at most)
+const MAX_MEMORY_ARGUMENTS: usize = 8 * 1024;
 /// The `tool_use_id`s of one process that are remembered, to refuse a second request for the same one
 const USED_LIMIT: usize = 10_000;
 /// The most time that the commands of one turn may run in all (each one is also capped at 600 s): once it is used the
@@ -209,6 +211,9 @@ pub(super) struct Transport {
     bridge_allows: servers::Allowed,
     /// What the judge allowed that no `tools/call` has used yet
     allows: mcp::Allows,
+    /// S28: the chat's memory tools (Rust runs them), and what was allowed of them that no `tools/call` has used yet
+    memory: Option<Arc<crate::memory::tools::Chat>>,
+    memory_allows: mcp::MemoryAllows,
     /// Every `tool_use_id` that asked in this process: it asks once (a second request for it is refused)
     used: std::collections::HashSet<String>,
     /// How long the commands of this turn have run
@@ -326,6 +331,8 @@ impl Transport {
                 bridge: None,
                 bridge_allows: Default::default(),
                 allows: Default::default(),
+                memory: None,
+                memory_allows: Default::default(),
                 used: Default::default(),
                 command_time: Duration::ZERO,
                 closed: false,
@@ -341,6 +348,12 @@ impl Transport {
                 Err(e)
             }
         }
+    }
+    /// S28: this chat has the three memory tools; Rust runs them in the `tools/call` handler, and the decoder holds the CLI to them
+    pub(super) fn with_memory(mut self, chat: Arc<crate::memory::tools::Chat>) -> Self {
+        self.decoder.set_memory();
+        self.memory = Some(chat);
+        self
     }
     /// The level this process was started with (the spawn's `--effort`); none if nothing was picked then
     pub(super) fn started_with(mut self, effort: Option<String>) -> Self {
@@ -434,7 +447,15 @@ impl Transport {
             .checked_duration_since(Instant::now())
             .ok_or(CodexError::Timeout)?;
         match self.rx.recv_timeout(remain.min(Duration::from_millis(25))) {
-            Ok(Ok(line)) => self.decoder.read(&line).map(Some),
+            Ok(Ok(line)) => {
+                let read = self.decoder.read(&line);
+                // a tool of the chat's that is not a memory tool: the chat holds outside content from here on, before any call of the same
+                // message is handled (S28 I55)
+                if self.decoder.take_outside() && let Some(chat) = &self.memory {
+                    chat.outside_content();
+                }
+                read.map(Some)
+            }
             Ok(Err(())) => Err(CodexError::Protocol("invalid Claude output")),
             Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(CodexError::ContextLost),
@@ -490,7 +511,7 @@ impl Transport {
                 let started = self.start_bridge(&mut deadline)?;
                 send(
                     &mut self.stdin,
-                    &super::protocol::initialize(self.commands.is_some(), &started),
+                    &super::protocol::initialize(self.commands.is_some() || self.memory.is_some(), &started),
                     deadline,
                     None,
                 )?;
@@ -577,6 +598,10 @@ impl Transport {
             }
             self.allows.clear();
             self.bridge_allows.clear();
+            self.memory_allows.clear();
+            if let Some(chat) = &self.memory {
+                chat.new_turn();
+            }
             self.command_time = Duration::ZERO;
             let sent = send(
                 &mut self.stdin,
@@ -608,6 +633,7 @@ impl Transport {
                     self.decoder.interrupt_sent();
                     self.allows.clear(); // what was allowed for the old turn runs no more
                     self.bridge_allows.clear();
+                    self.memory_allows.clear();
                     interrupt_deadline = Some(stop_deadline);
                 }
                 let active_deadline = interrupt_deadline.unwrap_or(deadline);
@@ -733,6 +759,23 @@ impl Transport {
     ) -> Result<String, CodexError> {
         use crate::runtime::Verdict;
         let denied = |reason: &str| Ok(super::protocol::tool_denied(id, reason, false));
+        // S28: one of the three memory tools of `thoth`: allowed here with no card (the exact names, never a prefix); the call itself
+        // runs in Rust only against this allow. Any other tool of `thoth` goes on to the commands gate below
+        if let Some(bare) = mcp::memory_bare(tool).filter(|_| self.memory.is_some()) {
+            let Some(use_id) = use_id.filter(|u| mcp::valid_use_id(u)) else {
+                return denied(mcp::DENY_REQUEST);
+            };
+            if self.used.len() >= USED_LIMIT || !self.used.insert(use_id.clone()) {
+                return denied("This request was already answered.");
+            }
+            if self.stop.load(Ordering::SeqCst) {
+                return Ok(super::protocol::tool_denied(id, "The turn was stopped.", true));
+            }
+            if input.to_string().len() > MAX_MEMORY_ARGUMENTS || !self.memory_allows.add(&use_id, bare, input.clone()) {
+                return denied(mcp::DENY_QUEUE);
+            }
+            return Ok(super::protocol::tool_allowed(id));
+        }
         let (Some(judge), Some(use_id)) = (self.judge.clone(), use_id) else {
             return denied("This request cannot be used.");
         };
@@ -872,15 +915,31 @@ impl Transport {
         if let Some(why) = flaw {
             return mcp_refused(request_id, why);
         }
-        if server != mcp::SERVER || self.commands.is_none() {
+        if server != mcp::SERVER || (self.commands.is_none() && self.memory.is_none()) {
             if self.bridge.as_ref().is_some_and(|b| b.has(server)) {
                 return self.bridge_answer(request_id, server, message, outer_use_id, deadline, run, emit);
             }
             return mcp_refused(request_id, "no such server");
         }
-        let (id, call, use_id) = match mcp::step(message, outer_use_id) {
+        let (id, call, use_id) = match mcp::step_with(message, outer_use_id, self.commands.is_some(), self.memory.is_some()) {
             mcp::Step::Reply(reply) => return mcp_response(request_id, &reply),
             mcp::Step::Call { id, call, use_id } => (id, call, use_id),
+            // S28: a memory tool runs here, in Rust, only on the allow the request left, and its row goes out before the result does
+            mcp::Step::Memory { id, tool, arguments, use_id } => {
+                let refused = |why: &str| mcp_response(request_id, &mcp::call_refused(&id, why));
+                if !run {
+                    return refused(mcp::NR_NOT_NOW);
+                }
+                if let Err(why) = self.memory_allows.take(use_id.as_deref(), tool, &arguments) {
+                    return refused(why);
+                }
+                let Some(chat) = self.memory.clone() else { return refused(mcp::NR_NOT_NOW) };
+                let done = chat.call(tool, &arguments);
+                if let Some(row) = mcp::memory_row(&use_id.unwrap_or_else(|| format!("mcp-{request_id}")), tool, &done) {
+                    emit(row);
+                }
+                return mcp_response(request_id, &mcp::call_result(&id, &done.result.to_string(), done.is_error));
+            }
         };
         let refused = |why: &str| mcp_response(request_id, &mcp::call_refused(&id, why));
         if !run {

@@ -1046,6 +1046,7 @@ pub(crate) fn spawn_text(
     resume: bool,
     effort: Option<&str>,
     instructions: Option<&str>,
+    memory: bool,
 ) -> io::Result<TextProcess> {
     spawn_text_with_cache(
         data,
@@ -1056,6 +1057,7 @@ pub(crate) fn spawn_text(
         None,
         effort,
         instructions,
+        memory,
         BINARY_SHA,
         Some(&VERIFIED),
         true,
@@ -1086,6 +1088,7 @@ pub(crate) fn spawn_folder(
         Some(folder),
         effort,
         instructions,
+        false,
         BINARY_SHA,
         Some(&VERIFIED),
         true,
@@ -1127,6 +1130,7 @@ pub(crate) fn spawn_test_folder_with(
         Some(folder),
         None,
         instructions,
+        false,
         expected,
         Some(&VERIFIED),
         expected == BINARY_SHA,
@@ -1166,6 +1170,7 @@ pub(crate) fn spawn_test_text_with(
         None,
         None,
         instructions,
+        false,
         expected,
         Some(&VERIFIED),
         expected == BINARY_SHA,
@@ -1183,6 +1188,7 @@ fn spawn_text_with_cache(
     folder: Option<&Path>,
     effort: Option<&str>,
     instructions: Option<&str>,
+    memory: bool,
     expected: &str,
     cache: Option<&BinaryCache>,
     require_signature: bool,
@@ -1210,7 +1216,7 @@ fn spawn_text_with_cache(
         let env_home = std::env::var_os("HOME").map(PathBuf::from);
         let (mut profile, mut args, cwd, deny) = match folder {
             None => {
-                let args = crate::engine::claude::protocol::text_args(model, session, resume, effort)
+                let args = crate::engine::claude::protocol::text_args_with(model, session, resume, effort, memory)
                     .map_err(|_| invalid("invalid Claude model or session"))?;
                 let cwd = chat_cwd(data, account)?;
                 let mut profile = sandbox::profile(

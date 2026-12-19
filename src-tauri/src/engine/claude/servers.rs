@@ -146,6 +146,8 @@ pub(super) struct Plan {
     pub home: PathBuf,
     /// the app's data folder (the account's folder is inside it)
     pub data: PathBuf,
+    /// the chat's work folder: the model writes files there with no card, so no code of a server may be in it, or above it
+    pub folder: PathBuf,
 }
 
 fn euid() -> u32 {
@@ -171,9 +173,9 @@ fn install_dir(command: &Path) -> Option<PathBuf> {
 }
 
 /// A path a server may read is none of: the home or a folder above it, the app's data (the account is inside it), or a protected name of
-/// the home (the same list the Claude sandbox refuses), nor inside or above any of them
+/// the home (the same list the Claude sandbox refuses), the chat's work folder, nor inside or above any of them
 fn overlaps_protected(path: &Path, plan: &Plan) -> bool {
-    let mut protected = vec![plan.data.clone(), plan.home.join(".claude.json")];
+    let mut protected = vec![plan.data.clone(), plan.folder.clone(), plan.home.join(".claude.json")];
     protected.extend(crate::workspace::HOME_DENY.iter().map(|n| plan.home.join(n)));
     let real: Vec<PathBuf> = protected.iter().filter_map(|p| std::fs::canonicalize(p).ok()).collect();
     protected.extend(real);
@@ -230,6 +232,10 @@ fn read_secrets(data: &Path, config: &Config) -> Result<Vec<(String, String)>, &
 /// The checks that need the disk, right before a server starts: the command's real path, the folders it may read, the
 /// server's own private folders (HOME and TMPDIR, so its npm and uv caches are its own, under the app's data) and its secrets
 fn prepare(config: &Config, plan: &Plan) -> Result<Prepared, &'static str> {
+    // with no home or folder to compare with, no protection would work: nothing starts (fail closed)
+    if !plan.home.is_absolute() || !plan.folder.is_absolute() || !plan.data.is_absolute() {
+        return Err("the account's home or the chat's folder is not known");
+    }
     let command = std::fs::canonicalize(&config.command).map_err(|_| "the command is not there")?;
     let meta = std::fs::metadata(&command).map_err(|_| "the command is not there")?;
     if !meta.is_file() || meta.mode() & 0o111 == 0 || !chain_safe(&command) {
@@ -244,8 +250,9 @@ fn prepare(config: &Config, plan: &Plan) -> Result<Prepared, &'static str> {
     for file in &config.files {
         read.push(std::fs::canonicalize(file).map_err(|_| "a file of the server is not there")?);
     }
-    if read.iter().any(|p| overlaps_protected(p, plan)) {
-        return Err("a readable path overlaps the account, the home or the app's data");
+    // the command itself counts too (it may be a script, and it runs outside the CLI with the secrets)
+    if std::iter::once(&command).chain(&read).any(|p| overlaps_protected(p, plan)) {
+        return Err("a readable path overlaps the account, the home, the app's data or the chat's folder");
     }
     let private = crate::runtime::private_dir(&crate::runtime::private_dir(&plan.data, "mcp").map_err(|_| "the server's folder cannot be made")?, &config.name).map_err(|_| "the server's folder cannot be made")?;
     let dirs = ["home", "tmp"].map(|n| crate::runtime::private_dir(&private, n));
@@ -807,7 +814,7 @@ mod tests {
             static N: AtomicUsize = AtomicUsize::new(0);
             let base = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("thoth-s27-servers-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
             let _ = std::fs::remove_dir_all(&base);
-            for dir in ["home/.claude", "srv", "other"] {
+            for dir in ["home/.claude", "srv", "other", "work"] {
                 std::fs::create_dir_all(base.join(dir)).unwrap();
             }
             std::fs::DirBuilder::new().mode(0o700).create(base.join("data")).unwrap();
@@ -822,7 +829,7 @@ mod tests {
             self.base.join(rel)
         }
         fn plan(&self, list: Value) -> Plan {
-            Plan { list, home: self.p("home"), data: self.p("data") }
+            Plan { list, home: self.p("home"), data: self.p("data"), folder: self.p("work") }
         }
         /// The one server `fake`: the fake perl server, its own folder readable, the secret named
         fn fake(&self) -> Plan {
@@ -927,6 +934,44 @@ mod tests {
         }
         assert!(one(json!({"command": "/usr/bin/perl", "files": [t.p("other")]})).is_ok());
         assert!(one(json!({"command": "/usr/bin/perl", "files": [t.p("other/missing")]})).is_err());
+    }
+
+    /// Security M1 on #271: the model writes files of the chat's folder with no card, so a server's code must not live there
+    #[test]
+    fn no_code_of_a_server_is_in_the_chats_folder_or_above_it() {
+        let t = Tree::new();
+        let one = |config: Value, plan: &Plan| {
+            let (kept, _) = parse(&json!({"s": config}));
+            prepare(&kept[0], plan).map(|_| ())
+        };
+        let plan = t.fake();
+        // a script and its folder in the chat's folder: refused (the folder is inside `files`, the script is inside the folder)
+        std::fs::write(t.p("work/server.pl"), "1;").unwrap();
+        std::fs::set_permissions(t.p("work/server.pl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(one(json!({"command": t.p("work/server.pl")}), &plan).is_err(), "the command is a file of the folder");
+        assert!(one(json!({"command": "/usr/bin/perl", "files": [t.p("work")]}), &plan).is_err(), "files is the folder");
+        std::fs::create_dir_all(t.p("work/sub")).unwrap();
+        assert!(one(json!({"command": "/usr/bin/perl", "files": [t.p("work/sub")]}), &plan).is_err(), "files is inside the folder");
+        // the folder inside what the server reads (above it): the same
+        std::fs::create_dir_all(t.p("other/proj")).unwrap();
+        let inside = Plan { folder: t.p("other/proj"), ..t.fake() };
+        assert!(one(json!({"command": "/usr/bin/perl", "files": [t.p("other")]}), &inside).is_err(), "the folder is inside files");
+        assert!(one(json!({"command": "/usr/bin/perl", "files": [t.p("srv")]}), &inside).is_ok(), "a sibling folder is fine");
+        // a link into the folder is followed first
+        symlink(t.p("work"), t.p("srv/to-work")).unwrap();
+        assert!(one(json!({"command": "/usr/bin/perl", "files": [t.p("srv/to-work")]}), &plan).is_err(), "a link to the folder");
+        assert!(one(json!({"command": "/usr/bin/perl", "files": [t.p("other")]}), &plan).is_ok());
+    }
+
+    /// Security L10 on #271: with no home (or no folder) to compare with, no protection would work, so nothing starts
+    #[test]
+    fn nothing_starts_when_the_home_or_the_folder_is_not_known() {
+        let t = Tree::new();
+        let (kept, _) = parse(&t.fake().list);
+        assert!(prepare(&kept[0], &t.fake()).is_ok());
+        for plan in [Plan { home: PathBuf::new(), ..t.fake() }, Plan { folder: PathBuf::new(), ..t.fake() }, Plan { data: PathBuf::new(), ..t.fake() }, Plan { home: "home".into(), ..t.fake() }] {
+            assert!(prepare(&kept[0], &plan).is_err());
+        }
     }
 
     #[test]

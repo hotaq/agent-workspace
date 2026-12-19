@@ -471,14 +471,12 @@ impl ClaudeSession {
     /// The servers this chat's next process may use: the owner's list in Thoth's settings (a folder chat only).
     /// A bad entry is dropped when the process starts; no list means none
     fn servers_setup(&self) -> Option<servers::Plan> {
-        self.folder.as_ref()?;
+        let folder = std::fs::canonicalize(self.folder.as_ref()?).ok()?;
         let list = crate::settings::Settings::at(&self.data).mcp_servers();
         let empty = list.as_object().map_or(true, |o| o.is_empty());
-        (!empty).then(|| servers::Plan {
-            list,
-            home: crate::workspace::folder::account_home(crate::codex::user_id()).unwrap_or_default(),
-            data: self.data.clone(),
-        })
+        // no home to protect (Security L10): no server at all
+        let home = crate::workspace::folder::account_home(crate::codex::user_id())?;
+        (!empty).then(|| servers::Plan { list, home, data: self.data.clone(), folder })
     }
 
     pub(crate) fn mark_saved(&self) {

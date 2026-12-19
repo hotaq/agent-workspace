@@ -609,7 +609,11 @@ fn only_sandboxed_group_leaders_of_the_parent_are_killed() {
     let groups = command_groups(std::process::id());
     assert!(groups.contains(&group) && groups.contains(&entering), "{groups:?}");
     assert!(!groups.contains(&(helper.id() as libc::pid_t)));
-    kill_command_groups(std::process::id());
+    // the test binary runs other tests in this same process, and their commands are sandboxed children of it too: end only the groups
+    // this test started (what `kill_command_groups` does with the list `command_groups` gives), never a command of another test
+    let mine: Vec<libc::pid_t> = groups.into_iter().filter(|g| [group, entering, helper.id() as libc::pid_t].contains(g)).collect();
+    assert_eq!(mine.len(), 2, "{mine:?}");
+    end_groups(&mine);
     command.wait().unwrap();
     let mut status = 0;
     // SAFETY: our own child; reaps it.

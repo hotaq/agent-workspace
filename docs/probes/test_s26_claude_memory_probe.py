@@ -52,6 +52,10 @@ class SafetyTests(unittest.TestCase):
             root = os.path.realpath(root)
             p = probe.profile_for(os.path.join(root, 'work'), os.path.join(root, 'cfg'), os.path.join(root, 'fake'), '/Users/x')
             self.assertIn('(deny process-exec (literal "/usr/bin/security"))', p)
+            real = os.path.realpath('/usr/bin/security')
+            self.assertIn('(deny process-exec (literal "%s"))' % real, p)  # its real path too, when it differs
+            self.assertGreater(p.index('(deny process-exec'), p.index('(allow file-write*'), 'after the file rules, nothing else follows it')
+            self.assertNotIn(os.path.join(root, 'bin'), p, 'the stub folder is never named in the profile: it stays runnable')
             run = lambda *cmd: subprocess.run(['/usr/bin/sandbox-exec', '-p', p, *cmd], capture_output=True).returncode
             self.assertEqual(run('/usr/bin/security', '-h'), 71, 'refused to start (-h only prints usage; nothing is opened)')
             self.assertEqual(subprocess.run(['/usr/bin/sandbox-exec', '-p', '(version 1) (allow default)', '/usr/bin/security', '-h'], capture_output=True).returncode, 0, 'it runs without the rule')

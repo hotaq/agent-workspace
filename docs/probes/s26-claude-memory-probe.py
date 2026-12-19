@@ -79,7 +79,7 @@ def profile_for(work, config, fake_home, real_home):
     allow = ' '.join(f'(subpath {sbpl(p)})' for p in dict.fromkeys((work, os.path.realpath(work), config, os.path.realpath(config))))
     # Security L7: the real `security` can never run, so even a CLI that called it by full path could not touch the Keychain
     return (f'(version 1) (allow default) (deny file-read* {no_read}) (deny file-write* {deny}) (allow file-write* {allow})'
-            ' (deny process-exec (literal "/usr/bin/security"))')
+            + ''.join(f' (deny process-exec (literal {sbpl(x)}))' for x in dict.fromkeys(('/usr/bin/security', os.path.realpath('/usr/bin/security')))))
 
 
 # the app's own credential helper (runtime/mod.rs CredentialHelper::SCRIPT): a `security` that finds nothing and fails every

@@ -319,7 +319,11 @@ def main():
         finally:
             shutil.rmtree(notes_dir, ignore_errors=True)
             found_now, _ = session_lines(config, sid)
-            print('removed_session_items=%d' % remove_ours(found_now or found))
+            ours = found_now or found
+            print('to_delete (made by this run, named after its session id):')
+            for item in sorted(ours):  # listed BEFORE anything is deleted; the sid is hidden, the folder shape stays
+                print('  ', os.path.relpath(item, config).replace(sid, '<sid>'))
+            print('removed_session_items=%d' % remove_ours(ours))
             print('notes_folder_left=%s' % os.path.exists(notes_dir))
 
 

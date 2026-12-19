@@ -77,12 +77,32 @@ def profile_for(work, config, fake_home, real_home):
                        + [f'(literal {sbpl(p)})' for p in dict.fromkeys((real_cfg + '.json', os.path.realpath(real_cfg + '.json')))])
     deny = ' '.join(f'(subpath {sbpl(p)})' for p in dict.fromkeys((fake_home, os.path.realpath(fake_home), real_home, os.path.realpath(real_home))))
     allow = ' '.join(f'(subpath {sbpl(p)})' for p in dict.fromkeys((work, os.path.realpath(work), config, os.path.realpath(config))))
-    return f'(version 1) (allow default) (deny file-read* {no_read}) (deny file-write* {deny}) (allow file-write* {allow})'
+    # Security L7: the real `security` can never run, so even a CLI that called it by full path could not touch the Keychain
+    return (f'(version 1) (allow default) (deny file-read* {no_read}) (deny file-write* {deny}) (allow file-write* {allow})'
+            + ''.join(f' (deny process-exec (literal {sbpl(x)}))' for x in dict.fromkeys(('/usr/bin/security', os.path.realpath('/usr/bin/security')))))
 
 
-def safe_env(config, fake_home):
+# the app's own credential helper (runtime/mod.rs CredentialHelper::SCRIPT): a `security` that finds nothing and fails every
+# write, so the CLI keeps its sign-in only in the account folder's `.credentials.json` and never in the real Keychain
+SECURITY_SCRIPT = '#!/bin/dash\ncase "$1" in find-generic-password) exit 44 ;; *) exit 1 ;; esac\n'
+
+
+def make_helper(root):
+    """a folder with only that `security`, made by us (never reads anything); its path goes first in PATH"""
+    folder = os.path.join(root, 'bin')
+    os.makedirs(folder, mode=0o700)
+    path = os.path.join(folder, 'security')
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o500)
+    with os.fdopen(fd, 'w') as f:
+        f.write(SECURITY_SCRIPT)
+    return folder
+
+
+def safe_env(config, fake_home, helper=None):
     env = {k: os.environ[k] for k in CORE_ENV if k in os.environ}
     env.update({'HOME': fake_home, 'CLAUDE_CONFIG_DIR': config, 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'})
+    if helper:
+        env['PATH'] = helper + os.pathsep + env.get('PATH', '/usr/bin:/bin')
     return env
 
 
@@ -339,7 +359,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='thoth-s26-') as root:
         root = os.path.realpath(root)
         fake_home, work = make_fixture(root)
-        env = safe_env(config, fake_home)
+        env = safe_env(config, fake_home, make_helper(root))
         profile = profile_for(work, config, fake_home, real_home)
         try:
             owner, problem = owner_file(fake_home)

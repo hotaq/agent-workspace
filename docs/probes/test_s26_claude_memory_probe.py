@@ -33,6 +33,34 @@ class SafetyTests(unittest.TestCase):
             env = probe.safe_env('/cfg', '/fake')
         self.assertEqual(env, {'PATH': '/usr/bin', 'HOME': '/fake', 'CLAUDE_CONFIG_DIR': '/cfg', 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'})
 
+    def test_the_cli_gets_the_apps_own_credential_helper_first_in_path(self):
+        with tempfile.TemporaryDirectory() as root:
+            h = probe.make_helper(root)
+            with patch.dict(os.environ, {'PATH': '/usr/bin'}, clear=True):
+                env = probe.safe_env('/cfg', '/fake', h)
+            self.assertEqual(env['PATH'], h + os.pathsep + '/usr/bin')
+            exe = os.path.join(h, 'security')
+            self.assertEqual(os.stat(exe).st_mode & 0o777, 0o500)
+            run = lambda *a: subprocess.run([exe, *a]).returncode
+            self.assertEqual(run('find-generic-password', '-s', 'x'), 44)
+            self.assertEqual(run('add-generic-password', '-U'), 1)
+            self.assertEqual(run('-i'), 1)
+
+    @unittest.skipUnless(sys.platform == 'darwin' and os.path.exists('/usr/bin/sandbox-exec'), 'needs macOS sandbox-exec')
+    def test_the_real_security_cannot_run_under_the_profile_but_the_stub_can(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = os.path.realpath(root)
+            p = probe.profile_for(os.path.join(root, 'work'), os.path.join(root, 'cfg'), os.path.join(root, 'fake'), '/Users/x')
+            self.assertIn('(deny process-exec (literal "/usr/bin/security"))', p)
+            real = os.path.realpath('/usr/bin/security')
+            self.assertIn('(deny process-exec (literal "%s"))' % real, p)  # its real path too, when it differs
+            self.assertGreater(p.index('(deny process-exec'), p.index('(allow file-write*'), 'after the file rules, nothing else follows it')
+            self.assertNotIn(os.path.join(root, 'bin'), p, 'the stub folder is never named in the profile: it stays runnable')
+            run = lambda *cmd: subprocess.run(['/usr/bin/sandbox-exec', '-p', p, *cmd], capture_output=True).returncode
+            self.assertEqual(run('/usr/bin/security', '-h'), 71, 'refused to start (-h only prints usage; nothing is opened)')
+            self.assertEqual(subprocess.run(['/usr/bin/sandbox-exec', '-p', '(version 1) (allow default)', '/usr/bin/security', '-h'], capture_output=True).returncode, 0, 'it runs without the rule')
+            self.assertEqual(run(os.path.join(probe.make_helper(root), 'security'), 'find-generic-password'), 44)
+
     def test_profile_denies_writes_under_both_homes(self):
         p = probe.profile_for('/w/work', '/cfg', '/w/fake', '/Users/x')
         self.assertLess(p.index('(deny file-write*'), p.index('(allow file-write*'))

@@ -1672,8 +1672,9 @@ fn memory_preview_for_claude_is_the_notes_then_the_owners_file_and_no_engine_sta
     t.call("memory_add", json!({ "text": "Answer in Thai." })).unwrap();
     let header = crate::memory::HEADER;
     let claude = t.call("memory_preview", json!({ "engine": "claude" })).unwrap();
-    assert_eq!(claude["text"], json!(format!("{header}\n\n## All chats\n- Answer in Thai.\n\n{}\n\nCall me Boss CONDOR.", crate::memory::CLAUDE_FILE_HEADING)));
-    assert_eq!(claude["preamble"], json!(""), "Claude is told no Codex rules");
+    let line = crate::memory::suggest::INSTRUCTION;
+    assert_eq!(claude["text"], json!(format!("{line}\n\n{header}\n\n## All chats\n- Answer in Thai.\n\n{}\n\nCall me Boss CONDOR.", crate::memory::CLAUDE_FILE_HEADING)));
+    assert_eq!(claude["preamble"], json!(line), "Claude is told the suggestion line and no Codex rules");
     assert_eq!(claude["claudeFileSent"], json!(true));
     // no engine (and Codex): the text Codex gets, with no owner file of Claude's in it
     let codex = t.call("memory_preview", json!({})).unwrap();
@@ -2457,19 +2458,20 @@ fn a_new_claude_chat_is_told_the_notes_of_its_scope_and_the_owners_file() {
     assert!(in_x.contains("everywhere PELICAN") && in_x.contains("only x HERON") && !in_x.contains("FALCON"), "folder X never gets Y's notes");
     assert!(none.claude_instructions(Some(&y)).unwrap().contains("only y FALCON"));
     assert!(!in_x.contains("CLAUDE.md"), "no home given: no owner file read");
-    // the same string the store gives Codex, so one Memory page serves both
-    assert_eq!(none.claude_instructions(Some(&x)).unwrap(), Memory::at(&data).section_for(Some(&x)));
+    // the suggestion line (S26 PR 2), then the same string the store gives Codex, so one Memory page serves both
+    let line = crate::memory::suggest::INSTRUCTION;
+    assert_eq!(none.claude_instructions(Some(&x)).unwrap(), format!("{line}\n\n{}", Memory::at(&data).section_for(Some(&x))));
 
     std::fs::write(home.join("CLAUDE.md"), "Call me Boss CONDOR.").unwrap();
     let with = Chats::new("codex", data.join("chats")).with_memory(Memory::at(&data)).with_claude_home(Some(home.clone()));
     let told = with.claude_instructions(None).unwrap();
-    assert!(told.starts_with(&Memory::at(&data).section_for(None)));
+    assert!(told.starts_with(&format!("{line}\n\n{}", Memory::at(&data).section_for(None))));
     assert!(told.ends_with(&format!("{}\n\nCall me Boss CONDOR.", crate::memory::CLAUDE_FILE_HEADING)));
     // the owner's file alone still makes a file; nothing at all makes none
     let alone = Chats::new("codex", data.join("chats2")).with_memory(Memory::at(&data.join("empty-store"))).with_claude_home(Some(home.clone()));
-    assert_eq!(alone.claude_instructions(None).unwrap(), format!("{}\n\nCall me Boss CONDOR.", crate::memory::CLAUDE_FILE_HEADING));
+    assert_eq!(alone.claude_instructions(None).unwrap(), format!("{line}\n\n{}\n\nCall me Boss CONDOR.", crate::memory::CLAUDE_FILE_HEADING));
     std::fs::remove_file(home.join("CLAUDE.md")).unwrap();
-    assert_eq!(alone.claude_instructions(None), None);
+    assert_eq!(alone.claude_instructions(None).as_deref(), Some(line), "a store and nothing else: the suggestion line alone");
     assert_eq!(Chats::new("codex", data.join("chats3")).claude_instructions(None), None, "no store at all");
     let _ = std::fs::remove_dir_all(&data);
 }

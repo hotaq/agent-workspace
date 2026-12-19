@@ -848,19 +848,16 @@ impl Chats {
         since: u64,
         turn: u64,
         reserved: Result<TurnGuard, CodexError>,
+        expiries: u64,
         text: &str,
         app: &AppHandle<R>,
     ) -> Result<Answer, ErrorPayload> {
+        let mut gate = crate::memory::suggest::Gate::default(); // S26 PR 2: the suggestion block never shows while it streams
         let on_piece = |p: &Piece| {
-            drop(app.emit(
-                PIECE,
-                PiecePayload {
-                    chat: chat.into(),
-                    turn,
-                    item: p.item.clone(),
-                    text: p.text.clone(),
-                },
-            ));
+            let text = gate.pass(&p.item, &p.text);
+            if !text.is_empty() {
+                drop(app.emit(PIECE, PiecePayload { chat: chat.into(), turn, item: p.item.clone(), text }));
+            }
         };
         let on_card = |card: &Card| drop(app.emit(APPROVAL, card.clone()));
         // S21: a command's rows (started, output, ended, or not run) go to the screen as a Codex folder chat's steps do
@@ -870,20 +867,20 @@ impl Chats {
         let answer = self.send_claude_with(chat, entry, since, turn, reserved, text, on_piece, on_card, on_activity, on_context);
         match answer {
             Ok(a) => {
-                drop(app.emit(
-                    DONE,
-                    DonePayload {
-                        chat: chat.into(),
-                        turn,
-                        text: a.text.clone(),
-                        parts: a.parts.clone(),
-                    },
-                ));
+                // the same split as a Codex answer: the block is cut from what is shown and kept, the notes become cards
+                let (parts, notes) = Chats::split_answer(a.parts);
+                let a = Answer::new(a.turn, parts);
+                drop(app.emit(DONE, DonePayload { chat: chat.into(), turn, text: a.text.clone(), parts: a.parts.clone() }));
                 self.keep_claude_turn(chat, entry, text, &a);
+                self.offer(entry, expiries, chat, turn, notes, |s| drop(app.emit(SUGGESTION, s)));
                 Ok(a)
             }
             Err(payload) => {
                 if payload.kind != "busy" {
+                    // no answer replaces the live text: what the gate still held comes out first
+                    for (item, text) in gate.rest() {
+                        drop(app.emit(PIECE, PiecePayload { chat: chat.into(), turn, item, text }));
+                    }
                     drop(app.emit(ERROR, &payload));
                 }
                 Err(payload)

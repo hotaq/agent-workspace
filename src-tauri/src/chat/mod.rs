@@ -241,6 +241,12 @@ impl Entry {
         })
     }
 
+    /// The folder of a folder chat of either engine (a Codex chat holds it in `folder`, a Claude chat in its session):
+    /// what a suggestion is saved under (S26 PR 2), taken from the chat's own record
+    fn folder_path(&self) -> Option<&Path> {
+        self.folder.as_ref().map(|(path, _)| path.as_path()).or_else(|| self.claude.as_ref().and_then(|c| c.folder()))
+    }
+
     /// Every open suggestion expires (Stop, release, archive, delete, close)
     fn expire_suggestions(&self) {
         let mut open = self.suggestions.lock().unwrap();
@@ -371,12 +377,14 @@ impl Chats {
         self
     }
 
-    /// What a new Claude chat is told, in one string for one private file: the saved notes (all chats, plus `folder`'s in a
+    /// What a new Claude chat is told, in one string for one private file: the suggestion line, the saved notes (all chats, plus `folder`'s in a
     /// folder chat) and the owner's `CLAUDE.md` when it can be sent ([`crate::memory::claude_text`]). `None` when there is
     /// nothing, so no file is made and no flag is passed
     pub(crate) fn claude_instructions(&self, folder: Option<&Path>) -> Option<String> {
         let file = self.claude_home.as_deref().and_then(crate::memory::claude_file);
-        let text = crate::memory::claude_text(&self.notes(folder), file.as_ref());
+        // the suggestion line only where the chat has a store to save into (S26 PR 2)
+        let line = if self.memory.is_some() { crate::memory::suggest::INSTRUCTION } else { "" };
+        let text = crate::memory::claude_text(line, &self.notes(folder), file.as_ref());
         (!text.is_empty()).then_some(text)
     }
 
@@ -738,6 +746,7 @@ impl Chats {
             if let Some(approvals) = entry.approvals() {
                 approvals.stop(label.unwrap_or_else(|| entry.turns.load(Ordering::SeqCst)));
             }
+            entry.expire_suggestions(); // S26 PR 2: Stop dismisses the notes Claude proposed too
             return;
         }
         entry.expire_suggestions(); // S11: Stop dismisses the notes Codex proposed
@@ -754,6 +763,7 @@ impl Chats {
         let Some(entry) = self.entry(chat) else { return };
         if let Some(claude) = &entry.claude {
             if claude.release() {
+                entry.expire_suggestions();
                 entry.claude_loaded.store(false, Ordering::SeqCst);
                 if let Some(approvals) = entry.approvals() {
                     approvals.close_all(Closed::Released);

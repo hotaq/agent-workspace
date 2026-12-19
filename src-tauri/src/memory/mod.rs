@@ -769,19 +769,27 @@ pub fn codex_home() -> Option<PathBuf> {
 
 /// The owner's `~/.claude`, from the account database (not `$HOME`, which a process may have set); read-only here
 pub fn claude_home() -> Option<PathBuf> {
+    let real = || crate::workspace::folder::account_home(crate::codex::user_id()).map(|h| h.join(".claude"));
     #[cfg(debug_assertions)]
-    if let Some(dir) = dev_claude_home(std::env::var_os("THOTH_DEV_CLAUDE_HOME")) {
-        return Some(dir);
-    }
-    crate::workspace::folder::account_home(crate::codex::user_id()).map(|h| h.join(".claude"))
+    return dev_claude_home(std::env::var_os("THOTH_DEV_CLAUDE_HOME"), real);
+    #[cfg(not(debug_assertions))]
+    real()
 }
 
 /// Debug builds only (the code is not in a release build): `THOTH_DEV_CLAUDE_HOME` names a sample folder to read instead of
-/// the owner's `~/.claude`, so screenshots and checks never open the owner's real file. Only an absolute path of a folder
-/// that exists counts (anything else is ignored); its `CLAUDE.md` is then read like the real one (`owner_file`).
+/// the owner's `~/.claude`, so screenshots and checks never open the owner's real file. When the variable is set (not
+/// empty) there is never a fallback to the real folder: a value that is not an absolute path of an existing folder gives
+/// `None` (no Claude file at all, state `missing`) and one warning line. Only an unset or empty variable means the real
+/// `~/.claude`. The sample's `CLAUDE.md` is read like the real one (`owner_file`).
 #[cfg(debug_assertions)]
-fn dev_claude_home(var: Option<std::ffi::OsString>) -> Option<PathBuf> {
-    var.map(PathBuf::from).filter(|p| p.is_absolute() && p.is_dir())
+fn dev_claude_home(var: Option<std::ffi::OsString>, real: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    let Some(var) = var.filter(|v| !v.is_empty()) else { return real() };
+    let dir = PathBuf::from(var);
+    if dir.is_absolute() && dir.is_dir() {
+        return Some(dir);
+    }
+    eprintln!("THOTH_DEV_CLAUDE_HOME ignored: not an existing absolute folder; no CLAUDE.md is read");
+    None
 }
 
 // ---- Tauri commands (the Memory page, S11 PR 2) ----
@@ -1487,18 +1495,28 @@ Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answ
         assert_eq!(codex_file(&codex).unwrap().text.as_deref(), Some("Be brief."));
         assert_eq!(codex_file(&codex_link).unwrap().problem, Some("link"));
     }
-    /// S26 PR 3: a file with only blanks is reported (so the screen says "empty"), never taken over one with text
     #[cfg(debug_assertions)]
     #[test]
-    fn the_debug_only_claude_home_names_a_sample_folder_only_when_absolute_and_existing() {
+    fn the_debug_only_claude_home_never_falls_back_to_the_real_folder_when_the_variable_is_set() {
+        let real = || Some(PathBuf::from("/real/.claude"));
         let dir = std::env::temp_dir();
-        assert_eq!(dev_claude_home(Some(dir.clone().into_os_string())), Some(dir.clone()));
-        assert_eq!(dev_claude_home(Some(dir.join("no-such-folder-s26").into_os_string())), None);
-        assert_eq!(dev_claude_home(Some("relative/dir".into())), None);
-        assert_eq!(dev_claude_home(Some("".into())), None);
-        assert_eq!(dev_claude_home(None), None);
+        let some = |p: &std::path::Path| Some(p.as_os_str().to_owned());
+        // set and valid: that folder
+        assert_eq!(dev_claude_home(some(&dir), real), Some(dir.clone()));
+        // set and wrong (missing, relative, a file): nothing, and the real folder is never even asked for
+        let never = || -> Option<PathBuf> { panic!("the real folder must not be read") };
+        assert_eq!(dev_claude_home(some(&dir.join("no-such-folder-s26")), never), None);
+        assert_eq!(dev_claude_home(Some("relative/dir".into()), never), None);
+        let tmp = Tmp::new();
+        let file = tmp.0.join("a-file");
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(dev_claude_home(some(&file), never), None);
+        // unset or empty: the normal folder
+        assert_eq!(dev_claude_home(None, real), Some(PathBuf::from("/real/.claude")));
+        assert_eq!(dev_claude_home(Some("".into()), real), Some(PathBuf::from("/real/.claude")));
     }
 
+    /// S26 PR 3: a file with only blanks is reported (so the screen says "empty"), never taken over one with text
     #[test]
     fn a_blank_owner_file_is_reported_empty_and_the_views_name_every_state() {
         let t = Tmp::new();

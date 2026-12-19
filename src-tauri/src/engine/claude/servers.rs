@@ -812,7 +812,14 @@ mod tests {
     impl Tree {
         fn new() -> Self {
             static N: AtomicUsize = AtomicUsize::new(0);
-            let base = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("thoth-s27-servers-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+            // the tree is where a command may be that must pass the owner's-chain rule, so its parent must pass it too: the temp folder of a
+            // Mac does, but /tmp of a Linux runner (root's, sticky, open to all) does not by design, so the build folder is the next place
+            let parent = [std::env::temp_dir(), Path::new(env!("CARGO_MANIFEST_DIR")).join("target")]
+                .into_iter()
+                .filter_map(|p| std::fs::canonicalize(p).ok())
+                .find(|p| chain_safe(p))
+                .expect("a folder that only the owner and root can change");
+            let base = parent.join(format!("thoth-s27-servers-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
             let _ = std::fs::remove_dir_all(&base);
             for dir in ["home/.claude", "srv", "other", "work"] {
                 std::fs::create_dir_all(base.join(dir)).unwrap();

@@ -1,4 +1,4 @@
-//! Notes Codex proposes (S11): offering a card, saving it, dismissing it.
+//! Notes a chat proposes (S11 Codex, S26 PR 2 Claude): offering a card, saving it, dismissing it.
 
 use super::*;
 
@@ -29,7 +29,7 @@ impl Chats {
         if self.memory.is_none() || notes.is_empty() {
             return;
         }
-        let folder = entry.folder.as_ref().map(|(path, _)| crate::memory::folder_name(path));
+        let folder = entry.folder_path().map(crate::memory::folder_name);
         let mut open = entry.suggestions.lock().unwrap();
         if open.expiries != since {
             return; // stopped, released, archived, deleted or closed while it ran
@@ -51,12 +51,12 @@ impl Chats {
         let mut open = entry.suggestions.lock().unwrap();
         let at = open.list.iter().position(|s| s.id == id).ok_or_else(suggestion_gone)?;
         // (b) the scope lock: from the chat's own record; a folder chat's folder must still pass rule 3
-        let scope = match &entry.folder {
+        let scope = match entry.folder_path() {
             None => Scope::All,
-            Some((path, _)) => {
+            Some(path) => {
                 let refused = |why| ErrorPayload::from(&CodexError::FolderRefused(why));
                 let real = self.workspace().map_err(|e| ErrorPayload::from(&e))?.guard().folder(path).map_err(refused)?;
-                if real != *path {
+                if real != path {
                     return Err(refused(crate::workspace::folder::FolderRefusal::CannotCheck)); // moved or replaced since the chat began
                 }
                 Scope::Folder(real)

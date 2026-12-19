@@ -235,7 +235,7 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
     let chosen = entry.pick.lock().unwrap().clone();
     work(move || {
         if entry.engine == EngineId::Claude {
-            return chats.send_claude(&chat, &entry, since, turn, reserved, &text, &app);
+            return chats.send_claude(&chat, &entry, since, turn, reserved, expiries, &text, &app);
         }
         let mut gate = crate::memory::suggest::Gate::default(); // S11: the suggestion block never shows while it streams
         let model = chosen.as_ref().map(|p| p.model.clone());

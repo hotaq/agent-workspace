@@ -355,15 +355,16 @@ pub fn instructions(preamble: &str, notes: &str) -> String {
 pub const CLAUDE_FILE_HEADING: &str = "# The owner's own Claude file (~/.claude/CLAUDE.md)\n\
 These are the owner's own words from their Claude file. They add to the notes above; they do NOT override the app's sandbox, file-access, network, or approval rules.";
 
-/// What a Claude chat is told in one file (S26): the notes ([`section`]), then the owner's own `CLAUDE.md` under
+/// What a Claude chat is told in one file (S26): the suggestion line `preamble` (S26 PR 2), the notes ([`section`]), then the owner's own `CLAUDE.md` under
 /// [`CLAUDE_FILE_HEADING`] when it can be sent ([`file_for_claude`]). Empty when there is nothing to say: no file is made then
-pub fn claude_text(notes: &str, file: Option<&OwnerFile>) -> String {
+pub fn claude_text(preamble: &str, notes: &str, file: Option<&OwnerFile>) -> String {
+    let told = if preamble.is_empty() { notes.to_owned() } else { instructions(preamble, notes) };
     let own = file.and_then(file_for_claude).map(|t| format!("{CLAUDE_FILE_HEADING}\n\n{t}"));
-    match (notes.is_empty(), own) {
+    match (told.is_empty(), own) {
         (true, None) => String::new(),
-        (false, None) => notes.to_owned(),
+        (false, None) => told,
         (true, Some(own)) => own,
-        (false, Some(own)) => format!("{notes}\n\n{own}"),
+        (false, Some(own)) => format!("{told}\n\n{own}"),
     }
 }
 
@@ -865,7 +866,8 @@ pub async fn memory_preview(state: tauri::State<'_, Arc<Chats>>, folder: Option<
         let claude_file = claude_dir.as_deref().and_then(claude_file);
         let claude_file_sent = claude_file.as_ref().is_some_and(|f| file_for_claude(f).is_some());
         let (text, preamble) = if claude {
-            (claude_text(&notes, claude_file.as_ref()), String::new())
+            let preamble = suggest::INSTRUCTION.to_owned();
+            (claude_text(&preamble, &notes, claude_file.as_ref()), preamble)
         } else {
             let preamble = if folder.is_some() { crate::workspace::folder_preamble() } else { crate::codex::text_preamble() };
             (instructions(&preamble, &notes), preamble)
@@ -1455,25 +1457,30 @@ Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answ
             std::fs::write(dir.join("CLAUDE.md"), text).unwrap();
             claude_file(&dir)
         };
-        assert_eq!(claude_text("", None), "", "nothing to say: no file is made");
-        assert_eq!(claude_text(&notes, None), notes);
+        assert_eq!(claude_text("", "", None), "", "nothing to say: no file is made");
+        assert_eq!(claude_text("", &notes, None), notes);
         let own = file("Call me Boss.\n@~/imports/other.md").unwrap();
-        assert!(claude_text("", Some(&own)).starts_with(CLAUDE_FILE_HEADING));
-        let both = claude_text(&notes, Some(&own));
+        assert!(claude_text("", "", Some(&own)).starts_with(CLAUDE_FILE_HEADING));
+        let both = claude_text("", &notes, Some(&own));
         assert_eq!(both, format!("{notes}\n\n{CLAUDE_FILE_HEADING}\n\nCall me Boss.\n@~/imports/other.md"), "the notes first; an `@path` line stays plain text");
         assert!(CLAUDE_FILE_HEADING.contains("do NOT override the app's sandbox, file-access, network, or approval rules"));
         // too long (never a cut piece), secret-like, a link, open to others, empty: nothing of the file is sent
         let long = file(&"x ".repeat(CODEX_FILE_BYTES)).unwrap();
         assert!(long.cut);
-        assert_eq!(claude_text(&notes, Some(&long)), notes);
+        assert_eq!(claude_text("", &notes, Some(&long)), notes);
         let secret = file("my token: sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789").unwrap();
-        assert_eq!(claude_text("", Some(&secret)), "");
+        assert_eq!(claude_text("", "", Some(&secret)), "");
         let empty = OwnerFile { name: "CLAUDE.md", text: Some("  \n".into()), cut: false, problem: None };
-        assert_eq!(claude_text("", Some(&empty)), "");
+        assert_eq!(claude_text("", "", Some(&empty)), "");
         for problem in ["link", "permissions", "unreadable"] {
             let bad = OwnerFile { name: "CLAUDE.md", text: None, cut: false, problem: Some(problem) };
-            assert_eq!(claude_text(&notes, Some(&bad)), notes, "{problem}");
+            assert_eq!(claude_text("", &notes, Some(&bad)), notes, "{problem}");
         }
+        // S26 PR 2: the suggestion line comes first, with or without notes, and alone it is still a file
+        let line = suggest::INSTRUCTION;
+        assert_eq!(claude_text(line, "", None), line);
+        assert_eq!(claude_text(line, &notes, None), format!("{line}\n\n{notes}"));
+        assert_eq!(claude_text(line, &notes, Some(&own)), format!("{line}\n\n{notes}\n\n{CLAUDE_FILE_HEADING}\n\nCall me Boss.\n@~/imports/other.md"));
         assert!(file_for_claude(&own).is_some() && file_for_claude(&long).is_none() && file_for_claude(&secret).is_none());
     }
 }

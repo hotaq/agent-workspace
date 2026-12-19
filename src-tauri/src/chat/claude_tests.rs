@@ -1660,16 +1660,21 @@ fn s26_a_saved_claude_text_chat_and_a_saved_folder_chat_are_told_the_notes_of_th
 
 /// A saved session of a chat in `folder` (the folder's own project directory)
 fn write_folder_session(t: &FolderSetup, id: &str, first: &str) -> PathBuf {
-    let path = storage::test_folder_session_path(&t.data, "default", &t.folder, id);
+    write_folder_session_saying(&t.data, &t.folder, id, first, "OK")
+}
+
+/// [`write_folder_session`] with the answer `answer` (JSON-safe text)
+fn write_folder_session_saying(data: &Path, folder: &Path, id: &str, first: &str, answer: &str) -> PathBuf {
+    let path = storage::test_folder_session_path(data, "default", folder, id);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    for dir in path.ancestors().skip(1).take_while(|d| *d != t.data) {
+    for dir in path.ancestors().skip(1).take_while(|d| *d != data) {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     std::fs::write(
         &path,
         format!(
             "{{\"type\":\"user\",\"timestamp\":\"2026-12-07T10:00:00Z\",\"message\":{{\"role\":\"user\",\"content\":\"{first}\"}}}}\n\
-             {{\"type\":\"assistant\",\"timestamp\":\"2026-12-07T10:00:01Z\",\"message\":{{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{{\"type\":\"text\",\"text\":\"OK\"}}]}}}}\n"
+             {{\"type\":\"assistant\",\"timestamp\":\"2026-12-07T10:00:01Z\",\"message\":{{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{{\"type\":\"text\",\"text\":\"{answer}\"}}]}}}}\n"
         ),
     )
     .unwrap();
@@ -3733,4 +3738,277 @@ fn a_folder_chat_is_not_compacted() {
     assert_eq!(err.kind, "unsupported");
     assert_eq!(t.spawns.load(Ordering::SeqCst), 1, "only the chat's own start");
     t.chats.close();
+}
+
+
+// ---- S26 PR 2: notes a Claude chat proposes ----
+
+/// Both kinds of Claude chat in one app, with a store of notes and a fake home: a text chat talks to the fake of the saved
+/// sessions, a folder chat to the fake of the cards (`folder_mode` picks, and a test sets it before a chat is made)
+struct SuggestApp {
+    t: TestApp,
+    folder: PathBuf,
+    folder_mode: Arc<std::sync::atomic::AtomicBool>,
+    _hub: HubFake,
+    _folder_fake: crate::testkit::FolderFake,
+}
+
+impl SuggestApp {
+    fn new(memory: bool) -> Self {
+        let hub = HubFake::new("ok", (1, 0), &[]);
+        let folder_fake = crate::testkit::FolderFake::new("ok");
+        let log = Arc::new(SpawnLog::default());
+        let mode = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let t = {
+            let (hub_program, folder_program, log, mode) = (hub.program(), folder_fake.program(), Arc::clone(&log), Arc::clone(&mode));
+            TestApp::build(move |data| {
+                std::fs::create_dir_all(data.join("project")).unwrap();
+                let folder = std::fs::canonicalize(data.join("project")).unwrap();
+                let ws = Workspace::for_tests(&folder_program, data);
+                let mut chats = Chats::with_workspace(&hub_program, data.join("chats"), Some(ws));
+                if memory {
+                    let home = data.join("fake-home/.claude");
+                    std::fs::create_dir_all(&home).unwrap();
+                    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+                    chats = chats.with_memory(crate::memory::Memory::at(data)).with_claude_home(Some(home));
+                }
+                let text = log.spawner();
+                let fake_log = data.join("answers.jsonl");
+                let spawner: TestSpawnFn = Arc::new(move |d, account, model, id, resume, effort| {
+                    if !mode.load(Ordering::SeqCst) {
+                        return text(d, account, model, id, resume, effort);
+                    }
+                    let child = Command::new("/usr/bin/python3")
+                        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-claude-folder.py"))
+                        .env("FAKE_REQUESTS", "[]")
+                        .env("FAKE_CWD", &folder)
+                        .env("FAKE_SESSION_ID", id)
+                        .env("FAKE_MODEL", model)
+                        .env("FAKE_LOG", &fake_log)
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::null())
+                        .process_group(0)
+                        .spawn()
+                        .map_err(|_| CodexError::ProcessDied)?;
+                    Ok((child, folder.clone()))
+                });
+                chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), spawner);
+                crate::app_with(mock_builder(), chats)
+            })
+        };
+        let folder = t.project();
+        Self { t, folder, folder_mode: mode, _hub: hub, _folder_fake: folder_fake }
+    }
+
+    fn chats(&self) -> Arc<Chats> {
+        Arc::clone(&*self.t.app.state::<Arc<Chats>>())
+    }
+
+    fn text_chat(&self) -> String {
+        self.folder_mode.store(false, Ordering::SeqCst);
+        self.t.call("chat_new", json!({ "engine": "claude", "model": "claude-haiku-5-5" })).unwrap()["chat"].as_str().unwrap().to_owned()
+    }
+
+    fn folder_chat(&self) -> String {
+        self.folder_mode.store(true, Ordering::SeqCst);
+        self.t.call("chat_new", json!({ "engine": "claude", "model": "claude-haiku-5-5", "folder": self.folder })).unwrap()["chat"].as_str().unwrap().to_owned()
+    }
+
+    /// One message that asks for the notes `lines`; the fake CLI answers with its words, so the answer ends in the block
+    fn ask(&self, chat: &str, lines: &[&str]) -> Result<Value, Value> {
+        self.t.call("chat_send", json!({ "chat": chat, "text": format!("Noted.\n{}", block(lines)) }))
+    }
+
+    /// Asks for one note and gives the id of the card that came (waits for it)
+    fn offer(&self, chat: &str) -> Value {
+        let before = suggestions(&self.t, chat).len();
+        self.ask(chat, &["- Use tabs."]).unwrap();
+        wait_for(&self.t.events, |e| e.iter().filter(|(n, p)| *n == SUGGESTION && p["chat"] == chat).count() > before);
+        suggestions(&self.t, chat).last().unwrap()["suggestionId"].clone()
+    }
+
+    fn save(&self, chat: &str, id: &Value) -> Result<Value, Value> {
+        self.t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": id }))
+    }
+
+    fn gone(&self, chat: &str, id: &Value) -> bool {
+        self.save(chat, id).unwrap_err()["kind"] == "suggestion_gone"
+    }
+
+    fn notes(&self, folder: Option<&Path>) -> Vec<Value> {
+        let body = folder.map_or(json!({}), |f| json!({ "folder": f }));
+        self.t.call("memory_list", body).unwrap()["notes"].as_array().unwrap().iter().map(|n| n["text"].clone()).collect()
+    }
+}
+
+#[test]
+fn s26_a_claude_text_chat_proposes_into_all_chats_and_the_block_never_shows_live_done_or_saved() {
+    let a = SuggestApp::new(true);
+    let t = &a.t;
+    let chat = a.text_chat();
+    let answer = a.ask(&chat, &["- Answer in Thai.", "- Use tabs."]).unwrap();
+    assert_eq!((answer["text"].clone(), answer["parts"].clone()), (json!("new:Noted."), json!(["new:Noted."])), "the answer is shown without the block");
+    wait_for(&t.events, |e| e.iter().filter(|(n, _)| *n == SUGGESTION).count() == 2);
+    let live: String = events_named(t, PIECE).iter().map(|p| p["text"].as_str().unwrap().to_owned()).collect();
+    assert!(live.starts_with("new:Noted.") && !live.contains("thoth-memory-suggest") && !live.contains("Use tabs"), "the block never streams: {live:?}");
+    assert_eq!(events_named(t, DONE)[0]["parts"], json!(["new:Noted."]));
+    let offered = suggestions(t, &chat);
+    assert_eq!(offered.iter().map(|s| s["text"].clone()).collect::<Vec<_>>(), [json!("Answer in Thai."), json!("Use tabs.")]);
+    assert!(offered.iter().all(|s| s["turn"] == 1 && s.get("folder").is_none() && s["suggestionId"].as_str().unwrap().len() == 32), "{offered:?}");
+    assert_ne!(offered[0]["suggestionId"], offered[1]["suggestionId"]);
+    let names: Vec<_> = t.events.lock().unwrap().iter().map(|(n, _)| *n).filter(|n| [DONE, SUGGESTION].contains(n)).collect();
+    assert_eq!(names, [DONE, SUGGESTION, SUGGESTION], "the answer first, then its cards");
+    // the chat's transcript keeps what is shown
+    let files: Vec<PathBuf> = std::fs::read_dir(t.data.join("transcripts")).unwrap().flatten().map(|e| e.path()).collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    let lines: Vec<Value> = std::fs::read_to_string(&files[0]).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!((lines[1]["role"].clone(), lines[1]["text"].clone()), (json!("assistant"), json!("new:Noted.")), "{lines:?}");
+
+    // Accept saves into all chats, once; Dismiss once; a made-up id or another chat's is gone
+    let (first, second) = (offered[0]["suggestionId"].clone(), offered[1]["suggestionId"].clone());
+    assert_eq!(a.save(&chat, &first).unwrap()["text"], "Answer in Thai.");
+    assert!(a.gone(&chat, &first));
+    t.call("memory_suggestion_dismiss", json!({ "chat": chat, "suggestionId": second })).unwrap();
+    assert!(a.gone(&chat, &second));
+    assert!(a.gone(&chat, &json!("0".repeat(32))) && a.gone("nope", &first));
+    assert_eq!(a.notes(None), [json!("Answer in Thai.")]);
+    assert_eq!(a.notes(Some(&a.folder)), Vec::<Value>::new(), "a text chat's notes are not any folder's");
+
+    // opened again from Claude's own saved session: shown without the block, and nothing is offered again
+    t.call("chat_release", json!({ "chat": chat })).unwrap();
+    let opened = t.call("chat_open", json!({ "chat": chat })).unwrap();
+    let answers: Vec<_> = opened["turns"].as_array().unwrap().iter().flat_map(|t| t["items"].as_array().unwrap().clone()).filter(|i| i["kind"] == "answer").collect();
+    assert_eq!(answers.iter().map(|i| i["text"].clone()).collect::<Vec<_>>(), [json!("new:Noted.")]);
+    assert_eq!(events_named(t, SUGGESTION).len(), 2);
+}
+
+#[test]
+fn s26_a_claude_folder_chat_proposes_into_its_own_folder_only_whatever_the_text_says() {
+    let a = SuggestApp::new(true);
+    let t = &a.t;
+    let chat = a.folder_chat();
+    let answer = a.ask(&chat, &["- Run npm test first.", "- For all chats: answer in Thai."]).unwrap();
+    assert_eq!(answer["parts"], json!(["folder:Noted."]));
+    wait_for(&t.events, |e| e.iter().filter(|(n, _)| *n == SUGGESTION).count() == 2);
+    let offered = suggestions(t, &chat);
+    assert!(offered.iter().all(|s| s["folder"] == "project"), "the card says where it goes: {offered:?}");
+    // the folder moved away: Accept is refused with the folder's own error and the card stays open
+    let moved = a.folder.with_file_name("project-moved");
+    std::fs::rename(&a.folder, &moved).unwrap();
+    let id = offered[0]["suggestionId"].clone();
+    assert_eq!(a.save(&chat, &id).unwrap_err()["kind"], "folder_refused");
+    std::fs::rename(&moved, &a.folder).unwrap();
+    // Edit → Save checks M2 and M3 again on Accept: a secret is refused, not echoed, and the card stays open
+    let key = concat!("sk-", "proj", "AbCdEfGhIjKlMnOpQrStUv12"); // made up
+    let err = t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": id, "text": format!("Run it {key}") })).unwrap_err();
+    assert_eq!(err["kind"], "secret_detected");
+    assert!(!err.to_string().contains(key));
+    for s in &offered {
+        a.save(&chat, &s["suggestionId"]).unwrap();
+    }
+    assert_eq!(a.notes(Some(&a.folder)).len(), 2);
+    assert_eq!(a.notes(None), Vec::<Value>::new(), "never into all chats");
+}
+
+#[test]
+fn s26_a_claude_chats_cards_expire_on_stop_release_archive_delete_and_close() {
+    let a = SuggestApp::new(true);
+    let t = &a.t;
+    for folder in [false, true] {
+        let chat = if folder { a.folder_chat() } else { a.text_chat() };
+        let id = a.offer(&chat);
+        t.call("chat_stop", json!({ "chat": chat })).unwrap();
+        assert!(a.gone(&chat, &id), "Stop (folder chat: {folder})");
+        let id = a.offer(&chat);
+        t.call("chat_release", json!({ "chat": chat })).unwrap();
+        assert!(a.gone(&chat, &id), "release (folder chat: {folder})");
+        if folder {
+            a.folder_mode.store(true, Ordering::SeqCst); // the next message starts its process again
+        }
+        let id = a.offer(&chat);
+        if folder {
+            write_folder_session_saying(&t.data, &a.folder, &chat, "Saved", "OK"); // the fake of the cards keeps no session file
+        }
+        t.call("chat_archive", json!({ "chat": chat })).unwrap();
+        assert!(a.gone(&chat, &id), "archive (folder chat: {folder})");
+        t.call("chat_unarchive", json!({ "chat": chat })).unwrap();
+        t.call("chat_open", json!({ "chat": chat })).unwrap();
+        let id = a.offer(&chat);
+        t.call("chat_delete", json!({ "chat": chat })).unwrap();
+        assert!(a.gone(&chat, &id), "delete (folder chat: {folder})");
+    }
+    let other = a.text_chat();
+    let id = a.offer(&other);
+    t.call("chat_close", json!({})).unwrap();
+    assert!(a.gone(&other, &id), "close");
+    assert_eq!(a.notes(None), Vec::<Value>::new(), "nothing was saved");
+}
+
+#[test]
+fn s26_a_turn_that_began_before_a_stop_offers_nothing_and_still_shows_the_answer_without_the_block() {
+    let a = SuggestApp::new(true);
+    let chat = a.text_chat();
+    let chats = a.chats();
+    let entry = chats.entry(&chat).unwrap();
+    let (since, turn) = (chats.epoch(), entry.turns.fetch_add(1, Ordering::SeqCst) + 1);
+    let reserved = Chats::reserve(&entry, turn, "Noted.");
+    let before = entry.expiries();
+    entry.expire_suggestions(); // a Stop or a release that came while the turn ran
+    let said = format!("Noted.\n{}", block(&["- Use tabs."]));
+    let answer = chats.send_claude(&chat, &entry, since, turn, reserved, before, &said, a.t.app.handle()).unwrap();
+    assert_eq!(answer.parts, ["new:Noted."]);
+    assert!(suggestions(&a.t, &chat).is_empty(), "the turn's expiry count is the one taken before it ran");
+}
+
+#[test]
+fn s26_a_claude_chat_is_told_the_suggestion_line_with_a_store_and_never_without_one() {
+    let line = crate::memory::suggest::INSTRUCTION;
+    let a = SuggestApp::new(true);
+    let told = |a: &SuggestApp, chat: &str| a.chats().entry(chat).unwrap().claude.as_ref().unwrap().instructions().map(str::to_owned);
+    // no notes at all: the file holds the line alone
+    let (text, folder) = (a.text_chat(), a.folder_chat());
+    assert_eq!(told(&a, &text).as_deref(), Some(line));
+    assert_eq!(told(&a, &folder).as_deref(), Some(line));
+    // with notes: the line first, then the notes of the chat's own scope
+    a.t.call("memory_add", json!({ "text": "everywhere PELICAN" })).unwrap();
+    let again = a.text_chat();
+    assert!(told(&a, &again).unwrap().starts_with(&format!("{line}\n\n# Saved user notes")));
+    // no store: nothing to save into, so no line, no card, and a block is still never shown
+    let bare = SuggestApp::new(false);
+    let chat = bare.text_chat();
+    assert_eq!(told(&bare, &chat), None);
+    let answer = bare.ask(&chat, &["- Use tabs."]).unwrap();
+    assert_eq!(answer["parts"], json!(["new:Noted."]));
+    assert!(events_named(&bare.t, SUGGESTION).is_empty());
+}
+
+#[test]
+fn s26_a_saved_claude_answer_is_shown_without_its_block_in_a_text_chat_and_a_folder_chat() {
+    let t = FolderSetup::with_claude_memory("s26-saved-block");
+    let since = t.chats.epoch();
+    let b = format!("Done.\n{}\n- Use tabs.\n```", crate::memory::suggest::OPEN).replace('\n', "\\n");
+    let (text_id, folder_id) = ("88888888-8888-4888-8888-888888888888", "99999999-9999-4999-8999-999999999999");
+    t.chats.index.put(crate::store::Entry::claude_text(text_id)).unwrap();
+    write_session(&t.data, text_id, &format!("{{\"type\":\"user\",\"timestamp\":\"2026-12-07T10:00:00Z\",\"message\":{{\"role\":\"user\",\"content\":\"Saved\"}}}}\n{{\"type\":\"assistant\",\"timestamp\":\"2026-12-07T10:00:01Z\",\"message\":{{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{{\"type\":\"text\",\"text\":\"{b}\"}}]}}}}\n"));
+    t.chats.index.put(crate::store::Entry::claude_folder(folder_id, &t.folder)).unwrap();
+    write_folder_session_saying(&t.data, &t.folder, folder_id, "Saved", &b);
+    for id in [text_id, folder_id] {
+        let opened = t.chats.open(id, since).unwrap();
+        let answers: Vec<_> = opened.turns.iter().flat_map(|turn| turn.items.iter()).filter(|i| i.kind == "answer").map(|i| i.text.as_str()).collect();
+        assert_eq!(answers, ["Done."], "{id}");
+    }
+    t.chats.close();
+}
+
+#[test]
+fn s26_a_claude_turn_that_dies_inside_a_block_shows_what_the_gate_held_and_offers_nothing() {
+    let a = SuggestApp::new(true);
+    let chat = a.text_chat();
+    // no answer comes to replace the live text: the held part comes out first, then the error
+    let err = a.t.call("chat_send", json!({ "chat": chat, "text": "Hi.\n```thoth-memory-suggest\n- ha<die>" })).unwrap_err();
+    assert_ne!(err["kind"], "busy");
+    let seen: Vec<_> = a.t.events.lock().unwrap().iter().filter(|(n, p)| p["chat"] == chat && [PIECE, ERROR].contains(n)).map(|(n, p)| (*n, p["text"].clone())).collect();
+    assert_eq!(seen, [(PIECE, json!("new:Hi.\n")), (PIECE, json!("```thoth-memory-suggest\n- ha")), (ERROR, Value::Null)], "held text first, then the error");
+    assert!(suggestions(&a.t, &chat).is_empty());
 }

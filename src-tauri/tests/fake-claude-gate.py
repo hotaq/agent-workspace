@@ -159,6 +159,10 @@ if mode == "saved-session":
             emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["x"]})
             continue
         reply = f"{'resumed' if resumed else 'new'}:{text}"
+        if "<die>" in text:
+            # the process ends in the middle of its answer (S26 PR 2: what the stream gate still holds must come out)
+            emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": reply.split("<die>")[0]}}})
+            sys.exit(1)
         if os.environ.get("FAKE_USAGE"):
             # the model call's own count, the way the CLI streams it: it has no window (S25 PR 1b)
             emit({"type": "stream_event", "event": {"type": "message_start", "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": 20, "cache_creation_input_tokens": 30}}}})

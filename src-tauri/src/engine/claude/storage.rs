@@ -438,12 +438,16 @@ fn parse_session_file(file: File, id: &str, full: bool) -> Result<SavedSession, 
                 else {
                     continue;
                 };
+                // S26 PR 2: a saved answer is shown without its suggestion block, as a Codex one is (S11)
+                let text = crate::memory::suggest::split(&text).0;
                 if let Some(last) = turns.last_mut() {
-                    last.items.push(HistoryItem {
-                        kind: "answer",
-                        text,
-                        step: None,
-                    });
+                    if !text.is_empty() {
+                        last.items.push(HistoryItem {
+                            kind: "answer",
+                            text,
+                            step: None,
+                        });
+                    }
                     last.status = "completed".into();
                 }
             }

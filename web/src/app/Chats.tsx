@@ -16,10 +16,13 @@ import { type FolderList, type FolderRow, placeFolderChats } from "../features/f
 import { type Api, type ChatRow, type ErrorPayload, chatGroup, titleOf } from "../features/chat/chat.ts";
 import type { ClaudeStatus } from "../features/model-picker/providers.ts";
 import { type GroupKey, T } from "../copy/strings.ts";
+import { S } from "../copy/settings.ts";
 import { FAILED_NOTE, LOADING_NOTE, type Paging, fieldKey, noMatchNote, searchKey, searchView, wantsPage } from "../features/chats/search.ts";
 
 /** The Notes page is its own chunk (S18 L3): the window loads it when the Notes button is first pressed */
 const NotesPage = lazy(() => import("../features/notes/NotesPage.tsx").then((m) => ({ default: m.NotesPage })));
+/** The Settings page (S27 PR 2) is a chunk of its own too, loaded when the Settings button is first pressed */
+const SettingsPage = lazy(() => import("../features/settings/SettingsPage.tsx").then((m) => ({ default: m.SettingsPage })));
 
 /** The screen keeps the turns of at most this many chats (S8 "Screen cap") */
 export const MAX_PANES = 5;
@@ -280,9 +283,27 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const [noteShelf] = useState<Shelf>(() => ({ drafts: new Map(), open: null }));
   const notesButton = useRef<HTMLButtonElement>(null);
   const notesReturn = useRef<boolean | null>(null);
-  const page = memory !== null || notesOpen;
+  /** S27 PR 2: the Settings page (MCP servers), the third page beside Memory and Notes (one at a time) */
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsButton = useRef<HTMLButtonElement>(null);
+  const settingsReturn = useRef<boolean | null>(null);
+  const page = memory !== null || notesOpen || settingsOpen;
+  const openSettings = () => {
+    setMemory(null);
+    setNotesOpen(false);
+    setSettingsOpen(true);
+    closeSearch();
+    if (narrow) setListShown(false);
+  };
+  const closeSettings = (showRing: boolean) => {
+    settingsReturn.current = showRing;
+    closeSearch();
+    setListShown(true);
+    setSettingsOpen(false);
+  };
   const openNotes = () => {
     setMemory(null);
+    setSettingsOpen(false);
     setNotesOpen(true);
     closeSearch();
     if (narrow) setListShown(false);
@@ -295,6 +316,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   };
   const openMemory = (folder: string | null) => {
     setNotesOpen(false);
+    setSettingsOpen(false);
     setMemory({ folder });
     closeSearch();
     if (narrow) setListShown(false);
@@ -462,7 +484,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   };
   /** Opens `chat` (a row) or a new chat (`null`) */
   const show = (chat: string | null, title?: string, keepDrawer = false) => {
-    if (!keepDrawer) { setMemory(null); setNotesOpen(false); }
+    if (!keepDrawer) { setMemory(null); setNotesOpen(false); setSettingsOpen(false); }
     let list = panesRef.current;
     // one new chat Codex has not saved at a time (S9, Engineering Lead): ✎ or ⌘N goes back to it, as its row does
     const unsaved = list.find((p) => !p.saved && p.opening === undefined);
@@ -740,7 +762,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
 
   // On ordinary drawer opens use the active row.
   useEffect(() => {
-    if (!narrow || !listShown || memoryReturn.current !== null || notesReturn.current !== null) return;
+    if (!narrow || !listShown || memoryReturn.current !== null || notesReturn.current !== null || settingsReturn.current !== null) return;
     const nav = listRef.current;
     const target = nav?.querySelector<HTMLElement>(page ? "[aria-current='page']" : "[aria-current='true']")
       ?? nav?.querySelector<HTMLElement>("button");
@@ -763,6 +785,12 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     notesReturn.current = null;
     return focusWithDeferredRing(notesButton.current, { showRing });
   }, [notesOpen, listShown, searchOpen]);
+  useEffect(() => {
+    if (searchOpen || !listShown || settingsReturn.current === null || !settingsButton.current) return;
+    const showRing = settingsReturn.current;
+    settingsReturn.current = null;
+    return focusWithDeferredRing(settingsButton.current, { showRing });
+  }, [settingsOpen, listShown, searchOpen]);
 
   // ⌘F: the field, once the list is drawn (after the drawer's own focus above)
   useEffect(() => {
@@ -916,6 +944,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     else if (what === "leave") {
       if (memory) returnToMemoryIcon(true);
       else if (notesOpen) closeNotes(true);
+      else if (settingsOpen) closeSettings(true);
       else {
         closeSearch();
         closeDrawerNow(); // the drawer would cover the box
@@ -1049,6 +1078,12 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
                   aria-current={notesOpen ? "page" : undefined} onClick={openNotes}>
                   <Glyph name="note" />
                 </button>
+                {allowClaude && (
+                  <button type="button" ref={settingsButton} className="icon memory-entry notes-entry settings-entry" aria-label={S.page} title={S.page}
+                    aria-current={settingsOpen ? "page" : undefined} onClick={openSettings}>
+                    <Glyph name="settings" />
+                  </button>
+                )}
                 <button type="button" ref={findRef} className="icon find" aria-label={T.search.open} title={T.search.openTitle} onMouseDown={keepFocus} onClick={() => { setArchiveView(false); openSearch(); }}>
                   {SEARCH_ICON}
                 </button>
@@ -1065,6 +1100,11 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       {notesOpen && (
         <Suspense fallback={null}>
           <NotesPage api={api} toolbar={toolbar} behind={narrow && listShown} onClose={closeNotes} shelf={noteShelf} />
+        </Suspense>
+      )}
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsPage api={api} toolbar={toolbar} behind={narrow && listShown} onClose={closeSettings} />
         </Suspense>
       )}
     </div>

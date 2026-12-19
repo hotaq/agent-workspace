@@ -96,6 +96,13 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             notes::note_share,
             settings::settings_get,
             settings::settings_set,
+            engine::claude::admin::mcp_servers_list,
+            engine::claude::admin::mcp_server_edit_info,
+            engine::claude::admin::mcp_server_save,
+            engine::claude::admin::mcp_server_toggle,
+            engine::claude::admin::mcp_server_remove,
+            engine::claude::admin::mcp_server_undo,
+            engine::claude::admin::mcp_server_forget,
             notes::access_get,
             notes::access_set,
             notes::access_preview
@@ -122,7 +129,16 @@ pub fn app<R: Runtime>(builder: tauri::Builder<R>, codex: &str) -> tauri::Builde
         }
         app.manage(std::sync::Arc::new(chats));
         app.manage(notes);
-        app.manage(std::sync::Arc::new(settings::Settings::at(&data)));
+        let settings = std::sync::Arc::new(settings::Settings::at(&data));
+        app.manage(settings.clone());
+        // S27: the owner's MCP servers. The confirmation is the Mac's own dialog, opened from Rust only (the webview has no dialog permission)
+        let handle = app.handle().clone();
+        let confirm: engine::claude::admin::Confirm = std::sync::Arc::new(move |ask| {
+            use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+            handle.dialog().message(ask.body.as_str()).title(ask.title.as_str()).kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancelCustom(ask.ok.into(), "Cancel".into())).blocking_show()
+        });
+        let admin = std::sync::Arc::new(engine::claude::admin::McpAdmin::new(settings, data.clone(), confirm));
+        app.manage(admin); // its start-up sweep runs in `run` (never in a test's mock app, whose data folder is the real app's)
         Ok(())
     })
 }
@@ -148,6 +164,10 @@ pub fn run() {
             prewarmed = true;
             if let Some(chats) = app.try_state::<std::sync::Arc<chat::Chats>>() {
                 chats.prewarm();
+            }
+            // S27: a secret file of a server that is not in the list any more (a quit while Undo was open) is removed
+            if let Some(admin) = app.try_state::<std::sync::Arc<engine::claude::admin::McpAdmin>>() {
+                admin.sweep();
             }
         }
         tauri::RunEvent::Exit => {

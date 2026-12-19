@@ -28,7 +28,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 /// Servers one chat runs, tools one server may list, and how much a tool list may weigh
-const MAX_SERVERS: usize = 8;
+pub(super) const MAX_SERVERS: usize = 8;
 const MAX_TOOLS: usize = 64;
 const MAX_LIST_BYTES: usize = 256 * 1024;
 const MAX_SCHEMA_BYTES: usize = 32 * 1024;
@@ -37,8 +37,8 @@ const MAX_DESCRIPTION_CHARS: usize = 2000;
 const MAX_FULL_NAME: usize = 64;
 /// One line of a server, and the secret file
 const MAX_LINE: usize = 1 << 20;
-const MAX_SECRET_FILE: u64 = 64 * 1024;
-const MAX_SECRET_VALUE: usize = 8 * 1024;
+pub(super) const MAX_SECRET_FILE: u64 = 64 * 1024;
+pub(super) const MAX_SECRET_VALUE: usize = 8 * 1024;
 /// What Claude is given of one call's answer
 const MAX_RESULT_BYTES: usize = 64 * 1024;
 /// The arguments of one call (the CLI's own message is cut at 64 KiB)
@@ -68,6 +68,9 @@ pub(super) struct Config {
     pub env: Vec<String>,
     /// the server's own files it may read (absolute paths), besides the runtime's install folder
     pub files: Vec<PathBuf>,
+    /// the owner switched it off: checked like any entry, but never prepared, its secret file never read, and not in a chat's
+    /// server or tool set (the entry's `"off": true`; it applies to new chats)
+    pub off: bool,
 }
 
 /// X4: `^[A-Za-z0-9-]{1,64}$`, never `thoth` (any case). The CLI changes any other character of a name to `_`, so a name
@@ -85,15 +88,25 @@ fn text_ok(text: &str, max: usize) -> bool {
     !text.is_empty() && text.len() <= max && !text.contains('\0')
 }
 
+/// Variables that make an interpreter load other code or settings (a server run by node, python, perl, ruby or a shell would run
+/// what they name): never a server's variable (Security P1)
+const LOADER_ENV: [&str; 12] = ["NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PERL5OPT", "PERL5LIB", "PERLLIB", "RUBYOPT", "RUBYLIB", "BASH_ENV", "ENV"];
+
 /// The entry of one server, or why it is refused
-fn parse_one(name: &str, entry: &Value) -> Result<Config, &'static str> {
+pub(super) fn parse_one(name: &str, entry: &Value) -> Result<Config, &'static str> {
     if !name_ok(name) {
         return Err("the name is not allowed");
     }
     let object = entry.as_object().ok_or("the entry is not an object")?;
-    if object.keys().any(|k| !matches!(k.as_str(), "command" | "args" | "env" | "files")) {
+    if object.keys().any(|k| !matches!(k.as_str(), "command" | "args" | "env" | "files" | "off")) {
         return Err("the entry has a field that is not known");
     }
+    // `off` is a plain true or false; anything else is a refused entry (it must never read as "on" by mistake)
+    let off = match object.get("off") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("off is not true or false"),
+    };
     let command = object.get("command").and_then(Value::as_str).filter(|c| text_ok(c, 4096)).ok_or("the command is missing")?;
     let command = PathBuf::from(command);
     if !command.is_absolute() {
@@ -115,14 +128,14 @@ fn parse_one(name: &str, entry: &Value) -> Result<Config, &'static str> {
         return Err("a command string is not an argument of a server");
     }
     let env = strings("env", 128)?;
-    if env.iter().any(|n| !crate::workspace::env_name(n) || crate::workspace::CORE_ENV.contains(&n.as_str()) || n.starts_with("DYLD_") || n.starts_with("LD_")) {
+    if env.iter().any(|n| !crate::workspace::env_name(n) || crate::workspace::CORE_ENV.contains(&n.as_str()) || n.starts_with("DYLD_") || n.starts_with("LD_") || LOADER_ENV.contains(&n.as_str())) {
         return Err("a variable name is not allowed");
     }
     let files: Vec<PathBuf> = strings("files", 4096)?.into_iter().map(PathBuf::from).collect();
     if files.iter().any(|f| !f.is_absolute()) {
         return Err("a file is not an absolute path");
     }
-    Ok(Config { name: name.to_owned(), command, args, env, files })
+    Ok(Config { name: name.to_owned(), command, args, env, files, off })
 }
 
 /// The owner's list: an object of `name: entry`. An entry that fails is left out and named with its reason; at most
@@ -137,6 +150,78 @@ pub(super) fn parse(list: &Value) -> (Vec<Config>, Vec<(String, &'static str)>) 
         }
     }
     (kept, refused)
+}
+
+/// Is any server of the list on (checked and not switched off)? With none, no chat has a bridge at all
+pub(super) fn any_on(list: &Value) -> bool {
+    parse(list).0.iter().any(|c| !c.off)
+}
+
+/// What the owner's list can say of a server beyond its entry: a chat of this run has it running, or its last start failed.
+/// Names, counts and fixed kinds only (never the server's own text). Lost when the app quits: a new run starts with none.
+pub(super) mod board {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    /// name → (chats that have it running, kind of the last failed start)
+    static BOARD: Mutex<BTreeMap<String, (usize, Option<&'static str>)>> = Mutex::new(BTreeMap::new());
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(in crate::engine::claude) enum Live {
+        Running,
+        /// the kind is a key of the screen's words: `start`, `tools` or `other`
+        Failed(&'static str),
+    }
+
+    fn all() -> std::sync::MutexGuard<'static, BTreeMap<String, (usize, Option<&'static str>)>> {
+        BOARD.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(in crate::engine::claude) fn running(name: &str, by: isize) {
+        let mut all = all();
+        let at = all.entry(name.to_owned()).or_default();
+        at.0 = at.0.saturating_add_signed(by);
+        if by > 0 {
+            at.1 = None;
+        }
+    }
+
+    fn kind_of(why: &str) -> &'static str {
+        if why.contains("tool") {
+            "tools"
+        } else if why.starts_with("the server") || why == "timeout" || why == "stopped" {
+            "start"
+        } else {
+            "other"
+        }
+    }
+
+    /// Notes how one start went: a failure is the last one of that server until it runs or the owner changes it
+    pub(in crate::engine::claude) fn note<T>(name: &str, started: Result<T, &'static str>) -> Option<T> {
+        match started {
+            Ok(v) => Some(v),
+            Err(why) => {
+                // a stop by the owner is no failure of the server
+                if why != "stopped" {
+                    all().entry(name.to_owned()).or_default().1 = Some(kind_of(why));
+                }
+                None
+            }
+        }
+    }
+
+    pub(in crate::engine::claude) fn live(name: &str) -> Option<Live> {
+        let all = all();
+        let (count, failed) = all.get(name)?;
+        if *count > 0 { Some(Live::Running) } else { failed.map(Live::Failed) }
+    }
+
+    /// The owner changed the server (edit, off, remove): what was said of its last start is not about this entry any more
+    pub(in crate::engine::claude) fn clear(name: &str) {
+        if let Some(at) = all().get_mut(name) {
+            at.1 = None;
+        }
+    }
 }
 
 /// What the runner needs to know about the app
@@ -161,7 +246,7 @@ fn safe_owner(meta: &std::fs::Metadata) -> bool {
 }
 
 /// The file, the folder and every folder above it are safe owners (a path someone else could swap is no runtime)
-fn chain_safe(path: &Path) -> bool {
+pub(super) fn chain_safe(path: &Path) -> bool {
     path.ancestors().all(|p| std::fs::symlink_metadata(p).is_ok_and(|m| safe_owner(&m)))
 }
 
@@ -195,7 +280,7 @@ struct Prepared {
 
 /// The variables a server names, read from `<data>/mcp-secrets/<name>.json` (a 0600 plain file of the owner's, `{VAR: value}`).
 /// No file means none are set; a file that is not safe is an error, never read. A value that the file does not have is not set.
-fn read_secrets(data: &Path, config: &Config) -> Result<Vec<(String, String)>, &'static str> {
+pub(super) fn read_secrets(data: &Path, config: &Config) -> Result<Vec<(String, String)>, &'static str> {
     if config.env.is_empty() {
         return Ok(Vec::new());
     }
@@ -307,6 +392,8 @@ pub(super) struct Server {
     lines: Receiver<Result<String, ()>>,
     next_id: u64,
     pub tools: Vec<Tool>,
+    /// counted on the status board as running (set once the handshake passed)
+    counted: bool,
 }
 
 fn reader(stdout: std::process::ChildStdout) -> Receiver<Result<String, ()>> {
@@ -386,8 +473,10 @@ impl Server {
             let flags = libc::fcntl(stdin.as_raw_fd(), libc::F_GETFL);
             libc::fcntl(stdin.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
         }
-        let mut server = Self { name: p.config.name.clone(), child, stdin, lines: reader(stdout), next_id: 1, tools: Vec::new() };
+        let mut server = Self { name: p.config.name.clone(), child, stdin, lines: reader(stdout), next_id: 1, tools: Vec::new(), counted: false };
         server.handshake(stop)?;
+        server.counted = true;
+        board::running(&server.name, 1);
         Ok(server)
     }
 
@@ -526,6 +615,9 @@ fn kill(child: &mut Child) {
 impl Drop for Server {
     fn drop(&mut self) {
         kill(&mut self.child);
+        if self.counted {
+            board::running(&self.name, -1);
+        }
     }
 }
 
@@ -599,8 +691,10 @@ impl Bridge {
     /// (the chat goes on without it); nothing of why is kept but the static reason, which is not shown with any value.
     pub(super) fn start(plan: &Plan, stop: &AtomicBool) -> Self {
         let (configs, _refused) = parse(&plan.list);
+        // a server the owner switched off is not prepared, its secrets are not read, and it is in no chat's server or tool set
         let started: Vec<Option<Server>> = std::thread::scope(|scope| {
-            let jobs: Vec<_> = configs.iter().map(|config| scope.spawn(move || prepare(config, plan).and_then(|p| Server::start(&p, stop)).ok())).collect();
+            let jobs: Vec<_> = configs.iter().filter(|config| !config.off).map(|config| scope.spawn(move || board::note(&config.name, prepare(config, plan).and_then(|p| Server::start(&p, stop)))))
+                .collect();
             jobs.into_iter().map(|job| job.join().ok().flatten()).collect()
         });
         let servers: Vec<Server> = started.into_iter().flatten().collect();
@@ -911,6 +1005,62 @@ mod tests {
         let many: Value = (0..12).map(|i| (format!("s{i:02}"), json!({"command": "/usr/bin/perl"}))).collect::<Map<_, _>>().into();
         let (kept, refused) = parse(&many);
         assert_eq!((kept.len(), refused.len()), (8, 4), "at most 8 servers");
+    }
+
+    #[test]
+    fn a_variable_that_makes_an_interpreter_load_other_code_is_never_a_servers() {
+        for name in ["NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PERL5OPT", "PERL5LIB", "PERLLIB", "RUBYOPT", "RUBYLIB", "BASH_ENV", "ENV"] {
+            assert_eq!(parse_one("s", &json!({"command": "/usr/bin/perl", "env": [name]})).unwrap_err(), "a variable name is not allowed", "{name}");
+        }
+        assert!(parse_one("s", &json!({"command": "/usr/bin/perl", "env": ["API_KEY", "NODE_ENV", "PYTHON_KEY"]})).is_ok(), "other names are the owner's");
+    }
+
+    #[test]
+    fn off_is_a_plain_true_or_false_and_an_off_server_is_still_fully_checked() {
+        let on = |v: Value| parse_one("s", &json!({"command": "/usr/bin/perl", "off": v}));
+        assert!(on(json!(true)).unwrap().off && !on(json!(false)).unwrap().off);
+        assert!(!parse_one("s", &json!({"command": "/usr/bin/perl"})).unwrap().off);
+        for not_a_flag in [json!("true"), json!(1), json!(0), json!(null), json!([]), json!({})] {
+            assert_eq!(on(not_a_flag.clone()).unwrap_err(), "off is not true or false", "{not_a_flag}");
+        }
+        // off does not excuse a bad entry
+        assert!(parse_one("s", &json!({"command": "/bin/sh", "off": true})).is_err());
+        assert!(parse_one("s", &json!({"command": "/usr/bin/perl", "env": ["NODE_OPTIONS"], "off": true})).is_err());
+        let list = json!({"a": {"command": "/usr/bin/perl", "off": true}, "b": {"command": "/usr/bin/perl", "off": 1}});
+        assert!(!any_on(&list), "an off server and a refused one are no server");
+        assert!(any_on(&json!({"a": {"command": "/usr/bin/perl", "off": true}, "b": {"command": "/usr/bin/perl"}})));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_server_that_is_off_is_not_started_nor_read_and_is_in_no_chats_set() {
+        let t = Tree::new();
+        t.secret("fake", 0o600);
+        let mut list = t.fake().list;
+        list["zz-off"] = json!({"command": "/usr/bin/perl", "args": [t.p("srv/server.pl")], "env": ["SECRET_TOKEN"], "files": [t.p("srv")], "off": true});
+        // its secret file is one that would stop it if it were read: it is not read
+        t.secret("zz-off", 0o644);
+        let bridge = Bridge::start(&t.plan(list), &AtomicBool::new(false));
+        assert_eq!(bridge.names(), ["fake"]);
+        assert!(bridge.full_names().iter().all(|n| n.starts_with("mcp__fake__")), "{:?}", bridge.full_names());
+        assert_eq!(board::live("zz-off"), None, "it was not tried, so it did not fail");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_board_says_running_while_a_chat_has_the_server_and_failed_when_it_could_not_start() {
+        let t = Tree::new();
+        let mut list = t.fake().list;
+        let fake = list["fake"].take();
+        list = json!({"zz-run": fake, "zz-fail": {"command": "/usr/bin/true"}, "zz-gone": {"command": "/usr/bin/no-such-program-s27"}});
+        t.secret("zz-run", 0o600);
+        let bridge = Bridge::start(&t.plan(list), &AtomicBool::new(false));
+        assert_eq!(bridge.names(), ["zz-run"]);
+        assert_eq!(board::live("zz-run"), Some(board::Live::Running));
+        assert_eq!(board::live("zz-fail"), Some(board::Live::Failed("start")), "it closed right away");
+        assert_eq!(board::live("zz-gone"), Some(board::Live::Failed("other")), "it was not there");
+        drop(bridge);
+        assert_eq!(board::live("zz-run"), None, "the chat's process ended");
     }
 
     #[test]

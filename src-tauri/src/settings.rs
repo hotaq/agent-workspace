@@ -45,20 +45,53 @@ impl Settings {
 
     /// The file's keys; none when it is missing or not a plain, small JSON object of this user's
     fn read(&self) -> Map<String, Value> {
+        self.try_read().unwrap_or_default()
+    }
+
+    /// [`Self::read`], but `None` (not an empty list) when the file is missing or not usable
+    fn try_read(&self) -> Option<Map<String, Value>> {
         let open = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&self.file);
-        let Ok(mut f) = open else { return Map::new() };
-        let Ok(meta) = f.metadata() else { return Map::new() };
+        let mut f = open.ok()?;
+        let meta = f.metadata().ok()?;
         if !meta.is_file() || meta.len() > MAX_BYTES || meta.uid() != crate::codex::user_id() {
-            return Map::new();
+            return None;
         }
         let mut text = String::new();
-        if std::io::Read::by_ref(&mut f).take(MAX_BYTES).read_to_string(&mut text).is_err() {
-            return Map::new();
-        }
+        std::io::Read::by_ref(&mut f).take(MAX_BYTES).read_to_string(&mut text).ok()?;
         match serde_json::from_str(&text) {
-            Ok(Value::Object(m)) => m,
-            _ => Map::new(),
+            Ok(Value::Object(m)) => Some(m),
+            _ => None,
         }
+    }
+
+    /// S27: the names in `mcpServers`, only when the file was read as it is (none for a missing or unusable file, so a file that
+    /// cannot be read never reads as "no servers" to whoever removes what no entry uses)
+    pub fn mcp_names(&self) -> Option<Vec<String>> {
+        let _hold = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let m = self.try_read()?;
+        match m.get("mcpServers") {
+            None => Some(Vec::new()),
+            Some(Value::Object(o)) => Some(o.keys().cloned().collect()),
+            Some(_) => None,
+        }
+    }
+
+    /// S27: changes the `mcpServers` object (an empty one when the file has none) with `change`, then writes the file; all of it
+    /// under the one lock, so no other write comes between the read and the write. When `change` says no, or the list is
+    /// not an object (a hand edit this must not wipe), nothing is written. Only the owner's own commands call it.
+    pub fn mcp_edit<T>(&self, change: impl FnOnce(&mut Map<String, Value>) -> Result<T, &'static str>) -> Result<T, &'static str> {
+        let _hold = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = self.read();
+        let mut list = match m.remove("mcpServers") {
+            None => Map::new(),
+            Some(Value::Object(o)) => o,
+            Some(_) => return Err("the list is not an object"),
+        };
+        let done = change(&mut list)?;
+        m.insert("mcpServers".into(), Value::Object(list));
+        m.insert("version".into(), json!(VERSION));
+        self.write(&m).map_err(|_| "the settings could not be written")?;
+        Ok(done)
     }
 
     /// S27: the `mcpServers` value of the file, for the Claude folder chat's server runner only. Read only: the screen never
@@ -257,5 +290,35 @@ mod tests {
         assert_eq!(set, r#"{"sidebarOpen":false}"#);
         assert_eq!(s.mcp_servers(), list, "a write of another setting keeps the list");
         assert_eq!(Settings::at(&d.0.join("nowhere")).mcp_servers(), Value::Null);
+    }
+
+    /// S27 PR 2: Rust's one writer of the list keeps everything else of the file, writes nothing when the change says no, and never
+    /// wipes a list that is not an object
+    #[test]
+    fn the_mcp_list_is_changed_under_the_lock_and_the_rest_of_the_file_stays() {
+        let d = Dir::new("h");
+        std::fs::write(d.0.join("settings.json"), json!({"version": 1, "sidebarOpen": false, "other": [1], "mcpServers": {"a": {"command": "/x"}}}).to_string()).unwrap();
+        let s = Settings::at(&d.0);
+        assert_eq!(s.mcp_names(), Some(vec!["a".to_owned()]));
+        let before = std::fs::read_to_string(d.0.join("settings.json")).unwrap();
+        assert_eq!(s.mcp_edit(|l| { l.insert("b".into(), json!({"command": "/y"})); Err::<(), _>("no") }), Err("no"));
+        assert_eq!(std::fs::read_to_string(d.0.join("settings.json")).unwrap(), before, "a refused change writes nothing");
+        assert_eq!(s.mcp_edit(|l| { l.insert("b".into(), json!({"command": "/y"})); Ok(l.len()) }), Ok(2));
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(d.0.join("settings.json")).unwrap()).unwrap();
+        assert_eq!((v["sidebarOpen"].clone(), v["other"].clone()), (json!(false), json!([1])));
+        assert_eq!(v["mcpServers"].as_object().unwrap().len(), 2);
+        assert_eq!(std::fs::read_to_string(d.0.join("settings.json.bak")).unwrap(), before, "the file before is kept");
+        assert_eq!(std::fs::metadata(d.0.join("settings.json")).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(!s.get().sidebar_open);
+        // a list that is not an object is not replaced; a file that cannot be read has no names (not "no servers")
+        std::fs::write(d.0.join("settings.json"), r#"{"mcpServers": []}"#).unwrap();
+        assert_eq!(s.mcp_edit(|_| Ok(())), Err("the list is not an object"));
+        assert_eq!(s.mcp_names(), None);
+        std::fs::write(d.0.join("settings.json"), "nope").unwrap();
+        assert_eq!(s.mcp_names(), None);
+        std::fs::remove_file(d.0.join("settings.json")).unwrap();
+        assert_eq!(s.mcp_names(), None);
+        assert_eq!(s.mcp_edit(|l| { l.insert("c".into(), json!({})); Ok(()) }), Ok(()), "a missing file starts a list");
+        assert_eq!(s.mcp_names(), Some(vec!["c".to_owned()]));
     }
 }

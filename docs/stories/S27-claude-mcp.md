@@ -29,6 +29,7 @@ The owner can add MCP servers in Thoth's settings and use their tools in Claude 
 | 2 | Asking | A **card for every MCP call**, with "Allow in chat" only on an exact (server, tool, raw arguments) match, timeout 300 s, never `updatedPermissions`. Security: not something the owner can turn off (F3). |
 | 3 | node / uvx | **Allowed.** A bridged server may read the installed node/uvx runtime, inside a narrow profile Rust chooses; it never reads the account folder. |
 | 4 | Real call | **One** real call for the full chain, from the S27 budget (3 in total), at the real app run (PR C), not before. |
+| 5 | Settings look (PR 2) | **Direction A** (2026-12-19, from `Shared/team/agent-workspace/S27-mcp-shots`): one Settings page, one row per server (name, status, on/off, edit, remove), the add and edit form inline. Saved command, args, address and env values show as "set" with Replace only; the Mac's native confirmation is the only place that shows the full line (rule 7). The MCP card keeps "Allow for this chat". Status: **On** (on, no chat uses it), **Running** (a chat uses it now), **Failed**, **Off**. |
 
 ## Design: B, Rust runs the servers and bridges them (X1)
 ```text
@@ -93,7 +94,7 @@ owner's list (Thoth settings, source C)
 - [x] Security fact check of #270; F1 to F5 applied.
 - [x] Owner decisions 1 to 4.
 - [ ] PR 1: Rust bridge, runner, gate, cards.
-- [ ] PR 2: settings UI (mock shots first).
+- [ ] PR 2: settings UI wired (in review): Settings button (Claude builds only), page, `admin.rs` (list, edit info, save with native confirmation, on/off, remove, undo), secrets in `<data>/mcp-secrets/` (0700, files 0600, by server name), status board (On, Running, Failed, Off). Follow-ups: secrets to Keychain; pin hash of command and `files`; web address servers (not offered).
 - [ ] PR C: real run, 1 real call.
 
 ## Numbers
@@ -110,3 +111,7 @@ owner's list (Thoth settings, source C)
 
 ## Log
 - 2026-12-19: created (draft) from the probe (#270), Security's risk view and fact check, and the owner's decisions.
+- 2026-12-19: owner picked direction A for the settings look (decision 5); PR 2 view code started (UX/UI).
+- 2026-12-19: PR 2 wired (Dev 2): Rust `engine/claude/admin.rs` and web `features/settings/SettingsPage.tsx`. The entry's `"off": true` keeps a server saved but never started; the list can only be changed through the native confirmation (add, edit) or by name (on, off, remove, undo). Hash pin and Keychain logged as follow-ups.
+- 2026-12-19: PR 2 review round 1 fixed (Dev 2): with four icons "New chat" is a pen only (named, tooltip kept); program and arguments refuse invisible, direction-changing, separator and private-use characters (Security L1); the Mac's OK within 1 s counts as Cancel and a refusal cools off 10 s (L2; the Mac dialog makes OK the default button and cannot be changed); `program_shell` and `var_not_allowed` error kinds; a case-only rename keeps its secret file; Undo never goes over 8 servers; load failure keeps title and lead with Try again.
+- 2026-12-19: PR 2 review round 2 (Dev 2): a retry within the 10 s cool-off gets its own error kind `wait` ("Not saved. Wait a few seconds, then save again.", UX/UI 7); the New chat pen is centred in its row (UX/UI 8); an edit that keeps the saved command also checks the whole shown line for invisible characters (Security I46). Follow-up issue: show the real path in the dialog (I47), `mcp_edit` on an unreadable settings file (I43).

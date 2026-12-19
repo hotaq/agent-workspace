@@ -664,6 +664,10 @@ impl Memory {
     }
 
     fn add_by(&self, scope: &Scope, text: &str, by: Option<Prov>) -> Result<Note, MemoryError> {
+        // the owner store takes no provenance, the model store requires it (else the next read refuses the scope)
+        if self.model != by.is_some() {
+            return Err(MemoryError::BadArguments);
+        }
         let text = clean(text)?;
         let _l = self.hold(scope)?;
         let mut notes = self.read(scope)?;
@@ -684,6 +688,9 @@ impl Memory {
 
     /// A note put back where it was (Undo of a delete): the same checks as [`Memory::add`]
     pub fn restore(&self, scope: &Scope, text: &str, at: usize) -> Result<Note, MemoryError> {
+        if self.model {
+            return Err(MemoryError::BadArguments); // a model note cannot come back without its provenance
+        }
         let text = clean(text)?;
         let _l = self.hold(scope)?;
         let mut notes = self.read(scope)?;

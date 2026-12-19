@@ -204,7 +204,7 @@ Run on a fake HOME with sample memories, not the owner's data; the Mac lock is t
 - [ ] A save to All chats, and every save in a chat with no folder, shows a card (Accept not the default) and writes nothing until the owner accepts; a tainted chat shows no All card (a folder chat saves to the folder with the tag; a no-folder chat gets the fixed refusal).
 - [ ] After outside content, every save in that chat is tagged (also after compaction and resume); the tag shows in the chat line, on the Memory page and in the index; only an owner edit or "Keep as mine" clears it.
 - [ ] A new chat gets only the index (≤ 20 lines and ≤ 2 KiB); the old 16 KiB prompt cap is gone; the measured token count is lower than today's for the same data (numbers from the PR 1 perf run).
-- [ ] The required tests 1 to 20 pass; the old `HEADER` text is gone.
+- [ ] The required tests 1 to 20 pass; the old `HEADER` ("saved by the user") sits only over the owner's notes and never over a model memory.
 - [ ] Existing notes show on the Memory page as the owner's, with no loss; a delete also leaves no copy in the v1 files.
 - [ ] The screen says "memories"; the Notes vault is unchanged.
 - [ ] Claude's own auto memory and Codex's `memories` stay off.

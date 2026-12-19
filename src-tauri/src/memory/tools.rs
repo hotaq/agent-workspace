@@ -333,7 +333,7 @@ impl Tools<'_> {
         if !matches!(letter, 'a' | 'f') || !matches!(id.len(), 8 | 16) || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return None;
         }
-        let mut hits = self.entries().into_iter().filter(|e| e.letter == letter && e.note.id.starts_with(id));
+        let mut hits = self.visible_sorted().into_iter().filter(|e| e.letter == letter && e.note.id.starts_with(id));
         let first = hits.next()?;
         hits.next().is_none().then_some(first)
     }
@@ -788,5 +788,43 @@ mod tests {
         assert_eq!(doc["version"], 1);
         assert!(doc["notes"][0].get("engine").is_none(), "an owner note has no source field");
         assert!(lab.owner.list(&Scope::All).unwrap().notes[0].by.is_none());
+    }
+
+    #[test]
+    fn the_wrong_store_refuses_a_note_and_the_model_scope_stays_readable() {
+        let lab = Lab::new();
+        let f = proj("demo");
+        let scope = Scope::Folder(f.clone());
+        save(&lab.tools(Some(&f)), &mut State::new(false), "one");
+        // a note without provenance never reaches the model file (it would make the next read refuse the scope)
+        assert_eq!(lab.model.add(&scope, "two"), Err(MemoryError::BadArguments));
+        assert_eq!(lab.model.restore(&scope, "two", 0), Err(MemoryError::BadArguments));
+        // the owner store takes no model note
+        assert_eq!(lab.owner.add_model(&scope, "three", "claude", "chat-1", false), Err(MemoryError::BadArguments));
+        assert_eq!(lab.model.list(&scope).unwrap().notes.len(), 1);
+        assert!(!save(&lab.tools(Some(&f)), &mut State::new(false), "four").is_error);
+        assert_eq!(lab.model.list(&scope).unwrap().notes.len(), 2);
+        assert!(lab.owner.list(&scope).unwrap().notes.is_empty());
+    }
+
+    #[test]
+    fn a_model_note_with_missing_provenance_or_a_secret_makes_the_scope_refuse() {
+        let lab = Lab::new();
+        let f = proj("demo");
+        save(&lab.tools(Some(&f)), &mut State::new(false), "one");
+        let file = std::fs::read_dir(lab.t.0.join("memory-model/folders")).unwrap().next().unwrap().unwrap().path();
+        let good = std::fs::read_to_string(&file).unwrap();
+        let try_with = |edit: &dyn Fn(&mut Value)| {
+            let mut doc: Value = serde_json::from_str(&good).unwrap();
+            edit(&mut doc["notes"][0]);
+            std::fs::write(&file, doc.to_string()).unwrap();
+            lab.model.list(&Scope::Folder(f.clone()))
+        };
+        assert!(try_with(&|_| {}).is_ok());
+        for key in ["createdAt", "chatId", "outside", "engine"] {
+            assert!(matches!(try_with(&|n| { n.as_object_mut().unwrap().remove(key); }), Err(MemoryError::Unsafe(_))), "{key}");
+        }
+        assert!(matches!(try_with(&|n| n["text"] = json!("password=hunter2hunter2")), Err(MemoryError::Unsafe(_))));
+        assert!(matches!(try_with(&|n| n["engine"] = json!("other")), Err(MemoryError::Unsafe(_))));
     }
 }

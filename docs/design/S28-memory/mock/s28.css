@@ -1,0 +1,72 @@
+/* S28 memory the model manages: mock only. New parts only; the rest is web/src/styles/app.css + tokens.css.
+   Tokens only, so Dev can move the chosen direction's rules into app.css as they are. */
+#root { height: 100vh; }
+
+/* a small bordered text button (the Memory page's Undo, 28 px) */
+.mini { flex: none; height: var(--control-small); display: inline-flex; align-items: center; gap: var(--s1); padding: 0 var(--s2); border-radius: var(--r-s); background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--edge); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); white-space: nowrap; }
+.mini:hover { background: var(--hover-strong); }
+.mini.flat { box-shadow: none; color: var(--ink-2); }
+.mini.flat:hover { color: var(--ink); }
+.mini .chev { width: 12px; height: 12px; }
+.mock-ring { outline: var(--ring) solid var(--focus); outline-offset: var(--ring); }
+
+/* A: a memory step in the turn's steps. The memory is words, not code: UI font, in quotes */
+.step .tgt.say { font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); }
+.step.mem-step .sum { gap: var(--s2); }
+.step.mem-step .meta { display: inline-flex; align-items: center; gap: var(--s1); }
+.step.mem-step .sum::after { display: none; }
+.step.mem-step.off .tgt { color: var(--ink-2); text-decoration: line-through; text-decoration-color: var(--ink-2); }
+.step.mem-step.err .verb { color: var(--err); }
+.step-body ul.mems { margin: 0; padding: 0; list-style: none; font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); color: var(--ink); }
+.step-body ul.mems li { padding: 2px 0; }
+
+/* B: one line after the answer for the whole turn's saves */
+.memline { display: flex; align-items: center; gap: var(--s2); min-height: var(--control); margin: var(--s3) 0 0; padding: 0 var(--s2); border-radius: var(--r-s); box-shadow: inset 0 0 0 1px var(--rule); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); color: var(--ink-2); }
+.memline > svg { flex: none; width: var(--icon); height: var(--icon); }
+.memline .say { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.memline.off .say { color: var(--ink-2); text-decoration: line-through; }
+.memline.err { color: var(--err); }
+.memline.err .say { color: var(--err); white-space: normal; }
+.memlist { margin: 0; padding: var(--s1) 0 0 calc(var(--icon) + var(--s4)); list-style: none; }
+.memlist li { display: flex; align-items: center; gap: var(--s2); min-height: var(--control); border-bottom: 1px solid var(--rule); font: var(--w-regular) var(--text-ui) / 1.4 var(--font-ui); color: var(--ink); }
+.memlist li:last-child { border-bottom: 0; }
+.memlist li span { flex: 1; min-width: 0; }
+
+/* C: a meta row under the answer (the reply's icon row height), counts only */
+.memmeta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s1); min-height: var(--control-small); margin: var(--s2) 0 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.memmeta > svg { width: 14px; height: 14px; margin-right: 2px; }
+.memmeta .dot { padding: 0 2px; }
+.memmeta.err { color: var(--err); }
+.mempop { margin: var(--s1) 0 0; padding: var(--s2) var(--s3); border: 1px solid var(--rule); border-radius: var(--r-control); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); }
+.mempop p { margin: 0; color: var(--ink); }
+.mempop small { display: block; margin-top: var(--s1); font-size: var(--text-small); color: var(--ink-2); }
+
+/* the Memory page: a source line under each memory */
+.mem .note .body { flex: 1; min-width: 0; padding: 2px 0; }
+.mem .note .body .txt { display: block; padding: 0; }
+.mem .note .src { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s1); margin-top: 2px; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.mem .note .src button { padding: 0; border: 0; background: none; color: var(--ink-2); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.mem .note .src button:hover { color: var(--ink); }
+.mem .note.new { background: var(--hover); }
+.mem .note .ib.show { opacity: 1; }
+
+/* the copy table page */
+.copy table { width: 100%; border-collapse: collapse; font: var(--w-regular) var(--text-small) / 1.45 var(--font-ui); }
+.copy th, .copy td { text-align: left; vertical-align: top; padding: var(--s1) var(--s2); border-bottom: 1px solid var(--rule); }
+.copy th { color: var(--ink-2); font-weight: var(--w-regular); }
+.copy td:first-child { font-family: var(--font-mono); color: var(--ink-2); white-space: nowrap; }
+.copy del { color: var(--ink-2); }
+
+/* Round 2 (owner picked A). The tag Thoth sets when the turn read a file or a web page: words, no colour, so it reads as a fact, not an alarm */
+.mtag { flex: none; display: inline-flex; align-items: center; height: 20px; padding: 0 var(--s1); border-radius: var(--r-s); box-shadow: inset 0 0 0 1px var(--edge); font: var(--w-regular) var(--text-small) / 1 var(--font-ui); color: var(--ink); white-space: nowrap; }
+/* the tagged save line shows up to 80 characters and may wrap to two lines */
+.step.mem-step.wrap .sum { align-items: flex-start; }
+.step.mem-step.wrap .tgt.say { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.4; }
+.step.mem-step .verb.wrap { flex: 1 1 auto; min-width: 0; white-space: normal; line-height: 1.4; }
+/* the Memory page: the lower section for tagged items */
+.mem-tagged { margin-top: var(--s5); }
+.mem-tagged h3 { margin: 0; font: var(--w-bold) var(--text-ui) / var(--lh-1) var(--font-ui); color: var(--ink); }
+.mem-tagged-why { margin: var(--s1) 0 var(--s2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.mem .note .src .mtag { margin-right: var(--s1); }
+.mem .note .keep { margin-top: var(--s2); }
+.step.mem-step .tgt.say .mtag { margin-left: var(--s2); vertical-align: 1px; }

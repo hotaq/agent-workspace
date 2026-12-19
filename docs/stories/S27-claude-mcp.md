@@ -94,7 +94,7 @@ owner's list (Thoth settings, source C)
 - [x] Security fact check of #270; F1 to F5 applied.
 - [x] Owner decisions 1 to 4.
 - [ ] PR 1: Rust bridge, runner, gate, cards.
-- [ ] PR 2: settings UI. Mock shots done, owner picked A (decision 5); view code on `uxui/s27-mcp-settings` (`McpLook.tsx`, `copy/settings.ts`, dev page `settings.html`); Dev 2 wires it after PR 1.
+- [ ] PR 2: settings UI wired (in review): Settings button (Claude builds only), page, `admin.rs` (list, edit info, save with native confirmation, on/off, remove, undo), secrets in `<data>/mcp-secrets/` (0700, files 0600, by server name), status board (On, Running, Failed, Off). Follow-ups: secrets to Keychain; pin hash of command and `files`; web address servers (not offered).
 - [ ] PR C: real run, 1 real call.
 
 ## Numbers
@@ -112,3 +112,4 @@ owner's list (Thoth settings, source C)
 ## Log
 - 2026-12-19: created (draft) from the probe (#270), Security's risk view and fact check, and the owner's decisions.
 - 2026-12-19: owner picked direction A for the settings look (decision 5); PR 2 view code started (UX/UI).
+- 2026-12-19: PR 2 wired (Dev 2): Rust `engine/claude/admin.rs` and web `features/settings/SettingsPage.tsx`. The entry's `"off": true` keeps a server saved but never started; the list can only be changed through the native confirmation (add, edit) or by name (on, off, remove, undo). Hash pin and Keychain logged as follow-ups.

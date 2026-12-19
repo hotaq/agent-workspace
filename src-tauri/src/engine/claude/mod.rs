@@ -1,4 +1,5 @@
 //! Claude text-only adapter with saved sessions, lazy `--resume`, and a 3-process LRU pool.
+pub(crate) mod admin;
 mod mcp;
 mod process;
 mod servers;
@@ -473,7 +474,7 @@ impl ClaudeSession {
     fn servers_setup(&self) -> Option<servers::Plan> {
         let folder = std::fs::canonicalize(self.folder.as_ref()?).ok()?;
         let list = crate::settings::Settings::at(&self.data).mcp_servers();
-        let empty = list.as_object().map_or(true, |o| o.is_empty());
+        let empty = !servers::any_on(&list);
         // no home to protect (Security L10): no server at all
         let home = crate::workspace::folder::account_home(crate::codex::user_id())?;
         (!empty).then(|| servers::Plan { list, home, data: self.data.clone(), folder })

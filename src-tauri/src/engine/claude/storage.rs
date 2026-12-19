@@ -765,6 +765,7 @@ mod tests {
     fn a_session_is_saved_only_when_its_own_file_is_in_the_chats_folder() {
         static N: AtomicU64 = AtomicU64::new(0);
         let data = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("aw-session-saved-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let _clean = Cleanup(data.clone()); // removed when the test ends, also when an assert fails
         std::fs::create_dir_all(&data).unwrap();
         std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
         let id = "01234567-89ab-cdef-0123-456789abcdef";
@@ -808,7 +809,6 @@ mod tests {
         std::fs::write(&file, "{}\n").unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert!(session_saved(&data, "default", Some(&folder), id).unwrap());
-        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]

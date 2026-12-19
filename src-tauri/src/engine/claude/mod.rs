@@ -1378,14 +1378,15 @@ mod tests {
     }
 
     /// A saved session of its own data folder, with the CLI's file of it if `file`: what the choice of `--resume` looks at
-    fn saved_fake_session(mode: &'static str, idle: Duration, file: bool) -> (Arc<ClaudeSession>, PathBuf) {
+    fn saved_fake_session(mode: &'static str, idle: Duration, file: bool) -> (Arc<ClaudeSession>, TempBase) {
         use std::sync::atomic::AtomicUsize;
         static N: AtomicUsize = AtomicUsize::new(0);
-        let data = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("aw-saved-session-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::set_permissions(&data, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        // removed when the test ends, also when it fails (the guard is made first, so a panic below drops it too)
+        let data = TempBase(std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("aw-saved-session-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst))));
+        std::fs::create_dir_all(&data.0).unwrap();
+        std::fs::set_permissions(&data.0, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
         let id = "01234567-89ab-cdef-0123-456789abcdef".to_owned();
-        let path = storage::test_session_path(&data, "test", &id);
+        let path = storage::test_session_path(&data.0, "test", &id);
         if file {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::set_permissions(path.parent().unwrap(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
@@ -1393,7 +1394,7 @@ mod tests {
             std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         }
         let pool = Pool::with_spawner(idle, fake_spawner(mode));
-        let session = ClaudeSession::create(data.clone(), "test".into(), id, "model-a".into(), None, Arc::default(), Arc::clone(&pool), false, None, None);
+        let session = ClaudeSession::create(data.0.clone(), "test".into(), id, "model-a".into(), None, Arc::default(), Arc::clone(&pool), false, None, None);
         pool.register(&session);
         session.spawn_now(false).unwrap();
         (session, data)
@@ -1421,7 +1422,7 @@ mod tests {
 
     #[test]
     fn session_stops_process_on_idle_and_resumes_on_next_send() {
-        let (session, data) = saved_fake_session("repeat-ok", Duration::from_millis(250), true);
+        let (session, _data) = saved_fake_session("repeat-ok", Duration::from_millis(250), true);
         session.mark_saved();
         let turn1 = session.turns.begin(1, Duration::from_secs(2)).unwrap();
         assert_eq!(
@@ -1457,7 +1458,6 @@ mod tests {
         drop(turn2);
         assert!(resumed, "idle-closed session must resume with --resume");
         session.close();
-        let _ = std::fs::remove_dir_all(data);
     }
 
     /// The owner's second failure (2026-12-14): a saved chat whose session the CLI never wrote cannot be resumed, so the
@@ -1465,7 +1465,7 @@ mod tests {
     #[test]
     fn a_saved_session_resumes_only_when_the_cli_has_its_file_and_starts_under_its_id_when_it_has_none() {
         for (file, expect) in [(false, false), (true, true)] {
-            let (session, data) = saved_fake_session("repeat-ok", Duration::from_millis(250), file);
+            let (session, _data) = saved_fake_session("repeat-ok", Duration::from_millis(250), file);
             session.mark_saved();
             session.stop_process(); // no live process: the next send must start one
             session.live.lock().unwrap().take();
@@ -1478,9 +1478,8 @@ mod tests {
             assert_eq!(resumed, Some(expect), "file present: {file}");
             // a chat that is not saved never resumes, file or not
             session.close();
-            let _ = std::fs::remove_dir_all(data);
-        }
-        let (session, data) = saved_fake_session("repeat-ok", Duration::from_secs(10), true);
+            }
+        let (session, _data) = saved_fake_session("repeat-ok", Duration::from_secs(10), true);
         session.live.lock().unwrap().take();
         let turn = session.turns.begin(1, Duration::from_secs(2)).unwrap();
         let mut resumed = None;
@@ -1488,7 +1487,6 @@ mod tests {
         assert_eq!(resumed, Some(false), "not saved: a new session");
         drop(turn);
         session.close();
-        let _ = std::fs::remove_dir_all(data);
     }
 
     #[test]

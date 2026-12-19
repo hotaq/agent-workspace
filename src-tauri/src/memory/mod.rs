@@ -20,6 +20,7 @@
 
 pub mod prompt_file;
 pub mod suggest;
+pub mod tools;
 
 use crate::workspace::plain;
 use serde::Serialize;
@@ -61,6 +62,31 @@ pub struct Note {
     pub text: String,
     /// Unix milliseconds
     pub updated_at: u64,
+    /// S28: who wrote it. `None` for the owner's own notes (the store `memory/`), set for every model memory
+    /// (the store `memory-model/`). Only Thoth fills it; no tool argument can.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub by: Option<Prov>,
+}
+
+/// S28: where a model memory came from (Security 1b). Written by Thoth only.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Prov {
+    /// `claude` or `codex`
+    pub engine: String,
+    pub chat_id: String,
+    /// Unix milliseconds
+    pub created_at: u64,
+    /// The chat had received outside content (file, web, tool or command output, attachment) when it saved:
+    /// the source tag "from file/web" (owner decision 1a)
+    pub outside: bool,
+}
+
+impl Prov {
+    /// `claude` or `codex`, the only engines that write memories
+    fn engine_ok(engine: &str) -> bool {
+        matches!(engine, "claude" | "codex")
+    }
 }
 
 /// What the Memory page shows for one scope
@@ -82,6 +108,14 @@ pub enum MemoryError {
     SecretDetected,
     /// The scope would go over [`SCOPE_BYTES`]
     ScopeFull,
+    /// S28: a scope holds as many model memories (or file/web-tagged ones) as it may
+    ModelFull,
+    /// S28: a fourth save in one turn (refused saves count)
+    TurnLimit,
+    /// S28: a save the chat may not make (no All card from a tainted chat, a second card while one waits)
+    NotAllowed,
+    /// S28: a tool call with an argument the tool does not have, or one of the wrong type
+    BadArguments,
     /// The store would go over [`STORE_BYTES`]
     StoreFull,
     /// No note with that id in that scope
@@ -97,7 +131,10 @@ impl MemoryError {
             Self::Empty => "memory_empty",
             Self::TooLong => "memory_too_long",
             Self::SecretDetected => "secret_detected",
-            Self::ScopeFull => "memory_full",
+            Self::ScopeFull | Self::ModelFull => "memory_full",
+            Self::TurnLimit => "memory_turn_limit",
+            Self::NotAllowed => "memory_not_allowed",
+            Self::BadArguments => "memory_bad_arguments",
             Self::StoreFull => "memory_store_full",
             Self::NotFound => "memory_not_found",
             Self::Unsafe(_) => "memory_unsafe",
@@ -111,6 +148,10 @@ impl MemoryError {
             Self::TooLong => "a note is at most 500 characters",
             Self::SecretDetected => "the note looks like a key or token, so it was not saved",
             Self::ScopeFull => "this memory is full (8,192 bytes)",
+            Self::ModelFull => "this scope holds as many assistant memories as it may; the owner can remove some",
+            Self::TurnLimit => "at most 3 memories can be saved in one turn",
+            Self::NotAllowed => "that memory cannot be saved from this chat",
+            Self::BadArguments => "the memory call has an argument it does not take",
             Self::StoreFull => "all memory is full",
             Self::NotFound => "that note is gone",
             Self::Unsafe(_) => "a memory file is not one the app wrote, so it was left as it is",
@@ -387,6 +428,8 @@ fn note_bytes(notes: &[Note]) -> usize {
 /// apps on the same store, so two writers never lose each other's notes (Tester #91).
 pub struct Memory {
     dir: PathBuf,
+    /// S28: this is the model store (`memory-model/`, file version 2, every memory has a [`Prov`])
+    model: bool,
     lock: Mutex<()>,
     /// [`STORE_BYTES`], smaller in tests
     store_bytes: u64,
@@ -405,11 +448,18 @@ impl Memory {
     pub fn at(app_data: &Path) -> Self {
         Self {
             dir: app_data.join("memory"),
+            model: false,
             lock: Mutex::new(()),
             store_bytes: STORE_BYTES,
             #[cfg(test)]
             fail_write: Default::default(),
         }
+    }
+
+    /// S28: the store of memories the model wrote, beside the owner's (`memory/` is never touched, so an older build
+    /// loses nothing and sees nothing). Same rules as the owner's store: private files, fixed caps, no echo.
+    pub fn model_at(app_data: &Path) -> Self {
+        Self { dir: app_data.join("memory-model"), model: true, ..Self::at(app_data) }
     }
 
     /// The store's lock, in this app and across apps: `memory/lock` (0600, never a link) under `flock`
@@ -515,7 +565,7 @@ impl Memory {
         }
         let doc: Value = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(bad)?;
         // the file must be this scope's: a folder file copied or renamed over another folder's is refused
-        if doc["version"] != 1 || doc["scope"] != Self::scope_json(scope) {
+        if doc["version"] != if self.model { 2 } else { 1 } || doc["scope"] != Self::scope_json(scope) {
             return Err(bad());
         }
         let notes = doc["notes"].as_array().ok_or_else(bad)?;
@@ -524,7 +574,14 @@ impl Memory {
             let text = n["text"].as_str()?;
             // every note as the app keeps it (M2 + M3 hold for a file edited by hand too)
             (clean(text).ok()? == text).then_some(())?;
-            Some(Note { id: id.to_owned(), text: text.to_owned(), updated_at: n["updatedAt"].as_u64()? })
+            let by = if self.model {
+                let engine = n["engine"].as_str().filter(|e| Prov::engine_ok(e))?;
+                let chat_id = n["chatId"].as_str().filter(|c| c.len() <= 64 && c.bytes().all(|b| b.is_ascii_graphic()))?;
+                Some(Prov { engine: engine.to_owned(), chat_id: chat_id.to_owned(), created_at: n["createdAt"].as_u64()?, outside: n["outside"].as_bool()? })
+            } else {
+                None
+            };
+            Some(Note { id: id.to_owned(), text: text.to_owned(), updated_at: n["updatedAt"].as_u64()?, by })
         };
         let notes = notes.iter().map(note).collect::<Option<Vec<_>>>().ok_or_else(bad)?;
         // two notes with one id: the app never writes that, and edit/delete could hit the wrong one (Tester #91)
@@ -556,7 +613,7 @@ impl Memory {
         use std::os::unix::fs::OpenOptionsExt;
         let file = self.file(scope);
         let bad = || Self::unsafe_at(&file);
-        let doc = json!({ "version": 1, "scope": Self::scope_json(scope), "notes": notes }).to_string();
+        let doc = json!({ "version": if self.model { 2 } else { 1 }, "scope": Self::scope_json(scope), "notes": notes }).to_string();
         if doc.len() as u64 > FILE_BYTES {
             return Err(MemoryError::ScopeFull); // never written: it could not be read back
         }
@@ -593,13 +650,33 @@ impl Memory {
 
     /// A new note at the end of the scope
     pub fn add(&self, scope: &Scope, text: &str) -> Result<Note, MemoryError> {
+        self.add_by(scope, text, None)
+    }
+
+    /// S28: a model memory (only on the model store), with its source set by Thoth. Beyond the owner's caps: at most
+    /// [`tools::MODEL_PER_SCOPE`] memories in a scope, and at most [`tools::TAGGED_PER_SCOPE`] of them from file/web.
+    pub fn add_model(&self, scope: &Scope, text: &str, engine: &str, chat_id: &str, outside: bool) -> Result<Note, MemoryError> {
+        if !self.model || !Prov::engine_ok(engine) || chat_id.len() > 64 || !chat_id.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(MemoryError::BadArguments);
+        }
+        let by = Prov { engine: engine.to_owned(), chat_id: chat_id.to_owned(), created_at: now_ms(), outside };
+        self.add_by(scope, text, Some(by))
+    }
+
+    fn add_by(&self, scope: &Scope, text: &str, by: Option<Prov>) -> Result<Note, MemoryError> {
         let text = clean(text)?;
         let _l = self.hold(scope)?;
         let mut notes = self.read(scope)?;
         if note_bytes(&notes) + text.len() > SCOPE_BYTES {
             return Err(MemoryError::ScopeFull);
         }
-        let note = Note { id: Self::new_id(&notes), text, updated_at: now_ms() };
+        if let Some(by) = &by {
+            let tagged = notes.iter().filter(|n| n.by.as_ref().is_some_and(|b| b.outside)).count();
+            if notes.len() >= tools::MODEL_PER_SCOPE || (by.outside && tagged >= tools::TAGGED_PER_SCOPE) {
+                return Err(MemoryError::ModelFull);
+            }
+        }
+        let note = Note { id: Self::new_id(&notes), text, updated_at: by.as_ref().map_or_else(now_ms, |b| b.created_at), by };
         notes.push(note.clone());
         self.write(scope, &notes)?;
         Ok(note)
@@ -613,7 +690,7 @@ impl Memory {
         if note_bytes(&notes) + text.len() > SCOPE_BYTES {
             return Err(MemoryError::ScopeFull);
         }
-        let note = Note { id: Self::new_id(&notes), text, updated_at: now_ms() };
+        let note = Note { id: Self::new_id(&notes), text, updated_at: now_ms(), by: None };
         notes.insert(at.min(notes.len()), note.clone());
         self.write(scope, &notes)?;
         Ok(note)
@@ -629,9 +706,41 @@ impl Memory {
         }
         notes[i].text = text;
         notes[i].updated_at = now_ms();
+        if let Some(by) = &mut notes[i].by {
+            by.outside = false; // an owner edit clears the file/web tag (T2)
+        }
         let note = notes[i].clone();
         self.write(scope, &notes)?;
         Ok(note)
+    }
+
+    /// S28 T2: "Keep as mine": the owner clears a memory's file/web tag without changing its words
+    pub fn keep_as_mine(&self, scope: &Scope, id: &str) -> Result<Note, MemoryError> {
+        let _l = self.hold(scope)?;
+        let mut notes = self.read(scope)?;
+        let i = notes.iter().position(|n| n.id == id).ok_or(MemoryError::NotFound)?;
+        if let Some(by) = &mut notes[i].by {
+            by.outside = false;
+        }
+        notes[i].updated_at = now_ms();
+        let note = notes[i].clone();
+        self.write(scope, &notes)?;
+        Ok(note)
+    }
+
+    /// S28 Undo of a saved memory: deletes exactly (scope, id), a real delete. A memory the owner changed since it was
+    /// saved is deleted only with `confirmed` (the screen asks first, Security 1f); `Ok(false)` is "ask first".
+    pub fn undo(&self, scope: &Scope, id: &str, confirmed: bool) -> Result<bool, MemoryError> {
+        let _l = self.hold(scope)?;
+        let mut notes = self.read(scope)?;
+        let i = notes.iter().position(|n| n.id == id).ok_or(MemoryError::NotFound)?;
+        let edited = notes[i].by.as_ref().is_none_or(|by| by.created_at != notes[i].updated_at);
+        if edited && !confirmed {
+            return Ok(false);
+        }
+        notes.remove(i);
+        self.write(scope, &notes)?;
+        Ok(true)
     }
 
     pub fn delete(&self, scope: &Scope, id: &str) -> Result<(), MemoryError> {
@@ -1154,7 +1263,7 @@ mod tests {
         m.list(&scope).unwrap();
         // The shortest possible note has the most JSON overhead per byte of text.
         let notes: Vec<_> = (0..SCOPE_BYTES - 1).map(|i| Note {
-            id: format!("{i:016x}"), text: "\"".into(), updated_at: u64::MAX,
+            id: format!("{i:016x}"), text: "\"".into(), updated_at: u64::MAX, by: None,
         }).collect();
         m.write(&scope, &notes).unwrap();
         let last = m.add(&scope, "b").unwrap();
@@ -1375,8 +1484,8 @@ mod tests {
 
     #[test]
     fn m4_the_header_is_securitys_text_then_all_chats_then_this_folder() {
-        let all = vec![Note { id: "a".into(), text: "Answer in Thai.".into(), updated_at: 1 }];
-        let here = vec![Note { id: "b".into(), text: "Run npm test first.".into(), updated_at: 1 }];
+        let all = vec![Note { id: "a".into(), text: "Answer in Thai.".into(), updated_at: 1, by: None }];
+        let here = vec![Note { id: "b".into(), text: "Run npm test first.".into(), updated_at: 1, by: None }];
         let folder = Path::new("/Users/sample/Projects/demo-app");
         assert_eq!(
             section(&all, Some((folder, &here))),
@@ -1590,7 +1699,7 @@ Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answ
         let t = Tmp::new();
         let dir = t.0.join(".claude");
         std::fs::create_dir(&dir).unwrap();
-        let notes = section(&[Note { id: "a".into(), text: "sample note PELICAN".into(), updated_at: 1 }], None);
+        let notes = section(&[Note { id: "a".into(), text: "sample note PELICAN".into(), updated_at: 1, by: None }], None);
         let file = |text: &str| {
             std::fs::write(dir.join("CLAUDE.md"), text).unwrap();
             claude_file(&dir)

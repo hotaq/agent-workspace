@@ -128,6 +128,8 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
   const [failure, setFailure] = useState<Failure | null>(null);
   /** A model memory was deleted: said to screen readers and in a line, since it has no Undo */
   const [gone, setGone] = useState(false);
+  /** A model memory waits for "Delete this memory?" (it has no Undo, so it asks first) */
+  const [ask, setAsk] = useState<string | null>(null);
   const [fullKind, setFullKind] = useState<string | null>(null);
   const inFlight = useRef(false);
   const focus = useRef<{ id: string; showRing: boolean } | null>(null);
@@ -158,6 +160,8 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
   const editId = (n: NoteRow) => `${panelId}-edit-${n.id}`;
   const addId = `${panelId}-add`;
   const undoId = (n: NoteRow) => `${panelId}-undo-${n.id}`;
+  const delId = (n: NoteRow) => `${panelId}-del-${n.id}`;
+  const noId = (n: NoteRow) => `${panelId}-no-${n.id}`;
   const fieldId = `${panelId}-field`;
   const reasonId = `${panelId}-error`;
   const capacity = data?.limit ?? 8192;
@@ -190,6 +194,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
     setSaving(true);
     setFailure(null);
     setGone(false);
+    setAsk(null);
     try {
       if (change.kind === "save") {
         const { note, text } = change.edit;
@@ -300,6 +305,24 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
       </div>
     </li>
   );
+  /** Cancel is where focus lands, so Enter never deletes */
+  const confirm = (note: NoteRow) => <li key={note.id} className="note confirm" data-chat-action
+    onKeyDown={(event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        move(delId(note), true);
+        setAsk(null);
+      }
+    }}>
+    <div className="body">
+      <span className="txt">{note.text}</span>
+      <span className="src" role="alert">Delete this memory? It can’t be undone.</span>
+    </div>
+    <button type="button" className="act quiet" id={noId(note)} disabled={saving}
+      onClick={(e) => { move(delId(note), e.detail === 0); setAsk(null); }}>Cancel</button>
+    <button type="button" className="act" disabled={saving}
+      onClick={(e) => void write({ kind: "delete", note, showRing: e.detail === 0 })}>Delete</button>
+  </li>;
   const clean = model.filter((n) => !n.outside);
   const tagged = model.filter((n) => n.outside);
   /** The line under a memory: who saved it and when (`titleOf` names the chat when the app knows it) */
@@ -308,7 +331,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
     const chat = n.chatId !== undefined && titleOf ? titleOf(n.chatId) ?? "another chat" : null;
     return `Saved by ${n.engine === "claude" ? T.engine.claude : T.engine.codex}${chat ? ` in ${chat}` : ""} · ${when(n.createdAt ?? n.updatedAt)}`;
   };
-  const line = (note: NoteRow) => edit?.note?.id === note.id ? editor() : note.deleted
+  const line = (note: NoteRow) => edit?.note?.id === note.id ? editor() : ask === note.id ? confirm(note) : note.deleted
     ? <li key={note.id} className="note gone">
       <span className="txt" role="status">Memory deleted.</span>
       <button type="button" className="undo" id={undoId(note)} disabled={saving || edit !== null}
@@ -323,9 +346,13 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
       </div>
       <button type="button" className="ib" id={editId(note)} aria-label="Edit memory" title="Edit memory"
         disabled={saving || edit !== null} onClick={(e) => begin(note, e.detail === 0)}>{EditIcon}</button>
-      <button type="button" className="ib" aria-label="Delete memory" title="Delete memory"
+      <button type="button" className="ib" id={delId(note)} aria-label="Delete memory" title="Delete memory"
         disabled={saving || edit !== null}
-        onClick={(e) => void write({ kind: "delete", note, showRing: e.detail === 0 })}>{CloseIcon}</button>
+        onClick={(e) => {
+          if (!isModel(note)) { void write({ kind: "delete", note, showRing: e.detail === 0 }); return; }
+          move(noId(note), e.detail === 0);
+          setAsk(note.id);
+        }}>{CloseIcon}</button>
     </li>;
   const noteError = failure && !invalid && !["memory_full", "memory_store_full"].includes(failure.kind);
 

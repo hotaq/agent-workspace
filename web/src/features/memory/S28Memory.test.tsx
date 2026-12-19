@@ -214,11 +214,31 @@ describe("the Memory page's model section", () => {
     await mount(a);
     const row = [...host.querySelectorAll("li.note")].find((li) => li.textContent?.includes("Uses pnpm"))!;
     await press(row.querySelector('[aria-label="Delete memory"]'));
+    expect(invoke.mock.calls.some(([c]) => c === "memory_model_delete")).toBe(false);
+    await press(button("Delete"));
     expect(invoke).toHaveBeenCalledWith("memory_model_delete", { folder: null, id: "m1" });
     expect(host.textContent).not.toContain("Uses pnpm");
     expect(q('[role="status"].sr')?.textContent).toBe("Memory deleted.");
     expect(button("Undo")).toBeNull();
     expect(invoke.mock.calls.some(([c]) => c === "memory_delete")).toBe(false);
+  });
+
+  test("deleting a model memory asks first, with Cancel focused, and Cancel or Esc keeps it", async () => {
+    const { api: a, invoke } = api([mine], { memory_model_delete: null });
+    await mount(a);
+    const del = () => [...host.querySelectorAll("li.note")].find((li) => li.textContent?.includes("Uses pnpm"))!.querySelector<HTMLButtonElement>('[aria-label="Delete memory"]')!;
+    await press(del());
+    expect(host.textContent).toContain("Delete this memory?");
+    expect(document.activeElement).toBe(button("Cancel"));
+    await press(button("Cancel"));
+    expect(host.textContent).not.toContain("Delete this memory?");
+    expect(host.textContent).toContain("Uses pnpm");
+    expect(document.activeElement).toBe(del());
+    await press(del());
+    await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(host.textContent).toContain("Uses pnpm");
+    expect(host.textContent).not.toContain("Delete this memory?");
+    expect(invoke.mock.calls.some(([c]) => c === "memory_model_delete")).toBe(false);
   });
 
   test("editing a tagged memory makes it yours (Rust clears the tag)", async () => {

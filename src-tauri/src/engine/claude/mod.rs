@@ -1,6 +1,7 @@
 //! Claude text-only adapter with saved sessions, lazy `--resume`, and a 3-process LRU pool.
 mod mcp;
 mod process;
+mod servers;
 pub(crate) mod protocol;
 pub(crate) mod storage;
 
@@ -467,6 +468,17 @@ impl ClaudeSession {
         })
     }
 
+    /// The servers this chat's next process may use: the owner's list in Thoth's settings (a folder chat only).
+    /// A bad entry is dropped when the process starts; no list means none
+    fn servers_setup(&self) -> Option<servers::Plan> {
+        let folder = std::fs::canonicalize(self.folder.as_ref()?).ok()?;
+        let list = crate::settings::Settings::at(&self.data).mcp_servers();
+        let empty = list.as_object().map_or(true, |o| o.is_empty());
+        // no home to protect (Security L10): no server at all
+        let home = crate::workspace::folder::account_home(crate::codex::user_id())?;
+        (!empty).then(|| servers::Plan { list, home, data: self.data.clone(), folder })
+    }
+
     pub(crate) fn mark_saved(&self) {
         self.saved.store(true, Ordering::SeqCst);
     }
@@ -548,6 +560,7 @@ impl ClaudeSession {
                     Arc::clone(&self.stopped),
                     self.folder_judge(folder, self.pool.test_deny.lock().unwrap().clone()),
                     self.commands_setup(),
+                    self.servers_setup(),
                 )?,
                 None => process::Transport::new_with_stop(
                     child,
@@ -582,6 +595,7 @@ impl ClaudeSession {
                     Arc::clone(&self.stopped),
                     self.folder_judge(folder, runtime.deny()),
                     self.commands_setup(),
+                    self.servers_setup(),
                 )?,
                 None => process::Transport::new_with_stop(
                     child,
@@ -810,23 +824,40 @@ impl ClaudeSession {
                     }
                 },
                 // a write of one file in the folder: a card, answered once (a file granted for it is allowed)
-                &mut |tool, path, shown| {
+                &mut |asking| {
                     use crate::engine::approval::{Answer, PathAsk, Request, Responder};
                     use crate::workspace::Access;
                     if self.closed.load(Ordering::SeqCst) || self.stopped.load(Ordering::SeqCst) {
                         return None;
                     }
                     let (tx, rx) = std::sync::mpsc::channel();
-                    let want = path.to_owned();
-                    let responder = Responder::new(move |answer| {
-                        let allowed = matches!(&answer, Answer::Grant(grants) if grants.iter().any(|g| g.path == want && g.access == Access::Write));
-                        let _ = tx.send(allowed);
-                    });
-                    let verb = if tool == "Edit" { "edit" } else { "write" };
-                    let request = Request::Permissions {
-                        reason: Some(format!("Claude wants to {verb} this file.")),
-                        entries: vec![PathAsk { path: path.to_str()?.to_owned(), access: Access::Write }],
-                        shown: Some(shown),
+                    let (request, responder) = match asking {
+                        process::Asking::Path { tool, path, shown } => {
+                            let want = path.to_owned();
+                            let responder = Responder::new(move |answer| {
+                                let allowed = matches!(&answer, Answer::Grant(grants) if grants.iter().any(|g| g.path == want && g.access == Access::Write));
+                                let _ = tx.send(allowed);
+                            });
+                            let verb = if tool == "Edit" { "edit" } else { "write" };
+                            let request = Request::Permissions {
+                                reason: Some(format!("Claude wants to {verb} this file.")),
+                                entries: vec![PathAsk { path: path.to_str()?.to_owned(), access: Access::Write }],
+                                shown: Some(shown),
+                            };
+                            (request, responder)
+                        }
+                        // one call of a server: an answer of yes (once or in chat) lets this call through, nothing else
+                        process::Asking::Mcp { server, tool, arguments } => {
+                            let responder = Responder::new(move |answer| {
+                                let _ = tx.send(matches!(answer, Answer::Yes | Answer::Grant(_)));
+                            });
+                            let request = Request::Tool {
+                                server: Some(server.to_owned()),
+                                tool: Some(tool.to_owned()),
+                                arguments: arguments.to_owned(),
+                            };
+                            (request, responder)
+                        }
                     };
                     (*on_event.borrow_mut())(Event::Request { request, responder, this_turn: true });
                     Some(rx)
@@ -2718,5 +2749,299 @@ mod tests {
         assert_eq!(done.unwrap(), [""]);
         assert_eq!(seen, [Some(2800)]);
         session.close();
+    }
+
+    // ---- S27 PR 1: the owner's servers, with the fake CLI, a fake server (perl) on a fake HOME and data folder, and no real call ----
+
+    const FAKE_TOOLS: [&str; 8] = ["echo", "env", "read", "write", "elicit", "argv", "secret", "ansi"];
+    const FAKE_SECRET: &str = "s3cr3t-value-123";
+
+    /// The init the fake CLI gives: the five tools, the server `fake` with its eight tools (and `thoth` with its one), and what the test changes
+    fn servers_env(thoth: bool, more_tools: &[&str], more_servers: &[&str], turns: Option<Value>) -> Vec<(&'static str, &'static str)> {
+        let leak = |v: Value| -> &'static str { Box::leak(v.to_string().into_boxed_str()) };
+        let mut tools: Vec<String> = ["Read", "Edit", "Write", "Glob", "Grep"].map(String::from).to_vec();
+        if thoth {
+            tools.push("mcp__thoth__run_command".into());
+        }
+        tools.extend(FAKE_TOOLS.iter().map(|t| format!("mcp__fake__{t}")));
+        tools.extend(more_tools.iter().map(|t| (*t).to_owned()));
+        let mut servers: Vec<Value> = if thoth { vec![json!({"name": "thoth", "status": "connected", "source": "sdk"})] } else { vec![] };
+        servers.extend(["fake"].iter().chain(more_servers).map(|n| json!({"name": n, "status": "connected", "source": "sdk"})));
+        let mut env = vec![("FAKE_INIT_TOOLS", leak(json!(tools))), ("FAKE_INIT_SERVERS", leak(json!(servers)))];
+        if let Some(turns) = turns {
+            env.push(("FAKE_TURNS", leak(turns)));
+        }
+        env
+    }
+
+    /// Writes the fake server, its secret and the owner's list (one more server, `broken`, that cannot start) into the test's data folder
+    fn write_servers(folder: &Path) {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let base = folder.parent().unwrap();
+        std::fs::create_dir_all(base.join("srv")).unwrap();
+        std::fs::write(base.join("srv/server.pl"), servers::FAKE_SERVER).unwrap();
+        let data = base.join("data");
+        std::fs::DirBuilder::new().mode(0o700).create(data.join("mcp-secrets")).unwrap();
+        std::fs::write(data.join("mcp-secrets/fake.json"), json!({"SECRET_TOKEN": FAKE_SECRET}).to_string()).unwrap();
+        std::fs::set_permissions(data.join("mcp-secrets/fake.json"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        let list = json!({
+            "fake": {"command": "/usr/bin/perl", "args": [base.join("srv/server.pl")], "env": ["SECRET_TOKEN"], "files": [base.join("srv")]},
+            "broken": {"command": "/usr/bin/true"},
+            "shell": {"command": "/bin/sh"},
+        });
+        std::fs::write(data.join("settings.json"), json!({"version": 1, "mcpServers": list}).to_string()).unwrap();
+        std::fs::set_permissions(data.join("settings.json"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    fn servers_engine(steps: impl FnOnce(&Path) -> Value, env: Vec<(&'static str, &'static str)>) -> (ClaudeEngine, PathBuf, PathBuf) {
+        let (engine, folder, log) = commands_engine_with(json!([]), json!([]), steps, env);
+        write_servers(&folder);
+        (engine, folder, log)
+    }
+
+    fn ask_fake(tool: &str, arguments: Value, use_id: &str) -> Value {
+        json!(["ask", format!("mcp__fake__{tool}"), arguments, use_id])
+    }
+
+    fn call_fake(call_id: u64, tool: &str, arguments: Value, use_id: &str) -> Value {
+        json!(["mcp", rpc(call_id, "tools/call", json!({"name": tool, "arguments": arguments})), {"tool_use_id": use_id}, "fake"])
+    }
+
+    /// Runs one turn and answers each card of a call with `answer(n, request)` (n counts from 1); gives the cards, the rows and the result
+    fn ask_servers(
+        session: &Arc<ClaudeSession>,
+        mut answer: impl FnMut(usize, &crate::engine::approval::Request) -> Option<bool>,
+    ) -> (Result<Vec<String>, CodexError>, Vec<crate::engine::approval::Request>, Vec<crate::workspace::Activity>) {
+        use crate::engine::approval::Answer;
+        let (mut cards, mut rows) = (Vec::new(), Vec::new());
+        let result = ask_folder_with(session, "hi", &mut |event| match event {
+            Event::Request { request, responder, .. } => {
+                let said = answer(cards.len() + 1, &request);
+                cards.push(request);
+                match said {
+                    Some(true) => responder.answer(Answer::Yes),
+                    Some(false) => responder.answer(Answer::No),
+                    None => drop(responder),
+                }
+            }
+            Event::Activity(row) => rows.push(row),
+            _ => (),
+        });
+        (result, cards, rows)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_server_call_asks_on_every_call_and_a_yes_is_for_exactly_that_call() {
+        use crate::engine::approval::Request;
+        let (engine, folder, log) = servers_engine(
+            |_| {
+                json!([
+                    ["mcp", rpc(0, "initialize", json!({"protocolVersion": "2025-11-25"})), {}, "fake"],           // 0 the handshake is answered
+                    ask_fake("echo", json!({"b": 1, "a": [true]}), "tu-1"),                                       // 1 card 1: yes
+                    call_fake(1, "echo", json!({"b": 1, "a": [true]}), "tu-1"),                                    // 2 runs
+                    ask_fake("echo", json!({"b": 1, "a": [true]}), "tu-2"),                                       // 3 card 2: the same call again asks again
+                    call_fake(2, "echo", json!({"b": 1, "a": [false]}), "tu-2"),                                   // 4 other arguments than the card showed: refused
+                    ask_fake("echo", json!({"x": 1}), "tu-3"),                                                    // 5 card 3: no
+                    call_fake(3, "echo", json!({"x": 1}), "tu-3"),                                                 // 6 nothing was allowed: refused
+                    ask_fake("missing", json!({}), "tu-4"),                                                       // 7 not on the start list: denied, no card
+                    call_fake(4, "missing", json!({}), "tu-4"),                                                    // 8 not on the list: an error
+                    ask_fake("echo", json!({"y": 1}), "tu-5"),                                                    // 9 card 4: no answer at all
+                    ask_fake("read", json!({"path": "/etc/hosts"}), "tu-6"),                                      // 10 card 5: yes, but never called
+                    call_fake(5, "read", json!({"path": "/etc/hosts"}), "tu-7"),                                   // 11 another call id: refused
+                    ["mcp", rpc(6, "resources/list", json!({})), {}, "fake"],                                      // 12 resources: no
+                    ["mcp", rpc(7, "tools/call", json!({"name": "echo", "arguments": {}})), {}, "fake"],           // 13 a call with no id: refused
+                    ["mcp", rpc(8, "tools/call", json!({"name": "echo", "arguments": {}})), {"tool_use_id": "tu-1"}, "nope"], // 14 no such server
+                ])
+            },
+            servers_env(false, &[], &[], None),
+        );
+        let session = commands_session(&engine, &folder, false);
+        let raw_args = json!({"b": 1, "a": [true]}).to_string();
+        let (result, cards, rows) = ask_servers(&session, |n, _| match n {
+            1 | 2 | 5 => Some(true),
+            3 => Some(false),
+            _ => None,
+        });
+        assert_eq!(result.unwrap(), ["commands:hi"]);
+        // a card for each call and for nothing else: the server and the tool are Rust's names, the arguments are the raw text
+        assert_eq!(cards.len(), 5, "{cards:?}");
+        assert_eq!(cards[0], Request::Tool { server: Some("fake".into()), tool: Some("echo".into()), arguments: raw_args.clone() });
+        assert_eq!(cards[4], Request::Tool { server: Some("fake".into()), tool: Some("read".into()), arguments: json!({"path": "/etc/hosts"}).to_string() });
+        let (init, answers) = commands_log(&log);
+        assert_eq!(init["request"]["sdkMcpServers"], json!(["fake"]), "only the server that started, and no thoth with commands off");
+        assert_eq!(answers.len(), 15);
+        let behavior = |i: usize| answers[i]["response"]["response"]["behavior"].as_str().unwrap();
+        // the yes is a bare allow: nothing else in it (no `updatedPermissions`, no rule that outlives the call)
+        assert_eq!(answers[1]["response"]["response"], json!({"behavior": "allow"}));
+        assert_eq!(answers[3]["response"]["response"], json!({"behavior": "allow"}));
+        assert_eq!((behavior(5), behavior(7), behavior(9)), ("deny", "deny", "deny"), "no, a tool not on the list, and no answer");
+        assert_eq!(answers[9]["response"]["response"]["interrupt"], Value::Null, "an owner's no is not a Stop");
+        assert_eq!(behavior(10), "allow");
+        assert!(answers.iter().all(|a| a["response"]["response"].get("updatedPermissions").is_none() && !a.to_string().contains("updatedPermissions")));
+        // the handshake, then the one call that ran
+        assert_eq!(mcp_reply(&answers[0])["result"]["protocolVersion"], "2025-11-25");
+        let (echoed, is_error) = call_text(&answers[2]);
+        assert!(!is_error && echoed.lines().next() == Some(raw_args.as_str()), "{echoed}");
+        // each other call is "not run" and says so; the server saw none of them
+        for i in [4, 6, 11, 13] {
+            let (text, is_error) = call_text(&answers[i]);
+            assert!(is_error && text.starts_with("not run: "), "{i}: {text}");
+        }
+        assert!(call_text(&answers[4]).0.contains("not the one that was allowed"), "{:?}", answers[4]);
+        assert_eq!(mcp_reply(&answers[8])["error"]["code"], -32602);
+        assert_eq!(mcp_reply(&answers[12])["error"]["code"], -32601);
+        assert_eq!(answers[14]["response"]["subtype"], "error", "a server that is not on the list is refused");
+        // the screen: a row for the call that ran (started, then completed), and a declined row for each call that was not run
+        let of = |item: &str| rows.iter().filter(|r| r.item == item).map(|r| (r.kind, r.phase, r.status.clone().unwrap())).collect::<Vec<_>>();
+        assert_eq!(of("tu-1"), [("mcpToolCall", "started", "inProgress".into()), ("mcpToolCall", "completed", "completed".into())]);
+        for (item, count) in [("tu-3", 1), ("tu-5", 1)] {
+            assert!(of(item).iter().filter(|r| r.2 == "declined").count() >= count, "{item}: {:?}", of(item));
+        }
+        assert!(of("tu-4").is_empty(), "a tool that is not on the list has no row: {:?}", of("tu-4"));
+        let started = rows.iter().find(|r| r.item == "tu-1" && r.phase == "started").unwrap();
+        assert_eq!(started.detail["server"], "fake");
+        assert_eq!(started.detail["tool"], "echo");
+        assert_eq!(started.detail["arguments"], raw_args.as_str());
+        commands_done(&engine, &session, &folder);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_stop_denies_the_call_that_waits_and_any_call_after_it_with_no_card() {
+        use crate::engine::approval::Answer;
+        let (engine, folder, log) = servers_engine(
+            |_| json!([ask_fake("echo", json!({}), "tu-1"), ["interrupt", [ask_fake("echo", json!({}), "tu-2"), call_fake(1, "echo", json!({}), "tu-2")]]]),
+            servers_env(false, &[], &[], None),
+        );
+        let session = commands_session(&engine, &folder, false);
+        let mut cards = 0;
+        let mut held = Vec::new();
+        let result = ask_folder_with(&session, "hi", &mut |event| {
+            if let Event::Request { responder, .. } = event {
+                cards += 1;
+                session.stopped.store(true, Ordering::SeqCst); // the owner pressed Stop while the card was open
+                held.push(responder);
+            }
+        });
+        assert_eq!(result.err(), Some(CodexError::Stopped));
+        assert_eq!(cards, 1, "no card after the Stop");
+        held.into_iter().for_each(|r| r.answer(Answer::Yes)); // an answer that comes too late allows nothing
+        let (_, answers) = commands_log(&log);
+        assert_eq!(answers[0]["response"]["response"]["behavior"], "deny");
+        assert_eq!(answers[0]["response"]["response"]["interrupt"], true);
+        assert_eq!(answers[1]["request"]["subtype"], "interrupt");
+        assert_eq!(answers[2]["response"]["response"]["behavior"], "deny");
+        assert!(call_text(&answers[3]).1, "the call after the Stop is not run");
+        commands_done(&engine, &session, &folder);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_server_is_run_in_the_sandbox_and_what_it_says_is_text_with_no_secret_in_the_cli_s_view() {
+        let (engine, folder, log) = servers_engine(
+            |f| {
+                let base = f.parent().unwrap();
+                let calls = [
+                    ("env", json!({})),
+                    ("secret", json!({})),
+                    ("argv", json!({})),
+                    ("ansi", json!({})),
+                    ("elicit", json!({})),
+                    ("read", json!({"path": base.join("srv/server.pl")})),
+                    ("read", json!({"path": base.join("data/mcp-secrets/fake.json")})),
+                    ("read", json!({"path": base.join("data/settings.json")})),
+                    ("write", json!({"path": base.join("srv/new.txt")})),
+                ];
+                let mut steps = Vec::new();
+                for (i, (tool, args)) in calls.iter().enumerate() {
+                    steps.push(ask_fake(tool, args.clone(), &format!("tu-{i}")));
+                    steps.push(call_fake(i as u64 + 1, tool, args.clone(), &format!("tu-{i}")));
+                }
+                Value::Array(steps)
+            },
+            servers_env(false, &[], &[], None),
+        );
+        let session = commands_session(&engine, &folder, false);
+        let (result, cards, rows) = ask_servers(&session, |_, _| Some(true));
+        assert_eq!(result.unwrap(), ["commands:hi"]);
+        assert_eq!(cards.len(), 9, "the servers' own questions (elicitation, sampling, roots) opened no card");
+        let (init, answers) = commands_log(&log);
+        let text = |i: usize| call_text(&answers[i * 2 + 1]).0.lines().next().unwrap_or("").to_owned();
+        let names: Vec<String> = text(0).split(',').map(str::to_owned).collect();
+        for name in &names {
+            assert!(crate::workspace::CORE_ENV.contains(&name.as_str()) || name == "SECRET_TOKEN" || name == "__CF_USER_TEXT_ENCODING", "{name}");
+        }
+        assert!(names.iter().any(|n| n == "SECRET_TOKEN"));
+        assert_eq!(text(1), format!("len:{}", FAKE_SECRET.len()));
+        assert!(!text(2).contains(FAKE_SECRET));
+        assert_eq!(text(3), "red ok", "plain text: no escape codes");
+        assert_eq!(text(4), r#"[{"action":"decline"},{"code":-32601,"message":"method not available"},{"code":-32601,"message":"method not available"}]"#);
+        assert!(text(5).starts_with("ok:"), "the server's own file");
+        assert_eq!((text(6).as_str(), text(7).as_str(), text(8).as_str()), ("denied", "denied", "denied"), "not the secret store, not the settings, not outside its folders");
+        // the secret is in no line the CLI got or sent, no row on the screen and no card
+        let seen = std::fs::read_to_string(&log).unwrap();
+        assert!(!seen.contains(FAKE_SECRET) && !init.to_string().contains(FAKE_SECRET));
+        assert!(!format!("{rows:?}{cards:?}").contains(FAKE_SECRET));
+        assert!(!folder.parent().unwrap().join("srv/new.txt").exists());
+        commands_done(&engine, &session, &folder);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_init_must_name_exactly_the_servers_and_tools_that_started() {
+        // the right init passes, with commands on or off; `broken` and `shell` never started and are not in it
+        for commands in [false, true] {
+            let (engine, folder, log) = servers_engine(|_| json!([]), servers_env(commands, &[], &[], None));
+            let session = commands_session(&engine, &folder, commands);
+            assert_eq!(ask_folder(&session, "hi").unwrap(), ["commands:hi"], "{commands}");
+            let (init, _) = commands_log(&log);
+            let want = if commands { json!(["thoth", "fake"]) } else { json!(["fake"]) };
+            assert_eq!(init["request"]["sdkMcpServers"], want);
+            commands_done(&engine, &session, &folder);
+        }
+        // each of these is not the init that was asked for: the chat is cut before any message of it is read
+        for (name, env) in [
+            ("an extra server", servers_env(false, &[], &["extra"], None)),
+            ("a server that did not start", servers_env(false, &[], &["broken"], None)),
+            ("an extra tool of a started server", servers_env(false, &["mcp__fake__more"], &[], None)),
+            ("an extra tool", servers_env(false, &["Bash"], &[], None)),
+        ] {
+            let (engine, folder, _log) = servers_engine(|_| json!([]), env);
+            let session = commands_session(&engine, &folder, false);
+            assert!(ask_folder(&session, "hi").is_err(), "{name} must not pass");
+            commands_done(&engine, &session, &folder);
+        }
+        // a server the list names, that failed: the init that names it fails the gate, and one that left it out is the init that passes
+        let failed = json!([{"name": "fake", "status": "failed", "source": "sdk"}]).to_string().leak() as &'static str;
+        let mut env = servers_env(false, &[], &[], None);
+        env.retain(|(k, _)| *k != "FAKE_INIT_SERVERS");
+        env.push(("FAKE_INIT_SERVERS", failed));
+        let (engine, folder, _log) = servers_engine(|_| json!([]), env);
+        let session = commands_session(&engine, &folder, false);
+        assert!(ask_folder(&session, "hi").is_err());
+        commands_done(&engine, &session, &folder);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_chat_without_a_list_is_the_chat_it_was_and_a_name_the_cli_would_change_never_starts() {
+        // no list: the same line of arguments as before, and a server message for any name is refused
+        let (engine, folder, log) = commands_engine(|_| json!([["mcp", rpc(0, "initialize", json!({})), {}, "fake"]]));
+        let session = commands_session(&engine, &folder, true);
+        let _ = ask_folder(&session, "hi");
+        let (init, _) = commands_log(&log);
+        assert_eq!(init["request"]["sdkMcpServers"], json!(["thoth"]));
+        commands_done(&engine, &session, &folder);
+        // a list whose only entries are not allowed (names the CLI changes, `thoth`, a shell): none of it starts
+        let (engine, folder, log) = commands_engine(|_| json!([]));
+        let data = folder.parent().unwrap().join("data");
+        let list = json!({"my_server": {"command": "/usr/bin/perl"}, "a__b": {"command": "/usr/bin/perl"}, "Thoth": {"command": "/usr/bin/perl"}, "sh": {"command": "/bin/sh"}, "x.y": {"command": "/usr/bin/perl"}});
+        std::fs::write(data.join("settings.json"), json!({"version": 1, "mcpServers": list}).to_string()).unwrap();
+        let session = commands_session(&engine, &folder, true);
+        assert_eq!(ask_folder(&session, "hi").unwrap(), ["commands:hi"]);
+        let (init, _) = commands_log(&log);
+        assert_eq!(init["request"]["sdkMcpServers"], json!(["thoth"]), "none of them started");
+        commands_done(&engine, &session, &folder);
     }
 }

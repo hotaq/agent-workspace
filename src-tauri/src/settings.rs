@@ -61,6 +61,14 @@ impl Settings {
         }
     }
 
+    /// S27: the `mcpServers` value of the file, for the Claude folder chat's server runner only. Read only: the screen never
+    /// gets it (`View` has no field for it), `Patch` cannot write it, and what `settings_set` writes keeps it as it was.
+    /// It holds names, commands and the names of variables (never a value); `Null` when there is none.
+    pub fn mcp_servers(&self) -> Value {
+        let _hold = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.read().remove("mcpServers").unwrap_or(Value::Null)
+    }
+
     fn view_of(m: &Map<String, Value>) -> View {
         View { sidebar_open: m.get("sidebarOpen").and_then(Value::as_bool).unwrap_or(true) }
     }
@@ -231,5 +239,23 @@ mod tests {
         assert!(serde_json::from_str::<Patch>(r#"{"sidebarOpen":true}"#).is_ok());
         assert!(serde_json::from_str::<Patch>(r#"{"sidebarOpen":1}"#).is_err());
         assert!(serde_json::from_str::<Patch>(r#"{"other":true}"#).is_err());
+    }
+    /// S27 G2: the server list is read by Rust only: the screen's reply has no trace of it, the patch cannot write it, and a
+    /// write of another setting leaves it as it was
+    #[test]
+    fn the_mcp_server_list_is_read_only_and_never_in_the_view() {
+        let d = Dir::new("g");
+        let list = json!({"demo": {"command": "/usr/bin/perl", "args": ["-e", "1"], "env": ["DEMO_TOKEN"]}});
+        std::fs::write(d.0.join("settings.json"), json!({"version": 1, "mcpServers": list}).to_string()).unwrap();
+        let s = Settings::at(&d.0);
+        assert_eq!(s.mcp_servers(), list);
+        let view = serde_json::to_string(&s.get()).unwrap();
+        assert_eq!(view, r#"{"sidebarOpen":true}"#);
+        assert!(!view.contains("demo") && !view.contains("DEMO_TOKEN") && !view.contains("perl"));
+        assert!(serde_json::from_str::<Patch>(r#"{"mcpServers":{}}"#).is_err());
+        let set = serde_json::to_string(&s.set(open(Some(false))).unwrap()).unwrap();
+        assert_eq!(set, r#"{"sidebarOpen":false}"#);
+        assert_eq!(s.mcp_servers(), list, "a write of another setting keeps the list");
+        assert_eq!(Settings::at(&d.0.join("nowhere")).mcp_servers(), Value::Null);
     }
 }

@@ -1113,6 +1113,45 @@ mod tests {
         assert!(!a.answer(&c.nonce, 1, Decision::Once, root.guard()), "too late");
     }
 
+    /// S27: a server's tool call that the Claude engine asks for. "Allow in chat" is for exactly this (server, tool, raw arguments);
+    /// any other arguments, tool or server is a card again, and a card nobody answers declines
+    #[test]
+    fn allow_in_chat_for_a_server_tool_is_only_for_the_same_server_tool_and_raw_arguments() {
+        use crate::engine::approval::{Request, Responder};
+        let root = Root::new();
+        let (a, seen) = approvals(Duration::from_millis(100));
+        let said: Arc<Mutex<Vec<String>>> = Arc::default();
+        let ask_tool = |server: &str, tool: &str, arguments: &str| {
+            let said = said.clone();
+            let responder = Responder::new(move |answer| said.lock().unwrap().push(format!("{answer:?}")));
+            let request = Request::Tool { server: Some(server.into()), tool: Some(tool.into()), arguments: arguments.into() };
+            a.request(&request, responder, Context { guard: root.guard(), label: 1, items: &HashMap::new() }, |_| {})
+        };
+        let first = card(ask_tool("fake", "echo", r#"{"a":1}"#));
+        assert!(matches!(&first.ask, Ask::Mcp { server, tool, arguments, .. } if (server.as_str(), tool.as_str(), arguments.as_str()) == ("fake", "echo", r#"{"a":1}"#)));
+        assert!(a.answer(&first.nonce, 1, Decision::Chat, root.guard()));
+        assert_eq!(*said.lock().unwrap(), ["Yes"]);
+        // the same call again: no card; one of anything else: a card
+        assert_eq!(ask_tool("fake", "echo", r#"{"a":1}"#), Outcome::Answered);
+        assert_eq!(said.lock().unwrap().len(), 2);
+        for (server, tool, arguments) in [("fake", "echo", r#"{"a":2}"#), ("fake", "echo", r#"{"a": 1}"#), ("fake", "read", r#"{"a":1}"#), ("other", "echo", r#"{"a":1}"#)] {
+            assert!(matches!(ask_tool(server, tool, arguments), Outcome::Card(_)), "{server} {tool} {arguments}");
+        }
+        // a call with no server or tool name is never allowed
+        let responder = Responder::new({
+            let said = said.clone();
+            move |answer| said.lock().unwrap().push(format!("{answer:?}"))
+        });
+        let nameless = Request::Tool { server: None, tool: Some("echo".into()), arguments: "{}".into() };
+        assert_eq!(a.request(&nameless, responder, Context { guard: root.guard(), label: 1, items: &HashMap::new() }, |_| {}), Outcome::Answered);
+        assert_eq!(said.lock().unwrap().last().unwrap(), "No");
+        // the four open cards are declined when nobody answers
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(said.lock().unwrap().iter().filter(|s| *s == "No").count(), 5);
+        assert_eq!(seen.lock().unwrap().iter().filter(|s| s.2 == Closed::Timeout).count(), 4);
+        assert!(!a.answer(&first.nonce, 1, Decision::Chat, root.guard()), "taken once");
+    }
+
     #[test]
     fn stop_release_quit_and_the_end_of_the_turn_decline_waiting_cards() {
         let root = Root::new();

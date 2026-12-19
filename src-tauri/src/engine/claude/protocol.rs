@@ -223,12 +223,13 @@ pub(crate) fn folder_args(model: &str, session: &str, resume: bool, deny: &[Path
     .collect())
 }
 
-/// The `initialize` request; a chat with commands on adds the one SDK MCP server it serves (`thoth`), which is the only
-/// difference from a chat without (S21 §1)
-pub(super) fn initialize(commands: bool) -> String {
+/// The `initialize` request; the SDK MCP servers a chat serves are the only difference from a chat without (S21 §1): `thoth`
+/// with commands on, and the owner's servers that Thoth started itself and that passed (`servers`, S27)
+pub(super) fn initialize(commands: bool, servers: &[String]) -> String {
     let mut request = serde_json::json!({"subtype":"initialize"});
-    if commands {
-        request["sdkMcpServers"] = serde_json::json!([super::mcp::SERVER]);
+    let names: Vec<&str> = commands.then_some(super::mcp::SERVER).into_iter().chain(servers.iter().map(String::as_str)).collect();
+    if !names.is_empty() {
+        request["sdkMcpServers"] = serde_json::json!(names);
     }
     serde_json::json!({"type":"control_request", "request_id":"init", "request":request}).to_string()
 }
@@ -360,6 +361,10 @@ pub(super) struct Decoder {
     folder: bool,
     /// A folder chat with commands on: also the SDK MCP server `thoth` and its one tool (the commands init gate)
     commands: bool,
+    /// S27: the owner's servers that Thoth started for this chat, and the model's names of their tools (`mcp__<server>__<tool>`);
+    /// both are set before `initialize` is written and are what the init gate and the tool gate hold the CLI to
+    servers: Vec<String>,
+    server_tools: Vec<String>,
 }
 
 impl Decoder {
@@ -376,7 +381,20 @@ impl Decoder {
             interrupt_marker_pending: false,
             folder: false,
             commands: false,
+            servers: Vec::new(),
+            server_tools: Vec::new(),
         }
+    }
+
+    /// The servers and tools of this chat's bridge (S27), fixed before the CLI is asked to start; nothing else is accepted
+    pub(super) fn expect_servers(&mut self, servers: Vec<String>, tools: Vec<String>) {
+        self.servers = servers;
+        self.server_tools = tools;
+    }
+
+    /// Does this chat serve any SDK MCP server (`thoth` or the owner's)?
+    fn mcp(&self) -> bool {
+        self.commands || !self.servers.is_empty()
     }
 
     /// The decoder of a read-only folder chat in `cwd` (the folder's real path)
@@ -389,9 +407,9 @@ impl Decoder {
         Self { folder: true, commands: true, ..Self::new(model, cwd, session) }
     }
 
-    /// A tool of this chat's own: the file tools, and with commands on `run_command` of `thoth`
+    /// A tool of this chat's own: the file tools, with commands on `run_command` of `thoth`, and the tools of the bridge's start list
     fn own_tool_name(&self, name: &str) -> bool {
-        FOLDER_TOOLS.contains(&name) || (self.commands && name == super::mcp::FULL_TOOL)
+        FOLDER_TOOLS.contains(&name) || (self.commands && name == super::mcp::FULL_TOOL) || self.server_tools.iter().any(|t| t == name)
     }
 
     pub(super) fn start_turn(&mut self) {
@@ -527,7 +545,7 @@ impl Decoder {
             let id = value["request_id"].as_str().filter(|v| {
                 !v.is_empty() && v.len() <= 128 && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
             });
-            if self.commands && request["subtype"].as_str() == Some("mcp_message") {
+            if self.mcp() && request["subtype"].as_str() == Some("mcp_message") {
                 // the server `thoth` talks before `system/init` too (its handshake), so this needs no init
                 let Some(id) = id else {
                     return Err(CodexError::Unsafe("Claude requested a control operation"));
@@ -547,7 +565,7 @@ impl Decoder {
                     flaw,
                 });
             }
-            let twice = self.commands && super::mcp::has_duplicate_key(line);
+            let twice = self.mcp() && super::mcp::has_duplicate_key(line);
             return match (self.folder && self.initialized, id, request["subtype"].as_str(), request["tool_name"].as_str()) {
                 (true, Some(id), Some("can_use_tool"), Some(tool)) if request["input"].is_object() => {
                     self.content_seen = true;
@@ -624,7 +642,7 @@ impl Decoder {
                 || value.get("session_id").and_then(Value::as_str) != Some(self.session.as_str())
                 || cwd.as_deref() != Some(self.cwd.as_path())
                 || (!self.folder && !empty("tools"))
-                || (!self.commands && !empty("mcp_servers"))
+                || (!self.mcp() && !empty("mcp_servers"))
                 || !empty("plugins")
                 || !optional_empty("agents")
             {
@@ -784,14 +802,23 @@ impl Decoder {
     fn folder_init_ok(&self, init: &Value) -> bool {
         let empty = |name: &str| init.get(name).is_none_or(|v| v.as_array().is_some_and(Vec::is_empty));
         // the five file tools, and with commands on also `run_command` of `thoth`: exactly these, as a set
-        let want = FOLDER_TOOLS.len() + usize::from(self.commands);
+        // (S27: and the tools of the servers Thoth started; a tool or a server that is not on the start list fails the gate)
+        let want = FOLDER_TOOLS.len() + usize::from(self.commands) + self.server_tools.len();
         let has = |name: &str| init["tools"].as_array().is_some_and(|t| t.iter().any(|v| v.as_str() == Some(name)));
         let tools_ok = init["tools"].as_array().is_some_and(|t| t.len() == want)
             && FOLDER_TOOLS.iter().all(|name| has(name))
-            && (!self.commands || has(super::mcp::FULL_TOOL));
-        // no server at all; with commands on, the one SDK server `thoth`, connected
-        let servers_ok = if self.commands {
-            init["mcp_servers"] == serde_json::json!([{"name": super::mcp::SERVER, "source": "sdk", "status": "connected"}])
+            && (!self.commands || has(super::mcp::FULL_TOOL))
+            && self.server_tools.iter().all(|name| has(name));
+        // no server at all; else exactly the SDK servers of this chat (`thoth` with commands on, the bridge's), each connected
+        let servers_ok = if self.mcp() {
+            let want: Vec<Value> = self
+                .commands
+                .then_some(super::mcp::SERVER)
+                .into_iter()
+                .chain(self.servers.iter().map(String::as_str))
+                .map(|name| serde_json::json!({"name": name, "source": "sdk", "status": "connected"}))
+                .collect();
+            init["mcp_servers"].as_array().is_some_and(|got| got.len() == want.len() && want.iter().all(|w| got.contains(w)))
                 && empty("slash_commands")
         } else {
             init["mcp_servers"].as_array().is_some_and(Vec::is_empty)
@@ -1161,6 +1188,22 @@ mod tests {
         assert!(!args.iter().any(|a| a.contains("--allowedTools") || a.contains("bypass") || a.contains("--add-dir") || a == "--dangerously-skip-permissions"));
     }
 
+    /// S27 G1: the data folder holds the MCP secret files; the CLI's own deny rules cover it for Read, Glob and Grep (and Edit, Write)
+    #[test]
+    fn the_cli_s_deny_rules_cover_the_mcp_secret_store() {
+        let root = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("thoth-s27-deny-{}", std::process::id()));
+        let (home, data, account) = (root.join("home"), root.join("home/Library/Application Support/app"), root.join("home/Library/Application Support/app/acct"));
+        std::fs::create_dir_all(&account).unwrap();
+        let deny = crate::runtime::deny_list_for_tests(&home, &data, &account).unwrap();
+        let settings: Value = serde_json::from_str(&folder_settings(&deny).unwrap()).unwrap();
+        let rules: Vec<&str> = settings["permissions"]["deny"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        let _ = std::fs::remove_dir_all(&root);
+        for tool in ["Read", "Edit", "Write", "Glob", "Grep"] {
+            let tree = format!("{tool}(/{}/**)", data.display());
+            assert!(rules.contains(&tree.as_str()), "{tree}: the whole data folder, `mcp-secrets` with it");
+        }
+    }
+
     #[test]
     fn folder_settings_deny_every_file_tool_the_protected_paths_and_their_trees() {
         let settings: Value = serde_json::from_str(&folder_settings(&[PathBuf::from("/data/account/")]).unwrap()).unwrap();
@@ -1278,8 +1321,8 @@ mod tests {
 
     #[test]
     fn initialize_names_the_server_only_when_commands_are_on() {
-        let off: Value = serde_json::from_str(&initialize(false)).unwrap();
-        let on: Value = serde_json::from_str(&initialize(true)).unwrap();
+        let off: Value = serde_json::from_str(&initialize(false, &[])).unwrap();
+        let on: Value = serde_json::from_str(&initialize(true, &[])).unwrap();
         assert_eq!(off, serde_json::json!({"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}));
         assert_eq!(on, serde_json::json!({"type":"control_request","request_id":"init","request":{"subtype":"initialize","sdkMcpServers":["thoth"]}}));
     }
@@ -1336,6 +1379,86 @@ mod tests {
         assert!(commands_decoder().read(&folder_init(|_| {})).is_err());
         // a text chat takes neither
         assert!(decoder().read(&commands_init(|_| {})).is_err());
+    }
+
+    fn bridged(commands: bool) -> Decoder {
+        let mut d = if commands { commands_decoder() } else { folder_decoder() };
+        d.expect_servers(vec!["fake".into(), "notes".into()], vec!["mcp__fake__echo".into(), "mcp__fake__read".into(), "mcp__notes__find".into()]);
+        d
+    }
+
+    fn bridged_init(commands: bool, change: impl FnOnce(&mut Value)) -> String {
+        let mut init = serde_json::from_str::<Value>(&if commands { commands_init(|_| {}) } else { folder_init(|_| {}) }).unwrap();
+        let mut tools: Vec<Value> = init["tools"].as_array().unwrap().clone();
+        tools.extend(["mcp__fake__echo", "mcp__fake__read", "mcp__notes__find"].map(Value::from));
+        init["tools"] = Value::Array(tools);
+        let mut servers: Vec<Value> = init["mcp_servers"].as_array().unwrap().clone();
+        servers.extend(["fake", "notes"].map(|n| serde_json::json!({"name": n, "status": "connected", "source": "sdk"})));
+        init["mcp_servers"] = Value::Array(servers);
+        init["slash_commands"] = serde_json::json!([]);
+        change(&mut init);
+        init.to_string()
+    }
+
+    /// S27: the init of a chat with the owner's servers names exactly the servers and the tools Rust started, with or without `thoth`
+    #[test]
+    fn the_init_of_a_chat_with_servers_takes_exactly_the_started_servers_and_tools() {
+        for commands in [false, true] {
+            assert_eq!(bridged(commands).read(&bridged_init(commands, |_| {})).unwrap(), Message::Init, "{commands}");
+            // the order of the servers and tools does not matter
+            let mut d = bridged(commands);
+            let reversed = bridged_init(commands, |v| {
+                v["tools"].as_array_mut().unwrap().reverse();
+                v["mcp_servers"].as_array_mut().unwrap().reverse();
+            });
+            assert_eq!(d.read(&reversed).unwrap(), Message::Init);
+            type Change = Box<dyn Fn(&mut Value)>;
+            for (name, change) in [
+                ("an extra server", Box::new(|v: &mut Value| v["mcp_servers"].as_array_mut().unwrap().push(serde_json::json!({"name":"extra","status":"connected","source":"sdk"}))) as Change),
+                ("an extra tool of a started server", Box::new(|v| v["tools"].as_array_mut().unwrap().push("mcp__fake__write".into()))),
+                ("an extra tool", Box::new(|v| v["tools"].as_array_mut().unwrap().push("Bash".into()))),
+                ("a tool of an extra server", Box::new(|v| v["tools"].as_array_mut().unwrap().push("mcp__extra__x".into()))),
+                ("a tool missing", Box::new(|v| v["tools"].as_array_mut().unwrap().retain(|t| t != "mcp__fake__read"))),
+                ("a tool twice", Box::new(|v| v["tools"].as_array_mut().unwrap().push("mcp__fake__echo".into()))),
+                ("a server missing", Box::new(|v| v["mcp_servers"].as_array_mut().unwrap().retain(|s| s["name"] != "notes"))),
+                ("a server that failed", Box::new(|v| v["mcp_servers"].as_array_mut().unwrap().iter_mut().for_each(|s| if s["name"] == "fake" { s["status"] = "failed".into() }))),
+                ("a server that is pending", Box::new(|v| v["mcp_servers"].as_array_mut().unwrap().iter_mut().for_each(|s| if s["name"] == "fake" { s["status"] = "pending".into() }))),
+                ("a server of the CLI's own kind", Box::new(|v| v["mcp_servers"].as_array_mut().unwrap().iter_mut().for_each(|s| if s["name"] == "fake" { s["source"] = "stdio".into() }))),
+                ("a server twice", Box::new(|v| v["mcp_servers"].as_array_mut().unwrap().push(serde_json::json!({"name":"fake","status":"connected","source":"sdk"})))),
+                ("a field more in an entry", Box::new(|v| v["mcp_servers"][0]["url"] = "http://x".into())),
+                ("a slash command", Box::new(|v| v["slash_commands"] = serde_json::json!(["x"]))),
+                ("a skill", Box::new(|v| v["skills"] = serde_json::json!(["x"]))),
+                ("a plugin", Box::new(|v| v["plugins"] = serde_json::json!([{"name": "x"}]))),
+                ("another mode", Box::new(|v| v["permissionMode"] = "acceptEdits".into())),
+            ] {
+                assert!(bridged(commands).read(&bridged_init(commands, |v| change(v))).is_err(), "{name} must not pass ({commands})");
+            }
+        }
+        // without `thoth` the init may not name it, and with it it must
+        assert!(bridged(false).read(&bridged_init(true, |_| {})).is_err());
+        assert!(bridged(true).read(&bridged_init(false, |_| {})).is_err());
+        // a chat with no servers keeps its gate: a server it did not start is refused
+        assert!(folder_decoder().read(&bridged_init(false, |_| {})).is_err());
+        assert!(commands_decoder().read(&bridged_init(true, |_| {})).is_err());
+    }
+
+    #[test]
+    fn initialize_names_the_started_servers_and_a_server_message_is_read_before_and_after_init() {
+        let servers = ["fake".to_owned(), "notes".to_owned()];
+        let with: Value = serde_json::from_str(&initialize(false, &servers)).unwrap();
+        assert_eq!(with["request"]["sdkMcpServers"], serde_json::json!(["fake", "notes"]));
+        let with: Value = serde_json::from_str(&initialize(true, &servers)).unwrap();
+        assert_eq!(with["request"]["sdkMcpServers"], serde_json::json!(["thoth", "fake", "notes"]));
+        let line = mcp_request(serde_json::json!({"server_name": "fake"}));
+        assert!(matches!(bridged(false).read(&line).unwrap(), Message::Mcp { server, .. } if server == "fake"));
+        let mut started = bridged(false);
+        started.read(&bridged_init(false, |_| {})).unwrap();
+        assert!(matches!(started.read(&line).unwrap(), Message::Mcp { flaw: None, .. }));
+        // a chat with no server of its own refuses it, as before
+        assert!(folder_decoder().read(&line).is_err());
+        // a tool request names whatever it names; Thoth's own answer decides (the bridge's list is the only way in)
+        let ask = serde_json::json!({"type":"control_request","request_id":"r-1","request":{"subtype":"can_use_tool","tool_name":"mcp__fake__echo","input":{"a":1},"tool_use_id":"tu-1"}}).to_string();
+        assert!(matches!(started.read(&ask).unwrap(), Message::ToolRequest { tool, .. } if tool == "mcp__fake__echo"));
     }
 
     fn mcp_request(extra: Value) -> String {

@@ -159,10 +159,10 @@ impl MemoryError {
     }
 }
 
-/// A note as it is kept: `plain()` (no escapes or control characters), one line (a newline or tab becomes a
-/// space), trimmed, at most [`NOTE_CHARS`], and nothing that looks like a secret
+/// A note as it is kept: `plain()` (no escapes or control characters), one line (a newline, tab, NEL or Unicode line or
+/// paragraph separator becomes a space), trimmed, at most [`NOTE_CHARS`], and nothing that looks like a secret
 pub fn clean(text: &str) -> Result<String, MemoryError> {
-    let one_line: String = text.chars().map(|c| if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c }).collect();
+    let one_line: String = text.chars().map(|c| if matches!(c, '\n' | '\r' | '\t' | '\u{85}' | '\u{2028}' | '\u{2029}') { ' ' } else { c }).collect();
     let text = plain(&one_line).trim().to_owned();
     if text.is_empty() {
         return Err(MemoryError::Empty);
@@ -1735,6 +1735,28 @@ Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answ
         let raw = std::fs::read_to_string(&file).unwrap();
         std::fs::write(&file, raw.replace("Shorter", "Short\\u200Ber")).unwrap();
         assert!(matches!(owner.list(&Scope::All), Err(MemoryError::Unsafe(_))));
+    }
+
+    /// S28 PR 4 L2/I3: the other invisible characters ("emoji smuggling" variation selectors, other Cf, fillers) never reach a memory
+    #[test]
+    fn other_invisible_characters_and_line_separators_never_reach_a_memory() {
+        let supp = |n: u32| char::from_u32(0xE0100 + n).unwrap();
+        // variation selectors: U+FE0F stays after an emoji (❤️, ™️, 1️⃣), every other one and the supplement go
+        let smuggled = format!("Be brief 👍{}{}{}{}{}", supp(0x41), supp(0x42), '\u{FE01}', supp(0x7), '\u{FE0E}');
+        assert_eq!(clean(&smuggled).unwrap(), "Be brief 👍");
+        for kept in ["❤\u{FE0F}", "™\u{FE0F}", "1\u{FE0F}\u{20E3}", "ตอบเป็นภาษาไทย"] {
+            assert_eq!(clean(kept).unwrap(), kept);
+        }
+        assert_eq!(clean("a\u{FE0F}b \u{FE0F}").unwrap(), "ab", "a presentation selector with no emoji before it is hidden text");
+        // other format characters (Cf) and look-alikes
+        assert_eq!(clean("so\u{AD}ft c\u{34F}gj \u{180E}x\u{2064}\u{206A}\u{FFF9}y\u{FFFA}\u{FFFB}z").unwrap(), "soft cgj xyz");
+        // a line or paragraph separator is a space, like a newline: a memory cannot start a "- " line or a "## " header
+        assert_eq!(clean("one\u{2028}- two\u{2029}## three\u{85}four").unwrap(), "one - two ## three four");
+        // fillers and the blank braille cell show nothing: a memory of them alone is empty
+        for blank in ["\u{115F}\u{1160}", "\u{3164}", "\u{FFA0}", "\u{2800}\u{2800}", " \u{2028}\u{3164}"] {
+            assert_eq!(clean(blank), Err(MemoryError::Empty), "{blank:?}");
+        }
+        assert_eq!(clean("a\u{2800}b\u{3164}c").unwrap(), "abc");
     }
 
     /// S26 PR 3: a file with only blanks is reported (so the screen says "empty"), never taken over one with text

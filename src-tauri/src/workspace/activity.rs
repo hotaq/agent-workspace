@@ -25,6 +25,11 @@ pub struct Activity {
     pub detail: Value,
 }
 
+/// A character outside the emoji blocks that still takes U+FE0F: ©, ®, ‼, ™, ℹ, arrows, 〰, 〽, ㊗, ㊙
+fn emoji_base(c: char) -> bool {
+    matches!(c, '\u{A9}' | '\u{AE}' | '\u{203C}' | '\u{2049}' | '\u{2122}' | '\u{2139}' | '\u{2194}'..='\u{21AA}' | '\u{3030}' | '\u{303D}' | '\u{3297}' | '\u{3299}')
+}
+
 /// An emoji or pictograph (what a zero-width joiner may join): the emoji blocks, and the symbols ❤ ♂ ♀ ⚕ that come in sequences
 fn emoji(c: char) -> bool {
     matches!(c, '\u{1F000}'..='\u{1FAFF}' | '\u{2600}'..='\u{27BF}' | '\u{2300}'..='\u{23FF}' | '\u{2B00}'..='\u{2BFF}')
@@ -67,14 +72,26 @@ pub fn plain(text: &str) -> String {
             '\n' | '\t' => out.push(c),
             // bidirectional overrides, embeddings, isolates and marks: they can make text read in another order
             '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}' => {}
-            // invisible format characters: zero-width space/joiners, word joiner and invisible operators, the byte-order mark and
-            // the tag block (U+E0000..E007F, "ASCII smuggling": text a reader cannot see but a model reads). The one that stays is
-            // a zero-width joiner between two emoji (👩‍❤️‍👨, 🏃‍♂️): an emoji on each side, a variation selector allowed before it
-            '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}' => {
-                if c == '\u{200D}' && out.chars().rev().find(|&p| p != '\u{FE0F}').is_some_and(emoji) && chars.peek().is_some_and(|&n| emoji(n)) {
+            // a zero-width joiner stays only between two emoji (👩‍❤️‍👨, 🏃‍♂️): an emoji on each side, a variation selector allowed before it
+            '\u{200D}' => {
+                if out.chars().rev().find(|&p| p != '\u{FE0F}').is_some_and(emoji) && chars.peek().is_some_and(|&n| emoji(n)) {
                     out.push(c);
                 }
             }
+            // a variation selector stays only as emoji presentation (U+FE0F) right after a character that has one (❤️, ™️, 1️⃣): the other
+            // fifteen, and the supplement U+E0100..E01EF, carry a hidden byte each ("emoji smuggling")
+            '\u{FE0F}' => {
+                if out.chars().next_back().is_some_and(|p| emoji(p) || emoji_base(p) || (matches!(p, '0'..='9' | '#' | '*') && chars.peek() == Some(&'\u{20E3}'))) {
+                    out.push(c);
+                }
+            }
+            // invisible format characters (Unicode Cf and look-alikes): zero-width space/joiners, word joiner and invisible operators, the
+            // byte-order mark, soft hyphen, combining grapheme joiner, Mongolian vowel separator, Hangul fillers, interlinear marks, the
+            // tag block (U+E0000..E007F, "ASCII smuggling": text a reader cannot see but a model reads) and the variation selectors above.
+            // The visible Cf signs (Arabic number signs, Kaithi number signs) stay
+            '\u{00AD}' | '\u{034F}' | '\u{070F}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}'..='\u{200C}' | '\u{2060}'..='\u{206F}'
+            | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0E}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}' => {}
             c if c.is_control() => {}
             c => out.push(c),
         }

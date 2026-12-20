@@ -1,0 +1,29 @@
+/* S28 round 3: the "save for all chats" question without the card. Mock only, tokens only.
+   Shared by A, B and C: the question is one step line (the .step.flat.mem-step look), not a box. */
+.ask-line .sum { flex-wrap: wrap; gap: 0 var(--s2); }
+.ask-line .verb { color: var(--ink); }
+.step.ask-line .meta { display: inline-flex; align-items: center; gap: var(--s2); padding-left: var(--s2); }
+/* 28 px drawn like the Undo chip, 32 px to click (same trick as .ask-card .act) */
+.ask-line .mini, .dock .mini { position: relative; }
+.ask-line .mini::after, .dock .mini::after { content: ""; position: absolute; inset: -2px 0; }
+.mini kbd { margin-left: var(--s1); font: var(--w-regular) 10.5px / 1 var(--font-ui); color: var(--ink-2); }
+/* B: a slim bar on top of the message box, out of the reply. A fill, no outline */
+.dock { max-width: var(--column); margin: 0 auto var(--s3); display: flex; align-items: center; gap: var(--s2) var(--s3); min-height: 40px; padding: var(--s1) var(--s1) var(--s1) var(--s3); border-radius: var(--r-control); background: var(--surface); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); color: var(--ink); animation: fade var(--t-move) var(--ease-out); }
+.dock > svg { flex: none; width: var(--icon); height: var(--icon); color: var(--ink-2); }
+.dock .words { flex: 1; min-width: 0; }
+.dock .words q { color: var(--ink-2); quotes: "“" "”"; }
+.dock .words small { display: block; margin-top: 2px; font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); }
+.dock .btns { flex: none; display: flex; gap: var(--s2); }
+
+/* the no-folder warning: a muted row under the words, inside the line, no box */
+.ask-line .warn { order: 4; flex-basis: 100%; margin: 0 0 var(--s1); padding-left: calc(var(--icon) + var(--s2)); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); white-space: normal; }
+
+/* narrow (drawer widths): words, then the warning, then the buttons on their own row */
+@media (max-width: 560px) {
+  .ask-line .sum { padding-top: var(--s1); padding-bottom: var(--s1); }
+  .ask-line .tgt.say { flex: 1 1 0; }
+  .ask-line .warn { order: 3; margin: var(--s1) 0 var(--s2); }
+  .step.ask-line .meta { flex-basis: 100%; order: 4; margin-left: 0; padding-left: calc(var(--icon) + var(--s2)); }
+  .dock { flex-wrap: wrap; }
+  .dock .btns { flex-basis: 100%; padding-left: calc(var(--icon) + var(--s3)); }
+}

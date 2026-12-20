@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>S28 round 3: save for all chats, without the card</title>
+<link rel="stylesheet" href="../../../../web/src/styles/tokens.css"><link rel="stylesheet" href="../../../../web/src/styles/app.css"><link rel="stylesheet" href="s28.css"><link rel="stylesheet" href="allchats.css">
+</head><body>
+<div id="root"></div>
+<script>
+// Sample data only. ?d=A|B|C &s=wait|focus|saved|cancel
+//   A: one step line where the save happened (time order), the "…" stays under it
+//   B: a slim bar on top of the message box; the reply keeps only text and steps
+//   C: the model does not wait; the reply ends, then the question is the turn's last line
+// The chat has no folder (the owner's case), so the warning shows. In a folder chat the warning line is gone.
+const q = new URLSearchParams(location.search);
+const D = q.get("d") || "A", S = q.get("s") || "wait";
+const narrow = innerWidth <= 560;
+const I = {
+  panel: '<svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="3" width="14" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7 3v12" stroke="currentColor" stroke-width="1.6"/></svg>',
+  pen: '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3.5 14.5l.8-3.2 7.9-7.9 2.4 2.4-7.9 7.9-3.2.8z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>',
+  search: '<svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="8" cy="8" r="4.8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M11.6 11.6L15 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  mem: '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4 2.5h7l3 3v10H4z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M6.5 8h5M6.5 10.8h5M6.5 13.4h3" stroke="currentColor" stroke-width="1.4"/></svg>',
+  memo: '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2h6l3 3v9h-9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M5.5 7.5h5M5.5 10h5" stroke="currentColor" stroke-width="1.2"/></svg>',
+};
+const ALL = "Keep answers short.";
+const WARN = "This chat has no folder, so every new chat will read it.";
+const ring = S === "focus" ? " mock-ring" : "";
+const btns = `<button class="mini${ring}">Cancel<kbd>Esc</kbd></button><button class="mini">Save</button>`;
+// the question as a step line (A, C)
+const ask = `<div class="step flat mem-step ask-line" role="group" aria-label="Save to memory for all chats?"><div class="sum">${I.memo}<span class="verb">Save to memory for all chats?</span><span class="tgt say" title="${ALL}">“${ALL}”</span><span class="meta">${btns}</span><span class="warn">${WARN}</span></div></div>`;
+// what the line becomes once answered (the lines PR #293 already has)
+const saved = `<div class="step flat mem-step"><div class="sum">${I.memo}<span class="verb">Saved to memory for all chats</span><span class="tgt say">“${ALL}”</span><span class="meta"><button class="mini">Undo</button></span></div></div>`;
+const cancelled = `<div class="step flat mem-step off"><div class="sum">${I.memo}<span class="verb">Not saved to memory</span><span class="tgt say">“${ALL}”</span><span class="meta"><span>Cancelled</span></span></div></div>`;
+const done = S === "saved" ? saved : S === "cancel" ? cancelled : "";
+const open = S === "wait" || S === "focus";
+const wait = `<p class="wait">…</p>`;
+
+let reply, dock = "";
+if (D === "A") {
+  reply = `<p>I’ll save that for every chat once you confirm.</p>` + (open ? `<div class="steps">${ask}</div>${wait}` : `<div class="steps">${done}</div><p>${S === "saved" ? "Saved. I’ll keep answers short from now on." : "Okay, I won’t save it."}</p>`);
+} else if (D === "B") {
+  reply = `<p>I’ll save that for every chat once you confirm.</p>` + (open ? wait : `<div class="steps">${done}</div><p>${S === "saved" ? "Saved. I’ll keep answers short from now on." : "Okay, I won’t save it."}</p>`);
+  if (open) dock = `<div class="dock" role="group" aria-label="Save to memory for all chats?">${I.mem}<div class="words">Save to memory for all chats? <q>${ALL}</q><small>${WARN}</small></div><div class="btns">${btns}</div></div>`;
+} else {
+  reply = `<p>I asked to save it for all chats. It’s saved only if you choose Save below.</p><div class="steps">${open ? ask : done}</div>`;
+}
+
+const nav = narrow ? "" : `<nav class="chats" aria-label="Chats"><div class="chats-top"><button class="icon">${I.panel}</button></div>
+<section><h3 class="group label">Today</h3><ul><li><button class="row" aria-current="true"><span class="title">Short answers</span></button></li><li><button class="row"><span class="title">Set up the demo app</span></button></li></ul></section>
+<div class="chats-bottom"><button class="row new-row"><span class="pen" aria-hidden="true">${I.pen}</span><span class="title">New chat</span><span class="keys">⌘N</span></button><button class="icon" aria-label="Memory">${I.mem}</button><button class="icon" aria-label="Search chats">${I.search}</button></div></nav>`;
+const footer = `<footer>${dock}<div class="box"><textarea rows="1" placeholder="Ask Claude" aria-label="Message"></textarea></div></footer>`;
+const chat = `<div class="col"><div class="you">Please save this to memory for all chats: keep answers short.</div><div class="codex">${reply}</div></div>`;
+document.getElementById("root").innerHTML = `<div class="shell" style="flex:1;min-height:0">${nav}
+<section class="pane mem"><header>${narrow ? `<button class="icon">${I.panel}</button>` : ""}<h1>Thoth</h1><span class="chat-name">Short answers</span><span class="status">Claude · Ready</span></header>
+<main>${chat}</main>${footer}</section></div>`;
+</script>
+</body></html>

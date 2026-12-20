@@ -41,9 +41,9 @@ for (const width of [420, 1200]) {
     expect(bounds.x).toBeGreaterThanOrEqual(0);
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
     await row.hover();
-    const edit = row.getByRole("button", { name: "Edit note" });
+    const edit = row.getByRole("button", { name: "Edit memory" });
     await edit.click();
-    const field = page.getByRole("textbox", { name: "Note" });
+    const field = page.getByRole("textbox", { name: "Memory" });
     await expect(field).toBeFocused();
     await expect(field).toHaveValue(long);
     await expect(field).toHaveCSS("overflow-y", "auto");
@@ -64,7 +64,7 @@ for (const width of [420, 1200]) {
     expect(await argsOf(page, "memory_edit")).toEqual({ folder: null, id: "sample", text: "Keep short notes" });
     await settle(page, "memory_edit", true, note("sample", "Keep short notes"));
     const updated = page.getByRole("listitem").filter({ hasText: "Keep short notes" });
-    const updatedEdit = updated.getByRole("button", { name: "Edit note" });
+    const updatedEdit = updated.getByRole("button", { name: "Edit memory" });
     await expect(updatedEdit).toBeFocused();
     await expect(updatedEdit).toHaveCSS("outline-width", "1px");
     await expect(updatedEdit).toHaveCSS("outline-offset", "-1px");
@@ -136,7 +136,7 @@ test("folder Memory opens on its own scope, uses the Rust preview and forgets Un
   await expect(page.getByText(label)).toBeVisible();
   await expect(page.getByText("Sample instruction. <b>Plain text.</b>", { exact: false })).toBeVisible();
   await expect(page.getByText("… (cut at 32 KiB)")).toBeVisible();
-  await page.getByRole("button", { name: "Delete note" }).click();
+  await page.getByRole("button", { name: "Delete memory" }).click();
   expect(await argsOf(page, "memory_delete")).toEqual({ folder: path, id: n.id });
   await settle(page, "memory_delete", true);
   const undo = page.getByRole("button", { name: "Undo" });
@@ -146,7 +146,7 @@ test("folder Memory opens on its own scope, uses the Rust preview and forgets Un
   expect(await argsOf(page, "memory_restore")).toEqual({ folder: path, text: n.text, at: 0 });
   await settle(page, "memory_restore", true, { ...n, id: "restored" });
   await expect(page.getByText(n.text, { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Delete note" }).click();
+  await page.getByRole("button", { name: "Delete memory" }).click();
   await settle(page, "memory_delete", true);
   await folder.focus();
   await page.keyboard.press("ArrowLeft");
@@ -165,8 +165,8 @@ test("failed memory writes leave the draft or note in place and show fixed error
   await page.getByRole("button", { name: "Memory", exact: true }).click();
   const saved = note("note", "Reply in Thai.");
   await settle(page, "memory_list", true, listing([saved]));
-  await page.getByRole("button", { name: "Add a note" }).click();
-  const field = page.getByRole("textbox", { name: "Note" });
+  await page.getByRole("button", { name: "Add a memory" }).click();
+  const field = page.getByRole("textbox", { name: "Memory" });
   await field.fill("sample refused draft");
   await field.press("Enter");
   await settle(page, "memory_add", false, { kind: "secret_detected", message: "do not echo this diagnostic" });
@@ -177,7 +177,7 @@ test("failed memory writes leave the draft or note in place and show fixed error
   await field.fill("Keep this new draft.");
   await field.press("Enter");
   await settle(page, "memory_add", false, { kind: "memory_unsafe", message: "/private/path" });
-  await expect(page.getByRole("alert")).toContainText("Couldn’t save the note");
+  await expect(page.getByRole("alert")).toContainText("Couldn’t save the memory");
   await expect(page.getByText("/private/path")).toHaveCount(0);
   await expect(field).toHaveValue("Keep this new draft.");
   await page.getByRole("button", { name: "Try again" }).click();
@@ -185,7 +185,7 @@ test("failed memory writes leave the draft or note in place and show fixed error
   await settle(page, "memory_add", false, { kind: "memory_store_full" });
   await expect(page.getByText(/all memory is full/)).toBeVisible();
   await field.press("Escape");
-  await page.getByRole("button", { name: "Delete note" }).click();
+  await page.getByRole("button", { name: "Delete memory" }).click();
   await settle(page, "memory_delete", false, { kind: "memory_unsafe" });
   await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
   await expect(page.getByText(saved.text, { exact: true })).toBeVisible();
@@ -197,14 +197,14 @@ test("a full scope still permits shortening, and restricted Codex files show a w
   const full = Array.from({ length: 16 }, (_, i) => note(`full-${i}`, "n".repeat(500)));
   await settle(page, "memory_list", true, listing([...full, note("last", "a".repeat(192))]));
   await expect(page.getByText(/8,192 of 8,192 bytes · full/)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Add a note" })).toBeDisabled();
-  await page.getByRole("button", { name: "Edit note" }).first().click();
-  const field = page.getByRole("textbox", { name: "Note" });
+  await expect(page.getByRole("button", { name: "Add a memory" })).toBeDisabled();
+  await page.getByRole("button", { name: "Edit memory" }).first().click();
+  const field = page.getByRole("textbox", { name: "Memory" });
   await field.fill("Shorter");
   await field.press("Enter");
   await settle(page, "memory_edit", true, note("full-0", "Shorter"));
   await expect(page.getByText("7,699 of 8,192 bytes")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Add a note" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Add a memory" })).toBeEnabled();
 
   const preview = page.getByText("What a new chat sees in a text-only chat");
   for (const [problem, label] of [["link", "symbolic link"], ["permissions", "permissions"], ["unreadable", "unreadable"]]) {

@@ -25,8 +25,13 @@ pub struct Activity {
     pub detail: Value,
 }
 
+/// An emoji or pictograph (what a zero-width joiner may join): the emoji blocks, and the symbols ❤ ♂ ♀ ⚕ that come in sequences
+fn emoji(c: char) -> bool {
+    matches!(c, '\u{1F000}'..='\u{1FAFF}' | '\u{2600}'..='\u{27BF}' | '\u{2300}'..='\u{23FF}' | '\u{2B00}'..='\u{2BFF}')
+}
+
 /// `text` without terminal escape sequences (CSI, OSC and other ESC sequences), control characters other than
-/// newline and tab, or bidirectional controls, cut at [`MAX_ACTIVITY_TEXT`]
+/// newline and tab, bidirectional controls or invisible format characters (zero-width, tag block), cut at [`MAX_ACTIVITY_TEXT`]
 pub fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len().min(MAX_ACTIVITY_TEXT));
     let mut chars = text.chars().peekable();
@@ -62,6 +67,14 @@ pub fn plain(text: &str) -> String {
             '\n' | '\t' => out.push(c),
             // bidirectional overrides, embeddings, isolates and marks: they can make text read in another order
             '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}' => {}
+            // invisible format characters: zero-width space/joiners, word joiner and invisible operators, the byte-order mark and
+            // the tag block (U+E0000..E007F, "ASCII smuggling": text a reader cannot see but a model reads). The one that stays is
+            // a zero-width joiner between two emoji (👩‍❤️‍👨, 🏃‍♂️): an emoji on each side, a variation selector allowed before it
+            '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}' => {
+                if c == '\u{200D}' && out.chars().rev().find(|&p| p != '\u{FE0F}').is_some_and(emoji) && chars.peek().is_some_and(|&n| emoji(n)) {
+                    out.push(c);
+                }
+            }
             c if c.is_control() => {}
             c => out.push(c),
         }

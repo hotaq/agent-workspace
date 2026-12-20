@@ -551,6 +551,9 @@ fn a_patch_passes_only_when_every_path_does() {
 fn escapes_and_control_characters_are_removed() {
     assert_eq!(plain("\u{1b}[31mred\u{1b}[0m ok\u{7}\r\n\u{1b}]8;;https://x\u{1b}\\link\u{1b}]8;;\u{7}\ttab\u{9b}2Jz"), "red ok\nlink\ttabz");
     assert_eq!(plain("a\u{202E}fdp.exe\u{202C}\u{2066}b\u{2069}\u{200F}c\u{61C}ไทย 👍🏽"), "afdp.exebcไทย 👍🏽", "bidirectional controls go");
+    // invisible format characters go (Security L1 #293); a zero-width joiner between two emoji stays
+    assert_eq!(plain("a\u{200B}b\u{200C}c\u{2060}d\u{FEFF}e\u{E0041}\u{E007F}f"), "abcdef");
+    assert_eq!(plain("👩\u{200D}❤\u{FE0F}\u{200D}👨 x\u{200D}y 👍\u{200D}"), "👩\u{200D}❤\u{FE0F}\u{200D}👨 xy 👍");
     // a long output keeps its end, from a line start (Tester #76)
     let out = format!("first\n{}\nlast line\n", "x".repeat(MAX_ACTIVITY_TEXT));
     let (tail, cut) = plain_tail(&out);

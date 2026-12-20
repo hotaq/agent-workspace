@@ -797,6 +797,8 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
 .step.mem-step .sum { gap: var(--s2); }
 .step.mem-step .meta { display: inline-flex; align-items: center; gap: var(--s1); }
 .step.mem-step .sum::after { display: none; }
+/* consecutive memory lines: their Undo buttons (28 px, the row's height) are 8 px apart, not touching */
+.step.mem-step + .step.mem-step { margin-top: var(--s2); }
 .step.mem-step.off .tgt { color: var(--ink-2); text-decoration: line-through; text-decoration-color: var(--ink-2); }
 .step.mem-step.err .verb { color: var(--err); }
 .step-body ul.mems { margin: 0; padding: 0; list-style: none; font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); color: var(--ink); }

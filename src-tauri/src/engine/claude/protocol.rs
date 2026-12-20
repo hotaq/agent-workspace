@@ -125,7 +125,9 @@ pub(crate) fn text_args_with(model: &str, session: &str, resume: bool, effort: O
     ]
     .into_iter()
     .chain(if memory {
-        ["--permission-mode", FOLDER_MODE, "--permission-prompts", "host", "--permission-prompt-tool", "stdio"].as_slice()
+        // the init gate of a chat with tools wants no slash command and no skill, so the CLI's are off here as in a folder chat (without this
+        // flag the first Claude chat with memory on never got past the gate: "Claude closed this chat")
+        ["--disable-slash-commands", "--permission-mode", FOLDER_MODE, "--permission-prompts", "host", "--permission-prompt-tool", "stdio"].as_slice()
     } else {
         ["--permission-prompts", "none"].as_slice()
     }.iter().copied())
@@ -1611,6 +1613,7 @@ mod tests {
         assert_eq!(value("--permission-prompts"), Some("host"));
         assert_eq!(value("--permission-prompt-tool"), Some("stdio"));
         assert_eq!(value("--tools"), Some(""));
+        assert!(args.iter().any(|a| a == "--disable-slash-commands"), "the pinned CLI lists 43 slash commands and 15 skills without it, which the init gate of a chat with tools refuses");
         assert_eq!(value("--mcp-config"), Some(r#"{"mcpServers":{}}"#));
         assert_eq!(value("--setting-sources"), Some(""));
         assert!(args.iter().any(|a| a == "--strict-mcp-config" || a == "--safe-mode"));
@@ -1619,6 +1622,7 @@ mod tests {
         let plain = text_args_with("claude-haiku-5-5", SESSION, false, None, false).unwrap();
         assert!(plain.windows(2).any(|w| w == ["--permission-prompts", "none"]));
         assert!(!plain.iter().any(|a| a == "--permission-prompt-tool"));
+        assert!(!plain.iter().any(|a| a == "--disable-slash-commands"));
     }
 
     #[test]

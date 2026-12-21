@@ -1,0 +1,35 @@
+/* No-outline directions for secondary buttons and the "from file or web" tag (owner, 2026-12-21: "no outlined buttons").
+   Built from tokens.css only. The white primary (.act) stays as it is. Sizes stay: .act 32 px, .mini and .undo 28 px drawn / 32 px target.
+   Touch: a 44 px target on coarse pointers, without changing the look. */
+@media (pointer: coarse) {
+  :is(.act, .mini, .mem .note .undo) { position: relative; }
+  :is(.act, .mini, .mem .note .undo)::after { content: ""; position: absolute; inset: -8px -2px; }
+}
+
+/* A: quiet filled. Secondary buttons get the fill of the selected "All chats" chip (--sel), one step lighter on hover (--soft).
+   The tag gets a soft fill, no box line. */
+.dA .act.quiet, .dA .mini, .dA .mem .note .undo { background: var(--sel); color: var(--ink); box-shadow: none; }
+.dA .act.quiet:hover, .dA .mini:hover, .dA .mem .note .undo:hover, .dA .is-hover { background: var(--soft); }
+.dA .act.quiet:disabled { background: var(--hover); color: var(--ink-2); box-shadow: none; }
+.dA .mtag { box-shadow: none; background: var(--sel); color: var(--ink-2); }
+
+/* B: text only. No fill and no line until you point at it (--hover-strong) or focus it (--sel, the app's main focus cue).
+   Text stays --ink so it still reads as a button next to grey meta text. The tag is coloured text (--accent, 4.9:1 on the page). */
+.dB .act.quiet, .dB .mini, .dB .mem .note .undo { background: transparent; color: var(--ink); box-shadow: none; }
+.dB .act.quiet:hover, .dB .mini:hover, .dB .mem .note .undo:hover, .dB .is-hover { background: var(--hover-strong); }
+.dB .act.quiet:disabled { color: var(--ink-2); box-shadow: none; }
+.dB .mtag { box-shadow: none; padding: 0; height: auto; color: var(--accent); }
+
+/* C: one weight per job. The single primary in a row stays white. Cancel and Undo are text only (B).
+   "Keep as mine" and "Add a memory" are the next step forward, so they get the quiet fill (A). The tag is plain meta text,
+   first in the source line and set apart by weight, not by a box. */
+.dC .act.quiet, .dC .mem .note .undo { background: transparent; color: var(--ink); box-shadow: none; }
+.dC .act.quiet:hover, .dC .mem .note .undo:hover, .dC .act.quiet.is-hover, .dC .undo.is-hover { background: var(--hover-strong); }
+.dC .act.quiet.add, .dC .mini { background: var(--sel); color: var(--ink); box-shadow: none; }
+.dC .act.quiet.add:hover, .dC .mini:hover, .dC .mini.is-hover, .dC .add.is-hover { background: var(--soft); }
+.dC .mtag { box-shadow: none; padding: 0; height: auto; color: var(--ink); font-weight: var(--w-medium, 500); }
+
+/* focus (all): the app's own cue, --sel fill plus its 1 px --focus line, stays visible on every direction */
+.is-focus { outline: 1px solid var(--focus) !important; outline-offset: -1px; }
+.dB .is-focus, .dC .act.quiet.is-focus, .dC .undo.is-focus { background: var(--sel); }
+.dA .is-focus, .dC .add.is-focus, .dC .mini.is-focus { background: var(--soft); }

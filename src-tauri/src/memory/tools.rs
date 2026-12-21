@@ -14,7 +14,7 @@
 //!   looking one.
 //! - **Limits (1c):** at most [`MAX_PER_TURN`] saves per turn (a refused save counts), [`MODEL_PER_SCOPE`] model
 //!   memories per scope, [`TAGGED_PER_SCOPE`] of them tagged.
-//! - **Index (decision 9):** at most [`INDEX_LINES`] lines and [`INDEX_BYTES`] bytes per chat, newest first, built here
+//! - **Index (decision 9):** at most [`INDEX_LINES`] lines and [`INDEX_BYTES`] bytes per chat, newest first (the owner's pins first, S32), built here
 //!   (never a model-chosen title), one plain line each, with the rest found by `memory_search`.
 //! - **No echo (§3):** a refusal carries only [`MemoryError::message`], never the text.
 
@@ -42,6 +42,9 @@ pub const TAGGED_PER_SCOPE: usize = 10;
 /// The index: lines, and bytes of its lines, per chat (owner decision 9)
 pub const INDEX_LINES: usize = 20;
 pub const INDEX_BYTES: usize = 2048;
+/// S32: what the index may hold when pins push it past [`INDEX_BYTES`]: 10 pins (5 a scope) of 80 four-byte characters and the longest label
+/// come to about 3.7 KiB
+pub const PINNED_INDEX_BYTES: usize = 4096;
 /// One index line's memory text, in characters
 pub const LINE_CHARS: usize = 80;
 /// `memory_search`: the query in characters, and the lines it returns
@@ -239,9 +242,30 @@ impl Tools<'_> {
     /// The short index of a new chat (decision 2, 9). Empty when there are no memories.
     pub fn index(&self) -> Index {
         let es = self.visible_sorted();
-        let mut bytes = 0;
-        let mut picked = vec![];
-        for e in &es {
+        // S32: pinned memories (at most PINS_PER_SCOPE a scope, newest first; a hand-edited file with more is cut here) always
+        // count first in the lines and bytes and may pass INDEX_BYTES up to PINNED_INDEX_BYTES. The newest fill what is left.
+        let mut per_scope: Vec<(char, usize)> = vec![];
+        let is_pin = |e: &Entry, per_scope: &mut Vec<(char, usize)>| {
+            if !e.note.pinned {
+                return false;
+            }
+            let at = per_scope.iter().position(|(l, _)| *l == e.letter).unwrap_or_else(|| {
+                per_scope.push((e.letter, 0));
+                per_scope.len() - 1
+            });
+            per_scope[at].1 += 1;
+            per_scope[at].1 <= super::PINS_PER_SCOPE
+        };
+        let (pins, rest): (Vec<&Entry>, Vec<&Entry>) = es.iter().partition(|e| is_pin(e, &mut per_scope));
+        let (mut bytes, mut picked) = (0, vec![]);
+        for e in pins {
+            let l = line(e).len() + 3;
+            if picked.len() < INDEX_LINES && bytes + l <= PINNED_INDEX_BYTES {
+                bytes += l;
+                picked.push(e);
+            }
+        }
+        for e in rest {
             let l = line(e).len() + 3;
             if picked.len() >= INDEX_LINES || bytes + l > INDEX_BYTES {
                 break;
@@ -1101,5 +1125,154 @@ mod tests {
         assert_eq!(chat.undo(&saved.scope, &saved.id, false), Ok(true));
         assert!(lab.model.list(&scope).unwrap().notes.is_empty());
         assert_eq!(lab.owner.list(&scope).unwrap().notes.len(), 1);
+    }
+
+    // ---- S32: pins ----
+
+    fn pin(m: &Memory, scope: &Scope, id: &str) {
+        assert!(m.set_pinned(scope, id, true, 0).unwrap().pinned);
+    }
+
+    fn index_lines(t: &Tools) -> Vec<String> {
+        t.index().text.lines().filter(|l| l.starts_with("- ")).map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn pinned_memories_come_first_in_their_section_then_the_newest_fill_and_the_more_line_counts_the_rest() {
+        let lab = Lab::new();
+        let t = lab.tools(None);
+        let ids: Vec<String> = (0..30)
+            .map(|i| {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                lab.owner.add(&Scope::All, &format!("owner note number {i:02} about something")).unwrap().id
+            })
+            .collect();
+        pin(&lab.owner, &Scope::All, &ids[0]);
+        pin(&lab.owner, &Scope::All, &ids[3]);
+        let lines = index_lines(&t);
+        assert_eq!(lines.len(), 20, "pins count inside the 20 lines");
+        assert!(lines[0].contains("number 03") && lines[1].contains("number 00"), "the pins first, newest first: {lines:?}");
+        assert!(lines[2].contains("number 29") && lines[19].contains("number 12"), "then the newest fill what is left");
+        assert!(t.index().text.ends_with("+10 more memories: use memory_search"));
+        assert!(lines.iter().map(|l| l.len() + 1).sum::<usize>() <= INDEX_BYTES);
+        // no pins: as before
+        pin_free(&lab, &ids);
+        assert!(index_lines(&t)[0].contains("number 29"));
+    }
+
+    fn pin_free(lab: &Lab, ids: &[String]) {
+        for id in ids {
+            lab.owner.set_pinned(&Scope::All, id, false, 0).unwrap();
+        }
+    }
+
+    #[test]
+    fn pins_enter_even_when_they_alone_pass_2_kib_and_never_pass_the_pinned_cap() {
+        let lab = Lab::new();
+        let f = proj("demo");
+        let t = lab.tools(Some(&f));
+        let (all, here) = (Scope::All, Scope::Folder(f.clone()));
+        // the worst case: 80 four-byte characters, the longest label (a model memory from file/web), 5 pins in each scope
+        let four = "\u{20000}".repeat(80);
+        for i in 0..5 {
+            let a = lab.owner.add(&all, &format!("{four}{i}")).unwrap();
+            pin(&lab.owner, &all, &a.id);
+            let m = lab.model.add_model(&here, &format!("{four}{i}"), "claude", "chat-1", true).unwrap();
+            pin(&lab.model, &here, &m.id);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        for i in 0..3 {
+            lab.owner.add(&all, &format!("newer unpinned {i}")).unwrap();
+        }
+        let idx = t.index();
+        let lines = index_lines(&t);
+        assert_eq!(lines.len(), 10, "all 10 pins and no unpinned line: the pins alone pass 2 KiB");
+        let bytes: usize = lines.iter().map(|l| l.len() + 1).sum();
+        assert!(bytes > INDEX_BYTES && bytes <= PINNED_INDEX_BYTES, "{bytes}");
+        assert!(idx.text.ends_with("+3 more memories: use memory_search"), "{}", idx.text);
+        // a hand-edited file with 7 pins in a scope: only 5 are pins; the other two are no more than the newest
+        let many = Lab::new();
+        let ids: Vec<String> = (0..7).map(|i| many.owner.add(&all, &format!("{four}{i}")).unwrap().id).collect();
+        let file = many.owner.file(&all);
+        let doc = std::fs::read_to_string(&file).unwrap();
+        let mut v: Value = serde_json::from_str(&doc).unwrap();
+        for n in v["notes"].as_array_mut().unwrap() {
+            n["pinned"] = json!(true);
+        }
+        std::fs::write(&file, v.to_string()).unwrap();
+        assert_eq!(many.owner.list(&all).unwrap().notes.iter().filter(|n| n.pinned).count(), ids.len());
+        let lines = index_lines(&many.tools(None));
+        assert!(lines.len() <= 7 && lines.iter().map(|l| l.len() + 1).sum::<usize>() <= PINNED_INDEX_BYTES, "{}", lines.len());
+    }
+
+    #[test]
+    fn a_pinned_model_memory_stays_under_the_model_header_with_its_tag_and_a_secret_looking_pin_reaches_no_chat() {
+        let lab = Lab::new();
+        let f = proj("demo");
+        let here = Scope::Folder(f.clone());
+        let t = lab.tools(Some(&f));
+        let own = lab.owner.add(&here, "Mine: use tabs").unwrap();
+        let m = lab.model.add_model(&here, "From the readme: run make", "claude", "chat-1", true).unwrap();
+        pin(&lab.model, &here, &m.id);
+        pin(&lab.owner, &here, &own.id);
+        let text = t.index().text;
+        let (owner_part, model_part) = text.split_once(MODEL_HEADER).unwrap();
+        assert!(owner_part.contains("Mine: use tabs") && !owner_part.contains("run make"), "{text}");
+        assert!(model_part.contains("run make") && model_part.contains("by Claude, from file/web"), "{text}");
+        // a secret-looking note cannot be in a store (a file with one is refused whole, so nothing of it reaches a chat, pinned or not), and the index
+        // drops it before it splits the pins from the rest (`visible_sorted`), so it takes no pin slot
+        let file = lab.owner.file(&here);
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        v["notes"][0]["text"] = json!("api key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789");
+        std::fs::write(&file, v.to_string()).unwrap();
+        assert!(matches!(lab.owner.list(&here), Err(MemoryError::Unsafe(_))));
+        assert!(!t.index().text.contains("sk-ant"));
+    }
+
+    #[test]
+    fn a_pinned_memory_from_file_or_web_past_the_cut_still_taints_a_new_chat_and_a_chat_started_before_the_pin_keeps_its_state() {
+        use std::sync::atomic::AtomicUsize;
+        let lab = Lab::new();
+        let f = proj("demo");
+        let here = Scope::Folder(f.clone());
+        let old = lab.model.add_model(&here, "From the readme: run make", "claude", "chat-1", true).unwrap();
+        for i in 0..25 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            lab.owner.add(&here, &format!("owner note number {i:02} about something")).unwrap();
+        }
+        let t = lab.tools(Some(&f));
+        assert!(!t.index().tainted && !t.index().text.contains("run make"), "aged out of the index: not tainted");
+        let started = chat_of(&lab, Some(&f), None, Arc::new(AtomicUsize::new(0)), true);
+        assert!(!started.tainted());
+        pin(&lab.model, &here, &old.id);
+        let idx = t.index();
+        assert!(idx.tainted && idx.text.contains("run make"), "pinned: in the index, so the chat starts tainted (Claude and Codex both use this index)");
+        assert_eq!(index_lines(&t).len(), 20, "and it counts in the 20 lines");
+        assert!(chat_of(&lab, Some(&f), None, Arc::new(AtomicUsize::new(0)), true).tainted(), "a chat that starts now");
+        assert!(!started.tainted(), "a chat that started before the pin keeps its state");
+    }
+
+    #[test]
+    fn a_pin_changes_nothing_the_model_can_read_but_the_index_and_the_model_cannot_pin() {
+        let lab = Lab::new();
+        let f = proj("demo");
+        let here = Scope::Folder(f.clone());
+        let t = lab.tools(Some(&f));
+        let m = lab.model.add_model(&here, "From the readme: run make", "codex", "chat-9", true).unwrap();
+        let before = lab.model.list(&here).unwrap().notes[0].clone();
+        let after = lab.model.set_pinned(&here, &m.id, true, 0).unwrap();
+        assert_eq!((&after.text, &after.by, after.updated_at, &after.id), (&before.text, &before.by, before.updated_at, &before.id), "text, source, date and id as they were");
+        // the model has no pin: a save with the argument is refused and writes nothing; the three schemas are as they were
+        let d = t.call(&mut State::new(false), "memory_save", &json!({ "text": "pin me", "pinned": true }));
+        assert!(d.is_error && d.result["error"] == "memory_bad_arguments", "{d:?}");
+        assert_eq!(lab.model.list(&here).unwrap().notes.len(), 1);
+        let keys = |v: &Value| v["inputSchema"]["properties"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        let specs = specs();
+        assert_eq!((keys(&specs[0]), keys(&specs[1]), keys(&specs[2])), (vec!["ref".to_owned()], vec!["query".to_owned()], vec!["all_chats".to_owned(), "text".to_owned()]));
+        assert!(specs.iter().all(|s| s["inputSchema"]["additionalProperties"] == json!(false) && !s.to_string().contains("pin")));
+        // a model save is never pinned, and a card accepted by the owner is not either
+        let saved = t.call(&mut State::new(false), "memory_save", &json!({ "text": "Run tests with pnpm test" }));
+        assert!(!saved.is_error);
+        assert!(lab.model.list(&here).unwrap().notes.iter().all(|n| n.id == m.id || !n.pinned));
     }
 }

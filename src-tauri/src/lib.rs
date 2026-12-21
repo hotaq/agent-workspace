@@ -87,6 +87,7 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             memory::memory_model_delete,
             memory::memory_model_edit,
             memory::memory_keep_as_mine,
+            memory::memory_set_pinned,
             memory::memory_undo,
             chat::memory_suggestion_save,
             chat::memory_suggestion_dismiss,

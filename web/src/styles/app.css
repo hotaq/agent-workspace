@@ -362,6 +362,15 @@ button.folder:hover, button.folder[aria-expanded="true"] { background: var(--hov
    fades in (--t-fast); the chevron turns both ways (--t-fast); closing is instant (details can't animate its close) */
 .steps { display: flex; flex-direction: column; margin: 0 0 var(--s3); }
 .md + .steps { margin-top: var(--s3); } /* S29: steps that follow a text keep the gap below it that they keep above the next one */
+/* S29 (A2): under a reply, one quiet 28 px line folds its steps and interim texts; no frame, the chevron after the words, closed to start */
+.fold { margin: var(--s1) 0 0; }
+.fold > summary { list-style: none; display: flex; align-items: center; gap: var(--s1); width: fit-content; max-width: 100%; min-height: var(--control-small); margin: 0 calc(-1 * var(--s2)); padding: 0 var(--s2); border-radius: var(--r-s); color: var(--ink-2); font: var(--w-regular) var(--text-meta) / var(--lh-1) var(--font-ui); cursor: pointer; transition: background-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary:hover { background: var(--hover); color: var(--ink); }
+.fold-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fold[open] > summary .chev { transform: rotate(180deg); }
+.fold-body { padding-top: var(--s1); }
+.fold-body > .md { margin: 0 0 var(--s3); color: var(--ink-2); font-style: italic; } /* an interim text: quieter than the reply */
 .step > summary, .step .sum { list-style: none; display: flex; align-items: center; gap: var(--s2); min-height: var(--control-small); margin: 0 calc(-1 * var(--s2)); padding: 0 var(--s2); border-radius: var(--r-s); color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); }
 .step > summary { cursor: pointer; transition: background-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
 .step > summary::-webkit-details-marker { display: none; }

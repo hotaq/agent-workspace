@@ -10,7 +10,8 @@ import { Mark } from "../ui/Brand.tsx";
 import { EngineIcon, ErrGlyph } from "../ui/icons.tsx";
 import { ReplyActions } from "../ui/Copy.tsx";
 import { Markdown, plainText } from "../ui/markdown.tsx";
-import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Granted, type LogHow, type LogLine, type MemRow, type Row, type TurnEnd, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, grantedHow, logLine, refusedText } from "../features/folder/folder.ts";
+import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Granted, type LogHow, type LogLine, type MemRow, type Row, type TurnEnd, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, grantedHow, logLine, refusedText, stepView, type Step } from "../features/folder/folder.ts";
+import { Fold } from "../features/folder/Fold.tsx";
 import { Steps } from "../features/folder/Steps.tsx";
 import { AskCard } from "../features/folder/AskCard.tsx";
 import { ModelPicker } from "../features/model-picker/ModelPicker.tsx";
@@ -39,6 +40,8 @@ export type Turn = {
   /** The error's action was used (it shows once) */
   used?: boolean;
   sentAt: number;
+  /** S29: when it ended (done, stopped or failed), for the fold line's time */
+  doneAt?: number;
   /** Codex was started again just before this turn (S8: it still remembers the chat) */
   restarted?: boolean;
   /** S10, a folder chat: its steps and the lines its cards left, in order */
@@ -393,7 +396,14 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     for (const x of parts) backToBox(x.text, x.turn, QUEUE_SEQ + ++backSeq.current); // each under the turn it came from
   };
   const updateTurn = (id: number, change: (t: Turn) => Turn | null) =>
-    setTurns((ts) => ts.flatMap((t) => (t.id !== id ? [t] : (change(t) ?? []))));
+    setTurns((ts) =>
+      ts.flatMap((t) => {
+        if (t.id !== id) return [t];
+        const n = change(t);
+        // S29: the time a turn ended, for the fold line ("5 steps · 12s")
+        return n === null ? [] : [n.state !== t.state && (n.state === "done" || n.state === "stopped" || n.state === "error") ? { ...n, doneAt: n.doneAt ?? Date.now() } : n];
+      }),
+    );
 
   const inFlight = (id: number) => [...steers.current.values()].some((s) => s.id === id);
   /** Puts ended turns' steers and queues back in the box. A turn waits while one of its steers is in flight; the
@@ -747,10 +757,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     if (sugsDone.current.has(p.suggestionId) || sugsRef.current.some((x) => x.suggestionId === p.suggestionId)) return;
     // the chat was let go in Codex, or it is from a turn before that: Rust dropped it already (Tester #94, 5; FLOW 6)
     if (releasedRef.current || p.turn <= staleUpTo.current) return;
-    // S29: the model's All-chats line stays where the model asked: after the answer parts so far, and the part being streamed ends there
-    const run = p.model ? turnsRef.current.find((t) => t.id === currentRef.current) : undefined;
-    if (run) updateTurn(run.id, (t) => ({ ...t, segs: endPart(t.segs) }));
-    setSugs((xs) => [...xs, run ? { ...p, at: answerParts(run.segs).length } : p]);
+    setSugs((xs) => [...xs, p]);
   };
   /** S11: a card ended: it leaves its line; focus goes to the next card's Dismiss, or the box, if it was in the card */
   const endSuggestion = (p: Suggestion, how: SuggestionEnd, kept?: Kept) => {
@@ -764,7 +771,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     const at = document.activeElement;
     if (at instanceof HTMLElement && at.closest(".ask-card") !== null) refocus.current = true;
     setSugs((xs) => xs.filter((x) => x.suggestionId !== p.suggestionId));
-    setSugLines((ls) => [...ls, { id: p.suggestionId, turn: p.turn, how, at: p.at, ...(p.model ? { model: true, text: kept?.text ?? p.text, memId: kept?.id } : {}) }]);
+    setSugLines((ls) => [...ls, { id: p.suggestionId, turn: p.turn, how, ...(p.model ? { model: true, text: kept?.text ?? p.text, memId: kept?.id } : {}) }]);
   };
   /** S28: Undo of a saved line (a tool call's or an All-chats card's): Thoth takes the memory out of its own store; nothing goes to the model (Security I61).
    *  `gone`: removed (or it was already gone). `edited`: you changed it since it was saved, so the line asks first. */
@@ -790,7 +797,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     if (waiting.length === 0) return;
     for (const x of waiting) sugsDone.current.add(x.suggestionId);
     setSugs([]);
-    setSugLines((ls) => [...ls, ...waiting.map((x) => ({ id: x.suggestionId, turn: x.turn, how, at: x.at }))]);
+    setSugLines((ls) => [...ls, ...waiting.map((x) => ({ id: x.suggestionId, turn: x.turn, how }))]);
   };
   // S11: let go in Codex (hidden and idle): its cards closed there, so they close here too and never come back
   useEffect(() => {
@@ -1086,7 +1093,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   }, [phase, opening]);
 
   // The waiting line and the starting line count seconds
-  const counting = phase === "starting" || stopAt !== null || turns.some((t) => t.state === "waiting");
+  const counting = phase === "starting" || stopAt !== null || turns.some((t) => t.state === "waiting" || (t.state === "stream" && (t.rows?.length ?? 0) > 0));
   useEffect(() => {
     if (!counting) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -1596,7 +1603,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             {shown.map((t, i) => (
               <Fragment key={t.id}>
               {i > 0 && engineOf(t) !== engineOf(shown[i - 1]!) && <EngineDivider engine={engineOf(t)} load={loadHandoff} />}
-              <TurnView claude={engineOf(t) === "claude"} turn={t} latest={i === shown.length - 1} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} folder={folderName} folderPath={folder} focusCard={focusCard} onAnswer={onAnswer}
+              <TurnView claude={engineOf(t) === "claude"} turn={t} latest={i === shown.length - 1} now={t.state === "waiting" || (t.state === "stream" && (t.rows?.length ?? 0) > 0) ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} folder={folderName} folderPath={folder} focusCard={focusCard} onAnswer={onAnswer}
                 sug={top !== undefined && t.rustTurn === top.turn ? top : undefined} sugMore={top !== undefined && t.rustTurn === top.turn ? sugs.length - 1 : 0}
                 sugFocus={top !== undefined && t.rustTurn === top.turn && focusCard && follow}
                 sugLines={t.rustTurn === undefined ? NONE : linesOf.get(t.rustTurn) ?? NONE} onSaveSuggestion={onSaveSuggestion} onEndSuggestion={onEndSuggestion} onUndoMemory={onUndoMemory} onOpenMemory={onMemory ? onOpenMemory : undefined} noFolder={folder === null} />
@@ -1696,7 +1703,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
 
 /** S11: the line an answered suggestion left under its turn's answer */
 /** S28: a model card's line carries what Thoth kept (`text`, the memory's id) so it can offer Undo */
-type SugLine = { id: string; turn: number; how: SuggestionEnd; at?: number; model?: boolean; text?: string; memId?: string; gone?: boolean };
+type SugLine = { id: string; turn: number; how: SuggestionEnd; model?: boolean; text?: string; memId?: string; gone?: boolean };
 /** The mem row of a model card's line: `saved` (Undo) or `cancelled`; an expired card has no mem row */
 const sugRow = (l: SugLine): MemRow | null =>
   l.how === "gone" ? null : { row: "mem", id: `sug-${l.id}`, how: l.how === "saved" ? "saved" : "cancelled", text: l.text, memId: l.memId, scope: "all", gone: l.gone };
@@ -1710,48 +1717,51 @@ const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, 
   const text = answerText(t.segs); // the reply actions copy Codex's text only, not your steers
   const actions = (t.state === "done" || t.state === "stopped") && text !== "";
   const card = t.cards?.[0];
-  // S29: steps and memory lines stand where they happened, between the answer parts: `at` is how many parts came before one. Rows are
-  // worked out once per change of `t.rows`, so a streamed piece does not draw the steps again.
-  const rowRuns = useMemo(() => {
+  // S29 (A2): the reply is the last answer part. Its steps and the answer parts before it fold into one line under the reply (`at`: how many
+  // parts came before a step); the memory lines, a card, an error and a blocked step never fold. Worked out once per change of `t.rows`.
+  const { runs, keep, steps } = useMemo(() => {
     const runs: { at: number; rows: Row[] }[] = [];
+    const keep: Row[] = [];
+    let steps = 0;
     for (const r of t.rows ?? []) {
+      if (r.row !== "step" || r.kind === "blocked") {
+        keep.push(r);
+        continue;
+      }
+      steps++;
       const last = runs.at(-1);
       if (last && last.at === (r.at ?? 0)) last.rows.push(r);
       else runs.push({ at: r.at ?? 0, rows: [r] });
     }
-    return runs;
+    return { runs, keep, steps };
   }, [t.rows]);
-  const marks: { at: number; el: React.ReactNode }[] = rowRuns.map((g, i) => ({ at: g.at, el: <Steps key={`r${i}`} rows={g.rows} folder={folderPath} onUndo={onUndoMemory} onOpenMemory={onOpenMemory} /> }));
+  const folded = steps > 0;
+  const running = streaming || t.state === "waiting";
+  const parts = answerParts(t.segs).length;
   const lineOf = (l: SugLine) => {
     const row = l.model ? sugRow(l) : null;
     return row ? <MemoryLine key={l.id} row={row} scopeName={T.memo.allChats} onUndo={onUndoMemory} onOpenMemory={onOpenMemory} /> : <p key={l.id} className="after" role="status">{T.memo[l.how]}</p>;
   };
-  // the model's All-chats lines stand where it asked; the lines of Codex's note cards come after the reply
-  for (const l of sugLines) if (l.model && l.at !== undefined) marks.push({ at: l.at, el: lineOf(l) });
   const askLine = sug?.model ? <AllChatsLine key={sug.suggestionId} s={sug} noFolder={noFolder} more={sugMore} focus={sugFocus} onSave={() => onSaveSuggestion!(sug)} onEnd={(how, kept) => onEndSuggestion?.(sug, how, kept)} /> : null;
-  if (askLine && sug!.at !== undefined) marks.push({ at: sug!.at, el: askLine });
-  marks.sort((a, b) => a.at - b.at);
-  let next = 0;
-  /** The marks that stand before answer part `k` (all of them with `Infinity`) */
-  const before = (k: number) => {
-    const out: React.ReactNode[] = [];
-    while (next < marks.length && marks[next]!.at <= k) out.push(marks[next++]!.el);
-    return out;
-  };
+  const keepEl = keep.length > 0 && <Steps rows={keep} folder={folderPath} onUndo={onUndoMemory} onOpenMemory={onOpenMemory} />;
   const cardEl = card && <AskCard key={card.nonce} view={cardView(card, folder, folderPath)} more={t.cards!.length - 1} focus={focusCard} onAnswer={(how) => onAnswer?.(t.id, card, how)} />;
   let lead: React.ReactNode = null;
   let body: React.ReactNode;
+  let interim: { text: string; from: number }[] = [];
   // S25: a divider at the end of a finished turn belongs after the whole turn, after its reply actions, where the pending line is
   let tail: ReturnType<typeof groups> = [];
   // S10: while a card waits, the card is what waits (the status says Needs you): no waiting line under it
-  if (t.state === "waiting" && t.segs.length === 0) { lead = [...before(Infinity), cardEl]; body = card ? null : <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>; }
-  else if (t.state === "unsaved" && t.segs.length === 0) { lead = before(Infinity); body = <p className="after">{NOT_SAVED}</p>; }
+  if (t.state === "waiting" && t.segs.length === 0) { lead = [keepEl, cardEl]; body = card ? null : <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>; }
+  else if (t.state === "unsaved" && t.segs.length === 0) { lead = keepEl; body = <p className="after">{NOT_SAVED}</p>; }
   else {
-    const all = groups(t.segs, marks.map((m) => m.at));
+    // folded: each answer part is a block of its own, and only the last one shows here
+    const all = groups(t.segs, folded ? Array.from({ length: Math.max(parts - 1, 0) }, (_, i) => i + 1) : []);
     let end = all.length;
     if (t.state === "done" || t.state === "stopped") while (end > 0 && all[end - 1]!.kind === "compact") end--;
-    const blocks = all.slice(0, end);
     tail = all.slice(end);
+    const cut = (b: (typeof all)[number]) => b.kind === "answer" && folded && b.from < parts - 1;
+    interim = all.slice(0, end).flatMap((b) => (b.kind === "answer" && cut(b) ? [b] : []));
+    const blocks = all.slice(0, end).filter((b) => !cut(b));
     const last = blocks.at(-1);
     body = (
       <>
@@ -1764,13 +1774,10 @@ const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, 
               <p className="you"><span className="sr">{T.youSteered}</span>{b.text}</p>
             </div>
           ) : (
-            <Fragment key={`a${i}`}>
-              {before(b.from)}
-              <Markdown text={b.text} streaming={streaming && b === last} onOpen={onOpen} />
-            </Fragment>
+            <Markdown key={`a${i}`} text={b.text} streaming={streaming && b === last} onOpen={onOpen} />
           ),
         )}
-        {before(Infinity)}
+        {keepEl}
         {cardEl}
         {streaming && last?.kind !== "answer" && <Markdown text="" streaming onOpen={onOpen} />}
         {t.state === "waiting" && !card && <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>}
@@ -1780,6 +1787,26 @@ const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, 
       </>
     );
   }
+  // the fold: while it works "Working… · Running npm test · 9s", after "5 steps · 12s"; open, everything in the order it happened
+  const doing = running ? (t.rows ?? []).findLast((r): r is Step => r.row === "step" && r.state === "running") : undefined;
+  const view = doing && stepView(doing, folderPath);
+  const foldEl = folded && (
+    <Fold busy={running} label={running ? T.fold.working(view ? `${view.verb} ${view.target}` : "", now - t.sentAt) : T.fold.done(steps, t.doneAt === undefined ? null : t.doneAt - t.sentAt)}>
+      {() => {
+        const out: React.ReactNode[] = [];
+        let r = 0;
+        const flush = (to: number) => {
+          while (r < runs.length && runs[r]!.at <= to) out.push(<Steps key={`r${r}`} rows={runs[r++]!.rows} folder={folderPath} />);
+        };
+        for (const b of interim) {
+          flush(b.from);
+          out.push(<Markdown key={`i${b.from}`} text={b.text} streaming={false} onOpen={onOpen} />);
+        }
+        flush(Infinity);
+        return out;
+      }}
+    </Fold>
+  );
   return (
     <>
       {t.restarted && <p className="after note" role="status">{RESTARTED}</p>}
@@ -1788,15 +1815,16 @@ const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, 
       <div className={latest ? "reply latest" : "reply"}>
         <div className="codex">
           <span className="sr">{claude ? T.engine.claude : T.engine.codex}: </span>
-          {/* S29: the steps, the card and the memory lines stand where they happened among the answer parts (S10 mock A put the steps first) */}
+          {/* S29 (A2): the reply, then what must stay in view (memory lines, a card, an error, a blocked step), then the fold line */}
           {lead}
           {body}
-          {/* S11: after the reply, the lines of answered suggestions, then the one that waits (one at a time in the chat); the model's All-chats ones stand in the reply (S29) */}
-          {sugLines.map((l) => (l.model && l.at !== undefined ? null : lineOf(l)))}
-          {askLine && sug!.at === undefined && askLine}
+          {/* S11: after the reply, the lines of answered suggestions, then the one that waits (one at a time in the chat) */}
+          {sugLines.map(lineOf)}
+          {askLine}
           {sug && !sug.model && (
             <SuggestCard key={sug.suggestionId} s={sug} engine={claude ? "claude" : "codex"} more={sugMore} focus={sugFocus} onSave={(text) => onSaveSuggestion!(sug, text)} onEnd={(how) => onEndSuggestion?.(sug, how)} />
           )}
+          {foldEl}
         </div>
         {actions && <ReplyActions text={() => shownText(t.segs)} markdown={text} />}
       </div>

@@ -3177,7 +3177,7 @@ impl Fixture {
     }
 
     fn grant(&self, id: &str) {
-        self.access.lock().unwrap().rules.push(Rule { subject: "agent:Default".into(), kind: Kind::Note, target: id.into(), mode: Mode::Read, level: Level::Relevant });
+        self.access.lock().unwrap().rules.push(Rule { subject: "agent:default".into(), kind: Kind::Note, target: id.into(), mode: Mode::Read, level: Level::Relevant });
     }
 }
 
@@ -3242,6 +3242,53 @@ fn a_chat_gets_the_notes_its_bot_may_see_before_the_turn_and_again_only_when_one
     let other = t.new_chat();
     say(&t, &other, "pasta");
     assert_eq!(fake.injects().len(), 3);
+}
+
+/// The owner's way in: the Notes API (`access_set` as the Notes page calls it), with the real `Notes` as the chats' source
+fn api_notes() -> (Arc<crate::notes::Notes>, Arc<Fixture>) {
+    use crate::notes::{SetKind, Setting};
+    let fx = Fixture::new(); // only its folder: removed when the test ends
+    let notes = Arc::new(crate::notes::Notes::at(&fx.dir));
+    let n = notes.create("work", "Pasta", &[], "how to cook pasta well").unwrap();
+    notes.share(&n.id, true).unwrap();
+    notes.access_set("default", SetKind::Folder, "work", Setting::Always).unwrap();
+    (notes, fx)
+}
+
+#[test]
+fn a_note_the_owner_gave_on_the_notes_page_reaches_a_codex_chat() {
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let (notes, _dir) = api_notes();
+    let (program, source) = (fake.program(), notes.source().unwrap());
+    let t = TestApp::build(move |data| crate::app_with(mock_builder(), Chats::new(&program, data.join("chats")).with_notes(source)));
+    let chat = t.new_chat();
+    say(&t, &chat, "tell me about pasta");
+    let injects = fake.injects();
+    assert_eq!(injects.len(), 1, "{injects:?}");
+    assert!(injects[0][0]["content"][0]["text"].as_str().unwrap().contains("how to cook pasta well"));
+}
+
+#[test]
+fn a_note_the_owner_gave_on_the_notes_page_reaches_a_claude_chat() {
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let (notes, _dir) = api_notes();
+    let (program, source) = (fake.program(), notes.source().unwrap());
+    let t = TestApp::build(move |data| crate::app_with(mock_builder(), Chats::new(&program, data.join("chats")).with_notes(source)));
+    let chats = t.app.state::<Arc<Chats>>();
+    let block = chats.note_source("c0", EngineId::Claude, "pasta").expect("a source")().expect("a block");
+    assert!(block.text.contains("how to cook pasta well"), "{}", block.text);
+}
+
+#[test]
+fn a_rule_written_for_agent_capital_default_is_still_read() {
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let fx = Fixture::new();
+    let n = fx.vault.create("", "Pasta", &[], "pasta").unwrap();
+    fx.access.lock().unwrap().rules.push(Rule { subject: "agent:Default".into(), kind: Kind::Note, target: n.id.clone(), mode: Mode::Read, level: Level::Relevant });
+    let t = notes_app(&fake, &fx);
+    let chat = t.new_chat();
+    say(&t, &chat, "pasta");
+    assert_eq!(fake.injects().len(), 1);
 }
 
 #[test]

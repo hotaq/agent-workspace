@@ -26,7 +26,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 /// The bots of this build: one, until agents (L5)
-const BOTS: [(&str, &str); 1] = [("default", "Default")];
+const BOTS: [(&str, &str); 1] = [(crate::vault::access::DEFAULT_AGENT, "Default")];
 const MAX_RULES: usize = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

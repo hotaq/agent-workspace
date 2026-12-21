@@ -9,7 +9,7 @@ use crate::vault::access::{Access, Bot};
 use crate::vault::Vault;
 
 /// The agent the chats belong to. L5 adds agents; until then every chat is this one.
-pub(super) const AGENT: &str = "Default";
+pub(super) const AGENT: &str = crate::vault::access::DEFAULT_AGENT;
 
 /// Where a chat finds the vault and the rules. `Notes` (L3) implements it, so the app has one vault.
 pub trait NoteSource: Send + Sync {

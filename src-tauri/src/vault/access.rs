@@ -95,6 +95,10 @@ pub struct NoteRef<'a> {
     pub folder: &'a str,
 }
 
+/// The id of the one agent there is, in a rule's subject (`agent:default`). The Notes screen writes it and the chats ask
+/// with it: one constant, so they cannot drift apart.
+pub const DEFAULT_AGENT: &str = "default";
+
 impl Default for Access {
     /// Nothing is visible to any bot
     fn default() -> Self {
@@ -129,11 +133,13 @@ impl Access {
     /// level wins when several rules reach the note.
     pub fn rule_level(&self, agent: &str, note: &NoteRef) -> Option<Level> {
         let subject = format!("agent:{agent}");
+        // Rules written before the id was shared name the default agent `Default`: still read, never rewritten
+        let legacy = (agent == DEFAULT_AGENT).then_some("agent:Default");
         let shared = self.shared.contains(note.id);
         self.rules
             .iter()
             .filter(|r| {
-                r.subject == subject
+                (r.subject == subject || legacy.is_some_and(|l| r.subject == l))
                     && r.mode == Mode::Read
                     && match r.kind {
                         Kind::Note => r.target == note.id,

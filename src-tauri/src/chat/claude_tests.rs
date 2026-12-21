@@ -1693,6 +1693,30 @@ fn s32_a_claude_chat_that_has_not_started_is_told_a_note_changed_since_and_one_t
     t.chats.close();
 }
 
+/// Security M1 on #301: a clean chat that has not started, told an index that now holds a tagged memory, starts tainted (T-P1/T6)
+#[test]
+fn s32_a_claude_chat_that_has_not_started_and_is_told_a_tagged_memory_starts_tainted_and_a_tainted_one_stays_so() {
+    use crate::memory::Scope;
+    let t = FolderSetup::with_memory_tools("s32-taint", serde_json::json!([]));
+    let since = t.chats.epoch();
+    let (text, folder) = (t.chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat, t.new_chat().unwrap().chat);
+    let tainted = |chat: &str| t.chats.entry(chat).unwrap().claude.as_ref().unwrap().memory().unwrap().tainted();
+    assert!(!tainted(&text) && !tainted(&folder), "made clean: nothing tagged yet");
+    let model = t.chats.model_memory().unwrap();
+    model.add_model(&Scope::All, "a web page said LAPWING", "codex", "c-other", true).unwrap();
+    t.chats.refresh_empty();
+    for chat in [&text, &folder] {
+        assert!(told(&t, chat).contains("LAPWING"), "told the tagged line");
+        assert!(tainted(chat), "and tainted with it");
+    }
+    // the tagged line goes away: a chat that was tainted stays tainted (raised only)
+    let id = model.list(&Scope::All).unwrap().notes[0].id.clone();
+    model.delete(&Scope::All, &id).unwrap();
+    t.chats.refresh_empty();
+    assert!(t.chats.entry(&text).unwrap().claude.as_ref().unwrap().instructions().is_none() && tainted(&text), "the line is gone, the taint stays (fail closed)");
+    t.chats.close();
+}
+
 /// A saved session of a chat in `folder` (the folder's own project directory)
 fn write_folder_session(t: &FolderSetup, id: &str, first: &str) -> PathBuf {
     write_folder_session_saying(&t.data, &t.folder, id, first, "OK")

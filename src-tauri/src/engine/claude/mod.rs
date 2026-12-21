@@ -499,9 +499,14 @@ impl ClaudeSession {
     /// S32: memory changed before this new chat's first message: it is told the notes as they are now. Its process (started
     /// at creation, nothing sent yet) is stopped when idle, so the first send starts one with the new text. A chat that has
     /// run keeps what it was told.
-    pub(crate) fn retell(&self, text: Option<String>) {
+    /// `tainted`: the new index holds a tagged memory, so the chat starts tainted like a new chat that was told it (raised only,
+    /// never lowered), before the text changes.
+    pub(crate) fn retell(&self, text: Option<String>, tainted: bool) {
         if self.saved.load(Ordering::SeqCst) {
             return;
+        }
+        if let (true, Some(memory)) = (tainted, &self.memory) {
+            memory.start_tainted();
         }
         *self.instructions.lock().unwrap() = text;
         if self.has_process() {

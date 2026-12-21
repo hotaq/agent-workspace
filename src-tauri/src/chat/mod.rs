@@ -424,18 +424,23 @@ impl Chats {
     /// folder chat) and the owner's `CLAUDE.md` when it can be sent ([`crate::memory::claude_text`]). `None` when there is
     /// nothing, so no file is made and no flag is passed
     pub(crate) fn claude_instructions(&self, folder: Option<&Path>) -> Option<String> {
+        self.claude_told(folder).0
+    }
+
+    /// What a new Claude chat is told, and whether that index holds a tagged memory (the chat then starts tainted: S28), from one read
+    pub(crate) fn claude_told(&self, folder: Option<&Path>) -> (Option<String>, bool) {
         let file = self.claude_home.as_deref().and_then(crate::memory::claude_file);
         // the suggestion line only where the chat has a store to save into (S26 PR 2)
         let line = if self.memory.is_some() { crate::memory::suggest::INSTRUCTION } else { "" };
         // S28: a chat with the memory tools gets the short index instead (the owner's section, then the lower-trust one), and no suggestion line
-        let text = match self.memory_stores() {
+        let (text, tainted) = match self.memory_stores() {
             Some((owner, model)) => {
                 let index = crate::memory::tools::Tools { owner: &owner, model: &model, folder, engine: "claude", chat_id: "" }.index();
-                crate::memory::claude_text("", &index.text, file.as_ref())
+                (crate::memory::claude_text("", &index.text, file.as_ref()), index.tainted)
             }
-            None => crate::memory::claude_text(line, &self.notes(folder), file.as_ref()),
+            None => (crate::memory::claude_text(line, &self.notes(folder), file.as_ref()), false),
         };
-        (!text.is_empty()).then_some(text)
+        ((!text.is_empty()).then_some(text), tainted)
     }
 
     /// The folder the owner's own Claude files are read from (the preview reads the same place the chats do)
@@ -470,7 +475,10 @@ impl Chats {
         for (key, entry) in stale {
             entry.told.store(writes, Ordering::SeqCst);
             match &entry.claude {
-                Some(claude) => claude.retell(self.claude_instructions(claude.folder())),
+                Some(claude) => {
+                    let (text, tainted) = self.claude_told(claude.folder());
+                    claude.retell(text, tainted)
+                }
                 None if !entry.turn.saved() => self.release(&key),
                 None => {}
             }

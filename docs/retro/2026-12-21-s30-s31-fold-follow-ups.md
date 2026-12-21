@@ -12,7 +12,7 @@ This retro covers the follow-ups to #295. Merge dates are UTC.
 - **Security S28 follow-ups closed.**
   - I2: the model card refuses edited text and stays open.
   - I4: Mongolian and Khmer invisible marks are stripped.
-  - I1: a `thoth/memoryRow` sent by Codex is dropped; a new test pins the allow-list.
+  - I1: no code change was needed. The Codex lane's allow-list already drops a `thoth/memoryRow` sent by Codex. #297 adds a test and a comment that pin this.
 - **Mouse targets are 32 px.** The `.mini` buttons and the Memory ✎ × buttons are drawn at 28 px with a 32 px target. ✎ × show without hover at ≤ 560 px and on touch.
 
 ## Real runs
@@ -25,7 +25,7 @@ This retro covers the follow-ups to #295. Merge dates are UTC.
 
 ## What went well
 - **The follow-ups were small and quick.** All three reviewers passed #297 in one round, and Tester passed #298 in one round.
-- **The fact-check of the S29 retro caught a design conflict.** "Failed steps stay inside the fold" was against A2, and the fix landed before code was written.
+- **The fact-check of the S29 retro caught a design conflict.** #295 had shipped failed steps inside the fold, which was against A2. #297 fixed it the same day.
 
 ## What slipped
 - **Security cannot post to GitHub,** so Lead posted its report. Security sent the same report twice; one post was enough.

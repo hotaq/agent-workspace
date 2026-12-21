@@ -4,7 +4,7 @@
 import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { T } from "../copy/strings.ts";
 import { DRAG, NO_DRAG } from "./titlebar.ts";
-import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, type SwitchOptions, type Switched, type Handoff, type SteerModes, STEER_DEFAULT, steerModes, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, joinBack, PIECE, COMPACTED, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
+import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, type SwitchOptions, type Switched, type Handoff, type SteerModes, STEER_DEFAULT, steerModes, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, endPart, joinBack, PIECE, COMPACTED, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
 import { ClaudeEmpty, ClosedCard, SignInCard, type SignInPhase } from "../features/claude/ClaudeLook.tsx";
 import { Mark } from "../ui/Brand.tsx";
 import { EngineIcon, ErrGlyph } from "../ui/icons.tsx";
@@ -88,12 +88,20 @@ function EngineDivider({ engine, load }: { engine: "codex" | "claude"; load: () 
   );
 }
 
+/** S29: the turn with `rows`; a row that has just come is marked with how many answer parts came before it (it shows there), and the part
+ *  being streamed ends at it, so the text that follows starts a new part */
+function place(t: Turn, rows: Row[]): Turn {
+  if (rows.every((r) => r.at !== undefined)) return { ...t, rows };
+  const at = answerParts(t.segs).length;
+  return { ...t, rows: rows.map((r) => (r.at === undefined ? { ...r, at } : r)), segs: endPart(t.segs) };
+}
+
 /** S10: a turn that ended: steps still running end as they stand, and its waiting cards close (Rust declined them) */
 function wrapUp(t: Turn, how: TurnEnd, folder: string, done: Set<string>): Turn {
   const cards = t.cards ?? [];
   if (cards.length === 0 && !(t.rows ?? []).some((r) => r.row === "step" && r.state === "running")) return { ...t, end: how };
   for (const c of cards) done.add(c.nonce);
-  return { ...t, end: how, cards: [], rows: [...endSteps(t.rows ?? [], how), ...cards.map((c) => logLine(c, how === "stopped" ? "stopped" : "ended", folder))] };
+  return place({ ...t, end: how, cards: [] }, [...endSteps(t.rows ?? [], how), ...cards.map((c) => logLine(c, how === "stopped" ? "stopped" : "ended", folder))]);
 }
 
 /** A saved chat's turns as the screen shows them (S8): steers where they were sent, then the answer */
@@ -105,7 +113,11 @@ export function fromHistory(turns: HistoryTurn[]): Turn[] {
     );
     const answered = segs.some((g) => g.kind === "answer");
     // S10: a saved folder chat's steps, read as their live ends were (Tester 7)
-    const read = h.items.reduce<Row[]>((r, it) => (it.kind === "step" ? addActivity(r, { ...it.step, turn: i + 1 }) : r), []);
+    let parts = 0; // S29: each step is marked with the answer parts before it
+    const read = h.items.reduce<Row[]>((r, it) => {
+      if (it.kind === "answer" && it.text !== "") parts++;
+      return it.kind === "step" ? addActivity(r, { ...it.step, turn: i + 1 }).map((x) => (x.at === undefined ? { ...x, at: parts } : x)) : r;
+    }, []);
     // a step Codex never ended (its turn was interrupted or failed) ends as the turn did, as it would have live (Tester #80)
     const rows = endSteps(read, h.status === "completed" ? "done" : h.status === "failed" ? "failed" : "stopped");
     return { id: i + 1, you: h.items.find((it) => it.kind === "user")?.text ?? "", segs, state: answered ? "done" : "unsaved", sentAt: 0, ...(rows.length > 0 && { rows }) };
@@ -735,7 +747,10 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     if (sugsDone.current.has(p.suggestionId) || sugsRef.current.some((x) => x.suggestionId === p.suggestionId)) return;
     // the chat was let go in Codex, or it is from a turn before that: Rust dropped it already (Tester #94, 5; FLOW 6)
     if (releasedRef.current || p.turn <= staleUpTo.current) return;
-    setSugs((xs) => [...xs, p]);
+    // S29: the model's All-chats line stays where the model asked: after the answer parts so far, and the part being streamed ends there
+    const run = p.model ? turnsRef.current.find((t) => t.id === currentRef.current) : undefined;
+    if (run) updateTurn(run.id, (t) => ({ ...t, segs: endPart(t.segs) }));
+    setSugs((xs) => [...xs, run ? { ...p, at: answerParts(run.segs).length } : p]);
   };
   /** S11: a card ended: it leaves its line; focus goes to the next card's Dismiss, or the box, if it was in the card */
   const endSuggestion = (p: Suggestion, how: SuggestionEnd, kept?: Kept) => {
@@ -749,7 +764,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     const at = document.activeElement;
     if (at instanceof HTMLElement && at.closest(".ask-card") !== null) refocus.current = true;
     setSugs((xs) => xs.filter((x) => x.suggestionId !== p.suggestionId));
-    setSugLines((ls) => [...ls, { id: p.suggestionId, turn: p.turn, how, ...(p.model ? { model: true, text: kept?.text ?? p.text, memId: kept?.id } : {}) }]);
+    setSugLines((ls) => [...ls, { id: p.suggestionId, turn: p.turn, how, at: p.at, ...(p.model ? { model: true, text: kept?.text ?? p.text, memId: kept?.id } : {}) }]);
   };
   /** S28: Undo of a saved line (a tool call's or an All-chats card's): Thoth takes the memory out of its own store; nothing goes to the model (Security I61).
    *  `gone`: removed (or it was already gone). `edited`: you changed it since it was saved, so the line asks first. */
@@ -775,7 +790,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     if (waiting.length === 0) return;
     for (const x of waiting) sugsDone.current.add(x.suggestionId);
     setSugs([]);
-    setSugLines((ls) => [...ls, ...waiting.map((x) => ({ id: x.suggestionId, turn: x.turn, how }))]);
+    setSugLines((ls) => [...ls, ...waiting.map((x) => ({ id: x.suggestionId, turn: x.turn, how, at: x.at }))]);
   };
   // S11: let go in Codex (hidden and idle): its cards closed there, so they close here too and never come back
   useEffect(() => {
@@ -814,11 +829,11 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   /** S10: a step of the running turn started, printed or ended */
   const onActivity = (a: ActivityPayload) => {
     const id = runningFor(a.turn);
-    if (id !== null) return updateTurn(id, (t) => ({ ...t, rows: addActivity(t.rows ?? [], a) }));
+    if (id !== null) return updateTurn(id, (t) => place(t, addActivity(t.rows ?? [], a)));
     // a step's end that came after its turn's end (the two take different paths from Rust): it still shows, as it
     // ended (exit code, output) (Tester, #76). Only ends: a start or output after the turn's end adds nothing.
     if (typeof a?.turn !== "number" || a.phase !== "completed") return;
-    setTurns((ts) => ts.map((t) => (t.rustTurn === a.turn && t.end ? { ...t, rows: endSteps(addActivity(t.rows ?? [], a), t.end) } : t)));
+    setTurns((ts) => ts.map((t) => (t.rustTurn === a.turn && t.end ? place(t, endSteps(addActivity(t.rows ?? [], a), t.end)) : t)));
   };
 
   /** S10: Codex asks to go outside the folder: a card in the running turn */
@@ -852,7 +867,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     setTurns((ts) =>
       ts.map((t) => {
         const c = t.cards?.find((x) => x.nonce === p.nonce);
-        return c ? { ...t, cards: t.cards!.filter((x) => x !== c), rows: [...(t.rows ?? []), logLine(c, p.reason, name)] } : t;
+        return c ? place({ ...t, cards: t.cards!.filter((x) => x !== c) }, [...(t.rows ?? []), logLine(c, p.reason, name)]) : t;
       }),
     );
   };
@@ -866,7 +881,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     refocus.current = at instanceof HTMLElement && at.closest(".ask-card") !== null;
     const name = baseName(folderRef.current ?? "");
     const line = logLine(c, how, name, true);
-    updateTurn(turnId, (t) => ({ ...t, cards: (t.cards ?? []).filter((x) => x.nonce !== c.nonce), rows: [...(t.rows ?? []), line] }));
+    updateTurn(turnId, (t) => place({ ...t, cards: (t.cards ?? []).filter((x) => x.nonce !== c.nonce) }, [...(t.rows ?? []), line]));
     api.invoke<{ granted?: Granted | null } | null>("chat_approve", { turn: c.turn, nonce: c.nonce, decision: decisionOf(how) }).then(
       // Rust checks the files again before it grants them: the line says what it granted (Tester, #76)
       (r) => setLine(turnId, line.id, grantedHow(how, r?.granted)),
@@ -1681,7 +1696,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
 
 /** S11: the line an answered suggestion left under its turn's answer */
 /** S28: a model card's line carries what Thoth kept (`text`, the memory's id) so it can offer Undo */
-type SugLine = { id: string; turn: number; how: SuggestionEnd; model?: boolean; text?: string; memId?: string; gone?: boolean };
+type SugLine = { id: string; turn: number; how: SuggestionEnd; at?: number; model?: boolean; text?: string; memId?: string; gone?: boolean };
 /** The mem row of a model card's line: `saved` (Undo) or `cancelled`; an expired card has no mem row */
 const sugRow = (l: SugLine): MemRow | null =>
   l.how === "gone" ? null : { row: "mem", id: `sug-${l.id}`, how: l.how === "saved" ? "saved" : "cancelled", text: l.text, memId: l.memId, scope: "all", gone: l.gone };
@@ -1695,14 +1710,44 @@ const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, 
   const text = answerText(t.segs); // the reply actions copy Codex's text only, not your steers
   const actions = (t.state === "done" || t.state === "stopped") && text !== "";
   const card = t.cards?.[0];
+  // S29: steps and memory lines stand where they happened, between the answer parts: `at` is how many parts came before one. Rows are
+  // worked out once per change of `t.rows`, so a streamed piece does not draw the steps again.
+  const rowRuns = useMemo(() => {
+    const runs: { at: number; rows: Row[] }[] = [];
+    for (const r of t.rows ?? []) {
+      const last = runs.at(-1);
+      if (last && last.at === (r.at ?? 0)) last.rows.push(r);
+      else runs.push({ at: r.at ?? 0, rows: [r] });
+    }
+    return runs;
+  }, [t.rows]);
+  const marks: { at: number; el: React.ReactNode }[] = rowRuns.map((g, i) => ({ at: g.at, el: <Steps key={`r${i}`} rows={g.rows} folder={folderPath} onUndo={onUndoMemory} onOpenMemory={onOpenMemory} /> }));
+  const lineOf = (l: SugLine) => {
+    const row = l.model ? sugRow(l) : null;
+    return row ? <MemoryLine key={l.id} row={row} scopeName={T.memo.allChats} onUndo={onUndoMemory} onOpenMemory={onOpenMemory} /> : <p key={l.id} className="after" role="status">{T.memo[l.how]}</p>;
+  };
+  // the model's All-chats lines stand where it asked; the lines of Codex's note cards come after the reply
+  for (const l of sugLines) if (l.model && l.at !== undefined) marks.push({ at: l.at, el: lineOf(l) });
+  const askLine = sug?.model ? <AllChatsLine key={sug.suggestionId} s={sug} noFolder={noFolder} more={sugMore} focus={sugFocus} onSave={() => onSaveSuggestion!(sug)} onEnd={(how, kept) => onEndSuggestion?.(sug, how, kept)} /> : null;
+  if (askLine && sug!.at !== undefined) marks.push({ at: sug!.at, el: askLine });
+  marks.sort((a, b) => a.at - b.at);
+  let next = 0;
+  /** The marks that stand before answer part `k` (all of them with `Infinity`) */
+  const before = (k: number) => {
+    const out: React.ReactNode[] = [];
+    while (next < marks.length && marks[next]!.at <= k) out.push(marks[next++]!.el);
+    return out;
+  };
+  const cardEl = card && <AskCard key={card.nonce} view={cardView(card, folder, folderPath)} more={t.cards!.length - 1} focus={focusCard} onAnswer={(how) => onAnswer?.(t.id, card, how)} />;
+  let lead: React.ReactNode = null;
   let body: React.ReactNode;
   // S25: a divider at the end of a finished turn belongs after the whole turn, after its reply actions, where the pending line is
   let tail: ReturnType<typeof groups> = [];
   // S10: while a card waits, the card is what waits (the status says Needs you): no waiting line under it
-  if (t.state === "waiting" && t.segs.length === 0) body = card ? null : <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>;
-  else if (t.state === "unsaved" && t.segs.length === 0) body = <p className="after">{NOT_SAVED}</p>;
+  if (t.state === "waiting" && t.segs.length === 0) { lead = [...before(Infinity), cardEl]; body = card ? null : <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>; }
+  else if (t.state === "unsaved" && t.segs.length === 0) { lead = before(Infinity); body = <p className="after">{NOT_SAVED}</p>; }
   else {
-    const all = groups(t.segs);
+    const all = groups(t.segs, marks.map((m) => m.at));
     let end = all.length;
     if (t.state === "done" || t.state === "stopped") while (end > 0 && all[end - 1]!.kind === "compact") end--;
     const blocks = all.slice(0, end);
@@ -1719,9 +1764,14 @@ const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, 
               <p className="you"><span className="sr">{T.youSteered}</span>{b.text}</p>
             </div>
           ) : (
-            <Markdown key={`a${i}`} text={b.text} streaming={streaming && b === last} onOpen={onOpen} />
+            <Fragment key={`a${i}`}>
+              {before(b.from)}
+              <Markdown text={b.text} streaming={streaming && b === last} onOpen={onOpen} />
+            </Fragment>
           ),
         )}
+        {before(Infinity)}
+        {cardEl}
         {streaming && last?.kind !== "answer" && <Markdown text="" streaming onOpen={onOpen} />}
         {t.state === "waiting" && !card && <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>}
         {t.state === "stopped" && <p className="after">{text.trim() !== "" ? T.stoppedKept : T.stopped}</p>}
@@ -1738,18 +1788,12 @@ const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, 
       <div className={latest ? "reply latest" : "reply"}>
         <div className="codex">
           <span className="sr">{claude ? T.engine.claude : T.engine.codex}: </span>
-          {/* S10: the steps and the card come before the text (mock A) */}
-          {t.rows && <Steps rows={t.rows} folder={folderPath} onUndo={onUndoMemory} onOpenMemory={onOpenMemory} />}
-          {card && <AskCard key={card.nonce} view={cardView(card, folder, folderPath)} more={t.cards!.length - 1} focus={focusCard} onAnswer={(how) => onAnswer?.(t.id, card, how)} />}
+          {/* S29: the steps, the card and the memory lines stand where they happened among the answer parts (S10 mock A put the steps first) */}
+          {lead}
           {body}
-          {/* S11: after the reply, the lines of answered suggestions, then the one that waits (one at a time in the chat) */}
-          {sugLines.map((l) => {
-            const row = l.model ? sugRow(l) : null;
-            return row ? <MemoryLine key={l.id} row={row} scopeName={T.memo.allChats} onUndo={onUndoMemory} onOpenMemory={onOpenMemory} /> : <p key={l.id} className="after" role="status">{T.memo[l.how]}</p>;
-          })}
-          {sug && sug.model && (
-            <AllChatsLine key={sug.suggestionId} s={sug} noFolder={noFolder} more={sugMore} focus={sugFocus} onSave={() => onSaveSuggestion!(sug)} onEnd={(how, kept) => onEndSuggestion?.(sug, how, kept)} />
-          )}
+          {/* S11: after the reply, the lines of answered suggestions, then the one that waits (one at a time in the chat); the model's All-chats ones stand in the reply (S29) */}
+          {sugLines.map((l) => (l.model && l.at !== undefined ? null : lineOf(l)))}
+          {askLine && sug!.at === undefined && askLine}
           {sug && !sug.model && (
             <SuggestCard key={sug.suggestionId} s={sug} engine={claude ? "claude" : "codex"} more={sugMore} focus={sugFocus} onSave={(text) => onSaveSuggestion!(sug, text)} onEnd={(how) => onEndSuggestion?.(sug, how)} />
           )}
@@ -1767,14 +1811,21 @@ const shownText = (segs: Seg[]) =>
   groups(segs).flatMap((b) => (b.kind === "answer" ? [plainText(b.text)] : [])).join("\n\n");
 
 /** Answer parts next to each other read as one text (a blank line between messages); a steer stands alone */
-function groups(segs: Seg[]) {
-  const out: ({ kind: "answer"; text: string } | Exclude<Seg, { kind: "answer" }>)[] = [];
+function groups(segs: Seg[], stops: number[] = []) {
+  const out: ({ kind: "answer"; text: string; from: number } | Exclude<Seg, { kind: "answer" }>)[] = [];
+  let n = 0; // answer parts so far
+  let at = 0; // `stops` (sorted): where a row or a line stands, as parts before it; the text is not joined across one
   for (const s of segs) {
     const prev = out.at(-1);
     if (s.kind !== "answer") out.push(s);
     else if (s.text === "") continue;
-    else if (prev?.kind === "answer") prev.text += `\n\n${s.text}`;
-    else out.push({ kind: "answer", text: s.text });
+    else {
+      let cut = false;
+      while (at < stops.length && stops[at]! <= n) at++, (cut = true);
+      if (prev?.kind === "answer" && !cut) prev.text += `\n\n${s.text}`;
+      else out.push({ kind: "answer", text: s.text, from: n });
+      n++;
+    }
   }
   return out;
 }

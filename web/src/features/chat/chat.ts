@@ -16,6 +16,12 @@ export type Answer = { turn: number; text: string; parts?: string[] };
 export type Seg = { kind: "answer"; item: string; text: string } | { kind: "steer"; key: number; text: string; pending: boolean; after?: number } | { kind: "compact"; key: number; text: "" };
 export const COMPACTED = "chat://compacted";
 
+/** S29: the answer part being streamed ends here (a row or a line came): the text that follows starts a new part, below it */
+export function endPart(segs: Seg[]): Seg[] {
+  const last = segs.at(-1);
+  return last?.kind === "answer" && last.text !== "" ? [...segs.slice(0, -1), { ...last, item: `${last.item}|` }] : segs;
+}
+
 /** A piece is a delta of its item; a new item starts a new part */
 export function addPiece(segs: Seg[], item: string, text: string): Seg[] {
   for (let i = segs.length - 1; i >= 0; i--) {
@@ -29,6 +35,9 @@ export function addPiece(segs: Seg[], item: string, text: string): Seg[] {
  *  A steer goes before part `after` (Rust's count of messages before it); a steer Rust has not placed yet keeps
  *  its place among the shown text. */
 export function applyParts(segs: Seg[], parts: string[]): Seg[] {
+  // S29: Claude gives one text for the turn, while the screen split it where a step came: the same words stay split
+  const was = answerParts(segs);
+  if (was.length > parts.length && was.join("") === parts.join("")) return segs;
   const steers: { s: Seg; at: number }[] = [];
   let shown = 0;
   for (const s of segs) {

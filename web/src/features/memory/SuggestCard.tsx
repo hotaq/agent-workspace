@@ -12,7 +12,8 @@ import { focusWithDeferredRing } from "../../ui/focus.ts";
 export const SUGGESTION = "chat://suggestion";
 
 /** `chat://suggestion`: one note Codex or Claude proposes; `folder` is a folder chat's folder name (absent: all chats) */
-export type Suggestion = { chat: string; turn: number; suggestionId: string; text: string; folder?: string; model?: boolean };
+/** `at` (S29): the model's All-chats line shows after this many answer parts, where the model asked */
+export type Suggestion = { chat: string; turn: number; suggestionId: string; text: string; folder?: string; model?: boolean; at?: number };
 
 /** What a save gave back: the memory Rust kept (S28: the model's All-chats card needs its id for Undo) */
 export type Kept = { id?: string; text?: string };

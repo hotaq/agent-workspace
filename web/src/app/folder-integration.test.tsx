@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ChatPane } from "./ChatPane.tsx";
 import { MCP_RECHECKS, MCP_RECHECK_MS } from "../features/folder/McpChip.tsx";
 import { scopedApi } from "./Chats.tsx";
-import { type Api } from "../features/chat/chat.ts";
+import { type Api, PIECE } from "../features/chat/chat.ts";
 import { T } from "../copy/strings.ts";
 import {
   type ActivityPayload, type Card, type Row, type Step, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, MAX_OUT, addActivity, addCard, cardView, decisionOf, diffStats,
@@ -226,7 +226,7 @@ function fake() {
     last: (cmd: string) => calls.filter(([c]) => c === cmd).at(-1)?.[1],
     resolve: async (cmd: string, value: unknown = null) => {
       const p = take(cmd);
-      if (cmd === "chat_send") value = { turn: turns, text: String(value ?? "answer"), parts: [String(value ?? "answer")] };
+      if (cmd === "chat_send") value = Array.isArray(value) ? { turn: turns, text: value.join("\n\n"), parts: value } : { turn: turns, text: String(value ?? "answer"), parts: [String(value ?? "answer")] };
       await act(async () => p.resolve(value));
     },
     reject: async (cmd: string, kind: string, extra: object = {}) => {
@@ -1074,5 +1074,65 @@ describe("a write rule 3 refused with no card (S10 PR 4)", () => {
     expect(odd.querySelector(".step-body p.res")!.textContent).toBe(T.step.blockedWhy.other); // not Object's own (Security #80)
     expect($("[data-testid=ask-card]")).toBeNull();
     expect(status().textContent).toBe("Codex · Working");
+  });
+});
+
+describe("steps and text in the order they happened (S29)", () => {
+  /** What the reply holds, top to bottom: the answer parts (their words) and the step lines (their targets) */
+  const flow = () => [...$(".codex")!.children].flatMap((e) => (e.classList.contains("steps") ? [...e.querySelectorAll("[data-testid=step], [data-testid=step-log]")].map((x) => `[${x.querySelector(".tgt")!.textContent}]`) : e.classList.contains("sr") ? [] : [e.textContent!.trim()]));
+  const piece = (item: string, text: string) => tauri.emit(PIECE, { chat: "c", turn: 1, item, text });
+  const run = (item: string, command: string) => tauri.emit(ACTIVITY, { chat: "c", ...cmd("completed", { command, exitCode: 0, output: "" }, "completed", item), turn: 1 });
+
+  test("Codex: a step stands between the messages around it, and stays there when the turn ends", async () => {
+    await folderChat();
+    await send("go");
+    await piece("m1", "Let me look.");
+    await run("c1", "ls");
+    await piece("m2", "Now the tests.");
+    await run("c2", "npm test");
+    await piece("m3", "All pass.");
+    expect(flow()).toEqual(["Let me look.", "[ls]", "Now the tests.", "[npm test]", "All pass."]);
+    await tauri.resolve("chat_send", ["Let me look.", "Now the tests.", "All pass."]);
+    expect(flow()).toEqual(["Let me look.", "[ls]", "Now the tests.", "[npm test]", "All pass."]);
+  });
+
+  test("a step that comes before any text, and one after the last text, stand first and last", async () => {
+    await folderChat();
+    await send("go");
+    await run("c1", "ls");
+    await piece("m1", "Done.");
+    await run("c2", "pwd");
+    expect(flow()).toEqual(["[ls]", "Done.", "[pwd]"]);
+  });
+
+  test("Claude sends one item for the whole turn: a step still splits the text, and its one text at the end keeps the split", async () => {
+    await folderChat();
+    await send("go");
+    await piece("turn-item", "Looking. ");
+    await run("c1", "ls");
+    await piece("turn-item", "Found it.");
+    expect(flow()).toEqual(["Looking.", "[ls]", "Found it."]);
+    await tauri.resolve("chat_send", "Looking. Found it.");
+    expect(flow()).toEqual(["Looking.", "[ls]", "Found it."]);
+  });
+
+  test("a saved chat draws its steps where they were, between the answers", async () => {
+    await mount("Saved chat");
+    const saved = (item: string, command: string) => ({ kind: "step" as const, text: "", step: { item, kind: "command", phase: "completed", status: "completed", detail: { command, exitCode: 0, output: "", outputCut: false } } });
+    const turns = [{ status: "completed", items: [{ kind: "user", text: "go" }, { kind: "answer", text: "First." }, saved("c1", "ls"), { kind: "answer", text: "Second." }, saved("c2", "pwd")] }];
+    await tauri.resolve("chat_start", { chat: "s", loaded: false, turns, lastTurn: 1, folder: DIR });
+    expect(flow()).toEqual(["First.", "[ls]", "Second.", "[pwd]"]);
+  });
+
+  test("a card waits after the text so far, and its line stays there once answered", async () => {
+    await folderChat();
+    await send("go");
+    await piece("m1", "I need a file.");
+    await card({ nonce: "a" });
+    expect([...$(".codex")!.children].map((e) => e.getAttribute("data-testid") ?? e.textContent!.trim()).filter((x) => x && !x.startsWith("Codex"))).toEqual(["I need a file.", "ask-card"]);
+    await click($$(".ask-btns button")[1]);
+    await tauri.resolve("chat_approve", { granted: "all" });
+    await piece("m2", "Thanks.");
+    expect(flow().map((x) => (x.startsWith("[") ? "line" : x))).toEqual(["I need a file.", "line", "Thanks."]);
   });
 });

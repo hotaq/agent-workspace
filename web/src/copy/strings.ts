@@ -488,6 +488,7 @@ export const T = {
       /** the buttons' names for a screen reader: the visible word first, then what it does */
       cancelLabel: "Cancel: don’t save to memory",
       saveLabel: "Save to memory for all chats",
+      tryAgainLabel: "Try again: save to memory for all chats",
       noFolder: "This chat has no folder, so every new chat will read it.",
     },
   },

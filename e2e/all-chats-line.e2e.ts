@@ -40,6 +40,10 @@ for (const width of [1200, 420]) {
     const save = line.getByRole("button", { name: "Save to memory for all chats" });
     await expect(cancel).toBeFocused();
     expect(await line.locator("button").evaluateAll((bs) => bs.map((b) => [b.textContent, Math.round(b.getBoundingClientRect().height)]))).toEqual([["CancelEsc", 28], ["Save", 28]]);
+    // 8 px between the buttons; at 1200 they sit at the right edge of the line (where Undo will be), at 420 on their own row
+    const [c, v] = [(await cancel.boundingBox())!, (await save.boundingBox())!];
+    expect(v.x - (c.x + c.width), "gap between Cancel and Save").toBeGreaterThanOrEqual(8);
+    if (width > 560) expect(v.x + v.width).toBeGreaterThan(width * 0.75);
     // the focus ring shows after a first key, not before (the other cards' rule)
     await expect(cancel).toHaveAttribute("data-ring", "off");
     await expect(cancel).toHaveCSS("outline-style", "none");

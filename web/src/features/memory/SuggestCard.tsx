@@ -157,6 +157,7 @@ export function AllChatsLine({ s, noFolder, more, focus, onSave, onEnd }: {
   onSave: () => Promise<unknown>;
   onEnd: (how: SuggestionEnd, kept?: Kept) => void;
 }) {
+  const id = useId();
   const cancel = useRef<HTMLButtonElement>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [busy, setBusy] = useState(false);
@@ -188,17 +189,17 @@ export function AllChatsLine({ s, noFolder, more, focus, onSave, onEnd }: {
   const A = T.memo.all;
   const off = busy || undefined;
   return (
-    <div className="step flat mem-step wrap ask-line" role="group" aria-label={A.title} data-kind="memo" data-testid="suggest-card" onKeyDown={onKeyDown}>
+    <div className="step flat mem-step wrap ask-line" role="group" aria-label={A.title} aria-describedby={`${id}t${noFolder ? ` ${id}w` : ""}`} data-kind="memo" data-testid="suggest-card" onKeyDown={onKeyDown}>
       <div className="sum">
         <Glyph name="note" />
         <span className="verb">{A.title}</span>
-        <span className="tgt say" title={s.text}>“{s.text}”</span>
+        <span className="tgt say" id={`${id}t`} title={s.text}>“{s.text}”</span>
         <span className="meta">
           <button ref={cancel} className="mini" type="button" aria-label={A.cancelLabel} aria-disabled={off} onClick={cancelNow}>{A.cancel}<kbd>Esc</kbd></button>
-          <button className="mini" type="button" aria-label={A.saveLabel} aria-disabled={off} disabled={problem?.kind === "full"} onClick={save}>{problem?.kind === "failed" ? T.memo.tryAgain : A.save}</button>
+          <button className="mini" type="button" aria-label={problem?.kind === "failed" ? A.tryAgainLabel : A.saveLabel} aria-disabled={off} disabled={problem?.kind === "full"} onClick={save}>{problem?.kind === "failed" ? T.memo.tryAgain : A.save}</button>
         </span>
         {problem && <span className="warn bad" role="alert">{problem.text}</span>}
-        {noFolder && <span className="warn">{A.noFolder}</span>}
+        {noFolder && <span className="warn" id={`${id}w`}>{A.noFolder}</span>}
         {more > 0 && <span className="warn">{T.memo.more(more)}</span>}
       </div>
     </div>

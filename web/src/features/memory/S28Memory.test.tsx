@@ -141,6 +141,24 @@ describe("the All-chats line of a model's save", () => {
     expect(q(".warn")).toBeNull(); // a chat with a folder shows no warning
   });
 
+  test("a screen reader hears what will be saved: the note (and the no-folder warning) describe the group", async () => {
+    await render(line({ noFolder: true }));
+    const row = q('[data-testid="suggest-card"]')!;
+    const said = row.getAttribute("aria-describedby")!.split(" ").map((i) => document.getElementById(i)?.textContent);
+    expect(said).toEqual(["“Deploys go through staging.”", "This chat has no folder, so every new chat will read it."]);
+    await render(line());
+    const plain = q('[data-testid="suggest-card"]')!;
+    expect(plain.getAttribute("aria-describedby")!.split(" ").map((i) => document.getElementById(i)?.textContent)).toEqual(["“Deploys go through staging.”"]);
+  });
+
+  test("a failed save renames Save: the button's name says Try again too (label in name)", async () => {
+    await render(line({ onSave: async () => { throw { kind: "internal" }; } }));
+    await press(button("Save"));
+    const again = [...host.querySelectorAll("button")][1]!;
+    expect(again.textContent).toBe("Try again");
+    expect(again.getAttribute("aria-label")).toBe("Try again: save to memory for all chats");
+  });
+
   test("a note of 500 characters is shown whole, not cut", async () => {
     const long = "x".repeat(500);
     await render(line({ s: { ...s, text: long } }));

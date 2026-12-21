@@ -770,6 +770,19 @@ fn a_chat_that_held_outside_content_says_so_in_its_row_only_once_and_never_goes_
 }
 
 #[test]
+fn a_chat_with_no_row_or_a_row_that_says_nothing_opens_tainted_and_only_a_clean_row_opens_clean() {
+    let t = Tmp::new();
+    let i = t.index();
+    i.put(Entry::claude_text(&id(1)).with_tainted(false)).unwrap();
+    i.put(Entry::claude_text(&id(2)).with_tainted(true)).unwrap();
+    i.put(Entry::claude_text(&id(3))).unwrap();
+    assert!(!i.starts_tainted(&id(1)));
+    assert!(i.starts_tainted(&id(2)));
+    assert!(i.starts_tainted(&id(3)), "a row that says nothing");
+    assert!(i.starts_tainted(&id(9)), "no row at all");
+}
+
+#[test]
 fn a_session_of_a_later_segment_finds_its_chat_for_the_mark() {
     let t = Tmp::new();
     let i = t.index();

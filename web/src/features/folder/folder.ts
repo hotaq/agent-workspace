@@ -17,7 +17,7 @@ export type ActivityPayload = {
   turn: number;
   /** Codex's item id (the turn id for a diff) */
   item: string;
-  kind: "command" | "fileChange" | "webSearch" | "mcpToolCall" | "diff" | "blocked";
+  kind: "command" | "fileChange" | "webSearch" | "mcpToolCall" | "diff" | "blocked" | "memory";
   phase: "started" | "output" | "completed" | "updated";
   status: string | null;
   detail: Record<string, unknown>;
@@ -83,7 +83,26 @@ export type LogHow = Answer | CloseReason | "partial" | "recheck";
 /** The line a card leaves behind. `pending`: you answered and Rust has not said yet what came of it (`how` is your
  *  answer until then) */
 export type LogLine = { row: "log"; id: string; kind: StepKind; how: LogHow; target: string; pending?: boolean };
-export type Row = Step | LogLine;
+/** S28: the line of a memory tool call, or of an All-chats card's answer. Made from what Thoth kept, never the model's words. */
+export type MemRow = {
+  row: "mem";
+  id: string;
+  /** `saved`: kept; `refused`: not saved (`error` is Rust's kind); `read`: one folded line for the turn; `cancelled`: you declined the card */
+  how: "saved" | "refused" | "read" | "cancelled";
+  text?: string;
+  /** the memory's id, and whether it is in the folder's scope or all chats (what Undo needs) */
+  memId?: string;
+  scope?: "all" | "folder";
+  /** saved after the turn read a file or a web page: the tag */
+  outside?: boolean;
+  error?: string;
+  count?: number;
+  /** Undo took it away */
+  gone?: boolean;
+};
+export type Row = Step | LogLine | MemRow;
+/** The saved line shows the memory up to this many characters (mock A) */
+export const MEM_LINE_CHARS = 80;
 
 /** Kept output per command: the tail (Rust caps each text it sends; this caps what deltas add up to) */
 export const MAX_OUT = 256 * 1024;
@@ -105,6 +124,7 @@ function stateOf(status: string | null, phase: string, exit?: number | null): St
  *  turn adds no line (each file change has its own diff). Unknown kinds change nothing. */
 export function addActivity(rows: Row[], a: ActivityPayload): Row[] {
   if (a.kind === "diff" || typeof a.item !== "string") return rows;
+  if (a.kind === "memory") return addMemory(rows, a);
   const at = rows.findIndex((r) => r.row === "step" && r.id === a.item);
   const old = at >= 0 ? (rows[at] as Step) : undefined;
   const d = a.detail ?? {};
@@ -167,6 +187,29 @@ export function addActivity(rows: Row[], a: ActivityPayload): Row[] {
     }
   } else return rows;
   return at >= 0 ? rows.map((r, i) => (i === at ? next! : r)) : [...rows, next!];
+}
+
+/** S28: one memory call's line. Reads of a turn fold into one "Read N memories"; a call seen twice adds nothing. */
+function addMemory(rows: Row[], a: ActivityPayload): Row[] {
+  const d = a.detail ?? {};
+  const id = `mem-${a.item}`;
+  if (rows.some((r) => r.row === "mem" && r.id === id)) return rows;
+  if (a.status === "declined") return [...rows, { row: "mem", id, how: "refused", error: str(d.error) ?? "other" }];
+  if (typeof d.count === "number") {
+    const n = Math.max(0, Math.floor(d.count));
+    const at = rows.findIndex((r) => r.row === "mem" && r.how === "read");
+    return at >= 0 ? rows.map((r, i) => (i === at && r.row === "mem" ? { ...r, count: (r.count ?? 0) + n } : r)) : [...rows, { row: "mem", id: "mem-read", how: "read", count: n }];
+  }
+  const memId = str(d.id);
+  const text = str(d.text);
+  if (memId === null || text === null) return rows;
+  return [...rows, { row: "mem", id, how: "saved", text, memId, scope: d.scope === "all" ? "all" : "folder", outside: d.outside === true }];
+}
+
+/** The text a saved line shows: the memory up to `MEM_LINE_CHARS` characters (whole characters, "…" when cut) */
+export function memLineText(text: string): string {
+  const chars = Array.from(text);
+  return chars.length > MEM_LINE_CHARS ? `${chars.slice(0, MEM_LINE_CHARS - 1).join("")}…` : text;
 }
 
 /** The streamed output with the end of the whole output after it: the end's lines already at the streamed end are

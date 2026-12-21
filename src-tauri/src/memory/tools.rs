@@ -25,8 +25,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// S28: the one switch of model memory. Off: the app behaves as before (the `thoth-memory-suggest` card path, no memory tools, no index from
-/// the model store). PR 4 (UI) turns it on together with the "Saved memory" line, Undo and Keep as mine; it is a build constant, not a setting.
-pub const ENABLED: bool = false;
+/// the model store). On (PR 4, with the "Saved to memory" line, Undo and Keep as mine in the UI); it is a build constant, not a setting.
+pub const ENABLED: bool = true;
 
 /// The model's store, only when [`ENABLED`]; the app gives its chats this store and nothing else
 pub fn model_store(app_data: &std::path::Path) -> Option<super::Memory> {
@@ -517,8 +517,8 @@ mod tests {
     fn model_memory_is_one_build_switch_and_the_app_gets_the_model_store_only_with_it_on() {
         let dir = std::env::temp_dir();
         assert_eq!(model_store(&dir).is_some(), ENABLED);
-        // off until the UI of PR 4 (Saved line, Undo, Keep as mine) is in; PR 4 flips this on purpose
-        assert!(!ENABLED);
+        // on since PR 4 (Saved line, Undo, Keep as mine are in the UI); turning it off is this one constant
+        assert!(ENABLED);
     }
 
     use super::*;
@@ -1013,6 +1013,26 @@ mod tests {
         // the taint holds across turns
         chat.new_turn();
         assert!(chat.tainted());
+    }
+
+    #[test]
+    fn saves_are_counted_per_turn_and_a_new_turn_gives_a_clean_count_but_keeps_the_chat_state() {
+        use std::sync::atomic::AtomicUsize;
+        let lab = Lab::new();
+        let f = proj("demo");
+        let chat = chat_of(&lab, Some(&f), Some(false), Arc::new(AtomicUsize::new(0)), true);
+        let save = |n: usize| chat.call("memory_save", &json!({ "text": format!("memory number {n}") }));
+        for n in 0..MAX_PER_TURN {
+            assert!(save(n).saved.is_some(), "{n}");
+        }
+        let over = save(MAX_PER_TURN);
+        assert!(over.is_error && over.saved.is_none());
+        assert_eq!(over.result["error"], MemoryError::TurnLimit.kind());
+        chat.new_turn();
+        for n in 0..MAX_PER_TURN {
+            assert!(save(100 + n).saved.is_some(), "second turn {n}");
+        }
+        assert_eq!(lab.model.list(&Scope::Folder(f)).unwrap().notes.len(), 2 * MAX_PER_TURN);
     }
 
     #[test]

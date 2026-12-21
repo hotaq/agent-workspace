@@ -454,6 +454,11 @@ impl Chats {
         self.memory.clone()
     }
 
+    /// The model's store (S28), for the commands of the Memory page and Undo: none when the app has none
+    pub(crate) fn model_memory(&self) -> Option<Arc<Memory>> {
+        self.model_memory.clone()
+    }
+
     /// The scope a `memory_*` command names: all chats, or a work folder that passes rule 3 now (its real path)
     pub(crate) fn memory_scope(&self, folder: Option<&str>) -> Result<Scope, CodexError> {
         match folder {

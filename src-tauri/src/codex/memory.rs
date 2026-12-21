@@ -32,7 +32,7 @@ impl MemoryLink {
     pub(crate) fn host(&self, thread: &str, folder: Option<&Path>, tainted: Option<bool>) -> Arc<MemoryHost> {
         let (index, native) = (Arc::clone(&self.index), thread.to_owned());
         let chat = Chat::new(Arc::clone(&self.owner), Arc::clone(&self.model), folder.map(Path::to_owned), "codex", thread, tainted, Box::new(move || index.set_tainted(EngineId::Codex, &native).is_ok()));
-        Arc::new(MemoryHost { chat: Arc::new(chat), calls: Mutex::default() })
+        Arc::new(MemoryHost { chat: Arc::new(chat), calls: Mutex::default(), rows: Mutex::default() })
     }
 
     /// What the chat's record says about `thread` when it is opened again: whether it has held outside content, or none for a record that
@@ -47,11 +47,18 @@ impl MemoryLink {
 pub(crate) struct MemoryHost {
     chat: Arc<Chat>,
     calls: Mutex<HashSet<String>>,
+    /// The rows of answered calls the screen has not been given yet ([`MemoryHost::take_rows`])
+    rows: Mutex<Vec<Value>>,
 }
 
 impl MemoryHost {
     pub(crate) fn chat(&self) -> &Arc<Chat> {
         &self.chat
+    }
+
+    /// The rows of the calls answered since the last time, oldest first
+    pub(super) fn take_rows(&self) -> Vec<Value> {
+        std::mem::take(&mut self.rows.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// G5, from the reader thread: one item Codex reports for this thread. Anything that is not the chat's own talk or one of our three
@@ -90,6 +97,11 @@ impl MemoryHost {
             }
         }
         let done = self.chat.call(tool, &p["arguments"]);
+        // S28: the chat line is made here from what Thoth kept, before the result goes back to the model (the caller sends the rows first)
+        if let Some(row) = crate::workspace::Activity::memory(call, tool, &done) {
+            let msg = json!({ "method": crate::workspace::MEMORY_ROW, "params": { "item": row.item, "status": row.status, "detail": row.detail } });
+            self.rows.lock().unwrap_or_else(|e| e.into_inner()).push(msg);
+        }
         Some(json!({ "contentItems": [{ "type": "inputText", "text": done.result.to_string() }], "success": !done.is_error }))
     }
 }

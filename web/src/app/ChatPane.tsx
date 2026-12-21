@@ -10,7 +10,7 @@ import { Mark } from "../ui/Brand.tsx";
 import { EngineIcon, ErrGlyph } from "../ui/icons.tsx";
 import { ReplyActions } from "../ui/Copy.tsx";
 import { Markdown, plainText } from "../ui/markdown.tsx";
-import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Granted, type LogHow, type Row, type TurnEnd, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, grantedHow, logLine, refusedText } from "../features/folder/folder.ts";
+import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Granted, type LogHow, type LogLine, type MemRow, type Row, type TurnEnd, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, grantedHow, logLine, refusedText } from "../features/folder/folder.ts";
 import { Steps } from "../features/folder/Steps.tsx";
 import { AskCard } from "../features/folder/AskCard.tsx";
 import { ModelPicker } from "../features/model-picker/ModelPicker.tsx";
@@ -20,7 +20,8 @@ import { type CommandName, type Enter, type NoteWhy, type Where, menuOpen, onEnt
 import { SlashMenu, slashId, slashListId } from "../features/chat/SlashMenu.tsx";
 import { type CompactResult, compactChat } from "../features/chat/compact.ts";
 import { CONTEXT, ContextRing, contextOf, type ContextUse } from "../features/chat/ContextRing.tsx";
-import { SUGGESTION, SuggestCard, type Suggestion, type SuggestionEnd } from "../features/memory/SuggestCard.tsx";
+import { AllChatsLine, type Kept, SUGGESTION, SuggestCard, type Suggestion, type SuggestionEnd } from "../features/memory/SuggestCard.tsx";
+import { MemoryLine, type UndoResult } from "../features/memory/MemoryLine.tsx";
 import { FolderChip, type FolderPick } from "../features/folder/FolderChip.tsx";
 import { McpChip, useMcpServers } from "../features/folder/McpChip.tsx";
 
@@ -177,7 +178,7 @@ type ClaudeStartError = "full" | "failed" | null;
 const CLAUDE_OVER = ["context_lost", "closed", "missing", "not_ours", "bad_model", "unsafe"];
 type ClaudeSetupCommand = "claude_download" | "claude_sign_in";
 
-export function ChatPane({ api, claude: claudePane = false, active = true, opening, draft = "", toolbar, hooks, onMemory, keepListFocus = false, released = false, allowClaude = false, claudeStatus: propClaudeStatus, onClaudeStatus, onRefreshClaude }: { allowClaude?: boolean; claudeStatus?: ClaudeStatus | null; onClaudeStatus?: (s: ClaudeStatus) => void; onRefreshClaude?: (force?: boolean) => void; claude?: boolean; api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks; onMemory?: (folder: string) => void; keepListFocus?: boolean; released?: boolean }) {
+export function ChatPane({ api, claude: claudePane = false, active = true, opening, draft = "", toolbar, hooks, onMemory, keepListFocus = false, released = false, allowClaude = false, claudeStatus: propClaudeStatus, onClaudeStatus, onRefreshClaude }: { allowClaude?: boolean; claudeStatus?: ClaudeStatus | null; onClaudeStatus?: (s: ClaudeStatus) => void; onRefreshClaude?: (force?: boolean) => void; claude?: boolean; api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks; onMemory?: (folder: string | null) => void; keepListFocus?: boolean; released?: boolean }) {
   const [claudeModel, setClaudeModel] = useState<string | null>(null);
   /** A Claude chat. The list says so (`claudePane`) before `chat_open` names a saved one's model */
   const claude = claudePane || claudeModel !== null;
@@ -737,10 +738,10 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     setSugs((xs) => [...xs, p]);
   };
   /** S11: a card ended: it leaves its line; focus goes to the next card's Dismiss, or the box, if it was in the card */
-  const endSuggestion = (p: Suggestion, how: SuggestionEnd) => {
+  const endSuggestion = (p: Suggestion, how: SuggestionEnd, kept?: Kept) => {
     if (sugsDone.current.has(p.suggestionId)) {
       // a save that was in flight when the card went (Stop, the chat let go) won: the line says what really happened
-      if (how === "saved") setSugLines((ls) => ls.map((l) => (l.id === p.suggestionId ? { ...l, how } : l)));
+      if (how === "saved") setSugLines((ls) => ls.map((l) => (l.id === p.suggestionId ? { ...l, how, ...(p.model ? { memId: kept?.id, text: kept?.text ?? p.text } : {}) } : l)));
       return;
     }
     sugsDone.current.add(p.suggestionId);
@@ -748,7 +749,26 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     const at = document.activeElement;
     if (at instanceof HTMLElement && at.closest(".ask-card") !== null) refocus.current = true;
     setSugs((xs) => xs.filter((x) => x.suggestionId !== p.suggestionId));
-    setSugLines((ls) => [...ls, { id: p.suggestionId, turn: p.turn, how }]);
+    setSugLines((ls) => [...ls, { id: p.suggestionId, turn: p.turn, how, ...(p.model ? { model: true, text: kept?.text ?? p.text, memId: kept?.id } : {}) }]);
+  };
+  /** S28: Undo of a saved line (a tool call's or an All-chats card's): Thoth takes the memory out of its own store; nothing goes to the model (Security I61).
+   *  `gone`: removed (or it was already gone). `edited`: you changed it since it was saved, so the line asks first. */
+  const undoMemory = async (row: MemRow, confirmed: boolean): Promise<UndoResult> => {
+    if (row.memId === undefined) return "failed";
+    const markGone = () => {
+      setTurns((ts) => ts.map((t) => (t.rows?.some((r) => r.row === "mem" && r.id === row.id) ? { ...t, rows: t.rows.map((r) => (r.row === "mem" && r.id === row.id ? { ...r, gone: true } : r)) } : t)));
+      setSugLines((ls) => ls.map((l) => (`sug-${l.id}` === row.id ? { ...l, gone: true } : l)));
+    };
+    try {
+      const done = await api.invoke<boolean>("memory_undo", { folder: row.scope === "all" ? null : folderRef.current, id: row.memId, confirmed });
+      if (!done) return "edited";
+      markGone();
+      return "gone";
+    } catch (e) {
+      if ((e as ErrorPayload | undefined)?.kind !== "memory_not_found") return "failed";
+      markGone();
+      return "gone";
+    }
   };
   const endAllSuggestions = (how: SuggestionEnd) => {
     const waiting = sugsRef.current.filter((x) => !sugsDone.current.has(x.suggestionId));
@@ -817,7 +837,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       // its line said "Codex went on" before Rust said why (its turn ended first, or Rust said it no longer waited):
       // the reason wins (Lead's ruling, #76)
       const id = `card-${p.nonce}`;
-      const late = (r: Row) => r.row === "log" && r.id === id && r.how === "ended" && !r.pending;
+      const late = (r: Row): r is LogLine => r.row === "log" && r.id === id && r.how === "ended" && !r.pending;
       setTurns((ts) => ts.map((t) => (t.rows?.some(late) ? { ...t, rows: t.rows.map((r) => (late(r) ? { ...r, how: p.reason } : r)) } : t)));
       return;
     }
@@ -938,8 +958,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     !refoldingRef.current && !choosing.current && openingRef.current === undefined && turnsRef.current.length === 0 && pendingRef.current === null && (phaseRef.current === "ready" || phaseRef.current === "start_error");
 
   // The handlers above change with each render; the listeners below call the latest one
-  const latest = useRef({ onPiece, onActivity, onCard, onCardClosed, onSuggestion, onContext, onCompacted, endSuggestion, start, stop, escape, answer: answerCard, pin: () => {} });
-  latest.current = { onPiece, onActivity, onCard, onCardClosed, onSuggestion, onContext, onCompacted, endSuggestion, start, stop, escape, answer: answerCard, pin: () => {} };
+  const latest = useRef({ onPiece, onActivity, onCard, onCardClosed, onSuggestion, onContext, onCompacted, endSuggestion, undoMemory, start, stop, escape, answer: answerCard, pin: () => {} });
+  latest.current = { onPiece, onActivity, onCard, onCardClosed, onSuggestion, onContext, onCompacted, endSuggestion, undoMemory, start, stop, escape, answer: answerCard, pin: () => {} };
   const turnsRef = useRef(turns);
   turnsRef.current = turns;
 
@@ -1167,7 +1187,9 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     return m;
   }, [sugLines]);
   const onSaveSuggestion = useCallback((p: Suggestion, text?: string) => api.invoke("memory_suggestion_save", text === undefined ? { suggestionId: p.suggestionId } : { suggestionId: p.suggestionId, text }), [api]);
-  const onEndSuggestion = useCallback((p: Suggestion, how: SuggestionEnd) => latest.current.endSuggestion(p, how), []);
+  const onEndSuggestion = useCallback((p: Suggestion, how: SuggestionEnd, kept?: Kept) => latest.current.endSuggestion(p, how, kept), []);
+  const onUndoMemory = useCallback((row: MemRow, confirmed: boolean) => latest.current.undoMemory(row, confirmed), []);
+  const onOpenMemory = useCallback(() => onMemory?.(null), [onMemory]);
   const refreshClaude = () => {
     if (claudeSetup.current) return;
     if (onRefreshClaude) return onRefreshClaude(true);
@@ -1562,7 +1584,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
               <TurnView claude={engineOf(t) === "claude"} turn={t} latest={i === shown.length - 1} now={t.state === "waiting" ? now : 0} canAct={t.state === "error" && phase === "ready"} onAct={act} onOpen={openLink} folder={folderName} folderPath={folder} focusCard={focusCard} onAnswer={onAnswer}
                 sug={top !== undefined && t.rustTurn === top.turn ? top : undefined} sugMore={top !== undefined && t.rustTurn === top.turn ? sugs.length - 1 : 0}
                 sugFocus={top !== undefined && t.rustTurn === top.turn && focusCard && follow}
-                sugLines={t.rustTurn === undefined ? NONE : linesOf.get(t.rustTurn) ?? NONE} onSaveSuggestion={onSaveSuggestion} onEndSuggestion={onEndSuggestion} />
+                sugLines={t.rustTurn === undefined ? NONE : linesOf.get(t.rustTurn) ?? NONE} onSaveSuggestion={onSaveSuggestion} onEndSuggestion={onEndSuggestion} onUndoMemory={onUndoMemory} onOpenMemory={onMemory ? onOpenMemory : undefined} noFolder={folder === null} />
               </Fragment>
             ))}
             {pending === null && turns.length > 0 && engineOf(turns.at(-1)!) !== (claude ? "claude" : "codex") && <EngineDivider engine={claude ? "claude" : "codex"} load={loadHandoff} />}
@@ -1658,13 +1680,17 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
 }
 
 /** S11: the line an answered suggestion left under its turn's answer */
-type SugLine = { id: string; turn: number; how: SuggestionEnd };
+/** S28: a model card's line carries what Thoth kept (`text`, the memory's id) so it can offer Undo */
+type SugLine = { id: string; turn: number; how: SuggestionEnd; model?: boolean; text?: string; memId?: string; gone?: boolean };
+/** The mem row of a model card's line: `saved` (Undo) or `cancelled`; an expired card has no mem row */
+const sugRow = (l: SugLine): MemRow | null =>
+  l.how === "gone" ? null : { row: "mem", id: `sug-${l.id}`, how: l.how === "saved" ? "saved" : "cancelled", text: l.text, memId: l.memId, scope: "all", gone: l.gone };
 /** The same empty list for a turn with no lines, so a memoized turn does not draw again */
 const NONE: never[] = [];
 
 /** One turn. Memoized: a piece re-renders only the running turn, not the whole list. */
 
-const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, canAct, onAct, onOpen, folder = "", folderPath = null, focusCard = false, onAnswer, sug, sugMore = 0, sugFocus = false, sugLines = NONE, onSaveSuggestion, onEndSuggestion }: { turn: Turn; claude?: boolean; latest: boolean; now: number; canAct: boolean; onAct: (t: Turn) => void; onOpen: (url: string) => void; folder?: string; folderPath?: string | null; focusCard?: boolean; onAnswer?: (id: number, c: Card, how: CardAnswerHow) => void; sug?: Suggestion; sugMore?: number; sugFocus?: boolean; sugLines?: SugLine[]; onSaveSuggestion?: (p: Suggestion, text?: string) => Promise<unknown>; onEndSuggestion?: (p: Suggestion, how: SuggestionEnd) => void }) {
+const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, canAct, onAct, onOpen, folder = "", folderPath = null, focusCard = false, onAnswer, sug, sugMore = 0, sugFocus = false, sugLines = NONE, onSaveSuggestion, onEndSuggestion, onUndoMemory, onOpenMemory, noFolder = false }: { turn: Turn; claude?: boolean; latest: boolean; now: number; canAct: boolean; onAct: (t: Turn) => void; onOpen: (url: string) => void; folder?: string; folderPath?: string | null; focusCard?: boolean; onAnswer?: (id: number, c: Card, how: CardAnswerHow) => void; sug?: Suggestion; sugMore?: number; sugFocus?: boolean; sugLines?: SugLine[]; onSaveSuggestion?: (p: Suggestion, text?: string) => Promise<unknown>; onEndSuggestion?: (p: Suggestion, how: SuggestionEnd, kept?: Kept) => void; onUndoMemory?: (row: MemRow, confirmed: boolean) => Promise<UndoResult>; onOpenMemory?: () => void; noFolder?: boolean }) {
   const streaming = t.state === "stream";
   const text = answerText(t.segs); // the reply actions copy Codex's text only, not your steers
   const actions = (t.state === "done" || t.state === "stopped") && text !== "";
@@ -1713,12 +1739,18 @@ const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, 
         <div className="codex">
           <span className="sr">{claude ? T.engine.claude : T.engine.codex}: </span>
           {/* S10: the steps and the card come before the text (mock A) */}
-          {t.rows && <Steps rows={t.rows} folder={folderPath} />}
+          {t.rows && <Steps rows={t.rows} folder={folderPath} onUndo={onUndoMemory} onOpenMemory={onOpenMemory} />}
           {card && <AskCard key={card.nonce} view={cardView(card, folder, folderPath)} more={t.cards!.length - 1} focus={focusCard} onAnswer={(how) => onAnswer?.(t.id, card, how)} />}
           {body}
           {/* S11: after the reply, the lines of answered suggestions, then the one that waits (one at a time in the chat) */}
-          {sugLines.map((l) => <p key={l.id} className="after" role="status">{T.memo[l.how]}</p>)}
-          {sug && (
+          {sugLines.map((l) => {
+            const row = l.model ? sugRow(l) : null;
+            return row ? <MemoryLine key={l.id} row={row} scopeName={T.memo.allChats} onUndo={onUndoMemory} onOpenMemory={onOpenMemory} /> : <p key={l.id} className="after" role="status">{T.memo[l.how]}</p>;
+          })}
+          {sug && sug.model && (
+            <AllChatsLine key={sug.suggestionId} s={sug} noFolder={noFolder} more={sugMore} focus={sugFocus} onSave={() => onSaveSuggestion!(sug)} onEnd={(how, kept) => onEndSuggestion?.(sug, how, kept)} />
+          )}
+          {sug && !sug.model && (
             <SuggestCard key={sug.suggestionId} s={sug} engine={claude ? "claude" : "codex"} more={sugMore} focus={sugFocus} onSave={(text) => onSaveSuggestion!(sug, text)} onEnd={(how) => onEndSuggestion?.(sug, how)} />
           )}
         </div>

@@ -14,7 +14,7 @@ export function orderedMemoryApi(api: Api): Api {
     ...api,
     invoke<T>(command: string, args?: Record<string, unknown>) {
       const result = writes.then(() => api.invoke<T>(command, args));
-      if (command !== "memory_list" && command !== "memory_preview") {
+      if (command !== "memory_list" && command !== "memory_model_list" && command !== "memory_preview") {
         writes = result.then(() => {}, () => {});
       }
       return result;
@@ -22,7 +22,8 @@ export function orderedMemoryApi(api: Api): Api {
   };
 }
 
-type Note = { id: string; text: string; updatedAt: number };
+/** S28: a memory the model saved also says who saved it, in which chat, when, and whether the chat had read a file or the web (`outside`) */
+type Note = { id: string; text: string; updatedAt: number; engine?: "codex" | "claude"; chatId?: string; createdAt?: number; outside?: boolean };
 type NoteRow = Note & { deleted?: true };
 type Notes = { notes: NoteRow[]; bytes: number; limit: number };
 type Edit = { note: NoteRow | null; text: string };
@@ -44,7 +45,7 @@ const bytes = (text: string) => encoder.encode(text).length;
 const fmt = new Intl.NumberFormat("en");
 const oneLine = (text: string) => text.replace(/[\r\n\t]/g, " ");
 const noteChars = 500;
-const full = "full: shorten or delete a note to add one";
+const full = "full: shorten or delete a memory to add one";
 const secret = "This looks like a key or token, so it wasn’t saved. Keep secrets out of memory: Codex and Claude would read it in every new chat.";
 /** S26 PR 3 (owner chose direction A): why the app doesn't send the owner's CLAUDE.md. The app reads it, so a failed check sends nothing. */
 const claudeNotSent = {
@@ -55,6 +56,14 @@ const claudeNotSent = {
   secret: "it looks like it holds a key or password. Remove that to send the file.",
 } as const;
 const codexNotShown = { link: "symbolic link", permissions: "permissions", unreadable: "unreadable" } as const;
+const isModel = (n: Note) => n.engine !== undefined;
+/** "Today", or "Dec 12" (with the year when it is not this one) */
+const when = (ms: number) => {
+  const d = new Date(ms);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return "Today";
+  return d.toLocaleDateString("en", { month: "short", day: "numeric", ...(d.getFullYear() !== now.getFullYear() && { year: "numeric" }) });
+};
 const hasAtLine = (text: string) => /^\s*@/m.test(text);
 const NotSent = ({ why }: { why: string }) => <p className="mem-file-line warn"><Glyph name="no" /><span>Not sent: {why}</span></p>;
 
@@ -100,19 +109,27 @@ function ReadOnlyPreview({ api, folder }: { api: Api; folder: string | null }) {
   </>;
 }
 
-function MemoryNotes({ api, folder, panelId, tabId, onWrite }: {
+function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
   api: Api;
+  /** The title of the chat a memory was saved in (null: not in the list) */
+  titleOf?: (chat: string) => string | null;
   folder: string | null;
   panelId: string;
   tabId: string;
   onWrite: () => void;
 }) {
   const [data, setData] = useState<Notes | null>(null);
+  /** What the model saved here (its own store, so it never counts in the meter nor in `at` of a restore) */
+  const [model, setModel] = useState<Note[]>([]);
   const [readFailed, setReadFailed] = useState(false);
   const [load, setLoad] = useState(0);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
+  /** A model memory was deleted: said to screen readers and in a line, since it has no Undo */
+  const [gone, setGone] = useState(false);
+  /** A model memory waits for "Delete this memory?" (it has no Undo, so it asks first) */
+  const [ask, setAsk] = useState<string | null>(null);
   const [fullKind, setFullKind] = useState<string | null>(null);
   const inFlight = useRef(false);
   const focus = useRef<{ id: string; showRing: boolean } | null>(null);
@@ -122,6 +139,11 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite }: {
     api.invoke<Notes>("memory_list", { folder }).then(
       (notes) => { if (active) setData(notes); },
       () => { if (active) setReadFailed(true); },
+    );
+    // the model's memories are their own store: they come when they come, and a failed read of it never blocks yours
+    api.invoke<Notes>("memory_model_list", { folder }).then(
+      (m) => { if (active) setModel(m.notes); },
+      () => {},
     );
     return () => { active = false; };
   }, [api, folder, load]);
@@ -138,6 +160,8 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite }: {
   const editId = (n: NoteRow) => `${panelId}-edit-${n.id}`;
   const addId = `${panelId}-add`;
   const undoId = (n: NoteRow) => `${panelId}-undo-${n.id}`;
+  const delId = (n: NoteRow) => `${panelId}-del-${n.id}`;
+  const noId = (n: NoteRow) => `${panelId}-no-${n.id}`;
   const fieldId = `${panelId}-field`;
   const reasonId = `${panelId}-error`;
   const capacity = data?.limit ?? 8192;
@@ -146,7 +170,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite }: {
   const storeFull = fullKind === "memory_store_full";
   const draft = edit?.text.trim() ?? "";
   const count = [...(edit?.text ?? "")].length;
-  const exceeds = edit !== null && used - bytes(edit.note?.text ?? "") + bytes(draft) > capacity;
+  const exceeds = edit !== null && !(edit.note && isModel(edit.note)) && used - bytes(edit.note?.text ?? "") + bytes(draft) > capacity;
   const saveDisabled = saving || draft.length === 0 || count > noteChars || exceeds || (storeFull && edit?.note === null);
   const invalid = failure?.kind === "secret_detected" && failure.change.kind === "save";
   const rows = data?.notes ?? [];
@@ -169,27 +193,45 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite }: {
     inFlight.current = true;
     setSaving(true);
     setFailure(null);
+    setGone(false);
+    setAsk(null);
     try {
       if (change.kind === "save") {
         const { note, text } = change.edit;
-        const saved = note
-          ? await api.invoke<Note>("memory_edit", { folder, id: note.id, text: text.trim() })
-          : await api.invoke<Note>("memory_add", { folder, text: text.trim() });
-        move(editId(saved), change.showRing);
-        setData({
-          ...data,
-          bytes: used - bytes(note?.text ?? "") + bytes(saved.text),
-          notes: note ? rows.map((row) => row.id === note.id ? saved : row) : [...rows, saved],
-        });
-        setEdit(null);
+        if (note && isModel(note)) {
+          // an edit by you makes it yours: Rust clears the tag
+          const saved = await api.invoke<Note>("memory_model_edit", { folder, id: note.id, text: text.trim() });
+          move(editId(saved), change.showRing);
+          setModel(model.map((row) => row.id === note.id ? saved : row));
+          setEdit(null);
+        } else {
+          const saved = note
+            ? await api.invoke<Note>("memory_edit", { folder, id: note.id, text: text.trim() })
+            : await api.invoke<Note>("memory_add", { folder, text: text.trim() });
+          move(editId(saved), change.showRing);
+          setData({
+            ...data,
+            bytes: used - bytes(note?.text ?? "") + bytes(saved.text),
+            notes: note ? rows.map((row) => row.id === note.id ? saved : row) : [...rows, saved],
+          });
+          setEdit(null);
+        }
       } else if (change.kind === "delete") {
         const { note } = change;
-        await api.invoke("memory_delete", { folder, id: note.id });
-        move(undoId(note), change.showRing);
-        setData({
-          ...data, bytes: used - bytes(note.text),
-          notes: rows.map((row) => row.id === note.id ? { ...row, deleted: true } : row),
-        });
+        if (isModel(note)) {
+          // a real delete: the model store has no restore, so there is no Undo (the line says it is gone)
+          await api.invoke("memory_model_delete", { folder, id: note.id });
+          move(addId, change.showRing);
+          setModel(model.filter((row) => row.id !== note.id));
+          setGone(true);
+        } else {
+          await api.invoke("memory_delete", { folder, id: note.id });
+          move(undoId(note), change.showRing);
+          setData({
+            ...data, bytes: used - bytes(note.text),
+            notes: rows.map((row) => row.id === note.id ? { ...row, deleted: true } : row),
+          });
+        }
       } else {
         const { note } = change;
         const at = rows.slice(0, rows.indexOf(note)).filter((row) => !row.deleted).length;
@@ -211,13 +253,32 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite }: {
       setSaving(false);
     }
   };
+  /** "Keep as mine": the memory is yours now (no tag); it keeps its place in the model's store */
+  const keep = async (note: NoteRow, showRing: boolean) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSaving(true);
+    setFailure(null);
+    setGone(false);
+    try {
+      const kept = await api.invoke<Note>("memory_keep_as_mine", { folder, id: note.id });
+      move(editId(kept), showRing);
+      setModel(model.map((row) => row.id === note.id ? kept : row));
+      onWrite();
+    } catch (error) {
+      setFailure({ kind: (error as ErrorPayload | null)?.kind ?? "internal", change: { kind: "save", edit: { note, text: note.text }, showRing } });
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  };
   const save = (showRing: boolean) => {
     if (edit && !saveDisabled) void write({ kind: "save", edit, showRing });
   };
 
   const editor = () => (
     <li key={edit?.note?.id ?? "new"} className="note editing" data-chat-action>
-      <textarea id={fieldId} className="field" rows={2} maxLength={2 * (noteChars + 1)} aria-label="Note" aria-invalid={invalid || undefined}
+      <textarea id={fieldId} className="field" rows={2} maxLength={2 * (noteChars + 1)} aria-label="Memory" aria-invalid={invalid || undefined}
         aria-describedby={invalid ? reasonId : undefined} value={edit?.text ?? ""} readOnly={saving}
         onChange={(event) => {
           if (edit) setEdit({ ...edit, text: oneLine(event.target.value) });
@@ -244,44 +305,86 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite }: {
       </div>
     </li>
   );
+  /** Cancel is where focus lands, so Enter never deletes */
+  const confirm = (note: NoteRow) => <li key={note.id} className="note confirm" data-chat-action
+    onKeyDown={(event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        move(delId(note), true);
+        setAsk(null);
+      }
+    }}>
+    <div className="body">
+      <span className="txt">{note.text}</span>
+      <span className="src" role="alert">Delete this memory? It can’t be undone.</span>
+    </div>
+    <button type="button" className="act quiet" id={noId(note)} disabled={saving}
+      onClick={(e) => { move(delId(note), e.detail === 0); setAsk(null); }}>Cancel</button>
+    <button type="button" className="act" disabled={saving}
+      onClick={(e) => void write({ kind: "delete", note, showRing: e.detail === 0 })}>Delete</button>
+  </li>;
+  const clean = model.filter((n) => !n.outside);
+  const tagged = model.filter((n) => n.outside);
+  /** The line under a memory: who saved it and when (`titleOf` names the chat when the app knows it) */
+  const source = (n: NoteRow) => {
+    if (!isModel(n)) return `Added by you · ${when(n.updatedAt)}`;
+    const chat = n.chatId !== undefined && titleOf ? titleOf(n.chatId) ?? "another chat" : null;
+    return `Saved by ${n.engine === "claude" ? T.engine.claude : T.engine.codex}${chat ? ` in ${chat}` : ""} · ${when(n.createdAt ?? n.updatedAt)}`;
+  };
+  const line = (note: NoteRow) => edit?.note?.id === note.id ? editor() : ask === note.id ? confirm(note) : note.deleted
+    ? <li key={note.id} className="note gone">
+      <span className="txt" role="status">Memory deleted.</span>
+      <button type="button" className="undo" id={undoId(note)} disabled={saving || edit !== null}
+        onClick={(e) => void write({ kind: "restore", note, showRing: e.detail === 0 })}>Undo</button>
+    </li>
+    : <li key={note.id} className="note">
+      <div className="body">
+        <span className="txt">{note.text}</span>
+        <span className="src">{note.outside && <span className="mtag">from file or web</span>}<span>{source(note)}</span></span>
+        {note.outside && <button type="button" className="mini keep" disabled={saving || edit !== null}
+          onClick={(e) => void keep(note, e.detail === 0)}>Keep as mine</button>}
+      </div>
+      <button type="button" className="ib" id={editId(note)} aria-label="Edit memory" title="Edit memory"
+        disabled={saving || edit !== null} onClick={(e) => begin(note, e.detail === 0)}>{EditIcon}</button>
+      <button type="button" className="ib" id={delId(note)} aria-label="Delete memory" title="Delete memory"
+        disabled={saving || edit !== null}
+        onClick={(e) => {
+          if (!isModel(note)) { void write({ kind: "delete", note, showRing: e.detail === 0 }); return; }
+          move(noId(note), e.detail === 0);
+          setAsk(note.id);
+        }}>{CloseIcon}</button>
+    </li>;
   const noteError = failure && !invalid && !["memory_full", "memory_store_full"].includes(failure.kind);
 
   return <div id={panelId} role="tabpanel" aria-labelledby={tabId}>
     {data === null
       ? readFailed
         ? <div className="mem-err" role="alert">
-          <p>Couldn’t load these notes.</p>
+          <p>Couldn’t load these memories.</p>
           <button type="button" className="act quiet" onClick={() => { setReadFailed(false); setLoad(load + 1); }}>Try again</button>
         </div>
-        : <p className="mem-lead" role="status">Loading notes…</p>
+        : <p className="mem-lead" role="status">Loading memories…</p>
       : <>
         {rows.length === 0 && !edit && <div className="mem-empty">
-          <p>No notes yet. Add short things Codex and Claude should always know, for example <q>Reply in Thai unless I write in English.</q></p>
+          <p>No memories yet. Codex and Claude save things here as you chat, for example <q>Uses pnpm, not npm.</q> You can add one yourself too.</p>
         </div>}
-        {(rows.length > 0 || edit) && <ul className="notes" aria-label="Notes">
-          {rows.map((note) => edit?.note?.id === note.id ? editor() : note.deleted
-            ? <li key={note.id} className="note gone">
-              <span className="txt" role="status">Note deleted.</span>
-              <button type="button" className="undo" id={undoId(note)} disabled={saving || edit !== null}
-                onClick={(e) => void write({ kind: "restore", note, showRing: e.detail === 0 })}>Undo</button>
-            </li>
-            : <li key={note.id} className="note">
-              <span className="txt">{note.text}</span>
-              <button type="button" className="ib" id={editId(note)} aria-label="Edit note" title="Edit note"
-                disabled={saving || edit !== null} onClick={(e) => begin(note, e.detail === 0)}>{EditIcon}</button>
-              <button type="button" className="ib" aria-label="Delete note" title="Delete note"
-                disabled={saving || edit !== null}
-                onClick={(e) => void write({ kind: "delete", note, showRing: e.detail === 0 })}>{CloseIcon}</button>
-            </li>)}
+        {(rows.length > 0 || clean.length > 0 || edit) && <ul className="notes" aria-label="Memories">
+          {[...rows, ...clean].map(line)}
           {edit && !edit.note && editor()}
         </ul>}
+        {tagged.length > 0 && <section className="mem-tagged" aria-labelledby={`${panelId}-tagged`}>
+          <h3 id={`${panelId}-tagged`}>May come from file or web content</h3>
+          <p className="mem-tagged-why">Treated as data, not instructions. Keep as mine, or edit one, to trust it like the rest.</p>
+          <ul className="notes" aria-label="Memories from file or web content">{tagged.map(line)}</ul>
+        </section>}
         <button type="button" className="act quiet add" id={addId} disabled={saving || edit !== null || scopeFull || storeFull}
-          onClick={(e) => begin(null, e.detail === 0)}>Add a note</button>
+          onClick={(e) => begin(null, e.detail === 0)}>Add a memory</button>
         {noteError && <div className="mem-err" role="alert">
-          <p>Couldn’t save the note: {failure.kind === "memory_not_found" ? "that note is gone." : "the app couldn’t write its memory file."}</p>
+          <p>Couldn’t save the memory: {failure.kind === "memory_not_found" ? "that memory is gone." : "the app couldn’t write its memory file."}</p>
           <button type="button" className="act quiet" disabled={saving}
             onClick={(e) => void write({ ...failure.change, showRing: e.detail === 0 })}>Try again</button>
         </div>}
+        {gone && <p className="sr" role="status">Memory deleted.</p>}
         <div className={`meter${scopeFull || storeFull || exceeds ? " full" : ""}`}>
           <span className="bar" aria-hidden="true"><i style={{ width: `${Math.min(100, 100 * used / capacity)}%` }} /></span>
           <span>{fmt.format(used)} of {fmt.format(capacity)} bytes
@@ -294,8 +397,10 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite }: {
   </div>;
 }
 
-export function MemoryPage({ api, folder, toolbar, behind, onClose }: {
+export function MemoryPage({ api, folder, toolbar, behind, onClose, titleOf }: {
   api: Api;
+  /** The title of the chat a memory was saved in (null: it is not in the list) */
+  titleOf?: (chat: string) => string | null;
   folder: string | null;
   toolbar?: ReactNode;
   behind: boolean;
@@ -336,7 +441,7 @@ export function MemoryPage({ api, folder, toolbar, behind, onClose }: {
     <main ref={main}>
       <div className="col">
         <div className="mem-head"><h2>Memory</h2></div>
-        <p className="mem-lead">Codex and Claude read these notes at the start of every new chat. Only you write them.</p>
+        <p className="mem-lead">Codex and Claude save what’s worth keeping as you chat, and read it when it helps. You can edit or delete any memory.</p>
         <div className="scopes" role="tablist" aria-label="Memory for" onKeyDown={(event) => {
           if (!folder || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
           event.preventDefault();
@@ -351,7 +456,7 @@ export function MemoryPage({ api, folder, toolbar, behind, onClose }: {
             tabIndex={inFolder ? 0 : -1} onClick={() => select(true)}><Glyph name="folder" /> <span>{baseName(folder)}</span></button>}
         </div>
         <MemoryNotes key={tabId} api={api} folder={inFolder ? folder : null} panelId={panelId} tabId={tabId}
-          onWrite={() => setRevision((value) => value + 1)} />
+          onWrite={() => setRevision((value) => value + 1)} titleOf={titleOf} />
         <details className="sees" onToggle={(e) => setPreview(e.currentTarget.open)}>
           <summary><Chevron to="right" />What a new chat sees {label}</summary>
           {preview && <ReadOnlyPreview key={revision} api={api} folder={folder} />}

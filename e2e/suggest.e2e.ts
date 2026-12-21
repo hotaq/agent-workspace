@@ -64,7 +64,7 @@ for (const width of [1200, 420]) {
 
     // Edit: the field holds the whole note, the counter is under it, the card still fits
     await card.getByRole("button", { name: "Edit" }).click();
-    const field = card.getByRole("textbox", { name: "Note" });
+    const field = card.getByRole("textbox", { name: "Memory" });
     await expect(field).toBeFocused();
     await expect(field).toHaveValue(LONGEST);
     await expect(card.locator(".ask-count")).toHaveText("500 / 500");
@@ -73,13 +73,13 @@ for (const width of [1200, 420]) {
     await field.press("End");
     await field.pressSequentially("!");
     await expect(card.locator(".ask-count")).toHaveText("501 / 500");
-    await expect(card.getByRole("button", { name: "Save note" })).toBeDisabled();
+    await expect(card.getByRole("button", { name: "Save memory" })).toBeDisabled();
     await field.press("Backspace");
-    await card.getByRole("button", { name: "Save note" }).click();
+    await card.getByRole("button", { name: "Save memory" }).click();
     expect(await argsOf(page, "memory_suggestion_save")).toEqual({ chat: "c1", suggestionId: "s0", text: LONGEST });
     await settle(page, "memory_suggestion_save", false, { kind: "memory_full", message: "full" });
     const alert = card.getByRole("alert");
-    await expect(alert).toHaveText("Memory for demo-app is full (8,192 bytes). Shorten or delete a note on the Memory page, then try again.");
+    await expect(alert).toHaveText("Memory for demo-app is full (8,192 bytes). Shorten or delete a memory on the Memory page, then try again.");
     await fits(page, width);
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/suggest-full-${width}.png` });
 

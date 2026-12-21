@@ -256,7 +256,7 @@ Run on a fake HOME with sample memories, not the owner's data; the Mac lock is t
 - [ ] PR 2 Claude wiring
 - [ ] PR 3 Codex wiring (text-only hub, #291)
 - [ ] PR 3b Codex folder-chat wiring (0-call probe passed; tests in `workspace/tests.rs`, `chat/tests.rs`)
-- [ ] PR 4 UI (after UX/UI's mocks)
+- [ ] PR 4 UI (direction A, round 2) + `memory::tools::ENABLED` on: lines in the turn, the tag, the All-chats card, the Memory page's model section, note→memory in the UI (S18 Notes keeps its name); Tester's Low gaps from #291 and #292 closed with tests
 - [ ] Real-app run (1 Claude, 1 Codex; tell the Lead before each)
 
 ## Numbers
@@ -268,7 +268,8 @@ Run on a fake HOME with sample memories, not the owner's data; the Mac lock is t
 | Index, 20 English lines | 2,239 B, 685 / 665 tokens | tiktoken, made-up lines |
 | Index, 20 Thai lines | 5,279 B, 1,925 / 1,003 tokens | tiktoken, made-up lines |
 | Index budget decided | 20 lines and 2 KiB per chat (about 500 tokens); about 7 Thai lines fit | owner decision 9; the Thai figure is derived from the line above |
-| Real model calls used for this story | 0 | — |
+| Real model calls used for this story | 0 so far (the 2 calls come after the real app is built) | — |
+| Web bundle, PR 4 (vite build, minified / gzip) | JS 448.23 → 458.62 kB (140.04 → 142.66); CSS 61.30 → 63.78 kB (11.26 → 11.62); the Settings and Notes chunks are the same size | `vite build` on origin/main a98390f8 and on this branch |
 
 ## Reviews
 | Reviewer | Result | Commit | Link |
@@ -281,3 +282,4 @@ Run on a fake HOME with sample memories, not the owner's data; the Mac lock is t
 - 2026-12-19: owner decided 1a ("always save + tag") and 1d (folder only; All needs a card). Written in as decisions 5 and 6; test 1 changed; the taint gate is replaced by the tag.
 - 2026-12-19: Security's review of #285 folded in: addendum T1 to T11, `all_chats` conditions, sticky tag and laundering rule, fail-closed text-only gate, Codex `item/tool/call` checks, L1 ref, L2 migration delete, L3 search. Owner decisions 7 to 9 added (direction A, no-folder card, index 20 lines and 2 KiB, Undo deletes). Tests grew from 8 to 20.
 - 2026-12-20: owner reversed the scope: no-folder chats stay in S28 and Codex folder chats are added (PR 3b, after #291). Section 6 got the folder-chat rows F1 to F8; PR 3b task added. Nothing removed.
+- 2026-12-20: PR 4 (UI) written. Rust: memory rows for Codex (`thoth/memoryRow`, sent before Codex is answered), the model store's commands (list, delete, edit, keep as mine, undo with an ask-first when you edited it), `ENABLED` on, Tester's Low gaps closed. Web: the Saved / Read / refused lines, the tag (one tag, "from file or web", because Rust keeps one flag), the All-chats card (Cancel is the default; no Edit), the Memory page with the model's memories and a tagged section, note→memory. Deviations from the mocks, to confirm: one tag text; saved lines are not rebuilt after a reload (Undo and Delete stay on the Memory page); deleting a model memory has no Undo (the model store has no restore); the source line says "another chat" when the chat is not in the loaded list.

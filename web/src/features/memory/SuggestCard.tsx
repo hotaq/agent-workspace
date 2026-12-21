@@ -12,7 +12,10 @@ import { focusWithDeferredRing } from "../../ui/focus.ts";
 export const SUGGESTION = "chat://suggestion";
 
 /** `chat://suggestion`: one note Codex or Claude proposes; `folder` is a folder chat's folder name (absent: all chats) */
-export type Suggestion = { chat: string; turn: number; suggestionId: string; text: string; folder?: string };
+export type Suggestion = { chat: string; turn: number; suggestionId: string; text: string; folder?: string; model?: boolean };
+
+/** What a save gave back: the memory Rust kept (S28: the model's All-chats card needs its id for Undo) */
+export type Kept = { id?: string; text?: string };
 
 /** How a card ended: the line it leaves */
 export type SuggestionEnd = "saved" | "dismissed" | "gone";
@@ -138,6 +141,67 @@ export function SuggestCard({ s, engine, more, focus, onSave, onEnd }: {
       </div>
       <p className="ask-note">{s.folder ? T.memo.note(s.folder) : T.memo.noteAll}</p>
       {more > 0 && <p className="ask-more">{T.memo.more(more)}</p>}
+    </div>
+  );
+}
+
+/** S28 PR 4 (round 3, direction A): the model's save for all chats (`s.model`) as ONE flat line, at the spot in the reply where it happened:
+ *  "Save to memory for all chats? “…” [Cancel Esc] [Save]". Cancel is the default and has focus (Save is never the default); Esc cancels.
+ *  The whole note is shown (Save is the only guard), never cut. No Edit: what Save keeps is the text Thoth kept, never one from the screen. Rust checks it again. A chat with no folder gets one muted line. */
+export function AllChatsLine({ s, noFolder, more, focus, onSave, onEnd }: {
+  s: Suggestion;
+  /** The chat has no folder: the line says why every save there is asked */
+  noFolder: boolean;
+  more: number;
+  focus: boolean;
+  onSave: () => Promise<unknown>;
+  onEnd: (how: SuggestionEnd, kept?: Kept) => void;
+}) {
+  const id = useId();
+  const cancel = useRef<HTMLButtonElement>(null);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const btn = cancel.current;
+    if (!focus || !btn) return;
+    btn.scrollIntoView?.({ block: "nearest" });
+    return focusWithDeferredRing(btn);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- once, when the line comes
+  const save = () => {
+    if (busy) return;
+    setBusy(true);
+    onSave().then(
+      (kept) => onEnd("saved", (kept ?? undefined) as Kept | undefined),
+      (e: ErrorPayload | undefined) => {
+        setBusy(false);
+        if (e?.kind === "suggestion_gone") return onEnd("gone");
+        setProblem(problemOf(e, T.memo.allChats));
+      },
+    );
+  };
+  const cancelNow = () => !busy && onEnd("dismissed");
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cancelNow();
+  };
+  const A = T.memo.all;
+  const off = busy || undefined;
+  return (
+    <div className="step flat mem-step wrap ask-line" role="group" aria-label={A.title} aria-describedby={`${id}t${noFolder ? ` ${id}w` : ""}`} data-kind="memo" data-testid="suggest-card" onKeyDown={onKeyDown}>
+      <div className="sum">
+        <Glyph name="note" />
+        <span className="verb">{A.title}</span>
+        <span className="tgt say" id={`${id}t`} title={s.text}>“{s.text}”</span>
+        <span className="meta">
+          <button ref={cancel} className="mini" type="button" aria-label={A.cancelLabel} aria-disabled={off} onClick={cancelNow}>{A.cancel}<kbd>Esc</kbd></button>
+          <button className="mini" type="button" aria-label={problem?.kind === "failed" ? A.tryAgainLabel : A.saveLabel} aria-disabled={off} disabled={problem?.kind === "full"} onClick={save}>{problem?.kind === "failed" ? T.memo.tryAgain : A.save}</button>
+        </span>
+        {problem && <span className="warn bad" role="alert">{problem.text}</span>}
+        {noFolder && <span className="warn" id={`${id}w`}>{A.noFolder}</span>}
+        {more > 0 && <span className="warn">{T.memo.more(more)}</span>}
+      </div>
     </div>
   );
 }

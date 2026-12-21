@@ -1,0 +1,114 @@
+/* S33 Bots, direction D2 (mock only, sample data). Built on ../D/d.css; this file only adds what D2 changes. */
+
+/* Bot colours. Colour 8 is the brand sand, so Default looks like the app icon. Brand colours appear only inside avatars (owner exception); the rest of the UI keeps its tokens. */
+:root { --bc-8: #d6b685; --door: #201d19; --paper: #f3ead6; --needs: #7d92ff; }
+
+/* The avatar: the Pylon mascot (the ibis in the gate's door). The gate takes the bot colour. */
+.d-av > svg { clip-path: inset(0 round 24%); }
+.d-av .tile { fill: var(--bc); }
+.d-av .door { fill: var(--door); }
+.d-av .ibis, .d-av .head path, .d-av .head circle:first-child { fill: var(--paper); }
+.d-av .neck { fill: none; stroke: var(--bc); stroke-width: 2.6; stroke-linecap: round; }
+.d-av .iris { fill: var(--bc); }
+.d-av .pupil { fill: var(--door); }
+.d-av .frame { fill: none; stroke: var(--needs); stroke-width: 6; }
+
+/* Motion: CSS only, transform and opacity only. */
+.d-av .head { transform-origin: 42px 50px; }
+.d-av .eye { transform-box: fill-box; transform-origin: center; animation: d-blink 7s linear var(--d, 0s) infinite; }
+@keyframes d-blink { 0%, 95%, 100% { transform: scaleY(1); } 96.5% { transform: scaleY(.12); } }
+/* hover or keyboard focus on the bot: one small hop */
+:is(.d-row, .d-pin):is(:hover, :focus-visible) .d-av .head, .d-av.is-hop .head { animation: d-hop 450ms var(--ease-out); }
+@keyframes d-hop { 40% { transform: translateY(-5px); } 100% { transform: none; } }
+/* the sheet loops the hop so it can be seen */
+.d-av.demo-hop .head { animation: d-hop-demo 2s var(--ease-out) infinite; }
+@keyframes d-hop-demo { 9% { transform: translateY(-5px); } 22.5%, 100% { transform: none; } }
+/* working: the head nods while reading, and a soft glow breathes around the tile */
+.d-av.is-working .head { animation: d-nod 1.8s ease-in-out infinite alternate; }
+@keyframes d-nod { from { transform: rotate(0deg); } to { transform: rotate(8deg); } }
+.d-av.is-working::before { content: ""; position: absolute; inset: -3px; border-radius: 30%; box-shadow: 0 0 0 2px var(--bc), 0 0 14px 2px var(--bc); opacity: .25; animation: d-glow 1.8s ease-in-out infinite alternate; }
+@keyframes d-glow { to { opacity: .75; } }
+/* reduced motion: nothing moves; working keeps a still glow so the state is still shown */
+@media (prefers-reduced-motion: reduce) {
+  .d-av *, .d-av::before, .d-row .d-av .head, .d-pin .d-av .head { animation: none !important; }
+  .d-av.is-working::before { opacity: .6; }
+}
+.rm .d-av *, .rm .d-av::before { animation: none !important; }
+.rm .d-av.is-working::before { opacity: .6; }
+
+/* unread: bold name, ink preview (D already sets the preview and time) */
+.d-row .l1 b { font-weight: 400; }
+.d-row.unread .l1 b { font-weight: 700; }
+.d-row .l2 .st { color: var(--ink); }
+
+/* the ⋯ button on a row, pin or folder: shows on hover, focus, or while its menu is open. Touch: long-press opens the same menu. */
+.d-list, .d-list li, .d-pinw, .d-group { position: relative; }
+.d-more { position: absolute; right: var(--s1); top: 50%; translate: 0 -50%; width: var(--control); height: var(--control); display: grid; place-items: center; border-radius: var(--r-action); background: var(--sel); color: var(--ink); opacity: 0; }
+.d-more svg { width: 16px; height: 16px; }
+.d-more:hover, .d-more[aria-expanded="true"] { background: var(--soft); }
+:is(li):is(:hover, :focus-within, .is-open) > .d-more, .d-group > .d-fw:is(:hover, :focus-within, .is-open) > .d-more { opacity: 1; }
+li.is-open time { visibility: hidden; }
+.d-pinw > .d-pin { width: 100%; }
+.d-fw { position: relative; }
+.d-fw.is-open .d-fold .c { visibility: hidden; }
+
+/* menus inside the list sit under their row, right aligned */
+.d-list .d-menu { top: calc(100% + 2px); right: 0; width: 248px; }
+.d-menu .it[aria-disabled="true"] { color: var(--ink-2); cursor: default; }
+.d-menu .it[aria-disabled="true"]:hover { background: transparent; }
+.d-menu .it small { display: block; margin-top: 2px; color: var(--ink-2); font: var(--text-small) / var(--lh-small) var(--font-ui); white-space: normal; }
+.d-menu .it .tt.wrap { white-space: normal; }
+.d-menu .it .chev { width: 12px; height: 12px; color: var(--ink-2); flex: none; transition: transform var(--t-fast) var(--ease-out); }
+.d-menu .it[aria-expanded="false"] .chev { transform: rotate(-90deg); }
+.d-menu .sub .it { padding-left: calc(var(--s2) + 22px); min-height: 36px; }
+.d-menu .it.err { color: var(--err); }
+
+/* New folder: one quiet row at the end of the list */
+.d-newf { width: 100%; height: var(--control); margin-top: var(--s3); display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s2); border-radius: var(--r-action); background: transparent; color: var(--ink-2); font: 500 var(--text-small) / 1 var(--font-ui); }
+.d-newf:hover { background: var(--hover); color: var(--ink); }
+.d-newf svg { width: 14px; height: 14px; }
+
+/* rename a folder in place */
+.d-rename { display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s2); height: var(--control); }
+.d-rename .fd, .d-rename .ch { width: 14px; height: 14px; flex: none; color: var(--ink-2); }
+.d-rename .in { flex: 1; min-width: 0; height: 28px; display: flex; align-items: center; padding: 0 var(--s2); border-radius: var(--r-action); background: var(--sel); box-shadow: inset 0 0 0 1px var(--field-focus); color: var(--ink); font: 500 var(--text-ui) / 1 var(--font-ui); }
+.d-rename .in i { width: 1px; height: 15px; margin-left: 1px; background: var(--ink); }
+.d-help { margin: 2px var(--s2) 0 calc(var(--s2) + 22px); color: var(--ink-2); font: var(--text-small) / var(--lh-small) var(--font-ui); }
+
+/* delete folder: asks in place */
+.d-ask { position: absolute; z-index: 6; top: calc(100% + 2px); left: 0; right: 0; padding: var(--s4); border-radius: var(--r-box); background: var(--surface); box-shadow: 0 8px 24px rgb(0 0 0 / .35); color: var(--ink-2); font: var(--text-small) / var(--lh-small) var(--font-ui); }
+.d-ask b { display: block; margin-bottom: var(--s1); color: var(--ink); font: 600 var(--text-ui) / 1.3 var(--font-ui); }
+.d-ask .row { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s3); }
+
+/* drag a bot into a folder */
+.d-group.is-drop { border-radius: var(--r-box); background: var(--hover-strong); box-shadow: inset 0 0 0 1px var(--ink-2); }
+.d-group.is-drop .d-fold { color: var(--ink); }
+.d-group.is-drop .d-fold .c { visibility: hidden; }
+.d-group.is-drop .d-drop { position: absolute; right: var(--s2); top: 8px; color: var(--ink); font: 500 var(--text-small) / 16px var(--font-ui); }
+.d-row.is-source { opacity: .35; }
+.d-ghost { position: absolute; z-index: 7; left: 18px; right: 6px; border-radius: var(--r-box); background: var(--surface); box-shadow: 0 10px 28px rgb(0 0 0 / .45); rotate: -1.5deg; pointer-events: none; }
+.d-ghost .d-row { background: transparent; }
+
+/* empty Unread tab */
+.d-none { margin: var(--s5) var(--s2) 0; color: var(--ink-2); font: var(--text-small) / var(--lh-small) var(--font-ui); }
+.d-none b { display: block; margin-bottom: var(--s1); color: var(--ink); font: 500 var(--text-ui) / 1.3 var(--font-ui); }
+
+/* the avatar sheet */
+.d-sheet { padding: var(--s5) var(--s5) var(--s6); color: var(--ink); font: var(--text-ui) / 1.5 var(--font-ui); overflow: auto; }
+.d-sheet h1 { margin: 0 0 var(--s1); font: 600 20px / 1.2 var(--font-ui); }
+.d-sheet > p { margin: 0 0 var(--s5); color: var(--ink-2); max-width: 720px; }
+.d-cells { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: var(--s4); }
+.d-cell { padding: var(--s4); border-radius: var(--r-box); background: var(--surface); }
+.d-cell .d-av { --s: 88px; margin-bottom: var(--s3); }
+.d-cell b { display: block; font: 600 var(--text-ui) / 1.3 var(--font-ui); }
+.d-cell span { display: block; margin-top: var(--s1); color: var(--ink-2); font: var(--text-small) / var(--lh-small) var(--font-ui); }
+.d-sizes { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s3); margin-top: var(--s5); }
+.d-sizes .d-av:nth-child(n+9) { --s: 24px; }
+
+@media (max-width: 560px) {
+  .d-list .d-menu { left: auto !important; right: 0; width: min(280px, 100%); }
+  .d-sheet { padding: var(--s4); }
+  .d-cells { grid-template-columns: 1fr 1fr; gap: var(--s3); }
+  .d-cell .d-av { --s: 64px; }
+}
+.d-pinw.is-open > .d-pin { background: var(--sel); }

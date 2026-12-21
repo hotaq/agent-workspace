@@ -4125,7 +4125,7 @@ fn s28_a_claude_chat_with_the_memory_tools_is_told_the_index_and_never_the_sugge
 }
 
 #[test]
-fn s28_the_all_chats_card_of_a_text_chat_saves_the_text_thoth_kept_as_the_models_and_an_edit_as_the_owners() {
+fn s28_the_all_chats_card_of_a_text_chat_saves_the_text_thoth_kept_as_the_models_and_refuses_an_edit_that_leaves_the_card_open() {
     for edit in [false, true] {
         let t = FolderSetup::with_memory_tools(if edit { "s28-card-edit" } else { "s28-card-accept" }, memory_save_steps("likes short answers"));
         t.init_env.lock().unwrap().push(("FAKE_INIT_TOOLS", r#"["mcp__thoth__memory_read","mcp__thoth__memory_search","mcp__thoth__memory_save"]"#));
@@ -4145,18 +4145,18 @@ fn s28_the_all_chats_card_of_a_text_chat_saves_the_text_thoth_kept_as_the_models
         let mut cards = Vec::new();
         t.chats.offer(&entry, expiries, &made.chat, turn, notes, true, |s| cards.push(s));
         assert_eq!(cards.len(), 1);
-        let saved = t.chats.save_suggestion(&made.chat, &cards[0].suggestion_id, edit.then_some("my own words")).unwrap();
         if edit {
-            assert_eq!(saved.text, "my own words");
-            assert_eq!(owner.list(&all).unwrap().notes.len(), 1, "an edited text is the owner's own");
-            assert!(model.list(&all).unwrap().notes.is_empty());
-        } else {
-            assert_eq!(saved.text, "likes short answers");
-            let kept = model.list(&all).unwrap().notes;
-            assert_eq!(kept.len(), 1);
-            assert_eq!(kept[0].by.as_ref().unwrap().engine, "claude");
-            assert!(owner.list(&all).unwrap().notes.is_empty());
+            // Security I2: a model card saves what Thoth kept; text from the screen is refused and the card stays open
+            let refused = t.chats.save_suggestion(&made.chat, &cards[0].suggestion_id, Some("my own words")).unwrap_err();
+            assert_eq!(refused.kind, "suggestion_not_editable");
+            assert!(model.list(&all).unwrap().notes.is_empty() && owner.list(&all).unwrap().notes.is_empty());
         }
+        let saved = t.chats.save_suggestion(&made.chat, &cards[0].suggestion_id, None).unwrap();
+        assert_eq!(saved.text, "likes short answers");
+        let kept = model.list(&all).unwrap().notes;
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].by.as_ref().unwrap().engine, "claude");
+        assert!(owner.list(&all).unwrap().notes.is_empty());
         t.chats.close();
     }
 }

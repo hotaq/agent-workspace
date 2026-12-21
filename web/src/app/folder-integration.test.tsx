@@ -1207,4 +1207,17 @@ describe("steps and text in the order they happened, folded under the reply (S29
     expect(flow()).toEqual(["Done.", "[rm x]", "fold: 1 step · 0s"]);
     expect($$("[data-testid=fold] [data-kind=blocked]")).toHaveLength(0);
   });
+
+  test("a failed command (exit ≠ 0) stays above the fold line and is not counted in it; one cut off by a Stop (no exit code) folds (follow-up to Tester L1)", async () => {
+    await folderChat();
+    await send("go");
+    await run("c1", "ls");
+    await tauri.emit(ACTIVITY, { chat: "c", ...cmd("completed", { command: "npm test", exitCode: 1, output: "FAIL\n" }, "failed", "c2"), turn: 1 });
+    await tauri.emit(ACTIVITY, { chat: "c", ...cmd("completed", { command: "sleep 99", exitCode: null, output: "" }, "failed", "c3"), turn: 1 });
+    await piece("m1", "Done.");
+    await tauri.resolve("chat_send", ["Done."]);
+    expect(flow()).toEqual(["Done.", "[npm test]", "fold: 2 steps · 0s"]);
+    expect($$("[data-testid=fold] [data-testid=step]")).toHaveLength(0); // closed: nothing of the fold shows
+    expect(opened()).toEqual(["Done.", "[npm test]", "fold: 2 steps · 0s", "[ls]", "[sleep 99]"]);
+  });
 });

@@ -91,7 +91,10 @@ pub fn plain(text: &str) -> String {
             // The visible Cf signs (Arabic number signs, Kaithi number signs) stay
             '\u{00AD}' | '\u{034F}' | '\u{070F}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}'..='\u{200C}' | '\u{2060}'..='\u{206F}'
             | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0E}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{13430}'..='\u{1343F}'
-            | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}' => {}
+            | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}'
+            // invisible combining marks (Mn, not Cf): the Mongolian free variation selectors and the Khmer inherent vowels. Any two invisible
+            // characters can carry a hidden bit each (Security I4)
+            | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180D}' | '\u{180F}' => {}
             c if c.is_control() => {}
             c => out.push(c),
         }
@@ -153,7 +156,7 @@ impl Activity {
     pub fn read(msg: &Value) -> Option<Self> {
         let p = &msg["params"];
         let method = msg["method"].as_str()?;
-        // S28: the row of a memory call, made by Thoth itself ([`MEMORY_ROW`]); Codex never sends this method
+        // S28: the row of a memory call, made by Thoth itself ([`MEMORY_ROW`]); Codex never sends this method, and the lane passes on only a short list of Codex's methods, so one with this name is dropped (pinned by `s30_a_thoth_row_sent_by_codex_is_dropped…`)
         if method == MEMORY_ROW {
             return Some(Self { item: p["item"].as_str()?.into(), kind: "memory", phase: "completed", status: p["status"].as_str().map(str::to_owned), detail: p["detail"].clone() });
         }

@@ -1,0 +1,20 @@
+/* Reply order: mock only. New parts only; the rest is web/src/styles/app.css + tokens.css (tokens only, no new values).
+   One new piece: a fold, a native <details> whose summary looks like a step line (28 px, no border, no box). */
+#root { height: 100vh; }
+.fold { margin: 0 0 var(--s3); }
+.fold > summary { list-style: none; display: inline-flex; align-items: center; gap: var(--s2); max-width: 100%; min-height: var(--control-small); margin: 0 calc(-1 * var(--s2)); padding: 0 var(--s2); border-radius: var(--r-s); color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); cursor: pointer; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary:hover { background: var(--hover); color: var(--ink); }
+.fold > summary .now { min-width: 0; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fold > summary .now code { font: var(--w-regular) var(--text-code) / var(--lh-1) var(--font-mono); }
+.fold > summary .bad { color: var(--err); }
+.fold > summary .time { color: var(--ink-2); font-size: var(--text-small); }
+.fold[open] > summary .chev { transform: rotate(90deg); }
+.fold-body { padding: var(--s1) 0 0; }
+.fold-body > .steps:last-child, .fold-body > .fold:last-child { margin-bottom: 0; }
+/* a run's fold sits among the step lines (B) */
+.steps > .fold { margin: 0; }
+/* text right after a step group gets the same gap as before it (PR #295 review: 0 px above, 12 px below) */
+.codex > p + .steps, .codex > p + .fold, .fold-body > p + .steps, .fold-body > p + .fold { margin-top: var(--s3); }
+.step svg.g { width: var(--icon); height: var(--icon); flex: none; }
+.mock-ring { outline: var(--ring) solid var(--focus); outline-offset: var(--ring); }

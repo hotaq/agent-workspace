@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Reply order: fold the steps (A, B, C)</title>
+<link rel="stylesheet" href="../../../../web/src/styles/tokens.css"><link rel="stylesheet" href="../../../../web/src/styles/app.css"><link rel="stylesheet" href="fold.css">
+</head><body>
+<div id="root"></div>
+<script>
+// Sample data only. ?d=A|B|C &s=running|closed|open|long
+//   A (Codex-like): running = one live line; done = steps AND interim text fold into "Worked for … · N steps", only the last text stays open
+//   B (Claude Code-like): text stays in time order; each run of steps between two texts folds into one line
+//   C (hybrid): B while running, A once the turn ends
+// Pinned (never inside a fold): memory lines (Saved · Undo, the All-chats question), a failed step, a blocked step.
+// A pinned row ends a run (B), so the order stays exact. Opening a fold shows the pinned rows in place instead of under it.
+const q = new URLSearchParams(location.search);
+const D = q.get("d") || "A", S = q.get("s") || "running";
+const narrow = innerWidth <= 560;
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const I = {
+  panel: '<svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="3" width="14" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7 3v12" stroke="currentColor" stroke-width="1.6"/></svg>',
+  pen: '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3.5 14.5l.8-3.2 7.9-7.9 2.4 2.4-7.9 7.9-3.2.8z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>',
+  search: '<svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="8" cy="8" r="4.8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M11.6 11.6L15 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  mem: '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4 2.5h7l3 3v10H4z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M6.5 8h5M6.5 10.8h5M6.5 13.4h3" stroke="currentColor" stroke-width="1.4"/></svg>',
+  memo: '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2h6l3 3v9h-9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M5.5 7.5h5M5.5 10h5" stroke="currentColor" stroke-width="1.2"/></svg>',
+  chev: '<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  term: '<svg class="g" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5l3 3-3 3M8 11.5h5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  file: '<svg class="g" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2h5l3 3v9H4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>',
+  find: '<svg class="g" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="3.8" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M10 10l3 3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>',
+  no: '<svg class="g" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4.2 11.8l7.6-7.6" stroke="currentColor" stroke-width="1.3"/></svg>',
+};
+// ---- the turn (sample) ----
+const T = (s) => ({ t: "text", s });
+const st = (kind, verb, tgt, meta = "", extra = {}) => ({ t: "step", kind, verb, tgt, meta, ...extra });
+const MEM = "Theme colors live in src/styles/tokens.css.";
+const ALL = "Show code examples in dark mode.";
+const short = [
+  T("Let me look at how the settings page is built."),
+  st("file", "Read", "src/settings/Page.tsx"),
+  st("find", "Searched", "theme", "6 results"),
+  T("Colors live in tokens.css. I’ll add a dark set and a switch."),
+  st("edit", "Edited", "src/styles/tokens.css", "+24 −2"),
+  st("edit", "Edited", "src/settings/Page.tsx", "+18 −3"),
+  { t: "mem" },
+  st("cmd", "Ran", "npm test", "exit 0", { run: true }),
+  T("Done. The settings page has a Dark mode switch, and it remembers your choice. Tests pass."),
+];
+const long = [
+  T("Let me look at how the settings page is built."),
+  st("file", "Read", "src/settings/Page.tsx"),
+  st("file", "Read", "src/styles/tokens.css"),
+  st("find", "Searched", "theme", "6 results"),
+  st("cmd", "Ran", "ls src/styles", "exit 0"),
+  T("Colors live in tokens.css. I’ll add a dark set and a switch, then run the tests."),
+  st("edit", "Edited", "src/styles/tokens.css", "+24 −2"),
+  st("edit", "Edited", "src/settings/Page.tsx", "+18 −3"),
+  { t: "mem" },
+  st("cmd", "Ran", "npm test", "exit 1", { bad: true }),
+  st("edit", "Edited", "src/settings/Page.test.tsx", "+6 −1"),
+  st("cmd", "Ran", "npm test", "exit 0"),
+  st("blocked", "Blocked", "~/.npmrc", "outside the folder", { bad: true }),
+  st("cmd", "Ran", "npm run build", "exit 0"),
+  st("edit", "Edited", "README.md", "+3 −0"),
+  { t: "ask" },
+  T("Done. Dark mode is on the settings page and remembers your choice. The first test run failed on a missing label; I fixed it and all tests pass. I didn’t change ~/.npmrc: it is outside the folder."),
+];
+const running = S === "running";
+let turn = S === "long" ? long : short;
+if (running) turn = short.slice(0, 8); // npm test is running, no last text yet
+const pinned = (it) => it.t === "mem" || it.t === "ask" || it.bad;
+const isStep = (it) => it.t === "step";
+const glyph = { cmd: I.term, file: I.file, edit: I.file, find: I.find, blocked: I.no };
+// ---- lines (the app's own classes) ----
+function stepLine(it, live) {
+  const meta = it.meta.startsWith("+") ? `<span class="add">${it.meta.split(" ")[0]}</span> <span class="del">${it.meta.split(" ")[1]}</span>` : it.bad ? `<span class="bad">${it.meta}</span>` : it.meta;
+  const ico = live ? '<span class="spin-s" aria-hidden="true"></span>' : glyph[it.kind];
+  return `<details class="step" data-kind="${it.kind}" data-state="${live ? "running" : it.bad ? "failed" : "done"}"><summary>${ico}<span class="verb">${live ? "Running" : it.verb}</span><span class="tgt">${esc(it.tgt)}</span><span class="meta">${live ? "" : meta}</span>${I.chev}</summary></details>`;
+}
+const memLine = `<div class="step flat mem-step"><div class="sum">${I.memo}<span class="verb">Saved to memory</span><span class="tgt say">“${MEM}”</span><span class="meta"><button class="mini">Undo</button></span></div></div>`;
+const askLine = `<div class="step flat mem-step ask-line" role="group" aria-label="Save to memory for all chats?"><div class="sum">${I.memo}<span class="verb">Save to memory for all chats?</span><span class="tgt say">“${ALL}”</span><span class="meta"><button class="mini">Cancel<kbd>Esc</kbd></button><button class="mini">Save</button></span></div></div>`;
+const live = (it) => running && it.run;
+const row = (it) => (it.t === "mem" ? memLine : it.t === "ask" ? askLine : stepLine(it, live(it)));
+const para = (it) => `<p>${esc(it.s)}</p>`;
+// everything in time order: texts as paragraphs, steps grouped in a .steps column
+function flat(items) {
+  let out = "", grp = "";
+  for (const it of items) {
+    if (it.t === "text") { if (grp) out += `<div class="steps">${grp}</div>`, (grp = ""); out += para(it); } else grp += row(it);
+  }
+  return out + (grp ? `<div class="steps">${grp}</div>` : "");
+}
+const fold = (sum, body, open, cls = "") => `<details class="fold${cls}"${open ? " open" : ""}><summary>${sum}</summary><div class="fold-body">${body}</div></details>`;
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+// B: a run of steps between texts (a pinned row ends it) → one line
+function runSum(steps) {
+  const c = { read: 0, find: 0, edit: 0, cmd: 0 };
+  for (const s of steps) c[s.kind === "file" ? "read" : s.kind === "edit" ? "edit" : s.kind === "find" ? "find" : "cmd"]++;
+  const p = [];
+  if (c.read) p.push(`read ${plural(c.read, "file", "files")}`);
+  if (c.find) p.push(c.find === 1 ? "searched once" : `searched ${c.find} times`);
+  if (c.edit) p.push(`edited ${plural(c.edit, "file", "files")}`);
+  if (c.cmd) p.push(`ran ${plural(c.cmd, "command", "commands")}`);
+  const s = p.join(", ");
+  return s[0].toUpperCase() + s.slice(1);
+}
+function runs(items, openIdx = -1) {
+  let out = "", grp = "", run = [], n = 0;
+  const end = () => {
+    if (!run.length) return;
+    const now = run.find(live);
+    if (now) {
+      const before = run.filter((x) => x !== now);
+      grp += before.length ? fold(`<span class="spin-s" aria-hidden="true"></span><span class="now">Running <code>${esc(now.tgt)}</code></span><span class="time">· ${before.length} before</span>${I.chev}`, before.map(row).join(""), false, " run") : stepLine(now, true);
+    } else grp += fold(`<span>${runSum(run)}</span>${I.chev}`, run.map(row).join(""), n === openIdx, " run");
+    run = []; n++;
+  };
+  for (const it of items) {
+    if (it.t === "text") { end(); if (grp) out += `<div class="steps">${grp}</div>`, (grp = ""); out += para(it); }
+    else if (pinned(it)) { end(); grp += row(it); }
+    else run.push(it);
+  }
+  end();
+  return out + (grp ? `<div class="steps">${grp}</div>` : "");
+}
+// A: the whole turn but the last text → one line; pinned rows under it while closed
+const nSteps = turn.filter(isStep).length;
+const lastText = turn.at(-1).t === "text" ? turn.at(-1) : null;
+const work = lastText ? turn.slice(0, -1) : turn;
+const time = S === "long" ? "1m 4s" : "12s";
+function foldA(open, inner) {
+  const pins = work.filter(pinned);
+  const sum = `<span>Worked for ${time}</span><span class="time">·</span><span>${plural(nSteps, "step", "steps")}</span>${I.chev}`;
+  return fold(sum, inner(work), open) + (open || !pins.length ? "" : `<div class="steps">${pins.map(row).join("")}</div>`) + para(lastText);
+}
+function liveA() {
+  const now = turn.find(live);
+  const pins = turn.filter(pinned);
+  return fold(`<span class="spin-s" aria-hidden="true"></span><span>Working…</span><span class="time">·</span><span class="now">Running <code>${esc(now.tgt)}</code></span><span class="time">9s</span>${I.chev}`, flat(turn.filter((x) => !pinned(x))), false) + (pins.length ? `<div class="steps">${pins.map(row).join("")}</div>` : "");
+}
+let reply;
+const open = S === "open";
+if (D === "A") reply = running ? liveA() : foldA(open, flat);
+else if (D === "B") reply = runs(turn, open ? 1 : -1);
+else reply = running ? runs(turn) : foldA(open, (w) => runs(w));
+
+const you = "Add a dark mode switch to the settings page.";
+const nav = narrow ? "" : `<nav class="chats" aria-label="Chats"><div class="chats-top"><button class="icon">${I.panel}</button></div>
+<section><h3 class="group label">Today</h3><ul><li><button class="row" aria-current="true"><span class="title">Dark mode switch</span></button></li><li><button class="row"><span class="title">Set up the demo app</span></button></li></ul></section>
+<div class="chats-bottom"><button class="row new-row"><span class="pen" aria-hidden="true">${I.pen}</span><span class="title">New chat</span><span class="keys">⌘N</span></button><button class="icon" aria-label="Memory">${I.mem}</button><button class="icon" aria-label="Search chats">${I.search}</button></div></nav>`;
+const footer = `<footer><div class="box"><textarea rows="1" placeholder="Ask Codex" aria-label="Message"></textarea></div></footer>`;
+const chat = `<div class="col"><div class="you">${you}</div><div class="codex">${reply}</div></div>`;
+document.getElementById("root").innerHTML = `<div class="shell" style="flex:1;min-height:0">${nav}
+<section class="pane"><header>${narrow ? `<button class="icon">${I.panel}</button>` : ""}<h1>Thoth</h1><span class="chat-name">Dark mode switch</span><span class="status">Codex · ${running ? "Working" : "Ready"}</span></header>
+<main>${chat}</main>${footer}</section></div>`;
+</script>
+</body></html>

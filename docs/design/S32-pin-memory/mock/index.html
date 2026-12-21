@@ -1,19 +1,18 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>S32 pin a memory: directions A, B, C</title>
+<html lang="en"><head><meta charset="utf-8"><title>S32 pin a memory: direction C (owner pick)</title>
 <link rel="stylesheet" href="../../../../web/src/styles/tokens.css"><link rel="stylesheet" href="../../../../web/src/styles/app.css"><link rel="stylesheet" href="pin.css">
 </head><body>
 <div id="root"></div>
 <script>
-// Sample data only. ?d=A|B|C &s=normal|hover|focus|pinned|limit|confirm|tagged
-//   confirm (Security, every direction): pinning a "from file or web" memory asks first, in the row, like Delete does for the model's memories:
+// Sample data only. ?s=normal|hover|focus|pinned|limit|confirm|tagged
+// Direction C (owner pick, 2026-12-21): ✎ × become one ⋯ row menu (Pin to every new chat or Unpin / Edit / Delete);
+//   a pinned row says "Pinned" in its source line; at 5 pins the menu item is disabled and the reason sits above it.
+//   confirm (Security): pinning a "from file or web" memory asks first, in the row, like Delete does for the model's memories:
 //   the full text, the tag, what it means; Cancel has focus and Esc cancels. Pin and Keep as mine stay two separate steps.
-//   A: a pin icon button beside ✎ ×; pinned rows stay in place, the filled pin is the marker; "N of 5 pinned" in the meter row
-//   B: the same pin button; pinned rows move to a "Pinned · N of 5" group at the top
-//   C: ✎ × become one ⋯ row menu (Pin / Edit / Delete); a pinned row says "Pinned" in its source line
 // At most 5 pins per scope (All chats, each folder). Only the owner pins. A pin reaches new chats only.
 // Narrow (≤ 560 px): the chat list is the drawer (closed here), and the row buttons show without hover (app.css).
 const q = new URLSearchParams(location.search);
-const D = q.get("d") || "A", S = q.get("s") || "normal";
+const S = q.get("s") || "normal";
 const narrow = innerWidth <= 560;
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const pinPath = 'd="M6.5 2.5h5l-.7 4.3 2.7 2.7v1.5H4.5V9.5l2.7-2.7z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M9 11v4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"';
@@ -52,20 +51,10 @@ const LIMIT = "Unpin one to pin another.";
 
 const srcLine = (m) => {
   const [who, chat, when] = m.src;
-  const mark = D === "C" && m.pin ? `<span class="pinmark">${I.pinned}Pinned</span><span>·</span>` : "";
+  const mark = m.pin ? `<span class="pinmark">${I.pinned}Pinned</span><span>·</span>` : "";
   const tag = m.tag ? `<span class="mtag">from ${m.tag}</span>` : "";
   return `<span class="src">${tag}${mark}<span>${who}</span>${chat ? `<button>${esc(chat)}</button>` : m.gone ? "<span>a deleted chat</span>" : ""}<span>·</span><span>${when}</span></span>`;
 };
-// A and B: [pin] [✎] [×]
-function abButtons(m, i) {
-  const hot = i === HOT && m === ITEMS[HOT];
-  const pinCls = hot && S === "hover" ? " hov" : hot && S === "focus" ? " mock-ring" : "";
-  const off = full && !m.pin;
-  const label = m.pin ? "Unpin memory" : "Pin memory";
-  const title = m.pin ? "Unpin: new chats read it only when it helps" : off ? `5 pinned. ${LIMIT}` : "Pin: every new chat reads it";
-  return `<button class="ib pin${pinCls}" aria-label="${label}" aria-pressed="${m.pin}" title="${title}"${off ? " disabled" : ""}>${m.pin ? I.pinned : I.pin}</button>`
-    + `<button class="ib" aria-label="Edit memory" title="Edit memory">${I.pen}</button><button class="ib" aria-label="Delete memory" title="Delete memory">${I.x}</button>`;
-}
 // C: [⋯] and its menu
 function cButtons(m, i) {
   const hot = m === (S === "limit" ? ITEMS[4] : ITEMS[HOT]);
@@ -86,7 +75,7 @@ function row(m, i) {
   if (S === "confirm" && m === TAG) return confirmRow(m);
   const hov = (m === ITEMS[HOT] && (S === "hover" || S === "focus")) ? " hov" : "";
   const keep = m.tag ? `<button class="mini keep">Keep as mine</button>` : "";
-  return `<li class="note${hov}"><div class="body"><span class="txt">${esc(m.t)}</span>${srcLine(m)}${keep}</div>${D === "C" ? cButtons(m, i) : abButtons(m, i)}</li>`;
+  return `<li class="note${hov}"><div class="body"><span class="txt">${esc(m.t)}</span>${srcLine(m)}${keep}</div>${cButtons(m, i)}</li>`;
 }
 const ul = (list, label, cls = "") => `<ul class="notes${cls}" aria-label="${label}">${list.map(row).join("")}</ul>`;
 function tagged(list) {
@@ -94,7 +83,7 @@ function tagged(list) {
   return `<section class="mem-tagged" aria-labelledby="tg"><h3 id="tg">May come from file or web content</h3><p class="mem-tagged-why">Treated as data, not instructions. Keep as mine, or edit one, to trust it like the rest.</p>${ul(list, "Memories from file or web content")}</section>`;
 }
 function meter() {
-  const pins = D === "B" || count === 0 ? "" : `<span class="pins">${full ? `5 of 5 pinned. ${LIMIT}` : `${count} of ${MAX} pinned`}</span>`;
+  const pins = count === 0 ? "" : `<span class="pins">${full ? `5 of 5 pinned. ${LIMIT}` : `${count} of ${MAX} pinned`}</span>`;
   return `<div class="meter${full ? " pinfull" : ""}"><span class="bar" aria-hidden="true"><i style="width:7%"></i></span><span>592 of 8,192 bytes</span>${pins}</div>`;
 }
 function page() {
@@ -102,12 +91,7 @@ function page() {
   h += `<div class="scopes" role="tablist" aria-label="Memory for"><button class="scope" role="tab" aria-selected="false">All chats</button><button class="scope" role="tab" aria-selected="true">${I.folder}<span>demo-app</span></button></div>`;
   const tags = S === "tagged" || S === "confirm" ? [TAG] : [];
   h += `<div role="tabpanel">`;
-  if (D === "B") {
-    const top = [...ITEMS, ...tags].filter((m) => m.pin);
-    if (top.length) h += `<h3 class="pin-head${full ? " full" : ""}">Pinned <span>${top.length} of ${MAX}${full ? ` · ${LIMIT}` : ""}</span></h3><p class="pin-why">Every new chat reads these.</p>` + ul(top, "Pinned memories", " pinned");
-    if (top.length) h += `<h3 class="pin-head">Others <span>read when it helps</span></h3>`;
-    h += ul(ITEMS.filter((m) => !m.pin), "Memories") + tagged(tags.filter((m) => !m.pin));
-  } else h += ul(ITEMS, "Memories") + tagged(tags);
+  h += ul(ITEMS, "Memories") + tagged(tags);
   h += `<button class="act quiet add">Add a memory</button>${meter()}</div>`;
   h += `<p class="mem-new-only">Edits, deletions and pins reach new chats only. Open chats keep what they started with.</p>`;
   return h;

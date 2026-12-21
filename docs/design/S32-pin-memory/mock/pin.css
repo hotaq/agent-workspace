@@ -7,22 +7,9 @@
 .mem .note.hov .ib { opacity: 1; }
 .ib.hov { background: var(--hover-strong); color: var(--ink); }
 
-/* A and B: a pin icon button beside ✎ ×, same 28 px drawing, 32 px target (.mem .note .ib::after) */
-.ib[aria-pressed="true"] { color: var(--ink); }
-.mem .note .ib.pin[aria-pressed="true"] { opacity: 1; } /* a pinned row shows its pin without hover: the filled pin is the marker */
-.ib:disabled { color: var(--ink-2); opacity: .4; cursor: default; }
-.mem .note:hover .ib:disabled, .mem .note.hov .ib:disabled { opacity: .4; }
-
-/* the count and the fixed limit line: in the meter row (A, C) */
+/* the count and the fixed limit line: in the meter row */
 .mem .meter .pins { color: var(--ink-2); }
 .mem .meter.pinfull .pins { color: var(--ink); }
-
-/* B: pinned rows in their own group at the top */
-.mem .pin-head { display: flex; align-items: baseline; gap: var(--s2); margin: 0 0 var(--s1); font: var(--w-bold) var(--text-ui) / var(--lh-1) var(--font-ui); color: var(--ink); }
-.mem .pin-head span { font-weight: var(--w-regular); font-size: var(--text-small); color: var(--ink-2); }
-.mem .pin-head.full span { color: var(--ink); }
-.mem .pin-why { margin: 0 0 var(--s2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
-.mem .pinned + .pin-head { margin-top: var(--s5); }
 
 /* C: one ⋯ button opens the row menu (the app's .menu / .mi); a pinned row says so in its source line */
 .mem .note { position: relative; }

@@ -571,13 +571,13 @@ test("focus is the row highlight plus a 1 px line inside, never outside the box,
   await expect(cancel).toHaveAttribute("data-ring", "on");
   m = await cancel.evaluate(insideBox);
   expect([m.style, m.out <= 0, m.outerShadow]).toEqual(["solid", true, false]);
-  await expect.poll(() => bg(cancel)).toBe(sel);
+  await expect.poll(() => bg(cancel)).toBe(await tokenColor(page, "--soft"));
   await page.keyboard.press("Tab");
   const remove = confirm.getByRole("button", { name: "Delete", exact: true });
   await expect(remove).toBeFocused();
   m = await remove.evaluate(insideBox);
   expect([m.visible, m.color, m.line, m.out <= 0]).toEqual([true, err, err, true]);
-  await expect.poll(() => bg(remove)).toBe(sel);
+  await expect.poll(() => bg(remove)).toBe(await tokenColor(page, "--soft"));
   await page.keyboard.press("Escape");
   // every button in the list and the header keeps its line inside its own box
   const all = page.locator("nav.chats button, section.pane:not([hidden]) header button, section.pane:not([hidden]) footer button");

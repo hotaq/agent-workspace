@@ -413,7 +413,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
   };
   const sourceLine = (note: NoteRow) => <span className="src">
     {note.outside && <span className="mtag">from file or web</span>}
-    {note.pinned && <><span className="pinmark">{pinIcon(true)}Pinned</span><span aria-hidden="true">·</span></>}
+    {note.pinned && <><span className="pinmark">{pinIcon(true)}Pinned</span></>}
     <span>{source(note)}</span>
   </span>;
   /** One ⋯ menu per row: pin or unpin, edit, delete. At the limit the pin item is off and says why above it */

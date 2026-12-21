@@ -703,7 +703,7 @@ describe("helpers and style rules", () => {
     const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
     const css = read("../styles/app.css");
     const rule = (sel: string) => css.match(new RegExp(sel.replaceAll(".", "\\.") + "\\s*\\{([^}]*)\\}"))?.[1];
-    expect(rule(".act:disabled"), ".act:disabled").toMatch(/background: transparent;.*color: var\(--ink-2\);.*box-shadow: inset 0 0 0 1px var\(--edge\)/);
+    expect(rule(".act:disabled"), ".act:disabled").toMatch(/background: var\(--hover\);.*color: var\(--ink-2\);.*box-shadow: none;/); // direction A: no outlined buttons, off = faint fill
     expect(rule(".send:disabled"), ".send:disabled").toMatch(/background: var\(--soft\);.*color: var\(--ink-2\);/);
     expect(rule(".btn")).toMatch(/width: var\(--round\);.*height: var\(--round\);.*border-radius: var\(--r-round\);/);
     expect(read("./ChatPane.tsx")).toMatch(/<rect x="5" y="5" width="8" height="8" rx="1.5"/);

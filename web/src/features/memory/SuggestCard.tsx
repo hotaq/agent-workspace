@@ -145,29 +145,27 @@ export function SuggestCard({ s, engine, more, focus, onSave, onEnd }: {
   );
 }
 
-/** S28 PR 4: the card of the model's save for all chats (`s.model`). Cancel is the default and has focus (Accept is never the default);
- *  Esc cancels. No Edit: what Accept saves is the text Thoth kept, never one from the screen. Rust checks it again. */
-export function AllChatsCard({ s, engine, noFolder, more, focus, onSave, onEnd }: {
+/** S28 PR 4 (round 3, direction A): the model's save for all chats (`s.model`) as ONE flat line, at the spot in the reply where it happened:
+ *  "Save to memory for all chats? “…” [Cancel Esc] [Save]". Cancel is the default and has focus (Save is never the default); Esc cancels.
+ *  The whole note is shown (Save is the only guard), never cut. No Edit: what Save keeps is the text Thoth kept, never one from the screen. Rust checks it again. A chat with no folder gets one muted line. */
+export function AllChatsLine({ s, noFolder, more, focus, onSave, onEnd }: {
   s: Suggestion;
-  engine: "codex" | "claude";
-  /** The chat has no folder: the note says why every save there is asked */
+  /** The chat has no folder: the line says why every save there is asked */
   noFolder: boolean;
   more: number;
   focus: boolean;
   onSave: () => Promise<unknown>;
   onEnd: (how: SuggestionEnd, kept?: Kept) => void;
 }) {
-  const id = useId();
   const cancel = useRef<HTMLButtonElement>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     const btn = cancel.current;
     if (!focus || !btn) return;
-    btn.closest(".ask-card")?.scrollIntoView?.({ block: "nearest" });
     btn.scrollIntoView?.({ block: "nearest" });
     return focusWithDeferredRing(btn);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- once, when the card comes
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- once, when the line comes
   const save = () => {
     if (busy) return;
     setBusy(true);
@@ -190,23 +188,19 @@ export function AllChatsCard({ s, engine, noFolder, more, focus, onSave, onEnd }
   const A = T.memo.all;
   const off = busy || undefined;
   return (
-    <div className="ask-card" role="alertdialog" aria-labelledby={`${id}h`} aria-describedby={`${id}d`} data-kind="memo" data-testid="suggest-card" onKeyDown={onKeyDown}>
-      <h2 id={`${id}h`}>
+    <div className="step flat mem-step wrap ask-line" role="group" aria-label={A.title} data-kind="memo" data-testid="suggest-card" onKeyDown={onKeyDown}>
+      <div className="sum">
         <Glyph name="note" />
-        <span>{A.title}</span>
-      </h2>
-      <div id={`${id}d`}>
-        <p className="why">{A.wants(T.engine[engine])}<q>{s.text}</q></p>
-        {problem && <p className="field-err" role="alert">{problem.text}</p>}
+        <span className="verb">{A.title}</span>
+        <span className="tgt say" title={s.text}>“{s.text}”</span>
+        <span className="meta">
+          <button ref={cancel} className="mini" type="button" aria-label={A.cancelLabel} aria-disabled={off} onClick={cancelNow}>{A.cancel}<kbd>Esc</kbd></button>
+          <button className="mini" type="button" aria-label={A.saveLabel} aria-disabled={off} disabled={problem?.kind === "full"} onClick={save}>{problem?.kind === "failed" ? T.memo.tryAgain : A.save}</button>
+        </span>
+        {problem && <span className="warn bad" role="alert">{problem.text}</span>}
+        {noFolder && <span className="warn">{A.noFolder}</span>}
+        {more > 0 && <span className="warn">{T.memo.more(more)}</span>}
       </div>
-      <div className="ask-foot">
-        <div className="ask-btns">
-          <button ref={cancel} className="act quiet" type="button" aria-disabled={off} onClick={cancelNow}>{A.cancel}<kbd>Esc</kbd></button>
-          <button className="act quiet" type="button" aria-disabled={off} disabled={problem?.kind === "full"} onClick={save}>{problem?.kind === "failed" ? T.memo.tryAgain : A.save}</button>
-        </div>
-        <p className="ask-note">{noFolder ? A.noteNoFolder : A.note}</p>
-      </div>
-      {more > 0 && <p className="ask-more">{T.memo.more(more)}</p>}
     </div>
   );
 }

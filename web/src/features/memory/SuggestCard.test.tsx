@@ -56,7 +56,7 @@ let mounted = false;
 
 const $ = <E extends Element = HTMLElement>(sel: string) => host.querySelector<E>(sel);
 const card = () => $('[data-testid="suggest-card"]');
-const buttons = () => [...(card()?.querySelectorAll<HTMLButtonElement>(".ask-btns button") ?? [])];
+const buttons = () => [...(card()?.querySelectorAll<HTMLButtonElement>(".ask-btns button, .ask-line .meta button") ?? [])];
 const button = (label: string) => buttons().find((b) => b.textContent === label) ?? null;
 const box = () => host.querySelector<HTMLTextAreaElement>("footer textarea")!;
 const lines = () => [...host.querySelectorAll(".codex p.after")].map((p) => p.textContent);
@@ -357,9 +357,10 @@ describe("S28 PR 4 the model's All-chats card", () => {
   const model = (id: string, text: string, turn = tauri.turn): Suggestion => ({ ...sug(id, text, turn), model: true });
   const memLine = () => $('[data-testid="mem-line"]');
 
-  test("Cancel is the default; Save for all chats leaves a line with Undo; Undo removes it and sends nothing to the model", async () => {
+  test("Cancel is the default; Save leaves a line with Undo; Undo removes it and sends nothing to the model", async () => {
     await answered((n) => [model("a", "Deploys go through staging.", n)]);
-    expect(card()!.querySelector("h2")!.textContent).toBe(T.memo.all.title);
+    expect(card()!.getAttribute("aria-label")).toBe(T.memo.all.title);
+    expect(card()!.querySelector(".ask-card, h2")).toBeNull(); // a flat line, not a card
     expect(buttons().map((b) => b.textContent)).toEqual([`${T.memo.all.cancel}Esc`, T.memo.all.save]);
     expect(document.activeElement).toBe(buttons()[0]);
     await click(button(T.memo.all.save));

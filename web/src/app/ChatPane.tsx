@@ -20,7 +20,7 @@ import { type CommandName, type Enter, type NoteWhy, type Where, menuOpen, onEnt
 import { SlashMenu, slashId, slashListId } from "../features/chat/SlashMenu.tsx";
 import { type CompactResult, compactChat } from "../features/chat/compact.ts";
 import { CONTEXT, ContextRing, contextOf, type ContextUse } from "../features/chat/ContextRing.tsx";
-import { AllChatsCard, type Kept, SUGGESTION, SuggestCard, type Suggestion, type SuggestionEnd } from "../features/memory/SuggestCard.tsx";
+import { AllChatsLine, type Kept, SUGGESTION, SuggestCard, type Suggestion, type SuggestionEnd } from "../features/memory/SuggestCard.tsx";
 import { MemoryLine, type UndoResult } from "../features/memory/MemoryLine.tsx";
 import { FolderChip, type FolderPick } from "../features/folder/FolderChip.tsx";
 import { McpChip, useMcpServers } from "../features/folder/McpChip.tsx";
@@ -1748,7 +1748,7 @@ const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, 
             return row ? <MemoryLine key={l.id} row={row} scopeName={T.memo.allChats} onUndo={onUndoMemory} onOpenMemory={onOpenMemory} /> : <p key={l.id} className="after" role="status">{T.memo[l.how]}</p>;
           })}
           {sug && sug.model && (
-            <AllChatsCard key={sug.suggestionId} s={sug} engine={claude ? "claude" : "codex"} noFolder={noFolder} more={sugMore} focus={sugFocus} onSave={() => onSaveSuggestion!(sug)} onEnd={(how, kept) => onEndSuggestion?.(sug, how, kept)} />
+            <AllChatsLine key={sug.suggestionId} s={sug} noFolder={noFolder} more={sugMore} focus={sugFocus} onSave={() => onSaveSuggestion!(sug)} onEnd={(how, kept) => onEndSuggestion?.(sug, how, kept)} />
           )}
           {sug && !sug.model && (
             <SuggestCard key={sug.suggestionId} s={sug} engine={claude ? "claude" : "codex"} more={sugMore} focus={sugFocus} onSave={(text) => onSaveSuggestion!(sug, text)} onEnd={(how) => onEndSuggestion?.(sug, how)} />

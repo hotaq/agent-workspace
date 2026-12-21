@@ -822,3 +822,20 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
 .mem .note .src .mtag { margin-right: var(--s1); }
 .mem .note .keep { margin-top: var(--s2); }
 .step.mem-step .tgt.say .mtag { margin-left: var(--s2); vertical-align: 1px; }
+/* S28 round 3 (direction A, docs/design/S28-memory/mock/allchats.css): the "save for all chats" question is one flat step line, not a card; the whole note shows and wraps */
+.step.ask-line .sum { flex-wrap: wrap; gap: 0 var(--s2); }
+.ask-line .verb { color: var(--ink); }
+.ask-line .tgt.say { overflow-wrap: anywhere; }
+.step.ask-line .meta { margin-left: 0; padding-left: var(--s2); }
+.ask-line .mini { position: relative; }
+.ask-line .mini::after { content: ""; position: absolute; inset: -2px 0; } /* drawn at 28 px, a 32 px hit area */
+.ask-line .mini kbd { margin-left: var(--s1); font: var(--w-regular) 10.5px / 1 var(--font-ui); color: var(--ink-2); }
+/* the no-folder warning (and an error): one muted row under the words, no box */
+.ask-line .warn { order: 4; flex-basis: 100%; margin: 0 0 var(--s1); padding-left: calc(var(--icon) + var(--s2)); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); white-space: normal; }
+.ask-line .warn.bad { color: var(--err); }
+/* narrow (drawer widths): words, then the warning, then the buttons on their own row */
+@media (max-width: 560px) {
+  .ask-line .sum { padding-top: var(--s1); padding-bottom: var(--s1); }
+  .ask-line .warn { order: 3; margin: var(--s1) 0 var(--s2); }
+  .step.ask-line .meta { flex-basis: 100%; order: 4; padding-left: calc(var(--icon) + var(--s2)); }
+}

@@ -483,11 +483,12 @@ export const T = {
     /** S28: the card of the model's save for all chats (Cancel is the default) */
     all: {
       title: "Save to memory for all chats?",
-      wants: (engine: string) => `${engine} wants to save: `,
       cancel: "Cancel",
-      save: "Save for all chats",
-      note: "Every new chat, in every folder, will read it. You can delete it on the Memory page.",
-      noteNoFolder: "This chat has no folder, so a memory from it reaches every new chat.",
+      save: "Save",
+      /** the buttons' names for a screen reader: the visible word first, then what it does */
+      cancelLabel: "Cancel: don’t save to memory",
+      saveLabel: "Save to memory for all chats",
+      noFolder: "This chat has no folder, so every new chat will read it.",
     },
   },
 

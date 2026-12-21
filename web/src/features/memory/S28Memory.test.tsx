@@ -7,7 +7,7 @@ import { type Api } from "../chat/chat.ts";
 import { type ActivityPayload, type MemRow, type Row, addActivity, memLineText } from "../folder/folder.ts";
 import { MemoryLine, type UndoResult } from "./MemoryLine.tsx";
 import { MemoryPage } from "./MemoryPage.tsx";
-import { AllChatsCard, type Suggestion } from "./SuggestCard.tsx";
+import { AllChatsLine, type Suggestion } from "./SuggestCard.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -119,44 +119,55 @@ describe("MemoryLine", () => {
   });
 });
 
-describe("the All-chats card of a model's save", () => {
+describe("the All-chats line of a model's save", () => {
   const s: Suggestion = { chat: "c", turn: 1, suggestionId: "s1", text: "Deploys go through staging.", model: true };
-  const card = (over: Partial<Parameters<typeof AllChatsCard>[0]> = {}) => (
-    <AllChatsCard s={s} engine="claude" noFolder={false} more={0} focus onSave={async () => ({ id: "m9", text: "Deploys go through staging." })} onEnd={() => {}} {...over} />
+  const line = (over: Partial<Parameters<typeof AllChatsLine>[0]> = {}) => (
+    <AllChatsLine s={s} noFolder={false} more={0} focus onSave={async () => ({ id: "m9", text: "Deploys go through staging." })} onEnd={() => {}} {...over} />
   );
 
-  test("Cancel is first, the default and focused; there is no Edit; the card says who sees it", async () => {
-    await render(card());
+  test("one flat line, no box: Cancel is first, the default and focused; there is no Edit; the whole note shows", async () => {
+    await render(line());
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
-    expect(q('[role="alertdialog"]')?.textContent).toContain("Save to memory for all chats?");
-    expect(q(".why")?.textContent).toBe("Claude wants to save: Deploys go through staging.");
-    const buttons = [...host.querySelectorAll("button")].map((b) => b.textContent);
-    expect(buttons).toEqual(["CancelEsc", "Save for all chats"]);
-    expect(document.activeElement?.textContent).toBe("CancelEsc");
-    expect(q(".ask-note")?.textContent).toBe("Every new chat, in every folder, will read it. You can delete it on the Memory page.");
+    const row = q('[data-testid="suggest-card"]')!;
+    expect(row.className).toContain("mem-step");
+    expect(row.className).not.toContain("ask-card");
+    expect(row.getAttribute("role")).toBe("group");
+    expect(row.getAttribute("aria-label")).toBe("Save to memory for all chats?");
+    expect(q(".sum")?.textContent).toBe("Save to memory for all chats?“Deploys go through staging.”CancelEscSave");
+    const buttons = [...host.querySelectorAll("button")];
+    expect(buttons.map((b) => b.textContent)).toEqual(["CancelEsc", "Save"]);
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Cancel: don’t save to memory", "Save to memory for all chats"]);
+    expect(document.activeElement).toBe(buttons[0]);
+    expect(q(".warn")).toBeNull(); // a chat with a folder shows no warning
   });
 
-  test("a chat with no folder says why every save is asked", async () => {
-    await render(card({ noFolder: true }));
-    expect(q(".ask-note")?.textContent).toContain("This chat has no folder");
+  test("a note of 500 characters is shown whole, not cut", async () => {
+    const long = "x".repeat(500);
+    await render(line({ s: { ...s, text: long } }));
+    expect(q(".tgt")?.textContent).toBe(`“${long}”`);
   });
 
-  test("Esc cancels and saves nothing; Save for all chats hands back what Thoth kept", async () => {
+  test("a chat with no folder gets one muted line saying why every save is asked", async () => {
+    await render(line({ noFolder: true }));
+    expect([...host.querySelectorAll(".warn")].map((w) => w.textContent)).toEqual(["This chat has no folder, so every new chat will read it."]);
+  });
+
+  test("Esc cancels and saves nothing; Save hands back what Thoth kept", async () => {
     const onEnd = vi.fn();
     const onSave = vi.fn(async () => ({ id: "m9", text: "kept" }));
-    await render(card({ onEnd, onSave }));
-    await act(async () => { q('[role="alertdialog"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    await render(line({ onEnd, onSave }));
+    await act(async () => { q('[data-testid="suggest-card"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     expect(onEnd).toHaveBeenCalledWith("dismissed");
     expect(onSave).not.toHaveBeenCalled();
     onEnd.mockClear();
-    await press(button("Save for all chats"));
+    await press(button("Save"));
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(onEnd).toHaveBeenCalledWith("saved", { id: "m9", text: "kept" });
   });
 
-  test("a refused save keeps the card with Thoth's own words", async () => {
-    await render(card({ onSave: async () => { throw { kind: "secret_detected" }; } }));
-    await press(button("Save for all chats"));
+  test("a refused save keeps the line with Thoth's own words", async () => {
+    await render(line({ onSave: async () => { throw { kind: "secret_detected" }; } }));
+    await press(button("Save"));
     expect(q('[role="alert"]')?.textContent).toContain("looks like a key or token");
   });
 });

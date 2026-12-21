@@ -48,6 +48,7 @@ for (const width of [1200, 420]) {
     await emit(page, "chat://activity", activity("f1", "fileChange", "completed", "completed", { changes: [{ path: `${DIR}/src/week.ts`, kind: "update", diff: "@@ -1 +1 @@\n-a\n+b\n" }] }));
     await emit(page, "chat://activity", activity("c1", "command", "started", "inProgress", { command: "/bin/zsh -c 'npm test'", cwd: DIR }));
     await emit(page, "chat://activity", activity("c1", "command", "output", null, { delta: "PASS src/date.test.ts\nRUNS src/report.test.ts\n" }));
+    await page.locator(`${pane} [data-testid=fold] > summary`).click(); // the steps sit in the fold line under the reply
     const steps = page.locator(`${pane} [data-testid=step]`);
     await expect(steps).toHaveCount(2);
     await expect(steps.nth(0)).toHaveAttribute("data-kind", "edit");
@@ -169,6 +170,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
       await sendAndRun(page);
       await test.step("A finished step opens and closes", async () => {
         await emit(page, "chat://activity", activity("c1", "command", "completed", "completed", { command: "npm test", exitCode: 0, output: "ok\n" }));
+        await page.locator(`${pane} [data-testid=fold] > summary`).click();
         const summary = page.locator(`${pane} details.step summary`);
         // opening: the body is drawn and fades in, the chevron turns; closing is instant (details), only the chevron turns back
         const chev = { selector: "details.step summary .chev", token: "--t-fast", property: "transform" } as const;

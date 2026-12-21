@@ -311,6 +311,11 @@ export const T = {
     },
   },
   /** One quiet line per step of a folder chat's turn */
+  /** S29 (A2): the one line under a reply that folds its steps: while it works "Working… · Running npm test · 9s", after "5 steps · 12s" (no time for a saved chat) */
+  fold: {
+    working: (now: string, ms: number) => ["Working…", now, elapsed(ms)].filter((x) => x !== "").join(" · "),
+    done: (n: number, ms: number | null) => [n === 1 ? "1 step" : `${n} steps`, ...(ms === null ? [] : [elapsed(ms)])].join(" · "),
+  },
   step: {
     running: "Running",
     ran: "Ran",

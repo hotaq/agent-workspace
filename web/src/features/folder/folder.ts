@@ -100,7 +100,8 @@ export type MemRow = {
   /** Undo took it away */
   gone?: boolean;
 };
-export type Row = Step | LogLine | MemRow;
+/** `at` (S29): how many answer parts came before the row did, so the screen shows it where it happened (none: before the text) */
+export type Row = (Step | LogLine | MemRow) & { at?: number };
 /** The saved line shows the memory up to this many characters (mock A) */
 export const MEM_LINE_CHARS = 80;
 

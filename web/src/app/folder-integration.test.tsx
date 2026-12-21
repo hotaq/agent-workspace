@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ChatPane } from "./ChatPane.tsx";
 import { MCP_RECHECKS, MCP_RECHECK_MS } from "../features/folder/McpChip.tsx";
 import { scopedApi } from "./Chats.tsx";
-import { type Api } from "../features/chat/chat.ts";
+import { type Api, PIECE } from "../features/chat/chat.ts";
 import { T } from "../copy/strings.ts";
 import {
   type ActivityPayload, type Card, type Row, type Step, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, MAX_OUT, addActivity, addCard, cardView, decisionOf, diffStats,
@@ -226,7 +226,7 @@ function fake() {
     last: (cmd: string) => calls.filter(([c]) => c === cmd).at(-1)?.[1],
     resolve: async (cmd: string, value: unknown = null) => {
       const p = take(cmd);
-      if (cmd === "chat_send") value = { turn: turns, text: String(value ?? "answer"), parts: [String(value ?? "answer")] };
+      if (cmd === "chat_send") value = Array.isArray(value) ? { turn: turns, text: value.join("\n\n"), parts: value } : { turn: turns, text: String(value ?? "answer"), parts: [String(value ?? "answer")] };
       await act(async () => p.resolve(value));
     },
     reject: async (cmd: string, kind: string, extra: object = {}) => {
@@ -245,7 +245,11 @@ const $ = <E extends Element = HTMLElement>(sel: string) => host.querySelector<E
 const $$ = (sel: string) => [...host.querySelectorAll<HTMLElement>(sel)];
 const box = () => $<HTMLTextAreaElement>("textarea")!;
 const status = () => $("header .status")!;
-const lines = () => $$("[data-testid=step], [data-testid=step-log]").map((e) => [e.dataset.kind, e.dataset.state, e.querySelector(".verb")!.textContent, e.querySelector(".tgt")!.textContent]);
+/** Steps live in the fold under the reply (closed by default): open every closed one, then read */
+const unfold = () => {
+  for (const s of $$("[data-testid=fold] > summary[aria-expanded=false]")) act(() => s.click());
+};
+const lines = () => (unfold(), $$("[data-testid=step], [data-testid=step-log]").map((e) => [e.dataset.kind, e.dataset.state, e.querySelector(".verb")!.textContent, e.querySelector(".tgt")!.textContent]));
 
 async function mount(opening?: string) {
   tauri = fake();
@@ -393,6 +397,7 @@ describe("a folder chat's turn", () => {
     await send("go");
     const url = "https://docs.example.org/reference/global-objects/date/get-week-number-in-january";
     await tauri.emit(ACTIVITY, act_({ item: "w1", kind: "webSearch", phase: "completed", turn: 1, detail: { query: "", results: null, action: { type: "openPage", url, pattern: null } } }));
+    unfold();
     expect($("[data-testid=step] .tgt")!.getAttribute("title")).toBe(url);
     await card({ nonce: "a" });
     await key(document.activeElement!, "Escape");
@@ -465,10 +470,10 @@ describe("a folder chat's turn", () => {
     await tauri.reject("chat_send", "stopped");
     expect($("[data-testid=ask-card]")).toBeNull();
     expect(lines()).toEqual([
+      ["file", "declined", T.step.log.stopped, "/Users/x/Projects/shared/ts.json"], // a card's line is never folded: it stands above the fold line
       ["cmd", "failed", T.step.stopped, "sleep 9"],
-      ["file", "declined", T.step.log.stopped, "/Users/x/Projects/shared/ts.json"],
     ]);
-    expect($("[data-testid=step] .meta .bad")!.textContent).toBe(T.step.unfinished);
+    expect($("[data-testid=fold] [data-testid=step] .meta .bad")!.textContent).toBe(T.step.unfinished);
     await tauri.emit(APPROVAL_CLOSED, { chat: "c", turn: 1, nonce: "n1", reason: "stopped" }); // already closed: once
     expect(lines()).toHaveLength(2);
   });
@@ -837,14 +842,14 @@ describe("a saved folder chat's steps (S10 PR 4, Tester 7)", () => {
     ];
     await tauri.resolve("chat_start", { chat: "s", loaded: false, turns, lastTurn: 2, folder: DIR });
     expect(lines()).toEqual([
+      ["blocked", "declined", T.step.blocked, "rm x"], // a blocked step stays above the fold line
       ["edit", "done", T.step.edited, T.step.files(2)],
       ["cmd", "failed", T.step.stopped, "npm test"], // interrupted: as a Stop leaves it, never done or "Ran" (T7)
-      ["blocked", "declined", T.step.blocked, "rm x"],
       ["cmd", "done", T.step.ran, "ls"], // its turn completed
     ]);
     const metas = $$("[data-testid=step]").map((s) => [s.querySelector(".meta")!.textContent, !!s.querySelector(".meta .bad")]);
-    expect([metas[1], metas[3]]).toEqual([[T.step.unfinished, true], ["", false]]); // the same text and red mark as a live Stop; a finished one with no code has none
-    const [edit, , declined] = $$("details.step") as HTMLDetailsElement[];
+    expect([metas[2], metas[3]]).toEqual([[T.step.unfinished, true], ["", false]]); // the same text and red mark as a live Stop; a finished one with no code has none
+    const [declined, edit] = $$("details.step") as HTMLDetailsElement[];
     await click(edit.querySelector("summary"));
     expect([...edit.querySelectorAll(".step-body p")].map((p) => p.textContent)).toEqual([T.step.notKept, "a.ts", "/Users/x/other/b.ts"]);
     await click(declined.querySelector("summary"));
@@ -1074,5 +1079,132 @@ describe("a write rule 3 refused with no card (S10 PR 4)", () => {
     expect(odd.querySelector(".step-body p.res")!.textContent).toBe(T.step.blockedWhy.other); // not Object's own (Security #80)
     expect($("[data-testid=ask-card]")).toBeNull();
     expect(status().textContent).toBe("Codex · Working");
+  });
+});
+
+describe("steps and text in the order they happened, folded under the reply (S29, A2)", () => {
+  /** What the reply holds, top to bottom: the answer text, the fold line's label, and (once the fold is open) what is inside it */
+  const part = (e: Element): string[] =>
+    e.classList.contains("sr") ? []
+    : e.classList.contains("steps") ? [...e.querySelectorAll("[data-testid=step], [data-testid=step-log]")].map((x) => `[${x.querySelector(".tgt")!.textContent}]`)
+    : e.matches("details.fold") ? [`fold: ${e.querySelector(".fold-label")!.textContent}`, ...[...e.querySelectorAll(".fold-body > *")].flatMap(part)]
+    : [e.textContent!.trim()];
+  const flow = () => [...$(".codex")!.children].flatMap(part);
+  const opened = () => (unfold(), flow());
+  const piece = (item: string, text: string) => tauri.emit(PIECE, { chat: "c", turn: 1, item, text });
+  const run = (item: string, command: string) => tauri.emit(ACTIVITY, { chat: "c", ...cmd("completed", { command, exitCode: 0, output: "" }, "completed", item), turn: 1 });
+
+  test("Codex: the last message stays on top; the fold line holds the steps and the earlier messages in the order they happened", async () => {
+    await folderChat();
+    await send("go");
+    await piece("m1", "Let me look.");
+    await run("c1", "ls");
+    await piece("m2", "Now the tests.");
+    await run("c2", "npm test");
+    await piece("m3", "All pass.");
+    expect(flow()).toEqual(["All pass.", "fold: Working… · 0s"]); // closed by default, even while it runs
+    expect(opened()).toEqual(["All pass.", "fold: Working… · 0s", "Let me look.", "[ls]", "Now the tests.", "[npm test]"]);
+    await tauri.resolve("chat_send", ["Let me look.", "Now the tests.", "All pass."]);
+    expect(flow()).toEqual(["All pass.", "fold: 2 steps · 0s", "Let me look.", "[ls]", "Now the tests.", "[npm test]"]); // it keeps how it was
+  });
+
+  test("the fold line is one native summary, closed at first, with aria-expanded; a click or Enter opens it, again closes it", async () => {
+    await folderChat();
+    await send("go");
+    await run("c1", "ls");
+    await piece("m1", "Done.");
+    await tauri.resolve("chat_send", ["Done."]);
+    const fold = $<HTMLDetailsElement>("details.fold")!;
+    const sum = fold.querySelector("summary")!;
+    expect([fold.open, sum.getAttribute("aria-expanded"), fold.querySelector(".fold-body")]).toEqual([false, "false", null]);
+    expect(sum.textContent).toBe("1 step · 0s");
+    await click(sum);
+    expect([fold.open, sum.getAttribute("aria-expanded"), lines().length]).toEqual([true, "true", 1]);
+    await click(sum);
+    expect([fold.open, sum.getAttribute("aria-expanded"), fold.querySelector(".fold-body")]).toEqual([false, "false", null]);
+  });
+
+  test("a step before any text and one after the last text both go inside the fold; the text stays on top", async () => {
+    await folderChat();
+    await send("go");
+    await run("c1", "ls");
+    await piece("m1", "Done.");
+    await run("c2", "pwd");
+    expect(opened()).toEqual(["Done.", "fold: Working… · 0s", "[ls]", "[pwd]"]);
+  });
+
+  test("while it runs the fold line names the step in progress and counts the seconds; it can be opened then", async () => {
+    await folderChat();
+    await send("run the tests");
+    await piece("m1", "On it.");
+    await tauri.emit(ACTIVITY, { chat: "c", ...cmd("started", { command: "/bin/zsh -c 'npm test'" }, "inProgress", "c1"), turn: 1 });
+    expect(flow()).toEqual(["On it.", `fold: Working… · ${T.step.running} npm test · 0s`]);
+    await act(async () => vi.advanceTimersByTime(9000));
+    expect($(".fold-label")!.textContent).toBe(`Working… · ${T.step.running} npm test · 9s`);
+    expect(opened()).toEqual(["On it.", `fold: Working… · ${T.step.running} npm test · 9s`, "[npm test]"]);
+  });
+
+  test("Claude sends one item for the whole turn: a step still splits the text, and its one text at the end keeps the split", async () => {
+    await folderChat();
+    await send("go");
+    await piece("turn-item", "Looking. ");
+    await run("c1", "ls");
+    await piece("turn-item", "Found it.");
+    expect(opened()).toEqual(["Found it.", "fold: Working… · 0s", "Looking.", "[ls]"]);
+    await tauri.resolve("chat_send", "Looking. Found it.");
+    expect(flow()).toEqual(["Found it.", "fold: 1 step · 0s", "Looking.", "[ls]"]);
+  });
+
+  test("Claude's result holds only its last message: the text shown before a step and the step stay where they were", async () => {
+    await folderChat();
+    await send("go");
+    await piece("turn-item", "Looking. ");
+    await run("c1", "ls");
+    await piece("turn-item", "Found it.");
+    await tauri.resolve("chat_send", "Found it.");
+    expect(opened()).toEqual(["Found it.", "fold: 1 step · 0s", "Looking.", "[ls]"]);
+  });
+
+  test("a saved chat has the same fold: its count, no seconds (they were not kept), steps and earlier answers in order", async () => {
+    await mount("Saved chat");
+    const saved = (item: string, command: string) => ({ kind: "step" as const, text: "", step: { item, kind: "command", phase: "completed", status: "completed", detail: { command, exitCode: 0, output: "", outputCut: false } } });
+    const turns = [{ status: "completed", items: [{ kind: "user", text: "go" }, { kind: "answer", text: "First." }, saved("c1", "ls"), { kind: "answer", text: "Second." }, saved("c2", "pwd")] }];
+    await tauri.resolve("chat_start", { chat: "s", loaded: false, turns, lastTurn: 1, folder: DIR });
+    expect(flow()).toEqual(["Second.", "fold: 2 steps"]);
+    expect(opened()).toEqual(["Second.", "fold: 2 steps", "First.", "[ls]", "[pwd]"]);
+  });
+
+  test("a turn with no step has no fold line", async () => {
+    await folderChat();
+    await send("hi");
+    await piece("m1", "Hello.");
+    await tauri.resolve("chat_send", ["Hello."]);
+    expect($("[data-testid=fold]")).toBeNull();
+  });
+
+  test("a card waits after the text, and its line stays above the fold line, never inside it", async () => {
+    await folderChat();
+    await send("go");
+    await piece("m1", "I need a file.");
+    await card({ nonce: "a" });
+    expect([...$(".codex")!.children].map((e) => e.getAttribute("data-testid") ?? e.textContent!.trim()).filter((x) => x && !x.startsWith("Codex"))).toEqual(["I need a file.", "ask-card"]);
+    await click($$(".ask-btns button")[1]);
+    await tauri.resolve("chat_approve", { granted: "all" });
+    await run("c1", "ls");
+    await piece("m2", "Thanks.");
+    expect(flow().map((x) => (x.startsWith("[") ? "line" : x))).toEqual(["Thanks.", "line", "fold: Working… · 0s"]);
+    expect($("[data-testid=fold] [data-testid=step-log]")).toBeNull();
+    expect(opened()).toEqual(["Thanks.", "[/Users/x/Projects/shared/ts.json]", "fold: Working… · 0s", "I need a file.", "[ls]"]);
+  });
+
+  test("a blocked step stays above the fold line and is not counted in it", async () => {
+    await folderChat();
+    await send("go");
+    await run("c1", "ls");
+    await tauri.emit(ACTIVITY, { chat: "c", ...cmd("completed", { command: "rm x", exitCode: null, output: "" }, "declined", "c2"), turn: 1 });
+    await piece("m1", "Done.");
+    await tauri.resolve("chat_send", ["Done."]);
+    expect(flow()).toEqual(["Done.", "[rm x]", "fold: 1 step · 0s"]);
+    expect($$("[data-testid=fold] [data-kind=blocked]")).toHaveLength(0);
   });
 });

@@ -147,11 +147,11 @@ describe("Keep as mine on a pinned memory from file or web asks first (Security 
     expect(onClose).not.toHaveBeenCalled();
     expect(kept(invoke)).toHaveLength(0);
     expect(q(".keep-ask")).toBeNull();
-    expect(document.activeElement).toBe(more("Run pnpm seed"));
+    expect(document.activeElement).toBe(button("Keep as mine"));
     await press(button("Keep as mine"));
     await press(button("Cancel"));
     expect(kept(invoke)).toHaveLength(0);
-    expect(document.activeElement).toBe(more("Run pnpm seed"));
+    expect(document.activeElement).toBe(button("Keep as mine"));
   });
 
   test("confirming keeps it, drops the tag and moves it up", async () => {

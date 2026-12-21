@@ -192,6 +192,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
   const noId = (n: NoteRow) => `${panelId}-no-${n.id}`;
   const pinNoId = (n: NoteRow) => `${panelId}-pin-no-${n.id}`;
   const keepNoId = (n: NoteRow) => `${panelId}-keep-no-${n.id}`;
+  const keepId = (n: NoteRow) => `${panelId}-keep-${n.id}`;
   const fieldId = `${panelId}-field`;
   const reasonId = `${panelId}-error`;
   const capacity = data?.limit ?? 8192;
@@ -410,7 +411,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
     onKeyDown={(event) => {
       if (event.key === "Escape") {
         event.stopPropagation();
-        move(moreId(note), true);
+        move(keepId(note), true);
         setKeepAsk(null);
       }
     }}>
@@ -420,7 +421,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
       <span className="src pin-ask keep-ask" role="alert">Keep this as yours? It is pinned and came from a file or web page. Once kept, new chats read it as your own note and no longer count it as outside content.</span>
     </div>
     <button type="button" className="act quiet" id={keepNoId(note)} disabled={saving}
-      onClick={(e) => { move(moreId(note), e.detail === 0); setKeepAsk(null); }}>Cancel</button>
+      onClick={(e) => { move(keepId(note), e.detail === 0); setKeepAsk(null); }}>Cancel</button>
     <button type="button" className="act" disabled={saving}
       onClick={(e) => { setKeepAsk(null); void keep(note, e.detail === 0); }}>Keep as mine</button>
   </li>;
@@ -491,7 +492,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
       <div className="body">
         <span className="txt">{note.text}</span>
         {sourceLine(note)}
-        {note.outside && <button type="button" className="mini keep" disabled={saving || edit !== null}
+        {note.outside && <button type="button" className="mini keep" id={keepId(note)} disabled={saving || edit !== null}
           onClick={(e) => {
             // a pinned one asks first (Security I3); an unpinned one is kept at once, as before
             if (!note.pinned) return void keep(note, e.detail === 0);

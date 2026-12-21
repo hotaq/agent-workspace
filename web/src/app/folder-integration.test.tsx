@@ -1116,6 +1116,16 @@ describe("steps and text in the order they happened (S29)", () => {
     expect(flow()).toEqual(["Looking.", "[ls]", "Found it."]);
   });
 
+  test("Claude's result holds only its last message: the text shown before a step and the step stay where they were", async () => {
+    await folderChat();
+    await send("go");
+    await piece("turn-item", "Looking. ");
+    await run("c1", "ls");
+    await piece("turn-item", "Found it.");
+    await tauri.resolve("chat_send", "Found it.");
+    expect(flow()).toEqual(["Looking.", "[ls]", "Found it."]);
+  });
+
   test("a saved chat draws its steps where they were, between the answers", async () => {
     await mount("Saved chat");
     const saved = (item: string, command: string) => ({ kind: "step" as const, text: "", step: { item, kind: "command", phase: "completed", status: "completed", detail: { command, exitCode: 0, output: "", outputCut: false } } });

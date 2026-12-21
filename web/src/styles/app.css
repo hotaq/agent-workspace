@@ -361,6 +361,7 @@ button.folder:hover, button.folder[aria-expanded="true"] { background: var(--hov
 /* steps: one quiet 28 px line each, before the answer; native <details> opens one. Its body is drawn on opening, so it
    fades in (--t-fast); the chevron turns both ways (--t-fast); closing is instant (details can't animate its close) */
 .steps { display: flex; flex-direction: column; margin: 0 0 var(--s3); }
+.md + .steps { margin-top: var(--s3); } /* S29: steps that follow a text keep the gap below it that they keep above the next one */
 .step > summary, .step .sum { list-style: none; display: flex; align-items: center; gap: var(--s2); min-height: var(--control-small); margin: 0 calc(-1 * var(--s2)); padding: 0 var(--s2); border-radius: var(--r-s); color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); }
 .step > summary { cursor: pointer; transition: background-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
 .step > summary::-webkit-details-marker { display: none; }
@@ -815,6 +816,9 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
 .step.mem-step .sum { align-items: flex-start; }
 .step.mem-step .tgt.say { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.4; }
 .step.mem-step .verb.wrap { flex: 1 1 auto; min-width: 0; white-space: normal; line-height: 1.4; }
+/* flex-start puts the first line at the top of the 28 px line: push it down so one line still sits on the Undo button's middle */
+.step.mem-step .verb, .step.mem-step .tgt.say { padding-top: 4px; }
+.step.mem-step .sum svg { margin-top: 6px; }
 /* the Memory page: the lower section for tagged items */
 .mem-tagged { margin-top: var(--s5); }
 .mem-tagged h3 { margin: 0; font: var(--w-bold) var(--text-ui) / var(--lh-1) var(--font-ui); color: var(--ink); }

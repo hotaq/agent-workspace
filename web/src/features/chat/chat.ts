@@ -35,9 +35,12 @@ export function addPiece(segs: Seg[], item: string, text: string): Seg[] {
  *  A steer goes before part `after` (Rust's count of messages before it); a steer Rust has not placed yet keeps
  *  its place among the shown text. */
 export function applyParts(segs: Seg[], parts: string[]): Seg[] {
-  // S29: Claude gives one text for the turn, while the screen split it where a step came: the same words stay split
+  // S29: Claude gives one text for the turn (its `result`: the whole text, or only the last message), while the screen split it
+  // where a step came: when those are the same words, or the end of what was shown, the split stays
   const was = answerParts(segs);
-  if (was.length > parts.length && was.join("") === parts.join("")) return segs;
+  const seen = was.join("").trimEnd();
+  const ended = parts.join("").trimEnd();
+  if (was.length > parts.length && ended !== "" && seen.endsWith(ended)) return segs;
   const steers: { s: Seg; at: number }[] = [];
   let shown = 0;
   for (const s of segs) {

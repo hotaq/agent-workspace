@@ -19,7 +19,7 @@ This retro covers the S28 PRs. Merge dates are UTC.
 - **All-chats question as one flat line (owner design A).** It has [Cancel] as the default and [Save]; Esc cancels. Chats with no folder get one muted warning line.
 - **The Memory page has a section for memories the model saved.** It also asks "Delete this memory?" before deleting one.
 - **Copy:** "note" became "memory" across the app.
-- **Hidden characters are stripped from memory text.** This covers invisible format characters, variation selectors, tag characters, line and paragraph separators and Hangul fillers. Emoji joiners and FE0F stay only inside emoji. A memory that is empty after stripping is refused.
+- **Hidden characters are stripped from memory text.** This covers invisible format characters, variation selectors, tag characters and Hangul fillers. Line and paragraph separators (and NEL) become a space. Emoji joiners stay only between emoji, and FE0F stays only for emoji presentation (for example ™ and keycaps). A memory that is empty after stripping is refused.
 
 ## The real runs
 - **5 real engine calls in all.** The budget was 3; the owner approved 2 more for the design A screenshots.
@@ -28,6 +28,7 @@ This retro covers the S28 PRs. Merge dates are UTC.
   - So init reported 43 slash commands and 15 skills, the folder check refused it and the child was stopped.
   - Fixed in `cb1bf543`.
 - **Design A run:** call 1 was Save; the line turned into "Saved to memory for all chats … Undo" and the note was in the store. Call 2 was Cancel; the line showed "Cancelled" and nothing was written.
+- **Security's last review was at `cb1bf543`.** The 2 design A commits (`2d354c63`, `d521f93f`) were UI only and merged without a Security re-check. Security skimmed them after merge and found nothing new: Cancel is still the default, Esc cancels, there is no Edit, and Save keeps Rust's text.
 - **Cleanup:** after each run the test chats and the test note were removed, and the owner's existing memory was untouched.
 
 ## What went well
@@ -46,10 +47,11 @@ This retro covers the S28 PRs. Merge dates are UTC.
 - **Steps and text are not yet in real-time order.** Steps still render above the reply text, and a resolved memory line sits at the end of the reply. The next PR fixes this (owner decision 2026-12-21).
 - **At 420 px a resolved memory line cuts the note with "…".** This is left for the ordering PR.
 - **Follow-ups:**
-  - Security I1: the memory row shares Codex's notification channel.
-  - Security I2: the backend accepts edited text on a model card.
-  - Security I4: Mongolian and Khmer invisible marks.
-  - UX/UI: 28 px mini buttons, and hover-only icons at 420 px.
+  - Security I1 (Info, not blocking): the memory row shares Codex's notification channel.
+  - Security I2 (Info, not blocking): the backend accepts edited text on a model card.
+  - Security I4 (Info, not blocking): Mongolian and Khmer invisible marks.
+  - UX/UI: 28 px mini buttons, hover-only icons at 420 px, and the note icon that sits a few px high at 1200 px.
+- **#292 L1** was closed by the `0547e99` probe doc.
 
 ## Lessons
 - **Rule (one):** each engine branch that adds CLI arguments needs a test that its init still passes the folder check. A real call should not be the first place this shows up.

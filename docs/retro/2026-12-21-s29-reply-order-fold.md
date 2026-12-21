@@ -23,11 +23,11 @@ This retro covers PR #295. Merge dates are UTC.
 ## The real runs
 - **4 real Codex calls in all, within budget.** Ordering used 2 (the same prompt on the branch and on main, to compare). The fold used 2 of its 3.
 - **Shots from the real app** showed the closed line, the opened list in order, and the memory line above the fold. The owner approved them before the merge.
-- **Claude was not run live.** The fake HOME is not signed in. Claude's `result` holds only the last message (M1); the fix keeps the streamed split. Unit tests and a Tester probe cover it.
+- **Claude was not run live.** The fake HOME is not signed in. Claude's `result` may hold only the last message (M1, not confirmed live); the fix keeps the streamed split either way. Unit tests and a Tester probe cover it.
 
 ## What went well
 - **The owner's screenshot settled the open question** faster than another round of questions.
-- **Each review ran in one round per SHA.** Tester and UX/UI passed `88ba8c22`, `c704f243` and `651c56f3`, and M1 was caught before the merge.
+- **M1 was caught before the merge.** Tester gave `88ba8c22` a partial pass with M1 open, closed M1 at `c704f243` and passed `651c56f3`. UX/UI posted PASS on `88ba8c22` and `651c56f3`, and checked `c704f243` by message.
 - **Dev dropped the `at` pin for the All-chats line.** That removed the `turnsRef` lag risk instead of patching it.
 
 ## What slipped
@@ -36,7 +36,7 @@ This retro covers PR #295. Merge dates are UTC.
 - **No real-app shot of the running line.** Unit tests cover it.
 
 ## Follow-ups
-- Add a muted ` · N failed` to the fold line (L1). Failed steps stay inside the fold.
+- L1: pin a failed step above the fold, like errors in the A2 spec (UX/UI decision). A muted ` · N failed` on the fold line is only a stopgap.
 - Security I1, I2 and I4 from S28, plus the UX/UI size items (28 px mini buttons, hover-only icons at 420 px, note icon alignment). These are sent to Dev as one PR.
 - One real Claude text → command → text run, when the owner can run it in a signed-in profile.
 

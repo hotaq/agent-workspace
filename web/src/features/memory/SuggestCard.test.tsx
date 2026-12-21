@@ -252,7 +252,7 @@ describe("S11 suggestion card", () => {
     expect(css).toMatch(/\.ask-card \.field\[aria-invalid="true"\] \{ box-shadow: inset 0 0 0 1px var\(--err\); \}/);
     // a long folder name with no spaces wraps in the title (Tester #94, 6; the e2e measures it)
     expect(css).toMatch(/\.ask-card\[data-kind="memo"\] h2 > span \{ min-width: 0; overflow-wrap: anywhere; \}/);
-    expect(css).toMatch(/\.act\[aria-disabled="true"\] \{ background: transparent;/);
+    expect(css).toMatch(/\.act\[aria-disabled="true"\] \{ background: var\(--hover\);/); // direction A: faint fill, no line
   });
 
   // Tester #94 round 1, block 1

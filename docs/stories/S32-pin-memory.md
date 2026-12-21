@@ -29,7 +29,7 @@ The owner can pin a memory on the Memory page so it is always in the index of ev
 - [x] IPC: `memory_set_pinned(folder, id, pinned)`; Rust finds the id in either store (the screen names no store), through `memory_scope`
 - [x] Tests (Rust)
 - [x] Web: ⋯ row menu (direction C), confirm for tagged memories, focus return, keyboard
-- [ ] Real-app run on a sample HOME, shots at 1200 and 420 px
+- [x] Real-app run on a sample HOME, shots at 1200 and 420 px (docs/screenshots/s32-*.png)
 
 ## Numbers
 Index text for a new chat (tiktoken), 30 memories, notes of about 130 English / 110 Thai characters; pins are the oldest ones, 5 in All chats and 5 in the folder:
@@ -48,3 +48,4 @@ With short notes (about 40 to 50 characters, 20 lines fit) the 0, 5 and 10 pin i
 
 ## Log
 - 2026-12-21: created. Lead's calls 1 to 6 and Security's threat read (sec-s32-pin-threat.md) are part of the story.
+- 2026-12-21: web wired (77debd8b). Real app, sample HOME, Codex: pinned the 23rd of 23 memories (outside the 20 newest); a chat started after the pin answered PELICAN-7. 2 engine calls. Finding: a chat that was already open and empty (made at app start, before the pin) was reused by New chat and answered "unknown", because it keeps the notes it started with (same as edits, S11). Not changed here; Lead decides.

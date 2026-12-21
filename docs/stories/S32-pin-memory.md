@@ -28,7 +28,7 @@ The owner can pin a memory on the Memory page so it is always in the index of ev
 - [x] Index: pins first, caps, `PINNED_INDEX_BYTES`
 - [x] IPC: `memory_set_pinned(folder, id, pinned)`; Rust finds the id in either store (the screen names no store), through `memory_scope`
 - [x] Tests (Rust)
-- [ ] Web: ⋯ row menu (direction C), confirm for tagged memories, focus return, keyboard
+- [x] Web: ⋯ row menu (direction C), confirm for tagged memories, focus return, keyboard
 - [ ] Real-app run on a sample HOME, shots at 1200 and 420 px
 
 ## Numbers

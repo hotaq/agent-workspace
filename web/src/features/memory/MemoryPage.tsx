@@ -140,6 +140,9 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
   const [menu, setMenu] = useState<string | null>(null);
   /** S32: a tagged memory waits for "Pin this?" (Security: always asked, Cancel first) */
   const [pinAsk, setPinAsk] = useState<string | null>(null);
+  /** S32: why the last pin or unpin did not happen (an error kind) */
+  const [pinFail, setPinFail] = useState<string | null>(null);
+  const menuRing = useRef(false);
   const inFlight = useRef(false);
   const focus = useRef<{ id: string; showRing: boolean } | null>(null);
 
@@ -165,6 +168,22 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
     const target = element instanceof HTMLButtonElement && element.disabled ? document.getElementById(tabId) : element;
     if (target) focusWithDeferredRing(target, { preventScroll: false, showRing });
   });
+
+  useLayoutEffect(() => {
+    if (menu === null) return;
+    const first = document.getElementById(`${panelId}-more-${menu}`)?.closest("li")?.querySelector<HTMLButtonElement>(".menu .mi:not(:disabled)");
+    if (first) focusWithDeferredRing(first, { showRing: menuRing.current });
+  }, [menu, panelId]);
+  // a press outside the open menu closes it (the ⋯ button toggles it itself)
+  useEffect(() => {
+    if (menu === null) return;
+    const away = (event: PointerEvent) => {
+      const row = document.getElementById(`${panelId}-more-${menu}`)?.closest("li");
+      if (!row?.querySelector(".menu")?.contains(event.target as Node) && !(event.target as Element).closest?.(`#${CSS.escape(`${panelId}-more-${menu}`)}`)) setMenu(null);
+    };
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  }, [menu, panelId]);
 
   const moreId = (n: NoteRow) => `${panelId}-more-${n.id}`;
   const addId = `${panelId}-add`;
@@ -283,16 +302,36 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
       setSaving(false);
     }
   };
-  /** S32 (Dev: memory_set_pinned, then update the row in `data` or `model`) */
-  const setPinned = (_note: NoteRow, _pinned: boolean, _showRing: boolean) => {};
+  /** S32: pin or unpin one memory (Rust counts the 5 across both stores and never changes its words or date) */
+  const setPinned = async (note: NoteRow, pinned: boolean, showRing: boolean) => {
+    if (!data || inFlight.current) return;
+    inFlight.current = true;
+    setSaving(true);
+    setFailure(null);
+    setPinFail(null);
+    setGone(false);
+    try {
+      const saved = await api.invoke<Note>("memory_set_pinned", { folder, id: note.id, pinned });
+      if (isModel(note)) setModel(model.map((row) => row.id === note.id ? saved : row));
+      else setData({ ...data, notes: rows.map((row) => row.id === note.id ? saved : row) });
+      onWrite();
+    } catch (error) {
+      setPinFail((error as ErrorPayload | null)?.kind ?? "internal");
+    } finally {
+      move(moreId(note), showRing);
+      inFlight.current = false;
+      setSaving(false);
+    }
+  };
   const pin = (note: NoteRow, showRing: boolean) => {
     setMenu(null);
+    setPinFail(null);
     if (!note.pinned && note.outside) {
       move(pinNoId(note), showRing);
       setPinAsk(note.id);
       return;
     }
-    setPinned(note, !note.pinned, showRing);
+    void setPinned(note, !note.pinned, showRing);
   };
   const save = (showRing: boolean) => {
     if (edit && !saveDisabled) void write({ kind: "save", edit, showRing });
@@ -346,7 +385,14 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
       onClick={(e) => void write({ kind: "delete", note, showRing: e.detail === 0 })}>Delete</button>
   </li>;
   /** S32: pinning a tagged memory asks first; Pin and Keep as mine stay two steps */
-  const pinConfirm = (note: NoteRow) => <li key={note.id} className="note confirm" data-chat-action>
+  const pinConfirm = (note: NoteRow) => <li key={note.id} className="note confirm" data-chat-action
+    onKeyDown={(event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        move(moreId(note), true);
+        setPinAsk(null);
+      }
+    }}>
     <div className="body">
       <span className="txt">{note.text}</span>
       {sourceLine(note)}
@@ -355,7 +401,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
     <button type="button" className="act quiet" id={pinNoId(note)} disabled={saving}
       onClick={(e) => { move(moreId(note), e.detail === 0); setPinAsk(null); }}>Cancel</button>
     <button type="button" className="act" disabled={saving}
-      onClick={(e) => { setPinAsk(null); setPinned(note, true, e.detail === 0); }}>Pin</button>
+      onClick={(e) => { setPinAsk(null); void setPinned(note, true, e.detail === 0); }}>Pin</button>
   </li>;
   const clean = model.filter((n) => !n.outside);
   const tagged = model.filter((n) => n.outside);
@@ -373,7 +419,15 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
   /** One ⋯ menu per row: pin or unpin, edit, delete. At the limit the pin item is off and says why above it */
   const rowMenu = (note: NoteRow) => {
     const off = pinFull && !note.pinned;
-    return <div className="menu" role="menu" aria-label="Memory actions">
+    const step = (event: React.KeyboardEvent<HTMLDivElement>) => {
+      const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(".mi:not(:disabled)")];
+      const at = items.indexOf(document.activeElement as HTMLButtonElement);
+      const to = event.key === "ArrowDown" ? (at + 1) % items.length : event.key === "ArrowUp" ? (at - 1 + items.length) % items.length : event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : -1;
+      if (to < 0 || !items.length) return;
+      event.preventDefault();
+      focusWithDeferredRing(items[to], { showRing: true });
+    };
+    return <div className="menu" role="menu" aria-label="Memory actions" onKeyDown={step}>
       {off && <><p className="menu-label">{pinMax} pinned here. Unpin one to pin another.</p><hr /></>}
       <button type="button" className="mi" role="menuitem" disabled={off} aria-disabled={off || undefined}
         onClick={(e) => pin(note, e.detail === 0)}><span className="ico">{pinIcon(!!note.pinned)}</span>{note.pinned ? "Unpin" : "Pin to every new chat"}</button>
@@ -394,7 +448,13 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
       <button type="button" className="undo" id={undoId(note)} disabled={saving || edit !== null}
         onClick={(e) => void write({ kind: "restore", note, showRing: e.detail === 0 })}>Undo</button>
     </li>
-    : <li key={note.id} className="note">
+    : <li key={note.id} className="note" onKeyDown={(event) => {
+      if (event.key === "Escape" && menu === note.id) {
+        event.stopPropagation();
+        move(moreId(note), true);
+        setMenu(null);
+      }
+    }}>
       <div className="body">
         <span className="txt">{note.text}</span>
         {sourceLine(note)}
@@ -403,7 +463,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
       </div>
       <button type="button" className="ib" id={moreId(note)} aria-label="More for this memory" title="More"
         aria-haspopup="menu" aria-expanded={menu === note.id} disabled={saving || edit !== null}
-        onClick={() => setMenu(menu === note.id ? null : note.id)}>{MoreIcon}</button>
+        onClick={(e) => { menuRing.current = e.detail === 0; setMenu(menu === note.id ? null : note.id); }}>{MoreIcon}</button>
       {menu === note.id && rowMenu(note)}
     </li>;
   const noteError = failure && !invalid && !["memory_full", "memory_store_full"].includes(failure.kind);
@@ -435,6 +495,9 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
           <p>Couldn’t save the memory: {failure.kind === "memory_not_found" ? "that memory is gone." : "the app couldn’t write its memory file."}</p>
           <button type="button" className="act quiet" disabled={saving}
             onClick={(e) => void write({ ...failure.change, showRing: e.detail === 0 })}>Try again</button>
+        </div>}
+        {pinFail && <div className="mem-err" role="alert">
+          <p>{pinFail === "memory_pin_limit" ? `${pinMax} memories are pinned here. Unpin one to pin another.` : `Couldn’t pin or unpin the memory: ${pinFail === "memory_not_found" ? "that memory is gone." : "the app couldn’t write its memory file."}`}</p>
         </div>}
         {gone && <p className="sr" role="status">Memory deleted.</p>}
         <div className={`meter${scopeFull || storeFull || exceeds ? " full" : ""}${pinFull ? " pinfull" : ""}`}>

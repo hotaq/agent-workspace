@@ -1,0 +1,29 @@
+/* S32 pin a memory: mock only. New parts only; the rest is web/src/styles/app.css + tokens.css.
+   Tokens only, so Dev can move the chosen direction's rules into app.css as they are. */
+#root { height: 100vh; }
+.mock-ring { outline: var(--ring) solid var(--focus); outline-offset: var(--ring); }
+/* the mock's stand-ins for :hover (a screenshot can't point) */
+.mem .note.hov { background: var(--hover); }
+.mem .note.hov .ib { opacity: 1; }
+.ib.hov { background: var(--hover-strong); color: var(--ink); }
+
+/* the count and the fixed limit line: in the meter row */
+.mem .meter .pins { color: var(--ink-2); }
+.mem .meter.pinfull .pins { color: var(--ink); }
+
+/* C: one ⋯ button opens the row menu (the app's .menu / .mi); a pinned row says so in its source line */
+.mem .note { position: relative; }
+.mem .note .menu { top: calc(var(--s1) + var(--control-small) + var(--s1)); left: auto; right: var(--s1); }
+.mi .ico { color: var(--ink-2); }
+.mi:disabled { color: var(--ink-2); }
+.mi:disabled:hover { background: transparent; }
+.mi.mock-ring { background: var(--sel); outline: 0; }
+.mem .menu .menu-label { max-width: 220px; }
+.mem .note .src .pinmark { display: inline-flex; align-items: center; gap: 2px; color: var(--ink); }
+.mem .note .src .pinmark svg { width: 12px; height: 12px; }
+
+/* every direction: the confirm before pinning a "from file or web" memory (the row's own Delete confirm, S28) */
+.mem .note.confirm { align-items: flex-start; flex-wrap: wrap; }
+.mem .note.confirm .src.pin-ask { display: block; margin-top: var(--s1); color: var(--ink); }
+.mem .note.confirm .act { margin-top: 2px; }
+@media (max-width: 560px) { .mem .note.confirm .body { flex-basis: 100%; } .mem .note.confirm .act:first-of-type { margin-left: auto; } }

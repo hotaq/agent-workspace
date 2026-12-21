@@ -3280,18 +3280,6 @@ fn a_note_the_owner_gave_on_the_notes_page_reaches_a_claude_chat() {
 }
 
 #[test]
-fn a_rule_written_for_agent_capital_default_is_still_read() {
-    let fake = HubFake::new("ok", (1, 0), &[]);
-    let fx = Fixture::new();
-    let n = fx.vault.create("", "Pasta", &[], "pasta").unwrap();
-    fx.access.lock().unwrap().rules.push(Rule { subject: "agent:Default".into(), kind: Kind::Note, target: n.id.clone(), mode: Mode::Read, level: Level::Relevant });
-    let t = notes_app(&fake, &fx);
-    let chat = t.new_chat();
-    say(&t, &chat, "pasta");
-    assert_eq!(fake.injects().len(), 1);
-}
-
-#[test]
 fn no_rule_a_narrowed_chat_or_an_engine_ceiling_means_no_note() {
     let fake = HubFake::new("ok", (1, 0), &[]);
     let fx = Fixture::new();

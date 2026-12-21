@@ -4,7 +4,8 @@
 </head><body>
 <div id="root"></div>
 <script>
-// Sample data only. ?d=A|B|C &s=running|closed|open|long
+// Sample data only. ?d=A|B|C|A2 &s=running|runopen|closed|open|long|longopen
+//   A2 (owner pick): reply text on top, pinned rows under it, then one fold line "5 steps · 12s ⌄" at the bottom; open = time order, interim text muted italic
 //   A (Codex-like): running = one live line; done = steps AND interim text fold into "Worked for … · N steps", only the last text stays open
 //   B (Claude Code-like): text stays in time order; each run of steps between two texts folds into one line
 //   C (hybrid): B while running, A once the turn ends
@@ -61,8 +62,8 @@ const long = [
   { t: "ask" },
   T("Done. Dark mode is on the settings page and remembers your choice. The first test run failed on a missing label; I fixed it and all tests pass. I didn’t change ~/.npmrc: it is outside the folder."),
 ];
-const running = S === "running";
-let turn = S === "long" ? long : short;
+const running = S === "running" || S === "runopen";
+let turn = S.startsWith("long") ? long : short;
 if (running) turn = short.slice(0, 8); // npm test is running, no last text yet
 const pinned = (it) => it.t === "mem" || it.t === "ask" || it.bad;
 const isStep = (it) => it.t === "step";
@@ -123,7 +124,7 @@ function runs(items, openIdx = -1) {
 const nSteps = turn.filter(isStep).length;
 const lastText = turn.at(-1).t === "text" ? turn.at(-1) : null;
 const work = lastText ? turn.slice(0, -1) : turn;
-const time = S === "long" ? "1m 4s" : "12s";
+const time = S.startsWith("long") ? "1m 4s" : "12s";
 function foldA(open, inner) {
   const pins = work.filter(pinned);
   const sum = `<span>Worked for ${time}</span><span class="time">·</span><span>${plural(nSteps, "step", "steps")}</span>${I.chev}`;
@@ -135,8 +136,21 @@ function liveA() {
   return fold(`<span class="spin-s" aria-hidden="true"></span><span>Working…</span><span class="time">·</span><span class="now">Running <code>${esc(now.tgt)}</code></span><span class="time">9s</span>${I.chev}`, flat(turn.filter((x) => !pinned(x))), false) + (pins.length ? `<div class="steps">${pins.map(row).join("")}</div>` : "");
 }
 let reply;
-const open = S === "open";
-if (D === "A") reply = running ? liveA() : foldA(open, flat);
+const open = S === "open" || S === "longopen" || S === "runopen";
+
+// A2: the shown text stays on top; the fold body is everything else in time order (pinned rows stay outside, above the line)
+function a2() {
+  const top = [...turn].reverse().find((x) => x.t === "text");
+  const pins = turn.filter(pinned);
+  const body = turn.filter((x) => x !== top && !pinned(x)).map((it) => (it.t === "text" ? `<p class="interim">${esc(it.s)}</p>` : `<div class="steps">${row(it)}</div>`)).join("").replace(/<\/div><div class="steps">/g, "");
+  const now = turn.find(live);
+  const sum = running
+    ? `<span class="spin-s" aria-hidden="true"></span><span>Working…</span><span class="time">·</span><span class="now">Running <code>${esc(now.tgt)}</code></span><span class="time">· 9s</span>${I.chev}`
+    : `<span>${plural(nSteps, "step", "steps")}</span><span class="time">· ${time}</span>${I.chev}`;
+  return para(top) + (pins.length ? `<div class="steps">${pins.map(row).join("")}</div>` : "") + fold(sum, body, open, " a2");
+}
+if (D === "A2") reply = a2();
+else if (D === "A") reply = running ? liveA() : foldA(open, flat);
 else if (D === "B") reply = runs(turn, open ? 1 : -1);
 else reply = running ? runs(turn) : foldA(open, (w) => runs(w));
 

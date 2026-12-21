@@ -1,7 +1,17 @@
 # Reply order: fold steps (mock)
 
 Every shot here is a **mock** (static HTML in `mock/`, sample data only), not the real app.
-Open `mock/index.html?d=A|B|C&s=running|closed|open|long` in a browser.
+Open `mock/index.html?d=A|B|C|A2&s=running|closed|open|long` in a browser (A2 also has `runopen` and `longopen`).
+
+## A2: the owner's pick (build this)
+
+- **Done:** the final reply text is on top. Under it sit the always-visible rows (Saved to memory · Undo, the All-chats question, failed and blocked steps). Under those is one quiet fold line, `5 steps · 12s ⌄`, closed by default.
+- **Open:** the fold opens downward and lists the rest of the turn in time order: steps, plus the interim texts in muted italic (`--ink-2`). The top text and the always-visible rows are not repeated inside it.
+- **Running:** the latest text is on top and the live line is at the bottom: `Working… · Running npm test · 9s ⌄`. It can be opened while running (`runopen`).
+- **Control:** native `<details>`/`<summary>`, so Enter and Space work (checked in WebKit: Enter opens, Space closes). It is 28 px, with no border or box. The chevron sits after the text, points down when closed and up when open.
+- **Shots:** `shots/A2-{running,runopen,closed,open,long,longopen}-{1200,420}.png` (mock). No sideways overflow at 420 px.
+
+Directions A, B and C below are kept for the record.
 
 ## Directions
 

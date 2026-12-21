@@ -18,3 +18,8 @@
 .codex > p + .steps, .codex > p + .fold, .fold-body > p + .steps, .fold-body > p + .fold { margin-top: var(--s3); }
 .step svg.g { width: var(--icon); height: var(--icon); flex: none; }
 .mock-ring { outline: var(--ring) solid var(--focus); outline-offset: var(--ring); }
+/* A2 (owner pick): reply text first, pinned rows, then ONE quiet fold line at the bottom; chevron points down, up when open */
+.a2 > summary .chev { transform: rotate(90deg); }
+.a2[open] > summary .chev { transform: rotate(-90deg); }
+.codex > p + .a2, .codex > .steps + .a2 { margin-top: var(--s2); }
+.a2 > .fold-body > p.interim { color: var(--ink-2); font-style: italic; margin: var(--s2) 0; }

@@ -4,11 +4,13 @@ use super::*;
 
 impl Chats {
     pub(super) fn new_chat(&self, since: u64) -> Result<NewChat, ErrorPayload> {
+        let told = self.memory_writes(); // before the notes are read: a write after it is seen by the next first message
         let hub = self.hub(since).map_err(|e| ErrorPayload::from(&e))?;
         let conv = hub.new_chat_in(Arc::default(), DEFAULT_TIMEOUT, &self.notes(None)).map_err(|e| ErrorPayload::from(&e))?;
         let chat = conv.thread_id().to_owned();
         let turn = conv.turns().clone();
         let entry = Entry::new(&chat, Some((conv, since)), turn);
+        entry.told.store(told, Ordering::SeqCst);
         self.inherit_pick(&entry);
         self.chats.lock().unwrap().insert(chat.clone(), entry);
         Ok(NewChat { chat, folder: None })
@@ -57,6 +59,7 @@ impl Chats {
         // S17: a folder a Claude chat holds is not given to Codex (one provider per real folder); the check, the start
         // and the keep are one step under the creation lock Claude's new folder chat takes too
         let _creating = self.folder_create.lock().unwrap_or_else(|e| e.into_inner());
+        let told = self.memory_writes(); // S32: before the notes are read
         if let Ok(ws) = self.workspace()
             && let Ok(real) = ws.guard().folder(folder)
             && self.folder_provider(&real).map_err(|e| ErrorPayload::from(&e))?.is_some_and(|p| p != EngineId::Codex)
@@ -84,6 +87,7 @@ impl Chats {
             claude_cards: None,
             suggestions: Mutex::default(),
             pick: Mutex::default(),
+            told: AtomicU64::new(told),
         });
         self.inherit_pick(&entry);
         #[cfg(test)]
@@ -262,7 +266,7 @@ impl Chats {
             }
             None => {
                 let approvals = self.approvals_for(chat, emit);
-                let entry = Entry { engine: EngineId::Codex, thread: Mutex::new(new_thread.unwrap_or_else(|| chat.to_owned())), conv: Mutex::new(Some((conv, since))), claude: None, claude_loaded: std::sync::atomic::AtomicBool::new(false), turn, turns: AtomicU64::new(0), folder: Some((folder, approvals)), claude_cards: None, suggestions: Mutex::default(), pick: Mutex::default() };
+                let entry = Entry { engine: EngineId::Codex, thread: Mutex::new(new_thread.unwrap_or_else(|| chat.to_owned())), conv: Mutex::new(Some((conv, since))), claude: None, claude_loaded: std::sync::atomic::AtomicBool::new(false), turn, turns: AtomicU64::new(0), folder: Some((folder, approvals)), claude_cards: None, suggestions: Mutex::default(), pick: Mutex::default(), told: AtomicU64::new(0) };
                 self.restore_pick(chat, &entry);
                 map.insert(chat.to_owned(), Arc::new(entry));
                 0

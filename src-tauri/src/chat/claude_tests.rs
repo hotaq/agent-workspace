@@ -1673,6 +1673,50 @@ fn s26_a_saved_claude_text_chat_and_a_saved_folder_chat_are_told_the_notes_of_th
     t.chats.close();
 }
 
+#[test]
+fn s32_a_claude_chat_that_has_not_started_is_told_a_note_changed_since_and_one_that_has_run_keeps_its_text() {
+    use crate::memory::Scope;
+    let t = s26_told_setup("s32-claude");
+    let since = t.chats.epoch();
+    let (idle, ran) = (t.chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat, t.new_chat().unwrap().chat);
+    send_claude_sync(&t.chats, &ran, "hello").unwrap();
+    let before = (told(&t, &idle), told(&t, &ran));
+    assert!(!before.0.contains("KESTREL"));
+    let memory = t.chats.memory().unwrap();
+    let note = memory.add(&Scope::All, "pinned KESTREL").unwrap();
+    memory.set_pinned(&Scope::All, &note.id, true, 0).unwrap();
+    let spawns = t.spawns.load(Ordering::SeqCst);
+    t.chats.refresh_empty();
+    assert!(told(&t, &idle).contains("pinned KESTREL"), "the chat that has not started is told the new notes");
+    assert_eq!(told(&t, &ran), before.1, "a chat that has run keeps what it was told");
+    assert_eq!(t.spawns.load(Ordering::SeqCst), spawns, "nothing was started");
+    t.chats.close();
+}
+
+/// Security M1 on #301: a clean chat that has not started, told an index that now holds a tagged memory, starts tainted (T-P1/T6)
+#[test]
+fn s32_a_claude_chat_that_has_not_started_and_is_told_a_tagged_memory_starts_tainted_and_a_tainted_one_stays_so() {
+    use crate::memory::Scope;
+    let t = FolderSetup::with_memory_tools("s32-taint", serde_json::json!([]));
+    let since = t.chats.epoch();
+    let (text, folder) = (t.chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat, t.new_chat().unwrap().chat);
+    let tainted = |chat: &str| t.chats.entry(chat).unwrap().claude.as_ref().unwrap().memory().unwrap().tainted();
+    assert!(!tainted(&text) && !tainted(&folder), "made clean: nothing tagged yet");
+    let model = t.chats.model_memory().unwrap();
+    model.add_model(&Scope::All, "a web page said LAPWING", "codex", "c-other", true).unwrap();
+    t.chats.refresh_empty();
+    for chat in [&text, &folder] {
+        assert!(told(&t, chat).contains("LAPWING"), "told the tagged line");
+        assert!(tainted(chat), "and tainted with it");
+    }
+    // the tagged line goes away: a chat that was tainted stays tainted (raised only)
+    let id = model.list(&Scope::All).unwrap().notes[0].id.clone();
+    model.delete(&Scope::All, &id).unwrap();
+    t.chats.refresh_empty();
+    assert!(t.chats.entry(&text).unwrap().claude.as_ref().unwrap().instructions().is_none() && tainted(&text), "the line is gone, the taint stays (fail closed)");
+    t.chats.close();
+}
+
 /// A saved session of a chat in `folder` (the folder's own project directory)
 fn write_folder_session(t: &FolderSetup, id: &str, first: &str) -> PathBuf {
     write_folder_session_saying(&t.data, &t.folder, id, first, "OK")
@@ -3989,7 +4033,7 @@ fn s26_a_turn_that_began_before_a_stop_offers_nothing_and_still_shows_the_answer
 fn s26_a_claude_chat_is_told_the_suggestion_line_with_a_store_and_never_without_one() {
     let line = crate::memory::suggest::INSTRUCTION;
     let a = SuggestApp::new(true);
-    let told = |a: &SuggestApp, chat: &str| a.chats().entry(chat).unwrap().claude.as_ref().unwrap().instructions().map(str::to_owned);
+    let told = |a: &SuggestApp, chat: &str| a.chats().entry(chat).unwrap().claude.as_ref().unwrap().instructions();
     // no notes at all: the file holds the line alone
     let (text, folder) = (a.text_chat(), a.folder_chat());
     assert_eq!(told(&a, &text).as_deref(), Some(line));

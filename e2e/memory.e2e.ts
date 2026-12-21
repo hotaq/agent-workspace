@@ -41,8 +41,8 @@ for (const width of [420, 1200]) {
     expect(bounds.x).toBeGreaterThanOrEqual(0);
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
     await row.hover();
-    const edit = row.getByRole("button", { name: "Edit memory" });
-    await edit.click();
+    await row.getByRole("button", { name: "More for this memory" }).click();
+    await page.getByRole("menuitem", { name: "Edit" }).click();
     const field = page.getByRole("textbox", { name: "Memory" });
     await expect(field).toBeFocused();
     await expect(field).toHaveValue(long);
@@ -64,7 +64,7 @@ for (const width of [420, 1200]) {
     expect(await argsOf(page, "memory_edit")).toEqual({ folder: null, id: "sample", text: "Keep short notes" });
     await settle(page, "memory_edit", true, note("sample", "Keep short notes"));
     const updated = page.getByRole("listitem").filter({ hasText: "Keep short notes" });
-    const updatedEdit = updated.getByRole("button", { name: "Edit memory" });
+    const updatedEdit = updated.getByRole("button", { name: "More for this memory" });
     await expect(updatedEdit).toBeFocused();
     await expect(updatedEdit).toHaveCSS("outline-width", "1px");
     await expect(updatedEdit).toHaveCSS("outline-offset", "-1px");
@@ -136,7 +136,8 @@ test("folder Memory opens on its own scope, uses the Rust preview and forgets Un
   await expect(page.getByText(label)).toBeVisible();
   await expect(page.getByText("Sample instruction. <b>Plain text.</b>", { exact: false })).toBeVisible();
   await expect(page.getByText("… (cut at 32 KiB)")).toBeVisible();
-  await page.getByRole("button", { name: "Delete memory" }).click();
+  await page.getByRole("button", { name: "More for this memory" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
   expect(await argsOf(page, "memory_delete")).toEqual({ folder: path, id: n.id });
   await settle(page, "memory_delete", true);
   const undo = page.getByRole("button", { name: "Undo" });
@@ -146,7 +147,8 @@ test("folder Memory opens on its own scope, uses the Rust preview and forgets Un
   expect(await argsOf(page, "memory_restore")).toEqual({ folder: path, text: n.text, at: 0 });
   await settle(page, "memory_restore", true, { ...n, id: "restored" });
   await expect(page.getByText(n.text, { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Delete memory" }).click();
+  await page.getByRole("button", { name: "More for this memory" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
   await settle(page, "memory_delete", true);
   await folder.focus();
   await page.keyboard.press("ArrowLeft");
@@ -185,7 +187,8 @@ test("failed memory writes leave the draft or note in place and show fixed error
   await settle(page, "memory_add", false, { kind: "memory_store_full" });
   await expect(page.getByText(/all memory is full/)).toBeVisible();
   await field.press("Escape");
-  await page.getByRole("button", { name: "Delete memory" }).click();
+  await page.getByRole("button", { name: "More for this memory" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
   await settle(page, "memory_delete", false, { kind: "memory_unsafe" });
   await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
   await expect(page.getByText(saved.text, { exact: true })).toBeVisible();
@@ -198,7 +201,8 @@ test("a full scope still permits shortening, and restricted Codex files show a w
   await settle(page, "memory_list", true, listing([...full, note("last", "a".repeat(192))]));
   await expect(page.getByText(/8,192 of 8,192 bytes · full/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Add a memory" })).toBeDisabled();
-  await page.getByRole("button", { name: "Edit memory" }).first().click();
+  await page.getByRole("button", { name: "More for this memory" }).first().click();
+  await page.getByRole("menuitem", { name: "Edit" }).click();
   const field = page.getByRole("textbox", { name: "Memory" });
   await field.fill("Shorter");
   await field.press("Enter");
@@ -217,5 +221,19 @@ test("a full scope still permits shortening, and restricted Codex files show a w
     await expect(page.getByText(`Can’t be shown here (${label}). Codex may still read it.`)).toBeVisible();
     await expect(page.getByText("content is unavailable")).toHaveCount(0);
     await preview.click();
+  }
+});
+
+test("a real Tab or Shift+Tab in the ⋯ menu closes it and focus lands on that row's ⋯ (not further away)", async ({ page }) => {
+  await chat(page, 1200);
+  await page.getByRole("button", { name: "Memory", exact: true }).click();
+  await settle(page, "memory_list", true, listing([note("a", "Reply in Thai."), note("b", "Tabs, not spaces.")]));
+  const more = page.getByRole("button", { name: "More for this memory" });
+  for (const key of ["Tab", "Shift+Tab"]) {
+    await more.first().click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page.keyboard.press(key);
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(more.first()).toBeFocused();
   }
 });

@@ -66,7 +66,14 @@ pub struct Note {
     /// (the store `memory-model/`). Only Thoth fills it; no tool argument can.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub by: Option<Prov>,
+    /// S32: the owner pinned it, so it is always in the index of a new chat. Only the owner sets it (the Memory page); a file
+    /// without the key is `false`, and `false` is not written (a store with no pins is byte for byte what it was).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
+
+/// S32: pins in one scope, owner notes and model memories together
+pub const PINS_PER_SCOPE: usize = 5;
 
 /// S28: where a model memory came from (Security 1b). Written by Thoth only.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -112,6 +119,8 @@ pub enum MemoryError {
     ModelFull,
     /// S28: a fourth save in one turn (refused saves count)
     TurnLimit,
+    /// S32: a sixth pin in one scope
+    PinLimit,
     /// S28: a save the chat may not make (no All card from a tainted chat, a second card while one waits)
     NotAllowed,
     /// S28: a tool call with an argument the tool does not have, or one of the wrong type
@@ -133,6 +142,7 @@ impl MemoryError {
             Self::SecretDetected => "secret_detected",
             Self::ScopeFull | Self::ModelFull => "memory_full",
             Self::TurnLimit => "memory_turn_limit",
+            Self::PinLimit => "memory_pin_limit",
             Self::NotAllowed => "memory_not_allowed",
             Self::BadArguments => "memory_bad_arguments",
             Self::StoreFull => "memory_store_full",
@@ -150,6 +160,7 @@ impl MemoryError {
             Self::ScopeFull => "this memory is full (8,192 bytes)",
             Self::ModelFull => "this scope holds as many assistant memories as it may; the owner can remove some",
             Self::TurnLimit => "at most 3 memories can be saved in one turn",
+            Self::PinLimit => "at most 5 memories can be pinned in one place; unpin one first",
             Self::NotAllowed => "that memory cannot be saved from this chat",
             Self::BadArguments => "the memory call has an argument it does not take",
             Self::StoreFull => "all memory is full",
@@ -433,6 +444,8 @@ pub struct Memory {
     lock: Mutex<()>,
     /// [`STORE_BYTES`], smaller in tests
     store_bytes: u64,
+    /// S32: how many writes this store has had in this run; a chat that nobody wrote in yet drops what it was told when it grows
+    changes: std::sync::atomic::AtomicU64,
     /// Tests: the next write fails after its temp file is written, before the rename
     #[cfg(test)]
     fail_write: std::sync::atomic::AtomicBool,
@@ -451,9 +464,15 @@ impl Memory {
             model: false,
             lock: Mutex::new(()),
             store_bytes: STORE_BYTES,
+            changes: Default::default(),
             #[cfg(test)]
             fail_write: Default::default(),
         }
+    }
+
+    /// S32: the number of writes so far (any change of a note: add, edit, delete, pin, Keep as mine, a model save)
+    pub fn changes(&self) -> u64 {
+        self.changes.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// S28: the store of memories the model wrote, beside the owner's (`memory/` is never touched, so an older build
@@ -581,7 +600,12 @@ impl Memory {
             } else {
                 None
             };
-            Some(Note { id: id.to_owned(), text: text.to_owned(), updated_at: n["updatedAt"].as_u64()?, by })
+            // a file written before S32 has no `pinned`; any other value than a boolean is not what the app writes
+            let pinned = match n.get("pinned") {
+                None => false,
+                Some(p) => p.as_bool()?,
+            };
+            Some(Note { id: id.to_owned(), text: text.to_owned(), updated_at: n["updatedAt"].as_u64()?, by, pinned })
         };
         let notes = notes.iter().map(note).collect::<Option<Vec<_>>>().ok_or_else(bad)?;
         // two notes with one id: the app never writes that, and edit/delete could hit the wrong one (Tester #91)
@@ -636,6 +660,7 @@ impl Memory {
         if let Some(parent) = file.parent() && let Ok(d) = std::fs::File::open(parent) {
             let _ = d.sync_all();
         }
+        self.changes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 
@@ -680,7 +705,7 @@ impl Memory {
                 return Err(MemoryError::ModelFull);
             }
         }
-        let note = Note { id: Self::new_id(&notes), text, updated_at: by.as_ref().map_or_else(now_ms, |b| b.created_at), by };
+        let note = Note { id: Self::new_id(&notes), text, updated_at: by.as_ref().map_or_else(now_ms, |b| b.created_at), by, pinned: false };
         notes.push(note.clone());
         self.write(scope, &notes)?;
         Ok(note)
@@ -697,7 +722,7 @@ impl Memory {
         if note_bytes(&notes) + text.len() > SCOPE_BYTES {
             return Err(MemoryError::ScopeFull);
         }
-        let note = Note { id: Self::new_id(&notes), text, updated_at: now_ms(), by: None };
+        let note = Note { id: Self::new_id(&notes), text, updated_at: now_ms(), by: None, pinned: false };
         notes.insert(at.min(notes.len()), note.clone());
         self.write(scope, &notes)?;
         Ok(note)
@@ -733,6 +758,28 @@ impl Memory {
         let note = notes[i].clone();
         self.write(scope, &notes)?;
         Ok(note)
+    }
+
+    /// S32: the owner pins or unpins one memory. `others` is how many pins the other store has in this scope: the cap
+    /// of [`PINS_PER_SCOPE`] counts both. Pinning a pinned memory (or unpinning an unpinned one) is a no-op, and the
+    /// words, the date and the source tag are never touched, so an Undo of a fresh save still sees it as unedited.
+    pub fn set_pinned(&self, scope: &Scope, id: &str, pinned: bool, others: usize) -> Result<Note, MemoryError> {
+        let _l = self.hold(scope)?;
+        let mut notes = self.read(scope)?;
+        let i = notes.iter().position(|n| n.id == id).ok_or(MemoryError::NotFound)?;
+        if notes[i].pinned != pinned {
+            if pinned && notes.iter().filter(|n| n.pinned).count() + others >= PINS_PER_SCOPE {
+                return Err(MemoryError::PinLimit);
+            }
+            notes[i].pinned = pinned;
+            self.write(scope, &notes)?;
+        }
+        Ok(notes[i].clone())
+    }
+
+    /// S32: pins in one scope of this store
+    pub fn pinned_count(&self, scope: &Scope) -> Result<usize, MemoryError> {
+        self.list(scope).map(|n| n.notes.iter().filter(|n| n.pinned).count())
     }
 
     /// S28 Undo of a saved memory: deletes exactly (scope, id), a real delete. A memory the owner changed since it was
@@ -997,6 +1044,39 @@ pub async fn memory_model_delete(state: tauri::State<'_, Arc<Chats>>, folder: Op
 #[tauri::command]
 pub async fn memory_keep_as_mine(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, id: String) -> Result<Note, ErrorPayload> {
     on_store_of(state.inner().clone(), folder, true, move |m, scope| m.keep_as_mine(scope, &id)).await
+}
+
+/// S32: the owner pins or unpins a memory on the Memory page. Rust finds `id` in the owner's store or the model's (the screen names no store),
+/// in the scope of `folder` (checked like every memory command). The cap counts both stores. The error is one of ours (fixed text).
+#[tauri::command]
+pub async fn memory_set_pinned(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, id: String, pinned: bool) -> Result<Note, ErrorPayload> {
+    let chats = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (owner, model) = (chats.memory(), chats.model_memory());
+        if owner.is_none() && model.is_none() {
+            return Err(unavailable());
+        }
+        let scope = chats.memory_scope(folder.as_deref()).map_err(|e| ErrorPayload::from(&e))?;
+        pin_note(owner.as_deref(), model.as_deref(), &scope, &id, pinned).map_err(|e| payload(&e))
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+
+/// S32: pins `id` where it is (owner's store first, then the model's); the cap counts both stores of the scope. Each store is read and let go before the
+/// one that holds `id` is locked, so two stores are never locked together. A malformed or unknown id is `NotFound`, never a create.
+fn pin_note(owner: Option<&Memory>, model: Option<&Memory>, scope: &Scope, id: &str, pinned: bool) -> Result<Note, MemoryError> {
+    if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(MemoryError::NotFound);
+    }
+    // (has `id`, pins) of one store; a store that cannot be read has no pin that reaches a chat
+    let look = |m: Option<&Memory>| m.and_then(|m| m.list(scope).ok()).map(|l| (l.notes.iter().any(|n| n.id == id), l.notes.iter().filter(|n| n.pinned).count()));
+    let (o, m) = (look(owner), look(model));
+    match (owner, model, o, m) {
+        (Some(store), _, Some((true, _)), other) => store.set_pinned(scope, id, pinned, other.map_or(0, |x| x.1)),
+        (_, Some(store), other, Some((true, _))) => store.set_pinned(scope, id, pinned, other.map_or(0, |x| x.1)),
+        _ => Err(MemoryError::NotFound),
+    }
 }
 
 /// S28: an edit of a model memory by the owner (clears the tag, T2)
@@ -1314,7 +1394,7 @@ mod tests {
         m.list(&scope).unwrap();
         // The shortest possible note has the most JSON overhead per byte of text.
         let notes: Vec<_> = (0..SCOPE_BYTES - 1).map(|i| Note {
-            id: format!("{i:016x}"), text: "\"".into(), updated_at: u64::MAX, by: None,
+            id: format!("{i:016x}"), text: "\"".into(), updated_at: u64::MAX, by: None, pinned: false,
         }).collect();
         m.write(&scope, &notes).unwrap();
         let last = m.add(&scope, "b").unwrap();
@@ -1535,8 +1615,8 @@ mod tests {
 
     #[test]
     fn m4_the_header_is_securitys_text_then_all_chats_then_this_folder() {
-        let all = vec![Note { id: "a".into(), text: "Answer in Thai.".into(), updated_at: 1, by: None }];
-        let here = vec![Note { id: "b".into(), text: "Run npm test first.".into(), updated_at: 1, by: None }];
+        let all = vec![Note { id: "a".into(), text: "Answer in Thai.".into(), updated_at: 1, by: None, pinned: false }];
+        let here = vec![Note { id: "b".into(), text: "Run npm test first.".into(), updated_at: 1, by: None, pinned: false }];
         let folder = Path::new("/Users/sample/Projects/demo-app");
         assert_eq!(
             section(&all, Some((folder, &here))),
@@ -1595,6 +1675,93 @@ Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answ
         m.restore(&Scope::All, "one", 0).unwrap();
         let texts: Vec<_> = m.list(&Scope::All).unwrap().notes.into_iter().map(|n| n.text).collect();
         assert_eq!(texts, ["one", "TWO", "three"]);
+    }
+
+    // ---- S32: pins ----
+
+    #[test]
+    fn a_pin_is_kept_by_edit_and_keep_as_mine_and_goes_with_delete_undo_and_restore() {
+        let t = Tmp::new();
+        let m = t.memory();
+        let a = m.add(&Scope::All, "one").unwrap();
+        assert!(!a.pinned);
+        let p = m.set_pinned(&Scope::All, &a.id, true, 0).unwrap();
+        assert!(p.pinned && p.text == "one" && p.updated_at == a.updated_at, "a pin changes neither the words nor the date");
+        assert!(m.edit(&Scope::All, &a.id, "ONE").unwrap().pinned, "an edit keeps the pin");
+        assert!(m.list(&Scope::All).unwrap().notes[0].pinned, "and it is on disk");
+        // pinning a pinned note and unpinning an unpinned one change nothing, and never hit the cap
+        assert_eq!(m.set_pinned(&Scope::All, &a.id, true, PINS_PER_SCOPE).unwrap(), m.list(&Scope::All).unwrap().notes[0]);
+        assert!(!m.set_pinned(&Scope::All, &a.id, false, 0).unwrap().pinned);
+        assert!(!m.set_pinned(&Scope::All, &a.id, false, 0).unwrap().pinned);
+        assert_eq!(m.set_pinned(&Scope::All, "0000000000000000", true, 0), Err(MemoryError::NotFound));
+        // delete removes the pin with the note; a restore is a new, unpinned note
+        m.set_pinned(&Scope::All, &a.id, true, 0).unwrap();
+        m.delete(&Scope::All, &a.id).unwrap();
+        assert_eq!(m.pinned_count(&Scope::All), Ok(0));
+        assert!(!m.restore(&Scope::All, "ONE", 0).unwrap().pinned);
+        // "Keep as mine" clears the tag and leaves the pin alone; Undo of a fresh, pinned save is a plain delete
+        let mm = Memory::model_at(&t.0);
+        let w = mm.add_model(&Scope::All, "from web", "claude", "c1", true).unwrap();
+        mm.set_pinned(&Scope::All, &w.id, true, 0).unwrap();
+        let k = mm.keep_as_mine(&Scope::All, &w.id).unwrap();
+        assert!(k.pinned && !k.by.unwrap().outside, "keep as mine clears the tag only; the pin stays");
+        let u = mm.add_model(&Scope::All, "fresh", "claude", "c2", false).unwrap();
+        mm.set_pinned(&Scope::All, &u.id, true, 0).unwrap();
+        assert_eq!(mm.undo(&Scope::All, &u.id, false), Ok(true), "a pin does not count as an edit");
+    }
+
+    #[test]
+    fn at_most_five_pins_a_scope_counted_across_both_stores_with_a_fixed_message() {
+        let t = Tmp::new();
+        let (owner, model) = (t.memory(), Memory::model_at(&t.0));
+        let ids: Vec<String> = (0..7).map(|i| owner.add(&Scope::All, &format!("note {i}")).unwrap().id).collect();
+        let mut mids = vec![];
+        for i in 0..2 {
+            mids.push(model.add_model(&Scope::All, &format!("model {i}"), "claude", "c1", false).unwrap().id);
+        }
+        for id in &ids[..3] {
+            assert!(pin_note(Some(&owner), Some(&model), &Scope::All, id, true).unwrap().pinned);
+        }
+        assert!(pin_note(Some(&owner), Some(&model), &Scope::All, &mids[0], true).unwrap().pinned);
+        assert!(pin_note(Some(&owner), Some(&model), &Scope::All, &mids[1], true).unwrap().pinned, "the fifth pin of the scope, in the other store");
+        let no = pin_note(Some(&owner), Some(&model), &Scope::All, &ids[3], true);
+        assert_eq!(no, Err(MemoryError::PinLimit));
+        let e = no.unwrap_err();
+        assert_eq!((e.kind(), e.message()), ("memory_pin_limit", "at most 5 memories can be pinned in one place; unpin one first"));
+        assert!(!e.message().contains("note 3"), "no echo of the memory");
+        assert_eq!(pin_note(Some(&owner), Some(&model), &Scope::All, &mids[0], true).map(|n| n.pinned), Ok(true), "an already pinned one is no sixth pin");
+        // unpin one, then the sixth fits; another scope has its own five
+        pin_note(Some(&owner), Some(&model), &Scope::All, &ids[0], false).unwrap();
+        assert!(pin_note(Some(&owner), Some(&model), &Scope::All, &ids[3], true).unwrap().pinned);
+        // a malformed, unknown or other-scope id is refused and writes nothing
+        let before = std::fs::read(owner.file(&Scope::All)).unwrap();
+        for bad in ["", "zz", "../../etc/passwd", "0000000000000000", &mids[0].to_uppercase()[..15]] {
+            assert_eq!(pin_note(Some(&owner), Some(&model), &Scope::All, bad, true), Err(MemoryError::NotFound), "{bad}");
+        }
+        assert_eq!(pin_note(Some(&owner), Some(&model), &folder("demo"), &ids[5], true), Err(MemoryError::NotFound), "an id of another scope");
+        assert_eq!(std::fs::read(owner.file(&Scope::All)).unwrap(), before);
+        let f = owner.add(&folder("demo"), "folder note").unwrap();
+        assert!(pin_note(Some(&owner), Some(&model), &folder("demo"), &f.id, true).unwrap().pinned);
+        // with no other store (the app has none), only this store counts
+        assert!(pin_note(Some(&owner), None, &Scope::All, &ids[4], true).is_ok() && pin_note(Some(&owner), None, &Scope::All, &ids[5], true).is_ok());
+        assert_eq!(pin_note(Some(&owner), None, &Scope::All, &ids[6], true), Err(MemoryError::PinLimit));
+    }
+
+    #[test]
+    fn an_old_file_with_no_pinned_key_loads_unpinned_and_a_store_with_no_pins_has_no_pinned_key() {
+        let t = Tmp::new();
+        let m = t.memory();
+        let a = m.add(&Scope::All, "one").unwrap();
+        let file = m.file(&Scope::All);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("pinned"), "a store with no pins is what it was before S32");
+        assert!(!m.list(&Scope::All).unwrap().notes[0].pinned);
+        m.set_pinned(&Scope::All, &a.id, true, 0).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("\"pinned\":true"));
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        // a pinned key that is not a boolean is not what the app writes: the scope is refused, as for any other bad key
+        std::fs::write(&file, text.replace("\"pinned\":true", "\"pinned\":\"yes\"")).unwrap();
+        assert!(matches!(m.list(&Scope::All), Err(MemoryError::Unsafe(_))));
     }
 
     // ---- Codex's own file ----
@@ -1810,7 +1977,7 @@ Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answ
         let t = Tmp::new();
         let dir = t.0.join(".claude");
         std::fs::create_dir(&dir).unwrap();
-        let notes = section(&[Note { id: "a".into(), text: "sample note PELICAN".into(), updated_at: 1, by: None }], None);
+        let notes = section(&[Note { id: "a".into(), text: "sample note PELICAN".into(), updated_at: 1, by: None, pinned: false }], None);
         let file = |text: &str| {
             std::fs::write(dir.join("CLAUDE.md"), text).unwrap();
             claude_file(&dir)

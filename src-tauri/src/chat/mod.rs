@@ -201,6 +201,8 @@ struct Entry {
     suggestions: Mutex<Open>,
     /// S14: the model and effort picked for this chat's next messages (in memory only; see [`models`])
     pick: Mutex<Option<Pick>>,
+    /// S32: the writes of both memory stores ([`Chats::memory_writes`]) when a new chat was told its notes; 0 for a chat opened from the list
+    told: AtomicU64,
 }
 
 impl Entry {
@@ -225,6 +227,7 @@ impl Entry {
             claude_cards: None,
             suggestions: Mutex::default(),
             pick: Mutex::default(),
+            told: AtomicU64::new(0),
         })
     }
 
@@ -250,6 +253,7 @@ impl Entry {
             claude_cards: cards,
             suggestions: Mutex::default(),
             pick: Mutex::default(),
+            told: AtomicU64::new(0),
         })
     }
 
@@ -420,18 +424,23 @@ impl Chats {
     /// folder chat) and the owner's `CLAUDE.md` when it can be sent ([`crate::memory::claude_text`]). `None` when there is
     /// nothing, so no file is made and no flag is passed
     pub(crate) fn claude_instructions(&self, folder: Option<&Path>) -> Option<String> {
+        self.claude_told(folder).0
+    }
+
+    /// What a new Claude chat is told, and whether that index holds a tagged memory (the chat then starts tainted: S28), from one read
+    pub(crate) fn claude_told(&self, folder: Option<&Path>) -> (Option<String>, bool) {
         let file = self.claude_home.as_deref().and_then(crate::memory::claude_file);
         // the suggestion line only where the chat has a store to save into (S26 PR 2)
         let line = if self.memory.is_some() { crate::memory::suggest::INSTRUCTION } else { "" };
         // S28: a chat with the memory tools gets the short index instead (the owner's section, then the lower-trust one), and no suggestion line
-        let text = match self.memory_stores() {
+        let (text, tainted) = match self.memory_stores() {
             Some((owner, model)) => {
                 let index = crate::memory::tools::Tools { owner: &owner, model: &model, folder, engine: "claude", chat_id: "" }.index();
-                crate::memory::claude_text("", &index.text, file.as_ref())
+                (crate::memory::claude_text("", &index.text, file.as_ref()), index.tainted)
             }
-            None => crate::memory::claude_text(line, &self.notes(folder), file.as_ref()),
+            None => (crate::memory::claude_text(line, &self.notes(folder), file.as_ref()), false),
         };
-        (!text.is_empty()).then_some(text)
+        ((!text.is_empty()).then_some(text), tainted)
     }
 
     /// The folder the owner's own Claude files are read from (the preview reads the same place the chats do)
@@ -447,6 +456,33 @@ impl Chats {
     /// The saved notes a new chat is told: all chats, plus `folder`'s in a folder chat (empty without a store)
     fn notes(&self, folder: Option<&Path>) -> String {
         self.memory.as_ref().map(|m| m.section_for(folder)).unwrap_or_default()
+    }
+
+    /// S32: the writes so far of both stores (any change of a note: add, edit, delete, pin, Keep as mine, a model save)
+    fn memory_writes(&self) -> u64 {
+        [&self.memory, &self.model_memory].into_iter().flatten().map(|m| m.changes()).sum()
+    }
+
+    /// S32: a new chat is told the notes when it is made, and the screen keeps one empty chat ready, so a note changed since
+    /// (pinned, added, edited, deleted, kept as mine, or saved by the model) would be missing from the chat the owner opens
+    /// next. Before a chat's first message, every new chat nobody wrote in yet that was told before the latest write lets go of
+    /// what it was told: a Codex chat is released (Codex never saved it, so its next use starts a new thread under the same
+    /// key with the notes as they are); a Claude chat that has not started is given the new text for its first process.
+    /// Nothing starts here, and a chat with a message is never touched.
+    fn refresh_empty(&self) {
+        let writes = self.memory_writes();
+        let stale: Vec<_> = self.chats.lock().unwrap().iter().filter(|(_, e)| e.turns.load(Ordering::SeqCst) == 0 && e.told.load(Ordering::SeqCst) != writes).map(|(k, e)| (k.clone(), e.clone())).collect();
+        for (key, entry) in stale {
+            entry.told.store(writes, Ordering::SeqCst);
+            match &entry.claude {
+                Some(claude) => {
+                    let (text, tainted) = self.claude_told(claude.folder());
+                    claude.retell(text, tainted)
+                }
+                None if !entry.turn.saved() => self.release(&key),
+                None => {}
+            }
+        }
     }
 
     /// The store, for the `memory_*` commands

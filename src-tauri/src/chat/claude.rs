@@ -459,6 +459,7 @@ impl Chats {
         if self.claude_status() != ClaudeStatus::Ready {
             return Err(error("claude_not_ready", "Set up and sign in to Claude first"));
         }
+        let told = self.memory_writes(); // S32: before the notes are read
         // Check index room before spawning so a full index never creates an untracked chat.
         self.index.check_room_claude().map_err(fail)?;
         let engine = self.claude_engine(since).map_err(fail)?;
@@ -473,7 +474,9 @@ impl Chats {
             session.close();
             return Err(fail(CodexError::Closed));
         }
-        entries.insert(chat.clone(), Entry::new_claude(&chat, session, turn));
+        let entry = Entry::new_claude(&chat, session, turn);
+        entry.told.store(told, Ordering::SeqCst);
+        entries.insert(chat.clone(), entry);
         Ok(NewChat { chat, folder: None })
     }
 
@@ -501,6 +504,7 @@ impl Chats {
         }
         // the provider check, the start and the keep are one step under the creation lock (Codex's new folder chat takes it too)
         let _creating = self.folder_create.lock().unwrap_or_else(|e| e.into_inner());
+        let told = self.memory_writes(); // S32: before the notes are read
         self.claude_folder_free(&real, but)?;
         self.index.check_room(&real).map_err(fail)?;
         let engine = self.claude_engine(since).map_err(fail)?;
@@ -523,7 +527,9 @@ impl Chats {
             session.close();
             return Err(fail(CodexError::Closed));
         }
-        entries.insert(chat.clone(), Entry::new_claude_folder(&chat, session, turn, cards));
+        let entry = Entry::new_claude_folder(&chat, session, turn, cards);
+        entry.told.store(told, Ordering::SeqCst);
+        entries.insert(chat.clone(), entry);
         Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()) })
     }
 

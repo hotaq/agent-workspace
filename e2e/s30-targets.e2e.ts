@@ -42,7 +42,7 @@ for (const width of [1200, 420]) {
   });
 }
 
-test("at 420 the Memory page shows ✎ and × with no hover; at 1200 they wait for a hover", async ({ page }) => {
+test("at 420 the Memory page shows ⋯ with no hover; at 1200 it waits for a hover", async ({ page }) => {
   for (const [width, shown] of [[420, true], [1200, false]] as const) {
     await fakeTauri(page);
     await page.setViewportSize({ width, height: 600 });
@@ -52,7 +52,7 @@ test("at 420 the Memory page shows ✎ and × with no hover; at 1200 they wait f
     if (width === 420) await page.getByRole("button", { name: /show sidebar/i }).click();
     await page.getByRole("button", { name: "Memory", exact: true }).click();
     await settle(page, "memory_list", true, { notes: [{ id: "n1", text: "Uses pnpm", updatedAt: 1 }], bytes: 9, limit: 8192 });
-    const edit = page.getByRole("button", { name: "Edit memory" });
+    const edit = page.getByRole("button", { name: "More for this memory" });
     await expect(edit).toHaveCount(1);
     await expect(edit).toHaveCSS("opacity", shown ? "1" : "0");
     const b = (await edit.boundingBox())!;

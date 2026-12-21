@@ -177,6 +177,12 @@ impl FolderFake {
         self.start_count() == 0
     }
 
+    /// How many of the fake processes started so far are running now
+    pub fn running(&self) -> usize {
+        let alive = |pid: &str| Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success();
+        self.read("pids").lines().filter_map(|l| l.split(' ').next()).filter(|p| alive(p)).count()
+    }
+
     /// The process group of the running "slow command", once started
     pub fn command_group(&self) -> Option<i32> {
         self.read("group").trim().parse().ok()

@@ -819,6 +819,21 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
 .mem .note .body { flex: 1; min-width: 0; padding: 2px 0; }
 .mem .note .body .txt { display: block; padding: 0; }
 .mem .note .src { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s1); margin-top: 2px; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+/* S32 pin (direction C): one ⋯ menu per row, a small filled pin in the source line, a confirm for tagged memories */
+.mem .note { position: relative; }
+.mem .note .ib[aria-expanded="true"] { opacity: 1; }
+.mem .note .menu { top: calc(var(--s1) + var(--control-small) + var(--s1)); left: auto; right: var(--s1); }
+.mem .menu .menu-label { max-width: 220px; }
+.mem .mi .ico { display: inline-flex; color: var(--ink-2); }
+.mem .mi .ico svg { width: 100%; height: 100%; }
+.mem .note .src .pinmark { display: inline-flex; align-items: center; gap: 2px; color: var(--ink); }
+.mem .note .src .pinmark svg { width: 12px; height: 12px; }
+.mem .note.confirm { align-items: flex-start; flex-wrap: wrap; }
+.mem .note.confirm .src.pin-ask { display: block; margin-top: var(--s1); color: var(--ink); }
+.mem .note.confirm .act { margin-top: 2px; }
+.mem .meter .pins { color: var(--ink-2); }
+.mem .meter.pinfull .pins { color: var(--ink); }
+@media (max-width: 560px) { .mem .note.confirm .body { flex-basis: 100%; } .mem .note.confirm .act:first-of-type { margin-left: auto; } }
 .mem .note .src button { padding: 0; border: 0; background: none; color: var(--ink-2); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .mem .note .src button:hover { color: var(--ink); }
 .mem .note.new { background: var(--hover); }

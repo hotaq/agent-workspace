@@ -72,6 +72,8 @@ export type Step = {
   error?: string | null;
   /** A saved chat's older step: its output or diffs were not kept (Rust keeps the newest 2 MB of a chat's history) */
   cut?: boolean;
+  /** The turn ended (Stop, or an error) while this step ran: `failed`, but not a real failure, so it folds (S31) */
+  stopped?: boolean;
   /** S10 PR 4, a file rule 3 refused with no card: its path and why (Rust's code) */
   path?: string;
   why?: string;
@@ -187,6 +189,7 @@ export function addActivity(rows: Row[], a: ActivityPayload): Row[] {
         return rows;
     }
   } else return rows;
+  delete next.stopped; // a real end that comes after the cut wins: a real failure is pinned again
   return at >= 0 ? rows.map((r, i) => (i === at ? next! : r)) : [...rows, next!];
 }
 
@@ -231,7 +234,7 @@ export type TurnEnd = "done" | "stopped" | "failed";
 /** Every step still running is closed as it stands when its turn ends; a completed item that comes later still wins */
 export const endSteps = (rows: Row[], how: TurnEnd): Row[] =>
   rows.some((r) => r.row === "step" && r.state === "running")
-    ? rows.map((r) => (r.row === "step" && r.state === "running" ? { ...r, state: how === "done" ? "done" : "failed" } : r))
+    ? rows.map((r) => (r.row === "step" && r.state === "running" ? { ...r, state: how === "done" ? "done" : "failed", ...(how !== "done" && { stopped: true }) } : r))
     : rows;
 
 /** The command as the line shows it: Codex runs each one as `/bin/zsh -c '…'`; the line shows what is inside when

@@ -29,7 +29,7 @@ This retro covers the S28 PRs. Merge dates are UTC.
   - Fixed in `cb1bf543`.
 - **Design A run:** call 1 was Save; the line turned into "Saved to memory for all chats … Undo" and the note was in the store. Call 2 was Cancel; the line showed "Cancelled" and nothing was written.
 - **Security's last review was at `cb1bf543`.** The 2 design A commits (`2d354c63`, `d521f93f`) were UI only and merged without a Security re-check. Security skimmed them after merge and found nothing new: Cancel is still the default, Esc cancels, there is no Edit, and Save keeps Rust's text.
-- **Cleanup:** after each run the test chats and the test note were removed, and the owner's existing memory was untouched.
+- **Cleanup:** both design A calls ran first, then one cleanup. In-app Undo could not be reached (the window was on another Space), so Dev closed the test app and removed the test chat, its two transcript files and the test note by hand. The owner's existing memory was untouched.
 
 ## What went well
 - **Security and Tester found the same class of hidden-character gaps** (L1, then L2/I3) and both were fixed in the PR, with rejects for memories that are empty after stripping.
@@ -40,7 +40,7 @@ This retro covers the S28 PRs. Merge dates are UTC.
 - **e2e failed 7/198 at first** because tests still used the old "note" labels. Fixed without weakening asserts.
 - **A #293 regression reached the real app** (the slash-commands flag). Unit tests did not cover the memory branch's argument list against the folder init check.
 - **The bordered All-chats card passed mock review but the owner rejected it in the real app.** It was too big, its frame looked wrong, and it showed in an odd place. This cost one redesign round and 2 extra real calls.
-- **Agents touched the owner's windows twice.** Once, text was typed into the owner's browser by a desktop-scope type. Later, two focus clicks landed on the owner's browser after the owner switched Spaces. Nothing else was typed.
+- **Agents touched the owner's windows twice.** Once, text was typed into the owner's browser by a desktop-scope type. Later, two focus clicks were sent to one screen point after the owner switched to a fullscreen Space; they most likely landed on the owner's browser (not confirmed). No text was typed.
 - **Tester failed round 1 of design A on accessibility.** The group had no description link to the note and warning, and one button label was wrong. It was fixed in one round.
 
 ## Gaps, stated

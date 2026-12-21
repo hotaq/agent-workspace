@@ -420,6 +420,12 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
   const rowMenu = (note: NoteRow) => {
     const off = pinFull && !note.pinned;
     const step = (event: React.KeyboardEvent<HTMLDivElement>) => {
+      // Tab leaves the menu: it closes, and focus goes back to ⋯ so Tab carries on from there (never a stray open menu)
+      if (event.key === "Tab") {
+        move(moreId(note), false);
+        setMenu(null);
+        return;
+      }
       const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(".mi:not(:disabled)")];
       const at = items.indexOf(document.activeElement as HTMLButtonElement);
       const to = event.key === "ArrowDown" ? (at + 1) % items.length : event.key === "ArrowUp" ? (at - 1 + items.length) % items.length : event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : -1;
@@ -427,9 +433,10 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
       event.preventDefault();
       focusWithDeferredRing(items[to], { showRing: true });
     };
+    const why = `${moreId(note)}-why`;
     return <div className="menu" role="menu" aria-label="Memory actions" onKeyDown={step}>
-      {off && <><p className="menu-label">{pinMax} pinned here. Unpin one to pin another.</p><hr /></>}
-      <button type="button" className="mi" role="menuitem" disabled={off} aria-disabled={off || undefined}
+      {off && <><p className="menu-label" id={why}>{pinMax} pinned here. Unpin one to pin another.</p><hr /></>}
+      <button type="button" className="mi" role="menuitem" disabled={off} aria-disabled={off || undefined} aria-describedby={off ? why : undefined}
         onClick={(e) => pin(note, e.detail === 0)}><span className="ico">{pinIcon(!!note.pinned)}</span>{note.pinned ? "Unpin" : "Pin to every new chat"}</button>
       <button type="button" className="mi" role="menuitem"
         onClick={(e) => { setMenu(null); begin(note, e.detail === 0); }}><span className="ico">{EditIcon}</span>Edit</button>
@@ -448,7 +455,10 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
       <button type="button" className="undo" id={undoId(note)} disabled={saving || edit !== null}
         onClick={(e) => void write({ kind: "restore", note, showRing: e.detail === 0 })}>Undo</button>
     </li>
-    : <li key={note.id} className="note" onKeyDown={(event) => {
+    : <li key={note.id} className="note" onBlur={(event) => {
+      // focus moved to somewhere outside this row (a null target is a mouse press in WebKit: the pointerdown handler decides that)
+      if (menu === note.id && event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setMenu(null);
+    }} onKeyDown={(event) => {
       if (event.key === "Escape" && menu === note.id) {
         event.stopPropagation();
         move(moreId(note), true);

@@ -182,6 +182,35 @@ describe("the ⋯ menu keyboard and pointer", () => {
     expect(host.querySelectorAll(".menu")).toHaveLength(1);
   });
 
+  test("Tab (and Shift+Tab) leaves the menu: it closes, focus is on ⋯, and the next Esc is not swallowed by a stray menu", async () => {
+    for (const shiftKey of [false, true]) {
+      const { mount, onClose } = setup([note("o1", "Reply in Thai."), note("o2", "Tabs, not spaces.")]);
+      await mount();
+      await press(more("Reply in Thai."));
+      expect(q(".menu")).not.toBeNull();
+      await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true })); });
+      expect(q(".menu")).toBeNull();
+      expect(document.activeElement).toBe(more("Reply in Thai."));
+      expect(onClose).not.toHaveBeenCalled();
+      await act(async () => root.unmount());
+      root = createRoot(host);
+    }
+  });
+
+  test("focus that moves to another row's ⋯ (not a Tab key) closes the open menu; a mouse press in WebKit (no related target) leaves it to the pointer handler", async () => {
+    const { mount, onClose } = setup([note("o1", "Reply in Thai."), note("o2", "Tabs, not spaces.")]);
+    await mount();
+    await press(more("Reply in Thai."));
+    await act(async () => { more("Tabs, not spaces.").focus(); });
+    expect(q(".menu")).toBeNull();
+    await press(more("Reply in Thai."));
+    await act(async () => { items()[1].dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null })); });
+    expect(q(".menu")).not.toBeNull();
+    await key("Escape");
+    expect(q(".menu")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   test("at 5 pins the pin item of another memory is off with the reason above it; Unpin of a pinned one still works", async () => {
     const owner = [note("a", "One", true), note("b", "Two", true), note("c", "Three", true), note("d", "Four", true), note("e", "Five", true), note("f", "Six")];
     const { invoke, mount } = setup(owner);
@@ -190,6 +219,7 @@ describe("the ⋯ menu keyboard and pointer", () => {
     await press(more("Six"));
     expect(q(".menu-label")?.textContent).toBe("5 pinned here. Unpin one to pin another.");
     expect(items()[0].disabled).toBe(true);
+    expect(items()[0].getAttribute("aria-describedby")).toBe(q(".menu-label")?.id);
     expect(document.activeElement).toBe(items()[1]);
     await press(items()[0]);
     expect(pinCalls(invoke)).toHaveLength(0);

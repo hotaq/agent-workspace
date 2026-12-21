@@ -1719,13 +1719,13 @@ const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, 
   const card = t.cards?.[0];
   // S29 (A2): the reply is the last answer part. Its steps and the answer parts before it fold into one line under the reply (`at`: how many
   // parts came before a step); the memory lines, a card, an error, a blocked step and a failed one (exit ≠ 0, an edit or a tool that failed) never fold.
-  // A step Stop cut off (a command with no exit code) is not an error: it folds. Worked out once per change of `t.rows`.
+  // A step Stop cut off (`stopped`, or a command with no exit code) is not an error: it folds. Worked out once per change of `t.rows`.
   const { runs, keep, steps } = useMemo(() => {
     const runs: { at: number; rows: Row[] }[] = [];
     const keep: Row[] = [];
     let steps = 0;
     for (const r of t.rows ?? []) {
-      if (r.row !== "step" || r.kind === "blocked" || (r.state === "failed" && !(r.kind === "cmd" && typeof r.exit !== "number"))) {
+      if (r.row !== "step" || r.kind === "blocked" || (r.state === "failed" && !r.stopped && !(r.kind === "cmd" && typeof r.exit !== "number"))) {
         keep.push(r);
         continue;
       }

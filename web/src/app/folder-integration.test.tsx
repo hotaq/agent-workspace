@@ -1220,4 +1220,21 @@ describe("steps and text in the order they happened, folded under the reply (S29
     expect($$("[data-testid=fold] [data-testid=step]")).toHaveLength(0); // closed: nothing of the fold shows
     expect(opened()).toEqual(["Done.", "[npm test]", "fold: 2 steps · 0s", "[ls]", "[sleep 99]"]);
   });
+
+  test("S31: only a real failure is pinned above the fold line; an edit, a search or a tool that Stop cut off folds like a stopped command, and a real failure that comes after the Stop is pinned", async () => {
+    await folderChat();
+    await send("go");
+    const emit = (p: Partial<ActivityPayload> & Pick<ActivityPayload, "item" | "kind" | "phase">) => tauri.emit(ACTIVITY, { chat: "c", ...act_(p), turn: 1 });
+    await emit({ item: "e1", kind: "fileChange", phase: "completed", status: "failed", detail: { changes: [{ path: `${DIR}/bad.ts`, kind: "update", diff: "" }] } }); // a real failure
+    await emit({ item: "t1", kind: "mcpToolCall", phase: "completed", status: "completed", detail: { server: "demo", tool: "boom", arguments: null, result: [], error: "denied" } }); // a real error result
+    await emit({ item: "e2", kind: "fileChange", phase: "started", status: "inProgress", detail: { changes: [{ path: `${DIR}/cut.ts`, kind: "update", diff: "" }] } });
+    await emit({ item: "w1", kind: "webSearch", phase: "started", status: "inProgress", detail: { query: "cut search" } });
+    await emit({ item: "t2", kind: "mcpToolCall", phase: "started", status: "inProgress", detail: { server: "demo", tool: "slow", arguments: null } });
+    await emit({ item: "e3", kind: "fileChange", phase: "started", status: "inProgress", detail: { changes: [{ path: `${DIR}/late.ts`, kind: "update", diff: "" }] } });
+    await click($("button.stop"));
+    await tauri.reject("chat_send", "stopped");
+    expect(flow()).toEqual(["[bad.ts]", "[boom]", "Stopped", "fold: 4 steps · 0s"]); // the real failures above the fold line; the 4 that Stop cut off are inside it
+    await emit({ item: "e3", kind: "fileChange", phase: "completed", status: "failed", detail: { changes: [{ path: `${DIR}/late.ts`, kind: "update", diff: "" }] } }); // Codex's own end comes late: a real failure
+    expect(flow()).toEqual(["[bad.ts]", "[boom]", "[late.ts]", "Stopped", "fold: 3 steps · 0s"]);
+  });
 });

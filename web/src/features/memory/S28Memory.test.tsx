@@ -242,7 +242,8 @@ describe("the Memory page's model section", () => {
     const { api: a, invoke } = api([mine], { memory_model_delete: null });
     await mount(a);
     const row = [...host.querySelectorAll("li.note")].find((li) => li.textContent?.includes("Uses pnpm"))!;
-    await press(row.querySelector('[aria-label="Delete memory"]'));
+    await press(row.querySelector('[aria-label="More for this memory"]'));
+    await press(button("Delete"));
     expect(invoke.mock.calls.some(([c]) => c === "memory_model_delete")).toBe(false);
     await press(button("Delete"));
     expect(invoke).toHaveBeenCalledWith("memory_model_delete", { folder: null, id: "m1" });
@@ -255,8 +256,9 @@ describe("the Memory page's model section", () => {
   test("deleting a model memory asks first, with Cancel focused, and Cancel or Esc keeps it", async () => {
     const { api: a, invoke } = api([mine], { memory_model_delete: null });
     await mount(a);
-    const del = () => [...host.querySelectorAll("li.note")].find((li) => li.textContent?.includes("Uses pnpm"))!.querySelector<HTMLButtonElement>('[aria-label="Delete memory"]')!;
+    const del = () => [...host.querySelectorAll("li.note")].find((li) => li.textContent?.includes("Uses pnpm"))!.querySelector<HTMLButtonElement>('[aria-label="More for this memory"]')!;
     await press(del());
+    await press(button("Delete"));
     expect(host.textContent).toContain("Delete this memory?");
     expect(document.activeElement).toBe(button("Cancel"));
     await press(button("Cancel"));
@@ -264,6 +266,7 @@ describe("the Memory page's model section", () => {
     expect(host.textContent).toContain("Uses pnpm");
     expect(document.activeElement).toBe(del());
     await press(del());
+    await press(button("Delete"));
     await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     expect(host.textContent).toContain("Uses pnpm");
     expect(host.textContent).not.toContain("Delete this memory?");
@@ -273,7 +276,8 @@ describe("the Memory page's model section", () => {
   test("editing a tagged memory makes it yours (Rust clears the tag)", async () => {
     const { api: a, invoke } = api([web], { memory_model_edit: (args: { text: string }) => ({ ...web, text: args.text, outside: false }) });
     await mount(a);
-    await press(q('.mem-tagged [aria-label="Edit memory"]'));
+    await press(q('.mem-tagged [aria-label="More for this memory"]'));
+    await press(button("Edit"));
     const field = q<HTMLTextAreaElement>("textarea")!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "Run pnpm seed before e2e.");

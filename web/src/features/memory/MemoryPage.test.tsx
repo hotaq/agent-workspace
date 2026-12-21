@@ -42,7 +42,8 @@ for (const route of ["switch tabs", "close and reopen"]) {
     await hub.resolve("memory_list", undefined, {
       notes: [{ id: "local", text: "Deleted memory sample", updatedAt: 0 }], bytes: 19, limit: 8192,
     });
-    await click($('button[aria-label="Delete memory"]'));
+    await click($('button[aria-label="More for this memory"]'));
+    await click($('.menu [role="menuitem"]:last-child'));
     if (route === "switch tabs") {
       await click($('[role="tab"]:first-child'));
       await click($('[role="tab"]:last-child'));

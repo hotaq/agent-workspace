@@ -23,7 +23,7 @@ export function orderedMemoryApi(api: Api): Api {
 }
 
 /** S28: a memory the model saved also says who saved it, in which chat, when, and whether the chat had read a file or the web (`outside`) */
-type Note = { id: string; text: string; updatedAt: number; engine?: "codex" | "claude"; chatId?: string; createdAt?: number; outside?: boolean };
+type Note = { id: string; text: string; updatedAt: number; engine?: "codex" | "claude"; chatId?: string; createdAt?: number; outside?: boolean; pinned?: boolean };
 type NoteRow = Note & { deleted?: true };
 type Notes = { notes: NoteRow[]; bytes: number; limit: number };
 type Edit = { note: NoteRow | null; text: string };
@@ -68,6 +68,11 @@ const hasAtLine = (text: string) => /^\s*@/m.test(text);
 const NotSent = ({ why }: { why: string }) => <p className="mem-file-line warn"><Glyph name="no" /><span>Not sent: {why}</span></p>;
 
 const EditIcon = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3.5 14.5l.8-3.2 7.9-7.9 2.4 2.4-7.9 7.9-3.2.8z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /></svg>;
+const MoreIcon = <svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="4.5" cy="9" r="1.3" fill="currentColor" /><circle cx="9" cy="9" r="1.3" fill="currentColor" /><circle cx="13.5" cy="9" r="1.3" fill="currentColor" /></svg>;
+/** S32: outline in "Pin to every new chat", filled where a memory is pinned */
+const pinIcon = (filled: boolean) => <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M6.5 2.5h5l-.7 4.3 2.7 2.7v1.5H4.5V9.5l2.7-2.7z" fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /><path d="M9 11v4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>;
+/** S32: pins per scope, owner and model stores together (Rust `PINS_PER_SCOPE`) */
+const pinMax = 5;
 const CloseIcon = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
 
 function ReadOnlyPreview({ api, folder }: { api: Api; folder: string | null }) {
@@ -131,6 +136,10 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
   /** A model memory waits for "Delete this memory?" (it has no Undo, so it asks first) */
   const [ask, setAsk] = useState<string | null>(null);
   const [fullKind, setFullKind] = useState<string | null>(null);
+  /** S32: the row whose ⋯ menu is open */
+  const [menu, setMenu] = useState<string | null>(null);
+  /** S32: a tagged memory waits for "Pin this?" (Security: always asked, Cancel first) */
+  const [pinAsk, setPinAsk] = useState<string | null>(null);
   const inFlight = useRef(false);
   const focus = useRef<{ id: string; showRing: boolean } | null>(null);
 
@@ -157,11 +166,11 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
     if (target) focusWithDeferredRing(target, { preventScroll: false, showRing });
   });
 
-  const editId = (n: NoteRow) => `${panelId}-edit-${n.id}`;
+  const moreId = (n: NoteRow) => `${panelId}-more-${n.id}`;
   const addId = `${panelId}-add`;
   const undoId = (n: NoteRow) => `${panelId}-undo-${n.id}`;
-  const delId = (n: NoteRow) => `${panelId}-del-${n.id}`;
   const noId = (n: NoteRow) => `${panelId}-no-${n.id}`;
+  const pinNoId = (n: NoteRow) => `${panelId}-pin-no-${n.id}`;
   const fieldId = `${panelId}-field`;
   const reasonId = `${panelId}-error`;
   const capacity = data?.limit ?? 8192;
@@ -174,6 +183,8 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
   const saveDisabled = saving || draft.length === 0 || count > noteChars || exceeds || (storeFull && edit?.note === null);
   const invalid = failure?.kind === "secret_detected" && failure.change.kind === "save";
   const rows = data?.notes ?? [];
+  const pins = [...rows.filter((row) => !row.deleted), ...model].filter((n) => n.pinned).length;
+  const pinFull = pins >= pinMax;
 
   const move = (id: string, showRing: boolean) => { focus.current = { id, showRing }; };
   const begin = (note: NoteRow | null, showRing: boolean) => {
@@ -183,7 +194,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
   };
   const cancel = (showRing: boolean) => {
     if (inFlight.current || !edit) return;
-    move(edit.note ? editId(edit.note) : addId, showRing);
+    move(edit.note ? moreId(edit.note) : addId, showRing);
     setFailure(null);
     setEdit(null);
   };
@@ -201,14 +212,14 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
         if (note && isModel(note)) {
           // an edit by you makes it yours: Rust clears the tag
           const saved = await api.invoke<Note>("memory_model_edit", { folder, id: note.id, text: text.trim() });
-          move(editId(saved), change.showRing);
+          move(moreId(saved), change.showRing);
           setModel(model.map((row) => row.id === note.id ? saved : row));
           setEdit(null);
         } else {
           const saved = note
             ? await api.invoke<Note>("memory_edit", { folder, id: note.id, text: text.trim() })
             : await api.invoke<Note>("memory_add", { folder, text: text.trim() });
-          move(editId(saved), change.showRing);
+          move(moreId(saved), change.showRing);
           setData({
             ...data,
             bytes: used - bytes(note?.text ?? "") + bytes(saved.text),
@@ -236,7 +247,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
         const { note } = change;
         const at = rows.slice(0, rows.indexOf(note)).filter((row) => !row.deleted).length;
         const restored = await api.invoke<Note>("memory_restore", { folder, text: note.text, at });
-        move(editId(restored), change.showRing);
+        move(moreId(restored), change.showRing);
         setData({
           ...data, bytes: used + bytes(restored.text),
           notes: rows.map((row) => row.id === note.id ? restored : row),
@@ -262,7 +273,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
     setGone(false);
     try {
       const kept = await api.invoke<Note>("memory_keep_as_mine", { folder, id: note.id });
-      move(editId(kept), showRing);
+      move(moreId(kept), showRing);
       setModel(model.map((row) => row.id === note.id ? kept : row));
       onWrite();
     } catch (error) {
@@ -271,6 +282,17 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
       inFlight.current = false;
       setSaving(false);
     }
+  };
+  /** S32 (Dev: memory_set_pinned, then update the row in `data` or `model`) */
+  const setPinned = (_note: NoteRow, _pinned: boolean, _showRing: boolean) => {};
+  const pin = (note: NoteRow, showRing: boolean) => {
+    setMenu(null);
+    if (!note.pinned && note.outside) {
+      move(pinNoId(note), showRing);
+      setPinAsk(note.id);
+      return;
+    }
+    setPinned(note, !note.pinned, showRing);
   };
   const save = (showRing: boolean) => {
     if (edit && !saveDisabled) void write({ kind: "save", edit, showRing });
@@ -310,7 +332,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
     onKeyDown={(event) => {
       if (event.key === "Escape") {
         event.stopPropagation();
-        move(delId(note), true);
+        move(moreId(note), true);
         setAsk(null);
       }
     }}>
@@ -319,9 +341,21 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
       <span className="src" role="alert">Delete this memory? It can’t be undone.</span>
     </div>
     <button type="button" className="act quiet" id={noId(note)} disabled={saving}
-      onClick={(e) => { move(delId(note), e.detail === 0); setAsk(null); }}>Cancel</button>
+      onClick={(e) => { move(moreId(note), e.detail === 0); setAsk(null); }}>Cancel</button>
     <button type="button" className="act" disabled={saving}
       onClick={(e) => void write({ kind: "delete", note, showRing: e.detail === 0 })}>Delete</button>
+  </li>;
+  /** S32: pinning a tagged memory asks first; Pin and Keep as mine stay two steps */
+  const pinConfirm = (note: NoteRow) => <li key={note.id} className="note confirm" data-chat-action>
+    <div className="body">
+      <span className="txt">{note.text}</span>
+      {sourceLine(note)}
+      <span className="src pin-ask" role="alert">Pin this? New chats{folder ? ` in ${baseName(folder)}` : ""} will read it first and count as having read outside content, so what they save is tagged too.</span>
+    </div>
+    <button type="button" className="act quiet" id={pinNoId(note)} disabled={saving}
+      onClick={(e) => { move(moreId(note), e.detail === 0); setPinAsk(null); }}>Cancel</button>
+    <button type="button" className="act" disabled={saving}
+      onClick={(e) => { setPinAsk(null); setPinned(note, true, e.detail === 0); }}>Pin</button>
   </li>;
   const clean = model.filter((n) => !n.outside);
   const tagged = model.filter((n) => n.outside);
@@ -331,7 +365,30 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
     const chat = n.chatId !== undefined && titleOf ? titleOf(n.chatId) ?? "another chat" : null;
     return `Saved by ${n.engine === "claude" ? T.engine.claude : T.engine.codex}${chat ? ` in ${chat}` : ""} · ${when(n.createdAt ?? n.updatedAt)}`;
   };
-  const line = (note: NoteRow) => edit?.note?.id === note.id ? editor() : ask === note.id ? confirm(note) : note.deleted
+  const sourceLine = (note: NoteRow) => <span className="src">
+    {note.outside && <span className="mtag">from file or web</span>}
+    {note.pinned && <><span className="pinmark">{pinIcon(true)}Pinned</span><span aria-hidden="true">·</span></>}
+    <span>{source(note)}</span>
+  </span>;
+  /** One ⋯ menu per row: pin or unpin, edit, delete. At the limit the pin item is off and says why above it */
+  const rowMenu = (note: NoteRow) => {
+    const off = pinFull && !note.pinned;
+    return <div className="menu" role="menu" aria-label="Memory actions">
+      {off && <><p className="menu-label">{pinMax} pinned here. Unpin one to pin another.</p><hr /></>}
+      <button type="button" className="mi" role="menuitem" disabled={off} aria-disabled={off || undefined}
+        onClick={(e) => pin(note, e.detail === 0)}><span className="ico">{pinIcon(!!note.pinned)}</span>{note.pinned ? "Unpin" : "Pin to every new chat"}</button>
+      <button type="button" className="mi" role="menuitem"
+        onClick={(e) => { setMenu(null); begin(note, e.detail === 0); }}><span className="ico">{EditIcon}</span>Edit</button>
+      <button type="button" className="mi" role="menuitem"
+        onClick={(e) => {
+          setMenu(null);
+          if (!isModel(note)) { void write({ kind: "delete", note, showRing: e.detail === 0 }); return; }
+          move(noId(note), e.detail === 0);
+          setAsk(note.id);
+        }}><span className="ico">{CloseIcon}</span>Delete</button>
+    </div>;
+  };
+  const line = (note: NoteRow) => edit?.note?.id === note.id ? editor() : ask === note.id ? confirm(note) : pinAsk === note.id ? pinConfirm(note) : note.deleted
     ? <li key={note.id} className="note gone">
       <span className="txt" role="status">Memory deleted.</span>
       <button type="button" className="undo" id={undoId(note)} disabled={saving || edit !== null}
@@ -340,19 +397,14 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
     : <li key={note.id} className="note">
       <div className="body">
         <span className="txt">{note.text}</span>
-        <span className="src">{note.outside && <span className="mtag">from file or web</span>}<span>{source(note)}</span></span>
+        {sourceLine(note)}
         {note.outside && <button type="button" className="mini keep" disabled={saving || edit !== null}
           onClick={(e) => void keep(note, e.detail === 0)}>Keep as mine</button>}
       </div>
-      <button type="button" className="ib" id={editId(note)} aria-label="Edit memory" title="Edit memory"
-        disabled={saving || edit !== null} onClick={(e) => begin(note, e.detail === 0)}>{EditIcon}</button>
-      <button type="button" className="ib" id={delId(note)} aria-label="Delete memory" title="Delete memory"
-        disabled={saving || edit !== null}
-        onClick={(e) => {
-          if (!isModel(note)) { void write({ kind: "delete", note, showRing: e.detail === 0 }); return; }
-          move(noId(note), e.detail === 0);
-          setAsk(note.id);
-        }}>{CloseIcon}</button>
+      <button type="button" className="ib" id={moreId(note)} aria-label="More for this memory" title="More"
+        aria-haspopup="menu" aria-expanded={menu === note.id} disabled={saving || edit !== null}
+        onClick={() => setMenu(menu === note.id ? null : note.id)}>{MoreIcon}</button>
+      {menu === note.id && rowMenu(note)}
     </li>;
   const noteError = failure && !invalid && !["memory_full", "memory_store_full"].includes(failure.kind);
 
@@ -385,15 +437,16 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
             onClick={(e) => void write({ ...failure.change, showRing: e.detail === 0 })}>Try again</button>
         </div>}
         {gone && <p className="sr" role="status">Memory deleted.</p>}
-        <div className={`meter${scopeFull || storeFull || exceeds ? " full" : ""}`}>
+        <div className={`meter${scopeFull || storeFull || exceeds ? " full" : ""}${pinFull ? " pinfull" : ""}`}>
           <span className="bar" aria-hidden="true"><i style={{ width: `${Math.min(100, 100 * used / capacity)}%` }} /></span>
           <span>{fmt.format(used)} of {fmt.format(capacity)} bytes
             {storeFull ? " · all memory is full" : (scopeFull || exceeds) && ` · ${full}`}</span>
+          {pins > 0 && <span className="pins">{pinFull ? `${pinMax} of ${pinMax} pinned. Unpin one to pin another.` : `${pins} of ${pinMax} pinned`}</span>}
           {failure?.kind === "memory_full" && <span className="sr" role="alert">This memory is full.</span>}
           {failure?.kind === "memory_store_full" && <span className="sr" role="alert">All memory is full.</span>}
         </div>
       </>}
-    <p className="mem-new-only">Edits and deletions reach new chats only. Open chats keep what they started with.</p>
+    <p className="mem-new-only">Edits, deletions and pins reach new chats only. Open chats keep what they started with.</p>
   </div>;
 }
 
@@ -441,7 +494,7 @@ export function MemoryPage({ api, folder, toolbar, behind, onClose, titleOf }: {
     <main ref={main}>
       <div className="col">
         <div className="mem-head"><h2>Memory</h2></div>
-        <p className="mem-lead">Codex and Claude save what’s worth keeping as you chat, and read it when it helps. You can edit or delete any memory.</p>
+        <p className="mem-lead">Codex and Claude save what’s worth keeping as you chat, and read it when it helps. Pin one to put it in every new chat. You can edit or delete any memory.</p>
         <div className="scopes" role="tablist" aria-label="Memory for" onKeyDown={(event) => {
           if (!folder || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
           event.preventDefault();

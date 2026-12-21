@@ -401,7 +401,7 @@ pub(crate) struct ClaudeSession {
     /// S26: the owner's notes this chat was told at its start, written fresh to a private file at every process start
     /// (the first one and one after the process was put to sleep). A chat opened from the saved list gets the notes as
     /// they are when it is opened; the CLI keeps the first text it was given on a resume, so this matters again after `/compact`
-    instructions: Option<String>,
+    instructions: Mutex<Option<String>>,
     /// S28: the chat's memory tools (the three tools of `thoth`, run in Rust); none when the app has no model store
     memory: Option<Arc<crate::memory::tools::Chat>>,
     /// S21: this chat can run shell commands (the server `thoth`). Off for every chat until a later PR turns it on; it is
@@ -449,7 +449,7 @@ impl ClaudeSession {
             turns,
             pool,
             folder,
-            instructions,
+            instructions: Mutex::new(instructions),
             memory,
             commands: AtomicBool::new(commands_on),
             running: Arc::default(),
@@ -492,8 +492,21 @@ impl ClaudeSession {
     }
 
     #[cfg(test)]
-    pub(crate) fn instructions(&self) -> Option<&str> {
-        self.instructions.as_deref()
+    pub(crate) fn instructions(&self) -> Option<String> {
+        self.instructions.lock().unwrap().clone()
+    }
+
+    /// S32: memory changed before this new chat's first message: it is told the notes as they are now. Its process (started
+    /// at creation, nothing sent yet) is stopped when idle, so the first send starts one with the new text. A chat that has
+    /// run keeps what it was told.
+    pub(crate) fn retell(&self, text: Option<String>) {
+        if self.saved.load(Ordering::SeqCst) {
+            return;
+        }
+        *self.instructions.lock().unwrap() = text;
+        if self.has_process() {
+            self.evict_if_idle();
+        }
     }
 
     /// S28: the chat's memory tools; none when it has none
@@ -639,9 +652,10 @@ impl ClaudeSession {
         }
         #[cfg(target_os = "macos")]
         {
+            let told = self.instructions.lock().unwrap().clone();
             let started = match &self.folder {
-                Some(folder) => crate::runtime::spawn_folder(&self.data, &self.account, &self.model, &self.id, resume, folder, effort.as_deref(), self.instructions.as_deref()),
-                None => crate::runtime::spawn_text(&self.data, &self.account, &self.model, &self.id, resume, effort.as_deref(), self.instructions.as_deref(), self.memory.is_some()),
+                Some(folder) => crate::runtime::spawn_folder(&self.data, &self.account, &self.model, &self.id, resume, folder, effort.as_deref(), told.as_deref()),
+                None => crate::runtime::spawn_text(&self.data, &self.account, &self.model, &self.id, resume, effort.as_deref(), told.as_deref(), self.memory.is_some()),
             };
             let mut runtime = started.map_err(|_| CodexError::Unsafe("Claude sandbox could not start"))?;
             let cwd = runtime
@@ -1734,10 +1748,10 @@ mod tests {
         let folder_chat = engine.new_folder_session("model-a", None, &folder, Arc::default(), Some(text.to_owned())).unwrap();
         let plain = engine.new_session("model-a", None, Arc::default(), None).unwrap();
         let saved = engine.open_lazy_session("01234567-89ab-cdef-0123-456789abcdef", "model-a", None, Arc::default(), Some(text.to_owned()), false).unwrap();
-        assert_eq!(text_chat.instructions.as_deref(), Some(text));
-        assert_eq!(folder_chat.instructions.as_deref(), Some(text));
-        assert_eq!(saved.instructions.as_deref(), Some(text));
-        assert_eq!(plain.instructions, None);
+        assert_eq!(text_chat.instructions().as_deref(), Some(text));
+        assert_eq!(folder_chat.instructions().as_deref(), Some(text));
+        assert_eq!(saved.instructions().as_deref(), Some(text));
+        assert_eq!(plain.instructions(), None);
         engine.close();
     }
 

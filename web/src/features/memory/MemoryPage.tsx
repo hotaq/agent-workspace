@@ -420,9 +420,11 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
   const rowMenu = (note: NoteRow) => {
     const off = pinFull && !note.pinned;
     const step = (event: React.KeyboardEvent<HTMLDivElement>) => {
-      // Tab leaves the menu: it closes, and focus goes back to ⋯ so Tab carries on from there (never a stray open menu)
+      // Tab leaves the menu: it closes and focus goes back to ⋯ (the browser's own Tab would run from the item being
+      // removed and jump away: Tester M2), so the next Tab carries on from ⋯
       if (event.key === "Tab") {
-        move(moreId(note), false);
+        event.preventDefault();
+        move(moreId(note), true);
         setMenu(null);
         return;
       }

@@ -223,3 +223,17 @@ test("a full scope still permits shortening, and restricted Codex files show a w
     await preview.click();
   }
 });
+
+test("a real Tab or Shift+Tab in the ⋯ menu closes it and focus lands on that row's ⋯ (not further away)", async ({ page }) => {
+  await chat(page, 1200);
+  await page.getByRole("button", { name: "Memory", exact: true }).click();
+  await settle(page, "memory_list", true, listing([note("a", "Reply in Thai."), note("b", "Tabs, not spaces.")]));
+  const more = page.getByRole("button", { name: "More for this memory" });
+  for (const key of ["Tab", "Shift+Tab"]) {
+    await more.first().click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page.keyboard.press(key);
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(more.first()).toBeFocused();
+  }
+});

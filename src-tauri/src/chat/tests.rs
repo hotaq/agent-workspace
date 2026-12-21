@@ -3369,3 +3369,91 @@ fn folder_chat_checks_account_off_critical_path_and_retries_sign_in_preserving_c
     assert_eq!(answer["text"], "ok");
     assert_eq!(folder.requests("initialize").len(), 2);
 }
+
+/// S32: a text app with both stores (the chats have the memory tools, so a new chat is told the short index)
+fn s32_app(program: &str) -> TestApp {
+    let program = program.to_owned();
+    TestApp::build(move |data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&program, data);
+        crate::app_with(mock_builder(), Chats::with_workspace(&program, data.join("chats"), Some(ws)).with_memory(Memory::at(data)).with_model_memory(Memory::model_at(data)))
+    })
+}
+
+/// S32: 22 short notes, the first (oldest) one `PELICAN`; the index shows the newest 20, so `PELICAN` is not in it until it is pinned
+fn s32_notes(t: &TestApp) -> Value {
+    let first = t.call("memory_add", json!({ "text": "PELICAN is the release word" })).unwrap()["id"].clone();
+    for i in 0..21 {
+        t.call("memory_add", json!({ "text": format!("filler note {i:02}") })).unwrap();
+    }
+    first
+}
+
+fn told_last(hub: &HubFake) -> String {
+    hub.start_instructions().last().unwrap().as_str().unwrap().to_owned()
+}
+
+#[test]
+fn s32_a_pin_made_after_the_empty_chat_was_made_reaches_that_chat_at_its_first_message() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = s32_app(&hub.program());
+    let pelican = s32_notes(&t);
+    let chat = t.new_chat(); // the screen keeps this one ready
+    assert!(!told_last(&hub).contains("PELICAN"), "the 22nd-newest note is not in the index");
+    let starts = hub.start_instructions().len();
+    t.call("memory_set_pinned", json!({ "id": pelican, "pinned": true })).unwrap();
+    // nothing starts at the change: no thread, no process
+    assert_eq!(hub.start_instructions().len(), starts);
+    hub.assert_no_process_but_one();
+    t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+    assert!(told_last(&hub).contains("PELICAN is the release word"), "the chat that was open before the pin is told the pin: {}", told_last(&hub));
+    assert_eq!(hub.start_instructions().len(), starts + 1, "one new thread, made when it was needed");
+    hub.assert_no_process_but_one();
+    assert_eq!(hub.methods().iter().filter(|m| *m == "initialize").count(), 1, "the same Codex process, not a second one");
+    assert!(t.app.state::<Arc<Chats>>().entry(&chat).is_some(), "same key");
+    assert!(hub.methods().iter().any(|m| m == "thread/unsubscribe"), "the old empty thread was let go");
+    // the next change does not touch it again: it has a message now
+    t.call("memory_add", json!({ "text": "another note" })).unwrap();
+    t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+    assert_eq!(hub.start_instructions().len(), starts + 1, "a chat with a message keeps what it started with");
+}
+
+#[test]
+fn s32_a_chat_with_a_message_is_not_touched_by_a_change_and_other_kinds_of_change_count_too() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = s32_app(&hub.program());
+    let pelican = s32_notes(&t);
+    let open = t.new_chat();
+    t.call("chat_send", json!({ "chat": open, "text": "say:ok" })).unwrap();
+    let (starts, unsubs) = (hub.start_instructions().len(), hub.methods().iter().filter(|m| *m == "thread/unsubscribe").count());
+    t.call("memory_set_pinned", json!({ "id": pelican, "pinned": true })).unwrap();
+    // another empty chat: an edit, a delete and an add each count (pin and unpin were the first)
+    let empty = t.new_chat();
+    let filler = t.call("memory_list", json!({})).unwrap()["notes"][1]["id"].clone();
+    t.call("memory_edit", json!({ "id": filler, "text": "PUFFIN edited" })).unwrap();
+    t.call("chat_send", json!({ "chat": open, "text": "say:ok" })).unwrap();
+    assert_eq!(*t.app.state::<Arc<Chats>>().entry(&open).unwrap().thread.lock().unwrap(), open, "the open chat is still on its own thread");
+    assert_eq!(hub.start_instructions().len(), starts + 1, "the open chat made no new thread (the one more is the empty chat's own)");
+    assert_eq!(hub.methods().iter().filter(|m| *m == "thread/unsubscribe").count(), unsubs + 1, "only the empty chat was let go, never the open one");
+    t.call("chat_send", json!({ "chat": empty, "text": "say:ok" })).unwrap();
+    assert!(told_last(&hub).contains("PUFFIN edited"), "{}", told_last(&hub));
+    hub.assert_no_process_but_one();
+}
+
+#[test]
+fn s32_a_folder_chat_that_nobody_wrote_in_is_told_the_new_notes_and_leaves_one_process() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("resume_missing"));
+    let t = TestApp::folder_memory(&hub.program(), &folder.program());
+    let project = t.project();
+    let chat = t.call("chat_new", json!({ "folder": project })).unwrap()["chat"].as_str().unwrap().to_owned();
+    assert!(!folder.request("thread/start")["developerInstructions"].as_str().unwrap().contains("HERON"));
+    t.call("memory_add", json!({ "folder": project, "text": "only this folder HERON" })).unwrap();
+    t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+    let starts = folder.requests("thread/start");
+    assert_eq!(starts.len(), 2, "a new thread stood in for the empty one");
+    assert!(starts[1]["developerInstructions"].as_str().unwrap().contains("only this folder HERON"));
+    folder.wait_until(|| folder.running() == 1);
+    assert_eq!(folder.running(), 1, "the released chat's process stopped: the stand-in has the only one");
+    t.app.state::<Arc<Chats>>().close();
+    folder.assert_none_running();
+}

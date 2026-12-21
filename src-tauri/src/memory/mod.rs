@@ -444,6 +444,8 @@ pub struct Memory {
     lock: Mutex<()>,
     /// [`STORE_BYTES`], smaller in tests
     store_bytes: u64,
+    /// S32: how many writes this store has had in this run; a chat that nobody wrote in yet drops what it was told when it grows
+    changes: std::sync::atomic::AtomicU64,
     /// Tests: the next write fails after its temp file is written, before the rename
     #[cfg(test)]
     fail_write: std::sync::atomic::AtomicBool,
@@ -462,9 +464,15 @@ impl Memory {
             model: false,
             lock: Mutex::new(()),
             store_bytes: STORE_BYTES,
+            changes: Default::default(),
             #[cfg(test)]
             fail_write: Default::default(),
         }
+    }
+
+    /// S32: the number of writes so far (any change of a note: add, edit, delete, pin, Keep as mine, a model save)
+    pub fn changes(&self) -> u64 {
+        self.changes.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// S28: the store of memories the model wrote, beside the owner's (`memory/` is never touched, so an older build
@@ -652,6 +660,7 @@ impl Memory {
         if let Some(parent) = file.parent() && let Ok(d) = std::fs::File::open(parent) {
             let _ = d.sync_all();
         }
+        self.changes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 

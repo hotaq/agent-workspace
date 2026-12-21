@@ -188,7 +188,9 @@ describe("the ⋯ menu keyboard and pointer", () => {
       await mount();
       await press(more("Reply in Thai."));
       expect(q(".menu")).not.toBeNull();
-      await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true })); });
+      const tab = new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+      await act(async () => { document.activeElement?.dispatchEvent(tab); });
+      expect(tab.defaultPrevented).toBe(true); // the browser's own Tab must not run from the item that is going away
       expect(q(".menu")).toBeNull();
       expect(document.activeElement).toBe(more("Reply in Thai."));
       expect(onClose).not.toHaveBeenCalled();

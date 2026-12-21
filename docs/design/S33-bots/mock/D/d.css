@@ -1,0 +1,92 @@
+/* S33 Bots, direction D: the sidebar is a list of bots (mock only, sample data). Built on tokens.css + app.css + ../bots.css. */
+/* The 8 bot colours: the only colour in the app, so a bot is known at a glance. Muted so white eyes and white text stay readable. */
+:root { --bc-1: #5f9e5a; --bc-2: #4f7fd6; --bc-3: #8466c9; --bc-4: #d0704f; --bc-5: #c4943a; --bc-6: #3f9e95; --bc-7: #c45d93; --bc-8: #7d8087; }
+
+.d-av { --s: 40px; position: relative; width: var(--s); height: var(--s); flex: none; display: block; }
+.d-av > svg { width: 100%; height: 100%; display: block; }
+.d-av .n { position: absolute; right: -3px; bottom: -3px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; display: grid; place-items: center; background: var(--ink); color: var(--bg); font: 600 11px / 1 var(--font-ui); box-shadow: 0 0 0 2px var(--bg); }
+
+/* the bot list */
+.shell > .chats.d-list { width: 312px; padding: 0 var(--s2); }
+.d-list .chats-top { gap: var(--s2); justify-content: flex-start; margin: 0 calc(-1 * var(--s2)); padding: 0 var(--s2) 0 var(--s3); }
+.d-search { flex: 1; min-width: 0; height: var(--control); display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s3); border-radius: var(--r-action); background: var(--sel); color: var(--ink-2); font: var(--text-ui) / 1 var(--font-ui); }
+.d-search svg { width: 14px; height: 14px; flex: none; }
+.d-tabs { display: flex; gap: var(--s1); padding: var(--s3) var(--s1) var(--s2); }
+.d-tabs button { height: var(--control); display: inline-flex; align-items: center; gap: var(--s2); padding: 0 var(--s3); border-radius: var(--r-action); background: transparent; color: var(--ink-2); font: 500 var(--text-ui) / 1 var(--font-ui); }
+.d-tabs button:hover { background: var(--hover-strong); color: var(--ink); }
+.d-tabs button[aria-selected="true"] { background: var(--sel); color: var(--ink); }
+.d-tabs .c { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; display: grid; place-items: center; background: var(--soft); color: var(--ink); font: 600 11px / 1 var(--font-ui); }
+
+.d-pins { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s2); padding: var(--s2) 0 var(--s3); }
+.d-pin { min-width: 0; height: auto; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: var(--s3) var(--s1) var(--s2); border-radius: var(--r-box); background: transparent; color: var(--ink); }
+.d-pin:hover { background: var(--hover-strong); }
+.d-pin[aria-current="true"] { background: var(--sel); }
+.d-pin .d-av { --s: 48px; margin-bottom: 2px; }
+.d-pin b { max-width: 100%; font: 500 var(--text-ui) / 1.2 var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.d-tag { max-width: 100%; height: 18px; flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; padding: 0 6px; border-radius: var(--r-s); background: var(--sel); color: var(--ink-2); font: var(--w-regular) var(--text-small) / 1 var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.d-pin .d-tag { background: var(--hover-strong); }
+
+.d-group { margin-top: var(--s2); }
+.d-fold { width: 100%; height: var(--control); display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s2); border-radius: var(--r-action); background: transparent; color: var(--ink-2); font: 500 var(--text-small) / 1 var(--font-ui); text-align: left; }
+.d-fold:hover { background: var(--hover); color: var(--ink); }
+.d-fold .ch { width: 12px; height: 12px; flex: none; transition: transform var(--t-fast) var(--ease-out); }
+.d-fold[aria-expanded="false"] .ch { transform: rotate(-90deg); }
+.d-fold .c { margin-left: auto; font-weight: 400; }
+.d-fold .fd { width: 14px; height: 14px; flex: none; }
+
+.d-row { width: 100%; min-height: 60px; display: flex; align-items: center; gap: var(--s3); padding: var(--s2); border-radius: var(--r-box); background: transparent; color: var(--ink); text-align: left; }
+.d-row:hover { background: var(--hover); }
+.d-row[aria-current="true"] { background: var(--sel); }
+.d-row .t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.d-row .l1 { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.d-row .l1 b { flex: 0 1 auto; min-width: 0; font: 500 var(--text-ui) / 1.2 var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.d-row .l1 time { margin-left: auto; padding-left: var(--s1); flex: none; color: var(--ink-2); font: var(--text-small) / 1 var(--font-ui); }
+.d-row .l2 { color: var(--ink-2); font: var(--text-small) / var(--lh-small) var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.d-row.unread .l2 { color: var(--ink); }
+.d-row.unread .l1 time { color: var(--ink); }
+
+/* the chat header: the bot, then the Chats menu */
+.pane header .d-who { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.pane header .d-who .d-av { --s: 24px; }
+.pane header .d-who b { font: 600 var(--text-ui) / 1 var(--font-ui); color: var(--ink); white-space: nowrap; }
+.d-chats { height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0 var(--s2) 0 var(--s3); border-radius: var(--r-action); background: var(--sel); color: var(--ink); font: var(--text-small) / 1 var(--font-ui); position: relative; flex: none; }
+.d-chats::after { content: ""; position: absolute; inset: -2px 0; }
+.d-chats:hover, .d-chats[aria-expanded="true"] { background: var(--soft); }
+.d-chats .chev { width: 12px; height: 12px; color: var(--ink-2); }
+.d-chats .nm { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.d-chats .nm i { font-style: normal; color: var(--ink-2); }
+.d-menu { position: absolute; z-index: 6; width: 300px; padding: var(--s1); border-radius: var(--r-box); background: var(--surface); box-shadow: 0 8px 24px rgb(0 0 0 / .35); }
+.d-menu .lb { margin: var(--s1) var(--s2) var(--s1); color: var(--ink-2); font: var(--text-small) / var(--lh-small) var(--font-ui); }
+.d-menu .it { width: 100%; min-height: 40px; display: flex; align-items: center; gap: var(--s2); padding: var(--s1) var(--s2); border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; font: var(--text-ui) / 1.3 var(--font-ui); }
+.d-menu .it:hover, .d-menu .it.is-hover { background: var(--sel); }
+.d-menu .it .tt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.d-menu .it time, .d-menu .it .keys { flex: none; color: var(--ink-2); font: var(--text-small) / 1 var(--font-ui); }
+.d-menu .it .ck { width: 14px; height: 14px; flex: none; color: var(--ink); }
+.d-menu .it .sp { width: 14px; flex: none; }
+.d-menu .it > svg:not(.ck) { width: 14px; height: 14px; flex: none; color: var(--ink-2); }
+.d-menu hr { border: 0; border-top: 1px solid var(--rule); margin: var(--s1) 0; }
+
+/* the look picker on the settings page: 8 colours, 6 shapes */
+.d-swatches, .d-shapes { display: flex; flex-wrap: wrap; gap: var(--s1); }
+.d-swatches button, .d-shapes button { width: var(--control); height: var(--control); display: grid; place-items: center; border-radius: var(--r-action); background: transparent; }
+.d-swatches button:hover, .d-shapes button:hover { background: var(--hover-strong); }
+.d-swatches button[aria-checked="true"], .d-shapes button[aria-checked="true"] { background: var(--sel); box-shadow: inset 0 0 0 1px var(--ink-2); }
+.d-swatches i { width: 18px; height: 18px; border-radius: 50%; display: block; }
+.d-shapes .d-av { --s: 24px; }
+.d-preview { display: flex; align-items: center; gap: var(--s3); }
+.d-preview > .d-av { --s: 56px; }
+
+/* empty list hint */
+.d-hint { margin: var(--s4) var(--s2) 0; padding: var(--s4); border-radius: var(--r-box); background: var(--surface); color: var(--ink-2); font: var(--text-small) / var(--lh-small) var(--font-ui); }
+.d-hint b { display: block; margin-bottom: var(--s1); color: var(--ink); font: 500 var(--text-ui) / 1.3 var(--font-ui); }
+.d-hint .act { margin-top: var(--s3); }
+
+/* focus: the app's 1 px inside line, shown here on the focused row for review */
+.d-ring { outline: 1px solid var(--focus); outline-offset: -1px; }
+
+@media (max-width: 560px) {
+  .shell > .chats.d-list { width: 100%; border-right: 0; }
+  .d-menu { left: 12px !important; right: 12px; width: auto; }
+  .pane header .d-who b { max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
+}

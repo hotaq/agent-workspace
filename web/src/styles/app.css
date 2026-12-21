@@ -446,8 +446,6 @@ pre.diff .d-at { color: var(--ink-2); }
 /* Keep the default button focused. WebKit may count code-set focus as focus-visible before the user uses a key. */
 [data-ring="off"]:focus-visible { outline: none; }
 [data-ring="on"]:focus { outline: 1px solid var(--focus); outline-offset: -1px; }
-.act.quiet { background: var(--sel); color: var(--ink); border-color: transparent; }
-.act.quiet:hover { background: var(--soft); }
 .ask-card > p:is(.ask-note, .ask-more) { margin: var(--s3) 0 0; font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); } /* beats .codex p:last-child (the card sits in .codex) */
 /* S11: the suggestion card (data-kind="memo"): its edit field is the Memory page's .field, with a counter under it */
 .ask-card .field { display: block; width: 100%; margin: 0; padding: var(--s2) var(--s3); border: 0; border-radius: var(--r-action); background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--field-focus); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); resize: none; outline: none; overflow-y: auto; }
@@ -573,7 +571,7 @@ pre.diff .d-at { color: var(--ink-2); }
 .mem .edit-bar { display: flex; align-items: center; gap: var(--s2); margin-top: var(--s2); }
 .mem .edit-bar .count { margin-right: auto; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
 .mem .act { min-height: var(--control-small); padding: 0 var(--s3); }
-.mem .act.quiet:hover:not(:disabled) { background: var(--soft); }
+.mem .act.quiet:hover:not(:disabled, [aria-disabled="true"]) { background: var(--soft); }
 .mem .act.quiet:disabled { color: var(--ink-2); box-shadow: none; background: var(--hover); }
 .mem .add { margin-top: var(--s3); }
 
@@ -780,7 +778,7 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
 /* on / off: a button with role="switch", a 28 x 16 track in a 32 px target; on fills with ink. The track and the knob are both placed from the
    button's own box (no padding: a button's default padding shifted the track, and the knob stopped mid-track, owner review of PR 274); off = knob at the left end, on = at the right end, 3 px in */
 .settings .sw { --sw-x: calc((var(--control) - 28px) / 2); position: relative; flex: none; display: block; width: var(--control); height: var(--control); padding: 0; border-radius: var(--r-action); background: transparent; }
-.settings .sw::before { content: ""; position: absolute; left: var(--sw-x); top: calc((var(--control) - 16px) / 2); width: 28px; height: 16px; border-radius: 8px; background: var(--soft); }
+.settings .sw::before { content: ""; position: absolute; left: var(--sw-x); top: calc((var(--control) - 16px) / 2); width: 28px; height: 16px; border-radius: 8px; background: var(--soft); box-shadow: inset 0 0 0 1px var(--edge); } /* off: a 1 px --edge keeps the track at 3:1+ on --bg (a switch, not a button) */
 .settings .sw::after { content: ""; position: absolute; top: calc((var(--control) - 10px) / 2); left: calc(var(--sw-x) + 3px); width: 10px; height: 10px; border-radius: 50%; background: var(--ink-2); transition: left var(--t-fast) var(--ease-out); }
 .settings .sw[aria-checked="true"]::before { background: var(--ink); box-shadow: none; }
 .settings .sw[aria-checked="true"]::after { left: calc(var(--sw-x) + 15px); background: var(--bg); }
@@ -814,8 +812,8 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
 .mini::after { content: ""; position: absolute; inset: -2px 0; } /* drawn at 28 px, a 32 px mouse target (the owner keeps the 28 px look) */
 .mem .note .ib::after { content: ""; position: absolute; inset: -2px; }
 .mini:hover { background: var(--soft); }
-.mini.flat { box-shadow: none; color: var(--ink-2); }
-.mini.flat:hover { color: var(--ink); }
+.mini.flat { background: transparent; box-shadow: none; color: var(--ink-2); } /* the quiet one of a pair: no fill next to its filled neighbour */
+.mini.flat:hover { background: var(--hover); color: var(--ink); }
 .step .tgt.say { font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); }
 .step.mem-step .sum { gap: var(--s2); }
 .step.mem-step .meta { display: inline-flex; align-items: center; gap: var(--s1); }

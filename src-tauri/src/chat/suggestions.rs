@@ -64,11 +64,11 @@ impl Chats {
             }
         };
         // (c) M2 + M3 again, on the text as it will be saved. A card the model's tool raised saves the text Thoth kept (never one from the screen)
-        // as the model's memory; an edited text is the owner's own words, so it goes to the owner's store
+        // as the model's memory, and nothing else: the screen has no Edit on it, so a `text` for it is refused and the card stays (Security I2)
         let kept = open.list[at].model.then(|| entry.memory_chat()).flatten();
         let note = match (kept, text) {
             (Some(tools), None) => tools.accept(&open.list[at].text),
-            (Some(tools), Some(own)) => memory.add(&Scope::All, own).inspect(|_| tools.card_done()),
+            (Some(_), Some(_)) => return Err(suggestion_not_editable()),
             (None, _) => memory.add(&scope, text.unwrap_or(&open.list[at].text)),
         }
         .map_err(|e| crate::memory::payload(&e))?;

@@ -270,6 +270,10 @@ pub(super) fn suggestion_gone() -> ErrorPayload {
     ErrorPayload { kind: "suggestion_gone", message: "this suggestion is no longer open".into(), turn: None, chat: None, path: None, why: None, note: None }
 }
 
+pub(super) fn suggestion_not_editable() -> ErrorPayload {
+    ErrorPayload { kind: "suggestion_not_editable", message: "a note the model suggested can be saved or dismissed, not edited".into(), turn: None, chat: None, path: None, why: None, note: None }
+}
+
 pub(super) fn not_open() -> ErrorPayload {
     ErrorPayload { kind: "not_open", message: "open or start that chat first".into(), turn: None, chat: None, path: None, why: None, note: None }
 }

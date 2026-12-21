@@ -1757,6 +1757,9 @@ Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answ
             assert_eq!(clean(blank), Err(MemoryError::Empty), "{blank:?}");
         }
         assert_eq!(clean("a\u{2800}b\u{3164}c").unwrap(), "abc");
+        // Mongolian free variation selectors and the Khmer inherent vowels are marks (Mn) that show nothing (Security I4)
+        assert_eq!(clean("a\u{180B}b\u{180C}c\u{180D}d\u{180F}e\u{17B4}f\u{17B5}").unwrap(), "abcdef");
+        assert_eq!(clean("\u{180B}\u{17B4}\u{17B5}"), Err(MemoryError::Empty));
     }
 
     /// S26 PR 3: a file with only blanks is reported (so the screen says "empty"), never taken over one with text

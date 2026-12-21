@@ -549,6 +549,7 @@ pre.diff .d-at { color: var(--ink-2); }
 .mem .note .txt { flex: 1; min-width: 0; padding: 2px 0; overflow-wrap: anywhere; }
 .mem .note .ib { opacity: 0; }
 .mem .note:hover .ib, .note:focus-within .ib { opacity: 1; }
+@media (max-width: 560px), (hover: none) { .mem .note .ib { opacity: 1; } } /* no hover to wait for: a narrow window or a touch screen shows ✎ and × */
 .mem .note.gone { color: var(--ink-2); }
 .mem .note.gone .ib { display: none; }
 .mem .note .undo { flex: none; height: var(--control-small); padding: 0 var(--s2); border-radius: var(--r-s); background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--edge); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); }
@@ -799,7 +800,9 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
 .settings .form-bar .btns { display: flex; gap: var(--s2); margin-left: auto; }
 
 /* S28 PR 4 (direction A, round 2: docs/design/S28-memory/mock/s28.css): the memory lines, the tag, the Memory page's source line and tagged section */
-.mini { flex: none; height: var(--control-small); display: inline-flex; align-items: center; gap: var(--s1); padding: 0 var(--s2); border-radius: var(--r-s); background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--edge); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); white-space: nowrap; }
+.mini { position: relative; flex: none; height: var(--control-small); display: inline-flex; align-items: center; gap: var(--s1); padding: 0 var(--s2); border-radius: var(--r-s); background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--edge); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); white-space: nowrap; }
+.mini::after { content: ""; position: absolute; inset: -2px 0; } /* drawn at 28 px, a 32 px mouse target (the owner keeps the 28 px look) */
+.mem .note .ib::after { content: ""; position: absolute; inset: -2px; }
 .mini:hover { background: var(--hover-strong); }
 .mini.flat { box-shadow: none; color: var(--ink-2); }
 .mini.flat:hover { color: var(--ink); }
@@ -840,8 +843,6 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
 .ask-line .verb { color: var(--ink); }
 .ask-line .tgt.say { overflow-wrap: anywhere; }
 .step.ask-line .meta { gap: var(--s2); padding-left: var(--s2); } /* 8 px between the buttons; at wide widths they sit at the right like Undo, so the line does not jump when saved */
-.ask-line .mini { position: relative; }
-.ask-line .mini::after { content: ""; position: absolute; inset: -2px 0; } /* drawn at 28 px, a 32 px hit area */
 .ask-line .mini kbd { margin-left: var(--s1); font: var(--w-regular) 10.5px / 1 var(--font-ui); color: var(--ink-2); }
 /* the no-folder warning (and an error): one muted row under the words, no box */
 .ask-line .warn { order: 4; flex-basis: 100%; margin: 0 0 var(--s1); padding-left: calc(var(--icon) + var(--s2)); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); white-space: normal; }

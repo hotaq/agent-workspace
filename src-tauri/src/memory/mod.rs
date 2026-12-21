@@ -1690,6 +1690,15 @@ Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answ
         m.delete(&Scope::All, &a.id).unwrap();
         assert_eq!(m.pinned_count(&Scope::All), Ok(0));
         assert!(!m.restore(&Scope::All, "ONE", 0).unwrap().pinned);
+        // "Keep as mine" clears the tag and leaves the pin alone; Undo of a fresh, pinned save is a plain delete
+        let mm = Memory::model_at(&t.0);
+        let w = mm.add_model(&Scope::All, "from web", "claude", "c1", true).unwrap();
+        mm.set_pinned(&Scope::All, &w.id, true, 0).unwrap();
+        let k = mm.keep_as_mine(&Scope::All, &w.id).unwrap();
+        assert!(k.pinned && !k.by.unwrap().outside, "keep as mine clears the tag only; the pin stays");
+        let u = mm.add_model(&Scope::All, "fresh", "claude", "c2", false).unwrap();
+        mm.set_pinned(&Scope::All, &u.id, true, 0).unwrap();
+        assert_eq!(mm.undo(&Scope::All, &u.id, false), Ok(true), "a pin does not count as an edit");
     }
 
     #[test]

@@ -13,7 +13,7 @@ Open `index.html` in a browser. It reuses `../D2/d2.css` and adds `d3.css`.
 | Sheet: roles, before and after, states, no-colour strip | `?d=C&v=sheet` |
 | A, B and C side by side, in colour and grayscale | `?v=compare` |
 
-Shots (1200 and 420 wide): `~/OpenBot/Shared/thoth-qa/bots-avatar2/mock-<d>-<view>-<width>.png`.
+Shots were taken at 1200 and 420 wide.
 
 ## The three directions
 

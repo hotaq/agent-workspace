@@ -5,7 +5,7 @@ The owner picked direction C on 2026-12-22 (frame shape plus role badge, mock `m
 mark, the 8 bot colours, colour 8 for Default, blink, hop and the working nod.
 
 Reference: `mock/D3/d3.css` (C rules are the `.d3-C` ones), `mock/D2/d2.css` (mark and motion),
-shots `~/OpenBot/Shared/thoth-qa/bots-avatar2/mock-C-*.png`. These are mocks; PR 8 needs real-app shots.
+opened with `?d=C`. These are mocks; PR 8 needs real-app shots.
 
 ## 1. Which role a bot has
 
@@ -66,7 +66,8 @@ Badge size is `max(13px, avatar * 0.44)`. The glyph is 76% of the badge; the let
 
 - The unread count stays at the bottom right (as in D), the badge at the top right. They never
   overlap, at any size.
-- The "needs you" state keeps its own place in the row (preview text), not on the avatar.
+- "Needs you" shows in two places, as in D2 and the picked mock: the still blue door frame inside the
+  mark, and the words in the row's preview text. The badge and the frame shape do not change.
 
 ## 6. Motion
 
@@ -86,13 +87,3 @@ Badge size is `max(13px, avatar * 0.44)`. The glyph is 76% of the badge; the let
 - The avatar is decoration (`aria-hidden`): name and role tag are always written next to it.
   The role does not depend on colour or shape alone.
 - Bot colours are only inside the mark, as in D2.
-
-## 8. Change to the story (for the Lead)
-
-`docs/stories/S33-bots.md`, "Avatars and motion": the line "Colour is the only look difference
-besides name and role tag" no longer holds. Proposed text:
-
-> The avatar is the Thoth ibis-in-the-door mark in the bot colour, with a frame shape and a role
-> badge set by the role tag (`docs/design/S33-bots/avatars.md`). A typed role shows its first letter
-> on the rounded square; General and Default show the plain mark. The role never depends on colour
-> alone (name and tag are always shown).

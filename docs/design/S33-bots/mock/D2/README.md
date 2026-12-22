@@ -1,6 +1,6 @@
 # S33 Bots, direction D2 (mock)
 
-Round 2 of D, from the owner's review. Mock only, sample data, no app code. Open `index.html?v=<view>`; shots are in `~/OpenBot/Shared/thoth-qa/bots/mock-D2-<view>-{1200,420}.png`.
+Round 2 of D, from the owner's review. Mock only, sample data, no app code. Open `index.html?v=<view>`; shots were taken at 1200 and 420 wide.
 
 | View | Shows |
 |---|---|

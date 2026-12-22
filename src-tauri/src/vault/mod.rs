@@ -844,6 +844,10 @@ impl Vault {
 
     /// A new note in `folder` (made if missing). No bot can see it until the owner adds a rule.
     pub fn create(&self, folder: &str, title: &str, tags: &[String], body: &str) -> Result<Summary, VaultError> {
+        self.look_again(|| self.create_new(folder, title, tags, body))
+    }
+
+    fn create_new(&self, folder: &str, title: &str, tags: &[String], body: &str) -> Result<Summary, VaultError> {
         let parts = folder_parts(folder)?;
         if parts.iter().any(|p| folder_secret(p)) {
             return Err(VaultError::SecretDetected(Field::Folder));
@@ -944,12 +948,12 @@ impl Vault {
         Ok(summary)
     }
 
-    /// The list may be behind the files (a note moved since it was read), so before a note is said to be deleted the
-    /// folder is read again and `ask` asked once more. `ask` takes the locks itself and has changed nothing when it
-    /// answers [`VaultError::NotFound`].
+    /// The list may be behind the files (a note moved, or the owner fixed what an answer asked for), so before a note is
+    /// said to be deleted or out of use the folder is read again and `ask` asked once more. `ask` takes the locks itself
+    /// and has changed no note when it gives one of these answers.
     fn look_again<T>(&self, ask: impl Fn() -> Result<T, VaultError>) -> Result<T, VaultError> {
         match ask() {
-            Err(VaultError::NotFound) => {
+            Err(VaultError::NotFound | VaultError::Truncated | VaultError::Unreadable | VaultError::Unsafe) => {
                 self.refresh();
                 ask()
             }

@@ -14,7 +14,7 @@
 //! - **Writes:** a temp file (0600, new), fsynced, renamed over the file, then the folder fsynced, under one lock (this
 //!   app and, through `flock`, other copies of it).
 
-use crate::memory::looks_secret;
+use crate::memory::{looks_secret, path_looks_secret};
 use crate::workspace::plain;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -235,7 +235,7 @@ fn cleaned(bot: &Bot) -> Result<Bot, BotsError> {
             if f.len() > 4096 || !f.starts_with('/') || f.chars().any(char::is_control) {
                 return Err(BotsError::BadValue);
             }
-            if looks_secret(f) {
+            if path_looks_secret(f) {
                 return Err(BotsError::SecretDetected);
             }
             Some(f.to_owned())

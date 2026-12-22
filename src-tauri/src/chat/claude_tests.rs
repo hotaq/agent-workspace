@@ -756,6 +756,45 @@ fn open_and_list_handle_missing_corrupt_huge_symlink_and_unsupported_model_files
 }
 
 #[test]
+fn after_a_page_load_a_claude_chat_opens_with_its_saved_turns_and_a_running_turn_goes_on() {
+    let data = new_data_dir("reload");
+    let _clean = DirCleanup(data.clone());
+    let hold = data.join("hold-mid");
+    let log = Arc::new(SpawnLog::default());
+    *log.hold_file.lock().unwrap() = Some(hold.clone());
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let chat = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &chat, "Remember lantern-93").unwrap();
+
+    chats.page_loaded();
+    let opened = chats.open(&chat, since).unwrap();
+    assert!(!opened.loaded);
+    assert_eq!(opened.turns.len(), 1);
+
+    std::fs::write(&hold, "1").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (c, id) = (Arc::clone(&chats), chat.clone());
+    let worker = std::thread::spawn(move || {
+        let entry = c.entry(&id).unwrap();
+        let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+        let reserved = Chats::reserve(&entry, turn, "Remember harbor-42");
+        c.send_claude_with(&id, &entry, since, turn, reserved, "Remember harbor-42", |_| {
+            let _ = tx.send(());
+        }, |_| {}, |_| {}, |_| {})
+    });
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    chats.page_loaded();
+    assert_eq!(chats.open(&chat, since).unwrap_err().kind, "still_answering");
+    std::fs::remove_file(&hold).unwrap();
+    worker.join().unwrap().expect("the running turn is not stopped");
+    let opened = chats.open(&chat, since).unwrap();
+    assert!(!opened.loaded);
+    assert_eq!(opened.turns.len(), 2, "each turn once");
+    chats.close();
+}
+
+#[test]
 fn quit_mid_answer_saves_interrupted_turn_and_resumes_after_restart() {
     let data = new_data_dir("midquit");
     let _clean = DirCleanup(data.clone());

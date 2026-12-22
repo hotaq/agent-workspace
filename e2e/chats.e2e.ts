@@ -349,6 +349,33 @@ test("two real bots, 420 to 1200 px: the bot's name, Send, the Chats panel and t
   expect(menu.right).toBeLessThanOrEqual(420);
 });
 
+for (const width of [1440, 420]) {
+  test(`${width} px: the chat starts at the pane's left edge, not in its middle; Working shows, Ready is only said (owner, 2026-12-22)`, async ({ page }) => {
+    await open(page, width);
+    const pane = page.locator("section.pane:not([hidden])");
+    const status = pane.locator("header .status");
+    const lefts = async (...parts: string[]) => {
+      const x = (await pane.boundingBox())!.x;
+      for (const part of parts) expect((await pane.locator(part).first().boundingBox())!.x - x, part).toBeCloseTo(16, 0); // --side
+    };
+    const shown = async () => (await status.boundingBox())!.width > 1; // .sr is 1 px
+    await expect(status).toHaveText("Codex · Ready");
+    expect(await shown()).toBe(false);
+    await lefts(".col", ".folder-row", ".box");
+    if (width === 1440) await lefts("header .bot-who .bot-av"); // the list is open: the column is right under the avatar
+    await pane.locator("textarea").fill("Plan a reading list");
+    await page.keyboard.press("Enter");
+    await expect(status).toHaveText("Codex · Working");
+    expect(await shown()).toBe(true);
+    await pane.locator("textarea").fill("Then sort it by length");
+    await page.keyboard.press("Tab");
+    await expect(pane.locator(".queued")).toBeVisible();
+    await lefts(".col", ".codex", ".box");
+    const [strip, input] = [(await pane.locator(".queued").boundingBox())!, (await box(page).boundingBox())!];
+    expect(strip.x - input.x).toBeCloseTo(input.x + input.width - strip.x - strip.width, 0); // the strip sits on the box's middle
+  });
+}
+
 test("420 px: the drawer covers the whole window; closed it covers nothing", async ({ page }) => {
   await open(page, 420);
   await expect(page.locator("nav.chats")).toHaveCount(0); // closed at first

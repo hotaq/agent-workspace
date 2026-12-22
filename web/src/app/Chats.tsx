@@ -9,6 +9,7 @@ import { flushSync } from "react-dom";
 import type { BotColour } from "../features/bots/BotAvatar.tsx";
 import { BotCreate, CLAUDE_DEFAULT } from "../features/bots/BotCreate.tsx";
 import { BotHead, BotList, BotsTop, ChatOwner, type BotTab } from "../features/bots/BotsLook.tsx";
+import type { Folder, FolderEdit } from "../features/bots/BotFolders.tsx";
 import { type Bot, type BotListing, DEFAULT_BOT, botChats, botOf, botRows, refusedFile, shownBots } from "../features/bots/listing.ts";
 import { B } from "../copy/bots.ts";
 import { ChatPane, type Phase } from "./ChatPane.tsx";
@@ -278,6 +279,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const listingRef = useRef(listing);
   listingRef.current = listing;
   const [tab, setTab] = useState<BotTab>("all");
+  const [closedFolders, setClosedFolders] = useState<string[]>([]);
   /** The chats `bot_chats` answered, by bot */
   const [asked, setAsked] = useState<Record<string, { rows: ChatRow[]; next: string | null; total: number; busy?: boolean }>>({});
   /** The header's Chats panel: held here, so it stays open when the chat under it is deleted */
@@ -750,6 +752,19 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       () => loadBots(),
     );
   };
+  /** One folder change. The list moves when Rust has written it; a refusal leaves it as it was, and `BotList` says so */
+  const editFolders = (edit: FolderEdit) => api.invoke<Folder[]>("bot_folder", { edit }).then(
+    (folders) => {
+      setListing((l) => l && { ...l, folders });
+      loadBots(); // a `bot_list` asked for before the change does not put it back
+      return folders;
+    },
+    (e) => {
+      loadBots();
+      throw e;
+    },
+  );
+  const fold = (id: string, closed: boolean) => setClosedFolders((all) => [...all.filter((f) => f !== id), ...(closed ? [id] : [])]);
   /** A page of one bot's chats, older than the list's first page too */
   const loadChats = (bot: string, cursor?: string) => {
     if (allChats) return; // Rust can't say whose a chat is
@@ -1256,7 +1271,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
             </div>
           )}
           <BotList bots={bots} current={page ? null : curBot} tab={tab} unsafe={refusedFile(listing)} hidden={listing?.hidden} broken={listing?.broken} failed={listFailed}
-            onTab={setTab} onOpen={openBot} onPin={pin} onRetry={() => loadBots()}
+            onTab={setTab} onOpen={openBot} onPin={pin} onRetry={() => loadBots()} folders={listing?.folders} closed={closedFolders} onFold={fold} onFolder={editFolders}
             found={found.on ? { bots: botHits, chats: <>
               {found.note === "loading" && listState === "ok" && <p className="list-note">{LOADING_NOTE}</p>}
               {found.note === "no_match" && botHits.length === 0 && <p className="list-note">{foldersShort ? T.search.noMatchShort(query) : hasBots ? B.noMatch(query) : noMatchNote(query)}</p>}

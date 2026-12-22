@@ -90,6 +90,47 @@
 .bots .bot-pin:nth-child(3n + 2) .bot-menu { left: 50%; transform: translateX(-50%); }
 .bots .bot-pin:nth-child(3n) .bot-menu { left: auto; right: 0; }
 
+/* folders (S33 PR 7): a header per folder, New folder as one quiet row at the end of the list */
+.bot-group { position: relative; margin-top: var(--s2); border-radius: var(--r-box); }
+.bot-fold { position: relative; }
+.bot-fold-btn { width: 100%; height: var(--control); display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s2); border-radius: var(--r-action); background: transparent; color: var(--ink-2); font: 500 var(--text-small) / 1 var(--font-ui); text-align: left; }
+.bot-fold-btn:hover, .bot-fold[data-open] .bot-fold-btn { background: var(--hover); color: var(--ink); }
+.bot-fold-btn[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.bot-fold-btn .ico, .bot-new .ico, .bot-name .ico { width: 14px; height: 14px; flex: none; }
+.bot-fold-btn .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: var(--lh-small); }
+.bot-fold-btn :is(.c, .to) { flex: none; margin-left: auto; white-space: nowrap; }
+.bot-fold-btn .to { max-width: 60%; overflow: hidden; text-overflow: ellipsis; color: var(--ink); line-height: var(--lh-small); }
+.bot-fold .bot-more { top: 0; }
+.bot-fold:is(:hover, :focus-within, [data-open]) .bot-more { opacity: 1; pointer-events: auto; }
+.bot-fold:is(:hover, :focus-within, [data-open]) .bot-fold-btn:has(+ .bot-more) .c { visibility: hidden; }
+.bot-group[data-drop] { background: var(--hover-strong); box-shadow: inset 0 0 0 1px var(--ink-2); }
+.bot-item[data-source] { opacity: .35; }
+.bot-list[data-dragging] { cursor: grabbing; -webkit-user-select: none; user-select: none; }
+.bot-ghost { position: fixed; z-index: 7; display: flex; align-items: center; gap: var(--s2); max-width: 232px; padding: var(--s2) var(--s3); border-radius: var(--r-box); background: var(--surface); color: var(--ink); box-shadow: 0 10px 28px rgb(0 0 0 / .45); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); pointer-events: none; }
+.bot-ghost b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: inherit; line-height: var(--lh-small); }
+.bot-new { width: 100%; height: var(--control); margin-top: var(--s3); display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s2); border-radius: var(--r-action); background: transparent; color: var(--ink-2); font: 500 var(--text-small) / 1 var(--font-ui); }
+.bot-new:hover { background: var(--hover); color: var(--ink); }
+.bot-name { margin-top: var(--s3); }
+.bot-group .bot-name { margin-top: 0; }
+.bot-name label { height: var(--control); display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s2); color: var(--ink-2); }
+.bot-name input { flex: 1; min-width: 0; height: 28px; padding: 0 var(--s2); border: 0; border-radius: var(--r-action); outline: none; background: var(--sel); box-shadow: inset 0 0 0 1px var(--field-focus); color: var(--ink); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); }
+.bot-name p { margin: 2px var(--s2) 0 calc(var(--s2) + 22px); color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); }
+.bot-ask { position: absolute; z-index: 6; top: calc(100% + 2px); left: 0; right: 0; padding: var(--s4); border-radius: var(--r-box); background: var(--surface); box-shadow: 0 8px 24px rgb(0 0 0 / .35); color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); }
+.bot-ask b { display: block; margin-bottom: var(--s1); color: var(--ink); font: 600 var(--text-ui) / 1.3 var(--font-ui); overflow-wrap: anywhere; }
+.bot-ask p { margin: 0; overflow-wrap: anywhere; }
+.bot-ask div { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s3); }
+.bot-ask .act.quiet { background: var(--soft); } /* --sel is not seen on --surface */
+.bot-ask .act.quiet:hover { background: var(--sel); }
+.bot-fail { position: sticky; bottom: var(--s2); margin: var(--s2) 0 0; padding: var(--s3); border-radius: var(--r-box); background: var(--surface); box-shadow: 0 8px 24px rgb(0 0 0 / .35); color: var(--ink); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); }
+.bots .bot-fold .bot-menu { top: calc(100% + 2px); }
+.bot-menu .mi .chev { margin-left: auto; }
+.bot-menu .mi[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.bot-menu .mi.danger { color: var(--err); }
+.bot-sub .mi { gap: var(--s2); }
+.bot-sub .mark { width: 14px; flex: none; display: inline-flex; }
+.bot-sub .mark .ico { width: 14px; height: 14px; }
+.bot-sub .txt { min-width: 0; overflow-wrap: anywhere; }
+
 .bot-none { padding: 56px var(--s5) 0; color: var(--ink-2); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); text-align: center; }
 .bot-first { margin: var(--s3) 0; padding: var(--s4); border-radius: var(--r-box); background: var(--surface); color: var(--ink-2); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); }
 :is(.bot-none, .bot-first) b { display: block; margin-bottom: var(--s1); color: var(--ink); font-weight: 600; }
@@ -129,7 +170,9 @@
 .chats-of .row-menu .mi:first-child { scroll-margin-bottom: 96px; }
 
 /* search results: whose chat it is stays while the ⋯ shows beside it */
-.bots .row .bot-of { max-width: 112px; }
+/* at 248 px the bot's name is cut before the chat's title */
+.bots .row:has(.bot-of) .title { flex: 1 1 auto; }
+.bots .row .bot-of { flex: 0 99 auto; min-width: 44px; max-width: 112px; }
 .bots .bot-of > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bots.bots li .row .end.bot-of { visibility: visible; }
 
@@ -183,6 +226,8 @@
 }
 @media (pointer: coarse) {
   .bot-more { display: none; }
+  .bot-fold:is(:hover, :focus-within, [data-open]) .bot-fold-btn .c { visibility: visible; }
+  .bot-fold-btn, .bot-new, .bot-name label, .bot-ask .act { height: auto; min-height: 44px; }
   .bots .chats-top, .pane header:has(.bot-who) { height: 48px; }
   .bot-search, .bot-tabs button, .bot-chats-btn, .bots-top .icon, .bot-back { min-height: 44px; }
   .bots-top .icon, .bot-back, .swatches label { width: 44px; }

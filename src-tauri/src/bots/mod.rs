@@ -16,7 +16,7 @@
 
 use crate::memory::looks_secret;
 use crate::workspace::plain;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -302,6 +302,17 @@ fn bot_from(v: &Value) -> Option<Bot> {
     };
     // as the app keeps it: cleaning changes nothing (so a hand edit with a control character or a secret is refused)
     (cleaned(&bot).ok()? == bot).then_some(bot)
+}
+
+/// `bot_folder`: what the owner did to the sidebar's folders. `bot` of New: it moves into the new folder. `folder` of Move
+/// absent or null: out of every folder ("Unassigned").
+#[derive(Debug, Deserialize)]
+#[serde(tag = "do", rename_all = "lowercase", deny_unknown_fields)]
+pub enum FolderEdit {
+    New { name: String, bot: Option<String> },
+    Rename { folder: String, name: String },
+    Delete { folder: String },
+    Move { bot: String, folder: Option<String> },
 }
 
 /// One sidebar folder of `layout.json`
@@ -743,6 +754,55 @@ impl Bots {
         }
         self.write("layout.json", &json!({ "version": VERSION, "pins": layout.pins, "folders": layout.folders }), LAYOUT_BYTES)?;
         Ok(layout.pins)
+    }
+
+    /// The sidebar's folders, one change at a time: the new list. A bot is in one folder at most; deleting a folder deletes
+    /// no bot and no chat, its bots are in none. A refused `layout.json` is never written over.
+    pub(crate) fn folder(&self, edit: FolderEdit) -> Result<Vec<Folder>, BotsError> {
+        let _l = self.hold()?;
+        let mut layout = self.layout()?;
+        let named = match &edit {
+            FolderEdit::New { bot, .. } => bot.as_deref(),
+            FolderEdit::Move { bot, .. } => Some(bot.as_str()),
+            _ => None,
+        };
+        if let Some(bot) = named.filter(|b| *b != DEFAULT_ID) {
+            if !self.read_bots()?.iter().any(|b| b.id == bot && !b.deleting) {
+                return Err(BotsError::NotFound);
+            }
+        }
+        let folders = &mut layout.folders;
+        let at = |folders: &[Folder], id: &str| folders.iter().position(|f| f.id == id).ok_or(BotsError::NotFound);
+        let leave = |folders: &mut Vec<Folder>, bot: &str| folders.iter_mut().for_each(|f| f.bots.retain(|b| b != bot));
+        match edit {
+            FolderEdit::New { name, bot } => {
+                let name = line(&name, NAME_CHARS)?;
+                if folders.len() >= MAX_FOLDERS {
+                    return Err(BotsError::TooMany);
+                }
+                if let Some(bot) = &bot {
+                    leave(folders, bot);
+                }
+                folders.push(Folder { id: new_id(&[])?, name, bots: bot.into_iter().collect() });
+            }
+            FolderEdit::Rename { folder, name } => {
+                let i = at(folders, &folder)?;
+                folders[i].name = line(&name, NAME_CHARS)?;
+            }
+            FolderEdit::Delete { folder } => {
+                let i = at(folders, &folder)?;
+                folders.remove(i);
+            }
+            FolderEdit::Move { bot, folder } => {
+                let to = folder.map(|f| at(folders, &f)).transpose()?;
+                leave(folders, &bot);
+                if let Some(i) = to {
+                    folders[i].bots.push(bot);
+                }
+            }
+        }
+        self.write("layout.json", &json!({ "version": VERSION, "pins": layout.pins, "folders": layout.folders }), LAYOUT_BYTES)?;
+        Ok(layout.folders)
     }
 
     /// The owner has `chat` on screen at `now` (ms). When the file is full, the chat seen longest ago makes room.

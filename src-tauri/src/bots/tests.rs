@@ -697,6 +697,43 @@ fn s33_pins_hold_three_with_default_drop_bots_that_are_gone_and_never_write_over
 }
 
 #[test]
+fn s33_folders_are_made_renamed_deleted_and_moved_and_never_write_over_a_refused_layout() {
+    let t = Tmp::new();
+    let bots = t.bots();
+    let ids: Vec<String> = ["a", "b"].iter().map(|n| bots.add(&bot(n)).unwrap().id).collect();
+    bots.pin(&ids[0], true).unwrap();
+    let new = |name: &str, bot: Option<&str>| bots.folder(FolderEdit::New { name: name.into(), bot: bot.map(str::to_owned) });
+    let go = |bot: &str, folder: Option<&str>| bots.folder(FolderEdit::Move { bot: bot.into(), folder: folder.map(str::to_owned) });
+    let work = new(" Work\n", Some(&ids[0])).unwrap()[0].clone();
+    assert_eq!((work.name.as_str(), work.bots.as_slice()), ("Work", &ids[..1]));
+    let study = new("Study", Some(&ids[0])).unwrap()[1].id.clone();
+    assert!(bots.layout().unwrap().folders[0].bots.is_empty(), "a bot is in one folder at most");
+    go(DEFAULT_ID, Some(&study)).unwrap();
+    assert_eq!(go(&ids[0], Some(&work.id)).unwrap()[1].bots, [DEFAULT_ID]);
+    assert!(go(DEFAULT_ID, None).unwrap()[1].bots.is_empty());
+    assert_eq!(go(B, Some(&study)).unwrap_err(), BotsError::NotFound, "no such bot");
+    assert_eq!(go(&ids[1], Some(B)).unwrap_err(), BotsError::NotFound, "no such folder");
+    let rename = |folder: &str, name: &str| bots.folder(FolderEdit::Rename { folder: folder.into(), name: name.into() });
+    assert_eq!(rename(&work.id, "Job").unwrap()[0].name, "Job");
+    assert_eq!(rename(&work.id, "  ").unwrap_err(), BotsError::Empty);
+    assert_eq!(rename(&work.id, &"x".repeat(41)).unwrap_err(), BotsError::TooLong);
+    assert_eq!(new("sk-ant-api03-abcdefghijklmnopqrstuvwxyz", None).unwrap_err(), BotsError::SecretDetected);
+    let left = bots.folder(FolderEdit::Delete { folder: work.id.clone() }).unwrap();
+    assert_eq!(left.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Study"]);
+    assert_eq!(bots.list().unwrap().len(), 2, "deleting a folder deletes no bot");
+    assert_eq!(bots.layout().unwrap().pins, ids[..1], "pins are kept");
+    (left.len()..MAX_FOLDERS).for_each(|n| drop(new(&n.to_string(), None).unwrap()));
+    assert_eq!(new("one too many", None).unwrap_err(), BotsError::TooMany);
+    t.put("layout.json", "{}", 0o600);
+    assert!(matches!(new("x", None).unwrap_err(), BotsError::Unsafe(_)));
+    assert_eq!(std::fs::read_to_string(t.file("layout.json")).unwrap(), "{}");
+    // what the screen sends
+    let sent = serde_json::from_value::<FolderEdit>(json!({ "do": "move", "bot": DEFAULT_ID, "folder": null }));
+    assert!(matches!(sent, Ok(FolderEdit::Move { folder: None, .. })));
+    assert!(serde_json::from_value::<FolderEdit>(json!({ "do": "move", "bot": DEFAULT_ID, "into": A })).is_err());
+}
+
+#[test]
 fn s33_seen_keeps_the_last_time_and_a_refused_file_is_left_as_it_is() {
     let t = Tmp::new();
     let bots = t.bots();

@@ -3,6 +3,7 @@ import { B } from "../../copy/bots.ts";
 import { T } from "../../copy/strings.ts";
 import type { ChatRow } from "../chat/chat.ts";
 import type { BotColour } from "./BotAvatar.tsx";
+import type { Folder } from "./BotFolders.tsx";
 import type { BotFile, BotRowData } from "./BotsLook.tsx";
 
 export const DEFAULT_BOT = "default";
@@ -11,7 +12,7 @@ export const MAX_BOTS = 20;
 
 export type Bot = { id: string; name: string; role: string; color: number; engine?: string; model?: string; effort?: string; folder?: string; deleting?: boolean };
 export type BotInfo = Bot & { latest?: ChatRow & { folder?: string }; chats: number; unread: number };
-export type BotListing = { bots: BotInfo[]; pins: string[]; unsafe?: string; hidden: number; broken: string[]; partial: boolean };
+export type BotListing = { bots: BotInfo[]; pins: string[]; folders?: Folder[]; unsafe?: string; hidden: number; broken: string[]; partial: boolean };
 
 /** A chat with no bot named is Default's */
 export const botOf = (r: { bot?: string }) => r.bot ?? DEFAULT_BOT;

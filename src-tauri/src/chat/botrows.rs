@@ -2,7 +2,7 @@
 //! screen. Names and shapes are written down for PR 6b in the PR that added this file.
 
 use super::*;
-use crate::bots::{Bot, Bots, BotsError, DEFAULT_ID};
+use crate::bots::{Bot, Bots, BotsError, Folder, FolderEdit, Layout, DEFAULT_ID};
 
 /// Chats of one `bot_chats` page
 const PAGE: usize = 30;
@@ -34,6 +34,8 @@ pub struct BotList {
     /// Default first, then the owner's in the order they were made
     pub bots: Vec<BotRow>,
     pub pins: Vec<String>,
+    /// The sidebar's folders in the order they were made; only bots listed here are named in them
+    pub folders: Vec<Folder>,
     /// `assign.json`: whose chat is whose is not known (no row has chats; the screen shows All chats). `bots.json`: only
     /// Default is listed, with its own chats, and the bot chats are hidden.
     #[serde(rename = "unsafe", skip_serializing_if = "Option::is_none")]
@@ -126,9 +128,9 @@ impl Chats {
         if refused.is_none() && bots.check().is_err() {
             broken.push("mcp.json");
         }
-        let pins = bots.layout().map(|l| l.pins).unwrap_or_else(|_| {
+        let Layout { pins, mut folders } = bots.layout().unwrap_or_else(|_| {
             broken.push("layout.json");
-            vec![]
+            Default::default()
         });
         let seen = bots.seen().unwrap_or_else(|_| {
             broken.push("seen.json");
@@ -154,8 +156,10 @@ impl Chats {
                 row.latest.get_or_insert(chat); // newest first
             }
         }
-        let pins = pins.into_iter().filter(|p| rows.iter().any(|r| r.bot.id == *p)).collect();
-        Ok(BotList { bots: rows, pins, refused, hidden, broken, partial })
+        let listed = |id: &String| rows.iter().any(|r| r.bot.id == *id);
+        let pins = pins.into_iter().filter(|p| listed(p)).collect();
+        folders.iter_mut().for_each(|f| f.bots.retain(|b| listed(b)));
+        Ok(BotList { bots: rows, pins, folders, refused, hidden, broken, partial })
     }
 
     /// One page of the chats of `bot`. A chat whose owner is not known is never listed as Default's.
@@ -261,6 +265,12 @@ pub async fn bot_create(state: State<'_, Arc<Chats>>, name: String, role: Option
 pub async fn bot_pin(state: State<'_, Arc<Chats>>, bot: String, pinned: bool) -> Result<Vec<String>, ErrorPayload> {
     let chats = chats(&state);
     work(move || store(&chats)?.pin(&bot, pinned).map_err(|e| crate::bots::payload(&e))).await
+}
+
+#[tauri::command]
+pub async fn bot_folder(state: State<'_, Arc<Chats>>, edit: FolderEdit) -> Result<Vec<Folder>, ErrorPayload> {
+    let chats = chats(&state);
+    work(move || store(&chats)?.folder(edit).map_err(|e| crate::bots::payload(&e))).await
 }
 
 /// The screen has `chat` open now: what is in it is read

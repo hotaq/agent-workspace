@@ -18,3 +18,4 @@ One row per idea we take. We write our own code for each; we do not copy.
 | 2026-12-02 | Sticky prompt while reading its answer | GitHub Copilot Chat (VS Code) | Current question pinned at the top | Only the current turn | proposed (S4 design round 2) |
 | 2026-12-02 | Status line with state, seconds and keys | Codex CLI footer, Warp | One line that says what is happening and which key works | Thai words; green only while working | proposed (S4 design round 2) |
 | 2026-12-02 | Enter sends, Shift+Enter new line, shown as a hint | Raycast AI Chat | Hint text under or beside the box | Changes to the stop hint while working | proposed (S4 design round 2) |
+| 2026-12-22 | Same mark, frame shape per bot role | Microsoft Agent Characters (memorabl.es) | One face, different outline per version | Ibis mark stays; fixed shape per role, no shape hopping; Thoth tokens | proposed (S33 avatar round 2) |

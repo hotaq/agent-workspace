@@ -120,8 +120,10 @@ export function FolderGroup({ folder, count, open, editable, inside, drop, renam
 
 /** How far the mouse goes before a press is a drag, in px */
 const SLOP = 5;
-/** The list scrolls by itself while the pointer is this near its top or bottom, this far each frame (px) */
-const EDGE = 32, STEP = 8;
+/** The list scrolls by itself while the pointer is this near its top or bottom (px), this fast (px a ms: 8 px a frame at
+ *  60 Hz). By the clock, not by the frame, so a slow or a 120 Hz screen scrolls as fast; a late frame counts for at most
+ *  LATE ms, so the list never jumps after a stall */
+const EDGE = 32, SPEED = .48, LATE = 100;
 
 /** Drag a bot's row onto a folder, with a mouse; touch and keyboard have "Move to folder". Pointer events, not HTML5 drag:
  *  Thoth's window keeps `dragover` and `drop` for its own file drop, so the page never gets them there. `from` and `over`
@@ -140,18 +142,24 @@ export function useBotDrag(root: RefObject<HTMLElement | null>, onDrop: (bot: st
     let moving = false;
     let cancelled = false;
     const box = root.current?.closest("nav");
-    let x = 0, y = 0, by = 0, frame = 0;
+    let x = 0, y = 0, by = 0, frame = 0, last = 0, rest = 0; // by: up, down or neither
     const aim = (at: EventTarget | null) => {
       const group = at instanceof Element ? at.closest<HTMLElement>("[data-folder]") : null;
       over = group && root.current?.contains(group) ? group.dataset.folder : undefined;
       setDrag({ bot, from, over, x, y });
     };
-    const roll = () => {
+    const roll = (now: number) => {
       frame = 0;
       if (!box || !by) return;
-      const before = box.scrollTop;
-      box.scrollTop += by;
-      if (box.scrollTop !== before) frame = requestAnimationFrame(roll); // else the end is reached
+      // whole pixels only (a fraction of scrollTop can be lost); what is left over waits for the next frame
+      rest += (last ? Math.min(now - last, LATE) : 1000 / 60) * SPEED; // the first frame counts as 1/60 s
+      last = now;
+      const px = Math.floor(rest);
+      rest -= px;
+      box.scrollTop += by * px;
+      // only the edge itself ends it, never a frame that moved nothing: the pointer is still, so nothing would start it again.
+      // 1 px of slack at the bottom: scrollTop can be a fraction where the two heights are whole numbers
+      if (by < 0 ? box.scrollTop > 0 : box.scrollTop <= box.scrollHeight - box.clientHeight - 1) frame = requestAnimationFrame(roll);
     };
     // what is under a still pointer changes as the list scrolls
     const scrolled = () => {
@@ -167,9 +175,12 @@ export function useBotDrag(root: RefObject<HTMLElement | null>, onDrop: (bot: st
       // the edges are those of what can be seen: the list's own top and bottom rows cover them (its scroll-padding)
       const r = box.getBoundingClientRect(), pad = getComputedStyle(box);
       by = x < r.left || x > r.right ? 0
-        : y < r.top + (parseFloat(pad.scrollPaddingTop) || 0) + EDGE ? -STEP
-        : y > r.bottom - (parseFloat(pad.scrollPaddingBottom) || 0) - EDGE ? STEP : 0;
-      if (by && !frame) frame = requestAnimationFrame(roll);
+        : y < r.top + (parseFloat(pad.scrollPaddingTop) || 0) + EDGE ? -1
+        : y > r.bottom - (parseFloat(pad.scrollPaddingBottom) || 0) - EDGE ? 1 : 0;
+      if (by && !frame) {
+        last = rest = 0;
+        frame = requestAnimationFrame(roll);
+      }
     };
     const up = () => {
       stop.current();

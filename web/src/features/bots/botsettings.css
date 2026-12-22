@@ -21,10 +21,10 @@
 .bot-delete { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); margin-top: var(--s5); }
 .bot-delete span { flex: 1; min-width: 200px; color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); }
 /* the box stands in the delete line's place, not over the page */
-.bot-settings .bot-ask { position: static; margin-top: var(--s5); }
+.bot-settings .bot-ask { position: static; margin-top: var(--s5); box-shadow: none; }
 .bot-settings .bot-ask label { display: block; margin: var(--s3) 0 var(--s1); }
 .bot-settings .bot-ask b .bot-tag { font-weight: var(--w-regular); }
-.settings .bot-settings .bot-ask .field { background: var(--soft); } /* --sel is not seen on --surface */
+.settings .bot-settings .bot-ask :is(.field, .bot-tag) { background: var(--soft); } /* --sel is not seen on --surface */
 @media (pointer: coarse) {
   .settings .bot-settings .lvl button, .bot-settings .bot-ask .field { min-height: 44px; }
 }

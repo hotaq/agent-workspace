@@ -27,7 +27,7 @@ type Engine = "codex" | "claude";
 type Text = "name" | "role" | "instructions";
 const TEXT: Text[] = ["name", "role", "instructions"];
 type Values = { name: string; role: string; color: number; instructions: string; engine: string; model: string; effort: string; folder: string; mcp: string[] };
-const valuesOf = (b: Bot): Values => ({ name: b.name, role: b.role, color: b.color, instructions: b.instructions ?? "", engine: b.engine ?? "", model: b.model ?? "", effort: b.effort ?? "", folder: b.folder ?? "", mcp: b.mcp ?? [] });
+const valuesOf = (b: Bot): Values => ({ name: b.name, role: b.role, color: b.color, instructions: b.instructions ?? "", engine: b.engine || "codex", model: b.model ?? "", effort: b.effort ?? "", folder: b.folder ?? "", mcp: b.mcp ?? [] });
 const long = (f: Text, value: string) =>
   f === "name" ? chars(value.trim()) > NAME_MAX && C.error.name_long
     : f === "role" ? chars(value.trim()) > ROLE_MAX && C.error.role_long

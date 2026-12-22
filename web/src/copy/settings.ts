@@ -8,7 +8,7 @@ export const S = {
     title: "MCP servers",
     lead: "Claude can use these servers’ tools in folder chats. It asks you before every tool call.",
     empty: "No servers yet. Add one to let Claude use its tools, for example a notes server you run on this Mac.",
-    foot: "Changes reach new Claude chats. Open chats keep the servers they started with. Text-only chats use no servers.",
+    foot: "Turning off, removing or changing a server stops open chats from using it. New servers and changes reach new Claude chats. Text-only chats use no servers.",
     /** On: switched on, no chat uses it now. Running: a chat uses it now (Lead, 2026-12-19) */
     status: { on: "On", running: "Running", failed: "Failed", off: "Off" },
     /** Why a server failed: fixed words by kind, never the server's own text */

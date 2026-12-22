@@ -133,7 +133,7 @@ export function BotItem({ bot, current, tile = false, pinnable = true, pinsFull,
                       m.hide(e.detail === 0);
                       if (to !== move.in) move.onMove(to);
                     }}>
-                      <span className="mark">{to === move.in && <Glyph name="ok" />}</span><span className="txt">{f?.name ?? B.unassigned}</span>
+                      <span className="tick">{to === move.in && <Glyph name="ok" />}</span><span className="txt">{f?.name ?? B.unassigned}</span>
                     </button>
                   );
                 })}
@@ -141,7 +141,7 @@ export function BotItem({ bot, current, tile = false, pinnable = true, pinsFull,
                   m.hide();
                   move.onNew();
                 }}>
-                  <span className="mark"><Glyph name="plus" /></span><span className="txt">{B.newFolderMore}</span>
+                  <span className="tick"><Glyph name="plus" /></span><span className="txt">{B.newFolderMore}</span>
                 </button>
               </div>
             )}
@@ -277,7 +277,7 @@ export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, b
         </div>
       </>}
       {fail && <p className="bot-fail" role="alert">{fail}</p>}
-      {ghost && <div className="bot-ghost" aria-hidden="true" style={{ left: drag.x + 8, top: drag.y - 18 }}><BotAvatar role={ghost.role} colour={ghost.colour} size={24} /><b>{ghost.name}</b></div>}
+      {ghost && <div className="bot-ghost" aria-hidden="true" style={{ left: drag.x + 8, top: drag.y + 24 }}><BotAvatar role={ghost.role} colour={ghost.colour} size={24} /><b>{ghost.name}</b></div>}
     </div>
   );
 }

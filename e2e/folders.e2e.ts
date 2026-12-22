@@ -74,6 +74,8 @@ for (const width of [420, 700, 1200]) {
     await nav(page).locator('[data-bot="the"]').press("Shift+F10");
     await page.getByRole("menuitem", { name: "Move to folder" }).click();
     await fits(page, nav(page).locator(".bot-menu"), "move menu");
+    // the tick’s slot is bare: it once took the streaming caret’s white box, which hid the ✓ and +
+    await expect(page.getByRole("menuitemradio", { name: "Work" }).locator("span").first()).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     await page.getByRole("menuitemradio", { name: "Work" }).click();
     // the closed folder it goes into is opened first, and that is written too
     expect(await argsOf(page, "bot_folder")).toEqual({ edit: { do: "fold", folder: WORK, closed: false } });
@@ -82,6 +84,22 @@ for (const width of [420, 700, 1200]) {
     await settle(page, "bot_folder", true, [{ id: WORK, name: "Work", bots: ["rev", "the"] }, { id: STUDY, name: "Study", bots: ["fla"] }]);
     // the folder it went into opens, and focus goes with the row
     await expect(group(page, WORK).locator('[data-bot="the"]')).toBeFocused();
+  });
+}
+
+for (const width of [420, 700, 1200]) {
+  test(`${width} px: the dragged name stays under the pointer, clear of “Move to …”`, async ({ page }) => {
+    await open(page, width);
+    const from = (await nav(page).locator('[data-bot="rev"]').boundingBox())!;
+    const to = (await group(page, STUDY).locator(".bot-fold-btn").boundingBox())!;
+    await page.mouse.move(from.x + 40, from.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width - 60, to.y + 2, { steps: 8 }); // the header's top edge: the nearest the two get
+    const label = (await group(page, STUDY).locator(".bot-fold-btn .to").boundingBox())!;
+    const ghost = (await nav(page).locator(".bot-ghost").boundingBox())!;
+    expect(ghost.y).toBeGreaterThanOrEqual(label.y + label.height);
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
   });
 }
 

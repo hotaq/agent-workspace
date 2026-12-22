@@ -396,7 +396,7 @@ describe("sidebar folders (S33 PR 7)", () => {
   const pointer = async (el: Element | Window, type: string, over: object = {}) => {
     const { act } = await import("react");
     await act(async () => {
-      el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "mouse", button: 0, ...over }));
+      el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "mouse", button: 0, buttons: type === "pointermove" ? 1 : 0, ...over }));
     });
   };
 
@@ -561,5 +561,13 @@ describe("sidebar folders (S33 PR 7)", () => {
     await drag("old", head(w, ""));
     await pointer(head(w, ""), "pointerup");
     expect(sent(w).at(-1)).toEqual({ do: "move", bot: "old", folder: null });
+    // a release the page never heard: the next move with no button down ends the drag and moves nothing
+    await w.hub.resolve("bot_folder", undefined, folders(["idle", "new"], ["old"]));
+    const writes = sent(w).length;
+    await drag("old", head(w, ""));
+    await pointer(head(w, ""), "pointermove", { clientX: 41, buttons: 0 });
+    expect(w.$(".bot-ghost")).toBeNull();
+    await pointer(head(w, ""), "pointerup");
+    expect(sent(w)).toHaveLength(writes);
   });
 });

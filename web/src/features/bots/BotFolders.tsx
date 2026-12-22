@@ -158,6 +158,7 @@ export function useBotDrag(root: RefObject<HTMLElement | null>, onDrop: (bot: st
       if (moving && !cancelled) aim(document.elementFromPoint(x, y));
     };
     const move = (e: PointerEvent) => {
+      if (e.buttons === 0) return stop.current(); // the button came up where no pointerup reached the page
       if (cancelled || (!moving && Math.hypot(e.clientX - clientX, e.clientY - clientY) < SLOP)) return;
       moving = true;
       ({ clientX: x, clientY: y } = e);

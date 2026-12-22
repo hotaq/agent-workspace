@@ -51,7 +51,9 @@ section.pane:has(.slash-pick) .col.blank > * { visibility: hidden; }
 
 .you { margin: 0 0 var(--gap-you) auto; width: fit-content; max-width: var(--you-width); background: var(--you-bg); color: var(--you-ink); padding: calc(var(--s2) + var(--nudge-text)) var(--s3) calc(var(--s2) - var(--nudge-text)); line-height: var(--lh-1); border-radius: var(--r-write); white-space: pre-wrap; overflow-wrap: anywhere; }
 .codex { margin: 0 0 var(--gap-answer); }
-.codex .md > :not(.code, .table-wrap) { max-width: var(--column); } /* text keeps a line you can read; code, tables, diffs and cards take the pane's width, like the box */
+/* text keeps a line you can read; code, tables, diffs and cards take the pane's width, like the box, in a list or a quote too */
+.codex .md :is(p, h3, h4, hr, li:not(:has(.code, .table-wrap))) { max-width: var(--column); }
+.codex .md li:has(.code, .table-wrap) > span:only-of-type { display: block; max-width: var(--column); } /* an item's bare text; a task's checkbox stays on its line */
 .codex p { margin: 0 0 var(--gap-para); white-space: pre-wrap; overflow-wrap: anywhere; }
 .codex p:last-child { margin: 0; }
 
@@ -795,7 +797,7 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
 .settings .field { min-height: var(--control); }
 .settings .field.mono { font-family: var(--font-mono); font-size: var(--text-code); }
 .settings .field::placeholder { color: var(--ink-2); }
-.settings .srv-form .hint { max-width: none; margin: var(--s1) 0 0; }
+.settings .srv-form .hint { margin: var(--s1) 0 0; }
 .settings .scopes { margin: 0 0 var(--s2); }
 .settings .scope[aria-pressed="true"] { background: var(--sel); color: var(--ink); }
 .settings .kv { display: flex; align-items: center; gap: var(--s2); margin: 0 0 var(--s2); }

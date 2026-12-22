@@ -183,7 +183,7 @@
 .new-bot h2 { margin: 0; font: var(--title-weight) var(--title-size) / var(--title-leading) var(--font-display); font-stretch: var(--title-stretch); }
 .new-bot .fld { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 0 var(--s4); }
 .settings .new-bot .fld > :is(label, .lb) { margin: 0; padding-top: 6px; font-size: var(--text-ui); line-height: 20px; }
-.settings .new-bot .hint { max-width: none; margin: var(--s1) 0 0; }
+.settings .new-bot .hint { margin: var(--s1) 0 0; }
 .settings .new-bot .field { border-radius: var(--r-action); background: var(--sel); box-shadow: none; }
 .settings .new-bot .field:is(:focus, :focus-visible) { outline: none; box-shadow: inset 0 0 0 1px var(--field-focus); }
 .settings .new-bot .field[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--err); }

@@ -376,13 +376,27 @@ for (const width of [420, 700, 1200, 1600]) {
     const [strip] = await insets(page, ".queued");
     expect(strip.left).toBe(strip.right); // the strip sits on the box's middle
     const long = "Start with the short books and keep the long ones for the holidays. ".repeat(6);
-    await settle(page, "chat_send", true, { text: `${long}\n\n| Book | Pages |\n|---|---|\n| One | 90 |\n\n\`\`\`txt\n${long}\n\`\`\``, turn: 1 });
+    const code = `\`\`\`txt\n${long}\n\`\`\``;
+    const inItem = `1. ${long}\n   ${code.replaceAll("\n", "\n   ")}`;
+    const inQuote = `> ${code.replaceAll("\n", "\n> ")}`;
+    await settle(page, "chat_send", true, { text: `${long}\n\n| Book | Pages |\n|---|---|\n| One | 90 |\n\n${code}\n\n${inItem}\n\n${inQuote}\n\n- ${long}`, turn: 1 });
     await fillPane(page, ".codex .code", ".codex .table-wrap");
     expect((await insets(page, ".you"))[0].right).toBe(16); // your message ends where the box ends
     const { width: room } = (await pane.locator(".codex .code").first().boundingBox())!;
     expect((await pane.locator(".codex .md > p").first().boundingBox())!.width).toBeCloseTo(Math.min(680, room), 0);
+    // code in a list or a quote reaches the same right edge; the item's own text keeps 680 px
+    for (const part of [".codex li .code", ".codex blockquote .code"]) expect((await insets(page, part))[0].right, part).toBe(16);
+    for (const part of [".codex ol > li > span", ".codex ul > li"]) expect((await pane.locator(part).first().boundingBox())!.width, part).toBeLessThanOrEqual(680.5);
   });
 }
+
+test("1600 px: the New bot page (like Memory and Settings) stays a 680 px column in the middle", async ({ page }) => {
+  await open(page, 1600);
+  await page.getByRole("button", { name: "New bot" }).click();
+  const [col] = await insets(page, ".col");
+  expect(Math.abs(col.left - col.right)).toBeLessThanOrEqual(1);
+  expect((await page.locator(".pane.mem .col").first().boundingBox())!.width).toBeCloseTo(680, 0);
+});
 
 test("420 px: the drawer covers the whole window; closed it covers nothing", async ({ page }) => {
   await open(page, 420);

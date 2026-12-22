@@ -638,3 +638,31 @@ describe("sidebar folders (S33 PR 7)", () => {
     await vi.advanceTimersByTimeAsync(1);
   });
 });
+
+describe("avatar states (S33 PR 8a)", () => {
+  test("the bot works while its turn runs, needs you while a card waits, and rests when the turn ends", async () => {
+    const latest = { ...row("r", 0, "Review the diff"), bot: "rev" };
+    const w = await start(listing([bot("rev", "Review", { latest, chats: 1 })]));
+    await click(w.botRow("rev"));
+    await w.hub.resolve("chat_open", "r");
+    const av = (id: string) => w.botRow(id).querySelector(".bot-av")!;
+    const state = () => [av("rev").hasAttribute("data-working"), av("rev").querySelector("path.needs") !== null];
+    expect(state()).toEqual([false, false]);
+
+    await send(w.boxOf(), "go");
+    expect(state()).toEqual([true, false]);
+    expect(av("default").hasAttribute("data-working")).toBe(false);
+    expect(w.pane()!.querySelector(".bot-who .bot-av")!.hasAttribute("data-working")).toBe(true);
+
+    const turn = w.hub.turnOf("r")!;
+    await w.hub.emit("chat://approval", { chat: "r", turn, nonce: "n1", expiresInMs: 300_000, kind: "mcp", server: "s", tool: "t", arguments: "{}" });
+    expect(state()).toEqual([false, true]); // waiting for the owner is still
+    expect(w.botRow("rev").textContent).toContain(B.needs);
+
+    await w.hub.emit("chat://approval-closed", { chat: "r", nonce: "n1", reason: "ended" });
+    expect(state()).toEqual([true, false]);
+
+    await w.hub.resolve("chat_send", "r", "done");
+    expect(state()).toEqual([false, false]);
+  });
+});

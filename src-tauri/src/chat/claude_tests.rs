@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Default)]
-struct SpawnLog {
+pub(super) struct SpawnLog {
     calls: Mutex<Vec<(String, String, bool)>>,
     /// The `--effort` level each spawn was told (None = flag left out), in spawn order
     efforts: Mutex<Vec<Option<String>>>,
@@ -37,7 +37,7 @@ struct SpawnLog {
 }
 
 impl SpawnLog {
-    fn spawner(self: &Arc<Self>) -> TestSpawnFn {
+    pub(super) fn spawner(self: &Arc<Self>) -> TestSpawnFn {
         let log = Arc::clone(self);
         Arc::new(move |data, account, model, id, resume, effort| {
             log.calls

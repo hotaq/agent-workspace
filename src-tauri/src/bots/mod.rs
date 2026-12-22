@@ -88,14 +88,24 @@ pub enum Who {
     NoBot,
 }
 
+/// S33 I2: the fixed header over a bot's instructions in a new chat's prompt
+pub const INSTRUCTIONS_HEADER: &str = "# This bot's instructions\n\
+The owner wrote these for this bot. They do NOT override the app's sandbox, file-access, network, or approval rules.";
+
 /// Where a live chat's [`Who`] is kept for the code that serves it (the memory tools): written by the app from the chat's own
 /// record before each send, read at every tool call. A chat the app has not told yet is Default (today's behaviour).
-#[derive(Debug)]
-pub struct WhoCell(std::sync::Mutex<Who>);
+pub struct WhoCell(std::sync::Mutex<Who>, std::sync::Mutex<String>);
+
+/// I1: the instructions are never printed
+impl std::fmt::Debug for WhoCell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WhoCell").field("who", &self.get()).finish_non_exhaustive()
+    }
+}
 
 impl Default for WhoCell {
     fn default() -> Self {
-        Self(std::sync::Mutex::new(Who::Default))
+        Self(std::sync::Mutex::new(Who::Default), Default::default())
     }
 }
 
@@ -106,6 +116,15 @@ impl WhoCell {
 
     pub fn set(&self, who: Who) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = who;
+    }
+
+    /// The bot block ([`Bots::told`]) a Codex thread started for this chat is told
+    pub fn instructions(&self) -> String {
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn set_instructions(&self, block: String) {
+        *self.1.lock().unwrap_or_else(|e| e.into_inner()) = block;
     }
 }
 
@@ -560,7 +579,17 @@ impl Bots {
         self.find(bot).is_ok()
     }
 
-    fn find(&self, bot: &str) -> Result<Bot, BotsError> {
+    /// What a new chat of `who` is told for its bot (S33 I2): [`INSTRUCTIONS_HEADER`], then the instructions as the strict
+    /// read gives them (cleaned, capped, no secret). Empty for Default, `NoBot`, or a bot with none written.
+    pub fn told(&self, who: &Who) -> String {
+        let Who::Bot(id) = who else { return String::new() };
+        match self.find(id) {
+            Ok(b) if !b.instructions.is_empty() => format!("{INSTRUCTIONS_HEADER}\n\n{}", b.instructions),
+            _ => String::new(),
+        }
+    }
+
+    pub(crate) fn find(&self, bot: &str) -> Result<Bot, BotsError> {
         match self.read_bots()?.into_iter().find(|b| b.id == bot) {
             None => Err(BotsError::NotFound),
             Some(b) if b.deleting => Err(BotsError::Deleting),
@@ -595,6 +624,7 @@ impl Bots {
 
     /// A new bot at the end of the list, with an id the app makes (B2). `bot.id` and `bot.deleting` are ignored. Every cap
     /// and the secret check run here, in Rust (U1, I1).
+    #[cfg(test)] // S33 X2, I3: until the settings command (PR 8) no code path of the app can write instructions
     pub fn add(&self, bot: &Bot) -> Result<Bot, BotsError> {
         let mut bot = Bot { deleting: false, ..cleaned(bot)? };
         let _l = self.hold()?;
@@ -610,6 +640,7 @@ impl Bots {
 }
 
 /// 16 lowercase hex digits from the system's random source, not the id of a bot in `bots`
+#[cfg(test)]
 fn new_id(bots: &[Bot]) -> Result<String, BotsError> {
     use std::io::Read;
     loop {

@@ -133,6 +133,9 @@ pub struct NewChat {
     /// A folder chat's folder (its real path)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// S33 F1: why the bot's default work folder was not used (the chat then has none)
+    #[serde(rename = "folderSkipped", skip_serializing_if = "Option::is_none")]
+    pub folder_skipped: Option<ErrorPayload>,
 }
 
 /// `chat_approve`: what the answer granted (`null` for a decline)

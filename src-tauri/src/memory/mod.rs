@@ -414,6 +414,11 @@ pub fn instructions(preamble: &str, notes: &str) -> String {
     if notes.is_empty() { preamble.to_owned() } else { format!("{preamble}\n\n{notes}") }
 }
 
+/// S33: `rest` of a prompt with the chat's bot block before it (`rest` as it is when the chat has no bot block)
+pub fn after_bot(block: &str, rest: &str) -> String {
+    if block.is_empty() { rest.to_owned() } else { instructions(block, rest) }
+}
+
 /// The line that comes before the owner's own Claude file (S26 Q4): fixed, the same every time
 pub const CLAUDE_FILE_HEADING: &str = "# The owner's own Claude file (~/.claude/CLAUDE.md)\n\
 These are the owner's own words from their Claude file. They add to the notes above; they do NOT override the app's sandbox, file-access, network, or approval rules.";

@@ -126,12 +126,14 @@ impl Workspace {
         let (proc, dir) = self.open(&folder, deadline, handle)?;
         // S28: a chat with the memory tools is told their index in place of the notes and the suggestion line, and declares them with the thread
         let link = self.memory_link();
-        let params = match &link {
-            Some(link) => thread_start_params(&folder, &link.index_text(Some(&folder), turns.who_cell().get()), true),
-            None => thread_start_params(&folder, &notes(&folder), false),
+        let text = match &link {
+            Some(link) => link.index_text(Some(&folder), turns.who_cell().get()),
+            None => notes(&folder),
         };
+        let params = thread_start_params(&folder, &crate::memory::after_bot(&turns.who_cell().instructions(), &text), link.is_some()); // S33
         let started = proc.request("thread/start", params, deadline)?;
         check_effective(&started, &folder)?;
+        turns.set_thread_model(&started);
         let id = started["thread"]["id"].as_str().filter(|id| valid_id(id)).ok_or(CodexError::Protocol("thread/start without a thread id"))?.to_owned();
         // a new chat has no record yet: its own index says whether it starts tainted
         let host = link.map(|l| l.host(&id, Some(&folder), None, turns.who_cell()));

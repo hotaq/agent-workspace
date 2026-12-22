@@ -203,6 +203,8 @@ struct Entry {
     suggestions: Mutex<Open>,
     /// S14: the model and effort picked for this chat's next messages (in memory only; see [`models`])
     pick: Mutex<Option<Pick>>,
+    /// S33: a Codex bot's thinking level that has no model yet ([`Chats::bot_level`])
+    level: Mutex<Option<String>>,
     /// S32: the writes of both memory stores ([`Chats::memory_writes`]) when a new chat was told its notes; 0 for a chat opened from the list
     told: AtomicU64,
 }
@@ -230,6 +232,7 @@ impl Entry {
             suggestions: Mutex::default(),
             pick: Mutex::default(),
             told: AtomicU64::new(0),
+            level: Mutex::default(),
         })
     }
 
@@ -256,6 +259,7 @@ impl Entry {
             suggestions: Mutex::default(),
             pick: Mutex::default(),
             told: AtomicU64::new(0),
+            level: Mutex::default(),
         })
     }
 
@@ -442,13 +446,14 @@ impl Chats {
         let file = self.claude_home.as_deref().and_then(crate::memory::claude_file);
         // the suggestion line only where the chat has a store to save into (S26 PR 2)
         let line = if self.memory.is_some() { crate::memory::suggest::INSTRUCTION } else { "" };
+        let bot = self.bot_told(who); // S33 I2: before the memory index
         // S28: a chat with the memory tools gets the short index instead (the owner's section, then the lower-trust one), and no suggestion line
         let (text, tainted) = match self.memory_stores() {
             Some((owner, model)) => {
                 let index = crate::memory::tools::Tools { owner: &owner, model: &model, folder, engine: "claude", chat_id: "", who: who.clone() }.index();
-                (crate::memory::claude_text("", &index.text, file.as_ref()), index.tainted)
+                (crate::memory::claude_text("", &crate::memory::after_bot(&bot, &index.text), file.as_ref()), index.tainted)
             }
-            None => (crate::memory::claude_text(line, &self.notes_for(folder, who), file.as_ref()), false),
+            None => (crate::memory::claude_text(line, &crate::memory::after_bot(&bot, &self.notes_for(folder, who)), file.as_ref()), false),
         };
         ((!text.is_empty()).then_some(text), tainted)
     }
@@ -479,6 +484,17 @@ impl Chats {
         self.memory.as_ref().map(|m| m.section_for_bot(bot, folder)).unwrap_or_default()
     }
 
+    /// S33: the bot block `who`'s new chats are told ([`crate::bots::Bots::told`])
+    fn bot_told(&self, who: &crate::bots::Who) -> String {
+        self.bots.as_ref().map_or_else(String::new, |b| b.told(who))
+    }
+
+    /// S33: `turns` serves `who`, the chat's bot from its own record: its memory tools, and what a thread it starts is told
+    fn serve(&self, turns: &Turns, who: &crate::bots::Who) {
+        turns.who_cell().set(who.clone());
+        turns.who_cell().set_instructions(self.bot_told(who));
+    }
+
     /// S32: the writes so far of both stores (any change of a note: add, edit, delete, pin, Keep as mine, a model save)
     fn memory_writes(&self) -> u64 {
         [&self.memory, &self.model_memory].into_iter().flatten().map(|m| m.changes()).sum()
@@ -497,7 +513,7 @@ impl Chats {
             entry.told.store(writes, Ordering::SeqCst);
             // S33: the chat's bot, from its own record, for what it is told now and for its tools (a Codex chat starts its next thread with it)
             let who = self.bot_of(&key);
-            entry.turn.who_cell().set(who.clone());
+            self.serve(&entry.turn, &who);
             match &entry.claude {
                 Some(claude) => {
                     let (text, tainted) = self.claude_told(claude.folder(), &who);
@@ -690,9 +706,10 @@ impl Chats {
         let thread = entry.thread.lock().unwrap().clone();
         // the one lock a delete and an open of this chat take: its home thread (S18 L4)
         let key = self.chats.lock().unwrap().iter().find(|(_, e)| std::ptr::eq(Arc::as_ptr(e), entry)).map(|(k, _)| k.clone());
-        // S33 I3: a thread that stands in for an unsaved chat is told what that chat's own bot may see, never Default's
-        let who = key.as_deref().map_or(crate::bots::Who::Default, |k| self.bot_of(k));
-        entry.turn.who_cell().set(who.clone());
+        // S33 I3: a thread that stands in for an unsaved chat is told what that chat's own bot may see, never Default's (a chat no
+        // longer in the map gets nothing)
+        let who = key.as_deref().map_or(crate::bots::Who::NoBot, |k| self.bot_of(k));
+        self.serve(&entry.turn, &who);
         let lock = self.open_lock(&key.map_or_else(|| thread.clone(), |k| self.lock_thread(&k, &thread)));
         let _one = lock.lock().unwrap();
         if let Some(conv) = entry.live_since(since)? {

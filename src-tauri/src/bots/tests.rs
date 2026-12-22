@@ -154,6 +154,26 @@ fn b4_a_deleting_bot_is_no_bot_for_its_chats() {
     assert_eq!(t.bots().who("c"), Who::NoBot);
 }
 
+#[test]
+fn s33_i1_only_a_usable_bot_is_told_its_instructions_and_debug_never_prints_them() {
+    let t = Tmp::new();
+    let with = |id: &str| json!({ "id": id, "name": "N", "role": "R", "color": 2, "instructions": "say HERON", "mcp": [] });
+    let mut leaving = with(B);
+    leaving["deleting"] = json!(true);
+    t.put("bots.json", &bots_json(&[with(A), leaving]), 0o600);
+    let b = t.bots();
+    let told = b.told(&Who::Bot(A.into()));
+    assert_eq!(told, format!("{INSTRUCTIONS_HEADER}\n\nsay HERON"));
+    for who in [Who::Bot(B.into()), Who::Bot("00000000000000ff".into()), Who::NoBot, Who::Default] {
+        assert_eq!(b.told(&who), "", "{who:?}");
+    }
+    let cell = WhoCell::default();
+    cell.set_instructions(told);
+    assert!(!format!("{cell:?}").contains("HERON"));
+    t.put("bots.json", "{\"version\":99}", 0o600);
+    assert_eq!(b.told(&Who::Bot(A.into())), "", "a refused file");
+}
+
 // ---- G1: additive only
 
 #[test]

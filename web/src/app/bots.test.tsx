@@ -569,5 +569,34 @@ describe("sidebar folders (S33 PR 7)", () => {
     expect(w.$(".bot-ghost")).toBeNull();
     await pointer(head(w, ""), "pointerup");
     expect(sent(w)).toHaveLength(writes);
+    await vi.advanceTimersByTimeAsync(1); // the last drop's click eater leaves the window by a timer
+  });
+
+  test("drag: the list scrolls to its edge even past a frame that did not move, and the frames stop there", async () => {
+    const w = await start(list());
+    const nav = w.$("nav")!;
+    let top = 24, writes = 0;
+    Object.defineProperties(nav, {
+      scrollHeight: { value: 124 }, clientHeight: { value: 100 },
+      // the third write is lost: what CI's WebKit did one step short of the top
+      scrollTop: { get: () => top, set: (to: number) => { if (++writes !== 3) top = Math.max(0, Math.min(24, to)); } },
+    });
+    const still = async () => {
+      await vi.advanceTimersByTimeAsync(200);
+      const done = writes;
+      await vi.advanceTimersByTimeAsync(200);
+      expect(writes).toBe(done);
+    };
+    await pointer(w.botRow("old"), "pointerdown", { clientX: 0, clientY: 100 });
+    await pointer(nav, "pointermove", { clientX: 0, clientY: 10 }); // jsdom's list box is all zeros: under 32 is "up"
+    await still();
+    expect(top).toBe(0);
+    writes = 0;
+    await pointer(nav, "pointermove", { clientX: 0, clientY: 100 }); // and the other way, to the bottom
+    await still();
+    expect(top).toBe(24);
+    await key(w.botRow("old"), { key: "Escape" });
+    await pointer(w.botRow("old"), "pointerup");
+    await vi.advanceTimersByTimeAsync(1);
   });
 });

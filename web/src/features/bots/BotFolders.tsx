@@ -149,9 +149,10 @@ export function useBotDrag(root: RefObject<HTMLElement | null>, onDrop: (bot: st
     const roll = () => {
       frame = 0;
       if (!box || !by) return;
-      const before = box.scrollTop;
       box.scrollTop += by;
-      if (box.scrollTop !== before) frame = requestAnimationFrame(roll); // else the end is reached
+      // only the edge itself ends it, never one frame that did not move (the list then stood 8 px short, pointer still).
+      // 1 px of slack at the bottom: scrollTop can be a fraction where the two heights are whole numbers
+      if (by < 0 ? box.scrollTop > 0 : box.scrollTop < box.scrollHeight - box.clientHeight - 1) frame = requestAnimationFrame(roll);
     };
     // what is under a still pointer changes as the list scrolls
     const scrolled = () => {

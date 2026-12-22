@@ -129,6 +129,7 @@ export const T = {
     other: { title: "Something went wrong talking to Codex", body: "Try restarting Codex. Everything on screen is kept." },
     openTitle: "Couldn’t open this chat",
     openAgain: "The chat is still on this Mac. Click Try again.",
+    stillAnswering: "This chat is still answering. Try again when the reply ends.",
     missing: "This chat’s file is no longer on this Mac.",
     notOurs: "This chat wasn’t made by this app.",
     unsafe: "Codex refused this app’s safe settings for this chat.",

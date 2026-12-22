@@ -460,6 +460,28 @@ fn release_tells_codex_and_the_chat_opens_again_later() {
     assert_eq!(t.call("chat_send", json!({ "chat": a, "text": "still here" })).unwrap()["turn"], 2);
 }
 
+/// The page's process died and a new page loaded: it holds no turns, so `loaded: true` would show an empty chat
+#[test]
+fn after_a_page_load_a_codex_chat_opens_with_its_saved_turns_and_a_running_turn_goes_on() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let chats = t.app.state::<Arc<Chats>>();
+    let a = t.new_chat();
+    assert!(t.call("chat_send", json!({ "chat": a, "text": "keep me" })).is_ok());
+    chats.page_loaded();
+    let opened = t.call("chat_open", json!({ "chat": a })).unwrap();
+    assert_eq!((&opened["loaded"], opened["turns"].as_array().unwrap().len()), (&json!(false), 1));
+
+    let slow = t.send_in_background(&a, "late please"); // ends by itself after 2 s
+    wait_for(&t.events, |e| e.iter().any(|(n, p)| *n == PIECE && p["chat"] == a.as_str() && p["turn"] == 2));
+    chats.page_loaded();
+    assert_eq!(t.call("chat_open", json!({ "chat": a })).unwrap_err()["kind"], "still_answering");
+    assert!(slow.join().unwrap().is_ok(), "the running turn is not stopped");
+    let opened = t.call("chat_open", json!({ "chat": a })).unwrap();
+    assert_eq!(opened["loaded"], false);
+    assert_eq!(opened["turns"].as_array().unwrap().len(), 2, "each turn once");
+}
+
 #[test]
 fn close_while_starting_stops_the_process() {
     // the S4 fake: its config has one MCP server, so a start runs Codex twice

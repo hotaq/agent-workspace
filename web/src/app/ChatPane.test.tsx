@@ -3162,3 +3162,8 @@ describe("S19 the / command menu (owner decision 2026-12-13, direction A)", () =
     expect(tauri.calls.at(-1)).toEqual(["chat_send", { text: "/usr/bin/env ls" }]);
   });
 });
+
+// the page loaded again while a saved chat was answering: Rust refuses the open until the reply ends
+test("still_answering on open: says why and offers Try again", () => {
+  expect(errorCopy("still_answering", true)).toEqual({ title: T.error.openTitle, body: T.error.stillAnswering, action: "start", label: T.error.retry });
+});

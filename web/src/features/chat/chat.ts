@@ -98,12 +98,14 @@ const COPY: Record<string, ErrorCopy> = {
 const OTHER: ErrorCopy = { ...E.other, action: "start", label: E.restart };
 
 export const OPEN_AGAIN = E.openAgain;
-/** S8: opening a saved chat failed for one of these. No button: trying again gives the same answer (UX/UI, #53) */
+/** S8: opening a saved chat failed for one of these. No button where trying again gives the same answer (UX/UI, #53) */
 const OPEN: Record<string, ErrorCopy> = {
   missing: { title: E.openTitle, body: E.missing, action: "none" },
   not_ours: { title: E.openTitle, body: E.notOurs, action: "none" },
   bad_id: { title: E.openTitle, body: E.notOurs, action: "none" },
   unsafe: { title: E.openTitle, body: E.unsafe, action: "none" },
+  // the page loaded again while this chat was answering: it opens, with all its turns, once the reply has ended
+  still_answering: { title: E.openTitle, body: E.stillAnswering, action: "start", label: E.retry },
 };
 
 /**

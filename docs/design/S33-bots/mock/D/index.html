@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>S33 Bots: direction D (mock)</title>
+<link rel="stylesheet" href="../../../../../web/src/styles/tokens.css"><link rel="stylesheet" href="../../../../../web/src/styles/app.css"><link rel="stylesheet" href="../bots.css"><link rel="stylesheet" href="d.css">
+</head><body>
+<div id="root"></div>
+<script>
+// Mock, sample data only. ?v=main|open|empty|create|settings
+// D: the sidebar lists bots, not chats. A bot opens its newest chat; the header's Chats menu lists its other chats and New chat.
+const V = new URLSearchParams(location.search).get("v") || "main";
+const narrow = innerWidth <= 560;
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+const I = {
+  search: '<svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="8" cy="8" r="4.8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M11.6 11.6L15 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  plus: '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 3.5v11M3.5 9h11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  mem: '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 2.5h8v13l-4-3-4 3z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>',
+  notes: '<svg viewBox="0 0 18 18" aria-hidden="true"><rect x="3.5" y="2.5" width="11" height="13" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6.5 6.5h5M6.5 9.5h5M6.5 12.5h3" stroke="currentColor" stroke-width="1.4"/></svg>',
+  cog: '<svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="2.3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9 2.5v2M9 13.5v2M2.5 9h2M13.5 9h2M4.4 4.4l1.4 1.4M12.2 12.2l1.4 1.4M4.4 13.6l1.4-1.4M12.2 5.8l1.4-1.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+  sliders: '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3 5.5h7M13 5.5h2M3 12.5h2M8 12.5h7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="11.5" cy="5.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="6.5" cy="12.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>',
+  back: '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M11 4l-5 5 5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  x: '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  chev: '<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  ch: '<svg class="ch" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  fd: '<svg class="fd" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 4.25v8.5h12.5v-7H7.6L6.1 4.25z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>',
+  check: '<svg class="ck" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 7.2l2.6 2.6L11 4.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  up: '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 11.5v-9M3 6l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  folder: '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 4.25v8.5h12.5v-7H7.6L6.1 4.25z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>',
+  server: '<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="4.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="2" y="9" width="12" height="4.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="4.6" cy="4.75" r=".8" fill="currentColor"/><circle cx="4.6" cy="11.25" r=".8" fill="currentColor"/></svg>',
+};
+
+// Our own avatars: one flat shape, one of 8 colours, two white eyes. The rounded joins come from a stroke in the same colour.
+const SHAPES = {
+  circle: '<circle cx="20" cy="20" r="16"/>',
+  squircle: '<rect x="5" y="5" width="30" height="30" rx="9"/>',
+  pentagon: '<path d="M20 6L34 16.5 28.5 33h-17L6 16.5z"/>',
+  hexagon: '<path d="M20 5l13 7.5v15L20 35 7 27.5v-15z"/>',
+  dome: '<path d="M20 6c9 0 14 11 14 22v5H6v-5C6 17 11 6 20 6z"/>',
+  pill: '<rect x="4" y="9" width="32" height="23" rx="11.5"/>',
+};
+const av = (b, n = 0) => `<span class="d-av" aria-hidden="true"><svg viewBox="0 0 40 40"><g fill="var(--bc-${b.c})" stroke="var(--bc-${b.c})" stroke-width="4" stroke-linejoin="round">${SHAPES[b.sh]}</g><ellipse cx="15.5" cy="21" rx="2.6" ry="3.6" fill="#fff"/><ellipse cx="24.5" cy="21" rx="2.6" ry="3.6" fill="#fff"/></svg>${n ? `<span class="n">${n}</span>` : ""}</span>`;
+
+// ---- sample bots (sample data) ----
+const DEF = { name: "Default", role: "General", c: 8, sh: "squircle", prev: "Ran the tests: 41 passed, 0 failed.", time: "Yesterday" };
+const RES = { name: "Research", role: "Researcher", c: 2, sh: "circle", pin: 1 };
+const REV = { name: "Code review", role: "Code reviewer", c: 3, sh: "hexagon", pin: 1, engine: "Codex", model: "GPT-6.1-Sol", lvl: "Medium",
+  chats: [["Review PR 41", "9:52"], ["Why the build is slow", "Yesterday"], ["Lint rules for the web folder", "Dec 16"], ["First look at the repo", "Dec 9"]] };
+const WRI = { name: "Writing", role: "Editor", c: 7, sh: "dome", pin: 1 };
+const THE = { name: "Thesis helper", role: "Reader", c: 6, sh: "pill", prev: "Chapter 2 cites two papers that disagree on the sample size.", time: "9:40", n: 2 };
+const FLA = { name: "Flashcards", role: "Tutor", c: 5, sh: "pentagon", prev: "12 cards are due today in Biology.", time: "8:05" };
+const BUG = { name: "Bug triage", role: "Triage", c: 4, sh: "pentagon", prev: "Three new reports; one looks like the login redirect.", time: "8:15", n: 1 };
+const DAT = { name: "Data check", role: "Analyst", c: 1, sh: "circle", prev: "The March numbers match the export now.", time: "Dec 18" };
+const TRI = { name: "Trip planner", role: "Planner", c: 1, sh: "squircle", prev: "Two train times fit the meeting on the 9th.", time: "Dec 17" };
+const EMPTY = V === "empty";
+
+const row = (b, cur, ring) => `<li><button class="d-row${b.n ? " unread" : ""}${ring ? " d-ring" : ""}"${cur ? ' aria-current="true"' : ""}>${av(b, b.n)}<span class="t"><span class="l1"><b>${esc(b.name)}</b><span class="d-tag">${esc(b.role)}</span><time>${b.time}</time></span><span class="l2">${esc(b.prev)}</span></span></button></li>`;
+const fold = (name, bots, open, opts = {}) => `<section class="d-group"><button class="d-fold" aria-expanded="${open}">${I.ch}${name === "Unassigned" ? "" : I.fd}<span>${name}</span><span class="c">${bots.length}</span></button>${open ? `<ul>${bots.map((b) => row(b, false, opts.ring === b)).join("")}</ul>` : ""}</section>`;
+const pin = (b, cur) => `<button class="d-pin"${cur ? ' aria-current="true"' : ""}>${av(b)}<b>${esc(b.name)}</b><span class="d-tag">${esc(b.role)}</span></button>`;
+const bottom = `<div class="chats-bottom" style="justify-content:flex-end"><button class="icon" aria-label="Memory" title="Memory">${I.mem}</button><button class="icon" aria-label="Notes" title="Notes">${I.notes}</button><button class="icon" aria-label="Settings" title="Settings">${I.cog}</button></div>`;
+
+function list(cur) {
+  const top = `<div class="chats-top"><div class="d-search" role="search">${I.search}<span>Search bots and chats</span></div><button class="icon" aria-label="New bot" title="New bot"${V === "create" ? ' style="background:var(--sel);color:var(--ink)"' : ""}>${I.plus}</button></div>`;
+  if (EMPTY) {
+    return `<nav class="chats d-list" aria-label="Bots">${top}<ul style="margin-top:var(--s3)">${row(DEF, true)}</ul><div class="d-hint"><b>Make a bot for each kind of work</b>Use + above. A bot keeps its own instructions, model, memory, notes and tools. Your chats so far stay with Default.</div>${bottom}</nav>`;
+  }
+  const tabs = `<div class="d-tabs" role="tablist"><button role="tab" aria-selected="true">All</button><button role="tab" aria-selected="false">Unread <span class="c">2</span></button></div>`;
+  const pins = `<div class="d-pins">${[RES, REV, WRI].map((b) => pin(b, b === cur)).join("")}</div>`;
+  return `<nav class="chats d-list" aria-label="Bots">${top}${tabs}${pins}${fold("Work", [BUG, DAT], true, { ring: V === "main" && !narrow ? BUG : null })}${fold("Study", [THE, FLA], true)}${fold("Home", [{}, {}], false)}${fold("Unassigned", [DEF, TRI], true)}${bottom}</nav>`;
+}
+
+// ---- panes ----
+function chatsMenu() {
+  const it = REV.chats.map(([t, time], i) => `<button class="it${i === 1 ? " is-hover" : ""}" role="menuitemradio" aria-checked="${i === 0}">${i === 0 ? I.check : '<span class="sp"></span>'}<span class="tt">${esc(t)}</span><time>${time}</time></button>`).join("");
+  const pos = narrow ? "top:44px" : "top:44px;left:var(--s4)";
+  return `<div class="d-menu" role="menu" style="${pos}"><p class="lb">Code review chats</p>${it}<hr><button class="it">${I.plus}<span class="tt">New chat</span><span class="keys">⌘N</span></button></div>`;
+}
+function chatPane(open) {
+  const b = REV;
+  const head = `<header style="gap:var(--s2)">${narrow ? `<button class="icon" aria-label="Back to bots">${I.back}</button>` : ""}<span class="d-who">${av(b)}<b>${esc(b.name)}</b>${narrow ? "" : `<span class="d-tag">${esc(b.role)}</span>`}</span><button class="d-chats" aria-haspopup="menu" aria-expanded="${open}">${narrow ? "Chats" : `<span class="nm">Review PR 41 <i>· 4 chats</i></span>`}${I.chev}</button><button class="icon" aria-label="Code review settings" title="Bot settings" style="margin-left:auto">${I.sliders}</button></header>`;
+  const msgs = `<div class="b-msg-u">Review PR 41: the new sort for the chat list. Anything that breaks pinned rows?</div>
+  <div class="b-msg-a"><div class="b-who">${av(b)}<b>${esc(b.name)}</b><span>· GPT-6.1-Sol</span></div><p>Sample answer: one problem. The sort runs before the pinned rows are split out, so a pinned chat can drop below today's chats.</p><p>Fix: split pinned first, then sort each part. A test for that case is missing too.</p></div>`;
+  return `<section class="pane" style="position:relative">${head}<div class="b-chat"><div class="col">${msgs}</div></div><div class="b-compose"><div class="col"><div class="meta"><b>${esc(b.name)}</b><span>· Codex · GPT-6.1-Sol · Medium</span><span style="margin-left:auto">demo-app</span></div><div class="b-input"><span>Ask Code review</span><span class="send">${I.up}</span></div></div></div>${open ? chatsMenu() : ""}</section>`;
+}
+function emptyPane() {
+  return `<section class="pane"><header style="gap:var(--s2)"><span class="d-who">${av(DEF)}<b>Default</b><span class="d-tag">General</span></span><button class="d-chats" aria-haspopup="menu" aria-expanded="false"><span class="nm">New chat <i>· 3 chats</i></span>${I.chev}</button><button class="icon" aria-label="Default settings" title="Bot settings" style="margin-left:auto">${I.sliders}</button></header><div class="b-chat" style="display:flex"><div class="b-intro">${av(DEF).replace('class="d-av"', 'class="d-av" style="--s:56px"')}<h2>Ask Default anything</h2><p>Default is the bot your chats so far belong to. It works like Thoth did before bots: Codex, GPT-6.1-Sol, no instructions.</p></div></div><div class="b-compose"><div class="col"><div class="meta"><b>Default</b><span>· Codex · GPT-6.1-Sol</span></div><div class="b-input"><span>Ask Default</span><span class="send">${I.up}</span></div></div></div></section>`;
+}
+const sw = (on, label) => `<button class="sw" role="switch" aria-checked="${on}" aria-label="${label}"></button>`;
+const lvl = (opts, cur, label) => `<span class="lvl" role="group" aria-label="${label}">${opts.map((o) => `<button aria-pressed="${o === cur}">${o}</button>`).join("")}</span>`;
+function look(b) {
+  const sws = [1, 2, 3, 4, 5, 6, 7, 8].map((c) => `<button role="radio" aria-checked="${c === b.c}" aria-label="Colour ${c}"><i style="background:var(--bc-${c})"></i></button>`).join("");
+  const shs = Object.keys(SHAPES).map((s) => `<button role="radio" aria-checked="${s === b.sh}" aria-label="${s}">${av({ c: b.c, sh: s })}</button>`).join("");
+  return `<div class="b-row"><span class="k">Look</span><span class="v"><span class="d-preview">${av(b)}<span style="display:flex;flex-direction:column;gap:var(--s2)"><span class="d-swatches" role="radiogroup" aria-label="Colour">${sws}</span><span class="d-shapes" role="radiogroup" aria-label="Shape">${shs}</span></span></span></span></div>`;
+}
+const field = (k, v, extra = "") => `<div class="b-row"><span class="k">${k}</span><span class="v"><span class="b-field"${extra}>${v}</span></span></div>`;
+const folderSel = (v) => `<div class="b-row"><span class="k">Folder</span><span class="v"><button class="b-field sel" style="max-width:280px">${v}${I.chev}</button></span></div>`;
+function settingsBody(b) {
+  return `<h2>${av(b).replace('class="d-av"', 'class="d-av" style="--s:36px"')}${esc(b.name)}</h2><p class="lead">Changes save as you go and reach new ${esc(b.name)} chats. Open chats keep what they started with.</p>
+  <div class="b-sec"><h3>Identity</h3>${look(b)}${field("Name", esc(b.name))}${field("Role tag", esc(b.role))}
+    <div class="b-row" style="align-items:flex-start"><span class="k" style="padding-top:6px">Instructions</span><span class="v" style="display:block"><span class="b-field area" style="display:block">Read the diff first, then the tests. List real problems only, worst first, each with the file and line. Say plainly when it looks fine.</span><div class="b-count">139 / 2,000</div></span></div></div>
+  <div class="b-sec"><h3>In the list</h3>${folderSel("Work")}<div class="b-line" style="border:0"><span class="t">Pin to the top<small>Up to 3 pinned bots, shown large above the folders</small></span><span class="settings">${sw(true, "Pin to the top")}</span></div></div>
+  <div class="b-sec"><h3>Engine</h3><p class="why">What a new ${esc(b.name)} chat starts with. You can still change it in a chat.</p>
+    <div class="b-row"><span class="k">Engine</span><span class="v">${lvl(["Codex", "Claude"], b.engine, "Engine")}</span></div>
+    <div class="b-row"><span class="k">Model</span><span class="v"><button class="b-field sel" style="max-width:280px">${esc(b.model)}${I.chev}</button></span></div>
+    <div class="b-row"><span class="k">Thinking</span><span class="v">${lvl(["Low", "Medium", "High"], b.lvl, "Thinking")}</span></div></div>
+  <div class="b-sec"><h3>Memory</h3><p class="why">Only ${esc(b.name)} reads and saves these. Memory for All chats stays shared by every bot.</p>
+    <div class="b-line"><span class="t">7 memories · 1 pinned<small>Last saved today in "Review PR 41"</small></span><button class="act quiet">Open memory</button></div></div>
+  <div class="b-sec"><h3>Notes and folder</h3><p class="why">The same choice as Who sees it in Notes, for this bot.</p>
+    <div class="b-line"><span class="t">Notes<small>1 note</small></span>${lvl(["Always", "When relevant", "Never"], "Never", "Notes")}</div>
+    <div class="b-line"><span class="t">Project docs<small>6 notes</small></span>${lvl(["Always", "When relevant", "Never"], "Always", "Project docs")}</div>
+    <div class="b-line">${I.folder}<span class="t">Work folder<small>~/Projects/demo-app</small></span><button class="act quiet">Change</button></div></div>
+  <div class="settings b-sec" style="max-width:none"><h3>MCP servers</h3><p class="why">${b.engine === "Claude" ? "Servers this bot may use in folder chats. It still asks before every tool call." : "Codex bots can't use servers yet. These apply if you switch it to Claude."}</p>
+    <div class="b-line">${I.server}<span class="t">notes-server<small>3 tools</small></span>${sw(true, "Use notes-server")}</div>
+    <div class="b-line">${I.server}<span class="t">browser<small>5 tools</small></span>${sw(false, "Use browser")}</div></div>
+  <div class="b-sec" style="display:flex;align-items:center;gap:var(--s3);flex-wrap:wrap"><span style="flex:1;min-width:200px;color:var(--ink-2);font:var(--text-small)/var(--lh-small) var(--font-ui)">Delete asks first. Its chats move to Default; its own memory is deleted.</span><button class="act danger">Delete ${esc(b.name)}</button></div>`;
+}
+function createBody() {
+  const b = { name: "Trip planner", role: "Planner", c: 1, sh: "squircle" };
+  return `<h2>New bot</h2><p class="lead">Name it and pick how it starts. Memory starts empty; notes, folder and servers stay off until you choose them in its settings.</p>
+  <div class="b-sec">${look(b)}${field("Name", "Trip planner", ' style="box-shadow:inset 0 0 0 1px var(--ink-2)"')}${field("Role tag", '<span style="color:var(--ink-2)">Optional, a few words: Planner</span>')}
+    <div class="b-row" style="align-items:flex-start"><span class="k" style="padding-top:6px">Instructions</span><span class="v" style="display:block"><span class="b-field area" style="display:block;color:var(--ink-2)">Optional. How it should answer, what it should always know.</span></span></div>
+    ${folderSel('<span style="color:var(--ink-2)">Unassigned</span>')}
+    <div class="b-row"><span class="k">Engine</span><span class="v">${lvl(["Codex", "Claude"], "Claude", "Engine")}</span></div>
+    <div class="b-row"><span class="k">Model</span><span class="v"><button class="b-field sel" style="max-width:280px">Claude Haiku 5.5${I.chev}</button></span></div>
+    <div class="b-row"><span class="k">Thinking</span><span class="v">${lvl(["Low", "Medium", "High"], "Low", "Thinking")}</span></div></div>
+  <div class="b-foot"><button class="act quiet">Cancel</button><button class="act">Create bot</button></div>`;
+}
+const pagePane = (title, body) => `<section class="pane"><header>${narrow ? `<button class="icon" aria-label="Back to bots">${I.back}</button>` : ""}<span class="chat-name" style="margin-left:0">${title}</span>${narrow ? "" : `<button class="icon" aria-label="Close" style="margin-left:auto">${I.x}</button>`}</header><div class="b-page"><div class="col">${body}</div></div></section>`;
+
+// ---- assemble: 1200 = list + pane; 420 = one screen at a time (the list is the home screen) ----
+const pane = V === "main" ? chatPane(false) : V === "open" ? chatPane(true) : V === "empty" ? emptyPane() : V === "create" ? pagePane("New bot", createBody()) : pagePane("Code review · Settings", settingsBody(REV));
+const cur = V === "empty" ? DEF : REV;
+let html;
+if (narrow) html = V === "main" || V === "empty" ? list(cur) : pane;
+else html = list(cur) + pane;
+document.getElementById("root").innerHTML = `<div class="shell" style="flex:1;min-height:0">${html}</div>`;
+document.title = `S33 bots D ${V} (mock)`;
+</script>
+</body></html>

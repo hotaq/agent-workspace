@@ -190,3 +190,44 @@ test("248 px: a search row cuts the bot's name before the chat's title", async (
   expect(title).toBeGreaterThan(owner);
   expect(owner).toBeLessThanOrEqual(112);
 });
+
+// TEMPORARY probe (never merged): what moves the list in CI's WebKit after the drag's auto-scroll.
+for (const n of [1, 2, 3, 4]) {
+  test(`PROBE ${n}: drag to the top edge, many times`, async ({ page }) => {
+    test.setTimeout(200_000);
+    const many = Array.from({ length: 20 }, (_, i) => bot(`b${i}`, `Bot ${i}`, "General", i % 8, chat(`b${i}`, `c${i}`, "Notes", 100 + i)));
+    await open(page, 1200, undefined, { bots: [BOTS[0], ...many], folders: [{ id: WORK, name: "Work", bots: [] }] });
+    const list = nav(page);
+    await list.evaluate((el) => {
+      const w = window as unknown as { __log: string[] };
+      w.__log = [];
+      const d = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!;
+      const top = () => d.get!.call(el) as number;
+      const log = (s: string) => w.__log.push(`${Math.round(performance.now())} ${s}`);
+      Object.defineProperty(el, "scrollTop", { configurable: true, get: top, set(v: number) { const a = top(); d.set!.call(el, v); log(`write ${a}->${v} reads ${top()} h${el.scrollHeight}/${el.clientHeight}`); } });
+      el.addEventListener("scroll", () => log(`scroll event ${top()}`));
+      let last = -1;
+      const tick = () => { if (top() !== last) log(`frame sees ${(last = top())}`); requestAnimationFrame(tick); };
+      tick();
+    });
+    const box = (await list.boundingBox())!;
+    let bad = 0;
+    for (let i = 0; i < 15; i++) {
+      await list.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+      await page.waitForTimeout(100);
+      const from = (await list.locator('[data-bot="b19"]').boundingBox())!;
+      await page.mouse.move(from.x + 40, from.y + 20);
+      await page.mouse.down();
+      await list.evaluate(() => { (window as unknown as { __log: string[] }).__log.length = 0; });
+      await page.mouse.move(box.x + 60, box.y + 60, { steps: 8 });
+      await page.waitForTimeout(1500);
+      const at = await list.evaluate((el) => el.scrollTop);
+      if (at !== 0 && ++bad <= 3) console.log(`PROBE ${n}.${i} stuck at ${at}\n` + (await page.evaluate(() => (window as unknown as { __log: string[] }).__log.slice(-30).join("\n"))));
+      await page.keyboard.press("Escape");
+      await page.mouse.up();
+      await page.waitForTimeout(50);
+    }
+    console.log(`PROBE ${n}: stuck ${bad}/15`);
+    expect(bad).toBe(0);
+  });
+}

@@ -1110,6 +1110,8 @@ impl FakeFolderProcess {
             kids.len() == sandboxed + helpers
                 && kids.iter().all(|&k| unsafe { libc::getpgid(k) } == k)
                 && kids.iter().filter(|&&k| sandboxed_group(k)).count() == sandboxed
+                // and the first command's shell has started its background member, which can come later than the sandbox
+                && (sandboxed == 0 || kids.iter().any(|&k| sandboxed_group(k) && group_members(k).len() >= 2))
         };
         let until = Instant::now() + Duration::from_secs(10);
         while !ready() && Instant::now() < until {

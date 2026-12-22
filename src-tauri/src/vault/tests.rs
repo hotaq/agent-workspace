@@ -1020,6 +1020,64 @@ fn a_listed_note_moved_since_the_last_read_is_looked_for_before_it_is_called_del
 }
 
 #[test]
+fn what_the_owner_fixed_on_disk_works_at_the_next_try() {
+    // nothing here calls `reindex` or `refresh` after the fix: trying again is enough
+    let mut still_failing = vec![];
+    let start = || {
+        let d = Data::new();
+        let v = d.vault();
+        put(&d.notes().join("work"), ID_A, &doc("Plan", "", "x"));
+        v.reindex().unwrap();
+        let rev = v.owner_get(ID_A).unwrap().summary.rev;
+        (d, v, rev)
+    };
+    let deep = "1/2/3/4/5/6/7/8/9";
+
+    let (d, v, rev) = start();
+    fs::create_dir_all(d.notes().join(deep)).unwrap();
+    v.reindex().unwrap();
+    assert_eq!(v.update(ID_A, &rev, "Plan", &[], "y").map(|_| ()), Err(VaultError::Truncated));
+    assert_eq!(v.create("", "New", &[], "").map(|_| ()), Err(VaultError::Truncated));
+    fs::remove_dir_all(d.notes().join("1")).unwrap();
+    if v.create("", "New", &[], "").is_err() {
+        still_failing.push("a new note after a too deep folder");
+    }
+
+    let (d, v, rev) = start();
+    fs::create_dir_all(d.notes().join(deep)).unwrap();
+    let (at, away) = (d.notes().join("work").join(format!("{ID_A}.md")), d.notes().join(deep).join(format!("{ID_A}.md")));
+    fs::rename(&at, &away).unwrap();
+    assert_eq!(v.update(ID_A, &rev, "Plan", &[], "y").map(|_| ()), Err(VaultError::Truncated));
+    fs::rename(&away, &at).unwrap();
+    fs::remove_dir_all(d.notes().join("1")).unwrap();
+    if v.update(ID_A, &rev, "Plan", &[], "y").is_err() {
+        still_failing.push("a note moved back from a too deep folder");
+    }
+
+    let (d, v, rev) = start();
+    let copy = put(&d.notes().join("copy"), ID_A, &doc("Copy", "", ""));
+    v.reindex().unwrap();
+    assert_eq!(v.update(ID_A, &rev, "Plan", &[], "y").map(|_| ()), Err(VaultError::Unreadable));
+    fs::remove_file(copy).unwrap();
+    if v.update(ID_A, &rev, "Plan", &[], "y").is_err() {
+        still_failing.push("an id on two files");
+    }
+
+    let (d, v, _) = start();
+    let folder = d.notes().join("work");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+    v.reindex().unwrap();
+    let said = v.owner_get(ID_A).map(|_| ());
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap(); // before any assert, so the folder can be removed
+    assert_eq!(said, Err(VaultError::Unsafe));
+    if v.owner_get(ID_A).is_err() {
+        still_failing.push("a folder that can be opened again");
+    }
+
+    assert!(still_failing.is_empty(), "still failing after the fix on disk: {still_failing:?}");
+}
+
+#[test]
 fn a_note_that_was_really_deleted_does_not_block_a_bot() {
     let d = Data::new();
     let v = d.vault();

@@ -711,7 +711,7 @@ pre.diff .d-at { color: var(--ink-2); }
 .edw { position: relative; }
 textarea.ed { display: block; width: 100%; min-height: 280px; margin: var(--s3) 0 0; padding: var(--s3); border: 0; border-radius: var(--r-m); background: var(--bg); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rule); font: var(--w-regular) var(--text-code) / 1.6 var(--font-mono); resize: vertical; outline: none; }
 textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
-:is(textarea.ed, .ed-title)[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--err); }
+:is(textarea.ed, .ed-title, .ed-folder)[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--err); }
 .nv .field-err { margin: var(--s2) 0 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--err); }
 .bar2 { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-top: var(--s3); }
 .bar2 .count { margin-right: auto; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }

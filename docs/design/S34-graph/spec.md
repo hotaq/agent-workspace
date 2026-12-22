@@ -11,6 +11,7 @@ The engine name below is "Codex"; the page uses whichever engine runs the job.
 - Every change is one click on a card and gets an Undo line.
 - Each suggestion is one card: at most one primary button, other buttons quiet, × to dismiss.
 - Link types differ by line pattern and by word. Red is used only for Conflict.
+- Points the mock does not show are marked (proposed); the Lead or owner can change them.
 
 ## 2. Entry and page
 
@@ -63,9 +64,9 @@ Under the cards one line: "5 related links need no action. They are on the map."
   ("Replaces both with one memory for Code review. It stays pinned. You can undo it."), Merge and
   Cancel. Nothing is saved until Merge.
 - After a change the card goes and an undo line takes its place at the top of the list:
-  "Deleted a stale memory: "..."" with a quiet Undo. One undo line at a time; a new change replaces
+  "Deleted a stale memory: "..."" with a quiet Undo. (proposed) One undo line at a time; a new change replaces
   it.
-- Dismiss (×) hides the suggestion until the next run. No undo line for dismiss.
+- (proposed) Dismiss (×) hides the suggestion until the next run. No undo line for dismiss.
 
 ### Small map (right)
 
@@ -86,7 +87,7 @@ Under the cards one line: "5 related links need no action. They are on the map."
 | Idea | 1 px dashed 6 4, 80% |
 
 - A legend under the map: the four shapes, the four line types, "All links are Codex suggestions".
-- Clicking a node picks the first card that has it and scrolls the list to it.
+- (proposed) Clicking a node picks the first card that has it and scrolls the list to it.
 
 ## 6. Narrow (420)
 
@@ -112,7 +113,7 @@ badge would cover the mark, and the bot name is always written next to it.
 ## 9. Access
 
 - Cards are `article`s; the map is `role="group"` with the label "Map of suggested links".
-- Every control is 32 px or larger. Keyboard: Tab through cards and their buttons; the map nodes
+- Every control is 32 px or larger. (proposed) Keyboard: Tab through cards and their buttons; the map nodes
   are in the tab order after the list.
 - The type is never shown by colour alone (word plus line pattern).
 - Undo, running and error lines use `status` or `alert` so a screen reader hears them.

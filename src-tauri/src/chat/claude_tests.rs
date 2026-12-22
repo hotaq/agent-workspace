@@ -1832,6 +1832,93 @@ fn s33_i3_a_refused_bot_store_is_an_error_the_screen_can_show_not_an_empty_answe
     t.chats.close();
 }
 
+/// What the owner's bots are for a test: A and B, a pinned note in All chats, one in each bot
+fn s33_bots_with_pinned_notes(data: &Path, memory: &crate::memory::Memory) -> (String, String) {
+    use crate::bots::{Bot, Bots};
+    use crate::memory::Scope;
+    let bots = Bots::at(data);
+    let mk = |name: &str| bots.add(&Bot { name: name.into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    let (a, b) = (mk("Scribe"), mk("Other"));
+    for (scope, text) in [(Scope::All, "everywhere PELICAN"), (Scope::Bot(a.clone()), "only scribe OSPREY"), (Scope::Bot(b.clone()), "only the other bot FALCON")] {
+        let note = memory.add(&scope, text).unwrap();
+        memory.set_pinned(&scope, &note.id, true, 0).unwrap();
+    }
+    (a, b)
+}
+
+/// The record of the owner's bots as a test leaves it: `gone` is no longer listed (an assign entry for an unknown id)
+fn s33_forget_bot(data: &Path, gone: &str) {
+    let file = data.join("bots/bots.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    json["bots"].as_array_mut().unwrap().retain(|x| x["id"] != gone);
+    std::fs::write(&file, json.to_string()).unwrap();
+}
+
+/// S33 I3 (Tester M1 on #310): a saved Claude chat that is opened again is told what its own bot may see: its bot's notes, and
+/// no notes at all when it has no bot right (an unknown id)
+#[test]
+fn s33_a_reopened_claude_chat_is_told_its_own_bots_notes_and_a_chat_with_no_bot_right_none() {
+    use crate::bots::Bots;
+    let t = FolderSetup::with_memory_tools("s33-reopen", serde_json::json!([]));
+    let (a, b) = s33_bots_with_pinned_notes(&t.data, &t.chats.memory().unwrap());
+    let bots = Bots::at(&t.data);
+    let since = t.chats.epoch();
+    let (mine, lost, plain) = ("66666666-6666-4666-8666-666666666666", "77777777-7777-4777-8777-777777777777", "88888888-8888-4888-8888-888888888888");
+    for id in [mine, lost, plain] {
+        t.chats.index.put(crate::store::Entry::claude_text(id)).unwrap();
+        write_session(&t.data, id, "{\"type\":\"user\",\"timestamp\":\"2026-12-07T10:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"Saved\"}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-12-07T10:00:01Z\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"OK\"}]}}\n");
+    }
+    bots.bind(mine, &a).unwrap();
+    bots.bind(lost, &b).unwrap();
+    s33_forget_bot(&t.data, &b); // its bot is not in bots.json any more
+    for id in [mine, lost, plain] {
+        t.chats.open(id, since).unwrap();
+    }
+    let text = told(&t, mine);
+    assert!(text.contains("everywhere PELICAN") && text.contains("only scribe OSPREY") && text.contains("## This bot") && !text.contains("FALCON"), "{text}");
+    assert!(t.chats.entry(lost).unwrap().claude.as_ref().unwrap().instructions().is_none(), "no bot right, no notes (I3)");
+    let plain_text = told(&t, plain);
+    assert!(plain_text.contains("PELICAN") && !plain_text.contains("OSPREY") && !plain_text.contains("FALCON"), "a Default chat as before: {plain_text}");
+    t.chats.close();
+}
+
+/// S33 I3 (Security L1 on #310): a Codex chat that moves to Claude is told what its own bot may see, not Default's
+#[test]
+fn s33_a_codex_chat_that_moves_to_claude_is_told_its_own_bots_notes_and_a_chat_with_no_bot_right_none() {
+    use crate::bots::Bots;
+    use std::os::unix::fs::PermissionsExt;
+    for (name, forget) in [("bot", false), ("nobot", true)] {
+        let data = new_data_dir(&format!("s33-switch-{name}"));
+        let _clean = DirCleanup(data.clone());
+        let home_dir = data.join("fake-home/.claude");
+        std::fs::create_dir_all(&home_dir).unwrap();
+        std::fs::set_permissions(&home_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let memory = crate::memory::Memory::at(&data).with_bots(Arc::new(Bots::at(&data)));
+        let (a, _) = s33_bots_with_pinned_notes(&data, &memory);
+        let fake = HubFake::new("ok", (1, 0), &[]);
+        let log = Arc::new(SpawnLog::default());
+        let chats = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).with_bots(Bots::at(&data)).with_memory(memory).with_claude_home(Some(home_dir)));
+        chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+        let since = chats.epoch();
+        let (home, _) = open_tracked_codex_chat(&chats);
+        Bots::at(&data).bind(&home, &a).unwrap();
+        if forget {
+            s33_forget_bot(&data, &a);
+        }
+        chats.switch_to_claude(&home, since, HAIKU).unwrap();
+        let told = chats.entry(&home).unwrap().claude.as_ref().unwrap().instructions().map(|t| t.to_owned());
+        if forget {
+            // only the owner-reviewed suggestion line (no store write by the model): none of the notes
+            let told = told.unwrap_or_default();
+            assert!(!told.contains("PELICAN") && !told.contains("OSPREY") && !told.contains("FALCON"), "no bot right: no notes at all: {told}");
+        } else {
+            let told = told.expect("told");
+            assert!(told.contains("everywhere PELICAN") && told.contains("only scribe OSPREY") && !told.contains("FALCON"), "{told}");
+        }
+        chats.close();
+    }
+}
+
 /// A saved session of a chat in `folder` (the folder's own project directory)
 fn write_folder_session(t: &FolderSetup, id: &str, first: &str) -> PathBuf {
     write_folder_session_saying(&t.data, &t.folder, id, first, "OK")

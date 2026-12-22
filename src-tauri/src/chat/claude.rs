@@ -686,12 +686,16 @@ impl Chats {
         let block = handoff::build(&self.said(&row.chat, &thread, since)).ok_or_else(|| in_chat(error("handoff_failed", "The talk so far could not be collected for Claude")))?;
         let engine = self.claude_engine(since).map_err(|e| in_chat(ErrorPayload::from(&e)))?;
         let turn = Arc::new(Turns::default());
-        let session = engine.new_session(model, self.claude_start_effort(model).as_deref(), turn.clone(), self.claude_instructions(None)).map_err(|e| {
+        // S33 I3: told what its own bot may see (a chat with no bot right sees no notes), text and taint from one read
+        let who = self.bot_of(&row.chat);
+        turn.who_cell().set(who.clone());
+        let (told, told_tainted) = self.claude_told(None, &who);
+        let session = engine.new_session(model, self.claude_start_effort(model).as_deref(), turn.clone(), told).map_err(|e| {
             self.invalidate_claude_status();
             in_chat(start_error(e))
         })?;
         // S28: a chat that holds outside content keeps the mark when it moves here; a row with no mark (every Codex row) counts as marked
-        if row.is_tainted() && let Some(tools) = session.memory() {
+        if (row.is_tainted() || told_tainted) && let Some(tools) = session.memory() {
             tools.start_tainted();
         }
         let mut map = self.chats.lock().unwrap();
@@ -838,8 +842,12 @@ impl Chats {
             None => {
                 let turn = Arc::new(Turns::default());
                 turn.mark_saved();
+                // S33 I3: a reopened chat is told its own bot's notes (and no notes without a bot right), taint raised by what it is told
+                let who = self.bot_of(chat);
+                turn.who_cell().set(who.clone());
+                let (told, told_tainted) = self.claude_told(folder.as_deref(), &who);
                 let session = engine
-                    .open_lazy_session(&native, &saved.model, folder.as_deref(), turn.clone(), self.claude_instructions(folder.as_deref()), tainted)
+                    .open_lazy_session(&native, &saved.model, folder.as_deref(), turn.clone(), told, tainted || told_tainted)
                     .map_err(in_chat)?;
                 let entry = match &folder {
                     Some(_) => Entry::new_claude_folder(chat, session, turn, self.claude_approvals_for(chat, emit)),

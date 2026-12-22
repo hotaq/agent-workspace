@@ -690,6 +690,9 @@ impl Chats {
         let thread = entry.thread.lock().unwrap().clone();
         // the one lock a delete and an open of this chat take: its home thread (S18 L4)
         let key = self.chats.lock().unwrap().iter().find(|(_, e)| std::ptr::eq(Arc::as_ptr(e), entry)).map(|(k, _)| k.clone());
+        // S33 I3: a thread that stands in for an unsaved chat is told what that chat's own bot may see, never Default's
+        let who = key.as_deref().map_or(crate::bots::Who::Default, |k| self.bot_of(k));
+        entry.turn.who_cell().set(who.clone());
         let lock = self.open_lock(&key.map_or_else(|| thread.clone(), |k| self.lock_thread(&k, &thread)));
         let _one = lock.lock().unwrap();
         if let Some(conv) = entry.live_since(since)? {
@@ -701,7 +704,7 @@ impl Chats {
                 match ws.open_chat(&thread, entry.turn.clone(), DEFAULT_TIMEOUT, handle) {
                     Err(CodexError::Missing) if !entry.turn.saved() => {
                         let folder = entry.folder.as_ref().expect("folder").0.clone();
-                        ws.new_chat_in(&folder, entry.turn.clone(), DEFAULT_TIMEOUT, handle, |real| self.notes(Some(real))).map(|c| {
+                        ws.new_chat_in(&folder, entry.turn.clone(), DEFAULT_TIMEOUT, handle, |real| self.notes_for(Some(real), &who)).map(|c| {
                             let _ = ws.record().remove(&thread);
                             *entry.thread.lock().unwrap() = c.conversation.thread_id().to_owned();
                             (c, vec![])
@@ -725,7 +728,7 @@ impl Chats {
             // a new chat Codex never saved (no turn of it got a turn id, also when one was sent and Codex died before
             // answering): a new thread stands in for it. A saved one is never replaced.
             Err(CodexError::Missing | CodexError::NotOurs) if !entry.turn.saved() => {
-                let conv = hub.new_chat_in(entry.turn.clone(), DEFAULT_TIMEOUT, &self.notes(None))?;
+                let conv = hub.new_chat_in(entry.turn.clone(), DEFAULT_TIMEOUT, &self.notes_for(None, &who))?;
                 *entry.thread.lock().unwrap() = conv.thread_id().to_owned();
                 conv
             }

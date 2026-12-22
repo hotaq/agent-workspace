@@ -139,6 +139,21 @@ test("420 px: Esc during a drag ends the drag only; the drawer stays and nothing
 });
 
 test("a long list scrolls by itself while a bot is dragged to its edge, and stops at the end, on Esc and on drop", async ({ page }) => {
+  // TEMPORARY (never merged): every other round holds each frame back 35 ms, as on a slow CI runner
+  if (test.info().repeatEachIndex % 2) await page.addInitScript(() => {
+    const raf = window.requestAnimationFrame.bind(window), caf = window.cancelAnimationFrame.bind(window);
+    const timers = new Map<number, number>(), frames = new Map<number, number>();
+    let n = 0;
+    window.requestAnimationFrame = (f) => {
+      const id = ++n;
+      timers.set(id, window.setTimeout(() => frames.set(id, raf(f)), 35));
+      return id;
+    };
+    window.cancelAnimationFrame = (id) => {
+      clearTimeout(timers.get(id));
+      if (frames.has(id)) caf(frames.get(id)!);
+    };
+  });
   const many = Array.from({ length: 20 }, (_, i) => bot(`b${i}`, `Bot ${i}`, "General", i % 8, chat(`b${i}`, `c${i}`, "Notes", 100 + i)));
   await open(page, 1200, undefined, { bots: [BOTS[0], ...many], folders: [{ id: WORK, name: "Work", bots: [] }] });
   const list = nav(page);
@@ -173,7 +188,7 @@ test("a long list scrolls by itself while a bot is dragged to its edge, and stop
   } finally {
     const f = await page.evaluate(() => (window as unknown as { __f: number[] }).__f);
     const gaps = f.slice(1).map((t, i) => t - f[i]).sort((a, b) => a - b);
-    console.log(`PROBE ${test.info().repeatEachIndex}: ${result} frames=${f.length} gap ms median=${gaps[gaps.length >> 1]?.toFixed(0)} max=${gaps.at(-1)?.toFixed(0)}`);
+    console.log(`PROBE ${test.info().repeatEachIndex} ${test.info().repeatEachIndex % 2 ? "slowed" : "normal"}: ${result} frames=${f.length} gap ms median=${gaps[gaps.length >> 1]?.toFixed(0)} max=${gaps.at(-1)?.toFixed(0)}`);
   }
   const work = (await group(page, WORK).locator(".bot-fold-btn").boundingBox())!;
   await page.mouse.move(box.x + 60, work.y + work.height / 2);

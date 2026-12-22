@@ -2,7 +2,7 @@
 // docs/design/S16-engine-switch/DECISION.md) at 1200 and 420 px wide, by real clicks, hovers and keys. Sample names only.
 // SHOTS_DIR keeps a screenshot of each state.
 import { expect, test, type Page } from "@playwright/test";
-import { argsOf, fakeTauri, settle } from "./fake-tauri.ts";
+import { argsOf, fakeTauri, settle, openChats } from "./fake-tauri.ts";
 
 const SHOTS = process.env.SHOTS_DIR;
 const pane = "section.pane:not([hidden])";
@@ -44,7 +44,7 @@ async function setup(page: Page, width: number, height = 700, started = false) {
   await settle(page, "chat_model", true, OWN);
   await settle(page, "chat_model", true, OWN);
   if (started) {
-    if (width === 420) await page.locator("button.list-toggle:visible").click();
+    await openChats(page);
     await page.locator('li[data-managed-chat="b"] button.row').first().click();
     await settle(page, "chat_open", true, { chat: "b", model: "sample-codex", loaded: false, turns: TURNS, lastTurn: 1 });
     await expect(page.locator(`${pane} textarea`)).toBeEnabled();

@@ -2,7 +2,7 @@
 // with its fixed model, and a long one whose sign-in card comes in view; nothing overflows sideways.
 // `E2E_SHOTS=<folder>` also saves the screens (for review; not part of the check).
 import { expect, test, type Locator } from "@playwright/test";
-import { argsOf, fakeTauri, settle } from "./fake-tauri.ts";
+import { argsOf, fakeTauri, settle, openChats } from "./fake-tauri.ts";
 
 const at = Math.floor(Date.now() / 1000);
 const turns = Array.from({ length: 8 }, (_, i) => ({ status: "completed", items: [{ kind: "user", text: `Question ${i + 1}` }, { kind: "answer", text: "A saved answer that runs for a line or two.\n\nAnd a second paragraph." }] }));
@@ -26,7 +26,7 @@ for (const width of [1200, 420]) {
       expect(r.y).toBeGreaterThanOrEqual(0);
       expect(r.y + r.height).toBeLessThanOrEqual(700 + 0.5);
     };
-    if (width === 420) await page.locator("button.list-toggle:visible").click();
+    await openChats(page);
     const item = page.locator('li[data-managed-chat="c"]');
     await expect(item.locator('svg[data-engine="claude"]')).toBeVisible();
     await expect(page.locator('li[data-managed-chat="x"] svg[data-engine="codex"]')).toBeVisible();
@@ -36,8 +36,8 @@ for (const width of [1200, 420]) {
       const icon = (await page.locator(`li[data-managed-chat="${id}"] button.row svg.eng`).boundingBox())!;
       expect([row.height, icon.width, icon.height]).toEqual([32, 16, 16]);
     }
-    await expect(page.locator("nav button.new-row svg.eng, nav button.archived-row svg")).toHaveCount(0);
-    await expect(page.locator("nav section button.row").first()).toContainText("A saved Claude chat"); // newest first
+    await expect(page.locator(".chats-of > button.row svg.eng")).toHaveCount(0);
+    await expect(page.locator(".chats-of section button.row").first()).toContainText("A saved Claude chat"); // newest first
     await shot("0-list");
     await item.locator("button.row").hover();
     await item.locator("button.row-more").click();
@@ -71,8 +71,8 @@ for (const width of [1200, 420]) {
     await item.getByRole("menuitem", { name: "Unarchive" }).click();
     expect(await argsOf(page, "chat_unarchive")).toEqual({ chat: "c" });
     await settle(page, "chat_unarchive", true);
-    await expect(page.locator("nav.chats .back")).toBeFocused();
-    await page.locator("nav.chats .back").click();
+    await expect(page.locator(".chats-of .back")).toBeFocused();
+    await page.locator(".chats-of .back").click();
     await expect(item.locator(".title")).toHaveText("Renamed Claude chat");
 
     await item.locator("button.row").click();

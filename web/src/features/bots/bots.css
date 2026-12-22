@@ -1,0 +1,200 @@
+/* The bots sidebar, the bot's chat header and the New bot page (S33 PR 6b, direction D2; docs/design/S33-bots/).
+   tokens.css values only, except the bots' own palette (avatars.md). Buttons sit on a soft grey fill and have no outline.
+   Nothing moves yet: the avatar's motion is PR 8. */
+[data-colour="1"] { --bot: #5f9e5a; }
+[data-colour="2"] { --bot: #4f7fd6; }
+[data-colour="3"] { --bot: #8466c9; }
+[data-colour="4"] { --bot: #d0704f; }
+[data-colour="5"] { --bot: #c4943a; }
+[data-colour="6"] { --bot: #3f9e95; }
+[data-colour="7"] { --bot: #c45d93; }
+[data-colour="8"] { --bot: #d6b685; }
+
+/* avatar: 1em is its size. --behind: the colour under it, for the ring around the badge and the count */
+.bot-av { --paper: #f3ead6; --door: #201d19; position: relative; display: block; flex: none; line-height: 1; }
+.bot-av > svg { display: block; width: 100%; height: 100%; clip-path: inset(0 round 24%); }
+.bot-av[data-shape="code"] > svg { clip-path: polygon(29% 0, 71% 0, 100% 29%, 100% 71%, 71% 100%, 29% 100%, 0 71%, 0 29%); }
+.bot-av[data-shape="research"] > svg { clip-path: circle(50%); }
+.bot-av[data-shape="writing"] > svg { clip-path: inset(0 round 50% 50% 10% 10%); }
+.bot-av[data-shape="planning"] > svg { clip-path: polygon(17% 0, 83% 0, 100% 100%, 0 100%); }
+.bot-av[data-shape="data"] > svg { clip-path: polygon(24% 0, 76% 0, 100% 50%, 76% 100%, 24% 100%, 0 50%); }
+.bot-av[data-shape="study"] > svg { clip-path: inset(0 round 50% 8% 50% 8%); }
+.bot-av .tile { fill: var(--bot); }
+.bot-av .door { fill: var(--door); }
+.bot-av .ibis { fill: var(--paper); }
+.bot-av .needs { fill: none; stroke: #7d92ff; stroke-width: 6; }
+.bot-av .neck { fill: none; stroke: var(--bot); stroke-width: 2.6; stroke-linecap: round; }
+.bot-av .badge { --rb: max(13px, .44em); position: absolute; top: -3px; right: -4px; width: var(--rb); height: var(--rb); display: grid; place-items: center; border-radius: var(--r-round); background: var(--paper); color: var(--door); box-shadow: 0 0 0 2px var(--behind, var(--bg)); }
+.bot-av .badge svg { width: 76%; height: 76%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.bot-av .badge i { font: 700 calc(var(--rb) * .62) / 1 var(--font-ui); }
+.bot-count { min-width: 18px; height: 18px; padding: 0 5px; display: inline-grid; place-items: center; border-radius: 9px; background: var(--soft); color: var(--ink); font: 600 11px / 1 var(--font-ui); }
+.bot-av .bot-count { position: absolute; right: -4px; bottom: -4px; background: var(--ink); color: var(--bg); box-shadow: 0 0 0 2px var(--behind, var(--bg)); }
+.bot-tag { flex: none; max-width: 100%; height: 18px; padding: 0 6px; border-radius: var(--r-s); background: var(--sel); color: var(--ink-2); font: var(--w-regular) var(--text-small) / 18px var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* the list: 312 px, the whole window when narrow */
+.chats.bots { width: 312px; padding: 0 var(--s2); }
+.bots .chats-top { gap: var(--s1); margin: 0 calc(-1 * var(--s2)); }
+.bots .chats-bottom { margin-left: calc(-1 * var(--s2)); margin-right: calc(-1 * var(--s2)); }
+.bot-search { flex: 1; min-width: 0; height: var(--control); display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s2); border-radius: var(--r-action); background: var(--sel); color: var(--ink-2); }
+.bot-search .ico { width: 14px; height: 14px; }
+.bot-search input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: none; background: transparent; color: var(--ink); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); -webkit-appearance: none; appearance: none; }
+.bot-search input::placeholder { color: var(--ink-2); }
+.bot-search input::-webkit-search-cancel-button { display: none; }
+.bot-search .icon { margin-right: calc(-1 * var(--s2)); }
+.bot-search:focus-within { box-shadow: inset 0 0 0 1px var(--field-focus); }
+.bots-top .icon[aria-current] { background: var(--sel); color: var(--ink); }
+.bots-top .icon:disabled { background: transparent; color: var(--edge); }
+.bot-list { padding-bottom: var(--s4); }
+.bot-tabs { display: flex; gap: var(--s1); padding: var(--s3) var(--s1) var(--s2); }
+.bot-tabs button { height: var(--control); display: inline-flex; align-items: center; gap: var(--s2); padding: 0 var(--s3); border-radius: var(--r-action); background: transparent; color: var(--ink-2); font: var(--w-regular) var(--text-ui) / 1 var(--font-ui); }
+.bot-tabs button:hover { background: var(--hover-strong); color: var(--ink); }
+.bot-tabs button[aria-selected="true"] { background: var(--sel); color: var(--ink); }
+
+.bots .bot-pins { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2); padding: var(--s1) 0 var(--s3); }
+.bot-tile { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: var(--s3) var(--s1) var(--s2); border-radius: var(--r-box); background: transparent; color: var(--ink); }
+.bot-tile b { max-width: 100%; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--w-regular) var(--text-ui) / 1.25 var(--font-ui); }
+.bot-row { width: 100%; min-height: 60px; display: flex; align-items: center; gap: var(--s3); padding: var(--s2); border-radius: var(--r-box); background: transparent; color: var(--ink); text-align: left; }
+.bot-row .t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--s1); }
+.bot-row .l1 { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 18px; }
+.bot-row .l1 b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--w-regular) var(--text-ui) / 18px var(--font-ui); }
+/* a long role is cut before the name is */
+.bot-row .l1 .bot-tag { flex: 0 99 auto; min-width: 40px; }
+.bot-row time { flex: none; margin-left: auto; padding-left: var(--s1); color: var(--ink-2); font: var(--w-regular) var(--text-small) / 1 var(--font-ui); }
+.bot-row .l2 { display: flex; align-items: center; gap: var(--s2); min-height: 18px; color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); }
+.bot-row .l2 .p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-row .l2 strong { font-weight: 600; color: var(--ink); }
+.bot-row[data-unread] :is(time, .l2), .bot-tile[data-unread] b { color: var(--ink); }
+:is(.bot-row, .bot-tile)[data-unread] b { font-weight: 700; }
+.bot-row:hover, .bot-item[data-open] .bot-row { background: var(--hover); }
+.bot-tile:hover, .bot-pin[data-open] .bot-tile { background: var(--hover-strong); }
+:is(.bot-row, .bot-tile)[aria-current="true"] { --behind: var(--sel); background: var(--sel); }
+:is(.bot-row, .bot-tile):is(:focus-visible, [data-ring="on"]:focus) { --behind: var(--sel); }
+:is(.bot-row, .bot-tile):is([aria-current="true"], :focus-visible) .bot-tag { background: var(--soft); color: var(--ink); }
+
+/* ⋯ takes the time's place on hover, focus or while its menu is open. Touch has no hover: a long press opens the same menu */
+.bot-more { position: absolute; right: var(--s1); top: 14px; background: var(--sel); color: var(--ink); opacity: 0; pointer-events: none; }
+.bot-more:is(:hover, [aria-expanded="true"]) { background: var(--soft); }
+.bot-item:is(:hover, :focus-within, [data-open]) .bot-more { opacity: 1; pointer-events: auto; }
+.bot-item:is(:hover, :focus-within, [data-open]) .bot-row .t { padding-right: calc(var(--control) - var(--s1)); }
+.bot-item:is(:hover, :focus-within, [data-open]) .bot-row time { display: none; }
+
+.bot-menu, .bot-roles { border-radius: var(--r-box); background: var(--surface); box-shadow: 0 8px 24px rgb(0 0 0 / .35); }
+.bot-menu .mi { flex: none; min-height: 40px; height: auto; padding: var(--s1) var(--s2); border-radius: var(--r-action); }
+.bot-menu .mi:is(:hover, :focus-visible), .menu.bot-menu > button.mi:is(:focus-visible, [data-ring="on"]:focus) { background: var(--soft); }
+/* grey on --soft is 4.4:1, so a row that is on turns its small words to ink */
+:is(.bot-menu .mi, .bot-roles .opt):is(:hover, :focus-visible, [data-at]) :is(small, time, .key) { color: var(--ink); }
+.bot-menu .mi[aria-disabled="true"] { color: var(--ink-2); cursor: default; }
+.bot-menu .mi[aria-disabled="true"]:hover { background: transparent; }
+.bots .bot-menu { top: calc(100% + 2px); left: auto; right: 0; width: 200px; }
+.bots .bot-pins .bot-menu { left: 0; right: auto; }
+.bots .bot-pin:nth-child(3n + 2) .bot-menu { left: 50%; transform: translateX(-50%); }
+.bots .bot-pin:nth-child(3n) .bot-menu { left: auto; right: 0; }
+
+.bot-none { padding: 56px var(--s5) 0; color: var(--ink-2); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); text-align: center; }
+.bot-first { margin: var(--s3) 0; padding: var(--s4); border-radius: var(--r-box); background: var(--surface); color: var(--ink-2); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); }
+:is(.bot-none, .bot-first) b { display: block; margin-bottom: var(--s1); color: var(--ink); font-weight: 600; }
+.bot-list:not(:has(.bot-tabs)) { padding-top: var(--s2); }
+.bot-unsafe { margin: var(--s2) 0; padding: var(--s3); border-radius: var(--r-box); background: var(--surface); color: var(--ink); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); }
+.bot-unsafe p { margin: 0 0 var(--s2); }
+.bot-unsafe .act.quiet { background: var(--soft); } /* --sel is not seen on --surface */
+.bot-unsafe .act.quiet:hover { background: var(--sel); }
+
+/* the chat header */
+.bot-who { min-width: 0; display: flex; align-items: center; gap: var(--s2); }
+.bot-who b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 var(--text-ui) / var(--lh-1) var(--font-ui); }
+.bot-chats { flex: none; min-width: 0; display: flex; }
+.bot-chats-btn { height: var(--control); display: inline-flex; align-items: center; gap: 6px; padding: 0 var(--s2) 0 var(--s3); border-radius: var(--r-action); background: var(--sel); color: var(--ink); font: var(--w-regular) var(--text-small) / 1 var(--font-ui); white-space: nowrap; }
+.bot-chats-btn:is(:hover, [aria-expanded="true"]) { background: var(--soft); }
+.bot-chats-btn .nm { max-width: 220px; overflow: hidden; text-overflow: ellipsis; line-height: var(--lh-small); }
+.bot-chats-btn .n { color: var(--ink-2); }
+.bot-chats-btn .narrow { display: none; }
+.bot-back .chev { width: var(--icon); height: var(--icon); transform: rotate(180deg); color: inherit; }
+/* its panel: New chat above and Archived below stay put, the chats between them scroll. Rows, groups and row menus are the app's */
+.chats.chats-of { top: calc(100% + var(--s1)); left: var(--s4); width: 320px; max-width: calc(100% - 2 * var(--s4)); max-height: min(520px, 100vh - var(--bar) - var(--s5)); padding: var(--s1); overflow: visible; border: 0; background: var(--surface); }
+.chats-of .rows { min-height: 0; padding: var(--s1) 0; overflow-y: auto; border: solid var(--rule); border-width: 1px 0; margin: var(--s1) 0; }
+.chats-of .rows:last-child { margin-bottom: 0; border-bottom: 0; }
+.chats-of .row { flex: none; }
+.chats-of .row.archived-row { margin: 0; }
+.chats-of > .row { color: var(--ink); }
+.chats-of .key { flex: none; color: var(--ink-2); font: var(--w-regular) var(--text-small) / 1 var(--font-ui); }
+.chats-of .back .chev { width: var(--icon); transform: rotate(180deg); }
+.chats-of .act.quiet { background: var(--soft); }
+.chats.chats-of button.row:is(:hover, :focus-visible, [data-ring="on"]:focus, [aria-current="true"]) { background: var(--soft); }
+.chats-of .row:is(:hover, :focus-visible, [aria-current="true"]) .key { color: var(--ink); }
+/* the menu of a row near the end scrolls into view whole, not only its first item */
+.chats-of .row-menu:not(.confirm) { background: var(--soft); box-shadow: 0 8px 24px rgb(0 0 0 / .35); }
+.chats-of .row-menu .mi:is(:hover, :focus-visible) { background: var(--sel); }
+.chats-of .row-menu .key { color: var(--ink); }
+.chats-of .rows:has(.row-menu:not(.confirm)) { min-height: 220px; } /* a short list still has room for it */
+.chats-of .row-menu .mi:first-child { scroll-margin-bottom: 96px; }
+
+/* search results: whose chat it is stays while the ⋯ shows beside it */
+.bots .row .bot-of { max-width: 112px; }
+.bots .bot-of > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bots.bots li .row .end.bot-of { visibility: visible; }
+
+.bot-note { max-width: var(--column); margin: 0 0 var(--s2); padding: 0 var(--s3); color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); overflow-wrap: anywhere; }
+
+/* New bot: inside .pane.mem.settings, whose .fld and .field it takes; here a field's label sits to its left */
+.new-bot h2 { margin: 0; font: var(--title-weight) var(--title-size) / var(--title-leading) var(--font-display); font-stretch: var(--title-stretch); }
+.new-bot .fld { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 0 var(--s4); }
+.settings .new-bot .fld > :is(label, .lb) { margin: 0; padding-top: 6px; font-size: var(--text-ui); line-height: 20px; }
+.settings .new-bot .hint { max-width: none; margin: var(--s1) 0 0; }
+.settings .new-bot .field { border-radius: var(--r-action); background: var(--sel); box-shadow: none; }
+.settings .new-bot .field:is(:focus, :focus-visible) { outline: none; box-shadow: inset 0 0 0 1px var(--field-focus); }
+.settings .new-bot .field[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--err); }
+.settings .new-bot input.field, .settings .new-bot select.field { height: var(--control); padding-top: 0; padding-bottom: 0; line-height: var(--lh-1); }
+.new-bot textarea.field { min-height: 120px; }
+.new-bot .used { display: block; text-align: right; font-variant-numeric: tabular-nums; }
+.new-bot .used.over { color: var(--err); }
+.bot-look { display: flex; align-items: center; gap: var(--s4); }
+.settings .new-bot .fld:has(.bot-look) > .lb { padding-top: 18px; }
+.swatches { display: flex; flex-wrap: wrap; }
+.swatches label { position: relative; width: var(--control); height: var(--control); display: grid; place-items: center; border-radius: var(--r-action); cursor: pointer; }
+.swatches input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.swatches i { width: 18px; height: 18px; border-radius: var(--r-round); background: var(--bot); }
+.swatches label:hover { background: var(--hover-strong); }
+.swatches label:has(:checked) { background: var(--sel); box-shadow: inset 0 0 0 1px var(--ink-2); }
+.swatches label:has(:focus-visible) { background: var(--soft); box-shadow: inset 0 0 0 1px var(--focus); }
+.bot-role, .bot-select { position: relative; display: block; }
+:is(.bot-role, .bot-select) > .chev { position: absolute; right: var(--s3); top: 10px; pointer-events: none; }
+.settings .new-bot :is(.bot-role, .bot-select) .field { padding-right: var(--s5); }
+.bot-select select { -webkit-appearance: none; appearance: none; text-overflow: ellipsis; }
+.bot-roles { right: 0; max-height: 368px; overflow-y: auto; }
+.bot-roles .opt { --behind: var(--surface); flex: none; min-height: 44px; display: flex; align-items: center; gap: var(--s3); padding: var(--s1) var(--s2); border-radius: var(--r-action); cursor: pointer; font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); }
+.bot-roles .opt:is(:hover, [data-at]) { --behind: var(--soft); background: var(--soft); }
+.bot-roles .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.bot-roles small { color: var(--ink-2); font-size: var(--text-small); line-height: var(--lh-small); }
+.new-bot .bot-foot { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s5); }
+.settings .new-bot .act { min-height: var(--control); padding: 0 var(--s4); }
+
+/* 561 to 900 px: the list keeps the 248 px it had before, so the chat column (the text box and its Send) is no narrower;
+   the header takes its short words, so the bot's name stays */
+@media (max-width: 900px) {
+  .chats.bots { width: 248px; }
+  .bot-who .bot-tag, .bot-chats-btn .wide { display: none; }
+  .bot-chats-btn .narrow { display: inline; }
+}
+@media (max-width: 560px) {
+  .chats.bots { width: 100%; border-right: 0; }
+  .chats.chats-of { left: var(--s3); right: var(--s3); width: auto; }
+  .new-bot .fld { grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
+  .settings .new-bot .fld > :is(label, .lb), .settings .new-bot .fld:has(.bot-look) > .lb { padding: 0; }
+}
+@media (pointer: coarse) {
+  .bot-more { display: none; }
+  .bots .chats-top, .pane header:has(.bot-who) { height: 48px; }
+  .bot-search, .bot-tabs button, .bot-chats-btn, .bots-top .icon, .bot-back { min-height: 44px; }
+  .bots-top .icon, .bot-back, .swatches label { width: 44px; }
+  .bot-menu .mi, .swatches label { min-height: 44px; }
+  .bot-tabs button { min-width: 44px; justify-content: center; }
+  :is(.bots, .chats-of) .row { height: 44px; }
+  :is(.bots, .chats-of) .row-more { top: 0; right: 0; width: 44px; height: 44px; opacity: 1; } /* no hover to wait for */
+  :is(.bots, .chats-of) .row-menu:not(.confirm) { top: 48px; }
+  .chats-of .row-menu .mi:first-child { scroll-margin-bottom: 112px; }
+  :is(.bots, .chats-of) li:has(.row-more) .row { padding-right: 48px; }
+  .bots .chats-bottom .memory-entry.memory-entry { width: 44px; height: 44px; }
+  .settings .new-bot :is(input, select).field, .settings .new-bot .act { height: auto; min-height: 44px; }
+  :is(.bot-role, .bot-select) > .chev { top: 16px; }
+}
+@media (pointer: coarse) and (max-width: 560px) { .swatches { max-width: 176px; } } /* four, then three */

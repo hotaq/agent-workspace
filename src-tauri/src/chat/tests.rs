@@ -4113,3 +4113,35 @@ fn s33_a_codex_bots_level_alone_goes_onto_the_chats_model() {
         [json!({ "model": "fake-alpha", "effort": "high" }), json!({}), json!({ "model": "fake-beta", "effort": "low" }), json!({ "model": "fake-beta", "effort": "minimal" })]
     );
 }
+
+/// S33 PR 6b, the sidebar's cost: `cargo test --lib s33_speed -- --ignored --nocapture`. Median of 15 calls. The app-server
+/// is the Python fake, so Codex's own time is not in these numbers.
+#[test]
+#[ignore = "prints timings"]
+fn s33_speed_of_the_sidebar_lists_at_60_and_500_chats() {
+    use crate::bots::{Bot, Bots};
+    for n in [60, 500] {
+        let fake = HubFake::new("ok", (n, 0), &[]);
+        let t = TestApp::with_bots(&fake.program());
+        let bots = Bots::at(&t.data);
+        let bot = bots.add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+        for i in 0..n {
+            bots.bind(&hub_seed_id(i as u128), &bot).unwrap(); // every chat is the bot's: the most there is to mark and count
+        }
+        let median = |cmd: &str, body: Value| {
+            t.call(cmd, body.clone()).unwrap(); // starts the app-server
+            let mut ms: Vec<f64> = (0..15)
+                .map(|_| {
+                    let at = std::time::Instant::now();
+                    t.call(cmd, body.clone()).unwrap();
+                    at.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            ms.sort_by(f64::total_cmp);
+            ms[7]
+        };
+        assert_eq!(t.call("bot_list", json!({})).unwrap()["bots"][1]["chats"], n);
+        let (list, rows, chats) = (median("chat_list", json!({})), median("bot_list", json!({})), median("bot_chats", json!({ "bot": bot, "archived": false })));
+        println!("{n} chats: chat_list {list:.1} ms, bot_list {rows:.1} ms, bot_chats {chats:.1} ms");
+    }
+}

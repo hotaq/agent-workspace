@@ -459,10 +459,16 @@ export function addCard(cards: Card[], c: Card, done: ReadonlySet<string>): Card
 // ---- the folder chip ----
 
 /** The line under the chip when a folder was refused, or could not be used */
-export function refusedText(path: string, e: { kind?: string; why?: string } | undefined, provider: "codex" | "claude" = "codex", current: string | null = null): string {
+/** Why a folder could not be used, as one sentence */
+export function refusedWhy(e: { kind?: string; why?: string } | undefined, provider: "codex" | "claude" = "codex"): string {
   const W = T.folder.why as Record<string, string>;
   const other = provider === "claude" ? T.engine.codex : T.engine.claude; // S17: who holds a folder in use
-  const why = e?.kind === "folder_in_use" ? T.folder.inUse(other) : e?.kind === "folder_refused" && e.why && Object.hasOwn(W, e.why) ? W[e.why] : provider === "claude" ? W.otherClaude : W.other;
+  return e?.kind === "folder_in_use" ? T.folder.inUse(other) : e?.kind === "folder_refused" && e.why && Object.hasOwn(W, e.why) ? W[e.why] : provider === "claude" ? W.otherClaude : W.other;
+}
+
+export function refusedText(path: string, e: { kind?: string; why?: string } | undefined, provider: "codex" | "claude" = "codex", current: string | null = null): string {
+  const other = provider === "claude" ? T.engine.codex : T.engine.claude;
+  const why = refusedWhy(e, provider);
   const line = T.folder.refused(baseName(path), path, why);
   return current ? `${line} ${path === current ? T.folder.stays(other) : T.folder.still(baseName(current))}` : line;
 }

@@ -310,7 +310,7 @@ test("picking a model keeps the menu open with focus on the slider; Esc closes t
 });
 
 test("the draft is fitted again when the picker's label changes the text's width, not only when the text changes (the #97 lesson)", async ({ page }) => {
-  await open(page, 700, MODELS, { pick: { model: "fake-plain", effort: null }, inUse: null });
+  await open(page, 800, MODELS, { pick: { model: "fake-plain", effort: null }, inUse: null });
   // fill with the most one line holds beside the short label ("Plain model…" is cut at 160 px, so Alpha is a little narrower)
   const lines = () => box(page).evaluate((e) => ({ h: e.clientHeight, need: e.scrollHeight }));
   const line = (await lines()).h;

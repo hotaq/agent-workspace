@@ -2,7 +2,7 @@
 // wide. The pill is a button, the model rows are locked with the line why, the slider works with mouse and keys, and the
 // focus goes where it should. Sample names only. SHOTS_DIR keeps a screenshot of each state.
 import { expect, test, type Page } from "@playwright/test";
-import { argsOf, fakeTauri, settle } from "./fake-tauri.ts";
+import { argsOf, fakeTauri, settle, openChats } from "./fake-tauri.ts";
 
 const SHOTS = process.env.SHOTS_DIR;
 const pane = "section.pane:not([hidden])";
@@ -34,7 +34,7 @@ async function setup(page: Page, width: number) {
   await settle(page, "chat_list", true, { chats: [{ chat: "a", title: "Plan a reading list", createdAt: at, updatedAt: at, engine: "claude" }], next: null });
   await settle(page, "chat_folders", true, { chats: [], partial: false });
   await settle(page, "chat_new", true, { chat: "new-1" });
-  if (width === 420) await page.locator("button.list-toggle:visible").click();
+  await openChats(page);
   await page.locator('li[data-managed-chat="a"] button.row').first().click();
   await settle(page, "chat_open", true, { chat: "a", engine: "claude", model: "claude-sonnet-5-5", loaded: false, turns: TURNS, lastTurn: 1 });
   await expect(box(page)).toBeEnabled();

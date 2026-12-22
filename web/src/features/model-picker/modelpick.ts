@@ -24,7 +24,7 @@ export const effortWord = (e: string) => WORDS[e] ?? (e === "" ? e : e[0].toUppe
 
 /** Which engine's models: each has its own list and its own Rust command (S23) */
 export type Engine = "codex" | "claude";
-const LIST_CMD: Record<Engine, string> = { codex: "models_list", claude: "claude_models_list" };
+export const LIST_CMD: Record<Engine, string> = { codex: "models_list", claude: "claude_models_list" };
 
 const text = (v: unknown, max = 300): string | null => (typeof v === "string" && v !== "" ? v.slice(0, max) : null);
 
@@ -139,6 +139,8 @@ export function useModelPick(api: Api, live: boolean, running: boolean, active: 
   const list = useSyncExternalStore(subscribe, () => sh.list);
   const [saved, setSaved] = useState<Pick | null>(null);
   const [inUse, setInUse] = useState<Pick | null>(null);
+  /** S33: a bot chat whose model is not the one its bot names, and why (Rust `chat_model` `bot`) */
+  const [bot, setBot] = useState<{ wanted: string; why: string } | null>(null);
   /** the chat has said what it has (its pick and what it uses), even if that is nothing */
   const [known, setKnown] = useState(false);
   /** the chat's values were asked after the latest list came: until then a list is not trusted for this chat (what the label
@@ -161,11 +163,12 @@ export function useModelPick(api: Api, live: boolean, running: boolean, active: 
   const askChat = useCallback(() => {
     const mine = ++chatSeq.current;
     const epoch = pickEpoch.current;
-    api.invoke<{ pick?: unknown; inUse?: unknown } | null>("chat_model").then(
+    api.invoke<{ pick?: unknown; inUse?: unknown; bot?: { wanted?: unknown; why?: unknown } } | null>("chat_model").then(
       (r) => {
         if (gone.current || mine !== chatSeq.current) return;
         if (!runningNow.current) setInUse(readPick(r?.inUse)); // while a turn runs the thread's own answer is not asked for (it is when the turn ends)
         if (epoch === pickEpoch.current) setSaved(readPick(r?.pick)); // a pick made since is newer than this answer
+        setBot(typeof r?.bot?.wanted === "string" && typeof r.bot.why === "string" ? { wanted: r.bot.wanted, why: r.bot.why } : null);
         setKnown(true);
         setFresh(true);
       },
@@ -203,6 +206,7 @@ export function useModelPick(api: Api, live: boolean, running: boolean, active: 
     pickEpoch.current++;
     setSaved(null);
     setInUse(null);
+    setBot(null);
     setKnown(false);
     setFresh(false);
     if (live) askChat();
@@ -236,5 +240,5 @@ export function useModelPick(api: Api, live: boolean, running: boolean, active: 
     if (!Array.isArray(sh.list)) askList();
   }, [askList, sh]);
 
-  return { view: known ? pickView(fresh ? list : Array.isArray(list) ? null : list, saved, inUse) : null, choose, retry };
+  return { view: known ? pickView(fresh ? list : Array.isArray(list) ? null : list, saved, inUse) : null, choose, retry, bot, inUse, models: Array.isArray(list) ? list : null };
 }

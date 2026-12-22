@@ -6,7 +6,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
   test.describe(reducedMotion, () => {
     test.use({ reducedMotion });
 
-    test("drawer, reply actions, selected chat and search motion", { tag: "@motion" }, async ({ page }) => {
+    test("drawer, reply actions and selected chat motion", { tag: "@motion" }, async ({ page }) => {
       const reduced = reducedMotion === "reduce";
       await fakeTauri(page);
       await page.addInitScript(() => {
@@ -29,19 +29,9 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
       const box = page.locator("section.pane:not([hidden]) textarea");
       await expect(box).toBeEnabled();
 
-      await test.step("Search field and buttons swap", async () => {
-        const search = page.getByRole("searchbox");
-        await measureMotion(page, [{ selector: ".chats-bottom .search", token: "--t-fast" }],
-          () => page.keyboard.press("Meta+f"), reduced);
-        await expect(search).toBeFocused();
-        await measureMotion(page, [
-          { selector: ".chats-bottom .new-row", token: "--t-fast" },
-          { selector: ".chats-bottom .find", token: "--t-fast" },
-        ], () => search.press("Escape"), reduced);
-        await expect(box).toBeFocused();
-      });
-
       await test.step("Selected row fades and long names still truncate", async () => {
+        // S33: chat rows are in the sidebar while it searches (else in the header's Chats panel, which shuts on a pick)
+        await page.getByRole("searchbox").fill("h");
         const rows = page.locator("nav.chats section button.row");
         const selected = 'nav.chats section .row[aria-current="true"]';
         // Click rather than press("Enter"): Playwright's press() focuses the row first, which starts the

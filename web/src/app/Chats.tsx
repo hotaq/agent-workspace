@@ -279,7 +279,8 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const listingRef = useRef(listing);
   listingRef.current = listing;
   const [tab, setTab] = useState<BotTab>("all");
-  const [closedFolders, setClosedFolders] = useState<string[]>([]);
+  /** S33: this session's own folds, over `layout.json`'s `closed` ("": Unassigned, which only the session keeps) */
+  const [folded, setFolded] = useState<Record<string, boolean>>({});
   /** The chats `bot_chats` answered, by bot */
   const [asked, setAsked] = useState<Record<string, { rows: ChatRow[]; next: string | null; total: number; busy?: boolean }>>({});
   /** The header's Chats panel: held here, so it stays open when the chat under it is deleted */
@@ -764,7 +765,12 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       throw e;
     },
   );
-  const fold = (id: string, closed: boolean) => setClosedFolders((all) => [...all.filter((f) => f !== id), ...(closed ? [id] : [])]);
+  /** Folded at once and written behind: a failed write keeps it folded for this session, with no notice */
+  const fold = (id: string, closed: boolean) => {
+    if (closedFolders.includes(id) === closed) return;
+    setFolded((all) => ({ ...all, [id]: closed }));
+    if (id) void api.invoke("bot_folder", { edit: { do: "fold", folder: id, closed } }).catch(() => {}); // "": Unassigned is not in the file
+  };
   /** A page of one bot's chats, older than the list's first page too */
   const loadChats = (bot: string, cursor?: string) => {
     if (allChats) return; // Rust can't say whose a chat is
@@ -1130,6 +1136,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   };
 
   // the bots. Before the first one, Default's count is the screen's own marks (Rust is not told what was read, I35)
+  const closedFolders = [{ id: "", closed: false }, ...(listing?.folders ?? [])].filter((f) => folded[f.id] ?? f.closed).map((f) => f.id);
   const bots = botRows(listing, (bot) => chatsOf(bot)[0], now).map((b) => (hasBots ? b : { ...b, unread: marked.length }));
   // M1, I32: a bot not in the list is never called Default: no name until `bot_list` answers, then "Unknown bot"
   const rowOf = (id: string) => bots.find((b) => b.id === id)

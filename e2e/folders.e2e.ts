@@ -1,5 +1,5 @@
 // S33 PR 7: sidebar folders in a real engine: a real mouse drag, the menus and questions inside the list at 420, 700 and
-// 1200 px, and at 248 px a search row that cuts the bot's name before the chat's title.
+// 1200 px, a long list that scrolls under a drag, and at 248 px a search row that cuts the bot's name before the chat's title.
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { argsOf, fakeTauri, settle } from "./fake-tauri.ts";
 
@@ -18,13 +18,13 @@ const BOTS = [
 const FOLDERS = [{ id: WORK, name: "Work", bots: ["rev"] }, { id: STUDY, name: "Study", bots: ["the", "fla"] }];
 const listing = (over: object = {}) => ({ bots: BOTS, pins: [], folders: FOLDERS, hidden: 0, broken: [], partial: false, ...over });
 
-async function open(page: Page, width: number, first = chat("default", "c-1", "Morning notes", 60)) {
+async function open(page: Page, width: number, first = chat("default", "c-1", "Morning notes", 60), over: object = {}) {
   await fakeTauri(page);
   await page.setViewportSize({ width, height: 700 });
   await page.goto("/");
   await settle(page, "chat_list", true, { chats: [first], next: null });
   await settle(page, "chat_new", true, { chat: "new-1" });
-  await settle(page, "bot_list", true, listing());
+  await settle(page, "bot_list", true, listing(over));
   if (width <= 560) await page.locator("section.pane:not([hidden]) header .list-toggle").click();
 }
 const nav = (page: Page) => page.locator("nav.chats");
@@ -113,6 +113,48 @@ test("420 px: Esc during a drag ends the drag only; the drawer stays and nothing
   await page.mouse.up();
   await expect(group(page, WORK).locator('[data-bot="rev"]')).toHaveCount(1);
   expect(await page.evaluate(() => (window as unknown as { __fake: { pending: { cmd: string }[] } }).__fake.pending.some((p) => p.cmd === "bot_folder"))).toBe(false);
+});
+
+test("a long list scrolls by itself while a bot is dragged to its edge, and stops at the end, on Esc and on drop", async ({ page }) => {
+  const many = Array.from({ length: 20 }, (_, i) => bot(`b${i}`, `Bot ${i}`, "General", i % 8, chat(`b${i}`, `c${i}`, "Notes", 100 + i)));
+  await open(page, 1200, undefined, { bots: [BOTS[0], ...many], folders: [{ id: WORK, name: "Work", bots: [] }] });
+  const list = nav(page);
+  const top = () => list.evaluate((n) => n.scrollTop);
+  const end = () => list.evaluate((n) => n.scrollHeight - n.clientHeight);
+  await list.evaluate((n) => n.scrollTo(0, n.scrollHeight));
+  expect(await top()).toBeGreaterThan(200); // the folder's row is out of reach
+  const box = (await list.boundingBox())!;
+  const grab = async () => {
+    const from = (await list.locator('[data-bot="b19"]').boundingBox())!;
+    await page.mouse.move(from.x + 40, from.y + 20);
+    await page.mouse.down();
+  };
+
+  await grab();
+  await page.mouse.move(box.x + 60, box.y + 60, { steps: 8 }); // under the list's top row
+  await expect.poll(top).toBe(0);
+  const work = (await group(page, WORK).locator(".bot-fold-btn").boundingBox())!;
+  await page.mouse.move(box.x + 60, work.y + work.height / 2);
+  await expect(group(page, WORK)).toHaveAttribute("data-drop", "true");
+  await page.mouse.move(box.x + 60, box.y + box.height - 8); // the bottom edge: down again, to the end
+  await expect.poll(async () => (await end()) - (await top())).toBeLessThan(1);
+  await page.mouse.move(box.x + 60, box.y + 60);
+  await expect.poll(top).toBe(0);
+  await page.mouse.move(box.x + 60, work.y + work.height / 2);
+  await page.mouse.up();
+  expect(await argsOf(page, "bot_folder")).toEqual({ edit: { do: "move", bot: "b19", folder: WORK } });
+  await settle(page, "bot_folder", false, { kind: "bot_unsafe", message: "no" });
+
+  await list.evaluate((n) => n.scrollTo(0, n.scrollHeight));
+  await grab();
+  await page.mouse.move(box.x + 60, box.y + 60, { steps: 8 });
+  await expect.poll(async () => (await end()) - (await top())).toBeGreaterThan(40);
+  await page.keyboard.press("Escape");
+  const at = await top();
+  await page.waitForTimeout(150);
+  expect(await top()).toBe(at);
+  expect(at).toBeGreaterThan(0);
+  await page.mouse.up();
 });
 
 test("248 px: a search row cuts the bot's name before the chat's title", async ({ page }) => {

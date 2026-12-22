@@ -264,6 +264,9 @@ fn bad_files() -> Vec<(&'static str, Vec<String>)> {
             json!({ "version": 1, "pins": [], "folders": [{ "id": A, "name": "F", "bots": [B], "extra": 1 }] }).to_string(),
             json!({ "version": 1, "pins": [], "folders": [{ "id": A, "name": "F", "bots": [B] }, { "id": B, "name": "G", "bots": [B] }] }).to_string(),
             json!({ "version": 1, "pins": [], "folders": [{ "id": A, "name": "bad\u{202e}name", "bots": [] }] }).to_string(),
+            json!({ "version": 1, "pins": [], "folders": [{ "id": A, "name": "F", "bots": [], "closed": false }] }).to_string(),
+            json!({ "version": 1, "pins": [], "folders": [{ "id": A, "name": "F", "bots": [], "closed": null }] }).to_string(),
+            json!({ "version": 1, "pins": [], "folders": [{ "id": A, "name": "F", "bots": [], "closed": "true" }] }).to_string(),
         ]),
         ("seen.json", vec![
             json!({ "version": 2, "chats": {} }).to_string(),
@@ -397,7 +400,7 @@ fn g2_files_the_app_wrote_read_back() {
     let b = t.bots();
     let layout = b.layout().unwrap();
     assert_eq!(layout.pins, vec![A, B]);
-    assert_eq!(layout.folders, vec![Folder { id: A.into(), name: "Work".into(), bots: vec![B.into()] }]);
+    assert_eq!(layout.folders, vec![Folder { id: A.into(), name: "Work".into(), bots: vec![B.into()], closed: false }]);
     assert_eq!(b.seen().unwrap().get("c1"), Some(&1_700_000_000_000));
 }
 
@@ -718,6 +721,15 @@ fn s33_folders_are_made_renamed_deleted_and_moved_and_never_write_over_a_refused
     assert_eq!(rename(&work.id, "  ").unwrap_err(), BotsError::Empty);
     assert_eq!(rename(&work.id, &"x".repeat(41)).unwrap_err(), BotsError::TooLong);
     assert_eq!(new("sk-ant-api03-abcdefghijklmnopqrstuvwxyz", None).unwrap_err(), BotsError::SecretDetected);
+    // folded is kept in the file as `true`, and open is no key at all (an older strict read sees what it knows)
+    let fold = |closed: bool| bots.folder(FolderEdit::Fold { folder: work.id.clone(), closed }).unwrap()[0].closed;
+    let file = || std::fs::read_to_string(t.file("layout.json")).unwrap();
+    assert!(!file().contains("closed"));
+    assert!(fold(true));
+    assert!(file().contains(r#""closed":true"#) && bots.layout().unwrap().folders[0].closed);
+    rename(&work.id, "Work").unwrap();
+    assert!(bots.layout().unwrap().folders[0].closed, "another change keeps it folded");
+    assert!(!fold(false) && !file().contains("closed"));
     let left = bots.folder(FolderEdit::Delete { folder: work.id.clone() }).unwrap();
     assert_eq!(left.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Study"]);
     assert_eq!(bots.list().unwrap().len(), 2, "deleting a folder deletes no bot");
@@ -731,6 +743,7 @@ fn s33_folders_are_made_renamed_deleted_and_moved_and_never_write_over_a_refused
     let sent = serde_json::from_value::<FolderEdit>(json!({ "do": "move", "bot": DEFAULT_ID, "folder": null }));
     assert!(matches!(sent, Ok(FolderEdit::Move { folder: None, .. })));
     assert!(serde_json::from_value::<FolderEdit>(json!({ "do": "move", "bot": DEFAULT_ID, "into": A })).is_err());
+    assert!(matches!(serde_json::from_value::<FolderEdit>(json!({ "do": "fold", "folder": A, "closed": true })), Ok(FolderEdit::Fold { closed: true, .. })));
 }
 
 #[test]

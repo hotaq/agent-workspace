@@ -189,7 +189,7 @@ export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, b
     setFocusOn(null);
     if (document.activeElement === document.body) focusWithDeferredRing(el, { preventScroll: false });
   }, [focusOn, folders, naming]);
-  const change = (edit: FolderEdit, done?: (folders: Folder[]) => void) => {
+  const change = (edit: Exclude<FolderEdit, { do: "fold" }>, done?: (folders: Folder[]) => void) => {
     setFail("");
     onFolder?.(edit).then(done, (e: { kind?: string } | undefined) => {
       moved.current = null;

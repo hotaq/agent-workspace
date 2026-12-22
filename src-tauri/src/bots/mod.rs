@@ -313,6 +313,7 @@ pub enum FolderEdit {
     Rename { folder: String, name: String },
     Delete { folder: String },
     Move { bot: String, folder: Option<String> },
+    Fold { folder: String, closed: bool },
 }
 
 /// One sidebar folder of `layout.json`
@@ -321,6 +322,9 @@ pub struct Folder {
     pub id: String,
     pub name: String,
     pub bots: Vec<String>,
+    /// Folded in the sidebar; in the file only as `true`
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
 }
 
 /// `layout.json`: pins and sidebar folders. A bot id here may be one that is gone; the sidebar skips it.
@@ -343,15 +347,20 @@ fn layout_from(doc: &Map<String, Value>) -> Option<Layout> {
     let mut placed = HashSet::new();
     for f in doc["folders"].as_array().filter(|f| f.len() <= MAX_FOLDERS)? {
         let o = f.as_object()?;
-        keys(o, &["id", "name", "bots"], &[])?;
+        keys(o, &["id", "name", "bots"], &["closed"])?;
         let id = o["id"].as_str().filter(|id| hex_id(id))?.to_owned();
         let name = o["name"].as_str()?.to_owned();
         let bots = ids(&o["bots"])?;
+        let closed = match o.get("closed") {
+            None => false,
+            Some(Value::Bool(true)) => true,
+            Some(_) => return None,
+        };
         // a bot is in one folder at most; a folder name is as the app keeps it
         if line(&name, NAME_CHARS).ok()? != name || !folder_ids.insert(id.clone()) || !bots.iter().all(|b| placed.insert(b.clone())) {
             return None;
         }
-        folders.push(Folder { id, name, bots });
+        folders.push(Folder { id, name, bots, closed });
     }
     Some(Layout { pins, folders })
 }
@@ -783,7 +792,7 @@ impl Bots {
                 if let Some(bot) = &bot {
                     leave(folders, bot);
                 }
-                folders.push(Folder { id: new_id(&[])?, name, bots: bot.into_iter().collect() });
+                folders.push(Folder { id: new_id(&[])?, name, bots: bot.into_iter().collect(), closed: false });
             }
             FolderEdit::Rename { folder, name } => {
                 let i = at(folders, &folder)?;
@@ -792,6 +801,10 @@ impl Bots {
             FolderEdit::Delete { folder } => {
                 let i = at(folders, &folder)?;
                 folders.remove(i);
+            }
+            FolderEdit::Fold { folder, closed } => {
+                let i = at(folders, &folder)?;
+                folders[i].closed = closed;
             }
             FolderEdit::Move { bot, folder } => {
                 let to = folder.map(|f| at(folders, &f)).transpose()?;

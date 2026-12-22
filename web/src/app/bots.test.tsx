@@ -416,6 +416,26 @@ describe("sidebar folders (S33 PR 7)", () => {
     expect(item(w, B.moveToFolder)).toBeUndefined();
   });
 
+  test("folded is remembered: a folder folded in layout.json starts folded; a fold shows at once, is written behind, and a failed write says nothing", async () => {
+    const [work, home] = folders();
+    const w = await start(list({ folders: [{ ...work, closed: true }, home] })); // what the next start reads
+    const open = () => head(w, WORK).getAttribute("aria-expanded");
+    expect(open()).toBe("false");
+    expect(sent(w)).toEqual([]);
+    await click(head(w, WORK));
+    expect(open()).toBe("true"); // before Rust answers
+    expect(sent(w)).toEqual([{ do: "fold", folder: WORK, closed: false }]);
+    await click(head(w, WORK));
+    expect(sent(w).at(-1)).toEqual({ do: "fold", folder: WORK, closed: true });
+    await w.hub.reject("bot_folder", undefined, "bot_unsafe");
+    await w.hub.reject("bot_folder", undefined, "bot_unsafe");
+    expect(open()).toBe("false");
+    expect(w.$("nav .bot-fail")).toBeNull();
+    await click(head(w, "")); // Unassigned is not in layout.json: folded for this session only
+    expect(head(w, "").getAttribute("aria-expanded")).toBe("false");
+    expect(sent(w)).toHaveLength(2);
+  });
+
   test("New folder: Esc sends nothing, Enter saves and focus goes to the new folder", async () => {
     const w = await start(listing(bots));
     const add = () => w.host.querySelector<HTMLButtonElement>("nav .bot-new")!;

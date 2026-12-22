@@ -6,13 +6,14 @@ import { Chevron, Glyph } from "../../ui/icons.tsx";
 import { useMenu, usePress } from "./useMenu.ts";
 
 /** One folder of `bot_list`, as `layout.json` keeps it */
-export type Folder = { id: string; name: string; bots: string[] };
+export type Folder = { id: string; name: string; bots: string[]; closed?: boolean };
 /** What `bot_folder` takes. `bot` of new: it moves into the new folder. `folder` null: out of every folder */
 export type FolderEdit =
   | { do: "new"; name: string; bot?: string }
   | { do: "rename"; folder: string; name: string }
   | { do: "delete"; folder: string }
-  | { do: "move"; bot: string; folder: string | null };
+  | { do: "move"; bot: string; folder: string | null }
+  | { do: "fold"; folder: string; closed: boolean };
 
 /** The name, typed in place: Enter or leaving saves, Esc cancels. `onNamed(null)`: nothing to save. */
 export function NameField({ name = "", onNamed }: { name?: string; onNamed: (name: string | null, byKey: boolean) => void }) {
@@ -119,6 +120,8 @@ export function FolderGroup({ folder, count, open, editable, inside, drop, renam
 
 /** How far the mouse goes before a press is a drag, in px */
 const SLOP = 5;
+/** The list scrolls by itself while the pointer is this near its top or bottom, this far each frame (px) */
+const EDGE = 32, STEP = 8;
 
 /** Drag a bot's row onto a folder, with a mouse; touch and keyboard have "Move to folder". Pointer events, not HTML5 drag:
  *  Thoth's window keeps `dragover` and `drop` for its own file drop, so the page never gets them there. `from` and `over`
@@ -136,12 +139,36 @@ export function useBotDrag(root: RefObject<HTMLElement | null>, onDrop: (bot: st
     let over: string | undefined;
     let moving = false;
     let cancelled = false;
+    const box = root.current?.closest("nav");
+    let x = 0, y = 0, by = 0, frame = 0;
+    const aim = (at: EventTarget | null) => {
+      const group = at instanceof Element ? at.closest<HTMLElement>("[data-folder]") : null;
+      over = group && root.current?.contains(group) ? group.dataset.folder : undefined;
+      setDrag({ bot, from, over, x, y });
+    };
+    const roll = () => {
+      frame = 0;
+      if (!box || !by) return;
+      const before = box.scrollTop;
+      box.scrollTop += by;
+      if (box.scrollTop !== before) frame = requestAnimationFrame(roll); // else the end is reached
+    };
+    // what is under a still pointer changes as the list scrolls
+    const scrolled = () => {
+      if (moving && !cancelled) aim(document.elementFromPoint(x, y));
+    };
     const move = (e: PointerEvent) => {
       if (cancelled || (!moving && Math.hypot(e.clientX - clientX, e.clientY - clientY) < SLOP)) return;
       moving = true;
-      const group = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-folder]") : null;
-      over = group && root.current?.contains(group) ? group.dataset.folder : undefined;
-      setDrag({ bot, from, over, x: e.clientX, y: e.clientY });
+      ({ clientX: x, clientY: y } = e);
+      aim(e.target);
+      if (!box) return;
+      // the edges are those of what can be seen: the list's own top and bottom rows cover them (its scroll-padding)
+      const r = box.getBoundingClientRect(), pad = getComputedStyle(box);
+      by = x < r.left || x > r.right ? 0
+        : y < r.top + (parseFloat(pad.scrollPaddingTop) || 0) + EDGE ? -STEP
+        : y > r.bottom - (parseFloat(pad.scrollPaddingBottom) || 0) - EDGE ? STEP : 0;
+      if (by && !frame) frame = requestAnimationFrame(roll);
     };
     const up = () => {
       stop.current();
@@ -157,6 +184,7 @@ export function useBotDrag(root: RefObject<HTMLElement | null>, onDrop: (bot: st
       e.preventDefault(); // Esc ends the drag only, never stops a turn
       e.stopPropagation();
       cancelled = true; // the listeners stay until the button is let go, to take its click
+      by = 0;
       setDrag(null);
     };
     stop.current = () => {
@@ -164,12 +192,16 @@ export function useBotDrag(root: RefObject<HTMLElement | null>, onDrop: (bot: st
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", stop.current);
       window.removeEventListener("keydown", key, true);
+      box?.removeEventListener("scroll", scrolled);
+      cancelAnimationFrame(frame);
+      by = 0;
       setDrag(null);
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", stop.current);
     window.addEventListener("keydown", key, true);
+    box?.addEventListener("scroll", scrolled);
   };
   return { drag, start };
 }

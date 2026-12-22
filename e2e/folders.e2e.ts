@@ -45,6 +45,8 @@ for (const width of [420, 700, 1200]) {
     await expect(group(page, STUDY).locator("[data-bot]")).toHaveCount(2);
     await group(page, WORK).locator(".bot-fold-btn").click();
     await expect(group(page, WORK).locator("[data-bot]")).toHaveCount(0);
+    expect(await argsOf(page, "bot_folder")).toEqual({ edit: { do: "fold", folder: WORK, closed: true } });
+    await settle(page, "bot_folder", true, [{ ...FOLDERS[0], closed: true }, FOLDERS[1]]);
 
     await group(page, STUDY).locator(".bot-fold").hover();
     await group(page, STUDY).locator(".bot-fold .bot-more").click();
@@ -73,6 +75,9 @@ for (const width of [420, 700, 1200]) {
     await page.getByRole("menuitem", { name: "Move to folder" }).click();
     await fits(page, nav(page).locator(".bot-menu"), "move menu");
     await page.getByRole("menuitemradio", { name: "Work" }).click();
+    // the closed folder it goes into is opened first, and that is written too
+    expect(await argsOf(page, "bot_folder")).toEqual({ edit: { do: "fold", folder: WORK, closed: false } });
+    await settle(page, "bot_folder", true, FOLDERS);
     expect(await argsOf(page, "bot_folder")).toEqual({ edit: { do: "move", bot: "the", folder: WORK } });
     await settle(page, "bot_folder", true, [{ id: WORK, name: "Work", bots: ["rev", "the"] }, { id: STUDY, name: "Study", bots: ["fla"] }]);
     // the folder it went into opens, and focus goes with the row

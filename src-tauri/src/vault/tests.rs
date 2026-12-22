@@ -987,6 +987,39 @@ fn a_listed_note_whose_file_broke_since_the_last_read_is_not_called_deleted() {
 }
 
 #[test]
+fn a_listed_note_moved_since_the_last_read_is_looked_for_before_it_is_called_deleted() {
+    let d = Data::new();
+    let v = d.vault();
+    let file = put(&d.notes(), ID_A, &doc("Plan", "", "x"));
+    v.reindex().unwrap();
+    let rev = v.owner_get(ID_A).unwrap().summary.rev;
+
+    // to another folder: found there, and saved there
+    let folder = d.notes().join("work");
+    fs::create_dir_all(&folder).unwrap();
+    let moved = folder.join(format!("{ID_A}.md"));
+    fs::rename(&file, &moved).unwrap();
+    let saved = v.update(ID_A, &rev, "Plan", &[], "y").unwrap();
+    assert!(!file.exists() && fs::read_to_string(&moved).unwrap().ends_with('y'));
+
+    // below the depth limit: not read, and not said to be deleted
+    let deep = d.notes().join("1/2/3/4/5/6/7/8/9");
+    fs::create_dir_all(&deep).unwrap();
+    for at in ["get", "update", "delete"] {
+        fs::rename(&moved, deep.join(format!("{ID_A}.md"))).unwrap();
+        let said = match at {
+            "get" => v.owner_get(ID_A).map(|_| ()),
+            "update" => v.update(ID_A, &saved.rev, "Plan", &[], "z").map(|_| ()),
+            _ => v.delete(ID_A).map(|_| ()),
+        };
+        assert_eq!(said, Err(VaultError::Truncated), "{at}");
+        // back where the list had it, for the next one
+        fs::rename(deep.join(format!("{ID_A}.md")), &moved).unwrap();
+        v.reindex().unwrap();
+    }
+}
+
+#[test]
 fn a_note_that_was_really_deleted_does_not_block_a_bot() {
     let d = Data::new();
     let v = d.vault();

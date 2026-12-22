@@ -429,7 +429,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const foldersLeft = useRef<ChatRow[]>([]);
   const listComplete = useRef(false);
   const foldersAsked = useRef<"no" | "asked" | "done">("no");
-  const foldersGen = useRef(0);
+  const listsGen = useRef(0);
   const [foldersShort, setFoldersShort] = useState(false);
   /** The folder chats were asked for and have not come yet: a search does not say "No chats match" before (Tester, #76) */
   const [foldersPending, setFoldersPending] = useState(false);
@@ -446,10 +446,10 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     if (foldersAsked.current !== "no") return;
     foldersAsked.current = "asked";
     setFoldersPending(true);
-    const gen = foldersGen.current;
+    const gen = listsGen.current;
     api.invoke<FolderList>("chat_folders").then(
       (list) => {
-        if (gen !== foldersGen.current) return;
+        if (gen !== listsGen.current) return;
         foldersAsked.current = list?.partial === true ? "no" : "done"; // partial: Try again asks for all of them again
         // merged with what an earlier, partial answer found: a retry that finds less forgets none (Tester T3); rows
         // already in the list are skipped
@@ -463,7 +463,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
         placeFolders();
       },
       (e: ErrorPayload) => {
-        if (gen !== foldersGen.current) return;
+        if (gen !== listsGen.current) return;
         foldersAsked.current = "no";
         setFoldersPending(false);
         if (e?.kind !== "unsafe") setFoldersShort(true); // `unsafe`: no folder chats on this system
@@ -486,7 +486,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     archiveRequest.current++;
     archiveStarted.current = false;
     setArchiveState("loading");
-    foldersGen.current++;
+    listsGen.current++;
     foldersAsked.current = "no";
     foldersLeft.current = [];
     setNext(null);
@@ -572,7 +572,10 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     let list = panesRef.current;
     const current = list.find((p) => p.key === open);
     const row = chat === null ? undefined : knownRow(chat);
-    const bot = chat !== null ? botFor(row ?? {}) : botId ?? (current ? botFor(current) : DEFAULT_BOT);
+    // I46: a refused assign.json hides whose chats are whose, but the open chat knows its bot: ask for that bot (Rust
+    // refuses it), never make the new chat Default's
+    const own = chat === null && allChats ? current?.bot : undefined;
+    const bot = chat !== null ? botFor(row ?? {}) : own ?? botId ?? (current ? botFor(current) : DEFAULT_BOT);
     // one new chat Codex has not saved at a time for each bot (S9, Engineering Lead): New chat or ⌘N goes back to it
     const unsaved = list.find((p) => !p.saved && p.opening === undefined && botFor(p) === bot);
     const resetClaude = chat === null && bot === DEFAULT_BOT && unsaved && !unsaved.sent && (unsaved.claude || unsaved.claudeSetup);
@@ -751,9 +754,10 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const loadChats = (bot: string, cursor?: string) => {
     if (allChats) return; // Rust can't say whose a chat is
     if (cursor) setAsked((all) => (all[bot] ? { ...all, [bot]: { ...all[bot], busy: true } } : all));
+    const gen = listsGen.current; // I48: an answer asked for before the lists were read again is dropped
     api.invoke<{ chats: ChatRow[]; next: string | null; total: number }>("bot_chats", { bot, ...(cursor && { cursor }) }).then(
       (page) => {
-        if (!Array.isArray(page?.chats)) return;
+        if (gen !== listsGen.current || !Array.isArray(page?.chats)) return;
         const got = page.chats.map((r) => ({ ...r, title: renamed.current.get(r.chat) ?? r.title }));
         setAsked((all) => ({ ...all, [bot]: { rows: cursor ? [...(all[bot]?.rows ?? []), ...got] : got, next: page.next ?? null, total: page.total } }));
       },
@@ -1052,6 +1056,9 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     // the old chat goes (only a new chat with nothing sent moves, while open: leaving it drops it, so it is gone above)
     if (old !== null && old !== chat) api.invoke("chat_release", { chat: old }).catch(() => {});
     setPane(key, { chat, claude });
+    // I47: a bot the list didn't know (a failed or refused list) has just made a chat: read the list again for its name
+    const bot = paneOf(key)?.bot;
+    if (bot && (listingRef.current?.unsafe !== undefined || !listingRef.current?.bots.some((b) => b.id === bot))) loadBots();
   };
 
   // Drawing

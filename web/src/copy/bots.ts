@@ -27,10 +27,12 @@ export const B = {
   allChats: "All chats",
   unknownBot: "Unknown bot",
   listFailed: "Couldn’t load your bots.",
+  /** A new chat of a bot was not made */
+  cantStart: "Couldn’t start this chat",
   /** `bot_list`'s `broken`: the file's name only */
   broken: {
-    "layout.json": "Pins can’t be read until layout.json is fixed.",
-    "seen.json": "Unread counts can’t be read until seen.json is fixed.",
+    "layout.json": "Pins are off until layout.json is fixed.",
+    "seen.json": "Unread counts are off until seen.json is fixed.",
     "mcp.json": "New bots are off until mcp.json is fixed.",
   } as Record<string, string>,
   retry: "Try again",

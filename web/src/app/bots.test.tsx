@@ -243,6 +243,8 @@ describe("a bot not known to the screen (S33, Security M1)", () => {
     await w.hub.reject("bot_list", undefined, "internal");
     expect(w.newChats().length).toBe(before);
     expect(w.pane()!.querySelector(".err")!.textContent).toContain(B.listFailed);
+    expect(w.pane()!.querySelector(".err")!.textContent).toContain(B.cantStart);
+    expect(w.$(".bot-first")).toBeNull(); // the owner may well have bots
     expect(w.boxOf().value).toBe("private question");
     expect(w.hub.count("chat_send")).toBe(0);
   });
@@ -302,6 +304,64 @@ describe("a bot not known to the screen (S33, Security M1)", () => {
     expect(d.pane()!.querySelector(".bot-who b")!.textContent).toBe("Review");
     await click(host.querySelector('nav [data-bot="default"]')!);
     expect(d.rowsShown().map((r) => r.textContent).join()).not.toContain("Review the diff");
+  });
+
+  test("assign.json refused while a bot's chat is open: a new chat asks for that bot, never Default (I46)", async () => {
+    const w = await early();
+    await w.hub.resolve("bot_list", undefined, good());
+    await click(w.$('nav [data-bot="rev"]')!);
+    await w.hub.resolve("chat_open", "r");
+    await send(w.boxOf(), "hello");
+    await w.hub.resolve("chat_send", "r");
+    const refused = listing([bot("rev", "Review")], { unsafe: "assign.json" });
+    while (w.hub.has("bot_seen")) await w.hub.resolve("bot_seen", undefined, null);
+    await w.hub.resolve("bot_list", undefined, refused);
+    const before = w.newChats().length;
+    await newChat();
+    await click(w.$(".bot-chats-btn")!); // and New chat in the panel
+    await click(chatsPanel(w.host)!.querySelector("button")!);
+    while (w.hub.has("bot_list")) await w.hub.resolve("bot_list", undefined, refused);
+    expect(w.newChats().slice(before).length).toBeGreaterThan(0);
+    for (const args of w.newChats().slice(before)) expect(args).toEqual({ bot: "rev" });
+  });
+
+  test("Try again in the chat works after the list failed: the list is read again, so the bot has its name (I47)", async () => {
+    const w = await early();
+    await w.hub.reject("bot_list", undefined, "internal");
+    await w.openReview();
+    await w.find("");
+    await newChat();
+    await w.hub.reject("bot_list", undefined, "internal");
+    await click(w.pane()!.querySelector<HTMLButtonElement>(".err button.act")!);
+    await w.hub.resolve("bot_list", undefined, good()); // the chat's own question
+    await w.hub.resolve("chat_new");
+    while (w.hub.has("bot_list")) await w.hub.resolve("bot_list", undefined, good());
+    expect(w.head()).toBe("Review");
+    expect(w.$(".bot-unsafe")).toBeNull();
+  });
+
+  test("a bot's chats asked for before the file was refused are dropped (I48)", async () => {
+    const w = await early();
+    await w.hub.resolve("bot_list", undefined, good());
+    await click(w.$('nav [data-bot="rev"]')!);
+    await w.hub.resolve("chat_open", "r");
+    await click(w.$(".bot-chats-btn")!);
+    expect(w.hub.has("bot_chats")).toBe(true);
+    await send(w.boxOf(), "hello");
+    await w.hub.resolve("chat_send", "r");
+    while (w.hub.has("bot_seen")) await w.hub.resolve("bot_seen", undefined, null);
+    await w.hub.resolve("bot_list", undefined, listing([], { unsafe: "bots.json", hidden: 1 }));
+    await w.hub.resolve("chat_list", undefined, { chats: [row("a", 0, "Old chat")], next: null });
+    await w.hub.resolve("bot_chats", undefined, { chats: [{ ...row("h", 0, "Hidden notes"), bot: "rev" }], next: null, total: 1 });
+    if (!chatsPanel(w.host)) await click(w.$(".bot-chats-btn")!);
+    expect(chatsPanel(w.host)!.textContent).not.toContain("Hidden notes");
+  });
+
+  test("bots.json and another file refused: one notice with one Try again", async () => {
+    const w = await start(listing([], { unsafe: "bots.json", broken: ["seen.json"] }));
+    expect(w.host.querySelectorAll(".bot-unsafe").length).toBe(1);
+    expect(w.host.querySelectorAll(".bot-unsafe button").length).toBe(1);
+    expect(w.$(".bot-unsafe")!.textContent).toContain(B.broken["seen.json"]);
   });
 
   test("other refused files: one line each, by name; mcp.json turns New bot off", async () => {

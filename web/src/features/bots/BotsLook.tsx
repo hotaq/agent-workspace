@@ -219,8 +219,8 @@ export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, b
   );
   return (
     <div className="bot-list" ref={root}>
-      {unsafe && <div className="bot-unsafe" role="alert"><p>{B.unsafe} {B.unsafeFile(unsafe)}{hidden > 0 && ` ${B.hidden(hidden)}`}</p><button type="button" className="act quiet" onClick={onRetry}>{B.retry}</button></div>}
-      {(failed || broken.length > 0) && <div className="bot-unsafe" role="alert">
+      {(unsafe || failed || broken.length > 0) && <div className="bot-unsafe" role="alert">
+        {unsafe && <p>{B.unsafe} {B.unsafeFile(unsafe)}{hidden > 0 && ` ${B.hidden(hidden)}`}</p>}
         {failed && <p>{B.listFailed}</p>}
         {broken.map((f) => <p key={f}>{B.broken[f]}</p>)}
         <button type="button" className="act quiet" onClick={onRetry}>{B.retry}</button>
@@ -234,7 +234,7 @@ export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, b
           {only || tab === "all" ? <>
             {pins.length > 0 && <ul className="bot-pins">{pins.map((b) => item(b, true))}</ul>}
             <ul>{bots.filter((b) => !b.pinned).map((b) => item(b))}</ul>
-            {only && !unsafe && <div className="bot-first"><b>{B.first.title}</b>{B.first.body}</div>}
+            {only && !unsafe && !failed && <div className="bot-first"><b>{B.first.title}</b>{B.first.body}</div>}
           </> : waiting.length > 0 ? <ul>{waiting.map((b) => item(b))}</ul>
             : <div className="bot-none"><b>{B.noneUnread.title}</b>{B.noneUnread.body}</div>}
         </div>

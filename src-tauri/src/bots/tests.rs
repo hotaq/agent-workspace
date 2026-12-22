@@ -441,6 +441,46 @@ fn caps_at_most_20_bots() {
 }
 
 #[test]
+fn a_bots_ordinary_folder_path_is_not_a_secret_and_a_key_in_a_path_still_is() {
+    let t = Tmp::new();
+    let b = t.bots();
+    let with = |folder: &str| Bot { folder: Some(folder.to_owned()), ..bot("Desk") };
+    // each has 32 characters or more with a capital, a small letter and a digit, and no space or dot
+    for folder in [
+        "/Users/sample/Developer/ClientWork/Website2026",
+        "/Users/sample/Documents/GitHub/my-App-v2",
+        "/Users/sample/Library/CloudStorage/GoogleDrive-Team/Q4Report",
+        "/Users/sample/Projects/MyProjectBackup2026FinalVersionCopy",
+        "/Volumes/Work-SSD/Clients/Sample-Co/Sprint12/iOSAppRewrite",
+    ] {
+        assert!(crate::memory::looks_secret(folder), "the text rule is as it was: {folder}");
+        let id = b.add(&with(folder)).unwrap_or_else(|e| panic!("{folder}: {e:?}")).id;
+        assert_eq!(b.find(&id).unwrap().folder.as_deref(), Some(folder), "and it reads back");
+    }
+    // names that start like a key's prefix but are plain words (Security, PR #323)
+    for folder in [
+        "/Users/sample/work/sk-learn-pipeline-experiments",
+        "/Users/sample/sk-customer-portal-frontend",
+        "/Users/sample/npm_packages_for_the_design_system",
+        "/Users/sample/pypi-mirror-for-the-internal-build-tools",
+    ] {
+        b.add(&with(folder)).unwrap_or_else(|e| panic!("{folder}: {e:?}"));
+    }
+    let tail = "a1B2c3D4".repeat(5);
+    for folder in [
+        format!("/Users/sample/ghp_{tail}"),
+        format!("/Users/sample/Work/sk-{tail}/notes"),
+        format!("/Users/sample/Work/old.ghp_{tail}"),
+        format!("/Users/sample/{}/ghp_{tail}", "deep-folder/".repeat(50)),
+        "/Users/sample/AKIAIOSFODNN7EXAMPLE".to_owned(),
+        "/Users/sample/password=hunter2".to_owned(),
+        "/Users/sample/Work/db_token: hunter2".to_owned(),
+    ] {
+        assert_eq!(b.add(&with(&folder)).map(|_| ()), Err(BotsError::SecretDetected), "{folder}");
+    }
+}
+
+#[test]
 fn u1_name_and_role_are_plain_text_and_never_a_secret() {
     let t = Tmp::new();
     let b = t.bots();

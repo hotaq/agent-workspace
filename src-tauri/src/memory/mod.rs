@@ -209,6 +209,18 @@ pub fn ends_open(text: &str) -> bool {
 /// M3: known key and token shapes (also glued after `= : ? &`), `Bearer` tokens, private key blocks, credentials in a
 /// URL or after `password=`-like names, and long mixed-case tokens with digits (a random secret, not a word or a hex hash)
 pub fn looks_secret(text: &str) -> bool {
+    scan(text, true)
+}
+
+/// [`looks_secret`] for a folder's path (a bot's folder): the names of an ordinary path, glued by `/`, easily make 32 characters
+/// with a capital, a small letter and a digit, so the long random-token rule is left out. Known key shapes and `password=`-like
+/// text are still found, in the whole path and in each name of it. A name is read with its `/` in front, so
+/// `sk-learn-…` or `npm_packages_…` is a folder, not the start of a key.
+pub fn path_looks_secret(path: &str) -> bool {
+    scan(path, false) || path.split('/').any(|name| scan(&format!("/{name}"), false))
+}
+
+fn scan(text: &str, long_tokens: bool) -> bool {
     let lower = text.to_ascii_lowercase();
     if lower.contains("-----begin") && lower.contains("private key") {
         return true;
@@ -284,7 +296,7 @@ pub fn looks_secret(text: &str) -> bool {
         }
         // the word, and each part of it between `= : ? &`: a key glued into a query string or an assignment
         // (`?key=AIza…`, `aws=AKIA…`) is checked on its own (Security #91)
-        if std::iter::once(word).chain(word.split(['=', ':', '?', '&'])).any(|part| key_shape(part, tokenish)) {
+        if std::iter::once(word).chain(word.split(['=', ':', '?', '&'])).any(|part| key_shape(part, tokenish, long_tokens)) {
             return true;
         }
         // a key glued after `. / + _ -` (`path/ghp_…`, `a-sk-…`): only a known prefix counts, not the general 32-character
@@ -298,12 +310,13 @@ pub fn looks_secret(text: &str) -> bool {
 
 /// One word or part of one that has the shape of a key: a known prefix, an AWS key id, a JWT, or a long
 /// random-looking token (mixed case with digits: not a word or a hex hash)
-fn key_shape(part: &str, tokenish: impl Fn(char) -> bool + Copy) -> bool {
+fn key_shape(part: &str, tokenish: impl Fn(char) -> bool + Copy, long_tokens: bool) -> bool {
     if known_key(part, tokenish, false) {
         return true;
     }
     let core: &str = part.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-    core.len() >= 32
+    long_tokens
+        && core.len() >= 32
         && core.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '/' | '='))
         && core.chars().any(|c| c.is_ascii_digit())
         && core.chars().any(|c| c.is_ascii_uppercase())

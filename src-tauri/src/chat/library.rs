@@ -120,6 +120,7 @@ impl Chats {
             Err(_) if !claude.is_empty() => FolderList { chats: vec![], partial: true },
             Err(e) => return Err(e),
         };
+        self.under_screen_ids(list.chats.iter_mut().map(|c| &mut c.info));
         if !claude.is_empty() {
             list.chats.extend(claude);
             list.chats.sort_by_key(|c| std::cmp::Reverse(c.info.updated_at));
@@ -518,6 +519,25 @@ impl Chats {
         }
     }
 
+    /// A chat that stands in for another (see `Entry`) shows under the id the screen knows: in the chat list and the folder list
+    fn under_screen_ids<'a>(&self, infos: impl Iterator<Item = &'a mut ChatInfo>) {
+        let stand_ins: HashMap<String, String> = self
+            .chats
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(key, e)| {
+                let thread = e.thread.lock().unwrap().clone();
+                (thread != *key).then(|| (thread, key.clone()))
+            })
+            .collect();
+        for info in infos {
+            if let Some(key) = stand_ins.get(&info.chat) {
+                info.chat = key.clone();
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn list(&self, cursor: Option<&str>, since: u64) -> Result<ChatPage, ErrorPayload> {
         self.list_filtered(cursor, since, false)
@@ -538,22 +558,7 @@ impl Chats {
                 c.now = rows.iter().find(|e| e.chat == c.chat && !e.later.is_empty()).map(|e| e.active().0);
             }
         }
-        // a chat that stands in for another (see `Entry`) shows under the id the screen knows
-        let stand_ins: HashMap<String, String> = self
-            .chats
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|(key, e)| {
-                let thread = e.thread.lock().unwrap().clone();
-                (thread != *key).then(|| (thread, key.clone()))
-            })
-            .collect();
-        for c in &mut list {
-            if let Some(key) = stand_ins.get(&c.chat) {
-                c.chat = key.clone();
-            }
-        }
+        self.under_screen_ids(list.iter_mut());
         if cursor.is_none() {
             let mut more = self.claude_list_rows(archived);
             if !archived {

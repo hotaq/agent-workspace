@@ -111,7 +111,7 @@ export function BotItem({ bot, current, tile = false, pinnable = true, pinsFull,
           onClick={(e) => (m.open ? m.hide(e.detail === 0) : m.show(e.currentTarget))}><Glyph name="more" /></button>
       )}
       {m.open && (
-        <div ref={m.menu} className="menu bot-menu" role="menu" aria-label={bot.name} onKeyDown={m.onKeyDown}>
+        <div ref={m.menu} className="menu bot-menu" data-chat-action role="menu" aria-label={bot.name} onKeyDown={m.onKeyDown}>
           {/* at the limit it stays focusable, so the reason is read */}
           <button type="button" className="mi" role="menuitem" tabIndex={-1} aria-disabled={off || undefined} onClick={(e) => {
             if (off) return;

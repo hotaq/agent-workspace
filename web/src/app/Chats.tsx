@@ -878,6 +878,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     const onEsc = (e: KeyboardEvent) => {
       if (e.target instanceof Element && e.target.closest("[data-chat-action]")) return;
       if (e.target === searchRef.current && searchRef.current !== null) return; // the field's own Esc (S9)
+      if (document.querySelector(".bot-list[data-dragging]")) return; // S33: Esc ends the drag, not the drawer
       if (e.key === "Escape" && narrowRef.current && shownRef.current) {
         e.preventDefault();
         e.stopPropagation();

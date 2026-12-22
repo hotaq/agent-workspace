@@ -31,7 +31,7 @@ export function NameField({ name = "", onNamed }: { name?: string; onNamed: (nam
     onNamed(save && to && to !== name ? to : null, byKey);
   };
   return (
-    <div className="bot-name">
+    <div className="bot-name" data-chat-action>
       <label><Glyph name="folder" /><input ref={input} aria-label={B.folderName} maxLength={40} value={value} autoComplete="off" spellCheck={false}
         onChange={(e) => setValue(e.target.value)} onBlur={() => finish(true, false)}
         onKeyDown={(e) => {
@@ -81,7 +81,7 @@ export function FolderGroup({ folder, count, open, editable, inside, drop, renam
               onClick={(e) => (m.open ? m.hide(e.detail === 0) : m.show(e.currentTarget))}><Glyph name="more" /></button>
           )}
           {m.open && (
-            <div ref={m.menu} className="menu bot-menu" role="menu" aria-label={name} onKeyDown={m.onKeyDown}>
+            <div ref={m.menu} className="menu bot-menu" data-chat-action role="menu" aria-label={name} onKeyDown={m.onKeyDown}>
               <button type="button" className="mi" role="menuitem" tabIndex={-1} onClick={() => {
                 m.hide();
                 onRename();
@@ -93,7 +93,7 @@ export function FolderGroup({ folder, count, open, editable, inside, drop, renam
             </div>
           )}
           {asking && (
-            <div className="bot-ask" role="alertdialog" aria-label={B.deleteAsk(name)} onKeyDown={(e) => {
+            <div className="bot-ask" data-chat-action role="alertdialog" aria-label={B.deleteAsk(name)} onKeyDown={(e) => {
               if (e.key !== "Escape") return;
               e.preventDefault();
               e.stopPropagation();

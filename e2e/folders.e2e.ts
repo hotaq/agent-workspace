@@ -64,6 +64,11 @@ for (const width of [420, 700, 1200]) {
     await fits(page, ask, "delete question");
     await page.keyboard.press("Escape");
 
+    // each Esc above closed its own control only: at 420 px the drawer is still open (CI, PR 321)
+    await nav(page).locator('[data-bot="the"]').press("Shift+F10");
+    await page.keyboard.press("Escape");
+    await expect(nav(page).locator(".bot-menu")).toHaveCount(0);
+    await expect(nav(page).locator('[data-bot="the"]')).toBeFocused();
     await nav(page).locator('[data-bot="the"]').press("Shift+F10");
     await page.getByRole("menuitem", { name: "Move to folder" }).click();
     await fits(page, nav(page).locator(".bot-menu"), "move menu");
@@ -93,6 +98,21 @@ test("a real mouse drag onto a folder moves the bot; a refused write leaves it a
   await settle(page, "bot_list", true, listing({ folders: [], broken: ["layout.json"] }));
   await expect(nav(page).locator(".bot-unsafe")).toContainText("Pins and folders are off until layout.json is fixed.");
   await expect(nav(page).locator(".bot-new, [data-folder], .bot-more")).toHaveCount(0);
+});
+
+test("420 px: Esc during a drag ends the drag only; the drawer stays and nothing moves", async ({ page }) => {
+  await open(page, 420);
+  const from = (await nav(page).locator('[data-bot="rev"]').boundingBox())!;
+  const to = (await group(page, STUDY).locator(".bot-fold-btn").boundingBox())!;
+  await page.mouse.move(from.x + 40, from.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 60, to.y + 16, { steps: 8 });
+  await expect(nav(page).locator(".bot-ghost")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(nav(page).locator(".bot-ghost")).toHaveCount(0);
+  await page.mouse.up();
+  await expect(group(page, WORK).locator('[data-bot="rev"]')).toHaveCount(1);
+  expect(await page.evaluate(() => (window as unknown as { __fake: { pending: { cmd: string }[] } }).__fake.pending.some((p) => p.cmd === "bot_folder"))).toBe(false);
 });
 
 test("248 px: a search row cuts the bot's name before the chat's title", async ({ page }) => {

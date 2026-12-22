@@ -27,7 +27,7 @@ export const BS = {
   notesWhy: "What this bot sees in each category. Notes you haven’t shared stay hidden.",
   /** I19 */
   notesLater: "Taking a note away applies to new messages only. What a chat already got stays in it.",
-  notesNone: "No categories yet.",
+  notesNone: "No categories yet. Add a note in Notes first.",
   notesDefault: "Set in Notes, under Who sees it.",
   notesCount: (n: number, shared: number) => `${n === 1 ? "1 note" : `${n} notes`} · ${shared} shared`,
   memory: "Memory",
@@ -70,6 +70,6 @@ export const BS = {
     return `${chats(n)} couldn’t be deleted${said.length > 0 ? `: ${new Intl.ListFormat("en-GB").format(said)}` : ""}. This bot can’t be used until the delete is finished.`;
   },
   /** I71: said at the first answer, as a later one no longer knows */
-  codexPart: "Part of a chat may still be left in Codex.",
+  codexPart: "Even after that, part of a chat may stay in Codex.",
   retry: "Try again",
 };

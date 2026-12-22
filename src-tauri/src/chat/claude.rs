@@ -447,7 +447,7 @@ impl Chats {
         let session = entry.claude.as_ref().ok_or_else(|| error("bad_model", "That Claude model or thinking level is not available"))?;
         let model = session.model().to_owned();
         let pick = session.effort().map(|level| Pick { model: model.clone(), effort: Some(level) });
-        Ok(ChatModel { pick, in_use: Some(InUse { model, effort: None }) })
+        Ok(ChatModel { pick, in_use: Some(InUse { model, effort: None }), bot: None })
     }
 
     pub(super) fn new_claude_chat(&self, since: u64, model: Option<&str>) -> Result<NewChat, ErrorPayload> {

@@ -1019,6 +1019,7 @@ fn dev_claude_home(var: Option<std::ffi::OsString>, real: impl FnOnce() -> Optio
 //   a new Claude chat use) and each engine's own instruction file with its state (read-only)
 
 use crate::chat::{Chats, ErrorPayload};
+use crate::bots::{DEFAULT_ID, Who};
 use std::sync::Arc;
 
 pub(crate) fn payload(e: &MemoryError) -> ErrorPayload {
@@ -1143,8 +1144,38 @@ pub async fn memory_model_edit(state: tauri::State<'_, Arc<Chats>>, folder: Opti
 /// S28: Undo of a memory the chat line shows: deletes it; `false` means the owner changed it since it was saved, so the screen asks and calls
 /// again with `confirmed` (a memory that is gone is `memory_not_found`)
 #[tauri::command]
-pub async fn memory_undo(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, bot: Option<String>, id: String, confirmed: Option<bool>) -> Result<bool, ErrorPayload> {
-    on_store_of(state.inner().clone(), folder, bot, true, move |m, scope| m.undo(scope, &id, confirmed == Some(true))).await
+pub async fn memory_undo(state: tauri::State<'_, Arc<Chats>>, chat: Option<String>, folder: Option<String>, bot: Option<String>, id: String, confirmed: Option<bool>) -> Result<bool, ErrorPayload> {
+    // a chat's line: its bot is read from the chat (I7); without one (no chat open) the named scope is all there is
+    let (own, bot) = match chat {
+        Some(chat) => (line_bot(&state, &chat, bot.as_deref())?, None),
+        None => (None, bot),
+    };
+    on_store_of(state.inner().clone(), folder, bot, true, move |m, scope| undo_line(m, own.as_deref(), scope, &id, confirmed == Some(true))).await
+}
+
+/// I7: the bot of a chat line is the chat's own record, never the screen's word; a `bot` the screen sends must be that
+/// one. `None`: a Default chat, or one with no bot right (which may name none).
+pub(crate) fn line_bot(chats: &Chats, chat: &str, bot: Option<&str>) -> Result<Option<String>, ErrorPayload> {
+    let (own, name) = match chats.bot_of(chat) {
+        Who::Bot(id) => (Some(id.clone()), id),
+        Who::Default => (None, DEFAULT_ID.to_owned()),
+        Who::NoBot => (None, String::new()),
+    };
+    if bot.is_some_and(|b| b != name) {
+        return Err(crate::bots::mismatch());
+    }
+    Ok(own)
+}
+
+/// A bot chat saves to its bot's own memory, whatever folder it works in; a line it took from a card went to `named`
+pub(crate) fn undo_line(m: &Memory, own: Option<&str>, named: &Scope, id: &str, confirmed: bool) -> Result<bool, MemoryError> {
+    if let Some(bot) = own {
+        match m.undo(&Scope::Bot(bot.to_owned()), id, confirmed) {
+            Err(MemoryError::NotFound) => {}
+            done => return done,
+        }
+    }
+    m.undo(named, id, confirmed)
 }
 
 /// Undo of a delete: the note back at `at`, through every check of an add
@@ -1219,8 +1250,15 @@ fn shown_dir(dir: &Path, home: Option<&Path>) -> String {
 }
 
 #[tauri::command]
-pub async fn memory_preview(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, bot: Option<String>) -> Result<Preview, ErrorPayload> {
+pub async fn memory_preview(state: tauri::State<'_, Arc<Chats>>, chat: Option<String>, folder: Option<String>, bot: Option<String>) -> Result<Preview, ErrorPayload> {
     let (claude_dir, codex_dir) = (state.claude_home(), state.codex_home());
+    let (folder, bot) = match chat {
+        Some(chat) => match line_bot(&state, &chat, bot.as_deref())? {
+            Some(own) => (None, Some(own)),
+            None => (folder, None),
+        },
+        None => (folder, bot),
+    };
     on_store(state.inner().clone(), folder, bot, move |m, scope| {
         let (bot, folder) = match scope {
             Scope::All => (None, None),

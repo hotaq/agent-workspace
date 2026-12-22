@@ -321,7 +321,7 @@ pub struct Layout {
 
 fn layout_from(doc: &Map<String, Value>) -> Option<Layout> {
     keys(doc, &["version", "pins", "folders"], &[])?;
-    let ids = |v: &Value| v.as_array()?.iter().map(|b| b.as_str().filter(|b| hex_id(b)).map(str::to_owned)).collect::<Option<Vec<_>>>();
+    let ids = |v: &Value| v.as_array()?.iter().map(|b| b.as_str().filter(|b| *b == DEFAULT_ID || hex_id(b)).map(str::to_owned)).collect::<Option<Vec<_>>>();
     let pins = ids(&doc["pins"])?;
     let mut all: HashSet<&str> = HashSet::new();
     if pins.len() > MAX_PINS || !pins.iter().all(|p| all.insert(p)) {
@@ -559,6 +559,11 @@ impl Bots {
         self.read_chat_mcp().map(drop)
     }
 
+    /// `assign.json` (chat id to bot id), read strictly: a refused file means no chat's owner is known
+    pub(crate) fn assignments(&self) -> Result<BTreeMap<String, String>, BotsError> {
+        self.read_assign()
+    }
+
     /// `layout.json`; a missing file is an empty layout. A refused file is an error: the caller shows it and uses an empty layout.
     pub fn layout(&self) -> Result<Layout, BotsError> {
         let path = self.dir.join("layout.json");
@@ -689,10 +694,24 @@ impl Bots {
         self.write("assign.json", &json!({ "version": VERSION, "chats": assign }), CHATS_BYTES)
     }
 
+    /// `bot_create`, the owner's New bot page: the one writer of instructions the app has (I3: no tool of a model
+    /// reaches it). An empty role is General; colour 8 is Default's. A refusal names the field it is about.
+    pub(crate) fn create(&self, mut bot: Bot) -> Result<Bot, (BotsError, Option<&'static str>)> {
+        if !(1..=7).contains(&bot.color) {
+            return Err((BotsError::BadValue, Some("color")));
+        }
+        line(&bot.name, NAME_CHARS).map_err(|e| (e, Some("name")))?;
+        match line(&bot.role, ROLE_CHARS) {
+            Err(BotsError::Empty) => bot.role = "General".into(),
+            role => drop(role.map_err(|e| (e, Some("role")))?),
+        }
+        block(&bot.instructions).map_err(|e| (e, Some("instructions")))?;
+        self.check().and_then(|()| self.add(&bot)).map_err(|e| (e, None))
+    }
+
     /// A new bot at the end of the list, with an id the app makes (B2). `bot.id` and `bot.deleting` are ignored. Every cap
     /// and the secret check run here, in Rust (U1, I1).
-    #[cfg(test)] // S33 X2, I3: until the settings command (PR 8) no code path of the app can write instructions
-    pub fn add(&self, bot: &Bot) -> Result<Bot, BotsError> {
+    pub(crate) fn add(&self, bot: &Bot) -> Result<Bot, BotsError> {
         let mut bot = Bot { deleting: false, ..cleaned(bot)? };
         let _l = self.hold()?;
         let mut bots = self.read_bots()?;
@@ -704,10 +723,45 @@ impl Bots {
         self.write("bots.json", &json!({ "version": VERSION, "bots": bots }), BOTS_BYTES)?;
         Ok(bot)
     }
+
+    /// Pins or unpins `bot` (Default too), at most [`MAX_PINS`]. A pin of a bot that is gone does not count. A refused
+    /// `layout.json` is never written over.
+    pub(crate) fn pin(&self, bot: &str, pinned: bool) -> Result<Vec<String>, BotsError> {
+        let _l = self.hold()?;
+        let mut layout = self.layout()?;
+        let mut live: Vec<String> = self.read_bots()?.into_iter().filter(|b| !b.deleting).map(|b| b.id).collect();
+        live.push(DEFAULT_ID.into());
+        layout.pins.retain(|p| live.contains(p) && (pinned || p != bot));
+        if pinned && !layout.pins.iter().any(|p| p == bot) {
+            if !live.iter().any(|b| b == bot) {
+                return Err(BotsError::NotFound);
+            }
+            if layout.pins.len() >= MAX_PINS {
+                return Err(BotsError::TooMany);
+            }
+            layout.pins.push(bot.to_owned());
+        }
+        self.write("layout.json", &json!({ "version": VERSION, "pins": layout.pins, "folders": layout.folders }), LAYOUT_BYTES)?;
+        Ok(layout.pins)
+    }
+
+    /// The owner has `chat` on screen at `now` (ms). When the file is full, the chat seen longest ago makes room.
+    pub(crate) fn see(&self, chat: &str, now: u64) -> Result<(), BotsError> {
+        if !chat_id_ok(chat) {
+            return Err(BotsError::BadValue);
+        }
+        let _l = self.hold()?;
+        let mut seen = self.seen()?;
+        if seen.len() >= MAX_CHATS && !seen.contains_key(chat) {
+            let oldest = seen.iter().min_by_key(|(_, at)| **at).map(|(chat, _)| chat.clone());
+            oldest.map(|chat| seen.remove(&chat));
+        }
+        seen.insert(chat.to_owned(), now);
+        self.write("seen.json", &json!({ "version": VERSION, "chats": seen }), CHATS_BYTES)
+    }
 }
 
 /// 16 lowercase hex digits from the system's random source, not the id of a bot in `bots`
-#[cfg(test)]
 fn new_id(bots: &[Bot]) -> Result<String, BotsError> {
     use std::io::Read;
     loop {
@@ -721,27 +775,17 @@ fn new_id(bots: &[Bot]) -> Result<String, BotsError> {
 }
 
 pub(crate) fn payload(e: &BotsError) -> crate::chat::ErrorPayload {
+    // I9: the file's name only, never where it is on this Mac
     let path = match e {
-        BotsError::Unsafe(p) => Some(p.to_string_lossy().into_owned()),
+        BotsError::Unsafe(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()),
         _ => None,
     };
     crate::chat::ErrorPayload { kind: e.kind(), message: e.message().into(), turn: None, chat: None, path, why: None, note: None }
 }
 
-/// The bots for the sidebar and the settings page: Default first, then the owner's. A refused store is an error the
-/// screen shows (G2); the owner's bots are not listed from a file the app did not write.
-#[tauri::command]
-pub async fn bot_list(state: tauri::State<'_, std::sync::Arc<crate::chat::Chats>>) -> Result<Vec<Bot>, crate::chat::ErrorPayload> {
-    let chats = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let bots = chats.bots().ok_or_else(unavailable)?;
-        let mut all = vec![Bot::default_bot()];
-        bots.check().map_err(|e| payload(&e))?;
-        all.extend(bots.list().map_err(|e| payload(&e))?);
-        Ok(all)
-    })
-    .await
-    .map_err(|_| unavailable())?
+/// I7, I14: the screen named a bot that is not the chat's own
+pub(crate) fn mismatch() -> crate::chat::ErrorPayload {
+    crate::chat::ErrorPayload { kind: "bot_mismatch", message: "that chat belongs to another bot".into(), turn: None, chat: None, path: None, why: None, note: None }
 }
 
 /// A new bot chat that could not be tied to its bot and could not be removed from the chat list either (I4)

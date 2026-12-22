@@ -68,6 +68,7 @@ use tauri::{AppHandle, Emitter, Runtime, State};
 mod payload;
 mod suggestions;
 mod library;
+mod botrows;
 mod pick;
 mod commands;
 mod claude;
@@ -77,6 +78,7 @@ pub use notes::NoteSource;
 pub use payload::*;
 pub use pick::*;
 pub use commands::*;
+pub use botrows::*;
 pub use claude::*;
 
 pub const PIECE: &str = "chat://piece";

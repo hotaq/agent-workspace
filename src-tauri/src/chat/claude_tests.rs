@@ -4542,3 +4542,129 @@ fn s28_a_file_read_before_a_save_tags_the_note_and_marks_the_row_in_the_same_mes
         t.chats.close();
     }
 }
+
+/// S33 PR 6a: each bot's row and pages hold its own chats; with a refused file no bot chat is shown as Default's, not in
+/// the rows, not in a page, and not in the lists a search looks through
+#[test]
+fn s33_bot_rows_and_pages_never_give_a_bot_chat_to_default() {
+    use crate::bots::{Bot, Bots};
+    let t = FolderSetup::with_claude_memory("s33-rows");
+    let since = t.chats.epoch();
+    let bots = Bots::at(&t.data);
+    let bot = bots.add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, model: Some("claude-opus-5-5".into()), engine: Some("claude".into()), ..Bot::default_bot() }).unwrap().id;
+    let (mine, plain) = ("77777777-7777-4777-8777-777777777777", "88888888-8888-4888-8888-888888888888");
+    for (id, title) in [(mine, "Bot chat"), (plain, "Owner chat")] {
+        t.chats.index.put(crate::store::Entry::claude_folder(id, &t.folder)).unwrap();
+        write_folder_session(&t, id, title);
+    }
+    bots.bind(mine, &bot).unwrap();
+
+    let rows = t.chats.bot_rows(since).unwrap();
+    assert_eq!((rows.bots.len(), rows.bots[0].bot.id.as_str(), rows.refused.clone(), rows.hidden, rows.broken.len()), (2, "default", None, 0, 0));
+    let latest = rows.bots[1].latest.as_ref().unwrap();
+    assert_eq!((rows.bots[1].chats, latest.info.chat.as_str(), latest.info.title.as_str(), latest.folder.as_deref()), (1, mine, "Bot chat", t.folder.to_str()));
+    assert!(rows.bots[0].latest.as_ref().is_some_and(|c| c.info.chat != mine));
+    assert_eq!(rows.bots[1].unread, 0, "a chat never on screen is not unread");
+    let of_default = rows.bots[0].chats;
+    // a reply since the chat was last on screen is unread; opening it again reads it
+    bots.see(mine, 1).unwrap();
+    let rows = t.chats.bot_rows(since).unwrap();
+    assert_eq!((rows.bots[1].unread, rows.bots[1].latest.as_ref().unwrap().unread), (1, true));
+    bots.see(mine, u64::MAX >> 2).unwrap();
+    assert_eq!(t.chats.bot_rows(since).unwrap().bots[1].unread, 0);
+
+    let page = t.chats.bot_page(since, &bot, false, None).unwrap();
+    assert_eq!((page.total, page.next, page.chats[0].info.chat.as_str()), (1, None, mine));
+    let page = t.chats.bot_page(since, "default", false, None).unwrap();
+    assert_eq!(page.total, of_default);
+    assert!(page.chats.iter().all(|c| c.info.chat != mine));
+    assert_eq!(t.chats.bot_page(since, &bot, true, None).unwrap().total, 0, "nothing archived");
+    assert_eq!(t.chats.bot_page(since, "fedcba9876543210", false, None).unwrap_err().kind, "bot_unknown");
+    assert_eq!(t.chats.bot_page(since, "default", false, Some("x")).unwrap_err().kind, "bot_bad_value");
+
+    // the model in use is not the bot's, and why
+    let why = |claude, used| t.chats.bot_model(mine, claude, used).map(|m| m.why);
+    assert_eq!(why(true, Some("claude-opus-5-5")), None);
+    assert_eq!(why(true, Some("claude-sonnet-5-5")), Some("chosen"));
+    assert_eq!(why(false, Some("gpt-x")), Some("engine"));
+    assert_eq!(t.chats.bot_model(plain, true, Some("claude-sonnet-5-5")), None);
+
+    let file = t.data.join("bots/bots.json");
+    let kept = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, "{}").unwrap();
+    let rows = t.chats.bot_rows(since).unwrap();
+    assert_eq!((rows.refused.as_deref(), rows.bots.len(), rows.hidden, rows.bots[0].chats), (Some("bots.json"), 1, 1, of_default));
+    assert!(rows.bots[0].latest.as_ref().is_some_and(|c| c.info.chat != mine));
+    let folders = t.chats.screen_folders(since, false).unwrap();
+    assert!(folders.chats.iter().any(|c| c.info.chat == plain) && folders.chats.iter().all(|c| c.info.chat != mine));
+    assert!(t.chats.screen_list(None, since, false).unwrap().chats.iter().all(|c| c.chat != mine));
+    assert!(t.chats.bot_page(since, "default", false, None).unwrap().chats.iter().all(|c| c.info.chat != mine));
+    let refused = t.chats.bot_page(since, &bot, false, None).unwrap_err();
+    assert_eq!((refused.kind, refused.path.as_deref()), ("bot_unsafe", Some("bots.json")));
+    std::fs::write(&file, kept).unwrap();
+
+    std::fs::write(t.data.join("bots/assign.json"), "{}").unwrap();
+    let rows = t.chats.bot_rows(since).unwrap();
+    assert_eq!((rows.refused.as_deref(), rows.bots.len()), (Some("assign.json"), 2));
+    assert!(rows.bots.iter().all(|r| r.chats == 0 && r.latest.is_none()), "whose chat is whose is not known");
+    assert_eq!(t.chats.bot_page(since, "default", false, None).unwrap_err().kind, "bot_unsafe");
+    let folders = t.chats.screen_folders(since, false).unwrap();
+    assert_eq!(folders.chats.len(), 2, "All chats still has every chat");
+    t.chats.close();
+}
+
+/// S33 I7 and I14: a chat line's bot and a replacement chat's bot are the chat's own, not what the screen says
+#[test]
+fn s33_i7_i14_the_bot_of_a_chat_is_its_own_record_not_the_screens_word() {
+    use crate::bots::{Bot, Bots};
+    use crate::memory::{Scope, line_bot, undo_line};
+    let t = FolderSetup::with_memory_tools("s33-i7", serde_json::json!([]));
+    let bots = Bots::at(&t.data);
+    let bot = bots.add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    bots.bind("mine", &bot).unwrap();
+    assert_eq!(line_bot(&t.chats, "mine", None).unwrap(), Some(bot.clone()));
+    assert_eq!(line_bot(&t.chats, "mine", Some(&bot)).unwrap(), Some(bot.clone()));
+    assert_eq!(line_bot(&t.chats, "plain", Some("default")).unwrap(), None);
+    for (chat, named) in [("mine", "default"), ("mine", "fedcba9876543210"), ("plain", bot.as_str())] {
+        assert_eq!(line_bot(&t.chats, chat, Some(named)).unwrap_err().kind, "bot_mismatch", "{chat} {named}");
+    }
+    let model = t.chats.model_memory().unwrap();
+    let own = model.add_model(&Scope::Bot(bot.clone()), "the bot's", "claude", "mine", false).unwrap();
+    let all = model.add_model(&Scope::All, "from a card", "claude", "mine", false).unwrap();
+    // the screen names All chats (or the folder) for both lines
+    assert_eq!(undo_line(&model, Some(&bot), &Scope::All, &own.id, false), Ok(true));
+    assert_eq!(undo_line(&model, Some(&bot), &Scope::All, &all.id, false), Ok(true));
+    assert!(model.list(&Scope::Bot(bot.clone())).unwrap().notes.is_empty() && model.list(&Scope::All).unwrap().notes.is_empty());
+
+    assert_eq!(replaced_bot(Some(bot.clone()), None).unwrap(), Some(bot.clone()));
+    assert_eq!(replaced_bot(Some(bot.clone()), Some(bot.clone())).unwrap(), Some(bot.clone()));
+    assert_eq!(replaced_bot(None, None).unwrap(), None);
+    assert_eq!(replaced_bot(None, Some("default".into())).unwrap(), None);
+    for (owner, named) in [(Some(bot.clone()), "default"), (None, bot.as_str())] {
+        assert_eq!(replaced_bot(owner, Some(named.into())).unwrap_err().kind, "bot_mismatch");
+    }
+    t.chats.close();
+}
+
+/// S33 L1 (#316): with a refused `assign.json` the old chat's bot is not known, so no chat replaces it
+#[test]
+fn s33_l1_a_refused_assign_file_replaces_no_chat() {
+    use crate::bots::{Bot, Bots};
+    let log = Arc::new(SpawnLog::default());
+    let t = TestApp::build(move |data| {
+        let chats = Chats::new("/nonexistent-codex", data.join("chats")).with_bots(Bots::at(data));
+        chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+        crate::app_with(mock_builder(), chats)
+    });
+    let mut new = json!({ "engine": "claude", "model": "claude-haiku-5-5" });
+    let old = t.call("chat_new", new.clone()).unwrap()["chat"].as_str().unwrap().to_owned();
+    let bots = Bots::at(&t.data);
+    let bot = bots.add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    bots.bind(&old, &bot).unwrap();
+    std::fs::write(t.data.join("bots/assign.json"), "{}").unwrap();
+    let ids = || t.app.state::<Arc<Chats>>().index.all().unwrap().into_iter().map(|e| e.chat).collect::<Vec<_>>();
+    let before = ids();
+    new["replace"] = json!(old);
+    assert_eq!(t.call("chat_new", new).unwrap_err()["kind"], "bot_unsafe");
+    assert_eq!(ids(), before);
+}

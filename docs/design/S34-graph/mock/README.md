@@ -37,7 +37,7 @@ Rules the mock follows:
 
 **A. Force graph.** The map is the page; picking a node opens its suggestions in a side panel (a panel under the map at 420). Good for seeing shape, but every action needs a pick first, labels collide, and at 200+ items or 420 px it becomes a picture you cannot act on.
 
-**B. Cards with a small map. My pick.** The suggestion list is the page: conflicts first, then duplicates, stale and ideas. Each card has the text and the action. The small map beside it shows where the picked card's items sit (lit) while everything else dims. At 420 the map is a second tab. Why: the owner's job here is deciding, and deciding needs words and buttons; the map is context, not the control. It also scales: the large state groups the map into clusters and caps the list.
+**B. Cards with a small map. Owner's pick (2026-12-22); build spec in `../spec.md`.** The suggestion list is the page: conflicts first, then duplicates, stale and ideas. Each card has the text and the action. The small map beside it shows where the picked card's items sit (lit) while everything else dims. At 420 the map is a second tab. Why: the owner's job here is deciding, and deciding needs words and buttons; the map is context, not the control. It also scales: the large state groups the map into clusters and caps the list.
 
 **C. Related panel per item.** No graph. Each memory or note gets an "N related" button that opens its links in place. Cheapest to build and fits where the owner already is, but it has no overview and cannot show ideas built from several items. Good as a second entry point after B ships: the same cards, scoped to one item.
 

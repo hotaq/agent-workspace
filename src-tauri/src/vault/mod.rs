@@ -21,7 +21,7 @@
 pub mod access;
 pub mod context;
 
-use crate::memory::looks_secret;
+use crate::memory::{looks_secret, path_looks_secret};
 use access::{Access, Bot, NoteRef};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -442,13 +442,19 @@ fn compose(title: &str, tags: &[String], body: &str) -> String {
     format!("---\ntitle: {}\ntags: {}\n---\n{body}", serde_json::to_string(title).unwrap_or_default(), serde_json::to_string(tags).unwrap_or_default())
 }
 
+/// A folder name is shown to a bot: a known key shape is refused, an ordinary long name is not. It is read with a `/` in
+/// front, as in a bot's folder path, so `sk-learn-…` is a folder too (see [`path_looks_secret`]).
+fn folder_secret(name: &str) -> bool {
+    path_looks_secret(&format!("/{name}"))
+}
+
 fn entry(id: &str, dirs: Vec<String>, bytes: &[u8]) -> Option<Entry> {
     let p = parse(std::str::from_utf8(bytes).ok()?)?;
     let folder = dirs.iter().map(|d| nfc(d)).collect::<Vec<_>>().join("/");
     let links = links(&p.body);
     // a name (a title, a tag, a folder) with an invisible character is not shown to a bot either: it was made outside the app
     let odd = |s: &String| s.chars().any(hidden);
-    let secret = looks_secret(&p.title) || p.tags.iter().any(|t| looks_secret(t)) || looks_secret(&p.body) || dirs.iter().any(|d| looks_secret(d))
+    let secret = looks_secret(&p.title) || p.tags.iter().any(|t| looks_secret(t)) || looks_secret(&p.body) || dirs.iter().any(|d| folder_secret(d))
         || odd(&p.title) || p.tags.iter().any(odd) || dirs.iter().any(odd);
     let (terms, words) = context::terms(&p.title, &p.tags, &p.body);
     Some(Entry { summary: Summary { id: id.to_owned(), folder, title: p.title, tags: p.tags, size: bytes.len() as u64, rev: rev_of(bytes) }, stamp: Stamp::default(), terms, words, dirs, links, secret })
@@ -767,7 +773,7 @@ impl Vault {
     /// A new note in `folder` (made if missing). No bot can see it until the owner adds a rule.
     pub fn create(&self, folder: &str, title: &str, tags: &[String], body: &str) -> Result<Summary, VaultError> {
         let parts = folder_parts(folder)?;
-        if parts.iter().any(|p| looks_secret(p)) {
+        if parts.iter().any(|p| folder_secret(p)) {
             return Err(VaultError::SecretDetected);
         }
         let (mut index, _lock) = self.hold()?;

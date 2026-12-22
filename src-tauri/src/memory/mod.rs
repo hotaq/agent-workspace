@@ -215,9 +215,14 @@ pub fn looks_secret(text: &str) -> bool {
 /// [`looks_secret`] for a folder's path (a bot's folder): the names of an ordinary path, glued by `/`, easily make 32 characters
 /// with a capital, a small letter and a digit, so the long random-token rule is left out. Known key shapes and `password=`-like
 /// text are still found, in the whole path and in each name of it. A name is read with its `/` in front, so
-/// `sk-learn-…` or `npm_packages_…` is a folder, not the start of a key.
+/// `sk-learn-…` or `npm_packages_…` is a folder, not the start of a key. Each name is read a second time without the signs,
+/// Thai letters or emoji before its first letter or digit (`🔑ghp_…`); the first reading stays for `-----BEGIN …`.
 pub fn path_looks_secret(path: &str) -> bool {
-    scan(path, false) || path.split('/').any(|name| scan(&format!("/{name}"), false))
+    scan(path, false)
+        || path.split('/').any(|name| {
+            let bare = name.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+            scan(&format!("/{name}"), false) || scan(&format!("/{bare}"), false)
+        })
 }
 
 fn scan(text: &str, long_tokens: bool) -> bool {

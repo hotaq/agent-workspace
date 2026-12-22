@@ -466,6 +466,9 @@ fn a_bots_ordinary_folder_path_is_not_a_secret_and_a_key_in_a_path_still_is() {
         "/Users/sample/sk-customer-portal-frontend",
         "/Users/sample/npm_packages_for_the_design_system",
         "/Users/sample/pypi-mirror-for-the-internal-build-tools",
+        // Thai and emoji names are ordinary names too (Security, PR #326)
+        "/Users/sample/งานลูกค้าปี2026/WebsiteRedesignV2Final",
+        "/Users/sample/Projects/🚀LaunchPlanForTheNewWebsite2026",
     ] {
         b.add(&with(folder)).unwrap_or_else(|e| panic!("{folder}: {e:?}"));
     }
@@ -478,6 +481,10 @@ fn a_bots_ordinary_folder_path_is_not_a_secret_and_a_key_in_a_path_still_is() {
         "/Users/sample/AKIAIOSFODNN7EXAMPLE".to_owned(),
         "/Users/sample/password=hunter2".to_owned(),
         "/Users/sample/Work/db_token: hunter2".to_owned(),
+        // a sign, Thai letters or emoji in front does not hide a key (Security, PR #326 L1)
+        format!("/Users/sample/#ghp_{tail}"),
+        format!("/Users/sample/🔑ghp_{tail}"),
+        format!("/Users/sample/งานghp_{tail}/notes"),
     ] {
         assert_eq!(b.add(&with(&folder)).map(|_| ()), Err(BotsError::SecretDetected), "{folder}");
     }

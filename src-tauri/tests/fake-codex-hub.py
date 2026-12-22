@@ -320,7 +320,7 @@ def handle(req):
         tid = str(uuid.uuid4())
         t = {"id": tid, "cwd": here, "createdAt": now(), "updatedAt": clock[0], "preview": "", "missing": False, "turns": []}
         loaded[tid] = t
-        reply(req, {"thread": meta(t), **effective(here)})
+        reply(req, {"thread": meta(t), "model": "fake-alpha", **effective(here)})
     elif method == "thread/list":
         cwds = p.get("cwd")
         cwds = [cwds] if isinstance(cwds, str) else cwds

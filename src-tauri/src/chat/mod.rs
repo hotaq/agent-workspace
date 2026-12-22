@@ -203,6 +203,8 @@ struct Entry {
     suggestions: Mutex<Open>,
     /// S14: the model and effort picked for this chat's next messages (in memory only; see [`models`])
     pick: Mutex<Option<Pick>>,
+    /// S33: a Codex bot's thinking level that has no model yet ([`Chats::bot_level`])
+    level: Mutex<Option<String>>,
     /// S32: the writes of both memory stores ([`Chats::memory_writes`]) when a new chat was told its notes; 0 for a chat opened from the list
     told: AtomicU64,
 }
@@ -230,6 +232,7 @@ impl Entry {
             suggestions: Mutex::default(),
             pick: Mutex::default(),
             told: AtomicU64::new(0),
+            level: Mutex::default(),
         })
     }
 
@@ -256,6 +259,7 @@ impl Entry {
             suggestions: Mutex::default(),
             pick: Mutex::default(),
             told: AtomicU64::new(0),
+            level: Mutex::default(),
         })
     }
 
@@ -702,8 +706,9 @@ impl Chats {
         let thread = entry.thread.lock().unwrap().clone();
         // the one lock a delete and an open of this chat take: its home thread (S18 L4)
         let key = self.chats.lock().unwrap().iter().find(|(_, e)| std::ptr::eq(Arc::as_ptr(e), entry)).map(|(k, _)| k.clone());
-        // S33 I3: a thread that stands in for an unsaved chat is told what that chat's own bot may see, never Default's
-        let who = key.as_deref().map_or(crate::bots::Who::Default, |k| self.bot_of(k));
+        // S33 I3: a thread that stands in for an unsaved chat is told what that chat's own bot may see, never Default's (a chat no
+        // longer in the map gets nothing)
+        let who = key.as_deref().map_or(crate::bots::Who::NoBot, |k| self.bot_of(k));
         self.serve(&entry.turn, &who);
         let lock = self.open_lock(&key.map_or_else(|| thread.clone(), |k| self.lock_thread(&k, &thread)));
         let _one = lock.lock().unwrap();

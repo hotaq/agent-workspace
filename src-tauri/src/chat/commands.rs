@@ -73,15 +73,16 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
     // its model and thinking level belong to its engine (Codex when it names none)
     let same = fresh && claude == (own.engine.as_deref() == Some("claude"));
     let own_model = own.model.clone().filter(|m| same && (!claude || crate::engine::claude::protocol::MODELS.contains(&m.as_str())));
-    let own_effort = own.effort.clone().filter(|_| same);
+    let own_effort = own.effort.clone().filter(|_| same && model.is_none()); // a model the owner names drops the bot's level
     // a Claude chat must name its model: Sonnet when neither the owner nor the bot does
     let model = model.or_else(|| own_model.clone()).or_else(|| (claude && fresh).then(|| crate::engine::claude::protocol::MODELS[1].to_owned()));
-    // F1: the bot's folder passes the same guard as a chosen one; refused or held elsewhere, the chat has none and says why
-    let own_folder = own.folder.clone().filter(|_| fresh && folder.is_none() && last != Some(true));
+    // F1: the owner's folder, else the bot's (same guard; refused or held elsewhere: none, and why), else none. A bot chat
+    // never takes `last`, which is the newest folder of any chat
+    let own_folder = own.folder.clone().filter(|_| fresh && folder.is_none());
     let from_bot = own_folder.is_some();
-    let made = chat_made(app.clone(), state.clone(), folder.or(own_folder), last, engine.clone(), model.clone(), retry_sign_in, replace.clone()).await;
+    let made = chat_made(app.clone(), state.clone(), folder.or(own_folder), None, engine.clone(), model.clone(), retry_sign_in, replace.clone()).await;
     let made = match made {
-        Err(why) if from_bot && matches!(why.kind, "folder_refused" | "folder_in_use") => NewChat { folder_skipped: Some(why), ..chat_made(app, state, None, last, engine, model.clone(), retry_sign_in, replace).await? },
+        Err(why) if from_bot && matches!(why.kind, "folder_refused" | "folder_in_use") => NewChat { folder_skipped: Some(why), ..chat_made(app, state, None, None, engine, model.clone(), retry_sign_in, replace).await? },
         made => made?,
     };
     let (c, id) = (chats.clone(), made.chat.clone());
@@ -294,7 +295,8 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
             // none without a pick or a list. Read when `turn/start` goes out, after the chat was opened again (resumed),
             // so a list that failed meanwhile sends nothing.
             let picker = chats.clone();
-            guard.set_pick(Arc::new(move || picker.pick_for(chosen.as_ref())));
+            let of = Arc::downgrade(&entry); // S33: a bot's level still waiting for its model
+            guard.set_pick(Arc::new(move || of.upgrade().and_then(|e| picker.bot_level(&e)).or_else(|| picker.pick_for(chosen.as_ref()))));
             // S18 L2: the notes this chat's bot may have go in with the turn (nothing without a vault)
             if let Some(source) = chats.note_source(&chat, EngineId::Codex, &text) {
                 guard.set_notes(source);
@@ -440,7 +442,7 @@ pub async fn chat_model(state: State<'_, Arc<Chats>>, chat: String) -> Result<Ch
         return chats.claude_chat_model(&entry).map_err(|e| e.in_chat(&chat));
     }
     work(move || {
-        let pick = chats.sendable_pick(&entry);
+        let pick = chats.bot_level(&entry).or_else(|| chats.sendable_pick(&entry));
         let in_use = entry.live().and_then(|conv| conv.in_use(MODELS_TIMEOUT));
         Ok(ChatModel { pick, in_use })
     })

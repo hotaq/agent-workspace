@@ -77,8 +77,9 @@ impl Chats {
     }
 
     /// S33: a new bot chat starts with the bot's own model and thinking level instead of the last pick, which stays as it
-    /// is. Codex: checked against the list again when a message goes ([`models::sendable`]). Claude keeps its model, so only
-    /// the level is set, and one its model does not take is left out.
+    /// is. Codex: checked against the list when a message goes ([`models::sendable`], which fills in a missing level); a
+    /// level without a model waits for [`Chats::bot_level`]. Claude keeps its model, so only the level is set, and one its
+    /// model does not take is left out.
     pub(super) fn bot_pick(&self, chat: &str, model: Option<&str>, effort: Option<&str>) {
         let Some(entry) = self.entry(chat) else { return };
         if let Some(claude) = &entry.claude {
@@ -86,11 +87,24 @@ impl Chats {
                 let _ = claude.set_effort(level);
             }
         } else if let Some(model) = model {
-            // a pick names a level: without one of the bot's, the model's own start level
-            let start = || self.latest_models().and_then(|list| list.iter().find(|m| m.id == model).and_then(|m| m.start_effort().map(str::to_owned)));
-            let effort = effort.map(str::to_owned).or_else(start);
-            *entry.pick.lock().unwrap() = Some(Pick { model: model.to_owned(), effort });
+            *entry.pick.lock().unwrap() = Some(Pick { model: model.to_owned(), effort: effort.map(str::to_owned) });
+        } else {
+            *entry.level.lock().unwrap() = effort.map(str::to_owned);
         }
+    }
+
+    /// S33: a Codex bot that names a thinking level and no model: the level goes onto the model the chat really uses (its
+    /// pick, else the one `thread/start` named), as the chat's pick, once the list is there. A level that model does not take
+    /// is dropped; without a list or a model it waits. `None` when there is nothing to put.
+    pub(super) fn bot_level(&self, entry: &Entry) -> Option<Pick> {
+        let level = entry.level.lock().unwrap().clone()?;
+        let list = self.latest_models()?;
+        let model = self.sendable_pick(entry).map(|p| p.model).or_else(|| entry.turn.thread_model())?;
+        let mut waiting = entry.level.lock().unwrap();
+        waiting.take()?; // gone: the owner picked meanwhile
+        let pick = models::checked(&list, &model, Some(&level))?;
+        *entry.pick.lock().unwrap() = Some(pick.clone());
+        Some(pick)
     }
 
     /// An archived chat's pick waits here for the chat to be opened again
@@ -126,6 +140,7 @@ impl Chats {
     pub(super) fn set_pick(&self, entry: &Entry, model: &str, effort: Option<&str>) -> Result<Pick, ErrorPayload> {
         let list = self.latest_models().ok_or_else(bad_model)?;
         let pick = models::checked(&list, model, effort).ok_or_else(bad_model)?;
+        *entry.level.lock().unwrap() = None; // S33: the owner's own pick replaces a bot's level
         *entry.pick.lock().unwrap() = Some(pick.clone());
         *self.last_pick.lock().unwrap() = Some(pick.clone());
         Ok(pick)

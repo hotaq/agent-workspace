@@ -33,6 +33,8 @@ pub struct Turns {
     memory: Mutex<Option<Arc<MemoryHost>>>,
     /// S33: the chat's bot for its memory tools (set by the app from the chat's record before each send; Default until then)
     who: Arc<crate::bots::WhoCell>,
+    /// S33: the model `thread/start` said the chat's newest thread runs on
+    model: Mutex<Option<String>>,
 }
 
 /// The phases of [`Turns`], for tests and docs
@@ -109,6 +111,14 @@ impl Turns {
     /// S33: the cell the chat's memory tools read the bot from
     pub(crate) fn who_cell(&self) -> Arc<crate::bots::WhoCell> {
         Arc::clone(&self.who)
+    }
+
+    pub(crate) fn thread_model(&self) -> Option<String> {
+        self.model.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(crate) fn set_thread_model(&self, started: &serde_json::Value) {
+        *self.model.lock().unwrap_or_else(|e| e.into_inner()) = started["model"].as_str().map(str::to_owned);
     }
 
     /// S28: a new thread of the chat has its own memory tools (or none)

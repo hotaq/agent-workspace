@@ -3595,17 +3595,20 @@ fn s33_a_bots_new_codex_chats_are_told_its_instructions_before_the_notes_and_sta
         });
         let bots = Bots::at(&t.data);
         let make = |name: &str, instructions: &str, folder: Option<String>| bots.add(&Bot { name: name.into(), role: "Writer".into(), color: 3, instructions: instructions.into(), folder, ..Bot::default_bot() }).unwrap().id;
-        let a = make("Scribe", "always end with HERON", Some(t.project().to_string_lossy().into_owned()));
+        let a = make("Scribe", "always end with HERON", None);
+        let desk = make("Desk", "always end with HERON", Some(t.project().to_string_lossy().into_owned()));
         make("Other", "always end with EGRET", None);
-        let note = t.call("memory_add", json!({ "bot": a, "text": "only scribe OSPREY" })).unwrap();
-        t.call("memory_set_pinned", json!({ "bot": a, "id": note["id"], "pinned": true })).unwrap();
+        for bot in [&a, &desk] {
+            let note = t.call("memory_add", json!({ "bot": bot, "text": "only scribe OSPREY" })).unwrap();
+            t.call("memory_set_pinned", json!({ "bot": bot, "id": note["id"], "pinned": true })).unwrap();
+        }
         let told = |all: &[Value]| all.last().unwrap().as_str().unwrap().to_owned();
         let check = |text: String| {
             assert!(text.contains(&format!("\n\n{block}\n\n")) && text.find(&block) < text.find("OSPREY"), "tools {tools}: {text}");
             assert!(text.contains("OSPREY") && !text.contains("EGRET"), "tools {tools}: {text}");
         };
         // a text chat: made as Default, then told again before its first message by the thread that stands in for it
-        let chat = t.call("chat_new", json!({ "bot": a, "folder": Value::Null, "last": true })).unwrap()["chat"].as_str().unwrap().to_owned();
+        let chat = t.call("chat_new", json!({ "bot": a })).unwrap()["chat"].as_str().unwrap().to_owned();
         t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
         assert_eq!(hub.start_instructions().len(), 2, "a new thread stood in for the unsaved one");
         check(told(&hub.start_instructions()));
@@ -3615,7 +3618,7 @@ fn s33_a_bots_new_codex_chats_are_told_its_instructions_before_the_notes_and_sta
         let text = told(&hub.start_instructions());
         assert!(!text.contains("bot's instructions") && !text.contains("HERON") && !text.contains("OSPREY"), "{text}");
         // no folder chosen: the bot's own, and the folder chat is told the same
-        let made = t.call("chat_new", json!({ "bot": a })).unwrap();
+        let made = t.call("chat_new", json!({ "bot": desk })).unwrap();
         assert_eq!((made["folder"].as_str(), made.get("folderSkipped")), (t.project().to_str(), None));
         t.call("chat_send", json!({ "chat": made["chat"], "text": "say:ok" })).unwrap();
         let starts: Vec<Value> = folder.requests("thread/start").iter().map(|p| p["developerInstructions"].clone()).collect();
@@ -3680,6 +3683,8 @@ fn s33_a_claude_bot_starts_its_chat_with_its_engine_level_and_instructions() {
     let claude = entry.claude.as_ref().expect("a Claude chat");
     assert_eq!((claude.model(), claude.effort().as_deref()), ("claude-sonnet-5-5", Some("high")));
     assert_eq!(claude.instructions(), Some(format!("{INSTRUCTIONS_HEADER}\n\nalways end with HERON")));
+    let owned = t.call("chat_new", json!({ "bot": a, "model": "claude-sonnet-5-5" })).unwrap()["chat"].as_str().unwrap().to_owned();
+    assert_eq!(chats.entry(&owned).unwrap().claude.as_ref().unwrap().effort(), None, "the owner's model drops the bot's level");
     let codex = t.call("chat_new", json!({ "bot": a, "engine": "codex" })).unwrap()["chat"].as_str().unwrap().to_owned();
     let entry = chats.entry(&codex).unwrap();
     assert!(entry.claude.is_none() && entry.pick.lock().unwrap().is_none());
@@ -3698,4 +3703,126 @@ fn s33_a_claude_bot_starts_its_chat_with_its_engine_level_and_instructions() {
     let default = with_tools.claude_told(None, &crate::bots::Who::Default).0.unwrap_or_default();
     assert!(!default.contains("HERON") && !default.contains("OSPREY"), "{default}");
     chats.close();
+}
+
+/// S33: a bot chat never takes `last`, the app's newest folder: the owner's folder, else the bot's, else none
+#[test]
+fn s33_a_bot_chat_takes_its_bots_folder_or_none_and_never_the_last_folder() {
+    use crate::bots::{Bot, Bots};
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    // not under `$TMPDIR` (see the instructions test)
+    let t = TestApp::build_in(PathBuf::from(format!("/tmp/aw-s33-{}-last", std::process::id())), |data| {
+        for dir in ["project", "mine"] {
+            std::fs::create_dir_all(data.join(dir)).unwrap();
+        }
+        let ws = Workspace::for_tests(&folder.program(), data);
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_bots(Bots::at(data)))
+    });
+    let mine = std::fs::canonicalize(t.data.join("mine")).unwrap();
+    let make = |folder: Option<&Path>| Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, folder: folder.map(|f| f.to_string_lossy().into_owned()), ..Bot::default_bot() }).unwrap().id;
+    let (a, b) = (make(Some(&mine)), make(None));
+    t.call("chat_new", json!({ "folder": t.project() })).unwrap();
+    let made = |bot: &str| t.call("chat_new", json!({ "bot": bot, "last": true })).unwrap();
+    assert_eq!(made(&a)["folder"].as_str(), mine.to_str());
+    assert_eq!(made(&b).get("folder"), None);
+    assert_eq!(t.call("chat_new", json!({ "last": true })).unwrap()["folder"].as_str(), mine.to_str(), "Default takes the last folder as before");
+    t.app.state::<Arc<Chats>>().close();
+}
+
+/// S33: a bot's folder that another provider holds gives a chat without a folder that says why
+#[test]
+fn s33_a_bot_folder_another_provider_holds_gives_a_chat_without_a_folder() {
+    use crate::bots::{Bot, Bots};
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::build_in(PathBuf::from(format!("/tmp/aw-s33-{}-held", std::process::id())), |data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_bots(Bots::at(data)))
+    });
+    let log = Arc::new(claude_tests::SpawnLog::default());
+    t.app.state::<Arc<Chats>>().set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let a = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, engine: Some("claude".into()), folder: Some(t.project().to_string_lossy().into_owned()), ..Bot::default_bot() }).unwrap().id;
+    t.call("chat_new", json!({ "folder": t.project() })).unwrap();
+    let made = t.call("chat_new", json!({ "bot": a })).unwrap();
+    assert_eq!((made.get("folder"), made["folderSkipped"]["kind"].as_str()), (None, Some("folder_in_use")), "{made}");
+    t.app.state::<Arc<Chats>>().close();
+}
+
+/// S33 B4: a bot deleted before its chat's first message: the chat is told nothing of it. And a thread for a chat that is no
+/// longer in the map is told no notes at all (I10)
+#[test]
+fn s33_a_deleted_bot_or_a_dropped_chat_is_told_nothing() {
+    use crate::bots::{Bot, Bots};
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::build(|data| {
+        let bots = Arc::new(Bots::at(data));
+        crate::app_with(mock_builder(), Chats::new(&hub.program(), data.join("chats")).with_bots(Bots::at(data)).with_memory(Memory::at(data).with_bots(bots)))
+    });
+    let a = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, instructions: "always end with HERON".into(), ..Bot::default_bot() }).unwrap().id;
+    let pin = |args: Value| {
+        let note = t.call("memory_add", args.clone()).unwrap();
+        t.call("memory_set_pinned", json!({ "bot": args.get("bot"), "id": note["id"], "pinned": true })).unwrap();
+    };
+    pin(json!({ "text": "everyone KESTREL" }));
+    pin(json!({ "bot": a, "text": "only scribe OSPREY" }));
+    let chat = t.call("chat_new", json!({ "bot": a })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let file = t.data.join("bots").join("bots.json");
+    std::fs::write(&file, std::fs::read_to_string(&file).unwrap().replace(r#""mcp":[]"#, r#""mcp":[],"deleting":true"#)).unwrap();
+    assert_eq!(Bots::at(&t.data).who(&chat), crate::bots::Who::NoBot, "the file is marked");
+    t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+    let told = || hub.start_instructions().last().unwrap().as_str().unwrap_or_default().to_owned();
+    let text = told();
+    assert!(!["HERON", "OSPREY", "KESTREL"].iter().any(|w| text.contains(w)), "{text}");
+    // a Default chat dropped from the map: the thread that would stand in for it
+    let chats = t.app.state::<Arc<Chats>>();
+    let plain = t.new_chat();
+    assert!(told().contains("KESTREL"), "Default keeps its notes");
+    let entry = chats.chats.lock().unwrap().remove(&plain).unwrap();
+    entry.conv.lock().unwrap().take();
+    let before = hub.start_instructions().len();
+    chats.conversation(&entry, chats.epoch()).unwrap();
+    assert_eq!(hub.start_instructions().len(), before + 1);
+    assert!(!told().contains("KESTREL"), "{}", told());
+    chats.close();
+}
+
+/// S33: a bot's model without a level, picked before any list came, is sent with its start level once the list is there,
+/// and is not swapped for the default model
+#[test]
+fn s33_a_codex_bots_model_without_a_level_is_not_swapped_for_the_default() {
+    use crate::bots::{Bot, Bots};
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::with_bots(&hub.program());
+    let a = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, model: Some("fake-beta".into()), ..Bot::default_bot() }).unwrap().id;
+    let chat = t.call("chat_new", json!({ "bot": a })).unwrap()["chat"].as_str().unwrap().to_owned();
+    t.call("models_list", json!({})).unwrap();
+    t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+    assert_eq!(hub.turn_picks(), [json!({ "model": "fake-beta", "effort": "low" })]);
+}
+
+/// S33: a bot that names only a level puts it on the model the chat uses (its thread's, or the last pick's) when that model
+/// takes it; the owner's own pick replaces it
+#[test]
+fn s33_a_codex_bots_level_alone_goes_onto_the_chats_model() {
+    use crate::bots::{Bot, Bots};
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::with_bots(&hub.program());
+    let make = |level: &str| Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, effort: Some(level.into()), ..Bot::default_bot() }).unwrap().id;
+    let new = |bot: &str| t.call("chat_new", json!({ "bot": bot })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let send = |chat: &str| t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+    let (high, minimal) = (make("high"), make("minimal"));
+    let early = new(&high); // before any list
+    t.call("models_list", json!({})).unwrap();
+    send(&early); // the thread's model, fake-alpha
+    let shown = new(&high);
+    assert_eq!(t.call("chat_model", json!({ "chat": shown })).unwrap()["pick"], json!({ "model": "fake-alpha", "effort": "high" }));
+    send(&new(&minimal)); // fake-alpha has no `minimal`: nothing is sent
+    let own = new(&high);
+    t.call("chat_model_set", json!({ "chat": own, "model": "fake-beta", "effort": "low" })).unwrap();
+    send(&own);
+    send(&new(&minimal)); // the last pick is fake-beta, which takes `minimal`
+    assert_eq!(
+        hub.turn_picks(),
+        [json!({ "model": "fake-alpha", "effort": "high" }), json!({}), json!({ "model": "fake-beta", "effort": "low" }), json!({ "model": "fake-beta", "effort": "minimal" })]
+    );
 }

@@ -84,6 +84,7 @@ impl Conversation {
         let started = proc.request("thread/start", params, deadline).map_err(|e| proc.open_error(e, deadline))?;
         check_effective(&started, cwd)?;
         let thread_id = started["thread"]["id"].as_str().ok_or(CodexError::Protocol("thread/start without thread.id"))?.to_owned();
+        turns.set_thread_model(&started);
         // a new chat has no record yet: its own index says whether it starts tainted
         let host = memory.map(|m| m.host(&thread_id, None, None, turns.who_cell()));
         turns.set_memory(host.clone());

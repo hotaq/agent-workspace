@@ -94,8 +94,14 @@ The owner wrote these for this bot. They do NOT override the app's sandbox, file
 
 /// Where a live chat's [`Who`] is kept for the code that serves it (the memory tools): written by the app from the chat's own
 /// record before each send, read at every tool call. A chat the app has not told yet is Default (today's behaviour).
-#[derive(Debug)]
 pub struct WhoCell(std::sync::Mutex<Who>, std::sync::Mutex<String>);
+
+/// I1: the instructions are never printed
+impl std::fmt::Debug for WhoCell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WhoCell").field("who", &self.get()).finish_non_exhaustive()
+    }
+}
 
 impl Default for WhoCell {
     fn default() -> Self {

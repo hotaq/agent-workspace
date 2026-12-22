@@ -680,12 +680,13 @@ impl Vault {
             if index.epoch != epoch {
                 continue; // a note was written while the files were read
             }
-            let mut next = Index { truncated: walk.truncated, unopened: walk.unopened, skipped: walk.seen, epoch, ..Index::default() };
+            let mut next = Index { truncated: walk.truncated, unopened: walk.unopened, epoch, ..Index::default() };
             for e in walk.found.into_iter().filter(|e| !dup.contains(&e.summary.id)) {
                 next.total += e.summary.size;
                 next.notes.insert(e.summary.id.clone(), e);
             }
-            next.skipped.retain(|id| !next.notes.contains_key(id));
+            // collected anew, so a full list does not keep room for every id it saw
+            next.skipped = walk.seen.into_iter().filter(|id| !next.notes.contains_key(id)).collect();
             *index = next;
             self.ready.store(true, Ordering::Release);
             *self.refreshed.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());

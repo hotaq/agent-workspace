@@ -44,6 +44,14 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         // The plugin's own click script is off: it would open any link, not only the ones the screen checked.
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(stay_on_app_page())
+        // A new page (a reload, or the page's process died) holds no chat's turns: chats read them from disk again
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+                && let Some(chats) = webview.try_state::<std::sync::Arc<chat::Chats>>()
+            {
+                chats.page_loaded();
+            }
+        })
         // S10 "Choose folder…": the folder dialog is opened by `chat_choose_folder` in Rust only. capabilities/main.json
         // grants the webview no dialog permission, so the plugin's own commands stay refused.
         .plugin(tauri_plugin_dialog::init())

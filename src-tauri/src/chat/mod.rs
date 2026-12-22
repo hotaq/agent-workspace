@@ -167,6 +167,8 @@ pub struct Chats {
     /// S18 L0b: ids of chats that were deleted. A turn that ends after its chat was deleted keeps nothing (the check and the
     /// write, and the delete and its removal, each happen under this lock).
     gone: Mutex<HashSet<String>>,
+    /// Chats that were answering when the page loaded again: the new page holds none of their turns ([`Chats::reclaim`])
+    stale: Mutex<HashSet<String>>,
     /// S18 L4 PR 3: a chat that moved to Claude -> the record of its talk, until Claude has been sent it with the first message
     handoffs: Mutex<HashMap<String, String>>,
     /// S18 L4 (I13): a chat may change engine. The menu and the command both check this gate.
@@ -344,6 +346,7 @@ impl Chats {
             notes_from: None,
             memo: Default::default(),
             gone: Mutex::default(),
+            stale: Mutex::default(),
             handoffs: Mutex::default(),
             engine_switch: true,
         }
@@ -967,10 +970,41 @@ impl Chats {
         removed
     }
 
+    /// The page loaded again (also after its process died), so it holds no chat's turns: every idle chat is let go, and its
+    /// next open reads the saved turns. A chat that is answering is left alone and marked for [`Chats::reclaim`].
+    pub fn page_loaded(&self) {
+        let keys: Vec<String> = self.chats.lock().unwrap().keys().cloned().collect();
+        for key in keys {
+            if !self.let_go(&key) {
+                self.stale.lock().unwrap().insert(key);
+            }
+        }
+    }
+
+    /// Before an open: a chat marked by [`Chats::page_loaded`] is let go now. While it still answers, the open is refused
+    /// (`still_answering`): `loaded: true` would show the new page an empty chat.
+    fn reclaim(&self, chat: &str) -> Result<(), ErrorPayload> {
+        let key = self.key_of(chat);
+        if !self.stale.lock().unwrap().contains(&key) {
+            return Ok(());
+        }
+        if !self.let_go(&key) {
+            return Err(claude::error("still_answering", "This chat is still answering").in_chat(chat));
+        }
+        self.stale.lock().unwrap().remove(&key);
+        Ok(())
+    }
+
     fn release(&self, chat: &str) {
-        let Some(entry) = self.entry(chat) else { return };
+        self.let_go(chat);
+    }
+
+    /// Lets an idle chat go. `false`: it is answering, or starting to, and stays as it is.
+    fn let_go(&self, chat: &str) -> bool {
+        let Some(entry) = self.entry(chat) else { return true };
         if let Some(claude) = &entry.claude {
-            if claude.release() {
+            let idle = claude.release();
+            if idle {
                 entry.expire_suggestions();
                 entry.claude_loaded.store(false, Ordering::SeqCst);
                 if let Some(approvals) = entry.approvals() {
@@ -978,7 +1012,7 @@ impl Chats {
                     approvals.forget();
                 }
             }
-            return;
+            return idle;
         }
         let mut conv = entry.conv.lock().unwrap();
         // idle → released, decided under the turn's lock (never while a turn has begun, also one still opening). A
@@ -990,7 +1024,9 @@ impl Chats {
                 approvals.close_all(Closed::Released);
                 approvals.forget();
             }
+            return true;
         }
+        conv.is_none() && !entry.turn.is_busy()
     }
 }
 

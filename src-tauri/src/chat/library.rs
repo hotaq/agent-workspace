@@ -193,6 +193,7 @@ impl Chats {
     /// Opens a recorded folder chat (rule 3 again, a new folder process, its settings checked).
     /// When `retry_sign_in` is true, a signed-out folder process is retired and replaced.
     pub(super) fn open_folder_with(&self, chat: &str, since: u64, retry_sign_in: bool, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<Opened, ErrorPayload> {
+        self.reclaim(chat)?;
         let in_chat = |e: CodexError| {
             let mut p = ErrorPayload::from(&e).in_chat(chat);
             if matches!(e, CodexError::FolderRefused(_)) {
@@ -627,6 +628,7 @@ impl Chats {
 
     /// [`Chats::open`]; `emit` tells the screen when a saved Claude folder chat's card closes
     pub(super) fn open_with(&self, chat: &str, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<Opened, ErrorPayload> {
+        self.reclaim(chat)?;
         let key = self.key_of(chat);
         if self.is_claude_chat(&key) {
             return self.open_claude(&key, since, emit);

@@ -66,10 +66,29 @@ export const N = {
       text: "Something in the Note text looks like a key or token, so the note wasn’t saved. Bots read notes, so keep secrets out. Remove that line to save.",
     },
     note_invalid: {
-      folder: "This Category can’t be used. Keep to 8 levels and 64 characters each, with no leading dot, “:”, “\\” or hidden characters.",
+      folder: "This Category can’t be used. Keep to 8 levels and 64 characters each, with no empty level and no leading dot, “:”, “\\” or hidden characters.",
       title: "A note needs a Title of up to 200 characters, with no hidden characters. Change the Title to save.",
       tags: "A tag on this note isn’t allowed. Tags can’t be edited here: copy your text, fix the tag in the note’s file, then reopen the note.",
       text: "The Note text has a hidden control character. Remove it to save.",
+    },
+  } as Record<string, Record<string, string>>,
+  /** A note made for the owner (Undo of a delete, a [[link]]) that was refused: it has no box to mark, so the banner names the field. Never repeats what was typed */
+  notMade: {
+    restored: "The note wasn’t restored",
+    linked: "The linked note wasn’t created",
+  },
+  notMadeWhy: {
+    note_secret_detected: {
+      folder: "its Category looks like a key or token",
+      title: "its Title looks like a key or token",
+      tags: "one of its tags looks like a key or token",
+      text: "its Note text looks like it has a key or token",
+    },
+    note_invalid: {
+      folder: "its Category can’t be used",
+      title: "its Title isn’t allowed",
+      tags: "one of its tags isn’t allowed",
+      text: "its Note text has a hidden control character",
     },
   } as Record<string, Record<string, string>>,
   /** invoke error kinds (Dev 2, note_* commands): a field's words show under it; the rest in a banner that keeps the text */

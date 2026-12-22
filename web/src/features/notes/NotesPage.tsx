@@ -68,6 +68,12 @@ const asError = (e: unknown): NoteError =>
   typeof e === "object" && e !== null && "kind" in e
     ? { kind: String((e as { kind: unknown }).kind), message: "", field: FIELDS.find((f) => f === (e as { why?: unknown }).why) }
     : { kind: "note_io", message: "" };
+/** A refused Undo or [[link]] note: which one it was, and the field of it that was refused */
+type ActionError = NoteError & { made?: keyof typeof N.notMade };
+const actionWords = ({ kind, field, made }: ActionError) => {
+  const why = made && field && N.notMadeWhy[kind]?.[field];
+  return why ? `${N.notMade[made]}: ${why}.` : (N.error[kind] ?? N.error.note_io);
+};
 const bytesOf = (text: string) => encoder.encode(text).length;
 const inFolder = (folder: string, of: string) => folder === of || folder.startsWith(`${of}/`);
 /** What a [[link]] can't hold: such a title is typed by hand, never picked */
@@ -110,7 +116,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const [pick, setPick] = useState<Pick | null>(null);
   const [menu, setMenu] = useState(false);
   const [ask, setAsk] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<NoteError | null>(null);
+  const [actionError, setActionError] = useState<ActionError | null>(null);
   const [previews, setPreviews] = useState<Record<string, Preview>>({});
 
   const root = useRef<HTMLElement>(null);
@@ -349,6 +355,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     busy.current = true;
     setSaving(true);
     setSaveError(null);
+    setActionError(null);
     setBlocked(null);
     const d = draft;
     try {
@@ -398,7 +405,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       const folder = current?.folder ?? "";
       void makeEmpty(folder, title.trim()).then((r) => {
         if (!alive.current) return;
-        if (typeof r !== "string") { setActionError(r); return; }
+        if (typeof r !== "string") { setActionError({ ...r, made: "linked" }); return; }
         void openNote(r, false);
       });
     },
@@ -450,7 +457,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       void refresh();
       void openNote(s.id, ring);
     } catch (e) {
-      if (alive.current) setActionError(asError(e));
+      if (alive.current) setActionError({ ...asError(e), made: "restored" });
     }
   };
 
@@ -498,10 +505,11 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const pickNew = async () => {
     if (!draft || !pick) return;
     const title = pick.query.trim();
+    setActionError(null);
     const r = await makeEmpty(draft.folder.trim(), title);
     if (!alive.current) return;
     if (typeof r !== "string") {
-      setSaveError({ kind: "note_io", message: "" });
+      setActionError({ ...r, made: "linked" });
       return;
     }
     insertLink(title);
@@ -584,7 +592,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
           stale={stale && draft.id === stale.id ? { state: stale.state, onCopy: () => void copyStale(), onDiscard: discardStale } : undefined}
           full={blocked ? N.shelfFull(waiting(shelf)) : undefined} onDiscard={blocked ? discardChanges : undefined}
           onTitle={(v) => setDraft({ ...draft, title: v })} onText={setText} onCancel={() => cancel(false)} onSave={() => void save()}
-          onRetry={saveError && saveError.kind !== "note_conflict" ? () => void save() : undefined}
+          onRetry={saveError && saveError.kind !== "note_conflict" && saveError.field !== "tags" ? () => void save() : undefined}
           picker={pick && (pickItems.length > 0 || showNew) ? (
             <LinkPicker query={pick.query} items={pickItems} active={Math.min(pick.active, Math.max(pickItems.length + (showNew ? 1 : 0) - 1, 0))} onPick={(n) => insertLink(n.title)} onNew={showNew ? () => void pickNew() : undefined} />
           ) : undefined}
@@ -659,7 +667,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       </header>
       {actionError && (
         <div className="note-banner bad" role="alert">
-          <p>{N.error[actionError.kind] ?? N.error.note_io}</p>
+          <p>{actionWords(actionError)}</p>
           <button type="button" className="act quiet" onClick={() => setActionError(null)}>{N.cancel}</button>
         </div>
       )}

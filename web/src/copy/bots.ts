@@ -27,10 +27,12 @@ export const B = {
   allChats: "All chats",
   unknownBot: "Unknown bot",
   listFailed: "Couldn’t load your bots.",
+  /** A new chat of a bot was not made */
+  cantStart: "Couldn’t start this chat",
   /** `bot_list`'s `broken`: the file's name only */
   broken: {
-    "layout.json": "Pins can’t be read until layout.json is fixed.",
-    "seen.json": "Unread counts can’t be read until seen.json is fixed.",
+    "layout.json": "Pins and folders are off until layout.json is fixed.",
+    "seen.json": "Unread counts are off until seen.json is fixed.",
     "mcp.json": "New bots are off until mcp.json is fixed.",
   } as Record<string, string>,
   retry: "Try again",
@@ -40,6 +42,32 @@ export const B = {
   pin: "Pin to top",
   unpin: "Unpin",
   pinsFull: (max: number) => `${max} of ${max} pinned. Unpin one first.`,
+
+  folders: "Folders",
+  unassigned: "Unassigned",
+  newFolder: "New folder",
+  newFolderMore: "New folder…",
+  folderName: "Folder name",
+  folderKeys: "Enter saves · Esc cancels",
+  moveToFolder: "Move to folder",
+  moveHere: (name: string) => `Move to ${name}`,
+  moreFolder: (name: string) => `More for folder ${name}`,
+  rename: "Rename",
+  cancel: "Cancel",
+  deleteFolder: "Delete folder",
+  deleteAsk: (name: string) => `Delete the folder ${name}?`,
+  deleteNote: (bots: string[]) => `${bots.length > 0 ? `${new Intl.ListFormat("en").format(bots)} ${bots.length === 1 ? "moves" : "move"} to Unassigned. ` : ""}No bot or chat is deleted.`,
+  /** A folder change that was not saved; `folderWhy` adds the reason when Rust's `kind` says one */
+  folderFail: {
+    new: "Couldn’t create the folder.",
+    rename: "Couldn’t rename the folder.",
+    delete: "Couldn’t delete the folder.",
+    move: (bot: string) => `Couldn’t move ${bot}. It stays where it was.`,
+  },
+  folderWhy: {
+    secret_detected: "That name looks like a key or token.",
+    bot_too_many: "You already have 20 folders.",
+  } as Record<string, string>,
 
   back: "Back to bots",
   chats: "Chats",

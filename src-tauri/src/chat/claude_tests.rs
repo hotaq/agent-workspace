@@ -4628,10 +4628,13 @@ fn s33_bot_rows_and_pages_never_give_a_bot_chat_to_default() {
     assert_eq!(why(false, Some("gpt-x")), Some("engine"));
     assert_eq!(t.chats.bot_model(plain, true, Some("claude-sonnet-5-5")), None);
 
+    crate::bots::Bots::at(&t.data).folder(crate::bots::FolderEdit::New { name: "Work".into(), bot: Some(bot.clone()) }).unwrap();
+    assert_eq!(t.chats.bot_rows(since).unwrap().folders[0].bots, [bot.clone()]);
     let file = t.data.join("bots/bots.json");
     let kept = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, "{}").unwrap();
     let rows = t.chats.bot_rows(since).unwrap();
+    assert!(rows.folders[0].bots.is_empty(), "a folder names only the bots that are listed");
     assert_eq!((rows.refused.as_deref(), rows.bots.len(), rows.hidden, rows.bots[0].chats), (Some("bots.json"), 1, 1, of_default));
     assert!(rows.bots[0].latest.as_ref().is_some_and(|c| c.info.chat != mine));
     let folders = t.chats.screen_folders(since, false).unwrap();

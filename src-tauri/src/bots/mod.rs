@@ -16,7 +16,7 @@
 
 use crate::memory::{looks_secret, path_looks_secret};
 use crate::workspace::plain;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -304,12 +304,27 @@ fn bot_from(v: &Value) -> Option<Bot> {
     (cleaned(&bot).ok()? == bot).then_some(bot)
 }
 
+/// `bot_folder`: what the owner did to the sidebar's folders. `bot` of New: it moves into the new folder. `folder` of Move
+/// absent or null: out of every folder ("Unassigned").
+#[derive(Debug, Deserialize)]
+#[serde(tag = "do", rename_all = "lowercase", deny_unknown_fields)]
+pub enum FolderEdit {
+    New { name: String, bot: Option<String> },
+    Rename { folder: String, name: String },
+    Delete { folder: String },
+    Move { bot: String, folder: Option<String> },
+    Fold { folder: String, closed: bool },
+}
+
 /// One sidebar folder of `layout.json`
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Folder {
     pub id: String,
     pub name: String,
     pub bots: Vec<String>,
+    /// Folded in the sidebar; in the file only as `true`
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
 }
 
 /// `layout.json`: pins and sidebar folders. A bot id here may be one that is gone; the sidebar skips it.
@@ -332,15 +347,20 @@ fn layout_from(doc: &Map<String, Value>) -> Option<Layout> {
     let mut placed = HashSet::new();
     for f in doc["folders"].as_array().filter(|f| f.len() <= MAX_FOLDERS)? {
         let o = f.as_object()?;
-        keys(o, &["id", "name", "bots"], &[])?;
+        keys(o, &["id", "name", "bots"], &["closed"])?;
         let id = o["id"].as_str().filter(|id| hex_id(id))?.to_owned();
         let name = o["name"].as_str()?.to_owned();
         let bots = ids(&o["bots"])?;
+        let closed = match o.get("closed") {
+            None => false,
+            Some(Value::Bool(true)) => true,
+            Some(_) => return None,
+        };
         // a bot is in one folder at most; a folder name is as the app keeps it
         if line(&name, NAME_CHARS).ok()? != name || !folder_ids.insert(id.clone()) || !bots.iter().all(|b| placed.insert(b.clone())) {
             return None;
         }
-        folders.push(Folder { id, name, bots });
+        folders.push(Folder { id, name, bots, closed });
     }
     Some(Layout { pins, folders })
 }
@@ -743,6 +763,59 @@ impl Bots {
         }
         self.write("layout.json", &json!({ "version": VERSION, "pins": layout.pins, "folders": layout.folders }), LAYOUT_BYTES)?;
         Ok(layout.pins)
+    }
+
+    /// The sidebar's folders, one change at a time: the new list. A bot is in one folder at most; deleting a folder deletes
+    /// no bot and no chat, its bots are in none. A refused `layout.json` is never written over.
+    pub(crate) fn folder(&self, edit: FolderEdit) -> Result<Vec<Folder>, BotsError> {
+        let _l = self.hold()?;
+        let mut layout = self.layout()?;
+        let named = match &edit {
+            FolderEdit::New { bot, .. } => bot.as_deref(),
+            FolderEdit::Move { bot, .. } => Some(bot.as_str()),
+            _ => None,
+        };
+        if let Some(bot) = named.filter(|b| *b != DEFAULT_ID) {
+            if !self.read_bots()?.iter().any(|b| b.id == bot && !b.deleting) {
+                return Err(BotsError::NotFound);
+            }
+        }
+        let folders = &mut layout.folders;
+        let at = |folders: &[Folder], id: &str| folders.iter().position(|f| f.id == id).ok_or(BotsError::NotFound);
+        let leave = |folders: &mut Vec<Folder>, bot: &str| folders.iter_mut().for_each(|f| f.bots.retain(|b| b != bot));
+        match edit {
+            FolderEdit::New { name, bot } => {
+                let name = line(&name, NAME_CHARS)?;
+                if folders.len() >= MAX_FOLDERS {
+                    return Err(BotsError::TooMany);
+                }
+                if let Some(bot) = &bot {
+                    leave(folders, bot);
+                }
+                folders.push(Folder { id: new_id(&[])?, name, bots: bot.into_iter().collect(), closed: false });
+            }
+            FolderEdit::Rename { folder, name } => {
+                let i = at(folders, &folder)?;
+                folders[i].name = line(&name, NAME_CHARS)?;
+            }
+            FolderEdit::Delete { folder } => {
+                let i = at(folders, &folder)?;
+                folders.remove(i);
+            }
+            FolderEdit::Fold { folder, closed } => {
+                let i = at(folders, &folder)?;
+                folders[i].closed = closed;
+            }
+            FolderEdit::Move { bot, folder } => {
+                let to = folder.map(|f| at(folders, &f)).transpose()?;
+                leave(folders, &bot);
+                if let Some(i) = to {
+                    folders[i].bots.push(bot);
+                }
+            }
+        }
+        self.write("layout.json", &json!({ "version": VERSION, "pins": layout.pins, "folders": layout.folders }), LAYOUT_BYTES)?;
+        Ok(layout.folders)
     }
 
     /// The owner has `chat` on screen at `now` (ms). When the file is full, the chat seen longest ago makes room.

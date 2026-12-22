@@ -97,8 +97,8 @@ const COPY: Record<string, ErrorCopy> = {
   text_too_long: { ...E.text_too_long, action: "none" },
 };
 /** S33 M1: a bot's chat was not made */
-COPY.bot_unsafe = { title: E.other.title, body: B.unsafe, action: "start", label: E.retry };
-COPY.bots_unavailable = { title: E.other.title, body: B.listFailed, action: "start", label: E.retry };
+COPY.bot_unsafe = { title: B.cantStart, body: B.unsafe, action: "start", label: E.retry };
+COPY.bots_unavailable = { title: B.cantStart, body: B.listFailed, action: "start", label: E.retry };
 const OTHER: ErrorCopy = { ...E.other, action: "start", label: E.restart };
 
 export const OPEN_AGAIN = E.openAgain;

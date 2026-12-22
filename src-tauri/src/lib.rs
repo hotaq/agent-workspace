@@ -90,6 +90,7 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             chat::bot_chats,
             chat::bot_create,
             chat::bot_pin,
+            chat::bot_folder,
             chat::bot_seen,
             memory::memory_list,
             memory::memory_add,

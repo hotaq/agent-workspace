@@ -1,6 +1,6 @@
 // S33 PR 6b on screen: bot rows, New bot, pins, tabs, unread, keyboard and focus. A fake Tauri stands in for Rust (the
 // contract of PR 6a); never a real engine.
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { MAX_PANES, scopedApi } from "./Chats.tsx";
 import { B } from "../copy/bots.ts";
 import { chatsPanel, click, dom, fakeHub, key, mountShell, NO_FOLDERS, row, send, useHarness } from "../lib/test/chat-harness.tsx";
@@ -39,6 +39,7 @@ describe("bot rows (S33)", () => {
   test("Default alone before the list and with no bot: no tabs, no pins, no row menu, and no bot_seen for a chat", async () => {
     const w = await start(null);
     expect(names(w.rows())).toEqual(["Default"]);
+    expect(w.$(".bot-first")).toBeNull(); // the owner may well have bots
     await w.hub.resolve("bot_list", undefined, listing([]));
     expect(w.$('[role="tablist"]')).toBeNull();
     expect(w.$(".bot-more")).toBeNull();
@@ -243,6 +244,8 @@ describe("a bot not known to the screen (S33, Security M1)", () => {
     await w.hub.reject("bot_list", undefined, "internal");
     expect(w.newChats().length).toBe(before);
     expect(w.pane()!.querySelector(".err")!.textContent).toContain(B.listFailed);
+    expect(w.pane()!.querySelector(".err")!.textContent).toContain(B.cantStart);
+    expect(w.$(".bot-first")).toBeNull(); // the owner may well have bots
     expect(w.boxOf().value).toBe("private question");
     expect(w.hub.count("chat_send")).toBe(0);
   });
@@ -304,6 +307,64 @@ describe("a bot not known to the screen (S33, Security M1)", () => {
     expect(d.rowsShown().map((r) => r.textContent).join()).not.toContain("Review the diff");
   });
 
+  test("assign.json refused while a bot's chat is open: a new chat asks for that bot, never Default (I46)", async () => {
+    const w = await early();
+    await w.hub.resolve("bot_list", undefined, good());
+    await click(w.$('nav [data-bot="rev"]')!);
+    await w.hub.resolve("chat_open", "r");
+    await send(w.boxOf(), "hello");
+    await w.hub.resolve("chat_send", "r");
+    const refused = listing([bot("rev", "Review")], { unsafe: "assign.json" });
+    while (w.hub.has("bot_seen")) await w.hub.resolve("bot_seen", undefined, null);
+    await w.hub.resolve("bot_list", undefined, refused);
+    const before = w.newChats().length;
+    await newChat();
+    await click(w.$(".bot-chats-btn")!); // and New chat in the panel
+    await click(chatsPanel(w.host)!.querySelector("button")!);
+    while (w.hub.has("bot_list")) await w.hub.resolve("bot_list", undefined, refused);
+    expect(w.newChats().slice(before).length).toBeGreaterThan(0);
+    for (const args of w.newChats().slice(before)) expect(args).toEqual({ bot: "rev" });
+  });
+
+  test("Try again in the chat works after the list failed: the list is read again, so the bot has its name (I47)", async () => {
+    const w = await early();
+    await w.hub.reject("bot_list", undefined, "internal");
+    await w.openReview();
+    await w.find("");
+    await newChat();
+    await w.hub.reject("bot_list", undefined, "internal");
+    await click(w.pane()!.querySelector<HTMLButtonElement>(".err button.act")!);
+    await w.hub.resolve("bot_list", undefined, good()); // the chat's own question
+    await w.hub.resolve("chat_new");
+    while (w.hub.has("bot_list")) await w.hub.resolve("bot_list", undefined, good());
+    expect(w.head()).toBe("Review");
+    expect(w.$(".bot-unsafe")).toBeNull();
+  });
+
+  test("a bot's chats asked for before the file was refused are dropped (I48)", async () => {
+    const w = await early();
+    await w.hub.resolve("bot_list", undefined, good());
+    await click(w.$('nav [data-bot="rev"]')!);
+    await w.hub.resolve("chat_open", "r");
+    await click(w.$(".bot-chats-btn")!);
+    expect(w.hub.has("bot_chats")).toBe(true);
+    await send(w.boxOf(), "hello");
+    await w.hub.resolve("chat_send", "r");
+    while (w.hub.has("bot_seen")) await w.hub.resolve("bot_seen", undefined, null);
+    await w.hub.resolve("bot_list", undefined, listing([], { unsafe: "bots.json", hidden: 1 }));
+    await w.hub.resolve("chat_list", undefined, { chats: [row("a", 0, "Old chat")], next: null });
+    await w.hub.resolve("bot_chats", undefined, { chats: [{ ...row("h", 0, "Hidden notes"), bot: "rev" }], next: null, total: 1 });
+    if (!chatsPanel(w.host)) await click(w.$(".bot-chats-btn")!);
+    expect(chatsPanel(w.host)!.textContent).not.toContain("Hidden notes");
+  });
+
+  test("bots.json and another file refused: one notice with one Try again", async () => {
+    const w = await start(listing([], { unsafe: "bots.json", broken: ["seen.json"] }));
+    expect(w.host.querySelectorAll(".bot-unsafe").length).toBe(1);
+    expect(w.host.querySelectorAll(".bot-unsafe button").length).toBe(1);
+    expect(w.$(".bot-unsafe")!.textContent).toContain(B.broken["seen.json"]);
+  });
+
   test("other refused files: one line each, by name; mcp.json turns New bot off", async () => {
     const w = await start(listing([], { broken: ["mcp.json", "layout.json", "seen.json"] }));
     expect([...w.host.querySelectorAll(".bot-unsafe p")].map((p) => p.textContent)).toEqual(["mcp.json", "layout.json", "seen.json"].map((f) => B.broken[f]));
@@ -314,5 +375,199 @@ describe("a bot not known to the screen (S33, Security M1)", () => {
     const hub = fakeHub(true);
     void scopedApi(hub.api, { chat: "mine" }, () => {}).invoke("memory_undo", { folder: null, id: "m1", confirmed: false, chat: "other" });
     expect(hub.calls.at(-1)).toMatchObject(["memory_undo", { chat: "mine" }]);
+  });
+});
+
+describe("sidebar folders (S33 PR 7)", () => {
+  const WORK = "00000000000000a1";
+  const HOME = "00000000000000a2";
+  const at = (id: string, name: string, days: number, over: Partial<BotInfo> = {}) => bot(id, name, { latest: { ...row(id, days), bot: id }, chats: 1, ...over });
+  const bots = [bot("idle", "Idle"), at("old", "Old", 3), at("new", "New", 1, { unread: 1 }), at("pin", "Pin", 2)];
+  const folders = (work: string[] = ["idle", "old", "new", "pin"], home: string[] = []) => [{ id: WORK, name: "Work", bots: work }, { id: HOME, name: "Home", bots: home }];
+  const list = (over: Partial<BotListing> = {}) => listing(bots, { pins: ["pin"], folders: folders(), ...over });
+  type W = Awaited<ReturnType<typeof start>>;
+  const group = (w: W, id: string) => w.host.querySelector<HTMLElement>(`nav [data-folder="${id}"]`)!;
+  const inside = (w: W, id: string) => names([...group(w, id).querySelectorAll<HTMLElement>("[data-bot]")]);
+  const head = (w: W, id: string) => group(w, id).querySelector<HTMLButtonElement>(".bot-fold-btn")!;
+  const items = (w: W) => [...w.host.querySelectorAll<HTMLElement>('.bot-menu [role^="menuitem"]')];
+  const item = (w: W, text: string) => items(w).find((i) => i.textContent === text)!;
+  const sent = (w: W) => w.hub.calls.filter(([c]) => c === "bot_folder").map(([, a]) => (a as { edit: unknown }).edit);
+  const field = (w: W) => w.host.querySelector<HTMLInputElement>(`nav input[aria-label="${B.folderName}"]`)!;
+  const pointer = async (el: Element | Window, type: string, over: object = {}) => {
+    const { act } = await import("react");
+    await act(async () => {
+      el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "mouse", button: 0, buttons: type === "pointermove" ? 1 : 0, ...over }));
+    });
+  };
+
+  test("a folder's bots, newest chat first and no chat last; the rest under Unassigned; pins stay on top; Unread is flat; a header folds", async () => {
+    const w = await start(list());
+    expect(names(w.rows())).toEqual(["Pin", "New", "Old", "Idle", "Default"]);
+    expect(inside(w, WORK)).toEqual(["New", "Old", "Idle"]);
+    expect(inside(w, "")).toEqual(["Default"]);
+    expect(head(w, WORK).textContent).toBe("Work3");
+    await click(head(w, WORK));
+    expect(head(w, WORK).getAttribute("aria-expanded")).toBe("false");
+    expect(names(w.rows())).toEqual(["Pin", "Default"]);
+    await click(w.host.querySelectorAll('[role="tab"]')[1]);
+    expect(names(w.rows())).toEqual(["New"]);
+    expect(w.$("nav [data-folder]")).toBeNull();
+    expect(w.$("nav .bot-new")).toBeNull();
+    await contextMenu(w.botRow("new"));
+    expect(item(w, B.moveToFolder)).toBeUndefined();
+  });
+
+  test("folded is remembered: a folder folded in layout.json starts folded; a fold shows at once, is written behind, and a failed write says nothing", async () => {
+    const [work, home] = folders();
+    const w = await start(list({ folders: [{ ...work, closed: true }, home] })); // what the next start reads
+    const open = () => head(w, WORK).getAttribute("aria-expanded");
+    expect(open()).toBe("false");
+    expect(sent(w)).toEqual([]);
+    await click(head(w, WORK));
+    expect(open()).toBe("true"); // before Rust answers
+    expect(sent(w)).toEqual([{ do: "fold", folder: WORK, closed: false }]);
+    await click(head(w, WORK));
+    expect(sent(w).at(-1)).toEqual({ do: "fold", folder: WORK, closed: true });
+    await w.hub.reject("bot_folder", undefined, "bot_unsafe");
+    await w.hub.reject("bot_folder", undefined, "bot_unsafe");
+    expect(open()).toBe("false");
+    expect(w.$("nav .bot-fail")).toBeNull();
+    await click(head(w, "")); // Unassigned is not in layout.json: folded for this session only
+    expect(head(w, "").getAttribute("aria-expanded")).toBe("false");
+    expect(sent(w)).toHaveLength(2);
+  });
+
+  test("New folder: Esc sends nothing, Enter saves and focus goes to the new folder", async () => {
+    const w = await start(listing(bots));
+    const add = () => w.host.querySelector<HTMLButtonElement>("nav .bot-new")!;
+    await click(add());
+    expect(document.activeElement).toBe(field(w));
+    await input(field(w), "Work");
+    await key(field(w), { key: "Escape" });
+    expect(sent(w)).toEqual([]);
+    expect(document.activeElement).toBe(add());
+    await click(add());
+    await input(field(w), "  Work ");
+    await key(field(w), { key: "Enter", isComposing: true });
+    expect(sent(w)).toEqual([]);
+    await key(field(w), { key: "Enter" });
+    expect(sent(w)).toEqual([{ do: "new", name: "Work" }]);
+    await w.hub.resolve("bot_folder", undefined, [{ id: WORK, name: "Work", bots: [] }]);
+    expect(document.activeElement).toBe(head(w, WORK));
+  });
+
+  test("Rename: Enter saves, Esc keeps the name; Delete asks, says the bots move to Unassigned, then deletes", async () => {
+    const w = await start(list());
+    const menu = async () => click(group(w, WORK).querySelector<HTMLElement>(".bot-fold .bot-more")!);
+    await menu();
+    await click(item(w, B.rename));
+    expect(field(w).value).toBe("Work");
+    await input(field(w), "Job");
+    await key(field(w), { key: "Escape" });
+    expect(sent(w)).toEqual([]);
+    expect(document.activeElement).toBe(head(w, WORK));
+    await menu();
+    await click(item(w, B.rename));
+    await input(field(w), "Job");
+    await key(field(w), { key: "Enter" });
+    expect(sent(w)).toEqual([{ do: "rename", folder: WORK, name: "Job" }]);
+    await w.hub.resolve("bot_folder", undefined, [{ id: WORK, name: "Job", bots: ["idle", "old"] }, folders()[1]]);
+    expect(head(w, WORK).textContent).toBe("Job2");
+
+    await menu();
+    await click(item(w, B.deleteFolder));
+    const ask = () => w.host.querySelector<HTMLElement>('nav [role="alertdialog"]');
+    expect(ask()!.textContent).toContain("Old and Idle move to Unassigned. No bot or chat is deleted.");
+    expect(document.activeElement!.textContent).toBe(B.cancel);
+    await key(ask()!, { key: "Escape" });
+    expect(ask()).toBeNull();
+    await menu();
+    await click(item(w, B.deleteFolder));
+    await click(ask()!.querySelector<HTMLElement>(".danger")!);
+    expect(sent(w).at(-1)).toEqual({ do: "delete", folder: WORK });
+    await w.hub.resolve("bot_folder", undefined, [folders()[1]]);
+    expect(group(w, WORK)).toBeNull();
+    expect(inside(w, "")).toContain("Old");
+    expect(document.activeElement).toBe(w.host.querySelector("nav .bot-new"));
+  });
+
+  test("Move to folder in the row's menu does by keyboard what a drag does; New folder… takes the bot with it", async () => {
+    const w = await start(list());
+    await contextMenu(w.botRow("old"));
+    await click(item(w, B.moveToFolder));
+    expect(items(w).filter((i) => i.getAttribute("role") === "menuitemradio").map((i) => [i.textContent, i.getAttribute("aria-checked")]))
+      .toEqual([["Work", "true"], ["Home", "false"], [B.unassigned, "false"]]);
+    await click(item(w, "Home"));
+    expect(sent(w)).toEqual([{ do: "move", bot: "old", folder: HOME }]);
+    expect(inside(w, WORK)).toContain("Old"); // not before Rust has written it
+    await w.hub.resolve("bot_folder", undefined, folders(["idle", "new"], ["old"]));
+    expect(inside(w, HOME)).toEqual(["Old"]);
+    expect(document.activeElement).toBe(w.botRow("old"));
+    await contextMenu(w.botRow("pin")); // a pinned tile has it too
+    await click(item(w, B.moveToFolder));
+    await click(item(w, B.newFolderMore));
+    await input(field(w), "Study");
+    await key(field(w), { key: "Enter" });
+    expect(sent(w).at(-1)).toEqual({ do: "new", name: "Study", bot: "pin" });
+  });
+
+  test("a move Rust refuses leaves the row where it was and says so", async () => {
+    const w = await start(list());
+    await contextMenu(w.botRow("old"));
+    await click(item(w, B.moveToFolder));
+    await click(item(w, B.unassigned));
+    expect(sent(w)).toEqual([{ do: "move", bot: "old", folder: null }]);
+    await w.hub.reject("bot_folder", undefined, "bot_unsafe");
+    expect(inside(w, WORK)).toContain("Old");
+    expect(w.$('nav .bot-fail[role="alert"]')!.textContent).toBe(B.folderFail.move("Old"));
+    await w.hub.resolve("bot_list", undefined, list({ folders: [], pins: [], broken: ["layout.json"] }));
+    expect(w.$(".bot-unsafe")!.textContent).toContain(B.broken["layout.json"]);
+    expect([w.$("nav .bot-new"), w.$("nav [data-folder]"), w.$("nav .bot-more")]).toEqual([null, null, null]);
+  });
+
+  test("drag: a mouse drag onto a folder moves the bot and its click opens nothing; Esc and a small slip move nothing", async () => {
+    const w = await start(list());
+    const opens = () => w.hub.count("chat_open");
+    const drag = async (bot: string, onto: Element, x = 40) => {
+      await pointer(w.botRow(bot), "pointerdown", { clientX: 0, clientY: 0 });
+      await pointer(onto, "pointermove", { clientX: x, clientY: 0 });
+    };
+    await drag("old", head(w, HOME), 2);
+    await pointer(head(w, HOME), "pointerup");
+    expect(sent(w)).toEqual([]);
+
+    await drag("old", head(w, HOME));
+    expect(group(w, HOME).hasAttribute("data-drop")).toBe(true);
+    expect(head(w, HOME).textContent).toBe(`Home${B.moveHere("Home")}`);
+    expect(w.$(".bot-ghost")!.textContent).toBe("Old");
+    await key(w.botRow("old"), { key: "Escape" });
+    expect(w.$(".bot-ghost")).toBeNull();
+    await pointer(w.botRow("old"), "pointerup");
+    await click(w.botRow("old")); // the click that ends the drag
+    expect(sent(w)).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await drag("old", head(w, WORK)); // where it is already
+    expect(group(w, WORK).hasAttribute("data-drop")).toBe(false);
+    await pointer(head(w, WORK), "pointerup");
+    await drag("old", head(w, HOME));
+    await pointer(head(w, HOME), "pointerup");
+    expect(sent(w)).toEqual([{ do: "move", bot: "old", folder: HOME }]);
+    await click(w.botRow("old"));
+    expect(opens()).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    await w.hub.resolve("bot_folder", undefined, folders(["idle", "new"], ["old"]));
+    // out again: Unassigned takes a drop even when it has only just appeared
+    await drag("old", head(w, ""));
+    await pointer(head(w, ""), "pointerup");
+    expect(sent(w).at(-1)).toEqual({ do: "move", bot: "old", folder: null });
+    // a release the page never heard: the next move with no button down ends the drag and moves nothing
+    await w.hub.resolve("bot_folder", undefined, folders(["idle", "new"], ["old"]));
+    const writes = sent(w).length;
+    await drag("old", head(w, ""));
+    await pointer(head(w, ""), "pointermove", { clientX: 41, buttons: 0 });
+    expect(w.$(".bot-ghost")).toBeNull();
+    await pointer(head(w, ""), "pointerup");
+    expect(sent(w)).toHaveLength(writes);
   });
 });

@@ -96,6 +96,7 @@ export const N = {
     note_invalid: "Something in this note isn’t allowed, so it wasn’t saved.",
     note_conflict: "This note changed somewhere else since you opened it. Copy your text, then reopen the note.",
     note_not_found: "This note was deleted somewhere else. Copy your text to keep it.",
+    note_unreadable: "Thoth can’t use this note’s file. It’s still on disk, but there may be two copies of it, or it may be over 128 KB or damaged. Fix it in the Notes folder, then try again.",
     note_io: "The Notes folder can’t be written right now.",
     note_unsafe: "The Notes folder can’t be written right now.",
     note_truncated: "The Notes folder is too big, or a folder in it is nested more than 8 levels deep, so notes can’t be saved and some can’t be opened. Their files are still on disk. Remove some notes or flatten the folders, then try again.",

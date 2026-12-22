@@ -252,12 +252,12 @@ fn links_and_odd_files_are_skipped_and_nothing_blocks() {
     let path = d.notes().join("real").join(format!("{}.md", ok.id));
     fs::remove_file(&path).unwrap();
     symlink(elsewhere.0.join(format!("{ID_A}.md")), &path).unwrap();
-    assert_eq!(v.owner_get(&ok.id), Err(VaultError::NotFound));
+    assert_eq!(v.owner_get(&ok.id), Err(VaultError::Unreadable));
     // a folder swapped for a link is not entered
     fs::remove_file(&path).unwrap();
     fs::rename(d.notes().join("real"), d.notes().join("moved")).unwrap();
     symlink(d.notes().join("moved"), d.notes().join("real")).unwrap();
-    assert_eq!(v.owner_get(&ok.id), Err(VaultError::NotFound));
+    assert_eq!(v.owner_get(&ok.id), Err(VaultError::Unreadable));
 }
 
 #[test]
@@ -965,6 +965,25 @@ fn a_note_file_the_index_skipped_stays_hidden_from_a_bot_and_is_not_called_delet
         assert_eq!(v.get(&allowed, &BOT, ID_A).map(|_| ()), Err(VaultError::NotFound), "{why}");
     }
     assert!(let_through.is_empty() && called_deleted.is_empty(), "let through: {let_through:?}; called deleted: {called_deleted:?}");
+}
+
+#[test]
+fn a_listed_note_whose_file_broke_since_the_last_read_is_not_called_deleted() {
+    let d = Data::new();
+    let v = d.vault();
+    put(&d.notes(), ID_A, &doc("Plan", "", "x"));
+    v.reindex().unwrap();
+    let rev = v.owner_get(ID_A).unwrap().summary.rev;
+    let allowed = access(vec![rule("a1", Kind::Note, ID_A)]);
+    for text in ["no front matter".to_owned(), doc("Plan", "", &"x".repeat(NOTE_BYTES as usize))] {
+        put(&d.notes(), ID_A, &text);
+        assert_eq!(v.owner_get(ID_A).map(|_| ()), Err(VaultError::Unreadable));
+        assert_eq!(v.update(ID_A, &rev, "Plan", &[], "y").map(|_| ()), Err(VaultError::Unreadable));
+        assert_eq!(v.delete(ID_A).map(|_| ()), Err(VaultError::Unreadable));
+        assert_eq!(v.get(&allowed, &BOT, ID_A).map(|_| ()), Err(VaultError::NotFound));
+    }
+    fs::remove_file(d.notes().join(format!("{ID_A}.md"))).unwrap();
+    assert_eq!(v.owner_get(ID_A).map(|_| ()), Err(VaultError::NotFound));
 }
 
 #[test]

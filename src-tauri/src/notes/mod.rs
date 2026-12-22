@@ -7,7 +7,7 @@
 //! - `access_get` → [`AccessView`]; `access_set { agent, kind, target, level }` → [`AccessView`] (`level` is `always`,
 //!   `relevant` or `never`; `never` removes the rule); `access_preview { agent }` → [`Preview`]
 //! - Errors are `{ kind, message }`: `note_secret_detected`, `note_invalid`, `note_too_big`, `note_duplicate_title`,
-//!   `note_not_found`, `note_conflict`, `note_unsafe`, `note_io`, `access_unsafe`, `notes_unavailable`.
+//!   `note_not_found`, `note_unreadable`, `note_conflict`, `note_unsafe`, `note_io`, `access_unsafe`, `notes_unavailable`.
 //!
 //! Who sees what stays in `vault::access` (B1/B2): nothing here decides it. These commands are the owner's own view, so
 //! they never go through a bot's `visible()`; what they show about the bots is read from the same rules
@@ -57,6 +57,7 @@ impl NotesError {
             Self::Vault(VaultError::Io) => "note_io",
             Self::Vault(VaultError::Truncated) => "note_truncated",
             Self::Vault(VaultError::Indexing) => "note_indexing",
+            Self::Vault(VaultError::Unreadable) => "note_unreadable",
             Self::AccessUnsafe => "access_unsafe",
             Self::Unavailable => "notes_unavailable",
         }

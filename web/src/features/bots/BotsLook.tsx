@@ -23,6 +23,8 @@ export type BotRowData = {
   unread?: number;
   /** One of its chats waits for the owner's answer */
   needs?: boolean;
+  /** One of its chats is running a turn that needs nothing from the owner */
+  working?: boolean;
 };
 export type BotTab = "all" | "unread";
 /** Which bot file was refused (`bot_unsafe`) */
@@ -85,7 +87,7 @@ export function BotItem({ bot, current, tile = false, pinnable = true, pinsFull,
   }, [moving]); // eslint-disable-line react-hooks/exhaustive-deps
   const n = bot.unread ?? 0;
   const off = !bot.pinned && pinsFull;
-  const av = <BotAvatar role={bot.role} colour={bot.colour} size={tile ? 48 : 28} unread={n} needs={bot.needs} />;
+  const av = <BotAvatar role={bot.role} colour={bot.colour} size={tile ? 48 : 28} unread={n} needs={bot.needs} working={bot.working} />;
   const said = n > 0 && <span className="sr">, {B.replies(n)}</span>;
   return (
     <li className={tile ? "bot-pin" : "bot-item"} data-open={m.open || undefined} data-source={source || undefined} onContextMenu={press.context}>
@@ -105,6 +107,7 @@ export function BotItem({ bot, current, tile = false, pinnable = true, pinsFull,
             {(bot.preview || bot.needs || n > 0) && <span className="l2"><span className="p">{bot.needs && <strong>{B.needs}</strong>}{bot.preview}{said}</span></span>}
           </span>
         )}
+        {bot.working && <span className="sr">, {T.status.working}</span>}
       </button>
       {!tile && pinnable && (
         <button type="button" className="icon bot-more" aria-label={B.more(bot.name)} title={B.more(bot.name)} aria-haspopup="menu" aria-expanded={m.open}
@@ -355,11 +358,11 @@ export const ChatOwner = ({ bot }: { bot: string }) => <span className="end bot-
 
 /** Inside the chat's <header>: whose chat this is and its Chats panel. `onBack`: the narrow window's way back to the list. */
 export const BotHead = ({ bot, onBack, ...panel }: {
-  bot: Pick<BotRowData, "name" | "role" | "colour" | "needs">; onBack?: () => void;
+  bot: Pick<BotRowData, "name" | "role" | "colour" | "needs" | "working">; onBack?: () => void;
 } & Omit<Parameters<typeof ChatsPanel>[0], "bot">) => (
   <>
     {onBack && <BackButton onBack={onBack} />}
-    <span className="bot-who"><BotAvatar role={bot.role} colour={bot.colour} size={24} needs={bot.needs} /><b>{bot.name}</b>{bot.role && <span className="bot-tag">{bot.role}</span>}</span>
+    <span className="bot-who"><BotAvatar role={bot.role} colour={bot.colour} size={24} needs={bot.needs} working={bot.working} /><b>{bot.name}</b>{bot.role && <span className="bot-tag">{bot.role}</span>}</span>
     <ChatsPanel bot={bot.name} {...panel} />
   </>
 );

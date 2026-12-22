@@ -1,6 +1,5 @@
 /* The bots sidebar, the bot's chat header and the New bot page (S33 PR 6b, direction D2; docs/design/S33-bots/).
-   tokens.css values only, except the bots' own palette (avatars.md). Buttons sit on a soft grey fill and have no outline.
-   Nothing moves yet: the avatar's motion is PR 8. */
+   tokens.css values only, except the bots' own palette (avatars.md). Buttons sit on a soft grey fill and have no outline. */
 [data-colour="1"] { --bot: #5f9e5a; }
 [data-colour="2"] { --bot: #4f7fd6; }
 [data-colour="3"] { --bot: #8466c9; }
@@ -11,14 +10,14 @@
 [data-colour="8"] { --bot: #d6b685; }
 
 /* avatar: 1em is its size. --behind: the colour under it, for the ring around the badge and the count */
-.bot-av { --paper: #f3ead6; --door: #201d19; position: relative; display: block; flex: none; line-height: 1; }
-.bot-av > svg { display: block; width: 100%; height: 100%; clip-path: inset(0 round 24%); }
-.bot-av[data-shape="code"] > svg { clip-path: polygon(29% 0, 71% 0, 100% 29%, 100% 71%, 71% 100%, 29% 100%, 0 71%, 0 29%); }
-.bot-av[data-shape="research"] > svg { clip-path: circle(50%); }
-.bot-av[data-shape="writing"] > svg { clip-path: inset(0 round 50% 50% 10% 10%); }
-.bot-av[data-shape="planning"] > svg { clip-path: polygon(17% 0, 83% 0, 100% 100%, 0 100%); }
-.bot-av[data-shape="data"] > svg { clip-path: polygon(24% 0, 76% 0, 100% 50%, 76% 100%, 24% 100%, 0 50%); }
-.bot-av[data-shape="study"] > svg { clip-path: inset(0 round 50% 8% 50% 8%); }
+.bot-av { --paper: #f3ead6; --door: #201d19; --shape: inset(0 round 24%); position: relative; isolation: isolate; display: block; flex: none; line-height: 1; }
+.bot-av > svg { display: block; width: 100%; height: 100%; clip-path: var(--shape); }
+.bot-av[data-shape="code"] { --shape: polygon(29% 0, 71% 0, 100% 29%, 100% 71%, 71% 100%, 29% 100%, 0 71%, 0 29%); }
+.bot-av[data-shape="research"] { --shape: circle(50%); }
+.bot-av[data-shape="writing"] { --shape: inset(0 round 50% 50% 10% 10%); }
+.bot-av[data-shape="planning"] { --shape: polygon(17% 0, 83% 0, 100% 100%, 0 100%); }
+.bot-av[data-shape="data"] { --shape: polygon(24% 0, 76% 0, 100% 50%, 76% 100%, 24% 100%, 0 50%); }
+.bot-av[data-shape="study"] { --shape: inset(0 round 50% 8% 50% 8%); }
 .bot-av .tile { fill: var(--bot); }
 .bot-av .door { fill: var(--door); }
 .bot-av .ibis { fill: var(--paper); }
@@ -29,6 +28,23 @@
 .bot-av .badge i { font: 700 calc(var(--rb) * .62) / 1 var(--font-ui); }
 .bot-count { min-width: 18px; height: 18px; padding: 0 5px; display: inline-grid; place-items: center; border-radius: 9px; background: var(--soft); color: var(--ink); font: 600 11px / 1 var(--font-ui); }
 .bot-av .bot-count { position: absolute; left: calc(100% - 18px); bottom: -4px; padding: 0 3px; /* "99+" grows out to the right, off the picture */ background: var(--ink); color: var(--bg); box-shadow: 0 0 0 2px var(--behind, var(--bg)); }
+/* motion (avatars.md §6): CSS only. Only the head, the eye and the glow move; frame and badge stay */
+.bot-av .av-head { transform-origin: 42px 50px; }
+.bot-av .av-eye { transform-box: fill-box; transform-origin: center; animation: av-blink 7s linear var(--blink, 0s) infinite; }
+/* ponytail: staggered by place in the list, so two folders' first bots blink together; a delay per bot id if it shows */
+.bot-list li:nth-child(3n + 2) { --blink: -2.3s; }
+.bot-list li:nth-child(3n) { --blink: -4.7s; }
+:is(.bot-row, .bot-tile):is(:hover, :focus-visible) .av-hop { animation: av-hop 450ms var(--ease-out); }
+.bot-av[data-working] .av-head { animation: av-nod 1.8s ease-in-out infinite alternate; }
+.bot-av[data-working]::before { content: ""; position: absolute; inset: -4px; z-index: -1; background: var(--bot); clip-path: var(--shape); opacity: .25; animation: av-glow 1.8s ease-in-out infinite alternate; }
+@keyframes av-blink { 0%, 95%, 100% { transform: scaleY(1); } 96.5% { transform: scaleY(.12); } }
+@keyframes av-hop { 40% { transform: translateY(-5px); } 100% { transform: none; } }
+@keyframes av-nod { from { transform: rotate(0deg); } to { transform: rotate(8deg); } }
+@keyframes av-glow { to { opacity: .75; } }
+@media (prefers-reduced-motion: reduce) {
+  .bot-av *, .bot-av::before { animation: none !important; }
+  .bot-av[data-working]::before { opacity: .6; } /* still, so the state shows */
+}
 .bot-tag { flex: none; max-width: 100%; height: 18px; padding: 0 6px; border-radius: var(--r-s); background: var(--sel); color: var(--ink-2); font: var(--w-regular) var(--text-small) / 18px var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* the list: 312 px, the whole window when narrow */

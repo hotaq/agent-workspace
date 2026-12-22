@@ -101,7 +101,7 @@ export function BotItem({ bot, current, tile = false, pinnable = true, pinsFull,
           if (!press.ate()) onOpen();
         }}>
         {av}
-        {tile ? <><b title={bot.name}>{bot.name}</b><span className="bot-tag">{bot.role}</span>{bot.needs && <span className="sr">, {B.needs}</span>}{said}</> : (
+        {tile ? <><b title={bot.name}>{bot.name}</b><span className="bot-tag" data-needs={bot.needs || undefined}>{bot.needs ? T.ask.status : bot.role}</span>{said}</> : (
           <span className="t">
             <span className="l1"><b title={bot.name}>{bot.name}</b>{bot.role && <span className="bot-tag">{bot.role}</span>}{bot.time && <time>{bot.time}</time>}</span>
             {(bot.preview || bot.needs || n > 0) && <span className="l2"><span className="p">{bot.needs && <strong>{B.needs}</strong>}{bot.preview}{said}</span></span>}

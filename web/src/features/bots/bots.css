@@ -87,6 +87,8 @@
 :is(.bot-row, .bot-tile)[aria-current="true"] { --behind: var(--sel); background: var(--sel); }
 :is(.bot-row, .bot-tile):is(:focus-visible, [data-ring="on"]:focus) { --behind: var(--sel); }
 :is(.bot-row, .bot-tile):is([aria-current="true"], :focus-visible) .bot-tag { background: var(--soft); color: var(--ink); }
+/* a waiting pin says so in the role's place: the blue door frame alone is too faint. After the rule above, to win over it */
+.bot-tile .bot-tag[data-needs] { max-width: calc(100% + 2 * var(--s1)); padding: 0 var(--s1); /* the narrowest tile holds the whole word */ background: var(--ink); color: var(--bg); font-weight: 600; }
 
 /* ⋯ takes the time's place on hover, focus or while its menu is open. Touch has no hover: a long press opens the same menu */
 .bot-more { position: absolute; right: var(--s1); top: 14px; background: var(--sel); color: var(--ink); opacity: 0; pointer-events: none; }

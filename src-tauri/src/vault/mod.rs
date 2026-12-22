@@ -51,14 +51,34 @@ const SNIPPET_CHARS: usize = 40;
 pub const HITS: usize = 50;
 const QUERY_CHARS: usize = 100;
 
+/// Which part of a note was refused, so the screen can point at it: the name only, never what is in it
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Folder,
+    Title,
+    Tags,
+    Text,
+}
+
+impl Field {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Folder => "folder",
+            Self::Title => "title",
+            Self::Tags => "tags",
+            Self::Text => "text",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VaultError {
     /// A path, file or folder is not what this module writes (a link, another owner, wrong mode)
     Unsafe,
-    /// The text looks like a key or token. Never carries the text.
-    SecretDetected,
+    /// This field looks like a key or token. Never carries the text.
+    SecretDetected(Field),
     /// A title, tag, folder or text that is empty, too long, or has control characters
-    Invalid,
+    Invalid(Field),
     /// A note over [`NOTE_BYTES`], or the vault would pass [`VAULT_BYTES`] or [`MAX_FILES`]
     TooBig,
     /// The notes folder is bigger or deeper than the index holds (a cap or the depth limit), so nothing is written until
@@ -79,8 +99,8 @@ impl std::fmt::Display for VaultError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Unsafe => "a notes path is not one the app wrote, so it was left as it is",
-            Self::SecretDetected => "the note looks like it holds a secret, so it was not saved",
-            Self::Invalid => "the title, tags, folder or text is not allowed",
+            Self::SecretDetected(_) => "the note looks like it holds a secret, so it was not saved",
+            Self::Invalid(_) => "the title, tags, folder or text is not allowed",
             Self::TooBig => "the note or the vault is over its size limit",
             Self::Truncated => "the notes folder is too big, or has a folder nested deeper than 8 levels (even an empty one), so notes cannot be saved until that is fixed",
             Self::Indexing => "the notes are still being read, try again in a moment",
@@ -481,7 +501,7 @@ fn folder_parts(folder: &str) -> Result<Vec<String>, VaultError> {
     let parts: Vec<String> = folder.split('/').map(str::to_owned).collect();
     let ok = parts.len() <= MAX_DEPTH
         && parts.iter().all(|p| !p.is_empty() && !p.starts_with('.') && p.chars().count() <= FOLDER_CHARS && !p.chars().any(|c| hidden(c) || matches!(c, '\\' | ':')));
-    if ok { Ok(parts) } else { Err(VaultError::Invalid) }
+    if ok { Ok(parts) } else { Err(VaultError::Invalid(Field::Folder)) }
 }
 
 /// Where `needle` (already folded) is in `body` (NFC), ignoring case: the byte range of the match. The body is lowered
@@ -750,14 +770,23 @@ impl Vault {
             return Err(VaultError::Truncated);
         }
         let bad = |s: &str| s.chars().any(hidden);
-        if title.is_empty() || title.chars().count() > TITLE_CHARS || bad(title) || tags.len() > MAX_TAGS {
-            return Err(VaultError::Invalid);
+        if title.is_empty() || title.chars().count() > TITLE_CHARS || bad(title) {
+            return Err(VaultError::Invalid(Field::Title));
         }
-        if tags.iter().any(|t| t.trim().is_empty() || t.chars().count() > TAG_CHARS || bad(t)) || body.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r')) {
-            return Err(VaultError::Invalid);
+        if tags.len() > MAX_TAGS || tags.iter().any(|t| t.trim().is_empty() || t.chars().count() > TAG_CHARS || bad(t)) {
+            return Err(VaultError::Invalid(Field::Tags));
         }
-        if looks_secret(title) || tags.iter().any(|t| looks_secret(t)) || looks_secret(body) {
-            return Err(VaultError::SecretDetected);
+        if body.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r')) {
+            return Err(VaultError::Invalid(Field::Text));
+        }
+        if looks_secret(title) {
+            return Err(VaultError::SecretDetected(Field::Title));
+        }
+        if tags.iter().any(|t| looks_secret(t)) {
+            return Err(VaultError::SecretDetected(Field::Tags));
+        }
+        if looks_secret(body) {
+            return Err(VaultError::SecretDetected(Field::Text));
         }
         let key = fold(title);
         if index.notes.values().any(|e| Some(e.summary.id.as_str()) != skip && fold(&e.summary.title) == key) {
@@ -774,7 +803,7 @@ impl Vault {
     pub fn create(&self, folder: &str, title: &str, tags: &[String], body: &str) -> Result<Summary, VaultError> {
         let parts = folder_parts(folder)?;
         if parts.iter().any(|p| folder_secret(p)) {
-            return Err(VaultError::SecretDetected);
+            return Err(VaultError::SecretDetected(Field::Folder));
         }
         let (mut index, _lock) = self.hold()?;
         let (title, text) = (title.trim(), compose(title.trim(), tags, body));

@@ -261,6 +261,25 @@ fn errors_have_one_kind_each_and_no_text_of_the_note() {
 }
 
 #[test]
+fn a_refused_note_names_its_field_and_nothing_that_was_typed() {
+    let d = Data::new();
+    let n = Notes::at(&d.0);
+    let key = format!("ghp_{}", "Ab12".repeat(9));
+    let sent = |e: NotesError| serde_json::to_value(ErrorPayload::from(e)).unwrap();
+    let tag = [key.clone()];
+    for (folder, title, tags, body, field) in
+        [(key.as_str(), "T", &[][..], "", "folder"), ("", key.as_str(), &[][..], "", "title"), ("", "T", &tag[..], "", "tags"), ("", "T", &[][..], key.as_str(), "text")]
+    {
+        let p = sent(n.create(folder, title, tags, body).unwrap_err());
+        assert_eq!((p["kind"].as_str(), p["why"].as_str()), (Some("note_secret_detected"), Some(field)), "{field}");
+        assert!(!p.to_string().contains("ghp_"), "{p}");
+    }
+    let p = sent(n.create("a:b", "T", &[], "").unwrap_err());
+    assert_eq!((p["kind"].as_str(), p["why"].as_str()), (Some("note_invalid"), Some("folder")));
+    assert_eq!(sent(n.get("nope").unwrap_err())["why"], Value::Null);
+}
+
+#[test]
 fn a_full_or_too_deep_folder_and_a_vault_still_being_read_each_have_their_own_kind_and_words() {
     let truncated = ErrorPayload::from(NotesError::from(VaultError::Truncated));
     assert_eq!(truncated.kind, "note_truncated");

@@ -48,8 +48,8 @@ impl NotesError {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Vault(VaultError::Unsafe) => "note_unsafe",
-            Self::Vault(VaultError::SecretDetected) => "note_secret_detected",
-            Self::Vault(VaultError::Invalid) | Self::Invalid => "note_invalid",
+            Self::Vault(VaultError::SecretDetected(_)) => "note_secret_detected",
+            Self::Vault(VaultError::Invalid(_)) | Self::Invalid => "note_invalid",
             Self::Vault(VaultError::TooBig) => "note_too_big",
             Self::Vault(VaultError::DuplicateTitle) => "note_duplicate_title",
             Self::Vault(VaultError::NotFound) => "note_not_found",
@@ -59,6 +59,14 @@ impl NotesError {
             Self::Vault(VaultError::Indexing) => "note_indexing",
             Self::AccessUnsafe => "access_unsafe",
             Self::Unavailable => "notes_unavailable",
+        }
+    }
+
+    /// The field of the note that was refused, if one was
+    pub fn field(&self) -> Option<&'static str> {
+        match self {
+            Self::Vault(VaultError::SecretDetected(f) | VaultError::Invalid(f)) => Some(f.name()),
+            _ => None,
         }
     }
 
@@ -74,7 +82,7 @@ impl NotesError {
 
 impl From<NotesError> for ErrorPayload {
     fn from(e: NotesError) -> Self {
-        ErrorPayload { kind: e.kind(), message: e.message(), turn: None, chat: None, path: None, why: None, note: None }
+        ErrorPayload { kind: e.kind(), message: e.message(), turn: None, chat: None, path: None, why: e.field(), note: None }
     }
 }
 

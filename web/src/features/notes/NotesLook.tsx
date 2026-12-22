@@ -2,7 +2,7 @@
 // notes-access-1200). Display only, like ClaudeLook: every piece takes props and calls back; no state, no invoke, no
 // timers. Dev 2 wires it in NotesPage.tsx. A button shows only when its callback is given, so none stands without a
 // feature. The look is the "S18 notes" part of app.css (tokens only); every word is copy/notes.ts.
-import { useId, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 import { T } from "../../copy/strings.ts";
 import { N } from "../../copy/notes.ts";
 import { Chevron, type Engine, EngineIcon, ErrGlyph, Glyph } from "../../ui/icons.tsx";
@@ -13,17 +13,18 @@ export type Summary = { id: string; folder: string; title: string; tags: string[
 export type Bot = { agent: string; label: string };
 export type Seen = { agent: string; level: Level };
 export type Hit = { note: Summary; snippet: string };
-export type NoteError = { kind: string; message: string };
+/** The field of a refused note (`why` of the error); the name only */
+export type NoteField = "folder" | "title" | "tags" | "text";
+export type NoteError = { kind: string; message: string; field?: NoteField };
 
 // words: copy/notes.ts
 const LEVELS: Level[] = ["always", "relevant", "never"];
 /** 943 → "0.9 KB": every size on the page */
 export const kb = (bytes: number) => `${(bytes / 1024).toFixed(1)} KB`;
-/** Kinds the owner fixes in the fields (said under them); every other kind shows in the banner that keeps the text */
-const TITLE_ERRORS = ["note_invalid", "note_duplicate_title"];
-const TEXT_ERRORS = ["note_secret_detected", "note_too_big"];
+/** The field the owner fixes (the words go under it): these two kinds always have the same one, a refusal says its own */
+const fieldOf = (e: NoteError): NoteField | undefined => e.kind === "note_duplicate_title" ? "title" : e.kind === "note_too_big" ? "text" : e.field;
 /** Fixed words for an error kind, never the raw message */
-const say = (e: NoteError) => N.error[e.kind] ?? N.error.note_io;
+const say = (e: NoteError) => (e.field && N.fieldError[e.kind]?.[e.field]) ?? N.error[e.kind] ?? N.error.note_io;
 /** The first `find` in `text` underlined (a backlink's snippet, a picker row) */
 const marked = (text: string, find: string) => {
   const i = find ? text.toLowerCase().indexOf(find.toLowerCase()) : -1;
@@ -189,13 +190,24 @@ export const NoteEditor = ({ folder, folders, title, text, size, error, saving, 
   stale?: { state: "found" | "copied" | "failed"; onCopy: () => void; onDiscard: () => void };
 }) => {
   const id = useId();
-  const onTitleField = !!error && TITLE_ERRORS.includes(error.kind);
-  const onTextField = !!error && TEXT_ERRORS.includes(error.kind);
+  const field = error ? fieldOf(error) : undefined;
+  // no box for tags, and none for the category of a note that has one: the banner says it
+  const marked = field === "tags" || (field === "folder" && !onFolder) ? undefined : field;
+  const folderRef = useRef<HTMLInputElement>(null);
+  const titleRef = useRef<HTMLInputElement>(null);
+  const textRef = useRef<HTMLTextAreaElement>(null);
+  // each refused Save is a new `error`: focus goes to the box that has to change
+  useEffect(() => {
+    if (marked) ({ folder: folderRef, title: titleRef, text: textRef })[marked].current?.focus();
+  }, [error]);
+  const bad = (f: NoteField) => (marked === f ? { "aria-invalid": true, "aria-describedby": `${id}e` } : {});
+  const under = (f: NoteField) => marked === f && <p className="field-err" id={`${id}e`} role="alert">{say(error!)}</p>;
   return (
     <>
       {onFolder && <>
-        <input className="ed-folder" value={folder ?? ""} list={`${id}f`} placeholder={N.folderField} aria-label={N.folderField} onChange={(e) => onFolder(e.target.value)} />
+        <input ref={folderRef} className="ed-folder" value={folder ?? ""} list={`${id}f`} placeholder={N.folderField} aria-label={N.folderField} {...bad("folder")} onChange={(e) => onFolder(e.target.value)} />
         <datalist id={`${id}f`}>{(folders ?? []).map((f) => <option key={f} value={f} />)}</datalist>
+        {under("folder")}
       </>}
       {stale && (
         <div className="note-banner stale" role="status">
@@ -208,20 +220,19 @@ export const NoteEditor = ({ folder, folders, title, text, size, error, saving, 
           </div>
         </div>
       )}
-      <input className="ed-title" value={title} placeholder={N.titleField} aria-label={N.titleField} aria-invalid={onTitleField || undefined}
-        aria-describedby={onTitleField ? `${id}e` : undefined} onChange={(e) => onTitle(e.target.value)} />
-      {onTitleField && <p className="field-err" id={`${id}e`} role="alert">{say(error)}</p>}
+      <input ref={titleRef} className="ed-title" value={title} placeholder={N.titleField} aria-label={N.titleField} {...bad("title")} onChange={(e) => onTitle(e.target.value)} />
+      {under("title")}
       <div className="edw">
-        <textarea className="ed" value={text} aria-label={N.textField} aria-invalid={onTextField || undefined}
-          aria-describedby={onTextField ? `${id}e` : undefined} onChange={(e) => onText(e.target.value)} />
+        <textarea ref={textRef} className="ed" value={text} aria-label={N.textField} {...bad("text")} onChange={(e) => onText(e.target.value)} />
         {picker}
       </div>
-      {error && !onTitleField && (onTextField
-        ? <p className="field-err" id={`${id}e`} role="alert">{say(error)}</p>
-        : <div className="note-banner bad" role="alert">
-            <p><b>{N.couldntSave}</b> {say(error)} {N.kept}</p>
-            {onRetry && <button type="button" className="act quiet" onClick={onRetry}>{N.tryAgain}</button>}
-          </div>)}
+      {under("text")}
+      {error && !marked && (
+        <div className="note-banner bad" role="alert">
+          <p><b>{N.couldntSave}</b> {say(error)} {N.kept}</p>
+          {onRetry && <button type="button" className="act quiet" onClick={onRetry}>{N.tryAgain}</button>}
+        </div>
+      )}
       {full && (
         <div className="note-banner bad" role="alert">
           <p>{full}</p>

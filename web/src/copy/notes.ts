@@ -57,12 +57,27 @@ export const N = {
   pickLabel: "Link to a note",
   pickNew: (q: string) => `New note “${q}”`,
   pickKeys: "↑↓ to choose · Enter links · Esc closes",
-  /** invoke error kinds (Dev 2, note_* commands): FIELD_ERRORS show under the text box; the rest in a banner that keeps the text */
+  /** A refused note, by the field that has to change. Never repeats what was typed */
+  fieldError: {
+    note_secret_detected: {
+      folder: "The Category looks like a key or token, so the note wasn’t saved. Bots read notes, so keep secrets out. Change the Category to save.",
+      title: "The Title looks like a key or token, so the note wasn’t saved. Bots read notes, so keep secrets out. Change the Title to save.",
+      tags: "A tag on this note looks like a key or token. Tags can’t be edited here: copy your text, remove the tag in the note’s file, then reopen the note.",
+      text: "Something in the Note text looks like a key or token, so the note wasn’t saved. Bots read notes, so keep secrets out. Remove that line to save.",
+    },
+    note_invalid: {
+      folder: "This Category can’t be used. Keep to 8 levels and 64 characters each, with no leading dot, “:”, “\\” or hidden characters.",
+      title: "A note needs a Title of up to 200 characters, with no hidden characters. Change the Title to save.",
+      tags: "A tag on this note isn’t allowed. Tags can’t be edited here: copy your text, fix the tag in the note’s file, then reopen the note.",
+      text: "The Note text has a hidden control character. Remove it to save.",
+    },
+  } as Record<string, Record<string, string>>,
+  /** invoke error kinds (Dev 2, note_* commands): a field's words show under it; the rest in a banner that keeps the text */
   error: {
-    note_secret_detected: "This looks like a key or token, so the note wasn’t saved. Bots read notes, so keep secrets out. Remove that line to save.",
+    note_secret_detected: "This looks like a key or token, so the note wasn’t saved. Bots read notes, so keep secrets out.",
     note_too_big: "A note is at most 128 KB. Split it into two notes to save.",
     note_duplicate_title: "Another note already has this title. Pick a different title to save.",
-    note_invalid: "A note needs a title. Add one to save.",
+    note_invalid: "Something in this note isn’t allowed, so it wasn’t saved.",
     note_conflict: "This note changed somewhere else since you opened it. Copy your text, then reopen the note.",
     note_not_found: "This note was deleted somewhere else. Copy your text to keep it.",
     note_io: "The Notes folder can’t be written right now.",

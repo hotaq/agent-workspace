@@ -516,7 +516,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
         </div>
         : <p className="mem-lead" role="status">Loading memories…</p>
       : <>
-        {rows.length === 0 && !edit && <div className="mem-empty">
+        {rows.length === 0 && model.length === 0 && !edit && <div className="mem-empty">
           <p>No memories yet. Codex and Claude save things here as you chat, for example <q>Uses pnpm, not npm.</q> You can add one yourself too.</p>
         </div>}
         {(rows.length > 0 || clean.length > 0 || edit) && <ul className="notes" aria-label="Memories">

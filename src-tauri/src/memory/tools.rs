@@ -19,6 +19,7 @@
 //! - **No echo (§3):** a refusal carries only [`MemoryError::message`], never the text.
 
 use super::{HEADER, Memory, MemoryError, Note, Scope, clean, folder_name, looks_secret};
+use crate::bots::{Who, WhoCell};
 use crate::workspace::plain;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -90,6 +91,9 @@ pub struct Tools<'a> {
     /// `claude` or `codex`
     pub engine: &'a str,
     pub chat_id: &'a str,
+    /// S33: the chat's bot, from the chat's own record (never a tool argument). `NoBot` (an unknown or deleting bot, or a
+    /// refused store) has no memory at all: nothing listed, nothing found, nothing saved (I3, B4, G2).
+    pub who: Who,
 }
 
 /// What the chat has seen so far. The wiring owns one per chat and keeps `tainted` in the chat's record, so it
@@ -205,8 +209,14 @@ fn line(e: &Entry) -> String {
 }
 
 impl Tools<'_> {
+    /// The scopes of this chat, in the order the index lists them: All chats, its bot (if any), its folder (M1)
     fn scopes(&self) -> Vec<(char, Scope)> {
         let mut v = vec![('a', Scope::All)];
+        match &self.who {
+            Who::NoBot => return vec![],
+            Who::Bot(id) => v.push(('b', Scope::Bot(id.clone()))),
+            Who::Default => {}
+        }
         if let Some(f) = self.folder {
             v.push(('f', Scope::Folder(f.to_path_buf())));
         }
@@ -284,6 +294,7 @@ impl Tools<'_> {
                 out.push_str(if out.is_empty() { header } else { "" });
                 match &scope {
                     Scope::All => out.push_str("\n\n## All chats\n"),
+                    Scope::Bot(_) => out.push_str("\n\n## This bot\n"),
                     Scope::Folder(p) => out.push_str(&format!("\n\n## This folder: {}\n", folder_name(p))),
                 }
                 out.push_str(&lines.join("\n"));
@@ -327,12 +338,23 @@ impl Tools<'_> {
                 None => return refused(&MemoryError::BadArguments),
             },
         };
+        // S33 (Q1): a bot chat saves to its own bot's memory, never All chats and never another bot; `all_chats` is not read
+        // there. No bot (an unknown or deleting one, a refused store) saves nothing.
+        match &self.who {
+            Who::NoBot => return refused(&MemoryError::NotAllowed),
+            Who::Bot(id) => return self.save_to(st, Scope::Bot(id.clone()), text),
+            Who::Default => {}
+        }
         // only All exists in a chat with no folder: always a card. A tainted folder chat's All request is a folder save (T2)
         let Some(folder) = self.folder else { return self.propose(st, text) };
         if all && !st.tainted {
             return self.propose(st, text);
         }
-        let scope = Scope::Folder(folder.to_path_buf());
+        self.save_to(st, Scope::Folder(folder.to_path_buf()), text)
+    }
+
+    /// A direct save of the model's to `scope` (no card), tagged when the chat is tainted
+    fn save_to(&self, st: &State, scope: Scope, text: &str) -> Done {
         match self.model.add_model(&scope, text, self.engine, self.chat_id, st.tainted) {
             Ok(note) => {
                 let reference = self.reference_of(&scope, &note.id);
@@ -365,7 +387,11 @@ impl Tools<'_> {
     }
 
     fn reference_of(&self, scope: &Scope, id: &str) -> String {
-        let letter = if matches!(scope, Scope::All) { 'a' } else { 'f' };
+        let letter = match scope {
+            Scope::All => 'a',
+            Scope::Bot(_) => 'b',
+            Scope::Folder(_) => 'f',
+        };
         self.entries().into_iter().find(|e| e.letter == letter && e.note.id == id).map_or_else(|| format!("{letter}{}", &id[..8]), |e| e.reference)
     }
 
@@ -389,7 +415,7 @@ impl Tools<'_> {
     /// The one memory a ref names, in this chat's scopes only. A ref that fits two memories names none.
     fn find(&self, r: &str) -> Option<Entry> {
         let (letter, id) = (r.chars().next()?, r.get(1..)?);
-        if !matches!(letter, 'a' | 'f') || !matches!(id.len(), 8 | 16) || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        if !matches!(letter, 'a' | 'b' | 'f') || !matches!(id.len(), 8 | 16) || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return None;
         }
         let mut hits = self.visible_sorted().into_iter().filter(|e| e.letter == letter && e.note.id.starts_with(id));
@@ -430,6 +456,9 @@ pub struct Chat {
     folder: Option<PathBuf>,
     engine: &'static str,
     chat_id: String,
+    /// The chat's bot, asked at every call: the chat is made before its bot is tied to it, and a bot can be deleted while it
+    /// lives. Gone or refused is `NoBot` (fail closed).
+    who: Arc<WhoCell>,
     inner: Mutex<Inner>,
     /// Writes "this chat is tainted" to the chat's record; false when it could not be kept
     keep: Box<dyn Fn() -> bool + Send + Sync>,
@@ -447,15 +476,15 @@ struct Inner {
 impl Chat {
     /// `tainted` is what the chat's record says; a new chat has no record yet (`None`) and starts tainted when its own index holds a
     /// tagged memory. A record that says nothing is read as tainted by the caller, never here.
-    pub fn new(owner: Arc<Memory>, model: Arc<Memory>, folder: Option<PathBuf>, engine: &'static str, chat_id: &str, tainted: Option<bool>, keep: Box<dyn Fn() -> bool + Send + Sync>) -> Self {
-        let chat = Self { owner, model, folder, engine, chat_id: chat_id.to_owned(), inner: Mutex::new(Inner::default()), keep };
+    pub fn new(owner: Arc<Memory>, model: Arc<Memory>, folder: Option<PathBuf>, engine: &'static str, chat_id: &str, tainted: Option<bool>, who: Arc<WhoCell>, keep: Box<dyn Fn() -> bool + Send + Sync>) -> Self {
+        let chat = Self { owner, model, folder, engine, chat_id: chat_id.to_owned(), who, inner: Mutex::new(Inner::default()), keep };
         let tainted = tainted.unwrap_or_else(|| chat.tools().index().tainted);
         chat.lock().state = State::new(tainted);
         chat
     }
 
     fn tools(&self) -> Tools<'_> {
-        Tools { owner: &self.owner, model: &self.model, folder: self.folder.as_deref(), engine: self.engine, chat_id: &self.chat_id }
+        Tools { owner: &self.owner, model: &self.model, folder: self.folder.as_deref(), engine: self.engine, chat_id: &self.chat_id, who: self.who.get() }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -577,7 +606,7 @@ mod tests {
             Self { t, owner, model }
         }
         fn tools<'a>(&'a self, folder: Option<&'a Path>) -> Tools<'a> {
-            Tools { owner: &self.owner, model: &self.model, folder, engine: "claude", chat_id: "chat-1" }
+            Tools { owner: &self.owner, model: &self.model, folder, engine: "claude", chat_id: "chat-1", who: Who::Default }
         }
     }
 
@@ -1004,6 +1033,10 @@ mod tests {
     }
 
     fn chat_of(lab: &Lab, folder: Option<&Path>, tainted: Option<bool>, kept: Arc<std::sync::atomic::AtomicUsize>, ok: bool) -> Chat {
+        chat_of_who(lab, folder, tainted, kept, ok, Arc::default())
+    }
+
+    fn chat_of_who(lab: &Lab, folder: Option<&Path>, tainted: Option<bool>, kept: Arc<std::sync::atomic::AtomicUsize>, ok: bool, who: Arc<WhoCell>) -> Chat {
         use std::sync::atomic::Ordering;
         Chat::new(
             Arc::new(Memory::at(&lab.t.0)),
@@ -1012,6 +1045,7 @@ mod tests {
             "claude",
             "chat-1",
             tainted,
+            who,
             Box::new(move || {
                 kept.fetch_add(1, Ordering::SeqCst);
                 ok
@@ -1274,5 +1308,306 @@ mod tests {
         let saved = t.call(&mut State::new(false), "memory_save", &json!({ "text": "Run tests with pnpm test" }));
         assert!(!saved.is_error);
         assert!(lab.model.list(&here).unwrap().notes.iter().all(|n| n.id == m.id || !n.pinned));
+    }
+
+    // ---- S33 PR 2: bot memory (M1 to M4, X1)
+
+    const BA: &str = "0123456789abcdef";
+    const BB: &str = "fedcba9876543210";
+
+    /// A lab whose `bots.json` has bots A and B (nothing is being deleted), and whose stores know it
+    fn bots_lab() -> Lab {
+        bots_lab_with(false)
+    }
+
+    fn bots_lab_with(a_deleting: bool) -> Lab {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let t = Tmp::new();
+        let dir = t.0.join("bots");
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let bot = |id: &str, deleting: bool| {
+            let mut b = json!({ "id": id, "name": "Raw", "role": "Tag", "color": 2, "instructions": "", "mcp": [] });
+            if deleting {
+                b["deleting"] = json!(true);
+            }
+            b
+        };
+        let file = dir.join("bots.json");
+        std::fs::write(&file, json!({ "version": 1, "bots": [bot(BA, a_deleting), bot(BB, false)] }).to_string()).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let bots = Arc::new(crate::bots::Bots::at(&t.0));
+        let (owner, model) = (Memory::at(&t.0).with_bots(bots.clone()), Memory::model_at(&t.0).with_bots(bots));
+        Lab { t, owner, model }
+    }
+
+    impl Lab {
+        fn tools_as<'a>(&'a self, folder: Option<&'a Path>, who: Who) -> Tools<'a> {
+            Tools { owner: &self.owner, model: &self.model, folder, engine: "claude", chat_id: "chat-1", who }
+        }
+    }
+
+    fn bot(id: &str) -> Scope {
+        Scope::Bot(id.to_owned())
+    }
+
+    #[test]
+    fn s33_m2_a_bot_has_its_own_file_in_its_own_folder_with_the_format_of_the_other_scopes_and_all_chats_stays_shared() {
+        use std::os::unix::fs::PermissionsExt;
+        let lab = bots_lab();
+        let f = proj("demo");
+        let (a, b) = (bot(BA), bot(BB));
+        lab.owner.add(&Scope::All, "shared by every bot").unwrap();
+        lab.owner.add(&Scope::Folder(f.clone()), "folder note").unwrap();
+        lab.owner.add(&a, "note of A").unwrap();
+        lab.model.add_model(&a, "model note of A", "claude", "chat-1", false).unwrap();
+        lab.owner.add(&b, "note of B").unwrap();
+        let hash = |id: &str| Memory::hash(id.as_bytes());
+        let (owner_a, owner_b) = (lab.t.0.join("memory/bots").join(format!("{}.json", hash(BA))), lab.t.0.join("memory/bots").join(format!("{}.json", hash(BB))));
+        let model_a = lab.t.0.join("memory-model/bots").join(format!("{}.json", hash(BA)));
+        assert!(owner_a.is_file() && owner_b.is_file() && model_a.is_file() && owner_a != owner_b);
+        for p in [&owner_a, &owner_b, &model_a] {
+            assert_eq!(std::fs::metadata(p).unwrap().permissions().mode() & 0o777, 0o600, "{p:?}");
+        }
+        assert_eq!(std::fs::metadata(lab.t.0.join("memory/bots")).unwrap().permissions().mode() & 0o777, 0o700);
+        // a folder's file is in `folders/`, a bot's in `bots/`: the two can never be one file
+        let folder_file = lab.owner.file(&Scope::Folder(f.clone()));
+        assert_eq!(folder_file.parent().unwrap(), lab.t.0.join("memory/folders"));
+        // the same document as the other scopes' (same keys), only the scope names the bot
+        let (doc_a, doc_f): (Value, Value) = (serde_json::from_str(&std::fs::read_to_string(&owner_a).unwrap()).unwrap(), serde_json::from_str(&std::fs::read_to_string(&folder_file).unwrap()).unwrap());
+        let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys(&doc_a), keys(&doc_f));
+        assert_eq!(doc_a["scope"], json!({ "bot": BA }));
+        // All chats is shared: both bots' chats see it; each sees only its own bot's note
+        for (me, other) in [(BA, "note of B"), (BB, "note of A")] {
+            let text = lab.tools_as(None, Who::Bot(me.into())).index().text;
+            assert!(text.contains("shared by every bot") && text.contains(&format!("note of {}", me.chars().next().map(|c| if c == '0' { 'A' } else { 'B' }).unwrap())), "{text}");
+            assert!(!text.contains(other), "{text}");
+        }
+        assert_eq!(lab.owner.list(&Scope::All).unwrap().notes.len(), 1, "All chats is not moved");
+    }
+
+    #[test]
+    fn s33_m2_a_write_for_a_missing_deleting_or_unreadable_bot_is_refused_and_creates_no_file() {
+        let lab = bots_lab();
+        let ghost = bot("aaaaaaaaaaaaaaaa");
+        let nothing = |lab: &Lab| !lab.t.0.join("memory/bots").exists() && !lab.t.0.join("memory-model/bots").exists();
+        assert_eq!(lab.owner.add(&ghost, "x").unwrap_err(), MemoryError::NotAllowed);
+        assert_eq!(lab.model.add_model(&ghost, "x", "claude", "chat-1", false).unwrap_err(), MemoryError::NotAllowed);
+        assert_eq!(lab.owner.restore(&ghost, "x", 0).unwrap_err(), MemoryError::NotAllowed);
+        assert!(nothing(&lab), "no file and no folder for a bot that is not there");
+        // a model save from a chat that has such a bot is refused too (its tools only know the bot by id)
+        let d = save(&lab.tools_as(None, Who::Bot("aaaaaaaaaaaaaaaa".into())), &mut State::new(false), "x");
+        assert!(d.is_error && d.saved.is_none(), "{d:?}");
+        assert!(nothing(&lab));
+        // a store that has no bot list refuses every bot write
+        let bare = Memory::at(&lab.t.0);
+        assert_eq!(bare.add(&bot(BA), "x").unwrap_err(), MemoryError::NotAllowed);
+        assert!(nothing(&lab));
+        // a bot that is being deleted: the write is refused, what it has stays readable until the delete removes it (DL6)
+        let gone = bots_lab_with(true);
+        assert_eq!(gone.owner.add(&bot(BA), "x").unwrap_err(), MemoryError::NotAllowed);
+        assert_eq!(gone.model.add_model(&bot(BA), "x", "claude", "chat-1", false).unwrap_err(), MemoryError::NotAllowed);
+        assert!(nothing(&gone));
+        assert!(gone.owner.add(&bot(BB), "x").is_ok(), "the other bot is not affected");
+        // the bot list is read again at every write: a bot made deleting after a first save is refused from then on
+        let lab = bots_lab();
+        let first = lab.owner.add(&bot(BA), "first").unwrap();
+        let text = std::fs::read_to_string(lab.t.0.join("bots/bots.json")).unwrap().replace("\"mcp\":[]", "\"mcp\":[],\"deleting\":true");
+        std::fs::write(lab.t.0.join("bots/bots.json"), text).unwrap();
+        assert_eq!(lab.owner.add(&bot(BA), "second").unwrap_err(), MemoryError::NotAllowed);
+        assert_eq!(lab.owner.edit(&bot(BA), &first.id, "changed").unwrap_err(), MemoryError::NotAllowed);
+        assert_eq!(lab.owner.delete(&bot(BA), &first.id).unwrap_err(), MemoryError::NotAllowed);
+        // a bots.json that is not what the app writes: no bot has rights (G2)
+        std::fs::write(lab.t.0.join("bots/bots.json"), "{ not json").unwrap();
+        assert_eq!(lab.owner.add(&bot(BB), "x").unwrap_err(), MemoryError::NotAllowed);
+    }
+
+    #[test]
+    fn s33_m1_a_bot_chat_sees_all_chats_its_bot_and_its_folder_in_that_order_and_never_another_bot() {
+        let lab = bots_lab();
+        let f = proj("demo");
+        let (a, b) = (bot(BA), bot(BB));
+        lab.owner.add(&Scope::All, "shared note").unwrap();
+        lab.owner.add(&Scope::Folder(f.clone()), "folder note").unwrap();
+        lab.owner.add(&a, "note of bot alpha").unwrap();
+        let nb = lab.owner.add(&b, "note of bot beta").unwrap();
+        let mb = lab.model.add_model(&b, "model note of bot beta", "claude", "chat-9", false).unwrap();
+        let t = lab.tools_as(Some(&f), Who::Bot(BA.into()));
+        let text = t.index().text;
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s} missing in {text}"));
+        assert!(at("## All chats") < at("## This bot") && at("## This bot") < at("## This folder: demo"), "{text}");
+        assert!(at("shared note") < at("## This bot") && at("note of bot alpha") > at("## This bot") && at("note of bot alpha") < at("## This folder"), "{text}");
+        assert!(!text.contains("beta"), "{text}");
+        // A's chat tries B's notes by every ref it can build: all are "not found", the same answer as an id that is not there
+        let mut st = State::new(false);
+        let missing = t.call(&mut st, "memory_read", &json!({ "ref": "b00000000" }));
+        assert!(missing.is_error && missing.result["error"] == "memory_not_found", "{missing:?}");
+        for r in [format!("b{}", &nb.id[..8]), format!("b{}", nb.id), format!("b{}", &mb.id[..8]), format!("a{}", &nb.id[..8]), format!("f{}", &nb.id[..8])] {
+            assert_eq!(t.call(&mut st, "memory_read", &json!({ "ref": r })), missing, "{r}");
+        }
+        let hits = t.call(&mut st, "memory_search", &json!({ "query": "beta" }));
+        assert_eq!(hits.result["results"], json!([]), "search does not reach another bot");
+        assert_eq!(t.call(&mut st, "memory_search", &json!({ "query": "note" })).result["results"].as_array().unwrap().len(), 3);
+        // its own note reads
+        let own = t.index().text.lines().find(|l| l.contains("note of bot alpha")).unwrap().to_owned();
+        let r = own.split_whitespace().nth(1).unwrap().to_owned();
+        assert!(r.starts_with('b'), "{own}");
+        assert_eq!(t.call(&mut st, "memory_read", &json!({ "ref": r })).result["text"], "note of bot alpha");
+        // a save from A lands in A and nowhere else; B's file is as it was
+        let before = std::fs::read_to_string(lab.owner.file(&b)).unwrap();
+        let d = save(&t, &mut st, "A learned this");
+        assert_eq!(d.saved.as_ref().map(|s| s.scope.clone()), Some(a.clone()), "{d:?}");
+        assert!(d.saved.unwrap().reference.starts_with('b'));
+        assert_eq!(std::fs::read_to_string(lab.owner.file(&b)).unwrap(), before);
+        assert_eq!(lab.model.list(&b).unwrap().notes.len(), 1);
+        // the bot of a Default chat is not there: it sees All chats and its folder only
+        let dflt = lab.tools_as(Some(&f), Who::Default).index().text;
+        assert!(!dflt.contains("This bot") && !dflt.contains("alpha") && dflt.contains("shared note"), "{dflt}");
+    }
+
+    #[test]
+    fn s33_m3_a_bot_chat_saves_only_to_its_own_bot_tagged_when_tainted_and_never_to_all_chats_or_another_bot() {
+        let lab = bots_lab();
+        let f = proj("demo");
+        let t = lab.tools_as(Some(&f), Who::Bot(BA.into()));
+        // a tainted chat that asks for All chats still saves to its own bot, tagged, with no card (T2)
+        let d = t.call(&mut State::new(true), "memory_save", &json!({ "text": "from a web page", "all_chats": true }));
+        let s = d.saved.clone().unwrap_or_else(|| panic!("{d:?}"));
+        assert_eq!((s.scope.clone(), s.outside, d.proposal.clone()), (bot(BA), true, None));
+        // a clean one saves to its bot too (the model's memory of a bot chat is the bot's own), and gets no All card
+        let d = t.call(&mut State::new(false), "memory_save", &json!({ "text": "clean fact", "all_chats": true }));
+        assert_eq!((d.saved.map(|s| s.scope), d.proposal), (Some(bot(BA)), None));
+        for other in [Scope::All, bot(BB), Scope::Folder(f.clone())] {
+            assert!(lab.model.list(&other).unwrap().notes.is_empty(), "nothing in {other:?}");
+        }
+        let notes = lab.model.list(&bot(BA)).unwrap().notes;
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes.iter().filter(|n| n.by.as_ref().unwrap().outside).count(), 1);
+        // the tagged line is in the bot section of the index, so a chat that starts now starts tainted; B's chat does not
+        let idx = t.index();
+        assert!(idx.tainted && idx.text.contains("## This bot") && idx.text.contains("from file/web"), "{}", idx.text);
+        assert!(!lab.tools_as(Some(&f), Who::Bot(BB.into())).index().tainted);
+        // a new chat of A (no record yet) is built tainted from that one read, and one of B is not
+        let who = Arc::new(WhoCell::default());
+        who.set(Who::Bot(BA.into()));
+        assert!(chat_of_who(&lab, Some(&f), None, Arc::new(std::sync::atomic::AtomicUsize::new(0)), true, who).tainted());
+        let other = Arc::new(WhoCell::default());
+        other.set(Who::Bot(BB.into()));
+        assert!(!chat_of_who(&lab, Some(&f), None, Arc::new(std::sync::atomic::AtomicUsize::new(0)), true, other).tainted());
+        // reading the tagged note taints a clean chat of A, as a tagged note in any scope does
+        let mut st = State::new(false);
+        let line = idx.text.lines().find(|l| l.contains("from file/web")).unwrap();
+        let r = line.split_whitespace().nth(1).unwrap().to_owned();
+        t.call(&mut st, "memory_read", &json!({ "ref": r }));
+        assert!(st.tainted());
+    }
+
+    #[test]
+    fn s33_i3_a_chat_with_no_bot_has_no_memory_at_all_and_a_chat_follows_its_bot_as_the_app_tells_it() {
+        let lab = bots_lab();
+        let f = proj("demo");
+        lab.owner.add(&Scope::All, "shared note").unwrap();
+        lab.owner.add(&bot(BA), "alpha note").unwrap();
+        let t = lab.tools_as(Some(&f), Who::NoBot);
+        assert_eq!(t.index(), Index { text: String::new(), tainted: false });
+        let mut st = State::new(false);
+        let d = save(&t, &mut st, "x");
+        assert!(d.is_error && d.result["error"] == "memory_not_allowed" && d.saved.is_none() && d.proposal.is_none(), "{d:?}");
+        assert!(t.call(&mut st, "memory_search", &json!({ "query": "note" })).result["results"].as_array().unwrap().is_empty());
+        assert!(t.call(&mut st, "memory_read", &json!({ "ref": "a00000000" })).is_error);
+        assert!(lab.model.list(&Scope::Folder(f.clone())).unwrap().notes.is_empty());
+        // the live chat asks its cell at every call: Default, then its bot, then no bot
+        let who = Arc::new(WhoCell::default());
+        let chat = chat_of_who(&lab, Some(&f), Some(false), Arc::new(std::sync::atomic::AtomicUsize::new(0)), true, who.clone());
+        let first = chat.call("memory_search", &json!({ "query": "note" }));
+        assert_eq!(first.result["results"].as_array().unwrap().len(), 1, "Default: All chats only");
+        who.set(Who::Bot(BA.into()));
+        assert_eq!(chat.call("memory_search", &json!({ "query": "note" })).result["results"].as_array().unwrap().len(), 2);
+        who.set(Who::NoBot);
+        chat.new_turn();
+        assert!(chat.call("memory_save", &json!({ "text": "late" })).is_error);
+        assert!(chat.call("memory_search", &json!({ "query": "note" })).result["results"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn s33_m4_five_pins_in_each_of_three_scopes_stay_inside_the_pinned_budget_and_the_index_does_not_grow() {
+        let lab = bots_lab();
+        let f = proj("demo");
+        let t = lab.tools_as(Some(&f), Who::Bot(BA.into()));
+        // 80 plain characters each (the most the index shows of one memory), the longest label (a model memory from file/web)
+        let text = |i: usize| format!("pin {i:02}: {}", "run the full test suite before every commit and keep the notes short ".repeat(2)).chars().take(80).collect::<String>();
+        for i in 0..5 {
+            let a = lab.owner.add(&Scope::All, &text(i)).unwrap();
+            pin(&lab.owner, &Scope::All, &a.id);
+            let m = lab.model.add_model(&bot(BA), &text(i + 5), "claude", "chat-1", true).unwrap();
+            pin(&lab.model, &bot(BA), &m.id);
+            let m = lab.model.add_model(&Scope::Folder(f.clone()), &text(i + 10), "claude", "chat-1", true).unwrap();
+            pin(&lab.model, &Scope::Folder(f.clone()), &m.id);
+        }
+        let idx = t.index();
+        let lines = index_lines(&t);
+        assert_eq!(lines.len(), 15, "all 15 pins are in");
+        let bytes: usize = lines.iter().map(|l| l.len() + 1).sum();
+        assert!(bytes <= PINNED_INDEX_BYTES, "{bytes}");
+        assert!(idx.text.len() <= 2560, "the whole text with its headers (2,507 bytes when written): {}", idx.text.len());
+        // the same with four-byte characters: the budget holds, the pins that do not fit are left to memory_search
+        let lab = bots_lab();
+        let t = lab.tools_as(Some(&f), Who::Bot(BA.into()));
+        let four = "\u{20000}".repeat(80);
+        for i in 0..5 {
+            let a = lab.owner.add(&Scope::All, &format!("{four}{i}")).unwrap();
+            pin(&lab.owner, &Scope::All, &a.id);
+            let m = lab.model.add_model(&bot(BA), &format!("{four}{}", i + 5), "claude", "chat-1", true).unwrap();
+            pin(&lab.model, &bot(BA), &m.id);
+            let m = lab.model.add_model(&Scope::Folder(f.clone()), &format!("{four}{}", i + 10), "claude", "chat-1", true).unwrap();
+            pin(&lab.model, &Scope::Folder(f.clone()), &m.id);
+        }
+        let idx = t.index();
+        let bytes: usize = index_lines(&t).iter().map(|l| l.len() + 1).sum();
+        assert!(bytes <= PINNED_INDEX_BYTES, "{bytes}");
+        assert!(idx.text.len() <= 4800, "the whole text with its headers (4,725 bytes when written): {}", idx.text.len());
+        assert!(idx.text.contains("more memories: use memory_search"), "the pins that did not fit are said to exist");
+    }
+
+    #[test]
+    fn s33_x1_the_three_model_tools_name_no_bot_or_scope_and_write_no_bot_file_rule_or_mcp_choice() {
+        let lab = bots_lab();
+        let f = proj("demo");
+        // the list: exactly the three tools, no field that names a bot, a scope, a folder, a path, a chat, a rule or an MCP server
+        assert_eq!(NAMES, ["memory_read", "memory_search", "memory_save"]);
+        let all = specs();
+        assert_eq!(all.iter().map(|s| s["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), NAMES);
+        for spec in &all {
+            let props = spec["inputSchema"]["properties"].as_object().unwrap();
+            for key in props.keys() {
+                // exactly the fields the tools had before bots: nothing names a bot, a scope, a folder, a rule or an MCP server
+                assert!(["ref", "query", "text", "all_chats"].contains(&key.as_str()), "{key}");
+            }
+            assert_eq!(spec["inputSchema"]["additionalProperties"], json!(false));
+        }
+        // a call that names a bot is refused as a bad argument, in every tool
+        let t = lab.tools_as(Some(&f), Who::Bot(BA.into()));
+        for (name, args) in [("memory_read", json!({ "ref": "b00000000", "bot": BB })), ("memory_search", json!({ "query": "x", "bot": BB })), ("memory_save", json!({ "text": "x", "bot": BB })), ("memory_save", json!({ "text": "x", "scope": "bot" }))] {
+            let d = t.call(&mut State::new(false), name, &args);
+            assert!(d.is_error && d.result["error"] == "memory_bad_arguments", "{name}: {d:?}");
+        }
+        // every call of every tool, as a bot chat, leaves `bots/` (bots.json, assign.json, layout.json, seen.json) as it was
+        let dir = lab.t.0.join("bots");
+        std::fs::write(dir.join("assign.json"), json!({ "version": 1, "chats": { "chat-1": BA } }).to_string()).unwrap();
+        std::fs::write(dir.join("layout.json"), json!({ "version": 1, "folders": [], "pins": [], "sort": "recent" }).to_string()).unwrap();
+        let snapshot = || {
+            let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap())).collect();
+            files.sort();
+            files
+        };
+        let before = snapshot();
+        let mut st = State::new(false);
+        let saved = save(&t, &mut st, "a fact about bot alpha");
+        assert!(saved.saved.is_some());
+        let line = t.index().text.lines().find(|l| l.contains("alpha")).unwrap().to_owned();
+        let r = line.split_whitespace().nth(1).unwrap().to_owned();
+        t.call(&mut st, "memory_read", &json!({ "ref": r }));
+        t.call(&mut st, "memory_search", &json!({ "query": "alpha" }));
+        assert_eq!(snapshot(), before);
     }
 }

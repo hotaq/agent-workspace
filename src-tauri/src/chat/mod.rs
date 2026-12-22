@@ -433,21 +433,22 @@ impl Chats {
     /// folder chat) and the owner's `CLAUDE.md` when it can be sent ([`crate::memory::claude_text`]). `None` when there is
     /// nothing, so no file is made and no flag is passed
     pub(crate) fn claude_instructions(&self, folder: Option<&Path>) -> Option<String> {
-        self.claude_told(folder).0
+        self.claude_told(folder, &crate::bots::Who::Default).0
     }
 
     /// What a new Claude chat is told, and whether that index holds a tagged memory (the chat then starts tainted: S28), from one read
-    pub(crate) fn claude_told(&self, folder: Option<&Path>) -> (Option<String>, bool) {
+    /// `who` (S33): the chat's bot; its memories are listed between All chats and the folder, and `NoBot` gets no memories at all.
+    pub(crate) fn claude_told(&self, folder: Option<&Path>, who: &crate::bots::Who) -> (Option<String>, bool) {
         let file = self.claude_home.as_deref().and_then(crate::memory::claude_file);
         // the suggestion line only where the chat has a store to save into (S26 PR 2)
         let line = if self.memory.is_some() { crate::memory::suggest::INSTRUCTION } else { "" };
         // S28: a chat with the memory tools gets the short index instead (the owner's section, then the lower-trust one), and no suggestion line
         let (text, tainted) = match self.memory_stores() {
             Some((owner, model)) => {
-                let index = crate::memory::tools::Tools { owner: &owner, model: &model, folder, engine: "claude", chat_id: "" }.index();
+                let index = crate::memory::tools::Tools { owner: &owner, model: &model, folder, engine: "claude", chat_id: "", who: who.clone() }.index();
                 (crate::memory::claude_text("", &index.text, file.as_ref()), index.tainted)
             }
-            None => (crate::memory::claude_text(line, &self.notes(folder), file.as_ref()), false),
+            None => (crate::memory::claude_text(line, &self.notes_for(folder, who), file.as_ref()), false),
         };
         ((!text.is_empty()).then_some(text), tainted)
     }
@@ -464,7 +465,18 @@ impl Chats {
 
     /// The saved notes a new chat is told: all chats, plus `folder`'s in a folder chat (empty without a store)
     fn notes(&self, folder: Option<&Path>) -> String {
-        self.memory.as_ref().map(|m| m.section_for(folder)).unwrap_or_default()
+        self.notes_for(folder, &crate::bots::Who::Default)
+    }
+
+    /// [`Chats::notes`] for a chat of `who` (S33)
+    fn notes_for(&self, folder: Option<&Path>, who: &crate::bots::Who) -> String {
+        use crate::bots::Who;
+        let bot = match who {
+            Who::NoBot => return String::new(),
+            Who::Bot(id) => Some(id.as_str()),
+            Who::Default => None,
+        };
+        self.memory.as_ref().map(|m| m.section_for_bot(bot, folder)).unwrap_or_default()
     }
 
     /// S32: the writes so far of both stores (any change of a note: add, edit, delete, pin, Keep as mine, a model save)
@@ -483,14 +495,24 @@ impl Chats {
         let stale: Vec<_> = self.chats.lock().unwrap().iter().filter(|(_, e)| e.turns.load(Ordering::SeqCst) == 0 && e.told.load(Ordering::SeqCst) != writes).map(|(k, e)| (k.clone(), e.clone())).collect();
         for (key, entry) in stale {
             entry.told.store(writes, Ordering::SeqCst);
+            // S33: the chat's bot, from its own record, for what it is told now and for its tools (a Codex chat starts its next thread with it)
+            let who = self.bot_of(&key);
+            entry.turn.who_cell().set(who.clone());
             match &entry.claude {
                 Some(claude) => {
-                    let (text, tainted) = self.claude_told(claude.folder());
+                    let (text, tainted) = self.claude_told(claude.folder(), &who);
                     claude.retell(text, tainted)
                 }
                 None if !entry.turn.saved() => self.release(&key),
                 None => {}
             }
+        }
+    }
+
+    /// S33: a chat just tied to its bot was told its notes before the bot was known: the next [`Chats::refresh_empty`] tells it again
+    pub(crate) fn told_again(&self, chat: &str) {
+        if let Some(entry) = self.entry(chat) {
+            entry.told.store(u64::MAX, Ordering::SeqCst);
         }
     }
 
@@ -514,11 +536,26 @@ impl Chats {
         self.model_memory.clone()
     }
 
-    /// The scope a `memory_*` command names: all chats, or a work folder that passes rule 3 now (its real path)
-    pub(crate) fn memory_scope(&self, folder: Option<&str>) -> Result<Scope, CodexError> {
-        match folder {
-            None => Ok(Scope::All),
-            Some(path) => Ok(Scope::Folder(self.workspace()?.guard().folder(Path::new(path)).map_err(CodexError::FolderRefused)?)),
+    /// The scope a `memory_*` command names: all chats, a work folder that passes rule 3 now (its real path), or one bot (S33 M2).
+    /// A bot is named only when it is in `bots.json` and not being deleted (`default` is All chats, as today); a folder and a bot
+    /// together name nothing.
+    pub(crate) fn memory_scope(&self, folder: Option<&str>, bot: Option<&str>) -> Result<Scope, ErrorPayload> {
+        use crate::memory::{MemoryError, payload};
+        match (folder, bot) {
+            (None, None) => Ok(Scope::All),
+            (Some(path), None) => {
+                let ws = self.workspace().map_err(|e| ErrorPayload::from(&e))?;
+                let real = ws.guard().folder(Path::new(path)).map_err(|e| ErrorPayload::from(&CodexError::FolderRefused(e)))?;
+                Ok(Scope::Folder(real))
+            }
+            (None, Some(id)) if id == crate::bots::DEFAULT_ID => Ok(Scope::All),
+            (None, Some(id)) => {
+                let bots = self.bots.as_ref().ok_or_else(crate::bots::unavailable)?;
+                // a refused store is told as such (`bot_unsafe`), never as "no such bot": memory is off, and the screen says why
+                bots.check().map_err(|e| crate::bots::payload(&e))?;
+                if bots.usable(id) { Ok(Scope::Bot(id.to_owned())) } else { Err(payload(&MemoryError::NotAllowed)) }
+            }
+            (Some(_), Some(_)) => Err(payload(&MemoryError::BadArguments)),
         }
     }
 
@@ -653,6 +690,9 @@ impl Chats {
         let thread = entry.thread.lock().unwrap().clone();
         // the one lock a delete and an open of this chat take: its home thread (S18 L4)
         let key = self.chats.lock().unwrap().iter().find(|(_, e)| std::ptr::eq(Arc::as_ptr(e), entry)).map(|(k, _)| k.clone());
+        // S33 I3: a thread that stands in for an unsaved chat is told what that chat's own bot may see, never Default's
+        let who = key.as_deref().map_or(crate::bots::Who::Default, |k| self.bot_of(k));
+        entry.turn.who_cell().set(who.clone());
         let lock = self.open_lock(&key.map_or_else(|| thread.clone(), |k| self.lock_thread(&k, &thread)));
         let _one = lock.lock().unwrap();
         if let Some(conv) = entry.live_since(since)? {
@@ -664,7 +704,7 @@ impl Chats {
                 match ws.open_chat(&thread, entry.turn.clone(), DEFAULT_TIMEOUT, handle) {
                     Err(CodexError::Missing) if !entry.turn.saved() => {
                         let folder = entry.folder.as_ref().expect("folder").0.clone();
-                        ws.new_chat_in(&folder, entry.turn.clone(), DEFAULT_TIMEOUT, handle, |real| self.notes(Some(real))).map(|c| {
+                        ws.new_chat_in(&folder, entry.turn.clone(), DEFAULT_TIMEOUT, handle, |real| self.notes_for(Some(real), &who)).map(|c| {
                             let _ = ws.record().remove(&thread);
                             *entry.thread.lock().unwrap() = c.conversation.thread_id().to_owned();
                             (c, vec![])
@@ -688,7 +728,7 @@ impl Chats {
             // a new chat Codex never saved (no turn of it got a turn id, also when one was sent and Codex died before
             // answering): a new thread stands in for it. A saved one is never replaced.
             Err(CodexError::Missing | CodexError::NotOurs) if !entry.turn.saved() => {
-                let conv = hub.new_chat_in(entry.turn.clone(), DEFAULT_TIMEOUT, &self.notes(None))?;
+                let conv = hub.new_chat_in(entry.turn.clone(), DEFAULT_TIMEOUT, &self.notes_for(None, &who))?;
                 *entry.thread.lock().unwrap() = conv.thread_id().to_owned();
                 conv
             }
@@ -874,7 +914,7 @@ impl Chats {
 impl Chats {
     /// S33 B1: a chat just made whose bot could not be tied is let go as `replace_empty_with_claude_folder` lets one go: no
     /// process, no index row, no map entry, so no Default chat is left behind
-    fn discard_new(&self, chat: &str) {
+    fn discard_new(&self, chat: &str) -> bool {
         if let Some(entry) = self.entry(chat) {
             match &entry.claude {
                 Some(session) => session.close(),
@@ -886,8 +926,10 @@ impl Chats {
                 }
             }
         }
-        let _ = self.index.remove(chat);
+        // I4: a failed removal is tried once more, and a second failure is told to the caller, never ignored
+        let removed = self.index.remove(chat).or_else(|_| self.index.remove(chat)).is_ok();
         self.chats.lock().unwrap().remove(chat);
+        removed
     }
 
     fn release(&self, chat: &str) {

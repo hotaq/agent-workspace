@@ -151,7 +151,7 @@ pub(crate) struct MemoryLink {
 
 impl MemoryLink {
     /// The memory tools of one chat. `tainted`: what its record says (a new chat has none: its own index decides)
-    fn chat(&self, id: &str, folder: Option<&Path>, tainted: Option<bool>) -> Arc<crate::memory::tools::Chat> {
+    fn chat(&self, id: &str, folder: Option<&Path>, tainted: Option<bool>, who: Arc<crate::bots::WhoCell>) -> Arc<crate::memory::tools::Chat> {
         let (keep, session) = (Arc::clone(&self.keep), id.to_owned());
         Arc::new(crate::memory::tools::Chat::new(
             Arc::clone(&self.owner),
@@ -160,6 +160,7 @@ impl MemoryLink {
             "claude",
             id,
             tainted,
+            who,
             Box::new(move || keep(&session)),
         ))
     }
@@ -193,8 +194,8 @@ impl ClaudeEngine {
         *self.memory.lock().unwrap() = Some(link);
     }
 
-    fn memory_chat(&self, id: &str, folder: Option<&Path>, tainted: Option<bool>) -> Option<Arc<crate::memory::tools::Chat>> {
-        self.memory.lock().unwrap().as_ref().map(|link| link.chat(id, folder, tainted))
+    fn memory_chat(&self, id: &str, folder: Option<&Path>, tainted: Option<bool>, turns: &Turns) -> Option<Arc<crate::memory::tools::Chat>> {
+        self.memory.lock().unwrap().as_ref().map(|link| link.chat(id, folder, tainted, turns.who_cell()))
     }
 
     #[cfg(test)]
@@ -227,7 +228,7 @@ impl ClaudeEngine {
             return Err(CodexError::Closed);
         }
         let id = new_id()?;
-        let memory = self.memory_chat(&id, None, None);
+        let memory = self.memory_chat(&id, None, None, &turns);
         let session = ClaudeSession::create(
             self.data.clone(),
             self.account.clone(),
@@ -264,7 +265,7 @@ impl ClaudeEngine {
             return Err(CodexError::Closed);
         }
         let id = new_id()?;
-        let memory = self.memory_chat(&id, Some(folder), None);
+        let memory = self.memory_chat(&id, Some(folder), None, &turns);
         let session = ClaudeSession::create(
             self.data.clone(),
             self.account.clone(),
@@ -307,7 +308,7 @@ impl ClaudeEngine {
         if !crate::codex::valid_id(id) {
             return Err(CodexError::BadId);
         }
-        let memory = self.memory_chat(id, folder, Some(tainted));
+        let memory = self.memory_chat(id, folder, Some(tainted), &turns);
         let session = ClaudeSession::create(
             self.data.clone(),
             self.account.clone(),

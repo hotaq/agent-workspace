@@ -139,7 +139,7 @@ impl Activity {
         let (status, detail) = match (tool, &done.saved) {
             (_, Some(saved)) => (
                 "completed",
-                json!({"tool": tool, "ref": saved.reference, "id": saved.id, "scope": if matches!(saved.scope, crate::memory::Scope::All) { "all" } else { "folder" }, "text": plain(&saved.text), "outside": saved.outside}),
+                json!({"tool": tool, "ref": saved.reference, "id": saved.id, "scope": match saved.scope { crate::memory::Scope::All => "all", crate::memory::Scope::Bot(_) => "bot", crate::memory::Scope::Folder(_) => "folder" }, "text": plain(&saved.text), "outside": saved.outside}),
             ),
             ("memory_save", None) if done.proposal.is_some() => return None, // the All-chats card is its own row
             ("memory_save", None) => ("declined", json!({"tool": tool, "error": done.result["error"], "message": done.result["message"]})),

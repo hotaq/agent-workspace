@@ -127,14 +127,14 @@ impl Workspace {
         // S28: a chat with the memory tools is told their index in place of the notes and the suggestion line, and declares them with the thread
         let link = self.memory_link();
         let params = match &link {
-            Some(link) => thread_start_params(&folder, &link.index_text(Some(&folder)), true),
+            Some(link) => thread_start_params(&folder, &link.index_text(Some(&folder), turns.who_cell().get()), true),
             None => thread_start_params(&folder, &notes(&folder), false),
         };
         let started = proc.request("thread/start", params, deadline)?;
         check_effective(&started, &folder)?;
         let id = started["thread"]["id"].as_str().filter(|id| valid_id(id)).ok_or(CodexError::Protocol("thread/start without a thread id"))?.to_owned();
         // a new chat has no record yet: its own index says whether it starts tainted
-        let host = link.map(|l| l.host(&id, Some(&folder), None));
+        let host = link.map(|l| l.host(&id, Some(&folder), None, turns.who_cell()));
         turns.set_memory(host.clone());
         let lane = proc.lane_with(&id, host.clone())?;
         match &host {
@@ -161,7 +161,7 @@ impl Workspace {
         let (proc, dir) = self.open(&folder, deadline, handle)?;
         // S28: a chat with the memory tools gets them again, as its record says; a record with no flag (the chat has none) gets none. A chat that
         // already has them (its process restarted) keeps its own, with the call ids it has seen
-        let host = self.memory_link().and_then(|m| turns.memory().or_else(|| m.recorded(id).map(|tainted| m.host(id, Some(&folder), Some(tainted)))));
+        let host = self.memory_link().and_then(|m| turns.memory().or_else(|| m.recorded(id).map(|tainted| m.host(id, Some(&folder), Some(tainted), turns.who_cell()))));
         let lane = proc.lane_with(id, host.clone())?;
         // -32600 is Codex's error for any bad request, not only a missing chat: the record keeps the chat (the owner
         // can remove it from the list)

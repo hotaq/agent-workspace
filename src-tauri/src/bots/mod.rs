@@ -88,6 +88,27 @@ pub enum Who {
     NoBot,
 }
 
+/// Where a live chat's [`Who`] is kept for the code that serves it (the memory tools): written by the app from the chat's own
+/// record before each send, read at every tool call. A chat the app has not told yet is Default (today's behaviour).
+#[derive(Debug)]
+pub struct WhoCell(std::sync::Mutex<Who>);
+
+impl Default for WhoCell {
+    fn default() -> Self {
+        Self(std::sync::Mutex::new(Who::Default))
+    }
+}
+
+impl WhoCell {
+    pub fn get(&self) -> Who {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn set(&self, who: Who) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = who;
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum BotsError {
     Empty,
@@ -162,6 +183,10 @@ fn token(text: &str, max: usize) -> Result<String, BotsError> {
     if text.is_empty() || text.len() > max || !text.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(BotsError::BadValue);
     }
+    // a name or a model id is never a key (I1)
+    if looks_secret(text) {
+        return Err(BotsError::SecretDetected);
+    }
     Ok(text.to_owned())
 }
 
@@ -189,6 +214,9 @@ fn cleaned(bot: &Bot) -> Result<Bot, BotsError> {
             // a path as text only (4,096 bytes, absolute, no control character); the folder guard decides at use
             if f.len() > 4096 || !f.starts_with('/') || f.chars().any(char::is_control) {
                 return Err(BotsError::BadValue);
+            }
+            if looks_secret(f) {
+                return Err(BotsError::SecretDetected);
             }
             Some(f.to_owned())
         }
@@ -371,14 +399,17 @@ impl Bots {
         Self::dir_state(dir)?.then_some(()).ok_or_else(|| Self::unsafe_at(dir))
     }
 
-    /// `Ok(false)`: there is no folder. A folder that is not this user's own private one is refused.
+    /// `Ok(false)`: there is no folder. A folder that is not this user's own private one is refused. The folder is opened
+    /// with `O_DIRECTORY | O_NOFOLLOW` and checked on the descriptor, so a link in its place is refused, not followed (I5).
     fn dir_state(dir: &Path) -> Result<bool, BotsError> {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        match std::fs::symlink_metadata(dir) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(_) => Err(Self::unsafe_at(dir)),
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+        let d = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK).open(dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            other => other.map_err(|_| Self::unsafe_at(dir))?,
+        };
+        match d.metadata() {
             Ok(m) if m.file_type().is_dir() && m.permissions().mode() & 0o777 == 0o700 && m.uid() == crate::codex::user_id() => Ok(true),
-            Ok(_) => Err(Self::unsafe_at(dir)),
+            _ => Err(Self::unsafe_at(dir)),
         }
     }
 
@@ -467,6 +498,13 @@ impl Bots {
         self.read_bots()
     }
 
+    /// Both files that decide a chat's rights, read strictly. A refused one is an error the screen shows ("bot settings can't
+    /// be read; memory is off until fixed"): the owner never loses bot memory silently (I3).
+    pub fn check(&self) -> Result<(), BotsError> {
+        self.read_bots().map(drop)?;
+        self.read_assign().map(drop)
+    }
+
     /// `layout.json`; a missing file is an empty layout. A refused file is an error: the caller shows it and uses an empty layout.
     pub fn layout(&self) -> Result<Layout, BotsError> {
         let path = self.dir.join("layout.json");
@@ -514,6 +552,12 @@ impl Bots {
         let _l = self.hold()?;
         self.find(bot)?;
         self.read_assign().map(drop)
+    }
+
+    /// Whether memory (or any other right) may be given to `bot`: it is in `bots.json` and not being deleted. A refused
+    /// `bots.json` is `false`: no rights, never "all Default" (G2).
+    pub fn usable(&self, bot: &str) -> bool {
+        self.find(bot).is_ok()
     }
 
     fn find(&self, bot: &str) -> Result<Bot, BotsError> {
@@ -594,11 +638,17 @@ pub async fn bot_list(state: tauri::State<'_, std::sync::Arc<crate::chat::Chats>
     tauri::async_runtime::spawn_blocking(move || {
         let bots = chats.bots().ok_or_else(unavailable)?;
         let mut all = vec![Bot::default_bot()];
+        bots.check().map_err(|e| payload(&e))?;
         all.extend(bots.list().map_err(|e| payload(&e))?);
         Ok(all)
     })
     .await
     .map_err(|_| unavailable())?
+}
+
+/// A new bot chat that could not be tied to its bot and could not be removed from the chat list either (I4)
+pub(crate) fn payload_chat_left() -> crate::chat::ErrorPayload {
+    crate::chat::ErrorPayload { kind: "bot_chat_left", message: "the new chat could not be tied to its bot and is still in the list as a plain chat: delete it".into(), turn: None, chat: None, path: None, why: None, note: None }
 }
 
 pub(crate) fn unavailable() -> crate::chat::ErrorPayload {

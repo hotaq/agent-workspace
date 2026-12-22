@@ -229,6 +229,9 @@ impl Chats {
             }
         }
         let turn = known.as_ref().map_or_else(Arc::default, |e| e.turn.clone());
+        // S33 I3: a thread that stands in for an unsaved chat is told what that chat's own bot may see, never Default's
+        let who = self.bot_of(chat);
+        turn.who_cell().set(who.clone());
         let thread = known.as_ref().map_or_else(|| chat.to_owned(), |e| e.thread.lock().unwrap().clone());
         let unsaved_folder = known.as_ref().filter(|e| !e.turn.saved()).and_then(|e| e.folder.as_ref().map(|(f, _)| f.clone()));
         let (conv, (folder, turns, new_thread)) = self
@@ -236,7 +239,7 @@ impl Chats {
                 match ws.open_chat(&thread, turn.clone(), DEFAULT_TIMEOUT, handle) {
                     Err(CodexError::Missing) if unsaved_folder.is_some() => {
                         let folder = unsaved_folder.as_deref().expect("folder");
-                        ws.new_chat_in(folder, turn.clone(), DEFAULT_TIMEOUT, handle, |real| self.notes(Some(real))).map(|c| {
+                        ws.new_chat_in(folder, turn.clone(), DEFAULT_TIMEOUT, handle, |real| self.notes_for(Some(real), &who)).map(|c| {
                             let real = c.folder.clone();
                             let new_id = c.conversation.thread_id().to_owned();
                             let _ = ws.record().remove(&thread);

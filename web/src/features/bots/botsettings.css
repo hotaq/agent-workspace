@@ -25,3 +25,5 @@
 @media (pointer: coarse) {
   .settings .bot-settings .lvl button, .bot-settings .bot-ask .field { min-height: 44px; }
 }
+/* a level under what the category above gives cannot be picked (I74) */
+.bot-settings .lvl button:disabled { opacity: .4; background: transparent; cursor: default; }

@@ -14,6 +14,7 @@ import type { Api, ErrorPayload } from "../chat/chat.ts";
 import { refusedWhy } from "../folder/folder.ts";
 import { effortWord, LIST_CMD, type Model, readModels } from "../model-picker/modelpick.ts";
 import { CLAUDE_MODELS } from "../model-picker/providers.ts";
+import { effectiveLevel, inside, type Level, RANK } from "../notes/level.ts";
 import { BotAvatar, type BotColour } from "./BotAvatar.tsx";
 import { CLAUDE_DEFAULT, CLOSE, NAME_MAX, refusal, ROLE_MAX } from "./BotCreate.tsx";
 import type { Folder } from "./BotFolders.tsx";
@@ -41,9 +42,17 @@ export type Place = {
 export type LeaveGuard = RefObject<(() => Promise<boolean>) | null>;
 
 type Server = { name: string; status: string };
-type Level = keyof typeof N.levels;
-type Notes = { categories: { name: string; notes: number; shared: number }[]; levels: Record<string, Level>; unsafe: boolean };
-const inside = (folder: string, of: string) => folder === of || folder.startsWith(`${of}/`);
+type Access = { rules?: { agent: string; kind: string; target: string; level: Level }[]; accessUnsafe?: boolean };
+type Notes = { held: { folder: string; shared: boolean }[]; rules: Record<string, Level>; unsafe: boolean };
+/** One bot's category rules out of `access_get` or `access_set` */
+const rulesOf = (access: Access | null | undefined, agent: string) => {
+  const rules: Record<string, Level> = {};
+  for (const r of access?.rules ?? []) {
+    const target = r.target.normalize("NFC").replace(/^\/+|\/+$/g, "");
+    if (r.agent === agent && r.kind === "folder" && target && RANK[r.level] > RANK[rules[target] ?? "never"]) rules[target] = r.level;
+  }
+  return rules;
+};
 
 export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, behind, allowClaude, guard, onSaved, onMemory, onDelete, onClose }: {
   api: Api; bot: Bot; bots: Bot[]; place: Place; deletion?: Deletion; narrow: boolean; toolbar?: ReactNode; behind: boolean; allowClaude: boolean;
@@ -74,7 +83,8 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
 
   // ---- saving: one request at a time, in order ----
   const chain = useRef(Promise.resolve(true));
-  const save = (change: Partial<Values>, key: string) => (chain.current = chain.current.then(async () => {
+  const waiting = useRef(0);
+  const save = (change: Partial<Values>, key: string) => (waiting.current++, chain.current = chain.current.then(async () => {
     const next = { ...saved.current, ...change };
     if (JSON.stringify(next) === JSON.stringify(saved.current)) {
       say(key);
@@ -88,6 +98,8 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
       saved.current = valuesOf(made);
       say(key);
       say("folder");
+      // the whole list went: a server switch that had failed is saved with it
+      if (change.mcp) setErrors((all) => Object.fromEntries(Object.entries(all).filter(([k]) => !k.startsWith("mcp:"))));
       onSaved(made);
       return true;
     } catch (error) {
@@ -98,13 +110,16 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
       if (key !== "folder" || !folder) say(key, kind === "failed" ? BS.failed : kind === "instructions_secret" ? BS.secretInstructions : C.error[kind]);
       return false;
     }
+  }).finally(() => {
+    if (--waiting.current) return;
+    // nothing waits: switches and choices show what is saved (I76). Typed text stays
+    const { name: _, role: __, instructions: ___, ...choices } = saved.current;
+    setDraft((d) => ({ ...d, ...choices }));
   }));
-  /** A switch or a picker: shown at once, and back to the saved value when refused */
+  /** A switch or a picker: shown at once */
   const set = (change: Partial<Values>, key: string) => {
     setDraft((d) => ({ ...d, ...change }));
-    void save(change, key).then((ok) => {
-      if (!ok) setDraft((d) => ({ ...d, ...Object.fromEntries(Object.keys(change).map((k) => [k, saved.current[k as keyof Values]])) }));
-    });
+    void save(change, key);
   };
   /** The text a save was last asked for, and its answer */
   const sent = useRef<Partial<Record<Text, { value: string; ok: Promise<boolean> }>>>(
@@ -159,18 +174,8 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
     api.invoke<Server[]>("mcp_servers_list").then((list) => Array.isArray(list) && setServers(list), () => {});
     Promise.all([
       api.invoke<{ notes: { folder: string; shared: boolean }[] }>("note_list", {}),
-      api.invoke<{ rules: { agent: string; kind: string; target: string; level: Level }[]; accessUnsafe?: boolean }>("access_get"),
-    ]).then(([list, access]) => {
-      const all = list?.notes ?? [];
-      setNotes({
-        categories: [...new Set(all.map((n) => n.folder).filter(Boolean))].sort().map((name) => {
-          const held = all.filter((n) => inside(n.folder, name));
-          return { name, notes: held.length, shared: held.filter((n) => n.shared).length };
-        }),
-        levels: Object.fromEntries((access?.rules ?? []).filter((r) => r.agent === bot.id && r.kind === "folder").map((r) => [r.target, r.level])),
-        unsafe: !!access?.accessUnsafe,
-      });
-    }, () => {});
+      api.invoke<Access>("access_get"),
+    ]).then(([list, access]) => setNotes({ held: list?.notes ?? [], rules: rulesOf(access, bot.id), unsafe: !!access?.accessUnsafe }), () => {});
   }, [api, bot.id, form]);
   // each engine's list, asked when it is shown
   useEffect(() => {
@@ -186,21 +191,34 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
   const colour = (draft.color >= 1 && draft.color <= 8 ? draft.color : 8) as BotColour;
   const used = chars(draft.instructions);
   const error = (key: string) => errors[key] && <p className="field-err" role="alert">{errors[key]}</p>;
+  // a row for each category with a note or a rule of this bot in or under it. A rule on a category that holds no note
+  // at all reaches nothing, and Rust takes no change for it
+  const categories = [...new Set([...(notes?.held.map((n) => n.folder) ?? []), ...Object.keys(notes?.rules ?? {})])].filter(Boolean).sort().flatMap((name) => {
+    const held = notes!.held.filter((n) => inside(n.folder, name));
+    return held.length === 0 ? [] : [{ name, notes: held.length, shared: held.filter((n) => n.shared).length, ...effectiveLevel(notes!.rules, name) }];
+  });
+  // one `access_set` at a time, and the screen draws the rules it answers (I75)
+  const asked = useRef(Promise.resolve());
+  const asking = useRef(0);
   const level = (folder: string, to: Level) => {
-    const before = notes!.levels[folder];
-    const put = (v: Level | undefined) => setNotes((n) => n && { ...n, levels: { ...n.levels, [folder]: v ?? "never" } });
-    put(to);
     say(`note:${folder}`);
-    api.invoke("access_set", { agent: bot.id, kind: "folder", target: folder, level: to }).catch(() => {
-      put(before);
-      say(`note:${folder}`, BS.failed);
-    });
+    asking.current++;
+    asked.current = asked.current.then(() => api.invoke<Access>("access_set", { agent: bot.id, kind: "folder", target: folder, level: to })).then(
+      (access) => setNotes((n) => n && { ...n, rules: rulesOf(access, bot.id), unsafe: !!access?.accessUnsafe }),
+      () => say(`note:${folder}`, BS.failed),
+    ).finally(() => void asking.current--);
   };
+  // the folder window can answer after this page is gone: its values are old then (I78)
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => void (alive.current = false);
+  }, []);
   const chooseFolder = () => {
     say("folder");
     api.invoke<string | null>("chat_choose_folder").then(
-      (path) => path && set({ folder: path }, "folder"),
-      (e: ErrorPayload) => say("folder", refusedWhy(e)),
+      (path) => { if (path && alive.current) set({ folder: path }, "folder"); },
+      (e: ErrorPayload) => { if (alive.current) say("folder", refusedWhy(e)); },
     );
   };
   const short = draft.folder.replace(/^\/Users\/[^/]+/, "~");
@@ -347,12 +365,15 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
               <h3>{BS.notesAndFolder}</h3>
               {notes?.unsafe ? <p className="why">{N.accessUnsafe}</p> : notes && <>
                 <p className="why">{BS.notesWhy} {BS.notesLater}</p>
-                {notes.categories.length === 0 && <p className="why">{BS.notesNone}</p>}
-                {notes.categories.map((c) => (
+                {categories.length === 0 && <p className="why">{BS.notesNone}</p>}
+                {categories.map((c, i) => (
                   <div key={c.name} className="bot-line">
-                    <span className="t">{c.name}<small>{BS.notesCount(c.notes, c.shared)}</small></span>
-                    <span className="lvl" role="group" aria-label={c.name}>
-                      {(Object.keys(N.levels) as Level[]).map((l) => <button key={l} type="button" aria-pressed={(notes.levels[c.name] ?? "never") === l} onClick={() => level(c.name, l)}>{N.levels[l]}</button>)}
+                    <span className="t">{c.name}<small>{BS.notesCount(c.notes, c.shared)}</small>
+                      {c.from && <small id={`${id}-n${i}`}>{BS.notesFrom(N.levels[c.floor], c.from, c.level !== c.floor)}</small>}
+                    </span>
+                    <span className="lvl" role="group" aria-label={c.name} aria-describedby={c.from && `${id}-n${i}`}>
+                      {(Object.keys(N.levels) as Level[]).map((l) => <button key={l} type="button" aria-pressed={c.level === l} disabled={RANK[l] < RANK[c.floor]}
+                        onClick={() => { if (c.level !== l || asking.current) level(c.name, l); }}>{N.levels[l]}</button>)}
                     </span>
                     {error(`note:${c.name}`)}
                   </div>
@@ -427,7 +448,7 @@ function DeleteBox({ api, bot, folder, deletion, unfinished, onDelete, onClose }
     return (
       <div className="bot-ask" role="alertdialog" aria-labelledby={`${id}-t`} aria-describedby={`${id}-d`}>
         <b id={`${id}-t`}>{BS.unfinishedTitle}</b>
-        <p id={`${id}-d`}>{left ? BS.left(left.left, left.why) : BS.unfinished}{left?.why.includes("not_listed") && ` ${BS.codexPart}`}</p>
+        <p id={`${id}-d`}>{left ? BS.left(left.left, left.why) : BS.unfinished}{deletion?.codex && ` ${BS.codexPart}`}</p>
         <div>
           <button type="button" className="act quiet" data-first autoFocus onClick={(e) => onClose(e.detail === 0)}>{BS.close}</button>
           <button type="button" className="act danger" onClick={onDelete}>{BS.retry}</button>
@@ -455,7 +476,7 @@ function DeleteBox({ api, bot, folder, deletion, unfinished, onDelete, onClose }
       <p id={`${id}-d`}>{BS.askText(count, folder)}</p>
       <label htmlFor={`${id}-n`}>{BS.typeName(bot.name)}</label>
       <input id={`${id}-n`} className="field" value={typed} readOnly={busy} autoComplete="off" spellCheck={false} onChange={(e) => setTyped(e.target.value)} />
-      {deletion && "failed" in deletion && <p className="field-err" role="alert">{BS.nothingChanged}</p>}
+      {deletion && "failed" in deletion && <p className="field-err" role="alert">{deletion.checked ? BS.nothingChanged : BS.deleteFailed}</p>}
       <div>
         {!busy && <button type="button" className="act quiet" autoFocus onClick={keep}>{BS.cancel}</button>}
         <button type="button" className="act danger" disabled={busy || !named} onClick={onDelete}>{busy ? BS.deleting : BS.delete(count)}</button>

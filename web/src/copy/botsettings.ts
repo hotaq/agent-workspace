@@ -28,6 +28,8 @@ export const BS = {
   /** I19 */
   notesLater: "Taking a note away applies to new messages only. What a chat already got stays in it.",
   notesNone: "No categories yet. Add a note in Notes first.",
+  /** what a category above gives; `more`: this row gives more than that */
+  notesFrom: (level: string, parent: string, more: boolean) => more ? `${parent} already gives ${level}. To go below that, change ${parent}.` : `${level}, from ${parent}. To lower it, change ${parent}.`,
   notesDefault: "Set in Notes, under Who sees it.",
   notesCount: (n: number, shared: number) => `${n === 1 ? "1 note" : `${n} notes`} · ${shared} shared`,
   memory: "Memory",
@@ -63,13 +65,15 @@ export const BS = {
   delete: (n: number | undefined) => (n === undefined ? "Delete bot and its chats" : n === 0 ? "Delete bot" : `Delete bot and ${chats(n)}`),
   deleting: "Deleting…",
   nothingChanged: "Couldn’t delete the bot. Nothing was changed.",
+  /** the list could not be read after the failure, so what changed is not known */
+  deleteFailed: "Couldn’t delete the bot.",
   unfinishedTitle: "Delete not finished",
   unfinished: "Deleting this bot didn’t finish, so it can’t be used. Try again to finish.",
   left: (n: number, why: string[]) => {
     const said = why.map((w) => reasons[w]).filter(Boolean);
     return `${chats(n)} couldn’t be deleted${said.length > 0 ? `: ${new Intl.ListFormat("en-GB").format(said)}` : ""}. This bot can’t be used until the delete is finished.`;
   },
-  /** I71: said at the first answer, as a later one no longer knows */
+  /** I71: said from the first answer until the delete is finished, as a later answer no longer knows */
   codexPart: "Even after that, part of a chat may stay in Codex.",
   retry: "Try again",
 };

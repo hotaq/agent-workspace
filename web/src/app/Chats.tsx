@@ -787,12 +787,13 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     return Promise.allSettled(marks.map((chat) => api.invoke("bot_seen", { chat })))
       .then(() => api.invoke<BotListing>("bot_list"))
       .then((l) => {
-        if (mine !== botGen.current || !appMounted.current || !Array.isArray(l?.bots)) return;
+        if (mine !== botGen.current || !appMounted.current || !Array.isArray(l?.bots)) return false;
         if (listingRef.current && listingRef.current.unsafe !== l.unsafe) latestReload.current();
         listingRef.current = l;
         setListing(l);
         setListFailed(false);
-      }, () => { if (mine === botGen.current && appMounted.current) setListFailed(true); });
+        return true;
+      }, () => { if (mine === botGen.current && appMounted.current) setListFailed(true); return false; });
   }, [api]);
   const pin = (bot: string, pinned: boolean) => api.invoke<string[]>("bot_pin", { bot, pinned }).then(
     (pins) => {
@@ -825,12 +826,13 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     if (mine.some((p) => p.key === openRef.current)) latest.current(null, undefined, true, DEFAULT_BOT);
   };
   const deleteBot = (bot: string) => {
-    setDeletions((all) => ({ ...all, [bot]: { busy: true } }));
+    setDeletions((all) => ({ ...all, [bot]: { busy: true, codex: all[bot]?.codex } }));
     api.invoke<{ deleted: boolean; chatsLeft: number; why: string[] }>("bot_delete", { bot }).then(
       (r) => {
         dropBotPanes(bot);
         if (!r.deleted) {
-          setDeletions((all) => ({ ...all, [bot]: { left: r.chatsLeft, why: r.why } }));
+          // once said, the Codex line stays until the delete is finished (I71, I77)
+          setDeletions((all) => ({ ...all, [bot]: { left: r.chatsLeft, why: r.why, codex: all[bot]?.codex || r.why.includes("not_listed") } }));
           latestReload.current(); // some of its chats are gone
           void loadBots();
           return;
@@ -851,8 +853,8 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
         latest.current(null, undefined, true, DEFAULT_BOT);
         focusBotRow(DEFAULT_BOT, false);
       },
-      // nothing changed, or it stopped half way: the list says which (the bot's "deleting" mark)
-      () => void loadBots().then(() => setDeletions((all) => ({ ...all, [bot]: { failed: true } }))),
+      // nothing changed, or it stopped half way: the list says which (the bot's "deleting" mark), if it can be read
+      () => void loadBots().then((checked) => setDeletions((all) => ({ ...all, [bot]: { failed: true, checked, codex: all[bot]?.codex } }))),
     );
   };
   /** One folder change. The list moves when Rust has written it; a refusal leaves it as it was, and `BotList` says so */

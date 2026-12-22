@@ -12,7 +12,7 @@ export const MAX_BOTS = 20;
 
 export type Bot = { id: string; name: string; role: string; color: number; instructions?: string; engine?: string; model?: string; effort?: string; folder?: string; mcp?: string[]; deleting?: boolean };
 /** A delete asked in this run: under way; or what `bot_delete` could not delete (DL4); or it failed */
-export type Deletion = { busy: true } | { left: number; why: string[] } | { failed: true };
+export type Deletion = { codex?: boolean } & ({ busy: true } | { left: number; why: string[] } | { failed: true; checked: boolean });
 export type BotInfo = Bot & { latest?: ChatRow & { folder?: string }; chats: number; unread: number };
 export type BotListing = { bots: BotInfo[]; pins: string[]; folders?: Folder[]; unsafe?: string; hidden: number; broken: string[]; partial: boolean };
 

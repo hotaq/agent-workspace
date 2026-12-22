@@ -471,7 +471,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     const mine = ++startSeq.current;
     api.invoke("chat_stop").then(
       () => {
-        if (mine !== startSeq.current || unmounted.current) return;
+        if (mine !== startSeq.current || unmounted.current || closing.current) return;
         starting.current = false;
         reopenUntil.current = Date.now() + REOPEN_MS;
         latest.current.start();
@@ -524,7 +524,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       (e: ErrorPayload) => {
         if (mine !== startSeq.current || unmounted.current) return;
         if (e?.kind === "still_answering" && Date.now() < reopenUntil.current) {
-          window.setTimeout(() => mine === startSeq.current && !unmounted.current && latest.current.start(), REOPEN_STEP_MS);
+          window.setTimeout(() => mine === startSeq.current && !unmounted.current && !closing.current && latest.current.start(), REOPEN_STEP_MS);
           return;
         }
         resendAfterStart.current = null;
@@ -1078,13 +1078,14 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     if (keepListFocus && at?.closest("nav.chats, .chats-of")) return; // .chats-of: the header's Chats panel (S33)
     const elsewhere = at instanceof HTMLInputElement || (at instanceof HTMLTextAreaElement && at !== box.current);
     if (elsewhere && (phase === "start_error" || before === "starting")) return;
-    if (phase === "start_error") startAction.current?.focus();
+    // a new start error in the same box (a Stop that failed) takes the focused button with it: back to Try again
+    if (phase === "start_error" && (before !== "start_error" || at === document.body)) startAction.current?.focus();
     else if (phase === "ready" && before === "starting") box.current?.focus();
     else if (phase === "ready" && before === "working") {
       const at = document.activeElement;
       if (!at || at === document.body) box.current?.focus(); // it was on Stop, which is gone now
     }
-  }, [phase]);
+  }, [phase, startKind]);
 
   // Tell the list whether this chat may be dropped (after every render: steers and held text live in refs, and
   // every change to them also changes what is drawn)

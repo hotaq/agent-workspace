@@ -3228,6 +3228,44 @@ describe("still_answering: Stop", () => {
     expect($("main")!.textContent).not.toContain(T.emptyTitle);
   });
 
+  test("stop fails: focus goes from the Stop that is gone to Try again, and is not taken from another button", async () => {
+    await refused();
+    stopButton()!.focus();
+    await click(stopButton());
+    await tauri.reject("chat_stop", "not_open");
+    expect(document.activeElement).toBe($(".err button"));
+
+    await act(async () => root.unmount());
+    host.remove();
+    await refused();
+    const other = document.body.appendChild(document.createElement("button"));
+    await click(stopButton());
+    other.focus();
+    await tauri.reject("chat_stop", "not_open");
+    expect(document.activeElement).toBe(other);
+    other.remove();
+  });
+
+  test.each(["while Stop is running", "while the open waits to be tried again"])("the page closes %s: the chat is not opened again", async (when) => {
+    await refused();
+    vi.useFakeTimers();
+    try {
+      await click(stopButton());
+      if (when === "while Stop is running") await act(async () => window.dispatchEvent(new Event("pagehide")));
+      await tauri.resolve("chat_stop");
+      if (when !== "while Stop is running") {
+        await tauri.reject("chat_start", "still_answering");
+        await act(async () => window.dispatchEvent(new Event("pagehide")));
+      }
+      const before = tauri.count("chat_start");
+      await act(async () => vi.advanceTimersByTime(250));
+      expect(tauri.count("chat_start")).toBe(before);
+      expect(before).toBe(when === "while Stop is running" ? 1 : 2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("no Stop on other open errors", async () => {
     await refused();
     await click($(".err button"));

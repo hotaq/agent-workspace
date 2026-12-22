@@ -62,7 +62,7 @@ Words: a **bot** is a saved set of settings plus its own memory. **Default** is 
 - [ ] Narrow window (420 px) works as in the D2 shots.
 
 ### Avatars and motion (D2, avatars: direction C)
-- [ ] The avatar is the Thoth ibis-in-the-door mark; in the bot colour, with a frame shape and a role badge set by the role tag, as in `docs/design/S33-bots/avatars.md`. Changing the role changes the avatar at once. 7 presets (General, Code, Research, Writing, Planning, Data, Study); a typed role shows its first letter on the rounded square; General and Default show the plain mark. 8 colours; colour 8 (brand sand) is Default's. Bots are told apart without colour: shape and badge differ by role, and name and tag are always shown.
+- [ ] The avatar is the Thoth ibis-in-the-door mark in the bot colour, with a frame shape and a role badge set by the role tag, as in `docs/design/S33-bots/avatars.md`. Changing the role changes the avatar at once. 7 presets (General, Code, Research, Writing, Planning, Data, Study); a typed role shows its first letter on the rounded square; General and Default show the plain mark. 8 colours; colour 8 (brand sand) is Default's. Bots are told apart without colour: shape and badge differ by role, and name and tag are always shown.
 - [ ] Motion is CSS only: idle blink (7 s, staggered), hover and focus hop (0.45 s), working nod and glow (1.8 s), "needs you" blue door frame (still), unread badge (still). With `prefers-reduced-motion` nothing moves; "working" keeps a still glow. No timers or JS animation.
 
 ### Bot settings page (Lead)

@@ -320,3 +320,116 @@ fn s33_i25_a_deleted_chat_takes_its_mcp_entry_with_it() {
     assert_eq!(chats.bots().unwrap().chat_mcp(&w.mine[2]), ["srv"], "the others keep theirs");
     chats.close();
 }
+
+/// A data folder, a fake Codex and one bot; `program: None` is a Mac with no Codex
+fn one_bot(tag: &str, program: Option<&str>) -> (PathBuf, DirCleanup, Arc<Chats>, String) {
+    let data = new_data_dir(tag);
+    let clean = DirCleanup(data.clone());
+    let chats = start(program.unwrap_or("/nonexistent-codex"), &data, &Arc::new(SpawnLog::default()));
+    let a = Bots::at(&data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    (data, clean, chats, a)
+}
+
+fn kept_for_retry(done: BotDeleted, data: &Path, chat: &str, bot: &str) {
+    assert_eq!((done.deleted, done.chats_left), (false, 1), "{done:?}");
+    assert_eq!(Bots::at(data).assignments().unwrap().get(chat).map(String::as_str), Some(bot), "still the bot's");
+}
+
+#[test]
+fn s33_i63_a_chat_with_no_row_is_deleted_in_codex_before_the_bot_is() {
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let (data, _clean, chats, a) = one_bot("bot-rowless", Some(&fake.program()));
+    let chat = crate::testkit::hub_seed_id(0);
+    chats.index.put(crate::store::Entry::codex_text(&chat).tracked()).unwrap();
+    Bots::at(&data).bind(&chat, &a).unwrap();
+    chats.manage(&chat, chats.epoch(), ChatCommand::Archive).unwrap();
+    chats.index.remove(&chat).unwrap(); // as `forget_stale` does
+    assert!(chats.bot_delete(&a, chats.epoch(), None).unwrap().deleted);
+    assert!(fake.methods().iter().any(|m| m == "thread/delete"));
+    assert!(fake.store().get(&chat).is_none(), "the thread is gone from Codex");
+    chats.close();
+}
+
+#[test]
+fn s33_i63_a_not_listed_chat_stays_after_its_row_is_dropped() {
+    let fake = HubFake::new("ok", (1, 1), &[]);
+    let (data, _clean, chats, a) = one_bot("bot-unlisted", Some(&fake.program()));
+    let chat = crate::testkit::hub_seed_id(1);
+    chats.index.put(crate::store::Entry::codex_text(&chat).tracked()).unwrap();
+    Bots::at(&data).bind(&chat, &a).unwrap();
+    assert!(!chats.bot_delete(&a, chats.epoch(), None).unwrap().deleted);
+    assert!(chats.manage(&chat, chats.epoch(), ChatCommand::Delete { archived: false }).is_err());
+    assert!(chats.index.get(&chat).unwrap().is_none(), "the row the owner's delete drops");
+    kept_for_retry(chats.bot_delete(&a, chats.epoch(), None).unwrap(), &data, &chat, &a);
+    assert!(fake.store().get(&chat).is_some());
+    chats.close();
+}
+
+#[test]
+fn s33_i63_a_chat_with_no_row_and_no_codex_keeps_the_bot_deleting() {
+    let (data, _clean, chats, a) = one_bot("bot-rowless-away", None);
+    let chat = crate::testkit::hub_seed_id(0);
+    Bots::at(&data).bind(&chat, &a).unwrap();
+    kept_for_retry(chats.bot_delete(&a, chats.epoch(), None).unwrap(), &data, &chat, &a);
+    chats.close();
+}
+
+#[test]
+fn s33_i63_an_unsent_claude_chat_from_before_a_restart_needs_no_codex() {
+    let (data, _clean, chats, a) = one_bot("bot-unsent-old", None);
+    let chat = chats.new_claude_chat(chats.epoch(), Some("claude-haiku-5-5")).unwrap().chat;
+    Bots::at(&data).bind(&chat, &a).unwrap();
+    chats.close();
+    let chats = start("/nonexistent-codex", &data, &Arc::new(SpawnLog::default()));
+    assert!(chats.bot_delete(&a, chats.epoch(), None).unwrap().deleted);
+    chats.close();
+}
+
+#[test]
+fn s33_i64_open_unsent_chats_are_deleted_at_once() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let (data, _clean, chats, a) = one_bot("bot-unsent", Some(&fake.program()));
+    let codex = chats.new_chat(chats.epoch()).unwrap().chat;
+    let claude = chats.new_claude_chat(chats.epoch(), Some("claude-haiku-5-5")).unwrap().chat;
+    for chat in [&codex, &claude] {
+        Bots::at(&data).bind(chat, &a).unwrap();
+    }
+    assert_eq!(chats.bot_delete(&a, chats.epoch(), None).unwrap(), BotDeleted { deleted: true, chats_left: 0, why: vec![] });
+    assert!(chats.entry(&codex).is_none() && chats.entry(&claude).is_none());
+    chats.close();
+}
+
+#[test]
+fn s33_i65_a_folder_chat_codex_still_lists_is_not_taken_as_gone() {
+    let fake = HubFake::new("read_refused", (0, 0), &[]);
+    let data = new_data_dir("bot-read-refused");
+    let _clean = DirCleanup(data.clone());
+    std::fs::create_dir_all(data.join("project")).unwrap();
+    let project = data.join("project").canonicalize().unwrap();
+    let chat = crate::testkit::hub_seed_id(0);
+    fake.set_store(&json!({ &chat: { "id": chat, "cwd": project, "createdAt": 1_700_000_000, "updatedAt": 1_700_000_000, "preview": "q", "missing": false, "turns": [] } }));
+    let ws = Workspace::for_tests(&fake.program(), &data);
+    let chats = Arc::new(Chats::with_workspace(&fake.program(), data.join("codex-chats"), Some(ws)).with_bots(Bots::at(&data)));
+    let a = Bots::at(&data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    chats.index.put(crate::store::Entry::codex_folder(&chat, &project)).unwrap();
+    Bots::at(&data).bind(&chat, &a).unwrap();
+    kept_for_retry(chats.bot_delete(&a, chats.epoch(), None).unwrap(), &data, &chat, &a);
+    assert!(chats.index.get(&chat).unwrap().is_some(), "the only way left to find it");
+    chats.close();
+}
+
+#[test]
+fn s33_i66_a_turn_that_will_not_end_still_loses_its_conversation() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let (data, _clean, chats, a) = one_bot("bot-stuck-codex", Some(&fake.program()));
+    let chat = chats.new_chat(chats.epoch()).unwrap().chat;
+    Bots::at(&data).bind(&chat, &a).unwrap();
+    let entry = chats.entry(&chat).unwrap();
+    assert!(entry.conv.lock().unwrap().is_some());
+    let stuck = entry.turn.begin(99, Duration::from_secs(5)).unwrap();
+    kept_for_retry(chats.bot_delete(&a, chats.epoch(), None).unwrap(), &data, &chat, &a);
+    assert!(entry.conv.lock().unwrap().is_none(), "I42: every session closes, also of a chat that stays");
+    drop(stuck);
+    assert!(chats.bot_delete(&a, chats.epoch(), None).unwrap().deleted);
+    chats.close();
+}

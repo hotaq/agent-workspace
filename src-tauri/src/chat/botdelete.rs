@@ -10,6 +10,12 @@ use std::collections::BTreeSet;
 /// How long a stopped turn gets to end, and again after its session is closed under it
 const QUIET: Duration = Duration::from_millis(if cfg!(test) { 1_000 } else { 5_000 });
 
+/// A chat with no row and not open: `true` for an id Thoth made for Claude (version 4; Codex 0.169.0 makes version 7).
+/// Such a chat was never sent to, so Codex has nothing of it and need not be asked.
+fn made_for_claude(id: &str) -> bool {
+    id.as_bytes().get(14) == Some(&b'4')
+}
+
 /// What `bot_delete` did: `deleted`, or the bot stays "deleting" with `chats_left` chats that could not be deleted and the
 /// kinds of why (DL4)
 #[derive(Serialize, Debug, PartialEq)]
@@ -95,9 +101,7 @@ impl Chats {
         if let Some(claude) = &entry.claude {
             claude.close(); // its process group with it, MCP programs too
         }
-        if !stopped && !ended() {
-            return false;
-        }
+        let stopped = stopped || ended();
         if let Some(approvals) = entry.approvals() {
             approvals.close_all(Closed::Released);
             approvals.forget();
@@ -105,11 +109,11 @@ impl Chats {
         if let Some((conv, _)) = entry.conv.lock().unwrap().take() {
             conv.close();
         }
-        true
+        stopped
     }
 
-    /// One chat of a bot being deleted. `Ok`: the app has nothing of it left. A chat the app has no record of is one
-    /// that is gone; a Codex thread that may still exist keeps its row (DL4).
+    /// One chat of a bot being deleted. `Ok`: the app has nothing of it left. A Codex thread that may still exist keeps
+    /// what the app knows of it and fails the delete, with or without a row in the index (DL4).
     fn delete_bot_chat(&self, key: &str, since: u64) -> Result<(), CodexError> {
         if !codex::valid_id(key) {
             return Err(CodexError::BadId);
@@ -126,7 +130,7 @@ impl Chats {
         let thread = row.as_ref().filter(|r| r.engine == EngineId::Codex && !r.later.is_empty()).map_or(first, |r| r.native.clone());
         let claude = match &row {
             Some(row) => row.engine == EngineId::Claude,
-            None => entry.as_ref().is_some_and(|e| e.engine == EngineId::Claude),
+            None => entry.as_ref().map_or_else(|| made_for_claude(key), |e| e.engine == EngineId::Claude),
         };
         let location = match &self.workspace {
             Some(ws) if !claude => ws.record().location(&thread)?,
@@ -135,16 +139,25 @@ impl Chats {
         // Which way it is deleted: `Some(archived)` by `manage`, `None` there is only our own memory of it to drop
         let archived = if claude {
             row.as_ref().map(|r| r.archived) // no row: it never had a message, so no session file
-        } else if row.is_none() && location.is_none() && entry.is_none() {
-            None
         } else {
+            // also with no row: the index is a cache, and a thread it lost is still in Codex
             let hub = self.hub(since)?;
-            let listed = |archived| -> Result<bool, CodexError> { hub.lists(&codex::app_folder(&self.folder)?, &thread, archived, Instant::now() + DEFAULT_TIMEOUT) };
+            let folder = match &location {
+                Some((folder, _)) => folder.clone(),
+                None => codex::app_folder(&self.folder)?,
+            };
+            let listed = |archived| hub.lists(&folder, &thread, archived, Instant::now() + DEFAULT_TIMEOUT);
             let read = || hub.request("thread/read", json!({ "threadId": thread }));
             if let Some((_, archived)) = &location {
                 match read() {
                     Ok(_) => Some(*archived),
-                    Err(CodexError::Rpc { code: -32600, .. }) => None, // Codex has no such thread
+                    // -32600 is Codex's error for any bad request: gone only when neither list of its folder has it
+                    Err(e @ CodexError::Rpc { code: -32600, .. }) => {
+                        if listed(false)? || listed(true)? {
+                            return Err(e);
+                        }
+                        None
+                    }
                     Err(e) => return Err(e),
                 }
             } else if listed(false)? {
@@ -167,7 +180,11 @@ impl Chats {
             drop(held); // `manage` takes it
             return self.manage(key, since, ChatCommand::Delete { archived });
         }
-        let change = entry.as_ref().map(|e| e.turn.change()).transpose()?;
+        // a chat never sent to is claimed, as `change` refuses it; one a send just reached is busy
+        let change = entry
+            .as_ref()
+            .map(|e| if e.turn.saved() { e.turn.change() } else { e.turn.claim_unsaved().map_err(|_| CodexError::Busy) })
+            .transpose()?;
         self.index.remove(&thread)?;
         self.index.remove(key)?;
         if let Some(change) = &change {

@@ -928,6 +928,74 @@ fn a_note_a_cut_index_left_out_is_not_called_deleted() {
 }
 
 #[test]
+fn a_note_file_the_index_skipped_stays_hidden_from_a_bot_and_is_not_called_deleted() {
+    // each leaves ID_A's file on disk but out of the index, with no cap passed
+    let spoil: [(&str, fn(&Data)); 4] = [
+        ("an id on two files", |d| {
+            put(&d.notes().join("copy"), ID_A, &doc("Copy", "", ""));
+        }),
+        ("over 128 KB", |d| {
+            put(&d.notes(), ID_A, &doc("Plan", "", &"x".repeat(NOTE_BYTES as usize)));
+        }),
+        ("cannot be parsed", |d| {
+            put(&d.notes(), ID_A, "no front matter");
+        }),
+        ("cannot be opened", |d| fs::set_permissions(d.notes().join(format!("{ID_A}.md")), fs::Permissions::from_mode(0o000)).unwrap()),
+    ];
+    let sent = std::collections::BTreeSet::from([ID_A.to_string()]);
+    let (mut let_through, mut called_deleted) = (vec![], vec![]);
+    for (why, spoil) in spoil {
+        let d = Data::new();
+        let v = d.vault();
+        put(&d.notes(), ID_A, &doc("Plan", "", "x"));
+        v.reindex().unwrap();
+        let allowed = access(vec![rule("a1", Kind::Note, ID_A)]);
+        assert_eq!(v.first_hidden(&allowed, &BOT, &sent), None, "{why}");
+        spoil(&d);
+        v.reindex().unwrap();
+        assert!(v.owner_list().is_empty() && !v.truncated(), "{why}");
+        // the owner has taken the access away
+        if v.first_hidden(&access(vec![]), &BOT, &sent).is_none() {
+            let_through.push(why);
+        }
+        if v.owner_get(ID_A).map(|_| ()) == Err(VaultError::NotFound) || v.delete(ID_A).map(|_| ()) == Err(VaultError::NotFound) {
+            called_deleted.push(why);
+        }
+        // a bot is told the same as for no such note
+        assert_eq!(v.get(&allowed, &BOT, ID_A).map(|_| ()), Err(VaultError::NotFound), "{why}");
+    }
+    assert!(let_through.is_empty() && called_deleted.is_empty(), "let through: {let_through:?}; called deleted: {called_deleted:?}");
+}
+
+#[test]
+fn a_note_that_was_really_deleted_does_not_block_a_bot() {
+    let d = Data::new();
+    let v = d.vault();
+    let file = put(&d.notes(), ID_A, &doc("Plan", "", "x"));
+    v.reindex().unwrap();
+    fs::remove_file(file).unwrap();
+    v.reindex().unwrap();
+    assert_eq!(v.first_hidden(&access(vec![]), &BOT, &std::collections::BTreeSet::from([ID_A.to_string()])), None);
+    assert_eq!(v.owner_get(ID_A).map(|_| ()), Err(VaultError::NotFound));
+}
+
+#[test]
+fn a_folder_that_cannot_be_opened_hides_the_notes_that_are_missing() {
+    let d = Data::new();
+    let v = d.vault();
+    let folder = d.notes().join("work");
+    put(&folder, ID_A, &doc("Plan", "", "x"));
+    v.reindex().unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+    v.reindex().unwrap();
+    let hidden = v.first_hidden(&access(vec![]), &BOT, &std::collections::BTreeSet::from([ID_A.to_string()]));
+    let said = v.owner_get(ID_A).map(|_| ());
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap(); // so the folder can be removed
+    assert_eq!(hidden, Some(ID_A.into()));
+    assert_ne!(said, Err(VaultError::NotFound));
+}
+
+#[test]
 fn secret_ids_names_the_notes_no_bot_is_given() {
     let d = Data::new();
     let v = d.vault();

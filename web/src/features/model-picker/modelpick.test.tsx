@@ -694,6 +694,15 @@ describe("the engine groups in the menu (S16, #139)", () => {
       expect(note.textContent).toBe(T.model.lock.note("Claude").join("“Roadmap”"));
       expect(note.querySelector("b")!.textContent).toContain("Roadmap");
     });
+    test("a note that isn’t listed: the line says so and offers no permission to give", async () => {
+      await talked({ claude: false, why: "note_unlisted", busy: false });
+      await click(picker());
+      expect(claudeMark()!.getAttribute("aria-disabled")).toBe("true");
+      await click(claudeMark());
+      const said = $(".pick-menu .eng-note")!.textContent!;
+      expect(said).toContain("a note it used isn’t listed, so Thoth can’t check who may see it. Start a new chat to use Claude, or fix the Notes folder first.");
+      expect(said).not.toContain("only Codex");
+    });
     test("while Codex still answers: the mark is open and the line says the move waits for the reply", async () => {
       await withClaude();
       await type("go");

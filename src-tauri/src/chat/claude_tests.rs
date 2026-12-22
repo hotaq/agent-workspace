@@ -2377,10 +2377,10 @@ fn a_chat_sent_a_note_the_cut_index_left_out_cannot_move_and_the_note_is_not_cal
     fx.vault.reindex().unwrap();
     assert!(fx.vault.truncated());
     let options = chats.switch_options(&home);
-    let said = Some("a note that isn’t listed");
-    assert_eq!((options.claude, options.why, options.note.as_deref()), (false, Some("note"), said));
+    // a reason of its own, and no name in quotes: who may see it cannot be checked
+    assert_eq!((options.claude, options.why, options.note.as_deref()), (false, Some("note_unlisted"), None));
     let refused = chats.switch_to_claude(&home, since, HAIKU).unwrap_err();
-    assert_eq!((refused.kind, refused.note.as_deref()), ("engine_not_allowed", said));
+    assert_eq!((refused.kind, refused.why, refused.note.as_deref()), ("engine_not_allowed", Some("note_unlisted"), None));
     assert_eq!(chats.entry(&home).unwrap().engine, EngineId::Codex);
     assert!(log.last().is_none(), "no Claude process was started");
     chats.close();

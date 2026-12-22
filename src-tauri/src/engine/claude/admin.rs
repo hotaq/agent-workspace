@@ -65,6 +65,8 @@ pub struct McpAdmin {
     guard: (Duration, Duration),
     /// when the owner last refused (or answered too fast)
     refused: Mutex<Option<Instant>>,
+    /// S33: the bot store: a name that leaves or enters the list is first taken from every bot
+    bots: crate::bots::Bots,
 }
 
 /// A server of the list as the screen shows it
@@ -202,7 +204,8 @@ fn wipe(bytes: &mut [u8]) {
 
 impl McpAdmin {
     pub fn new(settings: Arc<Settings>, data: PathBuf, confirm: Confirm) -> Self {
-        Self { settings, data, confirm, gate: Mutex::new(()), removed: Mutex::new(BTreeMap::new()), guard: (MIN_READ, COOL_OFF), refused: Mutex::new(None) }
+        let bots = crate::bots::Bots::at(&data);
+        Self { bots, settings, data, confirm, gate: Mutex::new(()), removed: Mutex::new(BTreeMap::new()), guard: (MIN_READ, COOL_OFF), refused: Mutex::new(None) }
     }
 
     /// Other times for the dialog guard (tests, whose confirmation answers at once)
@@ -223,6 +226,12 @@ impl McpAdmin {
         let ok = (self.confirm)(ask) && shown.elapsed() >= self.guard.0;
         *refused = if ok { None } else { Some(Instant::now()) };
         if ok { Ok(()) } else { Err("declined") }
+    }
+
+    /// S33 P2: before `name` leaves or enters the list. When the bot store cannot be changed, the list is not changed either:
+    /// a half done change can only leave a bot with less.
+    fn drop_from_bots(&self, name: &str) -> Result<(), ErrorPayload> {
+        self.bots.drop_mcp(name).map_err(|e| crate::bots::payload(&e))
     }
 
     fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -394,6 +403,12 @@ impl McpAdmin {
             ok: if edit.is_some() { "Save" } else { "Add Server" },
         };
         self.confirmed(&ask).map_err(error)?;
+        // S33 P2: an add or a rename; a server never comes to a bot by a name that was there before
+        if edit.as_deref() != Some(name.as_str()) {
+            for n in edit.iter().chain([&name]) {
+                self.drop_from_bots(n)?;
+            }
+        }
         // the secrets first; the file of the name before it (an edit keeps its name or moves to a new one) is kept to put back
         let before = read_secret_bytes(&self.data, &name);
         let write = match &body {
@@ -456,6 +471,7 @@ impl McpAdmin {
         let _hold = self.hold();
         let entry = self.entries().get(name).cloned().ok_or_else(|| error("other"))?;
         let secrets = read_secret_bytes(&self.data, name);
+        self.drop_from_bots(name)?;
         self.settings
             .mcp_edit(|list| list.remove(name).map(drop).ok_or("there is no such server"))
             .map_err(|_| error("other"))?;
@@ -479,6 +495,7 @@ impl McpAdmin {
         if self.entries().len() >= servers::MAX_SERVERS {
             return Err(error("too_many"));
         }
+        self.drop_from_bots(name)?; // Undo brings the server back, not the bots' switches
         if let Some(bytes) = &removed.secrets {
             write_secret_file(&self.data, name, bytes).map_err(|_| error("other"))?;
         }
@@ -1146,5 +1163,78 @@ mod tests {
             let _ = call(cmd, body); // extra keys of a command's own arguments are ignored by Tauri; they reach nothing
         }
         assert!(app.state::<Arc<McpAdmin>>().list().iter().all(|s| s.name == "notes"));
+    }
+
+    /// The bot store of the folder, with one bot that has `mcp`; `chat_mcp("chat-1")` is what a chat made then may use
+    fn bot_with(t: &T, mcp: &[&str]) -> (crate::bots::Bots, String) {
+        use crate::bots::{Bot, Bots};
+        let bots = Bots::at(t.dir());
+        let id = bots.add(&Bot { name: "Maker".into(), mcp: mcp.iter().map(|n| (*n).into()).collect(), ..Bot::default_bot() }).unwrap().id;
+        bots.bind("chat-1", &id).unwrap();
+        (bots, id)
+    }
+
+    /// (the bot's names, the started chat's names)
+    fn may_use(bots: &crate::bots::Bots, id: &str) -> (Vec<String>, Vec<String>) {
+        (bots.find(id).unwrap().mcp, bots.chat_mcp("chat-1"))
+    }
+
+    #[test]
+    fn s33_p2_a_removed_server_leaves_every_bot_and_does_not_come_back_by_its_name() {
+        let t = T::new();
+        t.admin.save(t.input("notes")).unwrap();
+        t.admin.save(t.input("files")).unwrap();
+        let (bots, id) = bot_with(&t, &["notes", "files"]);
+        t.admin.remove("notes").unwrap();
+        let left = (vec!["files".to_owned()], vec!["files".to_owned()]);
+        assert_eq!(may_use(&bots, &id), left);
+        t.admin.undo("notes").unwrap();
+        assert_eq!(may_use(&bots, &id), left, "Undo brings the server back, not the bot's switch");
+        t.admin.remove("notes").unwrap();
+        t.admin.save(t.input("notes")).unwrap();
+        assert_eq!(may_use(&bots, &id), left, "the same name added again is a new server");
+    }
+
+    #[test]
+    fn s33_p2_a_rename_and_an_add_never_hand_a_bot_a_server_by_a_stale_name() {
+        let t = T::new();
+        t.admin.save(t.input("notes")).unwrap();
+        // "later" is a name the bot has and the list does not (settings.json edited by hand)
+        let (bots, id) = bot_with(&t, &["notes", "later"]);
+        t.admin.save(t.input("later")).unwrap();
+        assert_eq!(bots.find(&id).unwrap().mcp, ["notes"]);
+        // an edit that keeps the name changes no bot
+        t.admin.save(SaveInput { edit: Some("notes".into()), ..t.input("notes") }).unwrap();
+        assert_eq!(bots.find(&id).unwrap().mcp, ["notes"]);
+        t.admin.save(SaveInput { edit: Some("notes".into()), ..t.input("papers") }).unwrap();
+        assert_eq!(may_use(&bots, &id), (vec![], vec![]), "a rename: neither the old name nor the new one");
+    }
+
+    #[test]
+    fn s33_p2_a_change_that_stops_half_way_never_leaves_a_bot_with_more() {
+        let t = T::new();
+        t.admin.save(t.input("notes")).unwrap();
+        let (bots, id) = bot_with(&t, &["notes"]);
+        let had = (vec!["notes".to_owned()], vec!["notes".to_owned()]);
+        let fail = || t.admin.bots.fail_write.store(true, Ordering::SeqCst);
+
+        fail(); // bots.json cannot be written: nothing changes
+        assert_eq!(kind(t.admin.remove("notes")), "bot_unsafe");
+        assert_eq!((t.names(), may_use(&bots, &id)), (vec!["notes".to_owned()], had));
+
+        // settings.json cannot be written after the bots were: the server stays, the bots lost it
+        std::fs::set_permissions(t.dir(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = t.admin.remove("notes");
+        std::fs::set_permissions(t.dir(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(kind(refused), "other");
+        assert_eq!((t.names(), may_use(&bots, &id)), (vec!["notes".to_owned()], (vec![], vec![])));
+
+        // a refused bot file: no add and no remove, but the server can still be switched off
+        std::fs::write(t.dir().join("bots/mcp.json"), "{").unwrap();
+        assert_eq!(kind(t.admin.remove("notes")), "bot_unsafe");
+        assert_eq!(kind(t.admin.save(t.input("files"))), "bot_unsafe");
+        assert_eq!(t.names(), ["notes"]);
+        assert!(!t.secret_file("files").exists(), "no value was written for a refused add");
+        assert_eq!(t.admin.toggle("notes", false).unwrap()[0].status, "off");
     }
 }

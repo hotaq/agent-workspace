@@ -3705,6 +3705,48 @@ fn s33_a_bots_new_codex_chats_are_told_its_instructions_before_the_notes_and_sta
     }
 }
 
+/// S33 B3 (Security L1 on #313): a thread that stands in for a bot chat and cannot be recorded for its bot is never used:
+/// the send or the open fails, no message leaves, and the chat keeps the thread it had. All three places.
+#[test]
+fn s33_b3_a_stand_in_thread_that_cannot_be_recorded_is_never_used() {
+    use crate::bots::{Bot, Bots};
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("resume_missing"));
+    let t = TestApp::build_in(PathBuf::from(format!("/tmp/aw-s33-carry-{}", std::process::id())), |data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_bots(Bots::at(data)))
+    });
+    let bots = Bots::at(&t.data);
+    let make = |name: &str, folder: Option<String>| bots.add(&Bot { name: name.into(), role: "Writer".into(), color: 3, folder, ..Bot::default_bot() }).unwrap().id;
+    let (a, desk) = (make("Scribe", None), make("Desk", Some(t.project().to_string_lossy().into_owned())));
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    let new = |bot: &str| t.call("chat_new", json!({ "bot": bot })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let refuses = |command: &str, body: Value, key: &str| {
+        chats.bots().unwrap().fail_write.store(true, std::sync::atomic::Ordering::Relaxed);
+        let error = t.call(command, body);
+        assert!(error.is_err(), "{command}: {error:?}");
+        assert_eq!(*chats.entry(key).unwrap().thread.lock().unwrap(), key, "{command}");
+    };
+    let text = new(&a);
+    refuses("chat_send", json!({ "chat": text, "text": "say:ok" }), &text);
+    let sent = new(&desk);
+    refuses("chat_send", json!({ "chat": sent, "text": "say:ok" }), &sent);
+    let opened = new(&desk);
+    chats.release(&opened);
+    refuses("chat_open", json!({ "chat": opened }), &opened);
+    assert!(!hub.methods().iter().any(|m| m == "turn/start") && folder.requests("turn/start").is_empty(), "no message left");
+    // I17: no row is left for a thread that was not used; the two chats keep theirs
+    let mut rows: Vec<String> = chats.workspace().unwrap().record().chats().unwrap().into_iter().map(|r| r.0).collect();
+    rows.sort();
+    let mut kept = vec![sent.clone(), opened.clone()];
+    kept.sort();
+    assert_eq!(rows, kept);
+    // the record can be written again: the same chat sends, as the same bot
+    t.call("chat_send", json!({ "chat": text, "text": "say:ok" })).unwrap();
+    let thread = chats.entry(&text).unwrap().thread.lock().unwrap().clone();
+    assert_eq!(bots.who(&thread), crate::bots::Who::Bot(a));
+}
+
 /// S33 F1 and F2: a bot folder the guard refuses is not replaced by another one; the chat has none and says why. The owner's
 /// own choice of folder wins.
 #[test]

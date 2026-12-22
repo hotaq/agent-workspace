@@ -2,7 +2,8 @@
 //! This PR holds the stores and the link between a chat and its bot. Nothing here changes what a chat is told or may do.
 //!
 //! - **Where (G1):** `<app data>/bots/` (0700), made only when a bot is used. `bots.json` (the bots), `assign.json`
-//!   (chat id to bot id), `layout.json` (pins and sidebar folders), `seen.json` (chat id to last-seen time); all 0600,
+//!   (chat id to bot id), `layout.json` (pins and sidebar folders), `seen.json` (chat id to last-seen time),
+//!   `mcp.json` (chat id to the MCP server names its bot had when the chat was made); all 0600,
 //!   each with a `version`. No `bots/` folder means every chat is Default and nothing new is written. `chats.json` gets no key.
 //! - **Identity (B1 to B4):** the bot of a chat is read here, from `assign.json`, by chat id. The one place a caller names a
 //!   bot is [`Bots::check_new`] then [`Bots::bind`] (`chat_new`). A bot id is made by the app (16 hex), never changes.
@@ -355,7 +356,7 @@ struct Held<'a> {
     _file: std::fs::File,
 }
 
-/// The four stores. Reading never makes a folder or a file; only a write does.
+/// The five stores. Reading never makes a folder or a file; only a write does.
 pub struct Bots {
     dir: PathBuf,
     lock: Mutex<()>,
@@ -512,6 +513,39 @@ impl Bots {
         Ok(map.into_iter().filter_map(|(k, v)| v.as_str().map(|v| (k, v.to_owned()))).collect())
     }
 
+    fn read_chat_mcp(&self) -> Result<BTreeMap<String, Vec<String>>, BotsError> {
+        let path = self.dir.join("mcp.json");
+        let Some(doc) = self.read("mcp.json", CHATS_BYTES)? else { return Ok(BTreeMap::new()) };
+        let names = |v: &Value| v.as_array().is_some_and(|a| a.len() <= MAX_MCP && a.iter().all(|n| n.as_str().is_some_and(|n| token(n, MCP_NAME_CHARS).is_ok())));
+        let map = chats_from(&doc, names).ok_or_else(|| Self::unsafe_at(&path))?;
+        Ok(map.into_iter().filter_map(|(k, v)| serde_json::from_value(v).ok().map(|v| (k, v))).collect())
+    }
+
+    /// S33 P1, P3: the MCP server names bot chat `chat` may use of the owner's list, as its bot had them when the chat was
+    /// made. None for a chat with no entry, or while the file is refused.
+    pub(crate) fn chat_mcp(&self, chat: &str) -> Vec<String> {
+        self.read_chat_mcp().ok().and_then(|mut all| all.remove(chat)).unwrap_or_default()
+    }
+
+    /// S33 P2: takes the server name `name` from every bot and every chat. The caller does this before the name leaves the
+    /// owner's list, or enters it, and changes nothing when it fails: a bot never gets a server by its name alone.
+    pub(crate) fn drop_mcp(&self, name: &str) -> Result<(), BotsError> {
+        if !Self::dir_state(&self.dir)? {
+            return Ok(());
+        }
+        let _l = self.hold()?;
+        let (mut bots, mut chats) = (self.read_bots()?, self.read_chat_mcp()?);
+        if bots.iter().any(|b| b.mcp.iter().any(|n| n == name)) {
+            bots.iter_mut().for_each(|b| b.mcp.retain(|n| n != name));
+            self.write("bots.json", &json!({ "version": VERSION, "bots": bots }), BOTS_BYTES)?;
+        }
+        if chats.values().any(|own| own.iter().any(|n| n == name)) {
+            chats.values_mut().for_each(|own| own.retain(|n| n != name));
+            self.write("mcp.json", &json!({ "version": VERSION, "chats": chats }), CHATS_BYTES)?;
+        }
+        Ok(())
+    }
+
     /// The bots the owner made, Default not among them. A refused `bots.json` is an error, never an empty list.
     pub fn list(&self) -> Result<Vec<Bot>, BotsError> {
         self.read_bots()
@@ -521,7 +555,8 @@ impl Bots {
     /// be read; memory is off until fixed"): the owner never loses bot memory silently (I3).
     pub fn check(&self) -> Result<(), BotsError> {
         self.read_bots().map(drop)?;
-        self.read_assign().map(drop)
+        self.read_assign().map(drop)?;
+        self.read_chat_mcp().map(drop)
     }
 
     /// `layout.json`; a missing file is an empty layout. A refused file is an error: the caller shows it and uses an empty layout.
@@ -611,9 +646,19 @@ impl Bots {
             return Err(BotsError::NotFound);
         }
         let _l = self.hold()?;
-        self.find(bot)?;
+        let own = self.find(bot)?.mcp;
         let assign = self.read_assign()?;
-        self.put_assign(assign, chat, bot)
+        self.put_assign(assign, chat, bot)?;
+        if own.is_empty() {
+            return Ok(()); // no entry is no server
+        }
+        // P3: the chat keeps the names its bot has now
+        let mut all = self.read_chat_mcp()?;
+        if all.len() >= MAX_CHATS {
+            return Err(BotsError::TooMany);
+        }
+        all.insert(chat.to_owned(), own);
+        self.write("mcp.json", &json!({ "version": VERSION, "chats": all }), CHATS_BYTES)
     }
 
     /// S33 B3: thread `to` stands in for chat `from` (Codex never saved it), and after a restart the screen knows the chat by

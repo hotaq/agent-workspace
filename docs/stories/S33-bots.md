@@ -12,13 +12,13 @@ Words: a **bot** is a saved set of settings plus its own memory. **Default** is 
 ## Acceptance criteria
 
 ### Identity and storage (Security B1 to B4, G1, G2)
-- [ ] (B1) The bot of a chat is read in Rust from the chat's own record (`bots/assign.json`). No UI field, model tool or model text can say which bot a chat is. Every IPC command that acts for a chat (memory, notes, MCP, instructions) resolves the bot from the chat id, never from an argument.
+- [ ] (B1) The bot of a chat is read in Rust from the chat's own record (`bots/assign.json`). No UI field, model tool or model text can say which bot a chat is. Every IPC command that acts for a chat (memory, notes, MCP, instructions) resolves the bot from the chat id, never from an argument. The one exception is `chat_new`, which may name a bot: Rust checks under the store lock that the id is in `bots.json` (or is `default`) and writes `assign.json` before the chat can send. An unknown id is refused, never turned into Default.
 - [ ] (B2) A bot id is made by the app (random, 16 hex characters like memory ids), never changes, and is never reused after delete. Memory file names, note rules and paths key on the id, never on the name. Two bots with the same name are different bots.
 - [ ] (B3) A chat is tied to one bot when it is created. There is no command that moves a chat to another bot; "change bot" means a new chat. (The one exception is delete, below.)
 - [ ] (B4) Fail closed. A chat with no entry in `assign.json` is Default. An entry whose id is not in the bot store means "no bot": no memory scope, no notes rights, no MCP servers, never Default's. A test for each of: no entry, known id, unknown id.
 - [ ] (G1) Additive only. No `bots/` directory means every chat is Default and the app behaves, byte for byte in the files it writes, as before. `chats.json` gets no new key: `Entry::read` refuses unknown keys, so a new key would break an older app on the same data. The bot link lives in `bots/assign.json`. Default's prompt, memory and notes rules do not change.
-- [ ] (G2) `bots.json`, `assign.json`, `layout.json` and `seen.json` carry `version`. A file with a newer version, an unknown field, a bad owner/mode/size or a bad value is refused as a whole and never overwritten (same strict read as `memory/` and `store/`). An older app that meets a newer file leaves it alone and treats every chat as Default.
-- [ ] Files are written like the other stores: directory 0700, file 0600, temp file + fsync + rename, under a lock. Caps: name 1 to 40 characters, role tag 1 to 24, instructions at most 2,000 characters (2 KiB bytes), at most 20 bots, at most 3 pinned.
+- [ ] (G2) `bots.json`, `assign.json`, `layout.json` and `seen.json` carry `version`. A file with a newer version, an unknown field, a bad owner/mode/size or a bad value is refused as a whole and never overwritten (same strict read as `memory/` and `store/`). A refused `bots.json` or `assign.json` fails closed, like a refused `access.json`: every chat runs with no bot rights (no bot memory scope, no notes, no MCP) and the app shows the error until the file is fixed; it is never read as "all Default". A refused `layout.json` or `seen.json` carries no rights: the sidebar shows the error and uses an empty layout, and the file is never overwritten. A build from before S33 does not know bots, so a bot chat looks like Default there; old code cannot be fixed, and this story says so. All four strict reads are written in PR 1.
+- [ ] Files are written like the other stores: directory 0700, file 0600, temp file + fsync + rename, under a lock. Caps: name 1 to 40 characters, role tag 1 to 24, instructions at most 2,000 characters and at most 6,000 bytes (Thai is 3 bytes a character), both checked in Rust, at most 20 bots, at most 3 pinned.
 - [ ] (U1) Name and role tag are plain text: `clean()`/`plain()` on save (no control, invisible or bidi characters), length checked, and shown only as text, never as HTML. A name that looks like a secret (`looks_secret`) is refused.
 
 ### Memory (Security M1 to M4)
@@ -45,7 +45,7 @@ Words: a **bot** is a saved set of settings plus its own memory. **Default** is 
 
 ### MCP (Security P1 to P3)
 - [ ] (P1) A bot's MCP setting is a list of server names chosen from the owner's existing server list. It holds no command, args or env. A name that is not in the owner's list, or not enabled there, is ignored at use.
-- [ ] (P2) A new bot has no MCP servers. A server the owner adds later does not join any bot on its own. Default is unchanged.
+- [ ] (P2) A new bot has no MCP servers. A server the owner adds later does not join any bot on its own. Default is unchanged. A bot's list holds names, so when the owner deletes a server, its name is removed from every bot's list in the same step; a new server with the same name does not join any bot. Test: delete `x`, add another `x`, no bot has it.
 - [ ] (P3) Approval cards, the fixed tool list and one-use allows are unchanged. A bot's list change reaches new chats only. Codex: no MCP option in v1 (all MCP stay off as today).
 
 ### Chat flow (Lead, D2)
@@ -67,7 +67,7 @@ Words: a **bot** is a saved set of settings plus its own memory. **Default** is 
 
 ### Bot settings page (Lead)
 - [ ] Per bot: name, avatar colour, role tag, instructions (at most 2,000), engine / model / thinking, its own memory (open its notes on the Memory page; All chats stays shared), notes access, work folder, MCP switches, "Pin to the top", delete. Default shows the same page read-only except pin and sidebar folder.
-- [ ] Delete asks first, says how many chats it has, and says its own memory is deleted. After confirm, in one locked step: its chats move to Default (`assign.json`), the bot leaves `bots.json`, its memory file and note rules are deleted. The id is never reused. A bot with a running turn cannot be deleted ("Stop its chats first"). A crash in between leaves the chats on Default and the bot still there, never a chat on a missing bot.
+- [ ] Delete asks first and says three things: how many chats the bot has, that its own memory is deleted, and what the chats gain: "N chats will move to Default and can then read the notes and use the MCP servers Default has, and see All chats memory" (shown only for what Default has that the bot lacks). After confirm, in one locked step: its chats move to Default (`assign.json`), the bot leaves `bots.json`, its memory file and note rules are deleted, and every live session of those chats is closed (they are idle, since a running turn blocks the delete), so the next send starts from the new assignment. A bot with a running turn cannot be deleted ("Stop its chats first"). The id is never reused. A crash in between leaves the chats on Default and the bot still there, never a chat on a missing bot with rights. A memory write to `Scope::Bot(id)` is refused when `id` is not in `bots.json`, checked at write time. Tests: delete while a chat is open, then a save from that chat creates no file; the confirm lists the rights gained. If the owner picks the fail-closed way (question 3), the chats go to "no bot" (B4) instead and the bot is removed first.
 - [ ] Every setting is saved by Rust commands that re-check the caps and the secret check; the UI is not trusted.
 
 ## Out of scope
@@ -95,13 +95,13 @@ Layer order, one risk per PR (FLOW §6E). A PR does not start until the one befo
 
 | # | PR | Main files | Tests | Reviewers | Real-app |
 |---|---|---|---|---|---|
-| 1 | Storage, Default bot, chat link | new `src-tauri/src/bots/` (`mod.rs`, strict store), `chat/commands.rs` (`chat_new` takes `bot`, writes `assign.json`), `chat/payload.rs` (`ChatInfo.bot`), `lib.rs` | B1, B2, B3, B4, G1 (byte-for-byte), G2, caps, U1, lock and crash (temp file) | CI + Tester + Security | Yes, no engine call: own build on an old sample HOME starts, chat list and files are unchanged; on a seeded `bots/` it lists the bots |
+| 1 | Storage, Default bot, chat link | new `src-tauri/src/bots/` (`mod.rs`, strict store for all four files), `chat/commands.rs` (`chat_new` takes `bot`, writes `assign.json`), `chat/payload.rs` (`ChatInfo.bot`), `lib.rs` | B1, B2, B3, B4, G1 (byte-for-byte), G2 (all four strict reads, refused `assign.json` fails closed), `chat_new` bot check, caps, U1, lock and crash (temp file) | CI + Tester + Security | Yes, no engine call: own build on an old sample HOME starts, chat list and files are unchanged; on a seeded `bots/` it lists the bots |
 | 2 | Bot scope for memory | `memory/mod.rs` (`Scope::Bot`, `section()`, `Tools::index()`), `chat/` memory tools, model store, IPC `memory_*` gets a `bot` scope | M1, M2, M3 (also after `refresh_empty`), M4, X1 (tool list) | CI + Tester + Security | No (nothing the owner can reach yet); Rust tests build the exact index text |
 | 3 | Instructions and defaults at chat start | `codex/protocol.rs`, `workspace/config.rs` (`developerInstructions`), `runtime/mod.rs` and `chat/mod.rs` (`claude_told()`), `chat/pick.rs`, `chat/commands.rs` | I1, I2, X1, X2, F1, F2, engine/model/effort default, prompt text byte-for-byte for Default (G1) | CI + Tester + Security | No (held for PR 6); Rust tests check the exact `thread/start` params and the Claude prompt file |
 | 4 | Notes access by bot id | `chat/notes.rs`, `notes/mod.rs`, `vault/access.rs` | N1 (new bot denied, Default rules not copied, unknown id denied), Default unchanged | CI + Tester + Security | No (held for PR 6) |
 | 5 | MCP allow-list | `engine/claude/mod.rs` (`servers_setup`), `engine/claude/servers.rs` (`Plan`), `codex/proc.rs` (unchanged, test only) | P1, P2, P3, MAX_SERVERS stays 8 | CI + Tester + Security | No (held for PR 6) |
-| 6 | Sidebar bot list, pins, unread | `web/src/app/Chats.tsx` (split out `web/src/features/bots/`), `chat.ts`, new IPC `bot_list`, `layout`, `seen`, "Chats ▾" menu | vitest: rows, pins limit text, tabs, unread, keyboard/menu, focus; Rust: layout and seen strict read | CI + Tester + UX/UI | Yes: **engine calls 1 and 2** (below), shots at 1200 and 420 |
-| 7 | Sidebar folders and drag | `web/src/features/bots/` (folders, drag, "Move to folder"), `layout.json` use | vitest: create, rename, delete to Unassigned, drag, keyboard fallback; Rust: layout caps | CI + Tester + UX/UI | Yes, no engine call; real drag in own build |
+| 6 | Sidebar bot list, pins, unread | `web/src/app/Chats.tsx` (split out `web/src/features/bots/`), `chat.ts`, new IPC `bot_list`, `layout`, `seen`, "Chats ▾" menu | vitest: rows, pins limit text, tabs, unread, keyboard/menu, focus; Rust: uses the PR 1 stores | CI + Tester + UX/UI | Yes: **engine calls 1 and 2** (below), shots at 1200 and 420 |
+| 7 | Sidebar folders and drag | `web/src/features/bots/` (folders, drag, "Move to folder"), `layout.json` use | vitest: create, rename, delete to Unassigned, drag, keyboard fallback; Rust: layout caps (strict read is PR 1) | CI + Tester + UX/UI | Yes, no engine call; real drag in own build |
 | 8 | Bot settings page, avatars, motion | `web/src/features/settings/` or `features/bots/` (settings page), Memory page scope for a bot, avatar component + CSS, IPC `bot_save`, `bot_delete` | vitest: form, caps, delete confirm; Rust: delete one step and crash order, secret check, X1 again; reduced-motion CSS test | CI + Tester + UX/UI + Security (it writes instructions, folder, MCP and note rules) | Yes: **engine call 3**, shots at 1200 and 420 incl. reduced motion |
 | 9 | Retro | `docs/stories/S33-bots.md` Numbers, Reviews, Log | none | Lead + CI | No |
 
@@ -119,7 +119,7 @@ Not covered, though FLOW §9 asks text and folder chat per engine: Codex text ch
 Only the owner can say. Each has a proposed answer; the story is built on it if the owner does not object.
 1. **Where does a model-saved memory go in a bot chat?** Proposal: into that bot's own memory (Default chats: as today). The model can never write to All chats from a tainted chat (T2), and never to another bot.
 2. **Old chats and bots.** Proposal: every chat made before S33 stays on Default for good and cannot be moved to a bot. A bot starts with only its new chats.
-3. **Deleting a bot.** Proposal as Lead wrote: its chats move to Default and keep their text; its own memory is deleted (after the confirm). Chats on Default then see All chats memory and Default's note rules, which can be wider than the bot's.
+3. **Deleting a bot.** Lead's wording, which the owner approved with D2: its chats move to Default and keep their text; its own memory is deleted (after the confirm). Chats on Default then see All chats memory, Default's note rules and Default's MCP servers, which can be wider than the bot's, so the confirm says so. Security recommends the fail-closed way instead: the chats go to "no bot" (readable and continuable, but no memory, notes or MCP; a new Default chat is one click). **Question: Default (as written above) or no bot?** The story is built on Default unless the owner says no bot.
 
 ## Tasks
 - [ ] PR 1 to PR 9 above, in order, each after the one before is merged
@@ -128,7 +128,7 @@ Only the owner can say. Each has a proposed answer; the story is built on it if 
 ## Numbers
 | Measure | Value | Source |
 |---|---|---|
-| Instruction text per new chat (2,000 characters, English / Thai) | to fill in PR 3 | tiktoken cl100k / o200k |
+| Instruction text per new chat (2,000 characters, Thai is the worst case) | to fill in PR 3 | tiktoken cl100k / o200k |
 | Worst-case index text, 5 pins in each of 3 scopes | to fill in PR 2 | Rust test + tiktoken |
 | App start time with 20 bots | to fill in PR 1 | CI / own build |
 | Web bundle before / after PR 6 and PR 8 | to fill | CI |
@@ -140,3 +140,4 @@ Only the owner can say. Each has a proposed answer; the story is built on it if 
 
 ## Log
 - 2026-12-22: created (draft) from Lead's call for S33 with layout D2, the Dev probe and Security's threat read. Every Must (B1 to B4, M1 to M3, N1, X1, I1, I2, F1, F2, P1 to P3, G1) and Should (M4, X2, I3, G2, U1) is an acceptance criterion tagged with its id. No app code until Lead merges this story.
+- 2026-12-22: Security round 1 (changes requested, `sec307-s33-story.md`): added D1 (delete confirm names the rights gained, live sessions closed, `Scope::Bot` write refused for a missing id, fail-closed alternative as question 3), S1 (server delete removes its name from bots), S2 (refused `assign.json` means no bot rights, not Default), S3 (`chat_new` is the one B1 exception), S4 (all four strict reads in PR 1), and the 2,000 characters / 6,000 bytes limit.

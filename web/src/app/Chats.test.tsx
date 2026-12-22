@@ -4,12 +4,14 @@
 import { readFileSync } from "node:fs";
 import { act } from "react";
 import { describe, expect, test, vi } from "vitest";
-import { EMPTY_LIST, MAX_PANES, NEW_ROW, scopedApi } from "./Chats.tsx";
+import { EMPTY_LIST, MAX_PANES, scopedApi } from "./Chats.tsx";
+import { NEW_ROW, chatsPanel, moreOf } from "../lib/test/chat-harness.tsx";
 import { archivedChats } from "../features/chats/ManageChat.tsx";
 import { NOT_SAVED, PIECE, type Api, type HistoryTurn } from "../features/chat/chat.ts";
 import { round } from "../lib/test/chat-schedule.ts";
 import { FAILED_NOTE } from "../features/chats/search.ts";
 import { T } from "../copy/strings.ts";
+import { B } from "../copy/bots.ts";
 import { NO_FOLDERS, NO_MATCH, at, click, dom, fakeHub, field, fieldOf, key, many, mountShell, notes, pageOf, pagedShell, pending, row, sameBatch, savedShown, send, setNarrow, shell, statusOf, type, typeIn, useHarness } from "../lib/test/chat-harness.tsx";
 
 useHarness();
@@ -82,7 +84,7 @@ describe("S12 saved chat management", () => {
     const a = screen.rowOf("Old name")!;
     await click(a);
     await screen.hub.resolve("chat_open", "a");
-    await key(a, { key: "F2" });
+    await key(screen.rowOf("Old name")!, { key: "F2" }); // picking a chat closed the panel
     const rename = screen.$<HTMLInputElement>("input.rename")!;
     expect(document.activeElement).toBe(rename);
     await typeIn(rename, "New name");
@@ -95,7 +97,7 @@ describe("S12 saved chat management", () => {
     await screen.hub.resolve("chat_archive", "a");
     expect(screen.rowOf("New name")).toBeNull();
     expect(screen.pane("a")).toBeNull();
-    await click(screen.$(".archived-row"));
+    await click(chatsPanel(screen.host)!.querySelector(".archived-row"));
     expect(screen.rowOf("New name")).not.toBeNull();
     await click(screen.$(".row-more"));
     await click([...screen.host.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent === "Unarchive") ?? null);
@@ -112,7 +114,7 @@ describe("S12 saved chat management", () => {
     const screen = await shell([row("a"), row("b", 1)]);
     await click(screen.rowOf("a"));
     await screen.hub.resolve("chat_open", "a");
-    await click(screen.$('[data-managed-chat="a"] .row-more'));
+    await click(chatsPanel(screen.host)!.querySelector('[data-managed-chat="a"] .row-more'));
     await click([...screen.host.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent === "Archive") ?? null);
     await screen.hub.resolve("chat_archive", "a");
     expect(document.activeElement).toBe(screen.rowOf("b"));
@@ -124,7 +126,7 @@ describe("S12 saved chat management", () => {
     const screen = await shell([row("a"), row("b", 1)]);
     await click(screen.rowOf("a"));
     await screen.hub.resolve("chat_open", "a");
-    await click(screen.$('[data-managed-chat="a"] .row-more'));
+    await click(chatsPanel(screen.host)!.querySelector('[data-managed-chat="a"] .row-more'));
     await click([...screen.host.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent === "Archive") ?? null);
     await click(screen.rowOf("b"));
     await screen.hub.resolve("chat_open", "b");
@@ -343,16 +345,16 @@ describe("the list", () => {
     expect(rowsShown()).toEqual([]);
     expect(newRow()!.getAttribute("aria-current")).toBe("true"); // the new chat is the ✎ New chat row (S9)
     expect(newRow()!.textContent).toBe(T.list.newChat + T.list.newChatKeys);
-    expect($("nav")!.textContent).not.toContain(EMPTY_LIST); // not while the folder chats are still asked for (Tester T3, #80)
+    expect(chatsPanel(host)!.textContent).not.toContain(EMPTY_LIST); // not while the folder chats are still asked for (Tester T3, #80)
     await hub.resolve("chat_folders", undefined, { chats: [], partial: false });
-    expect($("nav")!.textContent).toContain(EMPTY_LIST); // no saved chat yet
+    expect(chatsPanel(host)!.textContent).toContain(EMPTY_LIST); // no saved chat yet
     expect(hub.count("chat_open")).toBe(0);
     expect($("main")!.textContent).toContain(T.emptySaved);
   });
 
   test("rows: first question only (no time, UX/UI B), groups Today / Yesterday / Earlier in Rust's order; plain buttons", async () => {
     const { rowsShown, host } = await shell([row("a", 0, "วันนี้ถาม"), row("b", 1, "เมื่อวานถาม"), row("c", 5, "เก่า")]);
-    expect([...host.querySelectorAll("nav h3")].map((h) => h.textContent)).toEqual([T.list.group.today, T.list.group.yesterday, T.list.group.earlier]);
+    expect([...chatsPanel(host)!.querySelectorAll("h3")].map((h) => h.textContent)).toEqual([T.list.group.today, T.list.group.yesterday, T.list.group.earlier]);
     expect(rowsShown().map((b) => b.textContent)).toEqual(["วันนี้ถาม", "เมื่อวานถาม", "เก่า"]);
     expect(rowsShown().map((b) => [...b.children].map((c) => c.className))).toEqual([["ico eng", "title"], ["ico eng", "title"], ["ico eng", "title"]]); // the engine icon (S15 spec 4); no mark, no end
     expect(rowsShown().every((b) => b.type === "button" && b.tabIndex === 0)).toBe(true);
@@ -360,11 +362,11 @@ describe("the list", () => {
 
   test("the empty list says so under the new chat's row, and not once a chat is saved", async () => {
     const { hub, host, rowOf } = await shell([]);
-    expect(host.querySelector("nav .list-note")!.textContent).toBe(EMPTY_LIST);
+    expect(notes(host)).toEqual([EMPTY_LIST]);
     expect(rowOf(NEW_ROW)).not.toBeNull();
     expect(hub.count("chat_list")).toBe(1);
     const { host: full } = await shell([row("a", 0, "ถาม")]);
-    expect(full.querySelector("nav")!.textContent).not.toContain(EMPTY_LIST);
+    expect(chatsPanel(full)!.textContent).not.toContain(EMPTY_LIST);
   });
 
   test("the list fails: it says so with Try again, which loads it again; unsafe_folder shows its path", async () => {
@@ -382,7 +384,7 @@ describe("the list", () => {
     expect(pane()!.querySelector("[role=alert] h2")!.textContent).toBe(T.error.unsafe_folder.title);
     expect(pane()!.querySelector("[role=alert] code.path")!.textContent).toBe("/Users/x/Library/codex-chats");
     await hub.resolve("chat_folders", undefined, { chats: [], partial: false });
-    expect(host.querySelector("nav")!.textContent).toContain(EMPTY_LIST); // the list still works
+    expect(chatsPanel(host)!.textContent).toContain(EMPTY_LIST); // the list still works
   });
 
   test("more pages: Show older chats asks for the next page and adds its rows", async () => {
@@ -390,16 +392,16 @@ describe("the list", () => {
     const host = await mountShell(hub);
     await hub.resolve("chat_list", undefined, { chats: [row("a")], next: "c2" });
     // S10 T3 (Tester #80): no page while the folder chats are asked for
-    expect(host.querySelector<HTMLButtonElement>("nav button.more")!.disabled).toBe(true);
-    await click(host.querySelector("nav button.more"));
+    expect(moreOf(host)!.disabled).toBe(true);
+    await click(moreOf(host));
     expect(hub.count("chat_list")).toBe(1);
     await hub.resolve("chat_folders", undefined, { chats: [], partial: false });
-    expect(host.querySelector<HTMLButtonElement>("nav button.more")!.disabled).toBe(false);
-    await click(host.querySelector("nav button.more"));
+    expect(moreOf(host)!.disabled).toBe(false);
+    await click(moreOf(host));
     expect(hub.calls.at(-1)).toEqual(["chat_list", { cursor: "c2" }]);
     await hub.resolve("chat_list", undefined, { chats: [row("b", 3)], next: null });
     expect(dom(host).rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual(["a", "b"]);
-    expect(host.querySelector("nav button.more")).toBeNull();
+    expect(moreOf(host)).toBeNull();
   });
 
   test("a new chat gets its row at the top once Codex takes its first turn; switching away from an unsent new chat drops it", async () => {
@@ -523,9 +525,9 @@ describe("background answering and marks", () => {
     expect(rowOf("a")!.querySelector(".end")!.textContent).toBe(T.list.done); // words, not only a mark (answers.md 1): for screen readers (UX/UI B)
     await click(rowOf("a"));
     expect(hub.count("chat_open")).toBe(2); // loaded: no second open
+    expect(document.activeElement).toBe(boxOf("a"));
     expect(marks()).toEqual([]);
     expect(pane("a")!.querySelector(".codex")!.textContent).toContain("answer A");
-    expect(document.activeElement).toBe(boxOf("a"));
   });
 
   test("an error in the background shows ■; Stop is the owner's own act and shows nothing", async () => {
@@ -557,11 +559,12 @@ describe("background answering and marks", () => {
     await send(boxOf("a"), "q");
     const p = hub.pending.find((c) => c.cmd === "chat_send" && c.args.chat === "a")!;
     hub.pending.splice(hub.pending.indexOf(p), 1);
+    const b = rowOf("b")!;
     await act(async () => {
       p.resolve({ turn: p.turn, text: "done", parts: ["done"] });
       await Promise.resolve(); // the handler runs; React has not drawn yet
       await Promise.resolve();
-      rowOf("b")!.click(); // the owner switches before the draw
+      b.click(); // the owner switches before the draw
     });
     await hub.resolve("chat_open", "b");
     expect(marks()).toEqual(["a:●"]);
@@ -833,7 +836,7 @@ describe("keys and the drawer", () => {
       setNarrow(narrowCase);
       const { $, pane } = await shell([row("a")]);
       if (narrowCase) await click($("header .list-toggle"));
-      const row0 = $("nav button.row")!;
+      const row0 = $("nav .bot-row")!;
       row0.focus();
       expect(document.activeElement).toBe(row0);
       if (how === "◫") await click($("nav .list-hide"));
@@ -860,7 +863,7 @@ describe("keys and the drawer", () => {
       setNarrow(narrowCase);
       const { $, pane } = await shell([row("a")]);
       if (narrowCase) await click($("header .list-toggle"));
-      $("nav button.row")!.focus();
+      $("nav .bot-row")!.focus();
       await mouseClick($("nav .list-hide")!);
       expect($("nav")).toBeNull();
       expect(document.activeElement).toBe(pane()!.querySelector("header .list-toggle"));
@@ -884,13 +887,6 @@ describe("keys and the drawer", () => {
     expect(pane()!.querySelector("header .new-chat")).toBeNull();
   });
 
-  test("a mouse press on 🔍 never takes focus (WebKit, #57); the press on ✎ is an ordinary row", async () => {
-    const { $ } = await shell([row("a")]);
-    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
-    $("nav .find")!.dispatchEvent(down);
-    expect(down.defaultPrevented).toBe(true);
-  });
-
   test("⌘\\ while focus is in the box hides the list and leaves focus in the box", async () => {
     const { $, boxOf } = await shell([row("a")]);
     boxOf().focus();
@@ -911,7 +907,7 @@ describe("keys and the drawer", () => {
     expect(hub.count("chat_new")).toBe(2);
     await key(window, { key: "\\", metaKey: true });
     expect($("nav")).toBeNull();
-    expect($("header .chat-name")!.textContent).toBe(T.list.newChat);
+    expect($("section.pane:not([hidden]) header .bot-chats-btn .nm")!.textContent).toBe(T.list.newChat);
     await key(window, { key: "\\", metaKey: true });
     expect($("nav")).not.toBeNull();
   });
@@ -1137,9 +1133,9 @@ describe("S9 search", () => {
     expect(savedShown(host)).toEqual(["Apple pie", "apple crumble"]);
     expect(statusOf(host)).toBe(T.search.found(2));
     expect(hub.count("chat_list")).toBe(3);
-    await click(host.querySelector("nav .search button.clear"));
+    await click(host.querySelector(".bot-search button"));
     expect(savedShown(host)).toHaveLength(120); // all loaded pages stay
-    expect(host.querySelector("nav button.more")).toBeNull(); // nothing left to load
+    expect(moreOf(host)).toBeNull(); // nothing left to load
     await typeIn(await field(host), "chat 11");
     expect(savedShown(host)).toEqual(["Chat 11", ...Array.from({ length: 10 }, (_, i) => `Chat ${110 + i}`).filter((t) => t !== "Chat 113")]); // 113 is the crumble
     expect(hub.count("chat_list")).toBe(3); // once per session: never asked again
@@ -1200,10 +1196,9 @@ describe("S9 search", () => {
     await key(await field(host), { key: "Escape" });
     expect(fieldOf(host)!.value).toBe("");
     expect(host.querySelector("nav [role=alert]")).toBeNull();
-    expect(host.querySelector("nav button.more")).not.toBeNull(); // the list's paging is back
+    expect(moreOf(host)).not.toBeNull(); // the panel's paging is there
     await typeIn(await field(host), "y");
     expect(pending(hub)).toEqual(["p1"]);
-    expect(host.querySelector("nav button.more")).toBeNull(); // hidden while searching
   });
 
   test("a page of a search already cleared fails late: no fail line, and the next search asks again", async () => {
@@ -1219,7 +1214,7 @@ describe("S9 search", () => {
   test("Show older chats then typing at once: one page on its way at a time, no row twice", async () => {
     const all = many(120);
     const { hub, host } = await pagedShell(all);
-    await click(host.querySelector("nav button.more"));
+    await click(moreOf(host));
     await typeIn(await field(host), "chat");
     expect(pending(hub)).toEqual(["p1"]);
     await hub.resolve("chat_list", undefined, pageOf(all, 1));
@@ -1228,16 +1223,11 @@ describe("S9 search", () => {
     expect(new Set(savedShown(host)).size).toBe(120);
   });
 
-  test("the bottom bar: ✎ New chat ⌘N and 🔍; 🔍 turns it into the field, with focus in it", async () => {
-    const { host, newRow } = await shell([row("a")]);
-    expect(fieldOf(host)).toBeNull();
-    expect(newRow()!.title).toBe(T.list.newChatTitle);
-    const find = host.querySelector<HTMLButtonElement>("nav .chats-bottom .find")!;
-    expect([find.getAttribute("aria-label"), find.title]).toEqual([T.search.open, T.search.openTitle]);
-    await click(find);
-    expect(document.activeElement).toBe(fieldOf(host));
-    expect(newRow()).toBeNull(); // the field takes the bar
-    expect(host.querySelector("nav .find")).toBeNull();
+  test("the top row: the search field and + for a new bot; no New chat or 🔍 in the bottom bar", async () => {
+    const { host } = await shell([row("a")]);
+    expect(fieldOf(host)).not.toBeNull();
+    expect(host.querySelector(`nav .bots-top [aria-label="${B.newBot}"]`)).not.toBeNull();
+    expect(host.querySelector("nav .chats-bottom .find, nav .chats-bottom .new-row")).toBeNull();
   });
 
   test("⌘F shows a hidden list and opens the field with focus in it; ⌘F in the field selects its text", async () => {
@@ -1277,28 +1267,25 @@ describe("S9 search", () => {
     await key(fieldOf(host)!, { key: "Escape" });
     expect(hub.count("chat_stop")).toBe(0);
     expect($("nav")).not.toBeNull();
-    expect(fieldOf(host)).toBeNull(); // the bar is back: ✎ New chat and 🔍
-    expect($("nav .chats-bottom .find")).not.toBeNull();
+    expect(fieldOf(host)!.value).toBe("");
     expect(document.activeElement).toBe(boxOf());
     await key(boxOf(), { key: "Escape" }); // out of the field, Esc still stops (S4)
     expect(hub.count("chat_stop")).toBe(1);
   });
 
-  test("× turns the bar back (the text cleared, every row shown), focus on 🔍; a mouse press on it keeps focus", async () => {
-    const { host, newRow } = await shell([row("a"), row("b")]);
+  test("× clears the text: every row shown, focus stays in the field; a mouse press on it keeps focus", async () => {
+    const { host } = await shell([row("a"), row("b")]);
     await typeIn(await field(host), "a");
     expect(savedShown(host)).toEqual(["a"]);
-    const x = host.querySelector<HTMLButtonElement>("nav .search button.clear")!;
-    expect(x.getAttribute("aria-label")).toBe(T.search.close);
+    const x = host.querySelector<HTMLButtonElement>(".bot-search button")!;
+    expect(x.getAttribute("aria-label")).toBe(B.clear);
     const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
     x.dispatchEvent(down);
     expect(down.defaultPrevented).toBe(true); // WebKit would move focus to the page (#57)
     await click(x);
-    expect(fieldOf(host)).toBeNull();
+    expect(fieldOf(host)!.value).toBe("");
+    expect(document.activeElement).toBe(fieldOf(host));
     expect(savedShown(host)).toEqual(["a", "b"]);
-    expect(newRow()).not.toBeNull();
-    expect(document.activeElement).toBe(host.querySelector("nav .find"));
-    expect((await field(host)).value).toBe(""); // opened again: empty
   });
 
   test("Enter opens the first match; ↓ moves focus to it; with no match Enter does nothing", async () => {
@@ -1365,8 +1352,9 @@ describe("S9 search", () => {
   test("a mouse click on ✎ while its new chat is open leaves focus in its box, not on the page", async () => {
     const { newRow, boxOf } = await shell([row("a")]);
     boxOf().focus();
+    const n = newRow()!;
     await act(async () => {
-      newRow()!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      n.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
       (document.activeElement as HTMLElement | null)?.blur(); // WebKit: a press on a button moves focus to the page
     });
     await click(newRow());
@@ -1386,7 +1374,7 @@ describe("S9 search", () => {
 
   test("Show older chats fails while a search is open: the search's fail line (not the list's), Try again asks that page again", async () => {
     const { hub, host } = await pagedShell(many(120));
-    await click(host.querySelector("nav button.more"));
+    await click(moreOf(host));
     await typeIn(await field(host), "chat");
     await hub.reject("chat_list", undefined, "timeout");
     expect(notes(host)).toEqual([FAILED_NOTE + T.error.retry]);
@@ -1440,7 +1428,7 @@ describe("S9 overlay title bar: the window's top row", () => {
     expect($("nav .chats-top")!.lastElementChild!.classList.contains("list-hide")).toBe(true);
     expect(pane()!.querySelector("header")!.getAttribute("data-tauri-drag-region")).toBe("deep");
     // rows, the chat, the box and the bottom bar never move the window
-    expect([...document.querySelectorAll("[data-tauri-drag-region]")].map((e) => `${e.tagName}.${e.className}`).sort()).toEqual(["DIV.chats-top", "HEADER."]);
+    expect([...document.querySelectorAll("[data-tauri-drag-region]")].map((e) => `${e.tagName}.${e.className}`).sort()).toEqual(["DIV.chats-top bots-top", "HEADER."]);
   });
 
   test("which top row sits under the traffic lights: the list's while it is beside the chat, else the chat's header", async () => {
@@ -1476,7 +1464,7 @@ describe("S9: the chat behind the drawer is inert (Engineering Lead)", () => {
     expect($("nav.drawer")!.closest("[inert]")).toBeNull(); // the drawer itself never is
     boxOf().focus();
     expect(document.activeElement).not.toBe(boxOf()); // the box behind it cannot take focus
-    await key($("nav button.row")!, { key: "Escape" });
+    await key($("nav .bot-row")!, { key: "Escape" });
     expect($("nav")).toBeNull();
     expect(inert().every((x) => !x)).toBe(true);
     expect(document.activeElement).toBe(pane()!.querySelector("header .list-toggle"));
@@ -1564,7 +1552,7 @@ describe("saved folder chats (S10)", () => {
     await hub.resolve("chat_new");
     expect(rowsShown().map((b) => b.textContent)).toEqual(["text today", "folder today", "text 3 days"]); // same time: after the row already there
     expect($(".folders-short")).toBeNull();
-    await click($("nav .more"));
+    await click(moreOf(host));
     await hub.resolve("chat_list", undefined, { chats: [row("c", 20, "text 20 days")], next: null });
     expect(rowsShown().map((b) => b.textContent)).toEqual(["text today", "folder today", "text 3 days", "folder old", "text 20 days"]);
     await click(rowOf("folder old"));
@@ -1642,7 +1630,7 @@ describe("saved folder chats (S10)", () => {
     expect(dom(host).rowsShown().map((b) => b.textContent)).toEqual(["notes"]);
     await click(host.querySelector(".folders-short button"));
     await hub.resolve("chat_folders", undefined, { chats: [], partial: true }); // the retry ran out of time with none
-    await click(host.querySelector("nav .more"));
+    await click(moreOf(host));
     await hub.resolve("chat_list", undefined, { chats: [row("b", 40, "text 40 days")], next: null });
     expect(dom(host).rowsShown().map((b) => b.textContent)).toEqual(["notes", "demo old", "text 40 days"]);
     await typeIn(await field(host), "zzz");

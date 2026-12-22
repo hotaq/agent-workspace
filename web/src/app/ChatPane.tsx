@@ -10,7 +10,9 @@ import { Mark } from "../ui/Brand.tsx";
 import { EngineIcon, ErrGlyph } from "../ui/icons.tsx";
 import { ReplyActions } from "../ui/Copy.tsx";
 import { Markdown, plainText } from "../ui/markdown.tsx";
-import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Granted, type LogHow, type LogLine, type MemRow, type Row, type TurnEnd, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, grantedHow, logLine, refusedText, stepView, type Step } from "../features/folder/folder.ts";
+import { BotNote } from "../features/bots/BotsLook.tsx";
+import { B } from "../copy/bots.ts";
+import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Granted, type LogHow, type LogLine, type MemRow, type Row, type TurnEnd, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, grantedHow, logLine, refusedText, refusedWhy, stepView, type Step } from "../features/folder/folder.ts";
 import { Fold } from "../features/folder/Fold.tsx";
 import { Steps } from "../features/folder/Steps.tsx";
 import { AskCard } from "../features/folder/AskCard.tsx";
@@ -193,7 +195,7 @@ type ClaudeStartError = "full" | "failed" | null;
 const CLAUDE_OVER = ["context_lost", "closed", "missing", "not_ours", "bad_model", "unsafe"];
 type ClaudeSetupCommand = "claude_download" | "claude_sign_in";
 
-export function ChatPane({ api, claude: claudePane = false, active = true, opening, draft = "", toolbar, hooks, onMemory, keepListFocus = false, released = false, allowClaude = false, claudeStatus: propClaudeStatus, onClaudeStatus, onRefreshClaude }: { allowClaude?: boolean; claudeStatus?: ClaudeStatus | null; onClaudeStatus?: (s: ClaudeStatus) => void; onRefreshClaude?: (force?: boolean) => void; claude?: boolean; api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks; onMemory?: (folder: string | null) => void; keepListFocus?: boolean; released?: boolean }) {
+export function ChatPane({ api, claude: claudePane = false, active = true, opening, draft = "", toolbar, hooks, onMemory, keepListFocus = false, released = false, allowClaude = false, claudeStatus: propClaudeStatus, onClaudeStatus, onRefreshClaude, head, bot }: { /** S33: a bot chat's title row, in the app name's place */ head?: React.ReactNode; /** S33: the chat's bot, when it is not Default */ bot?: { name: string; folder?: string }; allowClaude?: boolean; claudeStatus?: ClaudeStatus | null; onClaudeStatus?: (s: ClaudeStatus) => void; onRefreshClaude?: (force?: boolean) => void; claude?: boolean; api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks; onMemory?: (folder: string | null) => void; keepListFocus?: boolean; released?: boolean }) {
   const [claudeModel, setClaudeModel] = useState<string | null>(null);
   /** A Claude chat. The list says so (`claudePane`) before `chat_open` names a saved one's model */
   const claude = claudePane || claudeModel !== null;
@@ -274,6 +276,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   /** The folder the chip's menu offers: the chat's, or the last one it had */
   const [knownFolder, setKnownFolder] = useState<string | null>(null);
   const [folderErr, setFolderErr] = useState<string | null>(null);
+  /** S33: the bot's folder was refused when the chat was made, and why: the chat has none */
+  const [skipped, setSkipped] = useState<{ kind?: string; why?: string } | null>(null);
   const [refolding, setRefolding] = useState(false);
   /** Changes when the folder process restarts, a turn ends, or an MCP card closes. */
   const [mcpTick, setMcpTick] = useState(0);
@@ -483,6 +487,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
           rustTurns.current = lastEnded.current = opened.lastTurn; // Rust numbers this chat's sends on from here
         }
         showFolder(typeof opened?.folder === "string" ? opened.folder : null); // S10: a folder chat's folder
+        if (opened?.folderSkipped) setSkipped(opened.folderSkipped);
         const isClaude = opened?.engine === "claude";
         if (isClaude) setClaudeModel((opened.model && claudeModelName(opened.model)) || opened.model || T.engine.claude);
         setPhase("ready");
@@ -944,6 +949,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         (r) => {
           ++accountCheck.current;
           showFolder(r?.folder ?? null);
+          setSkipped(null);
           setPhase("ready");
           if (!model) checkAccount();
         },
@@ -1040,7 +1046,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     if (!activeRef.current) return; // focus moves only in the chat on screen
     // never out of another text field, such as the list's search field while the chat starts (Tester, #61)
     const at = document.activeElement;
-    if (keepListFocus && at?.closest("nav.chats")) return;
+    if (keepListFocus && at?.closest("nav.chats, .chats-of")) return; // .chats-of: the header's Chats panel (S33)
     const elsewhere = at instanceof HTMLInputElement || (at instanceof HTMLTextAreaElement && at !== box.current);
     if (elsewhere && (phase === "start_error" || before === "starting")) return;
     if (phase === "start_error") startAction.current?.focus();
@@ -1080,7 +1086,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   // Opened (made the chat on screen): focus goes to the box
   const wasActive = useRef(active);
   useEffect(() => {
-    const listKeepsFocus = keepListFocus && document.activeElement?.closest("nav.chats");
+    const listKeepsFocus = keepListFocus && document.activeElement?.closest("nav.chats, .chats-of");
     if (active && !wasActive.current && !listKeepsFocus && (phaseRef.current === "ready" || phaseRef.current === "working")) box.current?.focus();
     wasActive.current = active;
   }, [active]);
@@ -1561,6 +1567,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   /** Decline gets focus when a card comes, unless you are typing in the box */
   const focusCard = active && !(typeof document !== "undefined" && document.activeElement === box.current && hasText);
   const folderName = baseName(folder ?? "");
+  const modelName = (id: string) => claudeModelName(id) ?? modelPick.models?.find((m) => m.id === id)?.name ?? id;
   const steerHint = canQueue && working && hasText && !tooLong && !asking; // S7 risk 2: the one key hint the gray theme shows
   const asked = reading === null ? undefined : turns.find((t) => t.id === reading);
 
@@ -1569,7 +1576,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       {/* the window's top row (S9 overlay title bar): pressing it moves the window, a double click zooms it */}
       <header {...DRAG}>
         {toolbar}
-        <h1><Mark />{T.app}</h1>
+        {head ?? <h1><Mark />{T.app}</h1>}
         <p className="status label" role="status" data-phase={asking ? "needs" : phase}>{claude || signIn ? "Claude" : "Codex"} · {signIn ? T.claude.signIn.status : halting ? T.status.stopping : asking ? T.ask.status : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
         {asked && <div className="ask" aria-hidden="true" {...NO_DRAG}><p>{asked.you}</p></div>}
       </header>
@@ -1620,6 +1627,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         )}
       </main>
       <footer>
+        {skipped && bot?.folder && folder === null && <BotNote text={B.folderSkipped(baseName(bot.folder), refusedWhy(skipped, claude ? "claude" : "codex"))} />}
+        {bot && modelPick.inUse && (modelPick.bot?.why === "unavailable" || modelPick.bot?.why === "no_list") && <BotNote text={B.modelDiffers(modelName(modelPick.inUse.model), bot.name, modelName(modelPick.bot.wanted))} />}
         {working && !follow && (
           <div className="jump-wrap">
             <button className="jump" type="button" onClick={jump}>{T.jump}</button>
@@ -1637,7 +1646,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
           </div>
         )}
         {(folderKnown || (phase === "start_error" && opening === undefined)) && (
-          <FolderChip provider={claude ? T.engine.claude : T.engine.codex} folder={folder} known={knownFolder} fixed={opening !== undefined || turns.length > 0 || pending !== null} busy={refolding} error={folderErr} onPick={pickFolder} onMemory={claude ? undefined : onMemory} after={<McpChip list={mcp} />} />
+          <FolderChip provider={claude ? T.engine.claude : T.engine.codex} folder={folder} known={bot?.folder ?? knownFolder} {...(bot?.folder && { note: B.botFolder(bot.name) })} fixed={opening !== undefined || turns.length > 0 || pending !== null} busy={refolding} error={folderErr} onPick={pickFolder} onMemory={claude ? undefined : onMemory} after={<McpChip list={mcp} />} />
         )}
         <div className={canType ? "box" : "box off"}>
           <label className="sr" htmlFor={`box${uid}`}>{claude || signIn ? T.claude.boxLabel : T.boxLabel}</label>

@@ -1,7 +1,7 @@
 // S21 PR 5/7: a Claude folder chat of a build that runs commands, on the real built page: copy A in the empty chat, and the
 // four texts of a command Thoth did not run. `E2E_SHOTS=<folder>` also saves the screens (for review; not part of the check).
 import { expect, test } from "@playwright/test";
-import { emit, fakeTauri, settle } from "./fake-tauri.ts";
+import { emit, fakeTauri, settle, openChats } from "./fake-tauri.ts";
 
 const DIR = "/Users/x/Projects/demo-app";
 const at = Math.floor(Date.now() / 1000);
@@ -22,7 +22,7 @@ for (const width of [1200, 420]) {
     await settle(page, "chat_list", true, { chats: [{ chat: "c", title: "Tidy the README", createdAt: at, updatedAt: at, engine: "claude", folder: DIR }], next: null });
     await settle(page, "chat_folders", true, { chats: [], partial: false });
     await settle(page, "chat_new", true, { chat: "new-1" });
-    if (width === 420) await page.locator("button.list-toggle:visible").click();
+    await openChats(page);
     await page.locator('li[data-managed-chat="c"] button.row').click();
     await settle(page, "chat_open", true, { chat: "c", engine: "claude", model: "claude-haiku-5-5", folder: DIR, loaded: false, turns: [], lastTurn: 0 });
     const shot = (n: string) => (process.env.E2E_SHOTS ? page.screenshot({ path: `${process.env.E2E_SHOTS}/${width}-${n}.png`, animations: "disabled" }) : Promise.resolve(null));

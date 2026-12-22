@@ -75,16 +75,16 @@ const pinIcon = (filled: boolean) => <svg viewBox="0 0 18 18" aria-hidden="true"
 const pinMax = 5;
 const CloseIcon = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
 
-function ReadOnlyPreview({ api, folder }: { api: Api; folder: string | null }) {
+function ReadOnlyPreview({ api, folder, chat }: { api: Api; folder: string | null; chat?: string }) {
   const [preview, setPreview] = useState<Preview | "failed" | null>(null);
   useEffect(() => {
     let active = true;
-    api.invoke<Preview>("memory_preview", { folder }).then(
+    api.invoke<Preview>("memory_preview", { folder, ...(chat !== undefined && { chat }) }).then(
       (value) => { if (active) setPreview(value); },
       () => { if (active) setPreview("failed"); },
     );
     return () => { active = false; };
-  }, [api, folder]);
+  }, [api, folder, chat]);
   if (preview === null) return <p role="status">Loading preview…</p>;
   if (preview === "failed") return <p className="mem-err" role="alert">Couldn’t load the preview. Close and reopen it to try again.</p>;
   const { codexFile: codex, claudeFile: claude } = preview;
@@ -554,8 +554,10 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
   </div>;
 }
 
-export function MemoryPage({ api, folder, toolbar, behind, onClose, titleOf }: {
+export function MemoryPage({ api, folder, chat, toolbar, behind, onClose, titleOf }: {
   api: Api;
+  /** S33: the chat it was opened from: its bot's memory is in the preview */
+  chat?: string;
   /** The title of the chat a memory was saved in (null: it is not in the list) */
   titleOf?: (chat: string) => string | null;
   folder: string | null;
@@ -616,7 +618,7 @@ export function MemoryPage({ api, folder, toolbar, behind, onClose, titleOf }: {
           onWrite={() => setRevision((value) => value + 1)} titleOf={titleOf} />
         <details className="sees" onToggle={(e) => setPreview(e.currentTarget.open)}>
           <summary><Chevron to="right" />What a new chat sees {label}</summary>
-          {preview && <ReadOnlyPreview key={revision} api={api} folder={folder} />}
+          {preview && <ReadOnlyPreview key={revision} api={api} folder={folder} chat={chat} />}
         </details>
       </div>
     </main>

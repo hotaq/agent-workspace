@@ -2,7 +2,8 @@
 // chats.s9seeded-a and -b, so the test runner runs them side by side (S9: the test time); together they are all RUNS.
 import { act } from "react";
 import { describe, expect, test } from "vitest";
-import { NEW_ROW } from "../../app/Chats.tsx";
+import { NEW_ROW } from "./chat-harness.tsx";
+import { searchKey } from "../../features/chats/search.ts";
 import { type ChatRow } from "../../features/chat/chat.ts";
 import { random, round } from "./chat-schedule.ts";
 import { FAILED_NOTE, LOADING_NOTE } from "../../features/chats/search.ts";
@@ -54,7 +55,7 @@ describe(`S9 seeded: random typing and clearing mixed with S8 events (rounds ${f
       for (const [n, step] of order.entries()) {
         // the owner clears the search when the row they want is hidden by it
         if (step.kind === "switch" && dom(plain.host).rowOf(step.to) && !dom(env.host).rowOf(step.to)) {
-          await click(env.host.querySelector("nav .search button.clear")); // × turns the bar back
+          await click(env.host.querySelector(".bot-search button")); // × turns the bar back
           cleared();
         }
         tag();
@@ -74,14 +75,14 @@ describe(`S9 seeded: random typing and clearing mixed with S8 events (rounds ${f
           } else if (pick < 0.45 && open()) {
             await key(open()!, { key: "Escape" }); // clears the text, or turns the empty field back into the bar
             cleared();
-          } else if (pick < 0.5 && open()) {
-            await click(env.host.querySelector("nav .search button.clear"));
+          } else if (pick < 0.5 && env.host.querySelector(".bot-search button")) {
+            await click(env.host.querySelector(".bot-search button")); // ×
             cleared();
           } else if (pick < 0.55) {
             await key(window, { key: "f", metaKey: true });
             expect(document.activeElement, why(n, "⌘F")).toBe(open());
             // both windows share this page's keys: the plain one turns its empty field back (it never searches)
-            const px = plain.host.querySelector("nav .search button.clear");
+            const px = plain.host.querySelector(".bot-search button");
             if (px) await click(px);
           } else if (pick < 0.6 && open()) {
             await key(open()!, { key: "ArrowDown" });
@@ -110,17 +111,18 @@ describe(`S9 seeded: random typing and clearing mixed with S8 events (rounds ${f
         // rows: the matching subset, in order, of the full list (the plain one plus the pages the search loaded)
         const full = [...savedShown(plain.host), ...EXTRA.slice(10, served).map((x) => shownTitleOf(x.title))];
         expect(savedShown(env.host), why(n, ctx)).toEqual(full.filter((t) => hit(t!, q)));
-        // the bottom bar: the field, or the ✎ row as on the plain list (current, working, marks)
-        const fresh = (h: HTMLElement) => h.querySelector("nav .new-row")?.outerHTML ?? null;
-        if (open()) expect(fresh(env.host), why(n, ctx)).toBeNull();
+        // the panel's New chat row: not among search results, else as on the plain list (current, working, marks)
+        const searching = searchKey(q) !== "";
+        const fresh = (h: HTMLElement) => dom(h).newRow()?.outerHTML ?? null;
+        if (searching) expect(fresh(env.host), why(n, ctx)).toBeNull();
         else expect(fresh(env.host), why(n, `the ✎ row ${ctx}`)).toBe(fresh(plain.host));
         expect(q === "" || open() !== null, why(n, `text with the field closed ${ctx}`)).toBe(true);
         for (const s of env.host.querySelectorAll("nav section")) expect(s.querySelectorAll("button.row").length, why(n, "an empty heading")).toBeGreaterThan(0);
         // marks and ■ Working: as on the plain list, on the rows that match
-        const metaOf = (h: HTMLElement) => new Map([...h.querySelectorAll("nav section button.row")].map((b) => [b.querySelector(".title")!.textContent, b.querySelector(".end")?.textContent ?? ""]));
+        const metaOf = (h: HTMLElement) => new Map(dom(h).rowsShown().map((b) => [b.querySelector(".title")!.textContent, b.querySelector(".end")?.textContent ?? ""]));
         const plainMeta = metaOf(plain.host);
         for (const [t, m] of metaOf(env.host)) if (chats.includes(t!)) expect(m, why(n, `meta of ${t} ${ctx}`)).toBe(plainMeta.get(t));
-        expect(dom(env.host).marks(), why(n, `marks ${ctx}`)).toEqual(dom(plain.host).marks().filter((m) => (m.startsWith(`${NEW_ROW}:`) ? !open() : hit(m.slice(0, m.lastIndexOf(":")), q))));
+        expect(dom(env.host).marks(), why(n, `marks ${ctx}`)).toEqual(dom(plain.host).marks().filter((m) => (m.startsWith(`${NEW_ROW}:`) ? !searching : hit(m.slice(0, m.lastIndexOf(":")), q))));
         // the lines and the status
         const all = served === 70;
         const shown = savedShown(env.host).length;

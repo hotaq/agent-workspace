@@ -2,7 +2,7 @@
 // that is asked every time; the content scrolls inside the card, nothing overflows, the buttons stay in view.
 // `E2E_SHOTS=<folder>` also saves the screens (for review; not part of the check).
 import { expect, test, type Locator } from "@playwright/test";
-import { emit, fakeTauri, settle } from "./fake-tauri.ts";
+import { emit, fakeTauri, settle, openChats } from "./fake-tauri.ts";
 
 const DIR = "/Users/x/Projects/demo-app";
 const at = Math.floor(Date.now() / 1000);
@@ -28,7 +28,7 @@ for (const width of [1200, 420]) for (const name of Object.keys(CARDS) as (keyof
     await settle(page, "chat_list", true, { chats: [{ chat: "c", title: "Tidy the README", createdAt: at, updatedAt: at, engine: "claude" }], next: null });
     await settle(page, "chat_folders", true, { chats: [], partial: false });
     await settle(page, "chat_new", true, { chat: "new-1" });
-    if (width === 420) await page.locator("button.list-toggle:visible").click();
+    await openChats(page);
     await page.locator('li[data-managed-chat="c"] button.row').click();
     await settle(page, "chat_open", true, { chat: "c", engine: "claude", model: "claude-haiku-5-5", folder: DIR, loaded: false, turns: [], lastTurn: 0 });
     const pane = page.locator("section.pane:not([hidden])");
@@ -103,7 +103,7 @@ for (const width of [1200, 420]) {
     await expect(pane.locator(".folder-err")).toHaveCount(0); // the refusal goes when the pick works
     await shot("notice");
     // the saved Claude folder chat: Delete says the files stay
-    if (width === 420) await page.locator("button.list-toggle:visible").click();
+    await openChats(page);
     const item = page.locator('li[data-managed-chat="c"]');
     await item.locator("button.row").hover();
     await item.locator("button.row-more").click();

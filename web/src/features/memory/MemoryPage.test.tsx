@@ -83,9 +83,10 @@ test("a reply that ends behind Memory is unread until the chat is displayed agai
   await send(boxOf("a"), "Sample question");
   await click($(".memory-entry"));
   await hub.resolve("chat_send", "a", "Sample answer");
-  expect(marks()).toEqual(["a:●"]);
+  expect($(".bot-row")!.getAttribute("data-unread")).toBe("true"); // the Default row: the chats are covered by Memory
   await click($(".memory-close"));
   expect(marks()).toEqual([]);
+  expect($(".bot-row")!.hasAttribute("data-unread")).toBe(false);
 });
 
 test("the preview shows each owner file's state and never the text of a Claude file it doesn't send", async () => {

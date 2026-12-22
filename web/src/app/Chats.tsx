@@ -1,10 +1,16 @@
-// S8: the window. A list of saved chats (layout A) and one ChatPane per chat the screen keeps (at most 5).
+// S8: the window. A list of bots (S33; their chats in the header's Chats panel) and one ChatPane per chat the screen
+// keeps (at most 5).
 // Each pane is today's S4/S7 chat, unchanged, given an Api scoped to its chat: so every rule of S4/S7 runs in
 // one chat only, and a piece for another chat never reaches it. The list learns from the panes through hooks;
 // no hook reads which chat is open (only drawing and focus do), see "Screen state" in docs/stories/S8-saved-chats.md.
 import { SETTINGS_DEFAULT, type Settings } from "./settings.ts";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import type { BotColour } from "../features/bots/BotAvatar.tsx";
+import { BotCreate, CLAUDE_DEFAULT } from "../features/bots/BotCreate.tsx";
+import { BotHead, BotList, BotsTop, ChatOwner, type BotTab } from "../features/bots/BotsLook.tsx";
+import { type Bot, type BotListing, DEFAULT_BOT, botChats, botOf, botRows, refusedFile, shownBots } from "../features/bots/listing.ts";
+import { B } from "../copy/bots.ts";
 import { ChatPane, type Phase } from "./ChatPane.tsx";
 import { ManagedChatRow, archivedChats, type EditChat } from "../features/chats/ManageChat.tsx";
 import { Chevron, Glyph } from "../ui/icons.tsx";
@@ -14,7 +20,7 @@ import { DRAG } from "./titlebar.ts";
 import { focusWithDeferredRing } from "../ui/focus.ts";
 import { type FolderList, type FolderRow, placeFolderChats } from "../features/folder/folder.ts";
 import { type Api, type ChatRow, type ErrorPayload, chatGroup, titleOf } from "../features/chat/chat.ts";
-import type { ClaudeStatus } from "../features/model-picker/providers.ts";
+import { CLAUDE_MODELS, type ClaudeStatus } from "../features/model-picker/providers.ts";
 import { type GroupKey, T } from "../copy/strings.ts";
 import { S } from "../copy/settings.ts";
 import { FAILED_NOTE, LOADING_NOTE, type Paging, fieldKey, noMatchNote, searchKey, searchView, wantsPage } from "../features/chats/search.ts";
@@ -26,12 +32,9 @@ const SettingsPage = lazy(() => import("../features/settings/SettingsPage.tsx").
 
 /** The screen keeps the turns of at most this many chats (S8 "Screen cap") */
 export const MAX_PANES = 5;
-/** The bottom bar's new-chat row (S9 direction 1): also the new chat Codex has not saved yet (one at a time) */
-export const NEW_ROW = T.list.newChat;
 export const EMPTY_LIST = T.list.empty;
 const NARROW = "(max-width: 560px)";
-/** The list button (a panel with its side bar); design/S8-saved-chats/notes.md. No + since S9 (owner, round 4): ✎ New chat in the
- *  list's bottom bar, and ⌘N */
+/** The list button (a panel with its side bar); design/S8-saved-chats/notes.md. New chat: the Chats panel, and ⌘N */
 const PANEL_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2" y="3" width="14" height="12" rx="2" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M7 3v12" stroke="currentColor" strokeWidth="1.6" /></svg>;
 /** On ◫ and +: a mouse press never takes focus (WebKit moves it to the page on mousedown, before the click), so
  *  focus stays where it was, such as in the box while typing (Tester, #57); the keyboard still reaches them */
@@ -51,10 +54,6 @@ function RowEnd({ state }: { state: "working" | "stopping" | "done" | "error" | 
     </span>
   );
 }
-const CLEAR_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
-const SEARCH_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="8" cy="8" r="4.8" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M11.6 11.6L15 15" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
-const PEN_ICON = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3.5 14.5l.8-3.2 7.9-7.9 2.4 2.4-7.9 7.9-3.2.8z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /></svg>;
-
 type Pane = {
   /** Stable for the pane's life: the chat id, or `new-N` for a chat that is not made yet */
   key: string;
@@ -79,6 +78,8 @@ type Pane = {
   waiting?: boolean;
   /** A replacement opened by a list action must leave focus in the list. */
   keepListFocus?: boolean;
+  /** S33: its bot; none: Default */
+  bot?: string;
   /** When it was last opened, for the cap */
   used: number;
 };
@@ -88,9 +89,20 @@ type Ending = { kind: "done" | "error"; seq: number };
  * The Api one pane sees. `chat_start` makes the chat (`chat_new`) or opens it (`chat_open`); every other command
  * gets `chat`; pieces of other chats are dropped. `chat_close` is the window's, not a pane's (see App).
  */
-export function scopedApi(api: Api, pane: { chat: string | null; folder?: string | null }, made: (chat: string, old?: string | null, claude?: boolean) => void): Api {
+export function scopedApi(api: Api, pane: { chat: string | null; folder?: string | null; bot?: Pick<Bot, "id"> & Partial<Bot> }, made: (chat: string, old?: string | null, claude?: boolean) => void): Api {
   /** S10 `pane.folder`: unset: the last folder (Rust picks it, if it still passes); null: text only; else that folder */
   const newArgs = () => (pane.folder === undefined ? { last: true } : pane.folder === null ? undefined : { folder: pane.folder });
+  /** S33: a bot's chat takes the bot's engine, model and folder (Rust); never the last folder */
+  const botArgs = () => ({ bot: pane.bot!.id, ...(pane.folder === null ? { noFolder: true } : pane.folder !== undefined ? { folder: pane.folder } : {}) });
+  /** M1: a bot's chat is made only once the bot is known (the list may not have answered; a refused file names no bot),
+   *  so its engine is never guessed and it is never made as Default's */
+  const knownBot = async () => {
+    const l = await api.invoke<BotListing>("bot_list").catch(() => null);
+    if (l?.unsafe) throw { kind: "bot_unsafe" };
+    const found = l?.bots.find((b) => b.id === pane.bot!.id);
+    if (!found) throw { kind: "bots_unavailable" };
+    pane.bot = found;
+  };
   /** Superseded initial `chat_new` resolves through `chat_release` instead of overwriting a concurrent provider switch. */
   let startGen = 0;
   return {
@@ -100,14 +112,22 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
         const retry = args?.retrySignIn === true ? { retrySignIn: true } : undefined;
         if (pane.chat !== null) return api.invoke<T>("chat_open", { chat: pane.chat, ...retry });
         const mine = ++startGen;
-        return api.invoke<{ chat: string; folder?: string }>("chat_new", retry ? { ...newArgs(), ...retry } : newArgs()).then((r) => {
+        const make = () => {
+          const fresh = pane.bot ? botArgs() : newArgs();
+          return api.invoke<{ chat: string; folder?: string; folderSkipped?: unknown }>("chat_new", retry ? { ...fresh, ...retry } : fresh);
+        };
+        const unknown = pane.bot !== undefined && pane.bot.name === undefined;
+        return (unknown ? knownBot().then(make) : make()).then((r) => {
           if (mine !== startGen) {
             api.invoke("chat_release", { chat: r.chat }).catch(() => {});
             return undefined as T;
           }
           pane.chat = r.chat;
-          made(r.chat);
-          return { chat: r.chat, loaded: false, turns: [], lastTurn: 0, folder: r.folder } as T;
+          const claude = pane.bot?.engine === "claude";
+          if (claude) made(r.chat, null, true);
+          else made(r.chat);
+          const model = claude && (CLAUDE_MODELS.some(([id]) => id === pane.bot?.model) ? pane.bot!.model : CLAUDE_DEFAULT);
+          return { chat: r.chat, loaded: false, turns: [], lastTurn: 0, folder: r.folder, ...(claude && { engine: "claude", model }), ...(r.folderSkipped !== undefined && { folderSkipped: r.folderSkipped }) } as T;
         });
       }
       if (cmd.startsWith("claude_")) return api.invoke<T>(cmd, args);
@@ -118,7 +138,9 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
         ++startGen;
         const folder = typeof args?.folder === "string" ? args.folder : null;
         const swap = (args?.swap === true || folder !== null) && pane.chat !== null ? { replace: pane.chat } : undefined;
-        return api.invoke<{ chat: string; folder?: string }>("chat_new", { engine: "claude", model: args?.model, ...(folder !== null ? { folder } : {}), ...swap }).then((r) => {
+        // a replaced chat hands its bot on (Rust reads it)
+        const bot = swap || !pane.bot ? {} : { bot: pane.bot.id, ...(pane.folder === null && folder === null ? { noFolder: true } : {}) };
+        return api.invoke<{ chat: string; folder?: string }>("chat_new", { engine: "claude", model: args?.model, ...(folder !== null ? { folder } : {}), ...bot, ...swap }).then((r) => {
           const old = pane.chat;
           pane.chat = r.chat;
           pane.folder = folder;
@@ -154,7 +176,8 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
             return { folder: r.folder ?? null } as T;
           });
         }
-        return api.invoke<{ chat: string; folder?: string }>("chat_new", want === null ? undefined : { folder: want }).then((r) => {
+        const bot = pane.bot && { bot: pane.bot.id, engine: "codex", ...(want === null ? { noFolder: true } : {}) };
+        return api.invoke<{ chat: string; folder?: string }>("chat_new", want === null && !bot ? undefined : { ...(want !== null && { folder: want }), ...bot }).then((r) => {
           const old = pane.chat;
           pane.chat = r.chat;
           pane.folder = want;
@@ -184,11 +207,11 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
 /** One pane: its scoped Api lives as long as it does */
 /** `behind`: the drawer is open over this pane: it is inert (no focus, no clicks, hidden from screen readers) until the
  *  drawer closes (Engineering Lead, S9) */
-function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, onMemory, allowClaude, claudeStatus, onClaudeStatus, onRefreshClaude }: { allowClaude: boolean; claudeStatus: ClaudeStatus | null; onClaudeStatus: (s: ClaudeStatus) => void; onRefreshClaude: (force?: boolean) => void; api: Api; pane: Pane; active: boolean; behind: boolean; released: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null, claude?: boolean) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string | null) => void }) {
-  const [scoped] = useState(() => scopedApi(api, { chat: pane.chat, folder: pane.folder }, (chat, old, claude) => made(pane.key, chat, old ?? null, claude)));
+function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, onMemory, allowClaude, claudeStatus, onClaudeStatus, onRefreshClaude, head, botInfo }: { head?: React.ReactNode; botInfo?: Bot; allowClaude: boolean; claudeStatus: ClaudeStatus | null; onClaudeStatus: (s: ClaudeStatus) => void; onRefreshClaude: (force?: boolean) => void; api: Api; pane: Pane; active: boolean; behind: boolean; released: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null, claude?: boolean) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string | null, chat?: string) => void }) {
+  const [scoped] = useState(() => scopedApi(api, { chat: pane.chat, folder: pane.folder, bot: botInfo ?? (pane.bot ? { id: pane.bot } : undefined) }, (chat, old, claude) => made(pane.key, chat, old ?? null, claude)));
   return (
     <section className="pane" hidden={!active} inert={behind || undefined} data-chat={pane.chat ?? undefined}>
-      <ChatPane api={scoped} claude={pane.claude} allowClaude={allowClaude} claudeStatus={claudeStatus} onClaudeStatus={onClaudeStatus} onRefreshClaude={onRefreshClaude} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} onMemory={onMemory} keepListFocus={pane.keepListFocus} released={released} />
+      <ChatPane api={scoped} claude={pane.claude} allowClaude={allowClaude} claudeStatus={claudeStatus} onClaudeStatus={onClaudeStatus} onRefreshClaude={onRefreshClaude} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} head={head} bot={botInfo} onMemory={(folder) => onMemory(folder, pane.chat ?? undefined)} keepListFocus={pane.keepListFocus} released={released} />
     </section>
   );
 }
@@ -232,9 +255,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const archiveEdits = useRef(new Map<string, ChatRow | null>());
   const hiddenActive = useRef(new Set<string>());
   const renamed = useRef(new Map<string, string>());
-  const neighbor = useRef<{ chat?: string; archived: boolean; showRing: boolean } | null>(null);
-  const archivesButton = useRef<HTMLButtonElement>(null);
-  const archiveBack = useRef<HTMLButtonElement>(null);
+  const neighbor = useRef<{ chat?: string; archived: boolean; showRing: boolean; inPanel: boolean } | null>(null);
   const archiveViewRef = useRef(false);
   archiveViewRef.current = archiveView;
   const [next, setNext] = useState<string | null>(null);
@@ -251,6 +272,29 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const [halting, setHalting] = useState<Record<string, boolean>>({});
   const [endings, setEndings] = useState<Record<string, Ending>>({});
   const [seen, setSeen] = useState<Record<string, number>>({});
+  /** S33: what `bot_list` said; null until it did (Default alone is shown then) */
+  const [listing, setListing] = useState<BotListing | null>(null);
+  const [listFailed, setListFailed] = useState(false);
+  const listingRef = useRef(listing);
+  listingRef.current = listing;
+  const [tab, setTab] = useState<BotTab>("all");
+  /** The chats `bot_chats` answered, by bot */
+  const [asked, setAsked] = useState<Record<string, { rows: ChatRow[]; next: string | null; total: number; busy?: boolean }>>({});
+  /** The header's Chats panel: held here, so it stays open when the chat under it is deleted */
+  const panel = useState(false);
+  const setPanel = panel[1];
+  /** The New bot page */
+  const [creating, setCreating] = useState(false);
+  const createReturn = useRef<boolean | null>(null);
+  const phasesRef = useRef<Record<string, Phase>>({});
+  const onScreenRef = useRef<string | null>(null);
+  const botGen = useRef(0);
+  /** Bots the owner made (Default is not one) */
+  const ownBots = (l: BotListing | null) => (l?.bots ?? []).filter((b) => b.id !== DEFAULT_BOT && !b.deleting);
+  const hasBots = ownBots(listing).length > 0;
+  /** A refused file that is not bots.json: no one knows whose a chat is, so every chat is under one row */
+  const allChats = listing?.unsafe !== undefined && listing.unsafe !== "bots.json";
+  const botFor = (r: { bot?: string }) => (allChats ? DEFAULT_BOT : botOf(r));
   const narrowQuery = typeof window.matchMedia === "function" ? window.matchMedia(NARROW) : null;
   const [narrow, setNarrow] = useState(() => narrowQuery?.matches ?? false);
   const [listShown, setListShown] = useState(() => !(narrowQuery?.matches ?? false) && settings.sidebarOpen);
@@ -273,7 +317,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const sentText = useRef(new Map<string, string>());
   const listRef = useRef<HTMLElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
-  const [memory, setMemory] = useState<{ folder: string | null } | null>(null);
+  const [memory, setMemory] = useState<{ folder: string | null; chat?: string } | null>(null);
   const memoryApi = useMemo(() => orderedMemoryApi(api), [api]);
   const memoryButton = useRef<HTMLButtonElement>(null);
   const memoryReturn = useRef<boolean | null>(null);
@@ -287,10 +331,25 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const settingsReturn = useRef<boolean | null>(null);
-  const page = memory !== null || notesOpen || settingsOpen;
+  const page = memory !== null || notesOpen || settingsOpen || creating;
+  const openCreate = () => {
+    setMemory(null);
+    setNotesOpen(false);
+    setSettingsOpen(false);
+    setPanel(false);
+    setCreating(true);
+    closeSearch();
+    if (narrow) setListShown(false);
+  };
+  const closeCreate = (showRing: boolean) => {
+    createReturn.current = showRing;
+    setListShown(true);
+    setCreating(false);
+  };
   const openSettings = () => {
     setMemory(null);
     setNotesOpen(false);
+    setCreating(false);
     setSettingsOpen(true);
     closeSearch();
     if (narrow) setListShown(false);
@@ -304,6 +363,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const openNotes = () => {
     setMemory(null);
     setSettingsOpen(false);
+    setCreating(false);
     setNotesOpen(true);
     closeSearch();
     if (narrow) setListShown(false);
@@ -314,10 +374,11 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     setListShown(true);
     setNotesOpen(false);
   };
-  const openMemory = (folder: string | null) => {
+  const openMemory = (folder: string | null, chat?: string) => {
     setNotesOpen(false);
     setSettingsOpen(false);
-    setMemory({ folder });
+    setCreating(false);
+    setMemory({ folder, chat });
     closeSearch();
     if (narrow) setListShown(false);
   };
@@ -352,11 +413,6 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   /** Loading the rest of the list for a search failed (cleared by Try again, or by clearing the field) */
   const [searchFailed, setSearchFailed] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
-  /** The bottom bar shows the search field (🔍 or ⌘F) instead of ✎ New chat and 🔍; Esc on it empty, or ×, turns it back */
-  const [searchOpen, setSearchOpen] = useState(false);
-  const findRef = useRef<HTMLButtonElement>(null);
-  /** × closed the field: focus goes to 🔍 once it is drawn again */
-  const wantFind = useRef(false);
   /** ⌘F asked for the field: it is focused once the list is drawn */
   const wantField = useRef(false);
   const [, setFindTick] = useState(0);
@@ -373,6 +429,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const foldersLeft = useRef<ChatRow[]>([]);
   const listComplete = useRef(false);
   const foldersAsked = useRef<"no" | "asked" | "done">("no");
+  const foldersGen = useRef(0);
   const [foldersShort, setFoldersShort] = useState(false);
   /** The folder chats were asked for and have not come yet: a search does not say "No chats match" before (Tester, #76) */
   const [foldersPending, setFoldersPending] = useState(false);
@@ -389,8 +446,10 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     if (foldersAsked.current !== "no") return;
     foldersAsked.current = "asked";
     setFoldersPending(true);
+    const gen = foldersGen.current;
     api.invoke<FolderList>("chat_folders").then(
       (list) => {
+        if (gen !== foldersGen.current) return;
         foldersAsked.current = list?.partial === true ? "no" : "done"; // partial: Try again asks for all of them again
         // merged with what an earlier, partial answer found: a retry that finds less forgets none (Tester T3); rows
         // already in the list are skipped
@@ -404,6 +463,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
         placeFolders();
       },
       (e: ErrorPayload) => {
+        if (gen !== foldersGen.current) return;
         foldersAsked.current = "no";
         setFoldersPending(false);
         if (e?.kind !== "unsafe") setFoldersShort(true); // `unsafe`: no folder chats on this system
@@ -415,6 +475,25 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     setFoldersShort(false);
     loadFolders();
   };
+
+  /** I36: a bot file was refused, or fixed: which chats Rust lists changed, so every list is read again and no old row
+   *  stays (a hidden chat would still show; a chat read with no bot would stay Default's) */
+  const reloadLists = () => {
+    setRows([]);
+    setAsked({});
+    setArchives([]);
+    archiveEdits.current.clear();
+    archiveRequest.current++;
+    archiveStarted.current = false;
+    setArchiveState("loading");
+    foldersGen.current++;
+    foldersAsked.current = "no";
+    foldersLeft.current = [];
+    setNext(null);
+    loadList();
+  };
+  const latestReload = useRef(reloadLists);
+  latestReload.current = reloadLists;
 
   /** A pane's id for marks and rows: its chat once known */
   const idOf = (p: Pane) => p.chat ?? p.key;
@@ -479,16 +558,24 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
    *  opening, or it could not open) its error's action (Try again), else the list button (Tester, #60) */
   const focusPane = () => {
     const pane = shellRef.current?.querySelector<HTMLElement>("section.pane:not([hidden])");
-    const ways = [pane?.querySelector("textarea"), pane?.querySelector(".err button.act"), pane?.querySelector("header .list-toggle")];
+    const ways = [pane?.querySelector("textarea"), pane?.querySelector(".err button.act"), pane?.querySelector("header .list-toggle"), pane?.querySelector(".bot-chats-btn")];
     ways.find((el): el is HTMLTextAreaElement | HTMLButtonElement => !!el && !(el as HTMLButtonElement).disabled)?.focus();
   };
-  /** Opens `chat` (a row) or a new chat (`null`) */
-  const show = (chat: string | null, title?: string, keepDrawer = false) => {
-    if (!keepDrawer) { setMemory(null); setNotesOpen(false); setSettingsOpen(false); }
+  /** The row of a chat the screen knows: listed, archived, a bot's page of chats, or a bot's newest */
+  const knownRow = (chat: string): ChatRow | undefined =>
+    rows.find((r) => r.chat === chat) ?? archives.find((r) => r.chat === chat)
+    ?? Object.values(asked).flatMap((a) => a.rows).find((r) => r.chat === chat)
+    ?? listing?.bots.find((b) => b.latest?.chat === chat)?.latest;
+  /** Opens `chat` (a row) or a new chat (`null`) of `botId`, else of the open chat's bot */
+  const show = (chat: string | null, title?: string, keepDrawer = false, botId?: string) => {
+    if (!keepDrawer) { setMemory(null); setNotesOpen(false); setSettingsOpen(false); setCreating(false); setPanel(false); }
     let list = panesRef.current;
-    // one new chat Codex has not saved at a time (S9, Engineering Lead): ✎ or ⌘N goes back to it, as its row does
-    const unsaved = list.find((p) => !p.saved && p.opening === undefined);
-    const resetClaude = chat === null && unsaved && !unsaved.sent && (unsaved.claude || unsaved.claudeSetup);
+    const current = list.find((p) => p.key === open);
+    const row = chat === null ? undefined : knownRow(chat);
+    const bot = chat !== null ? botFor(row ?? {}) : botId ?? (current ? botFor(current) : DEFAULT_BOT);
+    // one new chat Codex has not saved at a time for each bot (S9, Engineering Lead): New chat or ⌘N goes back to it
+    const unsaved = list.find((p) => !p.saved && p.opening === undefined && botFor(p) === bot);
+    const resetClaude = chat === null && bot === DEFAULT_BOT && unsaved && !unsaved.sent && (unsaved.claude || unsaved.claudeSetup);
     const target = chat === null ? (resetClaude ? undefined : unsaved) : list.find((p) => p.chat === chat);
     if (chat === null && target?.key === open) {
       // picking the open chat's row closes the drawer and changes nothing else; focus goes to its box, never to the
@@ -510,7 +597,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       list = list.map((p) => (p === target ? { ...p, used: now, keepListFocus: keepDrawer } : p));
     } else {
       key = chat ?? `new-${++newCount.current}`;
-      const pane: Pane = { key, chat, claude: rows.some((r) => r.chat === chat && r.engine === "claude"), opening: chat === null ? undefined : (title ?? ""), folder: resetClaude ? null : undefined, draft: chat === null ? "" : (drafts.current.get(chat) ?? ""), sent: false, saved: chat !== null, used: now, keepListFocus: keepDrawer };
+      const pane: Pane = { key, chat, claude: row?.engine === "claude", bot: bot === DEFAULT_BOT ? undefined : bot, opening: chat === null ? undefined : (title ?? ""), folder: resetClaude ? null : undefined, draft: chat === null ? "" : (drafts.current.get(chat) ?? ""), sent: false, saved: chat !== null, used: now, keepListFocus: keepDrawer };
       list = [...list, pane];
       if (chat !== null) chatOfKey.current.set(key, chat);
       list = trim(list, key);
@@ -565,6 +652,8 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       const title = await api.invoke<string>("chat_rename", { ...args, name: action.name });
       renamed.current.set(row.chat, title);
       setRows((list) => list.map((r) => r.chat === row.chat ? { ...r, title } : r));
+      patchAsked((list) => list.map((r) => r.chat === row.chat ? { ...r, title } : r));
+      if (hasBots) loadBots();
       return;
     }
     try {
@@ -575,7 +664,9 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       setDeleteNote(true);
     }
     if (archiveViewRef.current === archived) {
-      const buttons = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-managed-chat]") ?? [])];
+      const drawer = shellRef.current?.querySelector<HTMLElement>(".chats-of");
+      const inPanel = !!drawer?.contains(document.activeElement);
+      const buttons = [...((inPanel ? drawer : listRef.current)?.querySelectorAll<HTMLElement>("[data-managed-chat]") ?? [])];
       const index = buttons.findIndex((b) => b.dataset.managedChat === row.chat);
       const focused = document.activeElement;
       if (focused instanceof HTMLElement && buttons[index]?.contains(focused)) {
@@ -583,6 +674,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
           chat: (buttons[index + 1] ?? buttons[index - 1])?.dataset.managedChat,
           archived,
           showRing: focused.dataset.ring !== "off",
+          inPanel,
         };
       }
     }
@@ -593,6 +685,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       hiddenActive.current.add(row.chat);
       foldersLeft.current = foldersLeft.current.filter((r) => r.chat !== row.chat);
       setRows((list) => list.filter((r) => r.chat !== row.chat));
+      patchAsked((list) => list.filter((r) => r.chat !== row.chat));
       const pane = panesRef.current.find((p) => p.chat === row.chat);
       if (pane) {
         gone.current.add(pane.key);
@@ -602,7 +695,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
         const list = panesRef.current.filter((p) => p !== pane);
         panesRef.current = list;
         setPanes(list);
-        if (openRef.current === pane.key) latest.current(null, undefined, true);
+        if (openRef.current === pane.key) latest.current(null, undefined, true, botFor(pane));
       }
       if (action.kind === "delete") drafts.current.delete(row.chat);
     }
@@ -611,24 +704,67 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       const remaining = list.filter((r) => r.chat !== row.chat);
       return action.kind === "archive" ? [...remaining, row].sort((a, b) => b.updatedAt - a.updatedAt) : remaining;
     });
+    if (hasBots) loadBots();
   };
+  const patchAsked = (change: (rows: ChatRow[]) => ChatRow[]) =>
+    setAsked((all) => Object.fromEntries(Object.entries(all).map(([bot, a]) => {
+      const rows = change(a.rows);
+      return [bot, { ...a, rows, total: a.total - (a.rows.length - rows.length) }];
+    })));
 
   useLayoutEffect(() => {
     const target = neighbor.current;
     if (!target) return;
     neighbor.current = null;
-    const row = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-managed-chat]") ?? [])]
+    const list = target.inPanel ? shellRef.current?.querySelector<HTMLElement>(".chats-of") : listRef.current;
+    const row = [...(list?.querySelectorAll<HTMLElement>("[data-managed-chat]") ?? [])]
       .find((item) => item.dataset.managedChat === target.chat);
-    const button = row?.querySelector<HTMLElement>(".row") ?? (target.archived ? archiveBack.current : archivesButton.current);
+    // no chat left beside it: the panel's New chat (archived: its way back), or the search field
+    const button = row?.querySelector<HTMLElement>(".row") ?? list?.querySelector<HTMLElement>(target.inPanel ? ":scope > .row" : "input[type=search]");
     if (button) focusWithDeferredRing(button, { preventScroll: false, showRing: target.showRing });
   }, [rows, archives]);
 
-  const archiveNav = useRef(false);
-  useLayoutEffect(() => {
-    if (!archiveNav.current) return;
-    archiveNav.current = false;
-    (archiveView ? archiveBack : archivesButton).current?.focus();
-  }, [archiveView]);
+  /** `bot_list` again: at launch, when a reply ends and when the list changes, never for each piece of a reply. The
+   *  chat on screen is read, and a running one is not unread yet, so Rust is told before it counts. */
+  const loadBots = useCallback((ended?: string) => {
+    const mine = ++botGen.current;
+    const read = new Set(panesRef.current.flatMap((p) => (p.saved && p.chat && p.chat !== ended && phasesRef.current[p.key] === "working" ? [p.chat] : [])));
+    if (onScreenRef.current) read.add(onScreenRef.current);
+    const marks = ownBots(listingRef.current).length > 0 ? [...read] : [];
+    Promise.allSettled(marks.map((chat) => api.invoke("bot_seen", { chat })))
+      .then(() => api.invoke<BotListing>("bot_list"))
+      .then((l) => {
+        if (mine !== botGen.current || !appMounted.current || !Array.isArray(l?.bots)) return;
+        if (listingRef.current && listingRef.current.unsafe !== l.unsafe) latestReload.current();
+        listingRef.current = l;
+        setListing(l);
+        setListFailed(false);
+      }, () => { if (mine === botGen.current && appMounted.current) setListFailed(true); });
+  }, [api]);
+  const pin = (bot: string, pinned: boolean) => {
+    api.invoke<string[]>("bot_pin", { bot, pinned }).then(
+      (pins) => Array.isArray(pins) && setListing((l) => l && { ...l, pins }),
+      () => loadBots(),
+    );
+  };
+  /** A page of one bot's chats, older than the list's first page too */
+  const loadChats = (bot: string, cursor?: string) => {
+    if (allChats) return; // Rust can't say whose a chat is
+    if (cursor) setAsked((all) => (all[bot] ? { ...all, [bot]: { ...all[bot], busy: true } } : all));
+    api.invoke<{ chats: ChatRow[]; next: string | null; total: number }>("bot_chats", { bot, ...(cursor && { cursor }) }).then(
+      (page) => {
+        if (!Array.isArray(page?.chats)) return;
+        const got = page.chats.map((r) => ({ ...r, title: renamed.current.get(r.chat) ?? r.title }));
+        setAsked((all) => ({ ...all, [bot]: { rows: cursor ? [...(all[bot]?.rows ?? []), ...got] : got, next: page.next ?? null, total: page.total } }));
+      },
+      () => cursor && setAsked((all) => (all[bot] ? { ...all, [bot]: { ...all[bot], busy: false } } : all)),
+    );
+  };
+  /** Every chat of a bot the screen knows, newest first */
+  const chatsOf = (bot: string) => {
+    const latest = listing?.bots.find((b) => b.id === bot)?.latest;
+    return botChats([...(latest ? [latest] : []), ...(asked[bot]?.rows ?? [])], rows.filter((r) => botFor(r) === bot), hiddenActive.current);
+  };
 
   /** Pane keys Codex was told to let go of (unloaded while hidden and idle, or dropped by the cap) */
   const released = useRef(new Set<string>());
@@ -677,6 +813,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   useEffect(() => {
     appMounted.current = true;
     loadList();
+    loadBots();
     refreshClaudeStatus(false);
     latest.current(null);
     const onHide = () => api.invoke("chat_close").catch(() => {});
@@ -685,7 +822,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       appMounted.current = false;
       window.removeEventListener("pagehide", onHide);
     };
-  }, [api, loadList, refreshClaudeStatus]);
+  }, [api, loadList, loadBots, refreshClaudeStatus]);
 
   useEffect(() => {
     if (!narrowQuery) return;
@@ -712,7 +849,6 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
         setArchiveView(false);
         wantField.current = true;
         setListShown(true);
-        setSearchOpen(true);
         setFindTick((t) => t + 1);
       } else if (mod && e.key === "\\") {
         e.preventDefault();
@@ -753,6 +889,20 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     if (e && e.seq > (seen[openId] ?? 0)) setSeen((s) => ({ ...s, [openId]: e.seq }));
   }, [openId, endings, seen]);
 
+  // S33 unread: a saved chat is read when it comes on screen and when it leaves. Not before the first bot (I35)
+  const onScreen = openId !== null && hasBots && panes.some((p) => p.key === open && p.saved) ? openId : null;
+  onScreenRef.current = onScreen;
+  useEffect(() => {
+    if (onScreen === null) return;
+    const read = () => void api.invoke("bot_seen", { chat: onScreen }).catch(() => {});
+    const bot = botFor(knownRow(onScreen) ?? {});
+    if (listingRef.current?.bots.find((b) => b.id === bot)?.unread) loadBots(); // tells Rust first, then counts again
+    else read();
+    return () => {
+      if (!hiddenActive.current.has(onScreen)) read();
+    };
+  }, [api, onScreen, loadBots]); // eslint-disable-line react-hooks/exhaustive-deps -- once per chat on screen
+
   // The list was hidden from inside it: focus on the list button
   useEffect(() => {
     if (listShown || !refocus.current) return;
@@ -762,45 +912,48 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
 
   // On ordinary drawer opens use the active row.
   useEffect(() => {
-    if (!narrow || !listShown || memoryReturn.current !== null || notesReturn.current !== null || settingsReturn.current !== null) return;
+    if (!narrow || !listShown || memoryReturn.current !== null || notesReturn.current !== null || settingsReturn.current !== null || createReturn.current !== null) return;
     const nav = listRef.current;
     const target = nav?.querySelector<HTMLElement>(page ? "[aria-current='page']" : "[aria-current='true']")
-      ?? nav?.querySelector<HTMLElement>("button");
+      ?? nav?.querySelector<HTMLElement>(".bot-row, .bot-tile") ?? nav?.querySelector<HTMLElement>("button");
     if (target) {
       if (page) return focusWithDeferredRing(target);
       target.focus();
     }
   }, [page, narrow, listShown]);
 
-  // The Memory icon is drawn again once Search is closed.
+  // Back from a page: focus on what opened it, once the list is drawn
   useEffect(() => {
-    if (searchOpen || !listShown || memoryReturn.current === null || !memoryButton.current) return;
+    if (!listShown || memoryReturn.current === null || !memoryButton.current) return;
     const showRing = memoryReturn.current;
     memoryReturn.current = null;
     return focusWithDeferredRing(memoryButton.current, { showRing });
-  }, [memory, listShown, searchOpen]);
+  }, [memory, listShown]);
   useEffect(() => {
-    if (searchOpen || !listShown || notesReturn.current === null || !notesButton.current) return;
+    if (!listShown || notesReturn.current === null || !notesButton.current) return;
     const showRing = notesReturn.current;
     notesReturn.current = null;
     return focusWithDeferredRing(notesButton.current, { showRing });
-  }, [notesOpen, listShown, searchOpen]);
+  }, [notesOpen, listShown]);
   useEffect(() => {
-    if (searchOpen || !listShown || settingsReturn.current === null || !settingsButton.current) return;
+    if (!listShown || settingsReturn.current === null || !settingsButton.current) return;
     const showRing = settingsReturn.current;
     settingsReturn.current = null;
     return focusWithDeferredRing(settingsButton.current, { showRing });
-  }, [settingsOpen, listShown, searchOpen]);
+  }, [settingsOpen, listShown]);
+  useEffect(() => {
+    const plus = listRef.current?.querySelector<HTMLElement>(`.bots-top [aria-label="${B.newBot}"]`);
+    if (!listShown || creating || createReturn.current === null || !plus) return;
+    const showRing = createReturn.current;
+    createReturn.current = null;
+    return focusWithDeferredRing(plus, { showRing });
+  }, [creating, listShown]);
 
   // ⌘F: the field, once the list is drawn (after the drawer's own focus above)
   useEffect(() => {
     if (wantField.current && searchRef.current) {
       wantField.current = false;
       searchRef.current.focus();
-    }
-    if (wantFind.current && findRef.current) {
-      wantFind.current = false;
-      findRef.current.focus();
     }
   });
 
@@ -814,7 +967,10 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
 
   /** Hooks of one pane. They change state by the pane's key and never read `open`. */
   const hooksFor = (key: string) => ({
-    onPhase: (p: Phase) => setPhases((ps) => ({ ...ps, [key]: p })),
+    onPhase: (p: Phase) => {
+      phasesRef.current = { ...phasesRef.current, [key]: p };
+      setPhases((ps) => ({ ...ps, [key]: p }));
+    },
     onFolder: (folder: string | null) => setPane(key, { folder }),
     onWaiting: (waiting: boolean) => setPane(key, { waiting }),
     onClaudeSetup: (claudeSetup: boolean) => setPane(key, { claudeSetup }),
@@ -830,7 +986,8 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       const id = pane ? idOf(pane) : key;
       const s = ++seq.current;
       setEndings((es) => ({ ...es, [id]: { kind, seq: s } }));
-      if (kind === "done") setRows((rs) => touch(rs, id));
+      if (kind === "done") bump(id);
+      if (hasBots) loadBots(id);
     },
     onSent: (text: string) => {
       const pane = paneOf(key);
@@ -838,7 +995,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       const chat = pane.chat;
       if (!pane.saved) sentText.current.set(key, text); // the latest send names the row (an earlier one may be not_sent)
       if (!pane.sent) setPane(key, { sent: true });
-      setRows((rs) => touch(rs, chat));
+      bump(chat);
     },
     onSaved: () => {
       const pane = paneOf(key);
@@ -848,7 +1005,8 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       if (pane.claude && !title) return;
       sentText.current.delete(key);
       setPane(key, { saved: true });
-      setRows((rs) => (rs.some((r) => r.chat === chat) ? touch(rs, chat) : [{ chat, title, createdAt: nowSec(), updatedAt: nowSec(), ...(pane.claude && { engine: "claude" as const }) }, ...rs]));
+      setRows((rs) => (rs.some((r) => r.chat === chat) ? touch(rs, chat) : [{ chat, title, createdAt: nowSec(), updatedAt: nowSec(), ...(pane.claude && { engine: "claude" as const }), ...(pane.bot && { bot: pane.bot }) }, ...rs]));
+      if (hasBots) loadBots();
     },
     onKeep: (draft: string) => {
       const chat = chatOfKey.current.get(key);
@@ -859,14 +1017,27 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       if (kind === "missing" && pane?.chat) {
         const chat = pane.chat;
         setRows((rs) => rs.filter((r) => r.chat !== chat));
+        patchAsked((rs) => rs.filter((r) => r.chat !== chat));
       }
     },
   });
+  /** `chat` changed now; one that only a bot's page of chats held joins the list */
+  const bump = (chat: string) => {
+    const old = knownRow(chat);
+    setRows((rs) => (rs.some((r) => r.chat === chat) || !old ? touch(rs, chat) : [{ ...old, updatedAt: nowSec() }, ...rs]));
+  };
   /** Changes one pane, also in the ref (read at once by other hooks, before React renders) */
   const setPane = (key: string, change: Partial<Pane>) => {
     panesRef.current = panesRef.current.map((p) => (p.key === key ? { ...p, ...change } : p));
     setPanes((ps) => ps.map((p) => (p.key === key ? { ...p, ...change } : p)));
   };
+  // a chat opened while `assign.json` was refused was not told its bot: its row, read again, says it
+  useEffect(() => {
+    for (const p of panesRef.current) {
+      const bot = rows.find((r) => r.chat === p.chat)?.bot;
+      if (bot && bot !== DEFAULT_BOT && bot !== p.bot) setPane(p.key, { bot });
+    }
+  }, [rows]); // eslint-disable-line react-hooks/exhaustive-deps -- reads the panes through their ref
   /** Codex made the pane's chat. `old`: the chat it replaces (S10, a new chat moved to another folder) */
   const made = (key: string, chat: string, old: string | null = null, claude?: boolean) => {
     const prev = chatOfKey.current.get(key);
@@ -886,33 +1057,117 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   // Drawing
   const now = Date.now();
   const openPane = panes.find((p) => p.key === open);
-  // the new chat Codex has not saved (at most one): the ✎ New chat row stands for it until Codex saves it
-  const fresh = panes.find((p) => !p.saved && p.opening === undefined);
+  const curBot = openPane ? botFor(openPane) : DEFAULT_BOT;
+  // the new chats Codex has not saved (one for each bot): the current bot's shows its mark on the panel's New chat
+  const unsaved = panes.filter((p) => !p.saved && p.opening === undefined);
+  const fresh = unsaved.find((p) => botFor(p) === curBot);
   const paneByChat = new Map(panes.flatMap((p) => (p.chat ? [[p.chat, p] as const] : [])));
   const markOf = (id: string): Ending["kind"] | null => {
     const e = endings[id];
     return e && id !== openId && e.seq > (seen[id] ?? 0) ? e.kind : null;
   };
-  // the marks that wait: on rows, and on the ✎ row (a new chat whose first send failed while hidden; Tester, #53)
-  const shownMarks = new Set([
+  // the marks that wait: on rows, and on a new chat whose first send failed while hidden (Tester, #53)
+  const marked = [
     ...rows.filter((r) => phases[paneByChat.get(r.chat)?.key ?? ""] !== "working").map((r) => markOf(r.chat)),
-    ...(fresh && phases[fresh.key] !== "working" ? [markOf(idOf(fresh))] : []),
-  ]);
+    ...unsaved.filter((p) => phases[p.key] !== "working").map((p) => markOf(idOf(p))),
+  ].filter((m) => m !== null);
+  const shownMarks = new Set(marked);
   const freshMark = fresh ? markOf(idOf(fresh)) : null;
-  const anyMark = shownMarks.has("done") || shownMarks.has("error");
+  const anyMark = marked.length > 0;
   // the button says which marks wait, as the rows do (● Done, ■ Failed)
   const listLabel =
     T.list.toggle +
     (shownMarks.has("done") && shownMarks.has("error") ? T.list.marksBoth : shownMarks.has("error") ? T.list.marksError : shownMarks.has("done") ? T.list.marksDone : "");
   const found = searchView(rows, query, paging);
   // only groups with a row: a search hides the empty headings
-  const groups: [GroupKey, ChatRow[]][] = [];
-  for (const r of archiveView ? archives : found.rows) {
-    const g = chatGroup(r.updatedAt, now);
-    const last = groups.at(-1);
-    if (last?.[0] === g) last[1].push(r);
-    else groups.push([g, [r]]);
-  }
+  const dated = (list: ChatRow[], draw: (r: ChatRow) => React.ReactNode) => {
+    const groups: [GroupKey, ChatRow[]][] = [];
+    for (const r of list) {
+      const g = chatGroup(r.updatedAt, now);
+      const last = groups.at(-1);
+      if (last?.[0] === g) last[1].push(r);
+      else groups.push([g, [r]]);
+    }
+    return groups.map(([g, rs]) => (
+      <section key={g} aria-label={T.list.group[g]}>
+        <h3 className="group label">{T.list.group[g]}</h3>
+        <ul>{rs.map(draw)}</ul>
+      </section>
+    ));
+  };
+  const chatRow = (r: ChatRow, archived: boolean, openIt: () => void, owner?: React.ReactNode) => {
+    const pane = paneByChat.get(r.chat);
+    const working = pane ? phases[pane.key] === "working" : false;
+    const end = <RowEnd state={working ? (pane && halting[pane.key] ? "stopping" : "working") : markOf(r.chat)} />;
+    return (
+      <ManagedChatRow key={`${archived}-${r.chat}`} row={r} archived={archived} selected={!page && !archived && r.chat === openId}
+        claude={r.engine === "claude"} now={r.now === "claude"} busy={working} open={openIt} edit={(action) => editChat(r, action, archived)}
+        end={archived ? null : owner ? <>{owner}{end}</> : end} />
+    );
+  };
+
+  // the bots. Before the first one, Default's count is the screen's own marks (Rust is not told what was read, I35)
+  const bots = botRows(listing, (bot) => chatsOf(bot)[0], now).map((b) => (hasBots ? b : { ...b, unread: marked.length }));
+  // M1, I32: a bot not in the list is never called Default: no name until `bot_list` answers, then "Unknown bot"
+  const rowOf = (id: string) => bots.find((b) => b.id === id)
+    ?? (allChats ? bots[0]! : { id, name: listing || listFailed ? B.unknownBot : "", role: "", colour: 8 as BotColour });
+  const head = rowOf(curBot);
+  const botHits = hasBots ? bots.filter((b) => searchKey(`${b.name} ${b.role}`).includes(searchKey(query))) : [];
+  /** A bot's row: its newest chat (one it has sent to and Codex has not saved is newer), else a new one */
+  const openBot = (id: string) => {
+    const waiting = unsaved.some((p) => p.sent && botFor(p) === id);
+    const newest = waiting ? undefined : chatsOf(id)[0];
+    setArchiveView(false);
+    show(newest?.chat ?? null, newest?.title, false, id);
+  };
+  /** From the Chats panel: the panel goes, focus goes to the chat */
+  const openFromPanel = (close: () => void, chat: string | null, title?: string) => {
+    close();
+    flushSync(() => show(chat, title, false, curBot));
+    focusPane();
+  };
+  const current = openPane?.chat ? knownRow(openPane.chat) : undefined;
+  const own = asked[curBot];
+  const panelRows = chatsOf(curBot);
+  const count = own?.next ? own.total : Math.max(panelRows.length, !own && next !== null ? (listing?.bots.find((b) => b.id === curBot)?.chats ?? 0) : 0);
+  const archivedRows = archives.filter((r) => botFor(r) === curBot);
+  const botHead = (
+    <BotHead bot={head} title={current ? current.title || T.list.newChat : openPane?.opening ?? null} count={count} shown={panel}
+      archived={archiveView} archivedCount={archiveState === "ready" ? archivedRows.length : undefined}
+      more={!archiveView && (own ? own.next !== null : next !== null)} busy={own ? own.busy : foldersPending}
+      newEnd={fresh && <RowEnd state={phases[fresh.key] === "working" ? (halting[fresh.key] ? "stopping" : "working") : freshMark} />}
+      onShow={() => loadChats(curBot)}
+      onNew={() => { setArchiveView(false); openFromPanel(() => setPanel(false), null); }}
+      onMore={() => (own ? own.next !== null && loadChats(curBot, own.next) : next !== null && !foldersPending && loadList(next))}
+      onArchived={(to) => {
+        if (to && !archiveStarted.current) loadArchives();
+        setArchiveView(to);
+      }}>
+      {(close) => archiveView ? <>
+        {archiveState === "loading" && <p className="list-note">{T.manage.loading}</p>}
+        {archiveState === "ready" && archivedRows.length === 0 && <p className="list-note">{T.manage.empty}</p>}
+        {archiveState === "partial" && <div className="list-note" role="alert">
+          <p>{T.manage.failed}</p><button type="button" className="act" onClick={loadArchives}>{T.error.retry}</button>
+        </div>}
+        {dated(archivedRows, (r) => chatRow(r, true, () => openFromPanel(close, r.chat, r.title)))}
+      </> : <>
+        {/* not "No saved chats yet" while some folder chats couldn't be listed (Tester #80) */}
+        {listState === "ok" && count === 0 && !foldersShort && !foldersPending && <p className="list-note">{EMPTY_LIST}</p>}
+        {dated(panelRows, (r) => chatRow(r, false, () => openFromPanel(close, r.chat, r.title)))}
+      </>}
+    </BotHead>
+  );
+  const onCreated = (bot: Bot) => {
+    const old = listingRef.current ?? { bots: [], pins: [], hidden: 0, broken: [], partial: false };
+    const l = { ...old, bots: [...(old.bots.length > 0 ? old.bots : shownBots(null)), { ...bot, chats: 0, unread: 0 }] };
+    flushSync(() => {
+      listingRef.current = l;
+      setListing(l);
+      show(null, undefined, false, bot.id);
+    });
+    focusPane();
+    loadBots();
+  };
 
   /** Ends the search session: the field is empty, or holds only spaces (`text`, kept; the filter trims them: Tester,
    *  #61 round 2). A page of the ended session that fails later marks nothing. */
@@ -921,15 +1176,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     setQuery(text);
     setSearchFailed(false);
   };
-  const openSearch = () => {
-    wantField.current = true;
-    setSearchOpen(true);
-  };
-  /** The bar turns back into ✎ New chat and 🔍 */
-  const closeSearch = () => {
-    clearSearch();
-    setSearchOpen(false);
-  };
+  const closeSearch = () => clearSearch();
   const onFieldKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
     const what = fieldKey({ key: e.key, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing }, query);
     // every Esc stays in the field, also one with a modifier or an input method's own: it never stops a turn (Tester, #61)
@@ -938,33 +1185,32 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     // the field's keys stay in it: an Esc here never reaches the chat (no Stop) nor the drawer's own Esc
     e.preventDefault();
     e.stopPropagation();
-    const first = listRef.current?.querySelector<HTMLElement>("section button.row") ?? null;
+    // the first row shown: a bot, or a found chat
+    const first = listRef.current?.querySelector<HTMLElement>(".bot-list .bot-row, .bot-list .bot-tile, .bot-list button.row") ?? null;
     if (what === "select") e.currentTarget.select();
     else if (what === "clear") clearSearch();
     else if (what === "leave") {
-      if (memory) returnToMemoryIcon(true);
+      if (memory) (closeSearch(), focusWithDeferredRing(memoryButton.current!, { showRing: true }));
       else if (notesOpen) closeNotes(true);
       else if (settingsOpen) closeSettings(true);
+      else if (creating) closeCreate(true);
       else {
         closeSearch();
         closeDrawerNow(); // the drawer would cover the box
         focusPane();
       }
-    } else if (what === "open_first") {
-      const r = found.rows[0]; // the first row shown: the first match, or with an empty field the first chat
-      if (r) show(r.chat, r.title);
-    } else (first ?? listRef.current?.querySelector<HTMLElement>("button.new-row"))?.focus();
+    } else if (what === "open_first") first?.click();
+    else first?.focus();
   };
 
   const toolbar = (
     <>
       {(!listShown || narrow) && (
-        <button type="button" ref={toggleRef} className="icon list-toggle" aria-label={listLabel} aria-expanded={listShown} onClick={() => (setListShown((v) => !v), remember(!listShown))} title={T.list.toggleTitle}>
-          {PANEL_ICON}
+        <button type="button" ref={toggleRef} className={narrow ? "icon list-toggle bot-back" : "icon list-toggle"} aria-label={listLabel} aria-expanded={listShown} onClick={() => (setListShown((v) => !v), remember(!listShown))} title={T.list.toggleTitle}>
+          {narrow ? <Chevron to="right" /> : PANEL_ICON}
           {anyMark && <span className="dot" aria-hidden="true" />}
         </button>
       )}
-      {!page && !listShown && !narrow && <span className="chat-name">{rows.find((r) => r.chat === openPane?.chat)?.title ?? openPane?.opening ?? T.list.newChat}</span>}
     </>
   );
 
@@ -975,21 +1221,20 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       {/* a click on the scrim closes the drawer as Esc does: focus goes to the list button, never the page (Tester, #60) */}
       {listShown && narrow && <div className="scrim" aria-hidden="true" onClick={() => ((refocus.current = true), setListShown(false))} />}
       {listShown && (
-        <nav className={narrow ? "chats drawer" : "chats"} aria-label={T.list.nav} ref={listRef}>
+        <nav className={narrow ? "chats bots drawer" : "chats bots"} aria-label={T.list.nav} ref={listRef}>
           {/* the list's part of the window's top row (S9 overlay title bar): the traffic lights on its left, ◫ at its right
               edge; pressing it moves the window */}
-          <div className="chats-top" {...DRAG}>
-            {archiveView && <button ref={archiveBack} className="back" type="button" onClick={() => {
-              archiveNav.current = true;
-              setArchiveView(false);
-            }}><Chevron to="right" />{T.manage.archived}</button>}
+          <BotsTop query={query} onQuery={(text) => {
+            if (searchKey(text) !== "") return setQuery(text);
+            clearSearch(text);
+            if (text === "") searchRef.current?.focus(); // × is gone once the field is empty
+          }} onNew={openCreate} creating={creating} canCreate={listing?.unsafe === undefined && !listing?.broken.includes("mcp.json")} field={searchRef} onFieldKey={onFieldKey}>
             {/* hides the list as ⌘\ does, and closes the drawer as the scrim does */}
             <button type="button" className="icon list-hide" aria-label={T.list.hide} title={T.list.hideTitle} onMouseDown={keepFocus} onClick={hideList}>
               {PANEL_ICON}
             </button>
-          </div>
+          </BotsTop>
           {deleteNote && <p className="list-note" role="status">{T.manage.notListed}</p>}
-          {!archiveView && <>
           {listState === "loading" && rows.length === 0 && <p className="list-note">{T.list.loading}</p>}
           {typeof listState === "object" && (
             <div className="list-note" role="alert">
@@ -997,111 +1242,56 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
               <button type="button" className="act" onClick={() => loadList()}>{T.error.retry}</button>
             </div>
           )}
-          {/* not "No saved chats yet" while some folder chats couldn't be listed (Tester #80) */}
-          {listState === "ok" && rows.length === 0 && !found.on && !foldersShort && !foldersPending && <p className="list-note">{EMPTY_LIST}</p>}
           {foldersShort && (
             <div className="list-note folders-short">
               <p>{T.list.foldersPartial}</p>
               <button type="button" className="act" onClick={retryFolders}>{T.error.retry}</button>
             </div>
           )}
-          {found.note === "loading" && listState === "ok" && <p className="list-note">{LOADING_NOTE}</p>}
-          {found.note === "no_match" && <p className="list-note">{foldersShort ? T.search.noMatchShort(query) : noMatchNote(query)}</p>}
-          </>}
-          {archiveView && archiveState === "loading" && <p className="list-note">{T.manage.loading}</p>}
-          {archiveView && archiveState === "ready" && archives.length === 0 && <p className="list-note">{T.manage.empty}</p>}
-          {archiveView && archiveState === "partial" && <div className="list-note" role="alert">
-            <p>{T.manage.failed}</p><button type="button" className="act" onClick={loadArchives}>{T.error.retry}</button>
-          </div>}
-          {groups.map(([g, rs]) => (
-            <section key={g} aria-label={T.list.group[g]}>
-              <h3 className="group label">{T.list.group[g]}</h3>
-              <ul>
-                {rs.map((r) => {
-                  const pane = paneByChat.get(r.chat);
-                  const working = pane ? phases[pane.key] === "working" : false;
-                  const mark = markOf(r.chat);
-                  return (
-                    <ManagedChatRow key={`${archiveView}-${r.chat}`} row={r} archived={archiveView} selected={!page && !archiveView && r.chat === openId}
-                      claude={r.engine === "claude"} now={r.now === "claude"} busy={working} open={() => show(r.chat, r.title)} edit={(action) => editChat(r, action, archiveView)}
-                      end={archiveView ? null : <RowEnd state={working ? (pane && halting[pane.key] ? "stopping" : "working") : mark} />} />
-                  );
-                })}
-              </ul>
-            </section>
-          ))}
-          {!archiveView && <button className="row archived-row" type="button" ref={archivesButton} onClick={() => {
-            if (!archiveStarted.current) loadArchives();
-            archiveNav.current = true;
-            closeSearch();
-            setArchiveView(true);
-          }}><span className="title">{T.manage.archived}</span>
-            {archiveState === "ready" && <span className="n"> · {archives.length}</span>}
-          </button>}
-          {!archiveView && found.note === "failed" && typeof listState !== "object" && (
-            <div className="list-note" role="alert">
-              <p>{FAILED_NOTE}</p>
-              <button type="button" className="act" onClick={() => setSearchFailed(false)}>{T.error.retry}</button>
-            </div>
-          )}
-          {!archiveView && next !== null && !found.on && (
-            // no page while the folder chats are asked for (T3, Tester #80): it waits for them, as the search does
-            <button type="button" className="act more" disabled={foldersPending} onClick={() => !foldersPending && loadList(next)}>
-              {T.list.more}
-            </button>
-          )}
-          {!archiveView && <p className="sr" role="status">{foldersShort && found.note === "no_match" ? T.search.noMatchShort(query) : found.status}</p>}
-          {/* S9 bottom bar (owner, round 4 direction 1). Working markup: its look is UX/UI's (story "Where it sits") */}
+          <BotList bots={bots} current={page ? null : curBot} tab={tab} unsafe={refusedFile(listing)} hidden={listing?.hidden} broken={listing?.broken} failed={listFailed}
+            onTab={setTab} onOpen={openBot} onPin={pin} onRetry={() => loadBots()}
+            found={found.on ? { bots: botHits, chats: <>
+              {found.note === "loading" && listState === "ok" && <p className="list-note">{LOADING_NOTE}</p>}
+              {found.note === "no_match" && botHits.length === 0 && <p className="list-note">{foldersShort ? T.search.noMatchShort(query) : hasBots ? B.noMatch(query) : noMatchNote(query)}</p>}
+              {dated(found.rows, (r) => chatRow(r, false, () => show(r.chat, r.title), (hasBots || botFor(r) !== DEFAULT_BOT) && rowOf(botFor(r)).name !== "" && <ChatOwner bot={rowOf(botFor(r)).name} />))}
+              {found.note === "failed" && typeof listState !== "object" && (
+                <div className="list-note" role="alert">
+                  <p>{FAILED_NOTE}</p>
+                  <button type="button" className="act" onClick={() => setSearchFailed(false)}>{T.error.retry}</button>
+                </div>
+              )}
+            </> } : undefined} />
+          <p className="sr" role="status">{foldersShort && found.note === "no_match" ? T.search.noMatchShort(query) : found.status}</p>
           <div className="chats-bottom">
-            {searchOpen ? (
-              <label className="search">
-                <input ref={searchRef} type="search" placeholder={T.search.placeholder} aria-label={T.search.field} title={T.search.openTitle} value={query} onChange={(e) => (searchKey(e.target.value) === "" ? clearSearch(e.target.value) : setQuery(e.target.value))} onKeyDown={onFieldKey} />
-                {/* × turns the bar back, as Esc on the empty field does; focus goes to 🔍 */}
-                <button type="button" className="icon clear" aria-label={T.search.close} onMouseDown={keepFocus} onClick={() => ((wantFind.current = true), closeSearch())}>
-                  {CLEAR_ICON}
-                </button>
-              </label>
-            ) : (
-              <>
-                {/* new chat, and the new chat Codex has not saved yet (one at a time): its marks show here */}
-                <button type="button" className="row new-row" aria-current={!page && fresh && fresh.key === open ? "true" : undefined} title={T.list.newChatTitle} onClick={() => { setArchiveView(false); show(null); }}>
-                  <span className="pen" aria-hidden="true">{PEN_ICON}</span>
-                  <span className="title">{NEW_ROW}</span>
-                  <span className="keys" aria-hidden="true">{T.list.newChatKeys}</span>
-                  {fresh && <RowEnd state={phases[fresh.key] === "working" ? (halting[fresh.key] ? "stopping" : "working") : freshMark} />}
-                </button>
-                <button type="button" ref={memoryButton} className="icon memory-entry" aria-label="Memory" title="Memory"
-                  aria-current={memory ? "page" : undefined} onClick={() => openMemory(openPane?.folder ?? null)}>
-                  <Glyph name="file" />
-                </button>
-                <button type="button" ref={notesButton} className="icon memory-entry notes-entry" aria-label={T.notes.page} title={T.notes.page}
-                  aria-current={notesOpen ? "page" : undefined} onClick={openNotes}>
-                  <Glyph name="note" />
-                </button>
-                {allowClaude && (
-                  <button type="button" ref={settingsButton} className="icon memory-entry notes-entry settings-entry" aria-label={S.page} title={S.page}
-                    aria-current={settingsOpen ? "page" : undefined} onClick={openSettings}>
-                    <Glyph name="settings" />
-                  </button>
-                )}
-                <button type="button" ref={findRef} className="icon find" aria-label={T.search.open} title={T.search.openTitle} onMouseDown={keepFocus} onClick={() => { setArchiveView(false); openSearch(); }}>
-                  {SEARCH_ICON}
-                </button>
-              </>
+            <button type="button" ref={memoryButton} className="icon memory-entry" aria-label="Memory" title="Memory"
+              aria-current={memory ? "page" : undefined} onClick={() => openMemory(openPane?.folder ?? null, openPane?.chat ?? undefined)}>
+              <Glyph name="file" />
+            </button>
+            <button type="button" ref={notesButton} className="icon memory-entry notes-entry" aria-label={T.notes.page} title={T.notes.page}
+              aria-current={notesOpen ? "page" : undefined} onClick={openNotes}>
+              <Glyph name="note" />
+            </button>
+            {allowClaude && (
+              <button type="button" ref={settingsButton} className="icon memory-entry notes-entry settings-entry" aria-label={S.page} title={S.page}
+                aria-current={settingsOpen ? "page" : undefined} onClick={openSettings}>
+                <Glyph name="settings" />
+              </button>
             )}
           </div>
         </nav>
       )}
       {panes.map((p) => (
-        <PaneHost allowClaude={allowClaude} claudeStatus={claudeStatus} onClaudeStatus={setClaudeStatus} onRefreshClaude={refreshClaudeStatus} key={p.key} api={api} pane={p} active={!page && p.key === open} behind={narrow && listShown} released={letGo(p)} toolbar={!page && p.key === open ? toolbar : null} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
+        <PaneHost allowClaude={allowClaude} claudeStatus={claudeStatus} onClaudeStatus={setClaudeStatus} onRefreshClaude={refreshClaudeStatus} key={p.key} api={api} pane={p} active={!page && p.key === open} behind={narrow && listShown} released={letGo(p)} toolbar={!page && p.key === open ? toolbar : null} head={!page && p.key === open ? botHead : undefined} botInfo={ownBots(listing).find((b) => b.id === p.bot)} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
       ))}
-      {memory && <MemoryPage key={memory.folder ?? ""} api={memoryApi} folder={memory.folder}
+      {memory && <MemoryPage key={memory.folder ?? ""} api={memoryApi} folder={memory.folder} chat={memory.chat}
         toolbar={toolbar} behind={narrow && listShown} onClose={closeMemory} titleOf={(chat) => rows.find((r) => r.chat === chat)?.title ?? null} />}
       {notesOpen && (
         <Suspense fallback={null}>
           <NotesPage api={api} toolbar={toolbar} behind={narrow && listShown} onClose={closeNotes} shelf={noteShelf} />
         </Suspense>
       )}
+      {creating && <BotCreate api={api} used={ownBots(listing).map((b) => b.color as BotColour)} count={ownBots(listing).length} narrow={narrow}
+        toolbar={narrow ? null : toolbar} behind={narrow && listShown} onCreated={onCreated} onClose={closeCreate} />}
       {settingsOpen && (
         <Suspense fallback={null}>
           <SettingsPage api={api} toolbar={toolbar} behind={narrow && listShown} onClose={closeSettings} />

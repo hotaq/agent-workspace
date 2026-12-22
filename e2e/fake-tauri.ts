@@ -75,3 +75,9 @@ export async function argsOf(page: Page, cmd: string): Promise<unknown> {
   await page.waitForFunction((c) => (window as unknown as { __fake: Fake }).__fake.pending.some((p) => p.cmd === c), cmd, { timeout: 5_000 });
   return page.evaluate((c) => (window as unknown as { __fake: Fake }).__fake.pending.find((p) => p.cmd === c)!.args, cmd);
 }
+
+/** Saved chats' rows are in the open chat's Chats panel (S33): opens it when it is shut */
+export async function openChats(page: Page) {
+  const pane = page.locator("section.pane:not([hidden])");
+  if ((await pane.locator(".chats-of").count()) === 0) await pane.locator(".bot-chats-btn").click();
+}

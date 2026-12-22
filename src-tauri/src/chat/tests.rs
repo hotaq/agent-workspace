@@ -1339,6 +1339,66 @@ fn a_stop_for_a_turn_not_begun_closes_no_card() {
     send.join().unwrap().unwrap();
 }
 
+/// Security I49: a page load lets an idle chat go, and with it what its "Allow for this chat" allowed; a card still
+/// open there is declined
+#[test]
+fn a_page_load_ends_an_idle_chats_allows_and_declines_its_open_card() {
+    let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+    let chats = t.app.state::<Arc<Chats>>();
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let ask = format!("ask files {}", t.project().join("out.txt").display());
+    let send = t.send_in_background(&chat, &ask);
+    for n in 1..=2 {
+        approve(&t, &chat, &nth_card(&t, n), "chat").unwrap();
+    }
+    send.join().unwrap().unwrap();
+
+    // an idle chat has no card of its own (a turn's end declines them), so one is put there
+    let approvals = chats.entry(&chat).unwrap().approvals().unwrap().clone();
+    let (reply, answered) = crate::codex::Replier::kept();
+    let request = json!({ "id": 900, "method": "mcpServer/elicitation/request", "params": { "threadId": "t", "turnId": "u1", "serverName": "other", "mode": "form",
+        "message": "Allow?", "requestedSchema": {}, "_meta": { "codex_approval_kind": "mcp_tool_call", "tool_name": "other", "tool_params": {} } } });
+    let (request, responder) = crate::codex::server_request(&request, reply);
+    let cx = crate::workspace::approvals::Context { guard: chats.workspace.as_ref().unwrap().guard(), label: 99, items: &Default::default() };
+    approvals.request(&request, responder, cx, |_| {});
+    assert_eq!(approvals.waiting(), 1);
+
+    chats.page_loaded();
+    assert_eq!(approvals.waiting(), 0);
+    assert_eq!(answered.lock().unwrap()[0].1, json!({ "action": "decline" }));
+
+    t.call("chat_open", json!({ "chat": chat })).unwrap();
+    let send = t.send_in_background(&chat, &ask);
+    assert_eq!(nth_card(&t, 3)["kind"], "files", "asked again: the allow ended with the old page");
+    t.call("chat_stop", json!({ "chat": chat })).unwrap();
+    send.join().unwrap().unwrap();
+}
+
+/// Security I49: a page load approves nothing: the card of an answering chat keeps waiting, until the new page's Stop
+/// (without a turn) declines it and the chat opens
+#[test]
+fn a_page_load_approves_nothing_and_an_answering_chats_card_keeps_waiting() {
+    let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+    let chats = t.app.state::<Arc<Chats>>();
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let send = t.send_in_background(&chat, &format!("ask files {}", t.project().join("out.txt").display()));
+    nth_card(&t, 1);
+
+    chats.page_loaded();
+    assert_eq!(t.call("chat_open", json!({ "chat": chat })).unwrap_err()["kind"], "still_answering");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(chats.entry(&chat).unwrap().approvals().unwrap().waiting(), 1, "it still waits");
+    assert!(events_named(&t, APPROVAL_CLOSED).is_empty());
+    assert_eq!(events_named(&t, APPROVAL).len(), 1, "Codex got no answer, so it asked nothing more");
+
+    t.call("chat_stop", json!({ "chat": chat })).unwrap();
+    let answer = send.join().unwrap().unwrap();
+    let got: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
+    let (none, declined) = (json!({ "permissions": {}, "scope": "turn" }), json!({ "action": "decline" }));
+    assert_eq!(got, json!([none, none, declined, declined, no_card(), { "decision": "decline" }]));
+    assert_eq!(t.call("chat_open", json!({ "chat": chat })).unwrap()["loaded"], false);
+}
+
 /// Security #75: requests an ended turn left behind are declined before the next turn begins, and a request with
 /// no turn id is never this turn's, also an MCP prompt while the turn runs (Lead's ruling, PR 3 probe): no card
 #[test]
@@ -2309,6 +2369,92 @@ fn an_archived_chat_that_a_new_thread_stands_in_for_keeps_its_pick_under_codexs_
     assert_eq!(b.chats.parked_picks.lock().unwrap().len(), 1);
     b.chats.manage(&real, since, ChatCommand::Delete { archived: true }).unwrap();
     assert!(b.chats.parked_picks.lock().unwrap().is_empty());
+}
+
+/// Archive drops the chat's entry, but the screen keeps the id a new thread stood in for: Unarchive, open and Delete from
+/// Archived still reach that thread in the same session, and each list shows the chat once, under that id
+#[test]
+fn an_archived_folder_chat_with_a_stand_in_thread_is_reached_by_the_screens_id() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("resume_missing"));
+    let t = TestApp::build(|data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)))
+    });
+    let project = t.project();
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    // a new chat, let go before its first message: the send makes a new thread stand in for it
+    let stand_in = || {
+        let chat = t.call("chat_new", json!({ "folder": project })).unwrap()["chat"].as_str().unwrap().to_owned();
+        chats.release(&chat);
+        t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+        let thread = chats.entry(&chat).unwrap().thread.lock().unwrap().clone();
+        assert_ne!(thread, chat);
+        chats.release(&chat);
+        (chat, thread)
+    };
+    let (back, gone) = (stand_in(), stand_in());
+    folder.set_mode("ok"); // the new threads are saved: they resume
+    // the list fake reads its saved threads when it starts, which is at the first command below
+    hub.set_store(&Value::Object([&back.1, &gone.1].into_iter().map(|id| (id.clone(), json!({ "id": id, "cwd": project,
+        "createdAt": 1_700_000_000, "updatedAt": 1_700_000_000, "preview": "say:ok", "missing": false, "turns": [] }))).collect()));
+    let rows = |archived: bool| {
+        let mut ids: Vec<String> = chats.screen_folders(chats.epoch(), archived).unwrap().chats.into_iter().map(|c| c.info.chat).collect();
+        ids.sort();
+        ids
+    };
+    let sorted = |mut ids: Vec<String>| {
+        ids.sort();
+        ids
+    };
+    for chat in [&back.0, &gone.0] {
+        t.call("chat_archive", json!({ "chat": chat })).unwrap();
+    }
+    assert_eq!((rows(false), rows(true)), (vec![], sorted(vec![back.0.clone(), gone.0.clone()])));
+
+    t.call("chat_unarchive", json!({ "chat": back.0 })).unwrap();
+    assert_eq!((rows(false), rows(true)), (vec![back.0.clone()], vec![gone.0.clone()]));
+    assert_eq!(t.call("chat_open", json!({ "chat": back.0 })).unwrap()["chat"], back.0);
+    assert_eq!(*chats.entry(&back.0).unwrap().thread.lock().unwrap(), back.1);
+
+    t.call("chat_delete", json!({ "chat": gone.0, "archived": true })).unwrap();
+    assert_eq!((rows(false), rows(true)), (vec![back.0.clone()], vec![]));
+}
+
+/// The same for a text chat, whose stand-in comes from a first message Codex never answered
+#[test]
+fn an_archived_text_chat_with_a_stand_in_thread_is_reached_by_the_screens_id() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let b = Bare::new(&fake);
+    let since = b.chats.epoch();
+    let stand_in = || {
+        let chat = b.chats.new_chat(since).unwrap().chat;
+        assert!(send_on(&b.chats, &chat, since, 1, "mute please", Duration::from_millis(600)).join().unwrap().is_err());
+        send_on(&b.chats, &chat, since, 2, "again", SHORT).join().unwrap().unwrap();
+        let thread = b.chats.entry(&chat).unwrap().thread.lock().unwrap().clone();
+        assert_ne!(thread, chat);
+        (chat, thread)
+    };
+    let rows = |archived: bool| {
+        let mut ids: Vec<String> = b.chats.screen_list(None, since, archived).unwrap().chats.into_iter().map(|c| c.chat).collect();
+        ids.sort();
+        ids
+    };
+    let (back, gone) = (stand_in(), stand_in());
+    for chat in [&back.0, &gone.0] {
+        b.chats.manage(chat, since, ChatCommand::Archive).unwrap();
+    }
+    let mut both = vec![back.0.clone(), gone.0.clone()];
+    both.sort();
+    assert_eq!((rows(false), rows(true)), (vec![], both));
+
+    b.chats.manage(&back.0, since, ChatCommand::Unarchive).unwrap();
+    assert_eq!((rows(false), rows(true)), (vec![back.0.clone()], vec![gone.0.clone()]));
+    assert_eq!(b.chats.open(&back.0, since).unwrap().chat, back.0);
+    assert_eq!(*b.chats.entry(&back.0).unwrap().thread.lock().unwrap(), back.1);
+
+    b.chats.manage(&gone.0, since, ChatCommand::Delete { archived: true }).unwrap();
+    assert_eq!((rows(false), rows(true)), (vec![back.0.clone()], vec![]));
 }
 
 #[test]
@@ -3826,12 +3972,12 @@ fn s33_a_folder_chat_with_a_stand_in_thread_is_one_row_of_its_bot() {
     t.call("chat_delete", json!({ "chat": gone.0 })).unwrap();
     assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (of_desk(&[&kept.0]), vec![], 1));
 
-    // archive forgets the chat's entry, so from here the list has Codex's own id, as after a restart
+    // archive forgets the chat's entry, not the id the screen knows; after a restart the list has Codex's own id
     chats.release(&kept.0);
     t.call("chat_archive", json!({ "chat": kept.0 })).unwrap();
-    assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (vec![], of_desk(&[&kept.1]), 0));
-    t.call("chat_unarchive", json!({ "chat": kept.1 })).unwrap();
-    assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (of_desk(&[&kept.1]), vec![], 1));
+    assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (vec![], of_desk(&[&kept.0]), 0));
+    t.call("chat_unarchive", json!({ "chat": kept.0 })).unwrap();
+    assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (of_desk(&[&kept.0]), vec![], 1));
 
     chats.close();
     let ws = Workspace::for_tests(&folder.program(), &t.data);

@@ -193,6 +193,9 @@ const STATUS: Record<Phase, string> = T.status;
 type ClaudeStartError = "full" | "failed" | null;
 /** `chat_send` errors after which a saved Claude chat can't go on (any other error: send again in the same chat) */
 const CLAUDE_OVER = ["context_lost", "closed", "missing", "not_ours", "bad_model", "unsafe"];
+/** After a Stop from the `still_answering` box: how often the open is tried again, and for how long */
+const REOPEN_STEP_MS = 250;
+const REOPEN_MS = 10_000;
 type ClaudeSetupCommand = "claude_download" | "claude_sign_in";
 
 export function ChatPane({ api, claude: claudePane = false, active = true, opening, draft = "", toolbar, hooks, onMemory, keepListFocus = false, released = false, allowClaude = false, claudeStatus: propClaudeStatus, onClaudeStatus, onRefreshClaude, head, bot }: { /** S33: a bot chat's title row, in the app name's place */ head?: React.ReactNode; /** S33: the chat's bot, when it is not Default */ bot?: { name: string; folder?: string }; allowClaude?: boolean; claudeStatus?: ClaudeStatus | null; onClaudeStatus?: (s: ClaudeStatus) => void; onRefreshClaude?: (force?: boolean) => void; claude?: boolean; api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks; onMemory?: (folder: string | null) => void; keepListFocus?: boolean; released?: boolean }) {
@@ -459,6 +462,28 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     });
   };
 
+  /** Until then, after a Stop from the `still_answering` box, a refused open is tried again: the stopped turn takes a moment to end */
+  const reopenUntil = useRef(0);
+  /** The page loaded again while this chat was answering, so its Stop is gone (Security L1): stop it, then open it */
+  const stopThenOpen = () => {
+    if (starting.current) return;
+    starting.current = true;
+    const mine = ++startSeq.current;
+    api.invoke("chat_stop").then(
+      () => {
+        if (mine !== startSeq.current || unmounted.current) return;
+        starting.current = false;
+        reopenUntil.current = Date.now() + REOPEN_MS;
+        latest.current.start();
+      },
+      (e: ErrorPayload) => {
+        if (mine !== startSeq.current || unmounted.current) return;
+        starting.current = false;
+        showStartError(e);
+      },
+    );
+  };
+
   const start = () => {
     if (starting.current) return;
     starting.current = true;
@@ -498,6 +523,10 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       },
       (e: ErrorPayload) => {
         if (mine !== startSeq.current || unmounted.current) return;
+        if (e?.kind === "still_answering" && Date.now() < reopenUntil.current) {
+          window.setTimeout(() => mine === startSeq.current && !unmounted.current && latest.current.start(), REOPEN_STEP_MS);
+          return;
+        }
         resendAfterStart.current = null;
         showStartError(e);
       },
@@ -1551,7 +1580,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   };
 
   const startError = phase === "start_error" && (
-    <ErrorBox kind={startKind} path={startPath} why={startWhy} canAct start opening={opening !== undefined} onAct={() => latest.current.start()} actionRef={startAction} />
+    <ErrorBox kind={startKind} path={startPath} why={startWhy} canAct start opening={opening !== undefined} onAct={() => latest.current.start()} onStop={startKind === "still_answering" ? stopThenOpen : undefined} actionRef={startAction} />
   );
   const engineOf = (t: Turn): "codex" | "claude" => t.engine ?? (claude ? "claude" : "codex");
   const blank = turns.length === 0 && pending === null;
@@ -1868,7 +1897,7 @@ function groups(segs: Seg[], stops: number[] = []) {
   return out;
 }
 
-function ErrorBox({ kind, path, why, used, canAct, start, opening, onAct, actionRef }: { kind: string; path?: string; why?: string; used?: boolean; canAct: boolean; start?: boolean; opening?: boolean; onAct: () => void; actionRef?: React.Ref<HTMLButtonElement> }) {
+function ErrorBox({ kind, path, why, used, canAct, start, opening, onAct, onStop, actionRef }: { kind: string; path?: string; why?: string; used?: boolean; canAct: boolean; start?: boolean; opening?: boolean; onAct: () => void; onStop?: () => void; actionRef?: React.Ref<HTMLButtonElement> }) {
   const copy = errorCopy(kind, opening, why, path);
   // starting Codex that failed can be tried again (process_died has no button inside a chat: the next send restarts)
   // a saved chat that cannot be opened for good (missing, not ours, unsafe) keeps no button
@@ -1884,9 +1913,14 @@ function ErrorBox({ kind, path, why, used, canAct, start, opening, onAct, action
         {c.code && <> <code>{c.code}</code></>}
         {path && !c.inPath && <> <code className="path">{path}</code></>}
       </p>
-      {c.action !== "none" && !used && (
+      {c.action !== "none" && !used && (onStop ? (
+        <div className="err-acts">
+          <button ref={actionRef} className="act label" type="button" disabled={!canAct} onClick={onAct}>{c.label}</button>
+          <button className="act quiet label" type="button" onClick={onStop}>{T.error.stop}</button>
+        </div>
+      ) : (
         <button ref={actionRef} className="act label" type="button" disabled={!canAct} onClick={onAct}>{c.label}</button>
-      )}
+      ))}
     </div>
   );
 }

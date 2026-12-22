@@ -245,6 +245,7 @@ impl Chats {
                             let new_id = c.conversation.thread_id().to_owned();
                             if let Err(e) = self.carry_bot(chat, &new_id) {
                                 c.conversation.close();
+                                let _ = ws.record().remove(&new_id);
                                 return Err(e);
                             }
                             let _ = ws.record().remove(&thread);

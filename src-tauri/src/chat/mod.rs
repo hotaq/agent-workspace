@@ -731,6 +731,7 @@ impl Chats {
                         ws.new_chat_in(&folder, entry.turn.clone(), DEFAULT_TIMEOUT, handle, |real| self.notes_for(Some(real), &who)).and_then(|c| {
                             if let Some(key) = &key && let Err(e) = self.carry_bot(key, c.conversation.thread_id()) {
                                 c.conversation.close();
+                                let _ = ws.record().remove(c.conversation.thread_id());
                                 return Err(e);
                             }
                             let _ = ws.record().remove(&thread);
@@ -757,8 +758,9 @@ impl Chats {
             // answering): a new thread stands in for it. A saved one is never replaced.
             Err(CodexError::Missing | CodexError::NotOurs) if !entry.turn.saved() => {
                 let conv = hub.new_chat_in(entry.turn.clone(), DEFAULT_TIMEOUT, &self.notes_for(None, &who))?;
-                if let Some(key) = &key {
-                    self.carry_bot(key, conv.thread_id())?;
+                if let Some(key) = &key && let Err(e) = self.carry_bot(key, conv.thread_id()) {
+                    conv.close();
+                    return Err(e);
                 }
                 *entry.thread.lock().unwrap() = conv.thread_id().to_owned();
                 conv

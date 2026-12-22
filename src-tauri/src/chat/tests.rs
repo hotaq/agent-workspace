@@ -3264,6 +3264,71 @@ fn api_notes() -> (Arc<crate::notes::Notes>, Arc<Fixture>) {
     (notes, fx)
 }
 
+/// S33 N1: a chat's notes are asked with its own bot's id. A bot the owner gave no rule reads nothing (Default's rules are
+/// not its own), and a chat with no bot right reads nothing. Default reads as before.
+#[test]
+fn s33_n1_a_chat_reads_only_the_notes_the_owner_gave_its_own_bot() {
+    use crate::bots::{Bot, Bots};
+    use crate::notes::{Notes, SetKind, Setting};
+    let hub = HubFake::new("ok", (1, 0), &[]);
+    let mut made = None;
+    let t = TestApp::build(|data| {
+        let notes = Arc::new(Notes::at(data));
+        let chats = Chats::new(&hub.program(), data.join("chats")).with_bots(Bots::at(data)).with_notes(notes.source().unwrap());
+        made = Some(notes);
+        crate::app_with(mock_builder(), chats)
+    });
+    let (notes, bots) = (made.unwrap(), Bots::at(&t.data));
+    let make = |name: &str| bots.add(&Bot { name: name.into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    let (a, b) = (make("Scribe"), make("Other"));
+    for (agent, title, body) in [("default", "Soup", "pasta OSPREY"), (a.as_str(), "Sauce", "pasta EGRET")] {
+        let n = notes.create("", title, &[], body).unwrap();
+        notes.share(&n.id, true).unwrap();
+        notes.access_set(agent, SetKind::Note, &n.id, Setting::Always).unwrap();
+    }
+    let new = |bot: &str| t.call("chat_new", json!({ "bot": bot })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let (of_a, of_b, plain) = (new(&a), new(&b), t.new_chat());
+    let sent = || hub.injects().iter().map(|i| i[0]["content"][0]["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    say(&t, &of_a, "pasta");
+    assert!(sent().len() == 1 && sent()[0].contains("EGRET") && !sent()[0].contains("OSPREY"), "{:?}", sent());
+    say(&t, &of_b, "pasta");
+    assert_eq!(sent().len(), 1, "a bot with no rule is told nothing: {:?}", sent());
+    say(&t, &plain, "pasta");
+    assert!(sent().len() == 2 && sent()[1].contains("OSPREY") && !sent()[1].contains("EGRET"), "{:?}", sent());
+
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    // what a turn of `chat` would be told now (Claude's path needs no live chat). Only on chats that were never sent
+    // anything: a chat is not told an unchanged note twice, which would look like a refusal
+    let (quiet_a, quiet_b, quiet) = (new(&a), new(&b), t.new_chat());
+    let read = |chat: &str| chats.note_source(chat, EngineId::Claude, "pasta").expect("a source")().map(|b| b.text);
+    let thread = chats.entry(&of_a).unwrap().thread.lock().unwrap().clone();
+    assert!(read(&thread).unwrap().contains("EGRET"), "the chat as it is listed after a restart");
+    // the check before a chat moves to Claude asks with the same id
+    let row = chats.index.get(&thread).unwrap().expect("a row");
+    let may = |chat: &str| chats.check_handoff_notes(chat, &row, EngineId::Claude).map_err(|e| e.kind);
+    assert_eq!((may(&of_a), may(&of_b)), (Ok(()), Err("engine_not_allowed")));
+
+    let (file, assign) = (t.data.join("bots/bots.json"), t.data.join("bots/assign.json"));
+    let good = std::fs::read_to_string(&file).unwrap();
+    let with = |change: &dyn Fn(&mut Vec<Value>)| {
+        let mut json: Value = serde_json::from_str(&good).unwrap();
+        change(json["bots"].as_array_mut().unwrap());
+        std::fs::write(&file, json.to_string()).unwrap();
+    };
+    let default_reads = || read(&quiet).is_some_and(|t| t.contains("OSPREY") && !t.contains("EGRET"));
+    assert!(read(&quiet_a).unwrap().contains("EGRET") && read(&quiet_b).is_none() && default_reads());
+    with(&|all| all.iter_mut().filter(|x| x["id"] == a.as_str()).for_each(|x| x["deleting"] = json!(true)));
+    assert!(read(&quiet_a).is_none() && may(&of_a).is_err() && default_reads(), "being deleted");
+    with(&|all| all.retain(|x| x["id"] != a.as_str()));
+    assert!(read(&quiet_a).is_none() && may(&of_a).is_err() && default_reads(), "unknown id");
+    std::fs::write(&file, "{").unwrap();
+    assert!(read(&quiet_a).is_none() && read(&quiet).is_none(), "bots.json refused");
+    std::fs::write(&file, &good).unwrap();
+    assert!(read(&quiet_a).is_some() && default_reads());
+    std::fs::write(&assign, "{").unwrap();
+    assert!(read(&quiet_a).is_none() && read(&quiet_b).is_none() && read(&quiet).is_none() && may(&of_a).is_err(), "assign.json refused");
+}
+
 #[test]
 fn a_note_the_owner_gave_on_the_notes_page_reaches_a_codex_chat() {
     let fake = HubFake::new("ok", (1, 0), &[]);
@@ -3624,7 +3689,19 @@ fn s33_a_bots_new_codex_chats_are_told_its_instructions_before_the_notes_and_sta
         let starts: Vec<Value> = folder.requests("thread/start").iter().map(|p| p["developerInstructions"].clone()).collect();
         assert_eq!(starts.len(), 2);
         check(told(&starts));
-        t.app.state::<Arc<Chats>>().close();
+        // S33 N1/B3: each thread that stands in is recorded for the same bot, also the one `chat_open` makes
+        let chats = t.app.state::<Arc<Chats>>().inner().clone();
+        let stands_in = |key: &str| chats.entry(key).unwrap().thread.lock().unwrap().clone();
+        for (key, bot) in [(chat.as_str(), &a), (made["chat"].as_str().unwrap(), &desk)] {
+            assert_ne!(stands_in(key), key, "tools {tools}");
+            assert_eq!(bots.who(&stands_in(key)), crate::bots::Who::Bot(bot.clone()), "tools {tools}");
+        }
+        let opened = t.call("chat_new", json!({ "bot": desk })).unwrap()["chat"].as_str().unwrap().to_owned();
+        chats.release(&opened);
+        t.call("chat_open", json!({ "chat": opened })).unwrap();
+        assert_ne!(stands_in(&opened), opened, "tools {tools}");
+        assert_eq!(bots.who(&stands_in(&opened)), crate::bots::Who::Bot(desk.clone()), "tools {tools}");
+        chats.close();
     }
 }
 

@@ -95,8 +95,8 @@ pub struct NoteRef<'a> {
     pub folder: &'a str,
 }
 
-/// The id of the one agent there is, in a rule's subject (`agent:default`). The Notes screen writes it and the chats ask
-/// with it: one constant, so they cannot drift apart.
+/// The id of the Default bot in a rule's subject (`agent:default`); a bot the owner made uses its own id (S33 N1). The
+/// Notes screen writes it and the chats ask with it: one constant, so they cannot drift apart.
 pub const DEFAULT_AGENT: &str = "default";
 
 impl Default for Access {

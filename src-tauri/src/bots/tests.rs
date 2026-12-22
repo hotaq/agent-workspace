@@ -66,6 +66,22 @@ fn assign_json(entries: &[(&str, &str)]) -> String {
 // ---- B1 to B4: who a chat is
 
 #[test]
+fn s33_b3_a_stand_in_thread_is_recorded_for_the_chats_own_bot() {
+    let t = Tmp::new();
+    t.bots().carry("home", "new").unwrap();
+    assert!(t.tree().is_empty(), "no bot store: nothing is made (G1)");
+    t.put("assign.json", &assign_json(&[("mine", A)]), 0o600);
+    t.bots().carry("plain", "new").unwrap();
+    assert_eq!(t.bots().who("new"), Who::Default, "a Default chat writes nothing");
+    // the raw id goes over, so a bot that is unknown stays no bot, never Default
+    t.bots().carry("mine", "next").unwrap();
+    assert_eq!(t.bots().who("next"), Who::NoBot);
+    t.put("assign.json", "{", 0o600);
+    assert!(t.bots().carry("mine", "next").is_err(), "a refused record is not written over");
+    assert_eq!(std::fs::read_to_string(t.file("assign.json")).unwrap(), "{");
+}
+
+#[test]
 fn b1_the_bot_of_a_chat_comes_from_its_own_record() {
     let t = Tmp::new();
     let b = t.bots();

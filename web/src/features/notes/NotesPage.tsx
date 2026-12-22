@@ -70,7 +70,7 @@ const asError = (e: unknown): NoteError =>
 /** A refused Undo or [[link]] note: which one it was, and the field of it that was refused */
 type ActionError = NoteError & { made?: keyof typeof N.notMade };
 const actionWords = ({ kind, field, made }: ActionError) => {
-  if (made === "restored") return N.notMade.restored;
+  if (made === "restored") return kind === "note_too_big" ? N.restoreFull : N.notMade.restored;
   const why = made && field && N.notMadeWhy[kind]?.[field];
   return why ? `${N.notMade[made]}: ${why}.` : (N.error[kind] ?? N.error.note_io);
 };

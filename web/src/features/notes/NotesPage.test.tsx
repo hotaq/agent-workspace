@@ -369,11 +369,15 @@ describe("writing", () => {
     b.st.fail.set("note_restore", { kind: "note_io", message: "SECRET english" });
     await click(btn("Undo"));
     await flush();
-    expect($(".note-banner.bad")!.textContent).toBe("The note wasn’t restored. You can try Undo again while this page stays open.Cancel");
+    expect($(".note-banner.bad")!.textContent).toBe("The note wasn’t restored. Try Undo again before you open anything else.Cancel");
+    b.st.fail.set("note_restore", { kind: "note_too_big", message: "SECRET english" });
+    await click(btn("Undo"));
+    await flush();
+    expect($(".note-banner.bad")!.textContent).toBe("The note wasn’t restored: your notes storage is full. Deleting another note now would replace this Undo, and this note would be lost.Cancel");
     b.st.fail.delete("note_restore");
     await act(async () => { const u = btn("Undo")!; u.click(); u.click(); });
     await flush();
-    expect(b.count("note_restore")).toBe(2); // the failed one and one more
+    expect(b.count("note_restore")).toBe(3); // the two failed ones and one more
     expect($(".note-banner.bad")).toBeNull();
     expect($("h2")!.textContent).toBe("Test commands");
   });

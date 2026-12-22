@@ -126,6 +126,8 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
   const [data, setData] = useState<Notes | null>(null);
   /** What the model saved here (its own store, so it never counts in the meter nor in `at` of a restore) */
   const [model, setModel] = useState<Note[]>([]);
+  /** The model's list has answered (or failed); until then "No memories yet" would be a guess */
+  const [modelRead, setModelRead] = useState(false);
   const [readFailed, setReadFailed] = useState(false);
   const [load, setLoad] = useState(0);
   const [edit, setEdit] = useState<Edit | null>(null);
@@ -155,8 +157,8 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
     );
     // the model's memories are their own store: they come when they come, and a failed read of it never blocks yours
     api.invoke<Notes>("memory_model_list", { folder }).then(
-      (m) => { if (active) setModel(m.notes); },
-      () => {},
+      (m) => { if (active) { setModel(m.notes); setModelRead(true); } },
+      () => { if (active) setModelRead(true); },
     );
     return () => { active = false; };
   }, [api, folder, load]);
@@ -516,7 +518,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
         </div>
         : <p className="mem-lead" role="status">Loading memories…</p>
       : <>
-        {rows.length === 0 && !edit && <div className="mem-empty">
+        {rows.length === 0 && modelRead && model.length === 0 && !edit && <div className="mem-empty">
           <p>No memories yet. Codex and Claude save things here as you chat, for example <q>Uses pnpm, not npm.</q> You can add one yourself too.</p>
         </div>}
         {(rows.length > 0 || clean.length > 0 || edit) && <ul className="notes" aria-label="Memories">

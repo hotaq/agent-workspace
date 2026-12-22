@@ -228,6 +228,29 @@ describe("the Memory page's model section", () => {
     expect(q("ul.notes")?.textContent).toContain("Reply in Thai.");
   });
 
+  test("only the model saved memories: no \"No memories yet\", the notes show", async () => {
+    const none = { notes: [], bytes: 0, limit: 8192 };
+    const only = (model: unknown[]) => ({ invoke: async (c: string) => (c === "memory_list" ? none : c === "memory_model_list" ? { notes: model, bytes: 0, limit: 8192 } : undefined), listen: async () => () => {} }) as Api;
+    await mount(only([mine]));
+    expect(q(".mem-empty")).toBeNull();
+    expect(q("ul.notes")?.textContent).toContain("Uses pnpm, not npm.");
+    await mount(only([web]));
+    expect(q(".mem-empty")).toBeNull();
+    expect(q(".mem-tagged")?.textContent).toContain("Run pnpm seed first.");
+    await mount(only([]));
+    expect(q(".mem-empty")?.textContent).toContain("No memories yet");
+  });
+
+  test("no \"No memories yet\" while the model's list is still on its way", async () => {
+    let answer: (v: unknown) => void = () => {};
+    const slow = { invoke: (c: string) => (c === "memory_list" ? Promise.resolve({ notes: [], bytes: 0, limit: 8192 }) : c === "memory_model_list" ? new Promise<unknown>((r) => { answer = r; }) : Promise.resolve(undefined)), listen: async () => () => {} } as Api;
+    await mount(slow);
+    expect(q(".mem-empty")).toBeNull();
+    await act(async () => answer({ notes: [mine], bytes: 0, limit: 8192 }));
+    expect(q(".mem-empty")).toBeNull();
+    expect(q("ul.notes")?.textContent).toContain("Uses pnpm, not npm.");
+  });
+
   test("Keep as mine moves it up and drops the tag", async () => {
     const { api: a, invoke } = api([web], { memory_keep_as_mine: { ...web, outside: false } });
     await mount(a);

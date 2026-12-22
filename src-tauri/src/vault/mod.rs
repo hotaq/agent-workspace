@@ -841,7 +841,7 @@ impl Vault {
     /// Replaces a note's title, tags and text; `base_rev` must be the `rev` it was read at
     pub fn update(&self, id: &str, base_rev: &str, title: &str, tags: &[String], body: &str) -> Result<Summary, VaultError> {
         let (mut index, _lock) = self.hold()?;
-        let old = index.notes.get(id).ok_or(VaultError::NotFound)?;
+        let old = index.notes.get(id).ok_or_else(|| Self::missing(&index))?;
         if self.read(old)?.1 != base_rev {
             return Err(VaultError::Conflict);
         }
@@ -862,7 +862,7 @@ impl Vault {
     /// only: the screen offers no older one). Allowed on a cut index: it makes room.
     pub fn delete(&self, id: &str) -> Result<Summary, VaultError> {
         let (mut index, _lock) = self.hold()?;
-        let e = index.notes.get(id).ok_or(VaultError::NotFound)?;
+        let e = index.notes.get(id).ok_or_else(|| Self::missing(&index))?;
         let bytes = self.read_bytes(&e.dirs, id)?;
         let (p, rev, size) = Self::parsed(&bytes)?;
         let note = Summary { rev, size, title: p.title, tags: p.tags, ..e.summary.clone() };
@@ -912,10 +912,15 @@ impl Vault {
         Ok(summary)
     }
 
+    /// Why an id is not in the index: a cut index may have left its file out, so it is not said to be deleted
+    fn missing(index: &Index) -> VaultError {
+        if index.truncated { VaultError::Truncated } else { VaultError::NotFound }
+    }
+
     /// One note's line, for the owner
     pub fn owner_summary(&self, id: &str) -> Result<Summary, VaultError> {
         let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
-        index.notes.get(id).map(|e| e.summary.clone()).ok_or(VaultError::NotFound)
+        index.notes.get(id).map(|e| e.summary.clone()).ok_or_else(|| Self::missing(&index))
     }
 
     /// The notes whose title, tags or text look like a secret (B4): no bot is given one, whatever the rules say. The
@@ -1008,7 +1013,8 @@ impl Vault {
 
     /// S18 L4 (B11): the first of `ids` (by id) that `bot` may not see now: a note it is not shown by the rules, the chat's
     /// narrowing or the engine ceiling, or one marked secret. A note that is gone is no reason, unless the ceiling kept `bot`
-    /// out of it; a vault that has not read its folder yet hides all of them.
+    /// out of it. A cut index cannot tell a gone note from one it left out, so there every missing note is hidden; a vault
+    /// that has not read its folder yet hides all of them.
     pub fn first_hidden(&self, access: &Access, bot: &Bot, ids: &std::collections::BTreeSet<String>) -> Option<String> {
         if !self.ready() {
             return ids.iter().next().cloned();
@@ -1018,7 +1024,7 @@ impl Vault {
         ids.iter()
             .find(|id| match index.notes.get(*id) {
                 Some(e) => !Self::sees(access, bot, e),
-                None => access.engines.get(*id).is_some_and(|e| !e.iter().any(|x| x == bot.engine)),
+                None => index.truncated || access.engines.get(*id).is_some_and(|e| !e.iter().any(|x| x == bot.engine)),
             })
             .cloned()
     }
@@ -1035,7 +1041,7 @@ impl Vault {
 
     pub fn owner_get(&self, id: &str) -> Result<Note, VaultError> {
         let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
-        self.note(index.notes.get(id).ok_or(VaultError::NotFound)?)
+        self.note(index.notes.get(id).ok_or_else(|| Self::missing(&index))?)
     }
 
     /// The notes `bot` may see. A bot that may see none gets an empty list.

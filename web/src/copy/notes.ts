@@ -98,7 +98,7 @@ export const N = {
     note_not_found: "This note was deleted somewhere else. Copy your text to keep it.",
     note_io: "The Notes folder can’t be written right now.",
     note_unsafe: "The Notes folder can’t be written right now.",
-    note_truncated: "The Notes folder is too big, or a folder in it is nested more than 8 levels deep, so notes can’t be saved. Remove some notes or flatten the folders, then try again.",
+    note_truncated: "The Notes folder is too big, or a folder in it is nested more than 8 levels deep, so notes can’t be saved and some can’t be opened. Their files are still on disk. Remove some notes or flatten the folders, then try again.",
     note_indexing: "Your notes are still being read. Try again in a moment.",
     access_unsafe: "Who sees what couldn’t be saved.",
   } as Record<string, string>,

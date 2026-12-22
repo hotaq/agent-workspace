@@ -83,7 +83,8 @@ impl Chats {
             None => sent.first().cloned(), // no bot right: every note it was sent is one it may not see
         };
         if let Some(id) = hidden {
-            let title = notes.title(&id).unwrap_or_else(|| "a note that was deleted".to_owned());
+            let unknown = if notes.vault().truncated() { "a note that isn’t listed" } else { "a note that was deleted" };
+            let title = notes.title(&id).unwrap_or_else(|| unknown.to_owned());
             return Err(ErrorPayload { note: Some(title), ..claude::error("engine_not_allowed", "Claude may not see a note this chat used") });
         }
         Ok(())

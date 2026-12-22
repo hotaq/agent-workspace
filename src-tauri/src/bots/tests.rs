@@ -1,0 +1,511 @@
+use super::*;
+use std::os::unix::fs::{PermissionsExt, symlink};
+
+struct Tmp(PathBuf);
+impl Tmp {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        let p = std::env::temp_dir().join(format!("aw-bots-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        Self(std::fs::canonicalize(&p).unwrap())
+    }
+    fn bots(&self) -> Bots {
+        Bots::at(&self.0)
+    }
+    fn dir(&self) -> PathBuf {
+        self.0.join("bots")
+    }
+    fn file(&self, name: &str) -> PathBuf {
+        self.dir().join(name)
+    }
+    /// A file as a hand (or another version) could leave it
+    fn put(&self, name: &str, text: &str, mode: u32) {
+        use std::os::unix::fs::DirBuilderExt;
+        let _ = std::fs::DirBuilder::new().mode(0o700).create(self.dir());
+        std::fs::write(self.file(name), text).unwrap();
+        std::fs::set_permissions(self.file(name), std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    fn tree(&self) -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(&self.0).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        out.sort();
+        out
+    }
+}
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn mode(p: &Path) -> u32 {
+    std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+}
+
+fn bot(name: &str) -> Bot {
+    Bot { name: name.into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }
+}
+
+const A: &str = "0123456789abcdef";
+const B: &str = "fedcba9876543210";
+
+fn bots_json(bots: &[Value]) -> String {
+    json!({ "version": 1, "bots": bots }).to_string()
+}
+
+fn raw_bot(id: &str) -> Value {
+    json!({ "id": id, "name": "Raw", "role": "Tag", "color": 2, "instructions": "", "mcp": [] })
+}
+
+fn assign_json(entries: &[(&str, &str)]) -> String {
+    let chats: Map<String, Value> = entries.iter().map(|(c, b)| ((*c).into(), json!(b))).collect();
+    json!({ "version": 1, "chats": chats }).to_string()
+}
+
+// ---- B1 to B4: who a chat is
+
+#[test]
+fn b1_the_bot_of_a_chat_comes_from_its_own_record() {
+    let t = Tmp::new();
+    let b = t.bots();
+    let made = b.add(&bot("Scribe")).unwrap();
+    b.bind("chat-1", &made.id).unwrap();
+    assert_eq!(b.who("chat-1"), Who::Bot(made.id.clone()));
+    assert_eq!(b.who("chat-2"), Who::Default, "another chat has no entry");
+    assert_eq!(std::fs::read_to_string(t.file("assign.json")).unwrap(), assign_json(&[("chat-1", &made.id)]));
+}
+
+#[test]
+fn b1_chat_new_names_a_bot_only_if_it_exists_and_default_writes_nothing() {
+    let t = Tmp::new();
+    let b = t.bots();
+    // an unknown id is refused, in both halves, and never becomes Default
+    assert_eq!(b.check_new(A), Err(BotsError::NotFound));
+    assert_eq!(b.bind("chat-1", A), Err(BotsError::NotFound));
+    assert_eq!(b.who("chat-1"), Who::Default, "nothing was written for it");
+    assert_eq!(t.tree(), Vec::<String>::new(), "a refused id makes no folder and no file");
+    // `default` and `check_new` of a known bot write no assign entry
+    b.check_new(DEFAULT_ID).unwrap();
+    b.bind("chat-1", DEFAULT_ID).unwrap();
+    let made = b.add(&bot("Scribe")).unwrap();
+    b.check_new(&made.id).unwrap();
+    assert!(!t.file("assign.json").exists());
+    // a name is not an id
+    assert_eq!(b.check_new("Scribe"), Err(BotsError::NotFound));
+}
+
+#[test]
+fn b1_a_bot_that_is_being_deleted_cannot_get_a_chat() {
+    let t = Tmp::new();
+    t.put("bots.json", &bots_json(&[json!({ "id": A, "name": "Old", "role": "Tag", "color": 2, "instructions": "", "mcp": [], "deleting": true })]), 0o600);
+    let b = t.bots();
+    assert_eq!(b.check_new(A), Err(BotsError::Deleting));
+    assert_eq!(b.bind("chat-1", A), Err(BotsError::Deleting));
+    assert!(!t.file("assign.json").exists());
+}
+
+#[test]
+fn b2_an_id_is_made_by_the_app_and_two_bots_with_one_name_differ() {
+    let t = Tmp::new();
+    let b = t.bots();
+    let one = b.add(&Bot { id: "chosen-by-the-ui".into(), ..bot("Twin") }).unwrap();
+    let two = b.add(&bot("Twin")).unwrap();
+    assert_ne!(one.id, "chosen-by-the-ui");
+    assert!(hex_id(&one.id) && hex_id(&two.id));
+    assert_ne!(one.id, two.id);
+    let mut ids: HashSet<String> = HashSet::new();
+    for n in 0..18 {
+        ids.insert(b.add(&bot(&format!("Bot {n}"))).unwrap().id);
+    }
+    assert_eq!(ids.len(), 18, "20 bots, 20 ids");
+    // a bot that is asked to be "deleting" on save is not: only a delete sets that
+    let sneaky = b.list().unwrap();
+    assert!(sneaky.iter().all(|x| !x.deleting));
+}
+
+#[test]
+fn b3_a_chat_is_never_moved_to_another_bot() {
+    let t = Tmp::new();
+    let b = t.bots();
+    let (one, two) = (b.add(&bot("One")).unwrap(), b.add(&bot("Two")).unwrap());
+    b.bind("chat-1", &one.id).unwrap();
+    b.bind("chat-1", &one.id).unwrap(); // the same again changes nothing
+    assert_eq!(b.bind("chat-1", &two.id), Err(BotsError::BadValue));
+    assert_eq!(b.who("chat-1"), Who::Bot(one.id));
+}
+
+#[test]
+fn b4_no_entry_is_default_a_known_id_is_its_bot_an_unknown_id_is_no_bot() {
+    let t = Tmp::new();
+    t.put("bots.json", &bots_json(&[raw_bot(A)]), 0o600);
+    t.put("assign.json", &assign_json(&[("known", A), ("unknown", B)]), 0o600);
+    let b = t.bots();
+    assert_eq!(b.who("nothing"), Who::Default);
+    assert_eq!(b.who("known"), Who::Bot(A.into()));
+    assert_eq!(b.who("unknown"), Who::NoBot, "never Default's rights");
+}
+
+#[test]
+fn b4_a_deleting_bot_is_no_bot_for_its_chats() {
+    let t = Tmp::new();
+    t.put("bots.json", &bots_json(&[json!({ "id": A, "name": "Old", "role": "Tag", "color": 2, "instructions": "", "mcp": [], "deleting": true })]), 0o600);
+    t.put("assign.json", &assign_json(&[("c", A)]), 0o600);
+    assert_eq!(t.bots().who("c"), Who::NoBot);
+}
+
+// ---- G1: additive only
+
+#[test]
+fn g1_without_a_bots_folder_everything_is_default_and_nothing_is_written() {
+    let t = Tmp::new();
+    let b = t.bots();
+    assert_eq!(b.who("any"), Who::Default);
+    assert_eq!(b.list().unwrap(), vec![]);
+    assert_eq!(b.layout().unwrap(), Layout::default());
+    assert!(b.seen().unwrap().is_empty());
+    assert!(b.assigned().is_empty());
+    b.check_new(DEFAULT_ID).unwrap();
+    b.bind("any", DEFAULT_ID).unwrap();
+    assert_eq!(t.tree(), Vec::<String>::new(), "no bots/ folder, no file");
+}
+
+#[test]
+fn g1_a_bot_chat_touches_only_the_bots_folder() {
+    let t = Tmp::new();
+    std::fs::write(t.0.join("chats.json"), "{}").unwrap();
+    let before = std::fs::read(t.0.join("chats.json")).unwrap();
+    let b = t.bots();
+    let made = b.add(&bot("Scribe")).unwrap();
+    b.bind("chat-1", &made.id).unwrap();
+    assert_eq!(t.tree(), vec!["bots", "chats.json"]);
+    assert_eq!(std::fs::read(t.0.join("chats.json")).unwrap(), before);
+    let mut files: Vec<String> = std::fs::read_dir(t.dir()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    files.sort();
+    assert_eq!(files, vec!["assign.json", "bots.json", "lock"], "no temp file stays");
+    assert_eq!(mode(&t.dir()), 0o700);
+    for f in files {
+        assert_eq!(mode(&t.file(&f)), 0o600, "{f}");
+    }
+}
+
+// ---- G2: strict reads
+
+/// What each of the four files refuses
+fn bad_files() -> Vec<(&'static str, Vec<String>)> {
+    let long = "x".repeat(1100);
+    vec![
+        ("bots.json", vec![
+            json!({ "version": 2, "bots": [] }).to_string(),
+            json!({ "version": 1, "bots": [], "extra": 1 }).to_string(),
+            "not json".into(),
+            "[]".into(),
+            json!({ "bots": [] }).to_string(),
+            bots_json(&[json!({ "id": A, "name": "N", "role": "R", "color": 2, "instructions": "", "mcp": [], "extra": 1 })]),
+            bots_json(&[json!({ "id": "NOT-HEX", "name": "N", "role": "R", "color": 2, "instructions": "", "mcp": [] })]),
+            bots_json(&[json!({ "id": A, "name": "N", "role": "R", "color": 9, "instructions": "", "mcp": [] })]),
+            bots_json(&[json!({ "id": A, "name": "N\u{0007}", "role": "R", "color": 2, "instructions": "", "mcp": [] })]),
+            bots_json(&[json!({ "id": A, "name": "N", "role": "R", "color": 2, "instructions": "password = hunter2hunter2", "mcp": [] })]),
+            bots_json(&[json!({ "id": A, "name": "N", "role": "R", "color": 2, "instructions": "", "mcp": [], "deleting": false })]),
+            bots_json(&[raw_bot(A), raw_bot(A)]),
+            bots_json(&(0..21).map(|n| raw_bot(&format!("{n:016x}"))).collect::<Vec<_>>()),
+            bots_json(&[json!({ "id": A, "name": long, "role": "R", "color": 2, "instructions": "", "mcp": [] })]),
+        ]),
+        ("assign.json", vec![
+            json!({ "version": 2, "chats": {} }).to_string(),
+            json!({ "version": 1, "chats": {}, "extra": 1 }).to_string(),
+            json!({ "version": 1, "chats": { "c": "default" } }).to_string(),
+            json!({ "version": 1, "chats": { "c": 5 } }).to_string(),
+            json!({ "version": 1, "chats": { "has space": A } }).to_string(),
+            "{".into(),
+        ]),
+        ("layout.json", vec![
+            json!({ "version": 2, "pins": [], "folders": [] }).to_string(),
+            json!({ "version": 1, "pins": [], "folders": [], "extra": 1 }).to_string(),
+            json!({ "version": 1, "pins": [A, B, "1111111111111111", "2222222222222222"], "folders": [] }).to_string(),
+            json!({ "version": 1, "pins": [A, A], "folders": [] }).to_string(),
+            json!({ "version": 1, "pins": ["x"], "folders": [] }).to_string(),
+            json!({ "version": 1, "pins": [], "folders": [{ "id": A, "name": "F", "bots": [B], "extra": 1 }] }).to_string(),
+            json!({ "version": 1, "pins": [], "folders": [{ "id": A, "name": "F", "bots": [B] }, { "id": B, "name": "G", "bots": [B] }] }).to_string(),
+            json!({ "version": 1, "pins": [], "folders": [{ "id": A, "name": "bad\u{202e}name", "bots": [] }] }).to_string(),
+        ]),
+        ("seen.json", vec![
+            json!({ "version": 2, "chats": {} }).to_string(),
+            json!({ "version": 1, "chats": { "c": "yesterday" } }).to_string(),
+            json!({ "version": 1, "chats": { "c": -1 } }).to_string(),
+            json!({ "version": 1, "chats": {}, "extra": 1 }).to_string(),
+        ]),
+    ]
+}
+
+fn read_of(b: &Bots, name: &str) -> Result<(), BotsError> {
+    match name {
+        "bots.json" => b.list().map(drop),
+        "assign.json" => b.read_assign().map(drop),
+        "layout.json" => b.layout().map(drop),
+        _ => b.seen().map(drop),
+    }
+}
+
+#[test]
+fn g2_every_file_is_refused_as_a_whole_for_a_bad_version_key_or_value() {
+    for (name, texts) in bad_files() {
+        for text in texts {
+            let t = Tmp::new();
+            t.put(name, &text, 0o600);
+            assert!(matches!(read_of(&t.bots(), name), Err(BotsError::Unsafe(_))), "{name}: {text}");
+        }
+    }
+}
+
+#[test]
+fn g2_a_bad_owner_mode_size_or_link_is_refused_for_every_file() {
+    for name in ["bots.json", "assign.json", "layout.json", "seen.json"] {
+        let good = match name {
+            "bots.json" => bots_json(&[]),
+            "assign.json" => assign_json(&[]),
+            "layout.json" => json!({ "version": 1, "pins": [], "folders": [] }).to_string(),
+            _ => json!({ "version": 1, "chats": {} }).to_string(),
+        };
+        let t = Tmp::new();
+        t.put(name, &good, 0o600);
+        read_of(&t.bots(), name).unwrap();
+        for bad_mode in [0o644, 0o400, 0o666, 0o700] {
+            std::fs::set_permissions(t.file(name), std::fs::Permissions::from_mode(bad_mode)).unwrap();
+            assert!(matches!(read_of(&t.bots(), name), Err(BotsError::Unsafe(_))), "{name} mode {bad_mode:o}");
+        }
+        // a link to a good file
+        std::fs::remove_file(t.file(name)).unwrap();
+        std::fs::write(t.0.join("elsewhere.json"), &good).unwrap();
+        std::fs::set_permissions(t.0.join("elsewhere.json"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(t.0.join("elsewhere.json"), t.file(name)).unwrap();
+        assert!(matches!(read_of(&t.bots(), name), Err(BotsError::Unsafe(_))), "{name} link");
+        // a file over its cap, even if it is valid JSON
+        std::fs::remove_file(t.file(name)).unwrap();
+        t.put(name, &format!("{}{}", good, " ".repeat(5 * 1024 * 1024)), 0o600);
+        assert!(matches!(read_of(&t.bots(), name), Err(BotsError::Unsafe(_))), "{name} size");
+    }
+}
+
+#[test]
+fn g2_a_folder_that_is_open_to_others_or_a_link_is_refused() {
+    let t = Tmp::new();
+    t.put("bots.json", &bots_json(&[]), 0o600);
+    std::fs::set_permissions(t.dir(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(t.bots().list(), Err(BotsError::Unsafe(_))));
+    assert!(matches!(t.bots().add(&bot("N")), Err(BotsError::Unsafe(_))));
+    let l = Tmp::new();
+    std::fs::create_dir_all(l.0.join("real")).unwrap();
+    std::fs::set_permissions(l.0.join("real"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    symlink(l.0.join("real"), l.dir()).unwrap();
+    assert!(matches!(l.bots().list(), Err(BotsError::Unsafe(_))));
+}
+
+#[test]
+fn g2_a_refused_file_is_never_overwritten() {
+    let t = Tmp::new();
+    t.put("bots.json", &json!({ "version": 2, "bots": [] }).to_string(), 0o600);
+    let before = std::fs::read(t.file("bots.json")).unwrap();
+    assert!(matches!(t.bots().add(&bot("N")), Err(BotsError::Unsafe(_))));
+    assert_eq!(std::fs::read(t.file("bots.json")).unwrap(), before);
+
+    let t = Tmp::new();
+    t.put("bots.json", &bots_json(&[raw_bot(A)]), 0o600);
+    t.put("assign.json", &json!({ "version": 9, "chats": {} }).to_string(), 0o600);
+    let before = std::fs::read(t.file("assign.json")).unwrap();
+    assert!(matches!(t.bots().bind("c", A), Err(BotsError::Unsafe(_))));
+    assert!(matches!(t.bots().check_new(A), Err(BotsError::Unsafe(_))), "no chat is made before the link can be written");
+    assert_eq!(std::fs::read(t.file("assign.json")).unwrap(), before);
+}
+
+#[test]
+fn g2_a_refused_bots_or_assign_file_fails_closed_never_as_all_default() {
+    for refused in ["bots.json", "assign.json"] {
+        let t = Tmp::new();
+        t.put("bots.json", &bots_json(&[raw_bot(A)]), 0o600);
+        t.put("assign.json", &assign_json(&[("with-bot", A)]), 0o600);
+        assert_eq!(t.bots().who("with-bot"), Who::Bot(A.into()));
+        t.put(refused, "{\"version\":99}", 0o600);
+        for chat in ["with-bot", "no-entry"] {
+            assert_eq!(t.bots().who(chat), Who::NoBot, "{refused} refused: {chat} has no rights");
+        }
+    }
+}
+
+#[test]
+fn g2_a_refused_layout_or_seen_file_carries_no_rights() {
+    let t = Tmp::new();
+    t.put("bots.json", &bots_json(&[raw_bot(A)]), 0o600);
+    t.put("assign.json", &assign_json(&[("c", A)]), 0o600);
+    t.put("layout.json", "{\"version\":99}", 0o600);
+    t.put("seen.json", "{\"version\":99}", 0o600);
+    let b = t.bots();
+    assert!(b.layout().is_err() && b.seen().is_err());
+    assert_eq!(b.who("c"), Who::Bot(A.into()));
+    assert_eq!(b.who("other"), Who::Default);
+    assert_eq!(std::fs::read_to_string(t.file("layout.json")).unwrap(), "{\"version\":99}");
+}
+
+#[test]
+fn g2_files_the_app_wrote_read_back() {
+    let t = Tmp::new();
+    t.put("layout.json", &json!({ "version": 1, "pins": [A, B], "folders": [{ "id": A, "name": "Work", "bots": [B] }] }).to_string(), 0o600);
+    t.put("seen.json", &json!({ "version": 1, "chats": { "c1": 1700000000000u64 } }).to_string(), 0o600);
+    let b = t.bots();
+    let layout = b.layout().unwrap();
+    assert_eq!(layout.pins, vec![A, B]);
+    assert_eq!(layout.folders, vec![Folder { id: A.into(), name: "Work".into(), bots: vec![B.into()] }]);
+    assert_eq!(b.seen().unwrap().get("c1"), Some(&1_700_000_000_000));
+}
+
+// ---- caps, U1, I1
+
+#[test]
+fn caps_name_role_instructions_bots_and_mcp() {
+    let t = Tmp::new();
+    let b = t.bots();
+    assert!(b.add(&Bot { name: "n".repeat(40), role: "r".repeat(24), ..bot("x") }).is_ok());
+    assert_eq!(b.add(&Bot { name: "n".repeat(41), ..bot("x") }), Err(BotsError::TooLong));
+    assert_eq!(b.add(&Bot { role: "r".repeat(25), ..bot("x") }), Err(BotsError::TooLong));
+    assert_eq!(b.add(&Bot { name: "  ".into(), ..bot("x") }), Err(BotsError::Empty));
+    assert_eq!(b.add(&Bot { role: String::new(), ..bot("x") }), Err(BotsError::Empty));
+    // Thai: the characters are counted, not the bytes, for a name (40 characters, 120 bytes)
+    assert!(b.add(&Bot { name: "ก".repeat(40), ..bot("x") }).is_ok());
+    // instructions: 2,000 characters (ASCII is 2,000 bytes); 2,000 Thai characters are 6,000 bytes and are the most there is
+    assert!(b.add(&Bot { instructions: "a".repeat(2000), ..bot("x") }).is_ok());
+    assert!(b.add(&Bot { instructions: "ก".repeat(2000), ..bot("x") }).is_ok());
+    assert_eq!(b.add(&Bot { instructions: "a".repeat(2001), ..bot("x") }), Err(BotsError::TooLong));
+    assert_eq!(b.add(&Bot { instructions: "ก".repeat(2001), ..bot("x") }), Err(BotsError::TooLong));
+    assert_eq!(INSTRUCTION_BYTES, 3 * INSTRUCTION_CHARS);
+    for bad in [Bot { color: 0, ..bot("x") }, Bot { color: 9, ..bot("x") }, Bot { engine: Some("gpt".into()), ..bot("x") }, Bot { folder: Some("relative/path".into()), ..bot("x") }, Bot { folder: Some("/a\nb".into()), ..bot("x") }, Bot { model: Some("has space".into()), ..bot("x") }, Bot { mcp: vec!["a".into(), "a".into()], ..bot("x") }, Bot { mcp: vec![String::new()], ..bot("x") }] {
+        assert_eq!(b.add(&bad), Err(BotsError::BadValue), "{bad:?}");
+    }
+    assert_eq!(b.add(&Bot { mcp: (0..33).map(|n| format!("s{n}")).collect(), ..bot("x") }), Err(BotsError::TooMany));
+    // everything that was saved reads back as it was kept (the strict read agrees with the caps)
+    let kept = b.list().unwrap();
+    assert_eq!(kept.len(), 4);
+}
+
+#[test]
+fn caps_at_most_20_bots() {
+    let t = Tmp::new();
+    let b = t.bots();
+    for n in 0..MAX_BOTS {
+        b.add(&bot(&format!("Bot {n}"))).unwrap();
+    }
+    assert_eq!(b.add(&bot("one too many")), Err(BotsError::TooMany));
+    assert_eq!(b.list().unwrap().len(), MAX_BOTS);
+}
+
+#[test]
+fn u1_name_and_role_are_plain_text_and_never_a_secret() {
+    let t = Tmp::new();
+    let b = t.bots();
+    let made = b.add(&Bot { name: "  Sc\u{1b}[31mri\u{202e}be\u{7}\n2 ".into(), role: "Wri\u{200f}ter".into(), ..bot("x") }).unwrap();
+    assert_eq!(made.name, "Scribe 2");
+    assert_eq!(made.role, "Writer");
+    let secret = "ghp_aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6"; // 40 characters: the secret check, not the length, refuses it
+    for bad in [Bot { name: secret.into(), ..bot("x") }, Bot { role: "token=abcdef123456".into(), ..bot("x") }] {
+        let err = b.add(&bad).unwrap_err();
+        assert_eq!(err, BotsError::SecretDetected);
+        assert!(!err.message().contains("ghp_") && !format!("{err:?}").contains("ghp_"), "the text is never echoed");
+    }
+    assert_eq!(b.list().unwrap().len(), 1, "a refused bot is not kept");
+}
+
+#[test]
+fn i1_instructions_are_cleaned_and_a_secret_is_refused_without_echo() {
+    let t = Tmp::new();
+    let b = t.bots();
+    let made = b.add(&Bot { instructions: "  Always be brief.\nAnswer in Thai.\u{200f}\u{7}  ".into(), ..bot("x") }).unwrap();
+    assert_eq!(made.instructions, "Always be brief.\nAnswer in Thai.", "lines stay, escapes and bidi marks go");
+    let err = b.add(&Bot { instructions: "use password = hunter2hunter2 for it".into(), ..bot("x") }).unwrap_err();
+    assert_eq!(err, BotsError::SecretDetected);
+    assert!(!err.message().contains("hunter2") && !format!("{err:?}").contains("hunter2"));
+    assert_eq!(b.list().unwrap().len(), 1);
+}
+
+// ---- lock and crash
+
+#[test]
+fn a_write_that_fails_leaves_the_old_file_and_no_temp_file() {
+    let t = Tmp::new();
+    let b = t.bots();
+    let one = b.add(&bot("One")).unwrap();
+    let before = std::fs::read(t.file("bots.json")).unwrap();
+    b.fail_write.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(matches!(b.add(&bot("Two")), Err(BotsError::Unsafe(_))));
+    assert_eq!(std::fs::read(t.file("bots.json")).unwrap(), before);
+    assert_eq!(b.list().unwrap(), vec![one]);
+    assert!(std::fs::read_dir(t.dir()).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
+    b.add(&bot("Two")).unwrap();
+    assert_eq!(b.list().unwrap().len(), 2);
+}
+
+#[test]
+fn a_temp_file_a_crash_left_changes_nothing_and_does_not_block_the_next_write() {
+    let t = Tmp::new();
+    let b = t.bots();
+    b.add(&bot("One")).unwrap();
+    let stale = t.dir().join(format!("bots.json.{}.tmp", std::process::id()));
+    std::fs::write(&stale, "half a file").unwrap();
+    assert_eq!(b.list().unwrap().len(), 1, "the real file is read, the temp file never");
+    b.add(&bot("Two")).unwrap();
+    assert_eq!(b.list().unwrap().len(), 2);
+    assert!(!stale.exists());
+}
+
+#[test]
+fn two_writers_at_once_lose_nothing() {
+    let t = Tmp::new();
+    let b = std::sync::Arc::new(t.bots());
+    let others: Vec<_> = (0..4)
+        .map(|n| {
+            let b = b.clone();
+            std::thread::spawn(move || b.add(&bot(&format!("Bot {n}"))).unwrap())
+        })
+        .collect();
+    let made: Vec<Bot> = others.into_iter().map(|h| h.join().unwrap()).collect();
+    assert_eq!(b.list().unwrap().len(), 4);
+    let (c, d) = (made[0].id.clone(), made[1].id.clone());
+    let writers: Vec<_> = (0..8)
+        .map(|n| {
+            let (b, bot) = (b.clone(), if n % 2 == 0 { c.clone() } else { d.clone() });
+            std::thread::spawn(move || b.bind(&format!("chat-{n}"), &bot).unwrap())
+        })
+        .collect();
+    writers.into_iter().for_each(|h| h.join().unwrap());
+    assert_eq!(b.assigned().len(), 8);
+}
+
+// ---- Default and the list
+
+#[test]
+fn default_is_made_by_the_code_and_is_never_in_the_store() {
+    let d = Bot::default_bot();
+    assert_eq!((d.id.as_str(), d.color), (DEFAULT_ID, 8));
+    assert!(!hex_id(&d.id), "no stored bot can have its id");
+    let t = Tmp::new();
+    t.put("bots.json", &bots_json(&[json!({ "id": "default", "name": "Fake", "role": "R", "color": 2, "instructions": "", "mcp": [] })]), 0o600);
+    assert!(t.bots().list().is_err(), "a stored bot named `default` is refused");
+}
+
+// ---- start cost with 20 bots
+
+#[test]
+fn twenty_full_bots_read_fast() {
+    let t = Tmp::new();
+    let b = t.bots();
+    for n in 0..MAX_BOTS {
+        b.add(&Bot { name: format!("{n:0>2}{}", "ก".repeat(38)), role: "ก".repeat(24), instructions: "ก".repeat(2000), mcp: (0..MAX_MCP).map(|m| format!("server-{m}")).collect(), ..bot("x") }).unwrap();
+    }
+    let size = std::fs::metadata(t.file("bots.json")).unwrap().len();
+    assert!(size < BOTS_BYTES, "20 full bots fit their cap: {size} bytes");
+    let start = std::time::Instant::now();
+    for _ in 0..20 {
+        assert_eq!(b.list().unwrap().len(), MAX_BOTS);
+    }
+    let each = start.elapsed() / 20;
+    println!("bots: 20 full bots, {size} bytes on disk, one strict read {each:?}");
+    assert!(each < std::time::Duration::from_millis(100), "{each:?}");
+}

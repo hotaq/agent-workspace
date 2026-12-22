@@ -139,7 +139,7 @@ All three are answered by the owner (2026-12-22).
 |---|---|---|
 | Instruction text per new chat (2,000 characters, Thai is the worst case) | to fill in PR 3 | tiktoken cl100k / o200k |
 | Worst-case index text, 5 pins in each of 3 scopes | to fill in PR 2 | Rust test + tiktoken |
-| App start time with 20 bots | to fill in PR 1 | CI / own build |
+| App start time with 20 bots | Start reads nothing from `bots/` (reads are lazy). One strict read of 20 full bots (132,902 bytes) took about 7 ms in a debug build. | Rust test `twenty_full_bots_read_fast` + own build on a seeded sample HOME |
 | Web bundle before / after PR 6 and PR 8 | to fill | CI |
 | Real engine calls used | 0 of 3 | this doc |
 

@@ -51,8 +51,24 @@ pub(super) fn closed_emitter<R: Runtime>(app: &AppHandle<R>) -> impl Fn(ClosedPa
     move |payload| drop(app.emit(APPROVAL_CLOSED, payload))
 }
 
+/// A new chat. S33 B1: `bot` is the one place a caller names a bot. Rust checks it is `default` or in `bots.json` (an
+/// unknown id is refused, never turned into Default) before the chat is made, and writes `assign.json` before the id
+/// reaches the screen, so the chat cannot send before it is tied. `default`, or no `bot`, writes nothing (G1).
 #[tauri::command]
-pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>, engine: Option<String>, model: Option<String>, retry_sign_in: Option<bool>, replace: Option<String>) -> Result<NewChat, ErrorPayload> {
+pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>, engine: Option<String>, model: Option<String>, retry_sign_in: Option<bool>, replace: Option<String>, bot: Option<String>) -> Result<NewChat, ErrorPayload> {
+    let Some(bot) = bot.filter(|b| b != crate::bots::DEFAULT_ID) else {
+        return chat_made(app, state, folder, last, engine, model, retry_sign_in, replace).await;
+    };
+    let chats = chats(&state);
+    let (c, id) = (chats.clone(), bot.clone());
+    work(move || c.bots().ok_or_else(crate::bots::unavailable)?.check_new(&id).map_err(|e| crate::bots::payload(&e))).await?;
+    let made = chat_made(app, state, folder, last, engine, model, retry_sign_in, replace).await?;
+    let id = made.chat.clone();
+    work(move || chats.bots().ok_or_else(crate::bots::unavailable)?.bind(&id, &bot).map_err(|e| crate::bots::payload(&e))).await?;
+    Ok(made)
+}
+
+async fn chat_made<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>, engine: Option<String>, model: Option<String>, retry_sign_in: Option<bool>, replace: Option<String>) -> Result<NewChat, ErrorPayload> {
     let chats = chats(&state);
     let since = chats.epoch();
     work(move || {

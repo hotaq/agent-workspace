@@ -128,6 +128,7 @@ impl Chats {
             list.chats.extend(claude);
             list.chats.sort_by_key(|c| std::cmp::Reverse(c.info.updated_at));
         }
+        self.mark_bots(list.chats.iter_mut().map(|c| &mut c.info));
         Ok(list)
     }
 
@@ -499,6 +500,19 @@ impl Chats {
         }
     }
 
+    /// S33: tells each listed chat its bot (`assign.json`). Reads nothing when there is no `bots/` folder; a refused file marks none
+    /// (the list is not where rights are decided: `Bots::who` is).
+    fn mark_bots<'a>(&self, infos: impl Iterator<Item = &'a mut ChatInfo>) {
+        let Some(bots) = &self.bots else { return };
+        let assigned = bots.assigned();
+        if assigned.is_empty() {
+            return;
+        }
+        for info in infos {
+            info.bot = assigned.get(&info.chat).cloned();
+        }
+    }
+
     pub(super) fn list(&self, cursor: Option<&str>, since: u64) -> Result<ChatPage, ErrorPayload> {
         self.list_filtered(cursor, since, false)
     }
@@ -544,6 +558,7 @@ impl Chats {
                 list.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
             }
         }
+        self.mark_bots(list.iter_mut());
         Ok(ChatPage { chats: list, next })
     }
 
@@ -589,7 +604,7 @@ impl Chats {
                 EngineId::Codex => active.get(native).cloned(),
             };
             // a session that cannot be read is still listed, with no title: the chat must stay deletable
-            let mut info = summary.unwrap_or(ChatInfo { chat: String::new(), title: String::new(), created_at: 0, updated_at: 0, engine: EngineId::Codex, now: None });
+            let mut info = summary.unwrap_or(ChatInfo { chat: String::new(), title: String::new(), created_at: 0, updated_at: 0, engine: EngineId::Codex, now: None, bot: None });
             info.chat.clone_from(&row.chat);
             info.engine = EngineId::Codex;
             info.now = Some(engine);

@@ -201,7 +201,7 @@ export function queueLines(a: QueuePart[], b: QueuePart[]): QueuePart[] {
 
 /** Saved chats (S8) */
 /** `folder`: a saved folder chat's folder (S10, from `chat_folders`); `engine`: missing means Codex */
-export type ChatRow = { chat: string; title: string; createdAt: number; updatedAt: number; folder?: string; engine?: "codex" | "claude"; now?: "codex" | "claude" };
+export type ChatRow = { chat: string; title: string; createdAt: number; updatedAt: number; folder?: string; engine?: "codex" | "claude"; now?: "codex" | "claude"; bot?: string };
 /** S10: a saved folder chat's steps come back as `step` items, each the activity its live end sent */
 export type HistoryTurn = { status: string; items: ({ kind: "user" | "steer" | "answer"; text: string } | { kind: "step"; text: string; step: Omit<ActivityPayload, "chat" | "turn"> })[] };
 /** `folder`: a folder chat's folder (S10); `engine` and `model`: a saved Claude chat's */

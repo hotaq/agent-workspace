@@ -138,6 +138,8 @@ pub struct Chats {
     memory: Option<Arc<Memory>>,
     /// S28: what the model has saved (its own store, beside the owner's); with both, a chat has the three memory tools
     model_memory: Option<Arc<Memory>>,
+    /// S33: the bots, and which chat is tied to which; `None` (tests) means every chat is Default and no bot can be named
+    bots: Option<Arc<crate::bots::Bots>>,
     /// S26: the owner's `~/.claude`, whose `CLAUDE.md` a new Claude chat is told with the notes (Q4); `None` reads nothing (tests)
     claude_home: Option<PathBuf>,
     /// S26: the owner's Codex folder, whose `AGENTS.md` the Memory screen shows (nothing is sent from it); `None` reads nothing (tests)
@@ -324,6 +326,7 @@ impl Chats {
             card_timeout: CARD_TIMEOUT,
             memory: None,
             model_memory: None,
+            bots: None,
             claude_home: None,
             codex_home: None,
             models: Mutex::new(None),
@@ -380,6 +383,12 @@ impl Chats {
     #[cfg(test)]
     pub(super) fn without_switch(mut self) -> Self {
         self.engine_switch = false;
+        self
+    }
+
+    /// S33: [`Chats`] that know the owner's bots
+    pub fn with_bots(mut self, bots: crate::bots::Bots) -> Self {
+        self.bots = Some(Arc::new(bots));
         self
     }
 
@@ -483,6 +492,16 @@ impl Chats {
                 None => {}
             }
         }
+    }
+
+    /// S33: the bot stores, for the `bot_*` commands
+    pub(crate) fn bots(&self) -> Option<Arc<crate::bots::Bots>> {
+        self.bots.clone()
+    }
+
+    /// S33 B1: the bot of `chat`, read from the chat's own record. Without a bot store every chat is Default.
+    pub fn bot_of(&self, chat: &str) -> crate::bots::Who {
+        self.bots.as_ref().map_or(crate::bots::Who::Default, |b| b.who(chat))
     }
 
     /// The store, for the `memory_*` commands

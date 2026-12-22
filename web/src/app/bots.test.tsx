@@ -1,9 +1,9 @@
 // S33 PR 6b on screen: bot rows, New bot, pins, tabs, unread, keyboard and focus. A fake Tauri stands in for Rust (the
 // contract of PR 6a); never a real engine.
 import { describe, expect, test } from "vitest";
-import { MAX_PANES } from "./Chats.tsx";
+import { MAX_PANES, scopedApi } from "./Chats.tsx";
 import { B } from "../copy/bots.ts";
-import { chatsPanel, click, dom, fakeHub, key, mountShell, NO_FOLDERS, row, useHarness } from "../lib/test/chat-harness.tsx";
+import { chatsPanel, click, dom, fakeHub, key, mountShell, NO_FOLDERS, row, send, useHarness } from "../lib/test/chat-harness.tsx";
 import type { BotInfo, BotListing } from "../features/bots/listing.ts";
 
 useHarness();
@@ -65,6 +65,32 @@ describe("bot rows (S33)", () => {
     // Chats in the header asks for this bot's chats, older ones too
     chatsPanel(w.host);
     expect(w.hub.calls.filter(([c]) => c === "bot_chats").at(-1)![1]).toEqual({ bot: "rev" });
+  });
+
+  test("order: newest chat first with Default among the bots, no chat last, pins as pinned; focus stays on a row that moves", async () => {
+    const at = (id: string, days: number, over: Partial<BotInfo> = {}) => bot(id, id, { latest: { ...row(id, days), bot: id }, chats: 1, ...over });
+    const bots = (oldDays: number) => listing([bot("idle", "idle", { unread: 1 }), at("old", oldDays, { unread: 1 }), at("new", 1, { unread: 1 }), at("p1", 0), bot("p2", "p2")], { pins: ["p2", "p1"] });
+    const w = await start(bots(3));
+    expect(names(w.rows())).toEqual(["p2", "p1", "Default", "new", "old", "idle"]);
+    const tabs = [...w.host.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    await click(tabs[1]);
+    expect(names(w.rows())).toEqual(["new", "old", "idle"]);
+    await click(tabs[0]);
+    // a refused unpin reads the list again: "old" now has the newest chat
+    await contextMenu(w.botRow("p1"));
+    await click(menuItem(w.host));
+    await w.hub.reject("bot_pin", undefined, "busy");
+    w.botRow("default").focus();
+    // a browser drops focus from a node that moves (React gives it back); happy-dom does not, so the list does it here
+    const ul = w.botRow("default").closest("ul")!;
+    const move = ul.insertBefore.bind(ul);
+    ul.insertBefore = <T extends Node>(node: T, next: Node | null) => {
+      if (node.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+      return move(node, next) as T;
+    };
+    await w.hub.resolve("bot_list", undefined, bots(-1));
+    expect(names(w.rows())).toEqual(["p2", "p1", "old", "Default", "new", "idle"]);
+    expect(document.activeElement).toBe(w.botRow("default"));
   });
 
   test("tabs: Unread lists only the bots with an unread reply, and says when there is none; arrows move between them", async () => {
@@ -132,6 +158,23 @@ describe("New bot (S33)", () => {
     expect(w.$(".new-bot")).toBeNull();
     expect(document.activeElement).toBe(plus());
   });
+
+  test("the bot limit, known before or told by Rust: focus is on Close, so Esc closes the page", async () => {
+    const known = await start(listing(Array.from({ length: 20 }, (_, i) => bot(`b${i}`, `Bot ${i}`))));
+    await click(known.$(`button[aria-label="${B.newBot}"]`));
+    expect(document.activeElement!.textContent).toBe(B.create.close);
+    await key(document.activeElement!, { key: "Escape" });
+    expect(known.$(".new-bot")).toBeNull();
+
+    const told = await start(listing([]));
+    await click(told.$(`button[aria-label="${B.newBot}"]`));
+    await input(told.$<HTMLInputElement>(".new-bot input.field:not([role])")!, "Review");
+    await click(told.$('.new-bot button[type="submit"]'));
+    await told.hub.reject("bot_create", undefined, "bot_too_many");
+    expect(document.activeElement!.textContent).toBe(B.create.close);
+    await key(document.activeElement!, { key: "Escape" });
+    expect(told.$(".new-bot")).toBeNull();
+  });
 });
 
 describe("a refused bot file (S33, I32, I36)", () => {
@@ -146,5 +189,130 @@ describe("a refused bot file (S33, I32, I36)", () => {
     expect(note.includes(B.hidden(2))).toBe(file === "bots.json");
     expect(names(w.rows())).toEqual([label]);
     expect(w.$<HTMLButtonElement>(`button[aria-label="${B.newBot}"]`)!.disabled).toBe(true);
+  });
+});
+
+describe("a bot not known to the screen (S33, Security M1)", () => {
+  const latest = { ...row("r", 0, "Review the diff"), bot: "rev" };
+  const good = () => listing([bot("rev", "Review", { latest, chats: 1 })]);
+  /** The window with a saved chat of Review in the list, `bot_list` still unanswered; its search opens that chat */
+  async function early() {
+    const hub = fakeHub(true);
+    const host = await mountShell(hub, MAX_PANES, true);
+    await hub.resolve("chat_list", undefined, { chats: [row("a", 0, "Old chat"), latest], next: null });
+    await hub.resolve("chat_new");
+    await hub.resolve("chat_folders", undefined, NO_FOLDERS);
+    const d = dom(host);
+    const find = (text: string) => input(d.$<HTMLInputElement>('nav input[type="search"]')!, text);
+    const openReview = async () => {
+      await find("review");
+      await click(d.rowsShown()[0]);
+      await hub.resolve("chat_open", "r");
+    };
+    const newChats = () => hub.calls.filter(([c]) => c === "chat_new").map(([, a]) => a);
+    const head = () => d.pane()!.querySelector(".bot-who b")!.textContent;
+    return { hub, host, ...d, find, openReview, newChats, head };
+  }
+  const newChat = () => key(window, { key: "n", metaKey: true });
+
+  test("list not answered: no name (never Default); ⌘N waits for it, then makes the bot's chat", async () => {
+    const w = await early();
+    await w.openReview();
+    expect(w.head()).toBe("");
+    await w.find("");
+    const before = w.newChats().length;
+    await newChat();
+    expect(w.newChats().length).toBe(before); // nothing is made while the bot is unknown
+    while (w.hub.has("bot_list")) await w.hub.resolve("bot_list", undefined, good());
+    expect(w.newChats().at(-1)).toEqual({ bot: "rev" });
+    expect(w.head()).toBe("Review");
+  });
+
+  test("list failed: Unknown bot, one line with Try again, no chat is made and the typed text stays", async () => {
+    const w = await early();
+    await w.hub.reject("bot_list", undefined, "internal");
+    expect(w.$(".bot-unsafe")!.textContent).toBe(`${B.listFailed}${B.retry}`);
+    await w.openReview();
+    expect(w.head()).toBe("Unknown bot");
+    expect(chatsPanel(w.host)!.getAttribute("aria-label")).toBe(B.chatsOf("Unknown bot"));
+    expect(w.$("nav section")!.textContent).toContain("Unknown bot"); // the search result
+    await w.find("");
+    const before = w.newChats().length;
+    await newChat();
+    await send(w.boxOf(), "private question");
+    await w.hub.reject("bot_list", undefined, "internal");
+    expect(w.newChats().length).toBe(before);
+    expect(w.pane()!.querySelector(".err")!.textContent).toContain(B.listFailed);
+    expect(w.boxOf().value).toBe("private question");
+    expect(w.hub.count("chat_send")).toBe(0);
+  });
+
+  test("bots.json refused while a bot's chat is open: ⌘N makes no chat", async () => {
+    const w = await early();
+    await w.hub.resolve("bot_list", undefined, good());
+    await click(w.$('nav [data-bot="rev"]')!);
+    await w.hub.resolve("chat_open", "r");
+    await send(w.boxOf(), "hello");
+    await w.hub.resolve("chat_send", "r");
+    const refused = listing([], { unsafe: "bots.json", hidden: 1 });
+    while (w.hub.has("bot_seen")) await w.hub.resolve("bot_seen", undefined, null);
+    await w.hub.resolve("bot_list", undefined, refused);
+    expect(w.head()).toBe("Unknown bot");
+    const before = w.newChats().length;
+    await newChat();
+    while (w.hub.has("bot_list")) await w.hub.resolve("bot_list", undefined, refused);
+    expect(w.newChats().length).toBe(before);
+    expect(w.pane()!.querySelector(".err")!.textContent).toContain(B.unsafe);
+  });
+
+  test("bots.json refused: the lists are read again, so a hidden chat is in no search and no panel", async () => {
+    const w = await early();
+    await w.hub.resolve("bot_list", undefined, good());
+    await click(w.$('nav [data-bot="rev"]')!);
+    await w.hub.resolve("chat_open", "r");
+    await send(w.boxOf(), "hello");
+    await w.hub.resolve("chat_send", "r");
+    const reads = w.hub.count("chat_list");
+    while (w.hub.has("bot_seen")) await w.hub.resolve("bot_seen", undefined, null);
+    await w.hub.resolve("bot_list", undefined, listing([], { unsafe: "bots.json", hidden: 1 }));
+    expect(w.hub.count("chat_list")).toBe(reads + 1);
+    await w.hub.resolve("chat_list", undefined, { chats: [row("a", 0, "Old chat")], next: null }); // Rust leaves it out
+    await w.hub.resolve("chat_folders", undefined, NO_FOLDERS);
+    await w.find("review");
+    expect(w.rowsShown()).toEqual([]);
+    expect(w.head()).toBe("Unknown bot");
+  });
+
+  test("assign.json fixed (Try again): the lists are read again, and the open chat is its bot's, not Default's", async () => {
+    const hub = fakeHub(true);
+    const host = await mountShell(hub, MAX_PANES, true);
+    const { rows: _, ...noBot } = { rows: 0, ...latest, bot: undefined }; // Rust names no bot while it can't read the file
+    await hub.resolve("chat_list", undefined, { chats: [row("a", 0, "Old chat"), noBot], next: null });
+    await hub.resolve("chat_new");
+    await hub.resolve("chat_folders", undefined, NO_FOLDERS);
+    await hub.resolve("bot_list", undefined, listing([], { unsafe: "assign.json" }));
+    const d = dom(host);
+    await click(d.$(".bot-chats-btn")!);
+    await click(d.rowsShown().find((r) => r.textContent!.includes("Review the diff"))!);
+    await hub.resolve("chat_open", "r");
+    await click(d.$(".bot-unsafe button")!);
+    await hub.resolve("bot_list", undefined, good());
+    await hub.resolve("chat_list", undefined, { chats: [row("a", 0, "Old chat"), latest], next: null });
+    await hub.resolve("chat_folders", undefined, NO_FOLDERS);
+    expect(d.pane()!.querySelector(".bot-who b")!.textContent).toBe("Review");
+    await click(host.querySelector('nav [data-bot="default"]')!);
+    expect(d.rowsShown().map((r) => r.textContent).join()).not.toContain("Review the diff");
+  });
+
+  test("other refused files: one line each, by name; mcp.json turns New bot off", async () => {
+    const w = await start(listing([], { broken: ["mcp.json", "layout.json", "seen.json"] }));
+    expect([...w.host.querySelectorAll(".bot-unsafe p")].map((p) => p.textContent)).toEqual(["mcp.json", "layout.json", "seen.json"].map((f) => B.broken[f]));
+    expect(w.$<HTMLButtonElement>(`button[aria-label="${B.newBot}"]`)!.disabled).toBe(true);
+  });
+
+  test("Undo from a chat sends that chat (I34, I44)", () => {
+    const hub = fakeHub(true);
+    void scopedApi(hub.api, { chat: "mine" }, () => {}).invoke("memory_undo", { folder: null, id: "m1", confirmed: false, chat: "other" });
+    expect(hub.calls.at(-1)).toMatchObject(["memory_undo", { chat: "mine" }]);
   });
 });

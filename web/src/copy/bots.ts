@@ -25,6 +25,14 @@ export const B = {
   hidden: (n: number) => (n === 1 ? "1 bot chat is hidden until this is fixed." : `${n} bot chats are hidden until this is fixed.`),
   /** The one row when assign.json is refused: no one knows whose a chat is, so it is not called Default */
   allChats: "All chats",
+  unknownBot: "Unknown bot",
+  listFailed: "Couldn’t load your bots.",
+  /** `bot_list`'s `broken`: the file's name only */
+  broken: {
+    "layout.json": "Pins can’t be read until layout.json is fixed.",
+    "seen.json": "Unread counts can’t be read until seen.json is fixed.",
+    "mcp.json": "New bots are off until mcp.json is fixed.",
+  } as Record<string, string>,
   retry: "Try again",
   replies: (n: number) => (n === 1 ? "1 unread reply" : `${n} unread replies`),
   needs: "Needs you: ",

@@ -85,7 +85,7 @@
 :is(.bot-menu .mi, .bot-roles .opt):is(:hover, :focus-visible, [data-at]) :is(small, time, .key) { color: var(--ink); }
 .bot-menu .mi[aria-disabled="true"] { color: var(--ink-2); cursor: default; }
 .bot-menu .mi[aria-disabled="true"]:hover { background: transparent; }
-.bots .bot-menu { top: calc(100% + 2px); left: auto; right: 0; width: 248px; }
+.bots .bot-menu { top: calc(100% + 2px); left: auto; right: 0; width: 200px; }
 .bots .bot-pins .bot-menu { left: 0; right: auto; }
 .bots .bot-pin:nth-child(3n + 2) .bot-menu { left: 50%; transform: translateX(-50%); }
 .bots .bot-pin:nth-child(3n) .bot-menu { left: auto; right: 0; }
@@ -110,7 +110,7 @@
 .bot-chats-btn .narrow { display: none; }
 .bot-back .chev { width: var(--icon); height: var(--icon); transform: rotate(180deg); color: inherit; }
 /* its panel: New chat above and Archived below stay put, the chats between them scroll. Rows, groups and row menus are the app's */
-.chats.chats-of { top: calc(100% + var(--s1)); left: var(--s4); width: 320px; max-height: min(520px, 100vh - var(--bar) - var(--s5)); padding: var(--s1); overflow: visible; border: 0; background: var(--surface); }
+.chats.chats-of { top: calc(100% + var(--s1)); left: var(--s4); width: 320px; max-width: calc(100% - 2 * var(--s4)); max-height: min(520px, 100vh - var(--bar) - var(--s5)); padding: var(--s1); overflow: visible; border: 0; background: var(--surface); }
 .chats-of .rows { min-height: 0; padding: var(--s1) 0; overflow-y: auto; border: solid var(--rule); border-width: 1px 0; margin: var(--s1) 0; }
 .chats-of .rows:last-child { margin-bottom: 0; border-bottom: 0; }
 .chats-of .row { flex: none; }
@@ -168,9 +168,9 @@
 .new-bot .bot-foot { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s5); }
 .settings .new-bot .act { min-height: var(--control); padding: 0 var(--s4); }
 
-/* 561 to 760 px: the list keeps the 248 px it had before, so the chat column (the text box and its Send) is no narrower;
+/* 561 to 900 px: the list keeps the 248 px it had before, so the chat column (the text box and its Send) is no narrower;
    the header takes its short words, so the bot's name stays */
-@media (max-width: 760px) {
+@media (max-width: 900px) {
   .chats.bots { width: 248px; }
   .bot-who .bot-tag, .bot-chats-btn .wide { display: none; }
   .bot-chats-btn .narrow { display: inline; }

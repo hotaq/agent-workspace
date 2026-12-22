@@ -37,21 +37,27 @@ const when = (sec: number, now: number) => {
     : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 };
 
-/** `latest`: the bot's newest chat the screen knows */
+/** `latest`: the bot's newest chat the screen knows. Pinned bots come first, in the order they were pinned; the rest by
+ *  that chat's time (the one the row shows), newest first; a bot with no chat stays last, in Rust's order. */
 export function botRows(list: BotListing | null, latest: (bot: string) => ChatRow | undefined, now: number): BotRowData[] {
-  return shownBots(list).map((b) => {
+  const pins = list?.pins ?? [];
+  const at = new Map<string, number>();
+  const rows = shownBots(list).map((b): BotRowData => {
     const chat = latest(b.id);
+    at.set(b.id, chat?.updatedAt ?? 0);
     return {
       id: b.id,
       name: b.name,
       role: b.role,
       colour: (b.color >= 1 && b.color <= 8 ? b.color : 8) as BotColour,
-      pinned: list?.pins.includes(b.id),
+      pinned: pins.includes(b.id),
       preview: chat ? chat.title || T.list.newChat : undefined,
       time: chat ? when(chat.updatedAt, now) : undefined,
       unread: b.unread,
     };
   });
+  return rows.sort((a, b) => Number(b.pinned) - Number(a.pinned)
+    || (a.pinned ? pins.indexOf(a.id) - pins.indexOf(b.id) : at.get(b.id)! - at.get(a.id)!));
 }
 
 /** A bot's chats: what `bot_chats` answered, with the screen's own rows over it (they know new titles and new chats),

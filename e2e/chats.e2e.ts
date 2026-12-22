@@ -315,6 +315,40 @@ test("1200 px: the list beside the chat; rows ≥ 32 px; the column stays ≤ 68
   await ringsFit(page);
 });
 
+test("two real bots, 420 to 1200 px: the bot's name, Send, the Chats panel and the pin menu stay in sight (S33)", async ({ page }) => {
+  await open(page, 561);
+  await settle(page, "bot_list", true, { bots: [{ id: "default", name: "Default", role: "General", color: 8, chats: 3, unread: 0 }, { id: "rev", name: "Code Reviewer", role: "Code", color: 2, chats: 0, unread: 1 }], pins: [], hidden: 0, broken: [], partial: false });
+  const pane = page.locator("section.pane:not([hidden])");
+  await openChats(page);
+  await pane.locator(".chats-of button.row", { hasText: ROWS[0].title }).click(); // the long title
+  await settle(page, "chat_open", true, { chat: "c-1", loaded: false, turns: [], lastTurn: 0 });
+  const edge = async (el: Locator) => { const b = (await el.boundingBox())!; return { left: b.x, right: b.x + b.width, width: b.width }; };
+  for (const width of [561, 700, 760, 761, 900, 1200]) {
+    await page.setViewportSize({ width, height: 700 });
+    expect((await edge(pane.locator(".bot-who b"))).width, `name at ${width}`).toBeGreaterThanOrEqual(40);
+    expect((await edge(pane.getByRole("button", { name: "Send" }))).right, `Send at ${width}`).toBeLessThanOrEqual(width);
+    await openChats(page);
+    expect((await edge(pane.locator(".chats-of"))).right, `panel at ${width}`).toBeLessThanOrEqual(width);
+    await page.keyboard.press("Escape");
+    await page.locator('nav [data-bot="rev"]').click({ button: "right" });
+    const menu = await edge(page.locator("nav .bot-menu"));
+    const nav = await edge(page.locator("nav.chats"));
+    expect(menu.left, `menu at ${width}`).toBeGreaterThanOrEqual(nav.left);
+    expect(menu.right, `menu at ${width}`).toBeLessThanOrEqual(nav.right);
+    await page.keyboard.press("Escape");
+  }
+  // 420 px: the same rows in the drawer, the unread count and the menu in the window
+  await page.setViewportSize({ width: 420, height: 700 });
+  await pane.locator("header .list-toggle").click();
+  const rev = page.locator('nav.drawer [data-bot="rev"]');
+  expect((await edge(rev.locator("b"))).width).toBeGreaterThanOrEqual(40);
+  await expect(rev).toContainText("1");
+  await rev.click({ button: "right" });
+  const menu = await edge(page.locator("nav .bot-menu"));
+  expect(menu.left).toBeGreaterThanOrEqual(0);
+  expect(menu.right).toBeLessThanOrEqual(420);
+});
+
 test("420 px: the drawer covers the whole window; closed it covers nothing", async ({ page }) => {
   await open(page, 420);
   await expect(page.locator("nav.chats")).toHaveCount(0); // closed at first

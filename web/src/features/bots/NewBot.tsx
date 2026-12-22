@@ -122,7 +122,7 @@ export function NewBot({ draft, errors = {}, models, efforts, lastModel = false,
       <section className="new-bot" aria-labelledby={head}>
         <h2 id={head}>{C.title}</h2>
         <p className="mem-lead">{C.full(full)}</p>
-        <button type="button" className="act quiet" onClick={onCancel}>{C.close}</button>
+        <button type="button" className="act quiet" autoFocus onClick={onCancel}>{C.close}</button>
       </section>
     );
   }

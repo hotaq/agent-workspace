@@ -89,11 +89,20 @@ type Ending = { kind: "done" | "error"; seq: number };
  * The Api one pane sees. `chat_start` makes the chat (`chat_new`) or opens it (`chat_open`); every other command
  * gets `chat`; pieces of other chats are dropped. `chat_close` is the window's, not a pane's (see App).
  */
-export function scopedApi(api: Api, pane: { chat: string | null; folder?: string | null; bot?: Bot }, made: (chat: string, old?: string | null, claude?: boolean) => void): Api {
+export function scopedApi(api: Api, pane: { chat: string | null; folder?: string | null; bot?: Pick<Bot, "id"> & Partial<Bot> }, made: (chat: string, old?: string | null, claude?: boolean) => void): Api {
   /** S10 `pane.folder`: unset: the last folder (Rust picks it, if it still passes); null: text only; else that folder */
   const newArgs = () => (pane.folder === undefined ? { last: true } : pane.folder === null ? undefined : { folder: pane.folder });
   /** S33: a bot's chat takes the bot's engine, model and folder (Rust); never the last folder */
   const botArgs = () => ({ bot: pane.bot!.id, ...(pane.folder === null ? { noFolder: true } : pane.folder !== undefined ? { folder: pane.folder } : {}) });
+  /** M1: a bot's chat is made only once the bot is known (the list may not have answered; a refused file names no bot),
+   *  so its engine is never guessed and it is never made as Default's */
+  const knownBot = async () => {
+    const l = await api.invoke<BotListing>("bot_list").catch(() => null);
+    if (l?.unsafe) throw { kind: "bot_unsafe" };
+    const found = l?.bots.find((b) => b.id === pane.bot!.id);
+    if (!found) throw { kind: "bots_unavailable" };
+    pane.bot = found;
+  };
   /** Superseded initial `chat_new` resolves through `chat_release` instead of overwriting a concurrent provider switch. */
   let startGen = 0;
   return {
@@ -103,8 +112,12 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
         const retry = args?.retrySignIn === true ? { retrySignIn: true } : undefined;
         if (pane.chat !== null) return api.invoke<T>("chat_open", { chat: pane.chat, ...retry });
         const mine = ++startGen;
-        const fresh = pane.bot ? botArgs() : newArgs();
-        return api.invoke<{ chat: string; folder?: string; folderSkipped?: unknown }>("chat_new", retry ? { ...fresh, ...retry } : fresh).then((r) => {
+        const make = () => {
+          const fresh = pane.bot ? botArgs() : newArgs();
+          return api.invoke<{ chat: string; folder?: string; folderSkipped?: unknown }>("chat_new", retry ? { ...fresh, ...retry } : fresh);
+        };
+        const unknown = pane.bot !== undefined && pane.bot.name === undefined;
+        return (unknown ? knownBot().then(make) : make()).then((r) => {
           if (mine !== startGen) {
             api.invoke("chat_release", { chat: r.chat }).catch(() => {});
             return undefined as T;
@@ -195,7 +208,7 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
 /** `behind`: the drawer is open over this pane: it is inert (no focus, no clicks, hidden from screen readers) until the
  *  drawer closes (Engineering Lead, S9) */
 function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, onMemory, allowClaude, claudeStatus, onClaudeStatus, onRefreshClaude, head, botInfo }: { head?: React.ReactNode; botInfo?: Bot; allowClaude: boolean; claudeStatus: ClaudeStatus | null; onClaudeStatus: (s: ClaudeStatus) => void; onRefreshClaude: (force?: boolean) => void; api: Api; pane: Pane; active: boolean; behind: boolean; released: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null, claude?: boolean) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string | null, chat?: string) => void }) {
-  const [scoped] = useState(() => scopedApi(api, { chat: pane.chat, folder: pane.folder, bot: botInfo }, (chat, old, claude) => made(pane.key, chat, old ?? null, claude)));
+  const [scoped] = useState(() => scopedApi(api, { chat: pane.chat, folder: pane.folder, bot: botInfo ?? (pane.bot ? { id: pane.bot } : undefined) }, (chat, old, claude) => made(pane.key, chat, old ?? null, claude)));
   return (
     <section className="pane" hidden={!active} inert={behind || undefined} data-chat={pane.chat ?? undefined}>
       <ChatPane api={scoped} claude={pane.claude} allowClaude={allowClaude} claudeStatus={claudeStatus} onClaudeStatus={onClaudeStatus} onRefreshClaude={onRefreshClaude} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} head={head} bot={botInfo} onMemory={(folder) => onMemory(folder, pane.chat ?? undefined)} keepListFocus={pane.keepListFocus} released={released} />
@@ -261,6 +274,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const [seen, setSeen] = useState<Record<string, number>>({});
   /** S33: what `bot_list` said; null until it did (Default alone is shown then) */
   const [listing, setListing] = useState<BotListing | null>(null);
+  const [listFailed, setListFailed] = useState(false);
   const listingRef = useRef(listing);
   listingRef.current = listing;
   const [tab, setTab] = useState<BotTab>("all");
@@ -415,6 +429,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const foldersLeft = useRef<ChatRow[]>([]);
   const listComplete = useRef(false);
   const foldersAsked = useRef<"no" | "asked" | "done">("no");
+  const foldersGen = useRef(0);
   const [foldersShort, setFoldersShort] = useState(false);
   /** The folder chats were asked for and have not come yet: a search does not say "No chats match" before (Tester, #76) */
   const [foldersPending, setFoldersPending] = useState(false);
@@ -431,8 +446,10 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     if (foldersAsked.current !== "no") return;
     foldersAsked.current = "asked";
     setFoldersPending(true);
+    const gen = foldersGen.current;
     api.invoke<FolderList>("chat_folders").then(
       (list) => {
+        if (gen !== foldersGen.current) return;
         foldersAsked.current = list?.partial === true ? "no" : "done"; // partial: Try again asks for all of them again
         // merged with what an earlier, partial answer found: a retry that finds less forgets none (Tester T3); rows
         // already in the list are skipped
@@ -446,6 +463,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
         placeFolders();
       },
       (e: ErrorPayload) => {
+        if (gen !== foldersGen.current) return;
         foldersAsked.current = "no";
         setFoldersPending(false);
         if (e?.kind !== "unsafe") setFoldersShort(true); // `unsafe`: no folder chats on this system
@@ -457,6 +475,25 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     setFoldersShort(false);
     loadFolders();
   };
+
+  /** I36: a bot file was refused, or fixed: which chats Rust lists changed, so every list is read again and no old row
+   *  stays (a hidden chat would still show; a chat read with no bot would stay Default's) */
+  const reloadLists = () => {
+    setRows([]);
+    setAsked({});
+    setArchives([]);
+    archiveEdits.current.clear();
+    archiveRequest.current++;
+    archiveStarted.current = false;
+    setArchiveState("loading");
+    foldersGen.current++;
+    foldersAsked.current = "no";
+    foldersLeft.current = [];
+    setNext(null);
+    loadList();
+  };
+  const latestReload = useRef(reloadLists);
+  latestReload.current = reloadLists;
 
   /** A pane's id for marks and rows: its chat once known */
   const idOf = (p: Pane) => p.chat ?? p.key;
@@ -698,9 +735,11 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       .then(() => api.invoke<BotListing>("bot_list"))
       .then((l) => {
         if (mine !== botGen.current || !appMounted.current || !Array.isArray(l?.bots)) return;
+        if (listingRef.current && listingRef.current.unsafe !== l.unsafe) latestReload.current();
         listingRef.current = l;
         setListing(l);
-      }, () => {});
+        setListFailed(false);
+      }, () => { if (mine === botGen.current && appMounted.current) setListFailed(true); });
   }, [api]);
   const pin = (bot: string, pinned: boolean) => {
     api.invoke<string[]>("bot_pin", { bot, pinned }).then(
@@ -992,6 +1031,13 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     panesRef.current = panesRef.current.map((p) => (p.key === key ? { ...p, ...change } : p));
     setPanes((ps) => ps.map((p) => (p.key === key ? { ...p, ...change } : p)));
   };
+  // a chat opened while `assign.json` was refused was not told its bot: its row, read again, says it
+  useEffect(() => {
+    for (const p of panesRef.current) {
+      const bot = rows.find((r) => r.chat === p.chat)?.bot;
+      if (bot && bot !== DEFAULT_BOT && bot !== p.bot) setPane(p.key, { bot });
+    }
+  }, [rows]); // eslint-disable-line react-hooks/exhaustive-deps -- reads the panes through their ref
   /** Codex made the pane's chat. `old`: the chat it replaces (S10, a new chat moved to another folder) */
   const made = (key: string, chat: string, old: string | null = null, claude?: boolean) => {
     const prev = chatOfKey.current.get(key);
@@ -1062,8 +1108,10 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
 
   // the bots. Before the first one, Default's count is the screen's own marks (Rust is not told what was read, I35)
   const bots = botRows(listing, (bot) => chatsOf(bot)[0], now).map((b) => (hasBots ? b : { ...b, unread: marked.length }));
-  const head = bots.find((b) => b.id === curBot) ?? bots[0]!;
-  const nameOf = (bot: string) => bots.find((b) => b.id === bot)?.name ?? "";
+  // M1, I32: a bot not in the list is never called Default: no name until `bot_list` answers, then "Unknown bot"
+  const rowOf = (id: string) => bots.find((b) => b.id === id)
+    ?? (allChats ? bots[0]! : { id, name: listing || listFailed ? B.unknownBot : "", role: "", colour: 8 as BotColour });
+  const head = rowOf(curBot);
   const botHits = hasBots ? bots.filter((b) => searchKey(`${b.name} ${b.role}`).includes(searchKey(query))) : [];
   /** A bot's row: its newest chat (one it has sent to and Codex has not saved is newer), else a new one */
   const openBot = (id: string) => {
@@ -1180,7 +1228,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
             if (searchKey(text) !== "") return setQuery(text);
             clearSearch(text);
             if (text === "") searchRef.current?.focus(); // × is gone once the field is empty
-          }} onNew={openCreate} creating={creating} canCreate={listing?.unsafe === undefined} field={searchRef} onFieldKey={onFieldKey}>
+          }} onNew={openCreate} creating={creating} canCreate={listing?.unsafe === undefined && !listing?.broken.includes("mcp.json")} field={searchRef} onFieldKey={onFieldKey}>
             {/* hides the list as ⌘\ does, and closes the drawer as the scrim does */}
             <button type="button" className="icon list-hide" aria-label={T.list.hide} title={T.list.hideTitle} onMouseDown={keepFocus} onClick={hideList}>
               {PANEL_ICON}
@@ -1200,12 +1248,12 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
               <button type="button" className="act" onClick={retryFolders}>{T.error.retry}</button>
             </div>
           )}
-          <BotList bots={bots} current={page ? null : curBot} tab={tab} unsafe={refusedFile(listing)} hidden={listing?.hidden}
+          <BotList bots={bots} current={page ? null : curBot} tab={tab} unsafe={refusedFile(listing)} hidden={listing?.hidden} broken={listing?.broken} failed={listFailed}
             onTab={setTab} onOpen={openBot} onPin={pin} onRetry={() => loadBots()}
             found={found.on ? { bots: botHits, chats: <>
               {found.note === "loading" && listState === "ok" && <p className="list-note">{LOADING_NOTE}</p>}
               {found.note === "no_match" && botHits.length === 0 && <p className="list-note">{foldersShort ? T.search.noMatchShort(query) : hasBots ? B.noMatch(query) : noMatchNote(query)}</p>}
-              {dated(found.rows, (r) => chatRow(r, false, () => show(r.chat, r.title), hasBots && <ChatOwner bot={nameOf(botFor(r))} />))}
+              {dated(found.rows, (r) => chatRow(r, false, () => show(r.chat, r.title), (hasBots || botFor(r) !== DEFAULT_BOT) && rowOf(botFor(r)).name !== "" && <ChatOwner bot={rowOf(botFor(r)).name} />))}
               {found.note === "failed" && typeof listState !== "object" && (
                 <div className="list-note" role="alert">
                   <p>{FAILED_NOTE}</p>

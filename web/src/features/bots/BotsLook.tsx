@@ -185,12 +185,13 @@ export function BotItem({ bot, current, tile = false, pinnable = true, pinsFull,
   );
 }
 
-/** Everything between the top row and the bottom bar. `bots` come in list order. `found`: a search is
+/** Everything between the top row and the bottom bar. `bots` come in list order. `broken`: other refused files, by name;
+ *  `failed`: `bot_list` failed. `found`: a search is
  *  open: the bots whose name or role matches, then `chats`, the app's own rows (with ChatOwner) and notes. `unsafe`: the file
  *  that was refused; the caller passes one row: Default with only its own chats (bots.json), or "All chats" (assign.json, no
  *  one knows whose a chat is). `hidden`: how many bot chats Default's row leaves out. */
-export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, found, onTab, onOpen, onPin, onRetry }: {
-  bots: BotRowData[]; current: string | null; tab: BotTab; maxPins?: number; unsafe?: BotFile; hidden?: number;
+export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, broken = [], failed = false, found, onTab, onOpen, onPin, onRetry }: {
+  bots: BotRowData[]; current: string | null; tab: BotTab; maxPins?: number; unsafe?: BotFile; hidden?: number; broken?: string[]; failed?: boolean;
   found?: { bots: BotRowData[]; chats: ReactNode };
   onTab: (tab: BotTab) => void; onOpen: (id: string) => void; onPin: (id: string, pinned: boolean) => void; onRetry: () => void;
 }) {
@@ -219,6 +220,11 @@ export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, f
   return (
     <div className="bot-list" ref={root}>
       {unsafe && <div className="bot-unsafe" role="alert"><p>{B.unsafe} {B.unsafeFile(unsafe)}{hidden > 0 && ` ${B.hidden(hidden)}`}</p><button type="button" className="act quiet" onClick={onRetry}>{B.retry}</button></div>}
+      {(failed || broken.length > 0) && <div className="bot-unsafe" role="alert">
+        {failed && <p>{B.listFailed}</p>}
+        {broken.map((f) => <p key={f}>{B.broken[f]}</p>)}
+        <button type="button" className="act quiet" onClick={onRetry}>{B.retry}</button>
+      </div>}
       {found ? <>
         {found.bots.length > 0 && <section aria-label={B.list}><h3 className="group label">{B.list}</h3><ul>{found.bots.map((b) => item(b))}</ul></section>}
         {found.chats}
@@ -279,7 +285,7 @@ export function ChatsPanel({ bot, title, count, archived = false, archivedCount,
         <span className="nm wide">{name}</span><span className="wide n">· {B.count(count)}</span><span className="narrow">{B.chats}</span><Chevron to="down" />
       </button>
       {m.open && (
-        <div ref={m.menu} className="menu bot-menu chats chats-of" role="dialog" aria-label={B.chatsOf(bot)}
+        <div ref={m.menu} className="menu bot-menu chats chats-of" role="dialog" aria-label={(bot ? B.chatsOf(bot) : B.chats)}
           onBlur={(e) => {
             if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) m.leave(e.relatedTarget);
           }}

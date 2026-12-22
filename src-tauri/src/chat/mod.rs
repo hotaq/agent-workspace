@@ -872,6 +872,24 @@ impl Chats {
 }
 
 impl Chats {
+    /// S33 B1: a chat just made whose bot could not be tied is let go as `replace_empty_with_claude_folder` lets one go: no
+    /// process, no index row, no map entry, so no Default chat is left behind
+    fn discard_new(&self, chat: &str) {
+        if let Some(entry) = self.entry(chat) {
+            match &entry.claude {
+                Some(session) => session.close(),
+                None => {
+                    self.release(chat);
+                    if let Some((conv, _)) = entry.conv.lock().unwrap().take() {
+                        conv.close();
+                    }
+                }
+            }
+        }
+        let _ = self.index.remove(chat);
+        self.chats.lock().unwrap().remove(chat);
+    }
+
     fn release(&self, chat: &str) {
         let Some(entry) = self.entry(chat) else { return };
         if let Some(claude) = &entry.claude {

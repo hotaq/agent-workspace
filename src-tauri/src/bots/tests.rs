@@ -280,6 +280,13 @@ fn g2_a_bad_owner_mode_size_or_link_is_refused_for_every_file() {
         std::fs::set_permissions(t.0.join("elsewhere.json"), std::fs::Permissions::from_mode(0o600)).unwrap();
         symlink(t.0.join("elsewhere.json"), t.file(name)).unwrap();
         assert!(matches!(read_of(&t.bots(), name), Err(BotsError::Unsafe(_))), "{name} link");
+        // a file linked from somewhere else too (a hard link)
+        std::fs::remove_file(t.file(name)).unwrap();
+        t.put(name, &good, 0o600);
+        std::fs::hard_link(t.file(name), t.0.join("second-name.json")).unwrap();
+        assert!(matches!(read_of(&t.bots(), name), Err(BotsError::Unsafe(_))), "{name} hard link");
+        std::fs::remove_file(t.0.join("second-name.json")).unwrap();
+        assert!(read_of(&t.bots(), name).is_ok(), "{name} the same file with one name is read");
         // a file over its cap, even if it is valid JSON
         std::fs::remove_file(t.file(name)).unwrap();
         t.put(name, &format!("{}{}", good, " ".repeat(5 * 1024 * 1024)), 0o600);

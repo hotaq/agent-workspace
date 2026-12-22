@@ -313,7 +313,7 @@ pub struct Bots {
     dir: PathBuf,
     lock: Mutex<()>,
     #[cfg(test)]
-    fail_write: std::sync::atomic::AtomicBool,
+    pub(crate) fail_write: std::sync::atomic::AtomicBool,
 }
 
 impl Bots {
@@ -382,25 +382,34 @@ impl Bots {
         }
     }
 
-    /// One file as a whole JSON object with the right `version`; a missing file (or folder) is `None`
+    /// One file as a whole JSON object with the right `version`; a missing file (or folder) is `None`. Opened without
+    /// following a link and checked on the descriptor it is read from (nothing can be swapped in between), and never
+    /// read past `cap` (as `store::read_private`).
     fn read(&self, name: &str, cap: u64) -> Result<Option<Map<String, Value>>, BotsError> {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use std::io::Read;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
         if !Self::dir_state(&self.dir)? {
             return Ok(None);
         }
         let path = self.dir.join(name);
         let bad = || Self::unsafe_at(&path);
-        let meta = match std::fs::symlink_metadata(&path) {
+        // O_NONBLOCK: a pipe left there must not make the open wait for a writer (it is no file: refused below)
+        let mut f = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             other => other.map_err(|_| bad())?,
         };
-        // exactly as the app writes it: a regular file, 0600, ours, not over its cap
-        if !meta.file_type().is_file() || meta.permissions().mode() & 0o777 != 0o600 || meta.uid() != crate::codex::user_id() || meta.len() > cap {
+        let meta = f.metadata().map_err(|_| bad())?;
+        // exactly as the app writes it: a regular file, 0600, ours, linked from nowhere else, not over its cap
+        if !meta.file_type().is_file() || meta.permissions().mode() & 0o777 != 0o600 || meta.uid() != crate::codex::user_id() || meta.nlink() != 1 || meta.len() > cap {
             return Err(bad());
         }
-        let doc = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
-        match doc {
-            Some(Value::Object(o)) if o.get("version").and_then(Value::as_u64) == Some(VERSION) => Ok(Some(o)),
+        let mut text = String::new();
+        f.by_ref().take(cap + 1).read_to_string(&mut text).map_err(|_| bad())?;
+        if text.len() as u64 > cap {
+            return Err(bad()); // grew while it was read
+        }
+        match serde_json::from_str::<Value>(&text) {
+            Ok(Value::Object(o)) if o.get("version").and_then(Value::as_u64) == Some(VERSION) => Ok(Some(o)),
             _ => Err(bad()),
         }
     }
@@ -517,7 +526,8 @@ impl Bots {
 
     /// The second half: under the lock, the bot is checked again and `chat` is written to `assign.json`, before the chat
     /// can send. A chat already tied to another bot is refused: no command moves a chat (B3). `default` writes nothing.
-    pub fn bind(&self, chat: &str, bot: &str) -> Result<(), BotsError> {
+    /// Only `chat_new` calls it, for the chat it has just made (not `pub`: no other code ties an old chat).
+    pub(crate) fn bind(&self, chat: &str, bot: &str) -> Result<(), BotsError> {
         if bot == DEFAULT_ID {
             return Ok(());
         }

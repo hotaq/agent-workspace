@@ -63,8 +63,13 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
     let (c, id) = (chats.clone(), bot.clone());
     work(move || c.bots().ok_or_else(crate::bots::unavailable)?.check_new(&id).map_err(|e| crate::bots::payload(&e))).await?;
     let made = chat_made(app, state, folder, last, engine, model, retry_sign_in, replace).await?;
-    let id = made.chat.clone();
-    work(move || chats.bots().ok_or_else(crate::bots::unavailable)?.bind(&id, &bot).map_err(|e| crate::bots::payload(&e))).await?;
+    let (c, id) = (chats.clone(), made.chat.clone());
+    if let Err(e) = work(move || c.bots().ok_or_else(crate::bots::unavailable)?.bind(&id, &bot).map_err(|e| crate::bots::payload(&e))).await {
+        // never a chat left as Default: the new chat is let go, and its id is never returned
+        let id = made.chat;
+        drop(work(move || Ok(chats.discard_new(&id))).await);
+        return Err(e);
+    }
     Ok(made)
 }
 

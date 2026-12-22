@@ -3527,6 +3527,26 @@ fn s33_chat_new_ties_the_chat_to_its_bot_and_only_to_a_bot_that_exists() {
 }
 
 #[test]
+fn s33_a_chat_whose_bot_cannot_be_tied_is_let_go_and_never_left_as_a_default_chat() {
+    use crate::bots::{Bot, Bots};
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let t = TestApp::with_bots(&fake.program());
+    let made = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap();
+    let chats = t.app.state::<Arc<Chats>>();
+    let (listed, open) = (t.call("chat_list", json!({})).unwrap(), chats.chats.lock().unwrap().len());
+    // the write of assign.json fails after the chat was made
+    chats.bots().unwrap().fail_write.store(true, std::sync::atomic::Ordering::Relaxed);
+    let err = t.call("chat_new", json!({ "bot": made.id })).unwrap_err();
+    assert_eq!(err["kind"], "bot_unsafe");
+    assert_eq!(t.call("chat_list", json!({})).unwrap(), listed, "no new chat is listed");
+    assert_eq!(chats.chats.lock().unwrap().len(), open, "no new chat is open");
+    assert!(!t.data.join("bots/assign.json").exists());
+    // the next one works
+    let chat = t.call("chat_new", json!({ "bot": made.id })).unwrap()["chat"].as_str().unwrap().to_owned();
+    assert_eq!(Bots::at(&t.data).who(&chat), crate::bots::Who::Bot(made.id));
+}
+
+#[test]
 fn s33_chat_new_with_a_bot_is_refused_where_there_is_no_bot_store() {
     let fake = HubFake::new("ok", (0, 0), &[]);
     let t = TestApp::new(&fake.program());

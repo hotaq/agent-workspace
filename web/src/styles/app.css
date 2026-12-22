@@ -542,6 +542,7 @@ pre.diff .d-at { color: var(--ink-2); }
 
 /* S11 Memory, direction 1. */
 /* the Memory page takes the chat pane's place, like a chat, in the app's 680 px column */
+.mem .col { margin: 0 auto; } /* Memory, Settings and New bot keep their place in the middle; only the chat moved left */
 .mem .mem-head h2 { margin: 0; font: var(--title-weight) var(--title-size) / var(--title-leading) var(--font-display); font-stretch: var(--title-stretch); }
 .mem .mem-lead { margin: var(--s2) 0 var(--s4); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); color: var(--ink-2); }
 

@@ -9,7 +9,7 @@ import { flushSync } from "react-dom";
 import type { BotColour } from "../features/bots/BotAvatar.tsx";
 import { BotCreate, CLAUDE_DEFAULT } from "../features/bots/BotCreate.tsx";
 import { BotHead, BotList, BotsTop, ChatOwner, type BotTab } from "../features/bots/BotsLook.tsx";
-import { type Bot, type BotListing, COUNT_AT, DEFAULT_BOT, botChats, botOf, botRows, refusedFile, shownBots } from "../features/bots/listing.ts";
+import { type Bot, type BotListing, DEFAULT_BOT, botChats, botOf, botRows, refusedFile, shownBots } from "../features/bots/listing.ts";
 import { B } from "../copy/bots.ts";
 import { ChatPane, type Phase } from "./ChatPane.tsx";
 import { ManagedChatRow, archivedChats, type EditChat } from "../features/chats/ManageChat.tsx";
@@ -1142,7 +1142,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     if (what === "select") e.currentTarget.select();
     else if (what === "clear") clearSearch();
     else if (what === "leave") {
-      if (memory) returnToMemoryIcon(true);
+      if (memory) (closeSearch(), focusWithDeferredRing(memoryButton.current!, { showRing: true }));
       else if (notesOpen) closeNotes(true);
       else if (settingsOpen) closeSettings(true);
       else if (creating) closeCreate(true);
@@ -1200,7 +1200,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
               <button type="button" className="act" onClick={retryFolders}>{T.error.retry}</button>
             </div>
           )}
-          <BotList bots={bots} current={page ? null : curBot} tab={tab} countAt={COUNT_AT} unsafe={refusedFile(listing)} hidden={listing?.hidden}
+          <BotList bots={bots} current={page ? null : curBot} tab={tab} unsafe={refusedFile(listing)} hidden={listing?.hidden}
             onTab={setTab} onOpen={openBot} onPin={pin} onRetry={() => loadBots()}
             found={found.on ? { bots: botHits, chats: <>
               {found.note === "loading" && listState === "ok" && <p className="list-note">{LOADING_NOTE}</p>}

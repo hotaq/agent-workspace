@@ -62,7 +62,6 @@
 .bot-row time { flex: none; margin-left: auto; padding-left: var(--s1); color: var(--ink-2); font: var(--w-regular) var(--text-small) / 1 var(--font-ui); }
 .bot-row .l2 { display: flex; align-items: center; gap: var(--s2); min-height: 18px; color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); }
 .bot-row .l2 .p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-row .bot-count { background: var(--ink); color: var(--bg); }
 .bot-row .l2 strong { font-weight: 600; color: var(--ink); }
 .bot-row[data-unread] :is(time, .l2), .bot-tile[data-unread] b { color: var(--ink); }
 :is(.bot-row, .bot-tile)[data-unread] b { font-weight: 700; }
@@ -81,7 +80,7 @@
 
 .bot-menu, .bot-roles { border-radius: var(--r-box); background: var(--surface); box-shadow: 0 8px 24px rgb(0 0 0 / .35); }
 .bot-menu .mi { flex: none; min-height: 40px; height: auto; padding: var(--s1) var(--s2); border-radius: var(--r-action); }
-.bot-menu .mi:is(:hover, :focus-visible) { background: var(--soft); }
+.bot-menu .mi:is(:hover, :focus-visible), .menu.bot-menu > button.mi:is(:focus-visible, [data-ring="on"]:focus) { background: var(--soft); }
 /* grey on --soft is 4.4:1, so a row that is on turns its small words to ink */
 :is(.bot-menu .mi, .bot-roles .opt):is(:hover, :focus-visible, [data-at]) :is(small, time, .key) { color: var(--ink); }
 .bot-menu .mi[aria-disabled="true"] { color: var(--ink-2); cursor: default; }
@@ -120,7 +119,7 @@
 .chats-of .key { flex: none; color: var(--ink-2); font: var(--w-regular) var(--text-small) / 1 var(--font-ui); }
 .chats-of .back .chev { width: var(--icon); transform: rotate(180deg); }
 .chats-of .act.quiet { background: var(--soft); }
-.chats-of .row:is(:hover, :focus-visible, [data-ring="on"]:focus, [aria-current="true"]) { background: var(--soft); }
+.chats.chats-of button.row:is(:hover, :focus-visible, [data-ring="on"]:focus, [aria-current="true"]) { background: var(--soft); }
 .chats-of .row:is(:hover, :focus-visible, [aria-current="true"]) .key { color: var(--ink); }
 /* the menu of a row near the end scrolls into view whole, not only its first item */
 .chats-of .row-menu:not(.confirm) { background: var(--soft); box-shadow: 0 8px 24px rgb(0 0 0 / .35); }
@@ -169,10 +168,15 @@
 .new-bot .bot-foot { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s5); }
 .settings .new-bot .act { min-height: var(--control); padding: 0 var(--s4); }
 
-@media (max-width: 560px) {
-  .chats.bots { width: 100%; border-right: 0; }
+/* 561 to 760 px: the list keeps the 248 px it had before, so the chat column (the text box and its Send) is no narrower;
+   the header takes its short words, so the bot's name stays */
+@media (max-width: 760px) {
+  .chats.bots { width: 248px; }
   .bot-who .bot-tag, .bot-chats-btn .wide { display: none; }
   .bot-chats-btn .narrow { display: inline; }
+}
+@media (max-width: 560px) {
+  .chats.bots { width: 100%; border-right: 0; }
   .chats.chats-of { left: var(--s3); right: var(--s3); width: auto; }
   .new-bot .fld { grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
   .settings .new-bot .fld > :is(label, .lb), .settings .new-bot .fld:has(.bot-look) > .lb { padding: 0; }

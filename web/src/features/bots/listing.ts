@@ -8,8 +8,6 @@ import type { BotFile, BotRowData } from "./BotsLook.tsx";
 export const DEFAULT_BOT = "default";
 /** The most Rust keeps (bots/mod.rs MAX_BOTS), Default not counted */
 export const MAX_BOTS = 20;
-/** Where a row's unread count sits (6b-look.md "A or B"): the owner has not answered, B for now */
-export const COUNT_AT = "end" as const;
 
 export type Bot = { id: string; name: string; role: string; color: number; engine?: string; model?: string; effort?: string; folder?: string; deleting?: boolean };
 export type BotInfo = Bot & { latest?: ChatRow & { folder?: string }; chats: number; unread: number };

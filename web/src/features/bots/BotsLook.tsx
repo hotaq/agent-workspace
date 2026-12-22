@@ -8,7 +8,7 @@ import { B } from "../../copy/bots.ts";
 import { T } from "../../copy/strings.ts";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
 import { Chevron, Glyph } from "../../ui/icons.tsx";
-import { BotAvatar, type BotColour, shownCount } from "./BotAvatar.tsx";
+import { BotAvatar, type BotColour } from "./BotAvatar.tsx";
 
 const CLEAR = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
 
@@ -25,9 +25,6 @@ export type BotRowData = {
 export type BotTab = "all" | "unread";
 /** Which bot file was refused (`bot_unsafe`) */
 export type BotFile = "bots.json" | "assign.json";
-/** Where a row's unread count sits: on its avatar (A), or at the row's end under the time (B). The owner picks one. */
-export type CountAt = "avatar" | "end";
-
 /** One open menu (or panel, whose `items` are its rows): focus goes in, arrows, Home and End move, Esc or a press outside closes, focus returns to what opened it */
 /** `control`: the app holds whether it is open (it stays open across a change of pane); `opener`: who gets focus back
  *  when it was not opened by a press */
@@ -120,8 +117,8 @@ const LONG_PRESS_MS = 500;
 
 /** One bot: a row, or a tile when `tile`. Right-click, a long press and the menu key open its menu; a row also has ⋯.
  *  `pinsFull`: the pin limit is reached, so Pin to top is off and says why. */
-export function BotItem({ bot, current, tile = false, countAt = "avatar", pinnable = true, pinsFull, maxPins, onOpen, onPin }: {
-  bot: BotRowData; current: boolean; tile?: boolean; countAt?: CountAt; pinnable?: boolean; pinsFull: boolean; maxPins: number;
+export function BotItem({ bot, current, tile = false, pinnable = true, pinsFull, maxPins, onOpen, onPin }: {
+  bot: BotRowData; current: boolean; tile?: boolean; pinnable?: boolean; pinsFull: boolean; maxPins: number;
   onOpen: () => void; onPin: (pinned: boolean) => void;
 }) {
   const m = useMenu();
@@ -131,7 +128,7 @@ export function BotItem({ bot, current, tile = false, countAt = "avatar", pinnab
   const n = bot.unread ?? 0;
   const off = !bot.pinned && pinsFull;
   const endPress = () => clearTimeout(press.current.timer);
-  const av = <BotAvatar role={bot.role} colour={bot.colour} size={tile ? 48 : 28} unread={tile || countAt === "avatar" ? n : 0} needs={bot.needs} />;
+  const av = <BotAvatar role={bot.role} colour={bot.colour} size={tile ? 48 : 28} unread={n} needs={bot.needs} />;
   const said = n > 0 && <span className="sr">, {B.replies(n)}</span>;
   return (
     <li className={tile ? "bot-pin" : "bot-item"} data-open={m.open || undefined}
@@ -164,7 +161,7 @@ export function BotItem({ bot, current, tile = false, countAt = "avatar", pinnab
         {tile ? <><b title={bot.name}>{bot.name}</b><span className="bot-tag">{bot.role}</span>{bot.needs && <span className="sr">, {B.needs}</span>}{said}</> : (
           <span className="t">
             <span className="l1"><b title={bot.name}>{bot.name}</b>{bot.role && <span className="bot-tag">{bot.role}</span>}{bot.time && <time>{bot.time}</time>}</span>
-            {(bot.preview || bot.needs || n > 0) && <span className="l2"><span className="p">{bot.needs && <strong>{B.needs}</strong>}{bot.preview}{said}</span>{countAt === "end" && n > 0 && <span className="bot-count" aria-hidden="true">{shownCount(n)}</span>}</span>}
+            {(bot.preview || bot.needs || n > 0) && <span className="l2"><span className="p">{bot.needs && <strong>{B.needs}</strong>}{bot.preview}{said}</span></span>}
           </span>
         )}
       </button>
@@ -192,8 +189,8 @@ export function BotItem({ bot, current, tile = false, countAt = "avatar", pinnab
  *  open: the bots whose name or role matches, then `chats`, the app's own rows (with ChatOwner) and notes. `unsafe`: the file
  *  that was refused; the caller passes one row: Default with only its own chats (bots.json), or "All chats" (assign.json, no
  *  one knows whose a chat is). `hidden`: how many bot chats Default's row leaves out. */
-export function BotList({ bots, current, tab, maxPins = 3, countAt, unsafe, hidden = 0, found, onTab, onOpen, onPin, onRetry }: {
-  bots: BotRowData[]; current: string | null; tab: BotTab; maxPins?: number; countAt?: CountAt; unsafe?: BotFile; hidden?: number;
+export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, found, onTab, onOpen, onPin, onRetry }: {
+  bots: BotRowData[]; current: string | null; tab: BotTab; maxPins?: number; unsafe?: BotFile; hidden?: number;
   found?: { bots: BotRowData[]; chats: ReactNode };
   onTab: (tab: BotTab) => void; onOpen: (id: string) => void; onPin: (id: string, pinned: boolean) => void; onRetry: () => void;
 }) {
@@ -213,7 +210,7 @@ export function BotList({ bots, current, tab, maxPins = 3, countAt, unsafe, hidd
   const waiting = bots.filter((b) => (b.unread ?? 0) > 0);
   const only = bots.length === 1;
   const item = (b: BotRowData, tile = false) => (
-    <BotItem key={b.id} bot={b} tile={tile} countAt={countAt} pinnable={!only} current={b.id === current} pinsFull={pins.length >= maxPins} maxPins={maxPins} onOpen={() => onOpen(b.id)}
+    <BotItem key={b.id} bot={b} tile={tile} pinnable={!only} current={b.id === current} pinsFull={pins.length >= maxPins} maxPins={maxPins} onOpen={() => onOpen(b.id)}
       onPin={(pinned) => {
         moved.current = { id: b.id, pinned };
         onPin(b.id, pinned);

@@ -1,5 +1,5 @@
 // Dev-only page: every S33 PR 6b state on the real tokens.css + app.css. Sample data only (made-up bots and chats).
-// `npx vite` → /bots.html#main; states: main, count-end (choice B of the unread count), two-pins, long, unread, unread-none, default-only,
+// `npx vite` → /bots.html#main; states: main, two-pins, long, unread, unread-none, default-only,
 // unsafe-bots, unsafe-assign, search, search-none, list-hidden, chat, chats-60, chats-archived, folder-skipped, model-differs, no-folder, new-empty, new-filled, new-typed, new-name-long, new-errors, new-full. The build only has index.html, so this never ships.
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -82,7 +82,7 @@ function Sidebar({ creating }: { creating: boolean }) {
       <BotsTop query={query} onQuery={setQuery} onNew={no} creating={creating} canCreate={!state.startsWith("unsafe")}>
         {!narrow && <button type="button" className="icon list-hide" aria-label={T.list.hide} title={T.list.hideTitle}>{PANEL}</button>}
       </BotsTop>
-      <BotList bots={bots} current={creating ? null : alone ? bots[0].id : state.startsWith("chats-") ? DEFAULT.id : "review"} tab={tab} found={found} countAt={state === "count-end" ? "end" : "avatar"}
+      <BotList bots={bots} current={creating ? null : alone ? bots[0].id : state.startsWith("chats-") ? DEFAULT.id : "review"} tab={tab} found={found}
         unsafe={state === "unsafe-bots" ? "bots.json" : state === "unsafe-assign" ? "assign.json" : undefined} hidden={state === "unsafe-bots" ? 14 : 0} onTab={setTab} onOpen={no} onRetry={no}
         onPin={(id, pinned) => setBots((all) => all.map((b) => (b.id === id ? { ...b, pinned } : b)))} />
       <div className="chats-bottom">

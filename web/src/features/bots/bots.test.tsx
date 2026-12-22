@@ -165,12 +165,9 @@ test("search shows matching bots, then the app's chat rows, in place of the tabs
   expect(onQuery).toHaveBeenCalledWith("");
 });
 
-test("the unread count sits on the avatar, or at the row's end", () => {
-  const at = () => [$(".bot-av .bot-count"), $(".l2 > .bot-count")].map((e) => e?.textContent);
+test("the unread count sits on the avatar", () => {
   render(<BotList {...list} bots={[bot("a", { unread: 120 }), bot("b")]} />);
-  expect(at()).toEqual(["99+", undefined]);
-  render(<BotList {...list} countAt="end" bots={[bot("a", { unread: 120 }), bot("b")]} />);
-  expect(at()).toEqual([undefined, "99+"]);
+  expect($$(".bot-av .bot-count").map((e) => e.textContent)).toEqual(["99+"]);
 });
 
 test("a new bot starts with a colour no bot has, never Default's sand", () => {

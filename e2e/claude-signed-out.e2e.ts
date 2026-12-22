@@ -2,7 +2,7 @@
 // the sign-in card shows with one short line, nothing overflows sideways at 1200 and 420 px wide.
 // `SIGNED_OUT_SHOTS=<folder>` also saves the screens (for review; not part of the check).
 import { expect, test, type Locator } from "@playwright/test";
-import { argsOf, fakeTauri, settle } from "./fake-tauri.ts";
+import { argsOf, fakeTauri, settle, openChats } from "./fake-tauri.ts";
 
 const at = Math.floor(Date.now() / 1000);
 const turns = [{ status: "completed", items: [{ kind: "user", text: "Question 1" }, { kind: "answer", text: "A saved answer." }] }];
@@ -24,7 +24,7 @@ for (const width of [1200, 420]) {
       expect(r.y).toBeGreaterThanOrEqual(0);
       expect(r.y + r.height).toBeLessThanOrEqual(700 + 0.5);
     };
-    if (width === 420) await page.locator("button.list-toggle:visible").click();
+    await openChats(page);
     await page.locator('li[data-managed-chat="c"] button.row').click();
     await settle(page, "chat_open", true, { chat: "c", engine: "claude", model: "claude-haiku-5-5", loaded: false, turns, lastTurn: 1 });
     const pane = page.locator("section.pane:not([hidden])");

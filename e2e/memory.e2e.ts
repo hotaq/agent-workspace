@@ -86,7 +86,7 @@ for (const width of [420, 1200]) {
       await memory.click();
       await settle(page, "memory_list", true, listing([]));
       await page.keyboard.press("Meta+f");
-      const search = page.getByRole("searchbox", { name: "Search chats by name" });
+      const search = page.getByRole("searchbox", { name: "Search bots and chats" });
       await expect(search).toBeFocused();
 
       const close = page.getByRole("button", { name: "Close Memory" });
@@ -99,7 +99,7 @@ for (const width of [420, 1200]) {
         else await close.press("Escape");
       }
 
-      await expect(search).toHaveCount(0);
+      await expect(search).not.toBeFocused();
       await expect(memory).toBeFocused();
       await expect(page.getByRole("heading", { name: "Memory", exact: true, includeHidden: true }))
         .toHaveCount(action === "Escape in Search" ? 1 : 0);
@@ -124,7 +124,7 @@ test("folder Memory opens on its own scope, uses the Rust preview and forgets Un
   const folder = page.getByRole("tab", { name: "demo-app" });
   await expect(folder).toHaveAttribute("aria-selected", "true");
   await page.getByText("What a new chat sees in demo-app").click();
-  expect(await argsOf(page, "memory_preview")).toEqual({ folder: path });
+  expect(await argsOf(page, "memory_preview")).toEqual({ folder: path, chat: "new" }); // S33 I34: from a chat, so the chat too
   const label = "Your Codex file ~/.codex/AGENTS.override.md · read-only here";
   await settle(page, "memory_preview", true, {
     notes: "Notes as formatted in Rust",

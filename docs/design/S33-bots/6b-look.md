@@ -12,7 +12,7 @@ See every state: `npx vite`, then `/bots.html#main` (the states are listed at th
 |---|---|---|
 | `BotAvatar` | `role`, `colour` 1 to 8 (8 is Default's own), `size` (28), `unread`, `needs` | anywhere; `aria-hidden`, so write the name beside it |
 | `BotsTop` | `query`, `onQuery`, `onNew`, `creating`, `canCreate`, `field` (ref, for the search key), `onFieldKey`, `children` (the app's own hide-list button) | first in `<nav className="chats bots">`; it is the title bar's drag area |
-| `BotList` | `bots`, `current`, `tab`, `maxPins` (3), `countAt` (`"avatar"`, or `"end"`), `unsafe` (`"bots.json"` or `"assign.json"`), `hidden` (number), `found` (`{ bots, chats }` while searching), `onTab`, `onOpen`, `onPin(id, pinned)`, `onRetry` | after `BotsTop`; the app's `.chats-bottom` follows with Memory, Notes and Settings |
+| `BotList` | `bots`, `current`, `tab`, `maxPins` (3), `unsafe` (`"bots.json"` or `"assign.json"`), `hidden` (number), `found` (`{ bots, chats }` while searching), `onTab`, `onOpen`, `onPin(id, pinned)`, `onRetry` | after `BotsTop`; the app's `.chats-bottom` follows with Memory, Notes and Settings |
 | `BotTabs`, `BotItem` | used by `BotList` | |
 | `BotHead` | `bot`, `onBack` (narrow only), and the props of `ChatsPanel` | the chat's `<header>` |
 | `ChatsPanel` | `title` (null: no message yet), `count`, `archived`, `archivedCount`, `more`, `busy`, `newEnd`, `children(close)`, `onNew`, `onMore`, `onArchived(archived)` | used by `BotHead` |
@@ -41,9 +41,9 @@ See every state: `npx vite`, then `/bots.html#main` (the states are listed at th
 | "No folder" chosen | The folder menu as today, with the bot's folder still offered |
 | New bot | Empty, filled, a typed role, name too long, all errors, 20 bots |
 
-## Unread count: A or B
+## Unread count
 
-`countAt="avatar"` (A, the default) keeps the count on the avatar. `countAt="end"` (B) moves it to the right end of the row, under the time, so a 28 px avatar carries only its role mark. Pins are 48 px and keep the count on the avatar in both. States `main` and `count-end`.
+On the avatar, in rows and pins (the owner chose A, 2026-12-22). State `main`.
 
 ## For Dev, when connecting
 

@@ -14,19 +14,18 @@
 //! ([`Access::rule_level`]). A new note has no rule and is not shared, so no bot sees it (the owner's decision); sharing
 //! it makes the category's rules reach it. Deleting a note drops every rule, share and label that named it.
 //!
-//! Until agents exist (L5) there is one bot, `default`. Nothing here is sent to a model: that is L2, which reads
-//! [`Notes::vault`] and [`Notes::access`] so the app holds one vault.
+//! The bots are Default and the owner's own (S33 N1, `bots.json`): a new one has no rule, so it sees no note, and nothing is
+//! copied from Default. Nothing here is sent to a model: that is L2, which reads [`Notes::vault`] and [`Notes::access`] so the
+//! app holds one vault.
 
 use crate::chat::{ErrorPayload, NoteSource};
-use crate::vault::access::{Access, Kind, Level, Mode, NoteRef, Rule};
+use crate::vault::access::{Access, DEFAULT_AGENT, Kind, Level, Mode, NoteRef, Rule};
 use crate::vault::{Backlinks, Hit, Note, Summary, Vault, VaultError};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-/// The bots of this build: one, until agents (L5)
-const BOTS: [(&str, &str); 1] = [(crate::vault::access::DEFAULT_AGENT, "Default")];
 const MAX_RULES: usize = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,10 +198,6 @@ pub struct Notes {
     access_unsafe: bool,
 }
 
-fn bots() -> Vec<BotInfo> {
-    BOTS.iter().map(|(agent, label)| BotInfo { agent: (*agent).into(), label: (*label).into() }).collect()
-}
-
 impl Notes {
     /// The notes in `<data>/notes` and `<data>/access.json`. A vault that cannot be opened leaves the commands answering
     /// `notes_unavailable`; an `access.json` that is refused leaves nobody seeing anything.
@@ -222,6 +217,14 @@ impl Notes {
             Err(_) => (Access::default(), true),
         };
         Self { data: data.to_owned(), vault, access: Mutex::new(access), access_unsafe }
+    }
+
+    /// Default, then every bot of `bots.json` that is not being deleted, by its id (S33 B2). A refused `bots.json` leaves
+    /// Default alone: no bot's rule can be shown or set until the file is fixed (G2).
+    fn bots(&self) -> Vec<BotInfo> {
+        let own = crate::bots::Bots::at(&self.data).list().unwrap_or_default();
+        let default = BotInfo { agent: DEFAULT_AGENT.into(), label: "Default".into() };
+        std::iter::once(default).chain(own.into_iter().filter(|b| !b.deleting).map(|b| BotInfo { agent: b.id, label: b.name })).collect()
     }
 
     /// The vault, for the context builder (L2): one vault in the app
@@ -245,13 +248,13 @@ impl Notes {
         self.vault.as_deref().ok_or(NotesError::Unavailable)
     }
 
-    fn item(access: &Access, secret: &HashSet<String>, s: Summary) -> NoteItem {
+    fn item(access: &Access, bots: &[BotInfo], secret: &HashSet<String>, s: Summary) -> NoteItem {
         let flagged = secret.contains(&s.id);
         let note = NoteRef { id: &s.id, folder: &s.folder };
         let seen_by = if flagged {
             vec![]
         } else {
-            BOTS.iter().filter_map(|(agent, _)| access.rule_level(agent, &note).map(|level| Seen { agent: (*agent).into(), level })).collect()
+            bots.iter().filter_map(|b| access.rule_level(&b.agent, &note).map(|level| Seen { agent: b.agent.clone(), level })).collect()
         };
         NoteItem { shared: access.shared.contains(&s.id), flagged, seen_by, summary: s }
     }
@@ -264,16 +267,16 @@ impl Notes {
         if refresh {
             v.reindex()?;
         }
-        let (access, secret) = (self.access(), v.secret_ids());
-        let notes: Vec<NoteItem> = v.owner_list().into_iter().map(|s| Self::item(&access, &secret, s)).collect();
+        let (access, secret, bots) = (self.access(), v.secret_ids(), self.bots());
+        let notes: Vec<NoteItem> = v.owner_list().into_iter().map(|s| Self::item(&access, &bots, &secret, s)).collect();
         let bytes = notes.iter().map(|n| n.summary.size).sum();
-        Ok(Listing { notes, bots: bots(), bytes, limit: crate::vault::VAULT_BYTES, truncated: v.truncated(), access_unsafe: self.access_unsafe })
+        Ok(Listing { notes, bots, bytes, limit: crate::vault::VAULT_BYTES, truncated: v.truncated(), access_unsafe: self.access_unsafe })
     }
 
     pub fn get(&self, id: &str) -> Result<NoteFull, NotesError> {
         let v = self.v()?;
         let Note { summary, body } = v.owner_get(id)?;
-        Ok(NoteFull { item: Self::item(&self.access(), &v.secret_ids(), summary), body })
+        Ok(NoteFull { item: Self::item(&self.access(), &self.bots(), &v.secret_ids(), summary), body })
     }
 
     /// A new note: shared with nobody, in any category
@@ -337,28 +340,28 @@ impl Notes {
             }
             self.put(&mut access, next)?;
         }
-        Ok(Self::item(&access, &v.secret_ids(), summary))
+        Ok(Self::item(&access, &self.bots(), &v.secret_ids(), summary))
     }
 
     pub fn access_get(&self) -> AccessView {
-        let access = self.access();
+        let (access, bots) = (self.access(), self.bots());
         let rules = access
             .rules
             .iter()
             .filter(|r| matches!(r.kind, Kind::Folder | Kind::Note))
             .filter_map(|r| {
                 let agent = r.subject.strip_prefix("agent:")?;
-                BOTS.iter().any(|(a, _)| *a == agent).then(|| RuleView { agent: agent.into(), kind: r.kind, target: r.target.clone(), level: r.level })
+                bots.iter().any(|b| b.agent == agent).then(|| RuleView { agent: agent.into(), kind: r.kind, target: r.target.clone(), level: r.level })
             })
             .collect();
-        AccessView { bots: bots(), rules, access_unsafe: self.access_unsafe }
+        AccessView { bots, rules, access_unsafe: self.access_unsafe }
     }
 
     /// Sets what `agent` gets of a category (`folder`, which must hold a note now) or of one note. `never` removes the
     /// rule. A category rule reaches the notes in it that are shared, and no others.
     pub fn access_set(&self, agent: &str, kind: SetKind, target: &str, level: Setting) -> Result<AccessView, NotesError> {
         let v = self.v()?;
-        if !BOTS.iter().any(|(a, _)| *a == agent) {
+        if !self.bots().iter().any(|b| b.agent == agent) {
             return Err(NotesError::Invalid);
         }
         let (kind, target) = match kind {
@@ -400,7 +403,7 @@ impl Notes {
     /// What `agent` is given, by the rules: the notes at each level
     pub fn access_preview(&self, agent: &str) -> Result<Preview, NotesError> {
         let v = self.v()?;
-        if !BOTS.iter().any(|(a, _)| *a == agent) {
+        if !self.bots().iter().any(|b| b.agent == agent) {
             return Err(NotesError::Invalid);
         }
         let (access, secret) = (self.access(), v.secret_ids());

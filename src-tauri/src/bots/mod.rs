@@ -612,10 +612,32 @@ impl Bots {
         }
         let _l = self.hold()?;
         self.find(bot)?;
-        let mut assign = self.read_assign()?;
+        let assign = self.read_assign()?;
+        self.put_assign(assign, chat, bot)
+    }
+
+    /// S33 B3: thread `to` stands in for chat `from` (Codex never saved it), and after a restart the screen knows the chat by
+    /// `to`: it gets the same record, as written (an unknown or deleting bot stays one). Nothing for a chat without a bot.
+    pub(crate) fn carry(&self, from: &str, to: &str) -> Result<(), BotsError> {
+        if !Self::dir_state(&self.dir)? {
+            return Ok(());
+        }
+        let _l = self.hold()?;
+        let assign = self.read_assign()?;
+        let Some(bot) = assign.get(from).cloned() else { return Ok(()) };
+        if !chat_id_ok(to) {
+            return Err(BotsError::BadValue);
+        }
+        self.put_assign(assign, to, &bot)
+    }
+
+    /// Adds `chat` to `assign.json` (the caller holds the lock). A chat of another bot is refused, and so is one too many:
+    /// the file could not be read back.
+    fn put_assign(&self, mut assign: BTreeMap<String, String>, chat: &str, bot: &str) -> Result<(), BotsError> {
         match assign.get(chat) {
             Some(old) if old == bot => return Ok(()),
             Some(_) => return Err(BotsError::BadValue),
+            None if assign.len() >= MAX_CHATS => return Err(BotsError::TooMany),
             None => {}
         }
         assign.insert(chat.to_owned(), bot.to_owned());

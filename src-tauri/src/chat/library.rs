@@ -240,11 +240,15 @@ impl Chats {
                 match ws.open_chat(&thread, turn.clone(), DEFAULT_TIMEOUT, handle) {
                     Err(CodexError::Missing) if unsaved_folder.is_some() => {
                         let folder = unsaved_folder.as_deref().expect("folder");
-                        ws.new_chat_in(folder, turn.clone(), DEFAULT_TIMEOUT, handle, |real| self.notes_for(Some(real), &who)).map(|c| {
+                        ws.new_chat_in(folder, turn.clone(), DEFAULT_TIMEOUT, handle, |real| self.notes_for(Some(real), &who)).and_then(|c| {
                             let real = c.folder.clone();
                             let new_id = c.conversation.thread_id().to_owned();
+                            if let Err(e) = self.carry_bot(chat, &new_id) {
+                                c.conversation.close();
+                                return Err(e);
+                            }
                             let _ = ws.record().remove(&thread);
-                            (c, (real, vec![], Some(new_id)))
+                            Ok((c, (real, vec![], Some(new_id))))
                         })
                     }
                     other => other.map(|(c, history)| {

@@ -537,6 +537,13 @@ impl Chats {
         self.bots.clone()
     }
 
+    /// S33 B3: the new thread `thread` stands in for chat `key`: it is recorded for the same bot before anything goes on it.
+    /// A record that cannot be read or written fails the send (never a bot chat left to come back as Default).
+    fn carry_bot(&self, key: &str, thread: &str) -> Result<(), CodexError> {
+        let Some(bots) = &self.bots else { return Ok(()) };
+        bots.carry(key, thread).map_err(|_| CodexError::Unsafe("the bot of this chat could not be recorded"))
+    }
+
     /// S33 B1: the bot of `chat`, read from the chat's own record. Without a bot store every chat is Default.
     pub fn bot_of(&self, chat: &str) -> crate::bots::Who {
         self.bots.as_ref().map_or(crate::bots::Who::Default, |b| b.who(chat))
@@ -710,7 +717,7 @@ impl Chats {
         // longer in the map gets nothing)
         let who = key.as_deref().map_or(crate::bots::Who::NoBot, |k| self.bot_of(k));
         self.serve(&entry.turn, &who);
-        let lock = self.open_lock(&key.map_or_else(|| thread.clone(), |k| self.lock_thread(&k, &thread)));
+        let lock = self.open_lock(&key.as_ref().map_or_else(|| thread.clone(), |k| self.lock_thread(k, &thread)));
         let _one = lock.lock().unwrap();
         if let Some(conv) = entry.live_since(since)? {
             return Ok(conv); // opened while this waited
@@ -721,10 +728,14 @@ impl Chats {
                 match ws.open_chat(&thread, entry.turn.clone(), DEFAULT_TIMEOUT, handle) {
                     Err(CodexError::Missing) if !entry.turn.saved() => {
                         let folder = entry.folder.as_ref().expect("folder").0.clone();
-                        ws.new_chat_in(&folder, entry.turn.clone(), DEFAULT_TIMEOUT, handle, |real| self.notes_for(Some(real), &who)).map(|c| {
+                        ws.new_chat_in(&folder, entry.turn.clone(), DEFAULT_TIMEOUT, handle, |real| self.notes_for(Some(real), &who)).and_then(|c| {
+                            if let Some(key) = &key && let Err(e) = self.carry_bot(key, c.conversation.thread_id()) {
+                                c.conversation.close();
+                                return Err(e);
+                            }
                             let _ = ws.record().remove(&thread);
                             *entry.thread.lock().unwrap() = c.conversation.thread_id().to_owned();
-                            (c, vec![])
+                            Ok((c, vec![]))
                         })
                     }
                     other => other,
@@ -746,6 +757,9 @@ impl Chats {
             // answering): a new thread stands in for it. A saved one is never replaced.
             Err(CodexError::Missing | CodexError::NotOurs) if !entry.turn.saved() => {
                 let conv = hub.new_chat_in(entry.turn.clone(), DEFAULT_TIMEOUT, &self.notes_for(None, &who))?;
+                if let Some(key) = &key {
+                    self.carry_bot(key, conv.thread_id())?;
+                }
                 *entry.thread.lock().unwrap() = conv.thread_id().to_owned();
                 conv
             }

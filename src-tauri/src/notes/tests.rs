@@ -162,6 +162,38 @@ fn delete_drops_every_rule_share_and_label_that_named_the_note_and_restore_is_ne
     assert!(!item.shared && item.seen_by.is_empty());
 }
 
+/// S33 N1: the owner gives a bot rules by its id; Default's are not the bot's, and an id that is not a listed bot takes none
+#[test]
+fn s33_n1_the_owner_gives_each_bot_its_own_rules() {
+    use crate::bots::{Bot as Own, Bots};
+    let d = Data::new();
+    let id = Bots::at(&d.0).add(&Own { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Own::default_bot() }).unwrap().id;
+    let n = Notes::at(&d.0);
+    let a = add(&n, "work", "A", "x");
+    n.share(&a.id, true).unwrap();
+    n.access_set("default", SetKind::Folder, "work", Setting::Always).unwrap();
+    let names = |n: &Notes| n.list(false).unwrap().bots.into_iter().map(|b| (b.agent, b.label)).collect::<Vec<_>>();
+    assert_eq!(names(&n), [("default".into(), "Default".into()), (id.clone(), "Scribe".into())]);
+    let new = n.access_preview(&id).unwrap();
+    assert!(new.always.is_empty() && new.relevant.is_empty(), "Default's rules are not copied");
+    n.access_set(&id, SetKind::Note, &a.id, Setting::Relevant).unwrap();
+    assert_eq!(seen(&n, &a.id), [("default".into(), Level::Always), (id.clone(), Level::Relevant)]);
+    assert_eq!(n.access_set("0000000000000000", SetKind::Note, &a.id, Setting::Always).unwrap_err(), NotesError::Invalid);
+    // the bot's rule is read back by the next start
+    let again = Notes::at(&d.0);
+    assert!(!again.access_get().access_unsafe);
+    assert_eq!(again.access_get().rules.iter().filter(|r| r.agent == id).count(), 1);
+    // being deleted: not listed, takes no rule
+    let file = d.0.join("bots/bots.json");
+    let mut json: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    json["bots"].as_array_mut().unwrap().iter_mut().filter(|x| x["id"] == id.as_str()).for_each(|x| x["deleting"] = json!(true));
+    fs::write(&file, json.to_string()).unwrap();
+    assert_eq!(n.access_set(&id, SetKind::Note, &a.id, Setting::Always).unwrap_err(), NotesError::Invalid);
+    assert_eq!(names(&n).len(), 1);
+    fs::write(&file, "{").unwrap();
+    assert_eq!(names(&n), [("default".into(), "Default".into())], "a refused bot store lists Default only");
+}
+
 #[test]
 fn a_refused_access_file_shows_nobody_and_is_never_written_over() {
     let d = Data::new();

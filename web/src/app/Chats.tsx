@@ -1278,7 +1278,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
               <button type="button" className="act" onClick={retryFolders}>{T.error.retry}</button>
             </div>
           )}
-          <BotList bots={bots} current={page ? null : curBot} tab={tab} unsafe={refusedFile(listing)} hidden={listing?.hidden} broken={listing?.broken} failed={listFailed}
+          <BotList bots={bots} current={page ? null : curBot} tab={tab} unsafe={refusedFile(listing)} hidden={listing?.hidden} broken={listing?.broken} failed={listFailed} loading={!listing}
             onTab={setTab} onOpen={openBot} onPin={pin} onRetry={() => loadBots()} folders={listing?.folders} closed={closedFolders} onFold={fold} onFolder={editFolders}
             found={found.on ? { bots: botHits, chats: <>
               {found.note === "loading" && listState === "ok" && <p className="list-note">{LOADING_NOTE}</p>}

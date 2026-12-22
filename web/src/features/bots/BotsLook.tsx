@@ -153,14 +153,14 @@ export function BotItem({ bot, current, tile = false, pinnable = true, pinsFull,
 }
 
 /** Everything between the top row and the bottom bar. `bots` come in list order. `broken`: other refused files, by name;
- *  `failed`: `bot_list` failed. `found`: a search is
+ *  `failed`: `bot_list` failed; `loading`: it has not answered yet. `found`: a search is
  *  open: the bots whose name or role matches, then `chats`, the app's own rows (with ChatOwner) and notes. `unsafe`: the file
  *  that was refused; the caller passes one row: Default with only its own chats (bots.json), or "All chats" (assign.json, no
  *  one knows whose a chat is). `hidden`: how many bot chats Default's row leaves out. `onFolder`: one change of the folders;
  *  it answers the new list, or throws what Rust refused (nothing is moved until it answers). `closed`: the folders folded
  *  away ("" is Unassigned). The folders are on All only: Unread and a search stay flat. */
-export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, broken = [], failed = false, found, folders = [], closed = [], onFold, onFolder, onTab, onOpen, onPin, onRetry }: {
-  bots: BotRowData[]; current: string | null; tab: BotTab; maxPins?: number; unsafe?: BotFile; hidden?: number; broken?: string[]; failed?: boolean;
+export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, broken = [], failed = false, loading = false, found, folders = [], closed = [], onFold, onFolder, onTab, onOpen, onPin, onRetry }: {
+  bots: BotRowData[]; current: string | null; tab: BotTab; maxPins?: number; unsafe?: BotFile; hidden?: number; broken?: string[]; failed?: boolean; loading?: boolean;
   found?: { bots: BotRowData[]; chats: ReactNode };
   folders?: Folder[]; closed?: string[]; onFold?: (folder: string, closed: boolean) => void; onFolder?: (edit: FolderEdit) => Promise<Folder[]>;
   onTab: (tab: BotTab) => void; onOpen: (id: string) => void; onPin: (id: string, pinned: boolean) => void; onRetry: () => void;
@@ -271,7 +271,7 @@ export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, b
                 if (name) change({ do: "new", name, ...(bot && { bot }) }, (made) => byKey && setFocusOn(made[made.length - 1]?.id ?? ""));
               }} />
               : <button type="button" className="bot-new" onClick={() => setNaming({})}><Glyph name="plus" />{B.newFolder}</button>)}
-            {only && !unsafe && !failed && <div className="bot-first"><b>{B.first.title}</b>{B.first.body}</div>}
+            {only && !loading && !unsafe && !failed && <div className="bot-first"><b>{B.first.title}</b>{B.first.body}</div>}
           </> : waiting.length > 0 ? <ul>{waiting.map((b) => item(b))}</ul>
             : <div className="bot-none"><b>{B.noneUnread.title}</b>{B.noneUnread.body}</div>}
         </div>

@@ -481,6 +481,15 @@ async function lightsFree(page: Page) {
   }, LIGHTS);
   expect(hits).toEqual([]);
 }
+/** Search starts 8 px after the green button and still has room before ◫ (Engineering Lead, #321) */
+async function searchClear(page: Page) {
+  const search = (await page.locator("nav .bot-search").boundingBox())!;
+  const hide = (await page.locator("nav .list-hide").boundingBox())!;
+  expect(search.x).toBe(LIGHTS.w + 8);
+  // "Search" is 42 px in the Mac's font (CI's Linux font is wider, and Linux never draws this title bar)
+  expect(await page.locator("nav .bot-search input").evaluate((i) => i.clientWidth)).toBeGreaterThanOrEqual(43);
+  expect(search.x + search.width).toBeLessThanOrEqual(hide.x);
+}
 /** What a press at (x, y) does, as Tauri's drag.js decides: true when it moves the window */
 const drags = (page: Page, x: number, y: number) =>
   page.evaluate(([x, y]) => {
@@ -510,6 +519,11 @@ test("overlay title bar at 1200 px: room for the traffic lights, ◫ at the list
   expect(await drags(page, 700, header.y + 4)).toBe(true); // the chat's header
   expect(await drags(page, 700, header.y + header.height + 40)).toBe(false); // the chat itself
   expect(await drags(page, 120, 120)).toBe(false); // the list's rows
+  await searchClear(page);
+  await page.setViewportSize({ width: 700, height: 700 }); // the narrowest list, 248 px
+  await lightsFree(page);
+  await searchClear(page);
+  await page.setViewportSize({ width: 1200, height: 700 });
   await page.keyboard.press("Meta+Backslash");
   await expect(page.locator("nav.chats")).toHaveCount(0);
   await lightsFree(page);
@@ -527,6 +541,7 @@ test("overlay title bar at 420 px: the lights stay clear with the drawer closed 
   await page.locator("section.pane:not([hidden]) header .list-toggle").click();
   await expect(page.locator("nav.chats.drawer")).toBeVisible();
   await lightsFree(page);
+  await searchClear(page);
   expect(await drags(page, 120, 2)).toBe(true);
   const drawer = (await page.locator("nav.chats.drawer").boundingBox())!;
   const hide = (await page.locator("nav .list-hide").boundingBox())!;

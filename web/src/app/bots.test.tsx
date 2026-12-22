@@ -39,6 +39,7 @@ describe("bot rows (S33)", () => {
   test("Default alone before the list and with no bot: no tabs, no pins, no row menu, and no bot_seen for a chat", async () => {
     const w = await start(null);
     expect(names(w.rows())).toEqual(["Default"]);
+    expect(w.$(".bot-first")).toBeNull(); // the owner may well have bots
     await w.hub.resolve("bot_list", undefined, listing([]));
     expect(w.$('[role="tablist"]')).toBeNull();
     expect(w.$(".bot-more")).toBeNull();

@@ -44,8 +44,10 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
       await test.step("Selected row fades and long names still truncate", async () => {
         const rows = page.locator("nav.chats section button.row");
         const selected = 'nav.chats section .row[aria-current="true"]';
+        // Click rather than press("Enter"): Playwright's press() focuses the row first, which starts the
+        // :focus-visible --sel fade before aria-current="true" is set and drops transitionstart on a slower frame.
         await measureMotion(page, [{ selector: selected, token: "--t-fast", property: "background-color" }],
-          () => rows.first().press("Enter"), reduced);
+          () => rows.first().click(), reduced);
         await settle(page, "chat_open", true, {
           chat: "sample", loaded: false,
           turns: [{ status: "completed", items: [{ kind: "user", text: "Hello" }, { kind: "answer", text: "An example answer." }] }],

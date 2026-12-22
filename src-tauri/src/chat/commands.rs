@@ -60,7 +60,12 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
     let bot = match replace.clone() {
         Some(old) => {
             let c = chats(&state);
-            let owner = work(move || Ok(c.bots().and_then(|b| b.assigned().remove(&old)))).await?;
+            // L1: strict read. A refused `assign.json` is `bot_unsafe`, never "Default", so the new chat keeps no wrong owner
+            let owner = work(move || match c.bots() {
+                Some(b) => b.assignments().map(|mut all| all.remove(&old)).map_err(|e| crate::bots::payload(&e)),
+                None => Ok(None),
+            })
+            .await?;
             replaced_bot(owner, bot)?
         }
         None => bot,

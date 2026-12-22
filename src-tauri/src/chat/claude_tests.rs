@@ -4645,3 +4645,26 @@ fn s33_i7_i14_the_bot_of_a_chat_is_its_own_record_not_the_screens_word() {
     }
     t.chats.close();
 }
+
+/// S33 L1 (#316): with a refused `assign.json` the old chat's bot is not known, so no chat replaces it
+#[test]
+fn s33_l1_a_refused_assign_file_replaces_no_chat() {
+    use crate::bots::{Bot, Bots};
+    let log = Arc::new(SpawnLog::default());
+    let t = TestApp::build(move |data| {
+        let chats = Chats::new("/nonexistent-codex", data.join("chats")).with_bots(Bots::at(data));
+        chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+        crate::app_with(mock_builder(), chats)
+    });
+    let mut new = json!({ "engine": "claude", "model": "claude-haiku-5-5" });
+    let old = t.call("chat_new", new.clone()).unwrap()["chat"].as_str().unwrap().to_owned();
+    let bots = Bots::at(&t.data);
+    let bot = bots.add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    bots.bind(&old, &bot).unwrap();
+    std::fs::write(t.data.join("bots/assign.json"), "{}").unwrap();
+    let ids = || t.app.state::<Arc<Chats>>().index.all().unwrap().into_iter().map(|e| e.chat).collect::<Vec<_>>();
+    let before = ids();
+    new["replace"] = json!(old);
+    assert_eq!(t.call("chat_new", new).unwrap_err()["kind"], "bot_unsafe");
+    assert_eq!(ids(), before);
+}

@@ -457,6 +457,15 @@ fn a_bots_ordinary_folder_path_is_not_a_secret_and_a_key_in_a_path_still_is() {
         let id = b.add(&with(folder)).unwrap_or_else(|e| panic!("{folder}: {e:?}")).id;
         assert_eq!(b.find(&id).unwrap().folder.as_deref(), Some(folder), "and it reads back");
     }
+    // names that start like a key's prefix but are plain words (Security, PR #323)
+    for folder in [
+        "/Users/sample/work/sk-learn-pipeline-experiments",
+        "/Users/sample/sk-customer-portal-frontend",
+        "/Users/sample/npm_packages_for_the_design_system",
+        "/Users/sample/pypi-mirror-for-the-internal-build-tools",
+    ] {
+        b.add(&with(folder)).unwrap_or_else(|e| panic!("{folder}: {e:?}"));
+    }
     let tail = "a1B2c3D4".repeat(5);
     for folder in [
         format!("/Users/sample/ghp_{tail}"),

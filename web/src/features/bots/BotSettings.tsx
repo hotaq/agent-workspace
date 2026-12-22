@@ -107,7 +107,7 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
       const folder = e?.kind === "folder_refused" || e?.kind === "folder_in_use";
       const kind = Object.values(refusal(e))[0]!;
       if (folder) say("folder", refusedWhy(e));
-      if (key !== "folder" || !folder) say(key, kind === "failed" ? BS.failed : kind === "instructions_secret" ? BS.secretInstructions : C.error[kind]);
+      if (key !== "folder" || !folder) say(key, folder ? BS.checkFolder : kind === "failed" ? BS.failed : kind === "instructions_secret" ? BS.secretInstructions : C.error[kind]);
       return false;
     }
   }).finally(() => {
@@ -312,13 +312,14 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
                     onChange={(role) => type("role", role)} onPick={(role) => void commit("role", role)} />}
                 </Field>
               </div>
-              <div data-field="instructions" onFocus={() => setTyping(true)} onBlur={() => {
+              <div data-field="instructions" onBlur={() => {
                 setTyping(false);
                 void commit("instructions");
               }}>
                 <Field label={C.instructions} error={typing ? undefined : long("instructions", draft.instructions) || errors.instructions}
                   hint={<><span className="bot-saved" role="status">{savedNote ? BS.saved : ""}</span><span className={used > INSTRUCTIONS_MAX ? "used over" : "used"}>{C.used(used, INSTRUCTIONS_MAX)}</span></>}>
-                  {(fid, d) => <textarea id={fid} className="field" rows={5} value={draft.instructions} placeholder={C.instructionsPlaceholder} aria-invalid={(!typing && !!errors.instructions) || used > INSTRUCTIONS_MAX || undefined} aria-describedby={d} onChange={(e) => type("instructions", e.target.value)} />}
+                  {(fid, d) => <textarea id={fid} className="field" rows={5} value={draft.instructions} placeholder={C.instructionsPlaceholder} aria-invalid={(!typing && !!errors.instructions) || used > INSTRUCTIONS_MAX || undefined} aria-describedby={d}
+                    onChange={(e) => { setTyping(true); type("instructions", e.target.value); }} />}
                 </Field>
               </div>
 
@@ -421,6 +422,8 @@ function DeleteBox({ api, bot, folder, deletion, unfinished, onDelete, onClose }
   const busy = !!deletion && "busy" in deletion;
   const [asking, setAsking] = useState(false);
   const [typed, setTyped] = useState("");
+  /** a failure is said by the box that asked, not by the next one */
+  const [tried, setTried] = useState(false);
   /** Every chat of the bot, archived ones too; undefined: not counted, or not all of them */
   const [count, setCount] = useState<number>();
   const opener = useRef<HTMLButtonElement>(null);
@@ -432,6 +435,7 @@ function DeleteBox({ api, bot, folder, deletion, unfinished, onDelete, onClose }
   const ask = () => {
     setAsking(true);
     setTyped("");
+    setTried(false);
     setCount(undefined);
     Promise.all([false, true].map((archived) => api.invoke<{ total: number; partial?: boolean }>("bot_chats", { bot: bot.id, archived }))).then(
       (pages) => pages.every((p) => !p.partial && typeof p.total === "number") && setCount(pages[0]!.total + pages[1]!.total),
@@ -476,10 +480,12 @@ function DeleteBox({ api, bot, folder, deletion, unfinished, onDelete, onClose }
       <p id={`${id}-d`}>{BS.askText(count, folder)}</p>
       <label htmlFor={`${id}-n`}>{BS.typeName(bot.name)}</label>
       <input id={`${id}-n`} className="field" value={typed} readOnly={busy} autoComplete="off" spellCheck={false} onChange={(e) => setTyped(e.target.value)} />
-      {deletion && "failed" in deletion && <p className="field-err" role="alert">{deletion.checked ? BS.nothingChanged : BS.deleteFailed}</p>}
+      {tried && deletion && "failed" in deletion && <p className="field-err" role="alert">{deletion.checked ? BS.nothingChanged : BS.deleteFailed}</p>}
       <div>
         {!busy && <button type="button" className="act quiet" autoFocus onClick={keep}>{BS.cancel}</button>}
-        <button type="button" className="act danger" disabled={busy || !named} onClick={onDelete}>{busy ? BS.deleting : BS.delete(count)}</button>
+        {/* aria-disabled while it deletes, so the focus stays on it */}
+        <button type="button" className="act danger" autoFocus={busy} disabled={!busy && !named} aria-disabled={busy || undefined}
+          onClick={() => { if (busy) return; setTried(true); onDelete(); }}>{busy ? BS.deleting : BS.delete(count)}</button>
       </div>
     </div>
   );

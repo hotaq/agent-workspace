@@ -45,7 +45,7 @@ describe("Bot settings (S33 PR 8c)", () => {
     await typeIn(w.input(), "Default");
     await w.leave();
     expect(w.hub.calls.at(-1)![1]).toMatchObject({ name: "Default", color: 3 });
-    await w.hub.reject("bot_save", undefined, "bot_name_taken");
+    await w.hub.reject("bot_save", undefined, "secret_detected", { why: "name" });
     expect(w.page()).not.toBeNull();
     expect(w.input().value).toBe("Default");
     expect(w.input().getAttribute("aria-invalid")).toBe("true");
@@ -53,6 +53,23 @@ describe("Bot settings (S33 PR 8c)", () => {
     // the next switch goes with the saved name, not the refused one
     await click(w.$('input[type="radio"][aria-label="' + B.create.colours[0] + '"]'));
     expect(w.hub.calls.at(-1)![1]).toMatchObject({ name: "Review", color: 1 });
+  });
+
+  test("refused Instructions keep their reason when leaving puts the focus back", async () => {
+    const w = await open();
+    const area = w.$<HTMLTextAreaElement>('[data-field="instructions"] textarea')!;
+    await act(async () => area.focus());
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, "key");
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => w.input().focus());
+    await w.hub.reject("bot_save", undefined, "secret_detected", { why: "instructions" });
+    await w.leave();
+    await w.hub.reject("bot_save", undefined, "secret_detected", { why: "instructions" });
+    expect(document.activeElement).toBe(area);
+    expect(area.getAttribute("aria-invalid")).toBe("true");
+    expect(w.page()!.textContent).toContain(BS.secretInstructions);
   });
 
   test("delete asks for the name; what is left is said, and Try again finishes and goes to Default", async () => {
@@ -63,9 +80,11 @@ describe("Bot settings (S33 PR 8c)", () => {
     expect(document.activeElement).toBe(w.button(BS.cancel));
     expect(w.button(BS.delete(3)).disabled).toBe(true);
     await typeIn(w.$<HTMLInputElement>(".bot-ask input")!, "Review");
+    await act(async () => w.button(BS.delete(3)).focus()); // as from the keyboard
     await click(w.button(BS.delete(3)));
     expect(w.hub.calls.at(-1)).toEqual(["bot_delete", { bot: "rev" }]);
-    expect(w.button(BS.deleting).disabled).toBe(true);
+    expect(w.button(BS.deleting).getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(w.button(BS.deleting));
     await w.hub.resolve("bot_delete", undefined, { deleted: false, chatsLeft: 2, why: ["not_signed_in", "not_listed"] });
     const box = () => w.$(".bot-ask")!.textContent;
     expect(box()).toContain(BS.left(2, ["not_signed_in", "not_listed"]));

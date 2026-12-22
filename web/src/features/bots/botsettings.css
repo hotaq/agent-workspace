@@ -15,13 +15,16 @@
 /* a path on one line, cut in its middle: the folder's own name stays */
 .bot-line .bot-path { display: flex; min-width: 0; white-space: nowrap; }
 .bot-path span { overflow: hidden; text-overflow: ellipsis; }
-.bot-path span:first-child { min-width: 24px; flex-shrink: 100; }
+.bot-path span:first-child { min-width: 24px; }
+/* not shrunk at all: a part of a pixel would already cut its end */
+.bot-path span:last-child { flex-shrink: 0; max-width: calc(100% - 24px); }
 .bot-delete { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); margin-top: var(--s5); }
 .bot-delete span { flex: 1; min-width: 200px; color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); }
 /* the box stands in the delete line's place, not over the page */
 .bot-settings .bot-ask { position: static; margin-top: var(--s5); }
 .bot-settings .bot-ask label { display: block; margin: var(--s3) 0 var(--s1); }
 .bot-settings .bot-ask b .bot-tag { font-weight: var(--w-regular); }
+.settings .bot-settings .bot-ask .field { background: var(--soft); } /* --sel is not seen on --surface */
 @media (pointer: coarse) {
   .settings .bot-settings .lvl button, .bot-settings .bot-ask .field { min-height: 44px; }
 }

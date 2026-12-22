@@ -73,6 +73,8 @@ export const BS = {
     const said = why.map((w) => reasons[w]).filter(Boolean);
     return `${chats(n)} couldn’t be deleted${said.length > 0 ? `: ${new Intl.ListFormat("en-GB").format(said)}` : ""}. This bot can’t be used until the delete is finished.`;
   },
+  /** under a change the work folder refused; the folder's own row says why */
+  checkFolder: "Not saved. Check the work folder.",
   /** I71: said from the first answer until the delete is finished, as a later answer no longer knows */
   codexPart: "Even after that, part of a chat may stay in Codex.",
   retry: "Try again",

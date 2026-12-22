@@ -210,7 +210,7 @@ impl McpAdmin {
 
     /// Other times for the dialog guard (tests, whose confirmation answers at once)
     #[cfg(test)]
-    fn with_guard(mut self, min_read: Duration, cool_off: Duration) -> Self {
+    pub(super) fn with_guard(mut self, min_read: Duration, cool_off: Duration) -> Self {
         self.guard = (min_read, cool_off);
         self
     }
@@ -441,8 +441,10 @@ impl McpAdmin {
                 remove_secret_file(&self.data, &from);
             }
             board::clear(&from);
+            servers::changed(&self.data, &from);
         }
         board::clear(&name);
+        servers::changed(&self.data, &name);
         Ok(self.list())
     }
 
@@ -477,6 +479,7 @@ impl McpAdmin {
             .map_err(|_| error("other"))?;
         remove_secret_file(&self.data, name);
         board::clear(name);
+        servers::changed(&self.data, name);
         let mut all = self.stash();
         Self::drop_removed(all.insert(name.to_owned(), Removed { entry, secrets, at: Instant::now() }));
         drop(all);

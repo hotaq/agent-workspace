@@ -824,6 +824,10 @@ impl Transport {
             if self.stop.load(Ordering::SeqCst) {
                 return refuse("The turn was stopped.", true);
             }
+            // S33 (Security L1): before the card, so that an answer remembered for this chat is not used either
+            if !self.bridge.as_ref().is_some_and(|b| b.may_use(&server)) {
+                return refuse(servers::NOT_ANY_MORE, false);
+            }
             let Some(answer) = ask(Asking::Mcp { server: &server, tool: &name, arguments: &arguments }) else {
                 return refuse("No approval can be shown now.", false);
             };
@@ -998,6 +1002,11 @@ impl Transport {
         }
         if let Err(why) = self.bridge_allows.take(&use_id, server, &tool, &text) {
             return refused(why);
+        }
+        // S33 (Security L1): the card may have waited while the owner changed the server or the bot
+        if !bridge.may_use(server) {
+            emit(servers::declined(&use_id, server, &tool, &text));
+            return refused(servers::NOT_ANY_MORE);
         }
         emit(servers::started(&use_id, server, &tool, &text));
         let began = Instant::now();

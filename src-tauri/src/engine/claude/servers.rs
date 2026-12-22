@@ -15,7 +15,8 @@
 //! No secret is ever written to argv, a log, the screen or an IPC reply: a value is read from its file into the child's
 //! environment and nowhere else; `Debug` is not derived for anything that holds one.
 use super::mcp;
-use crate::bots::{Bots, Who, WhoCell};
+use crate::bots::{Bots, Who};
+use crate::settings::Settings;
 use crate::workspace::{Activity, plain};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -24,7 +25,6 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -226,30 +226,52 @@ pub(super) mod board {
     }
 }
 
+/// S33 (Security L1): the owner's saves and removals of server names in this run, numbered, so that a running chat sees one
+/// that left the entry as it was (removed and added again, or a new secret value)
+static CHANGES: std::sync::Mutex<(u64, BTreeMap<(PathBuf, String), u64>)> = std::sync::Mutex::new((0, BTreeMap::new()));
+
+fn changes() -> std::sync::MutexGuard<'static, (u64, BTreeMap<(PathBuf, String), u64>)> {
+    CHANGES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The owner saved or removed `name` in the list of the app's data folder `data`
+pub(super) fn changed(data: &Path, name: &str) {
+    let mut all = changes();
+    all.0 += 1;
+    let at = all.0;
+    all.1.insert((data.to_path_buf(), name.to_owned()), at);
+}
+
+/// A call that [`Bridge::may_use`] refuses: what the model is told
+pub(super) const NOT_ANY_MORE: &str = "This server can no longer be used in this chat.";
+
+/// S33 P1 to P3: the names of the owner's list `chat` may use, as the disk says now. Default: all (`None`). A bot chat: what
+/// its bot had when the chat was made. No bot right (an unknown or deleting bot, a refused store): none.
+fn own(data: &Path, chat: &str) -> Option<Vec<String>> {
+    let bots = Bots::at(data);
+    match bots.who(chat) {
+        Who::Default => None,
+        Who::Bot(_) => Some(bots.chat_mcp(chat)),
+        Who::NoBot => Some(Vec::new()),
+    }
+}
+
+/// The entry of `name` without its switch
+fn entry(list: &Value, name: &str) -> Option<Value> {
+    let mut entry = list.get(name)?.clone();
+    entry.as_object_mut()?.remove("off");
+    Some(entry)
+}
+
 /// What the runner needs to know about the app
 pub(super) struct Plan {
-    pub list: Value,
     /// the account's home folder (never readable by a server)
     pub home: PathBuf,
     /// the app's data folder (the account's folder is inside it)
     pub data: PathBuf,
     /// the chat's work folder: the model writes files there with no card, so no code of a server may be in it, or above it
     pub folder: PathBuf,
-    /// S33: the chat's bot, as the app read it from the chat's record before this message
-    pub who: Arc<WhoCell>,
     pub chat: String,
-}
-
-impl Plan {
-    /// S33 P1 to P3: the names of the owner's list this chat may use. Default: all (`None`). A bot chat: what its bot had when
-    /// the chat was made. No bot right (an unknown or deleting bot, a refused store): none.
-    fn own(&self) -> Option<Vec<String>> {
-        match self.who.get() {
-            Who::Default => None,
-            Who::Bot(_) => Some(Bots::at(&self.data).chat_mcp(&self.chat)),
-            Who::NoBot => Some(Vec::new()),
-        }
-    }
 }
 
 fn euid() -> u32 {
@@ -701,14 +723,22 @@ pub(super) struct Bridge {
     servers: Vec<Server>,
     /// `mcp__<server>__<tool>` → (index of the server, the tool's own name)
     tools: BTreeMap<String, (usize, String)>,
+    /// what [`Bridge::may_use`] compares with: the list as the servers were started from it, and the last change before that
+    list: Value,
+    since: u64,
+    data: PathBuf,
+    chat: String,
 }
 
 impl Bridge {
     /// Checks and starts the servers of the list, all at once. A server that does not pass or does not start is left out
     /// (the chat goes on without it); nothing of why is kept but the static reason, which is not shown with any value.
     pub(super) fn start(plan: &Plan, stop: &AtomicBool) -> Self {
-        let (configs, _refused) = parse(&plan.list);
-        let own = plan.own(); // read now, at the first message: the chat's bot is known by then
+        // S33 (I26): read now, at the first message, as the secrets are; the chat's bot is known by then
+        let since = changes().0; // before the list: a change that comes in between is a change
+        let list = Settings::at(&plan.data).mcp_servers();
+        let (configs, _refused) = parse(&list);
+        let own = own(&plan.data, &plan.chat);
         // a server the owner switched off is not prepared, its secrets are not read, and it is in no chat's server or tool set
         let started: Vec<Option<Server>> = std::thread::scope(|scope| {
             let jobs: Vec<_> = configs.iter().filter(|config| !config.off && own.as_ref().is_none_or(|own| own.contains(&config.name))).map(|config| scope.spawn(move || board::note(&config.name, prepare(config, plan).and_then(|p| Server::start(&p, stop)))))
@@ -722,7 +752,18 @@ impl Bridge {
                 tools.insert(format!("mcp__{}__{}", server.name, tool.name), (at, tool.name.clone()));
             }
         }
-        Self { servers, tools }
+        Self { servers, tools, list, since, data: plan.data.clone(), chat: plan.chat.clone() }
+    }
+
+    /// S33 (Security L1): asked again before every card and every call, because the chat's process outlives the owner's
+    /// changes. Yes only when the name is still on the list, switched on, with the entry it was started from and no save or
+    /// removal since, and the chat may still use it (its bot's list; no bot right is none).
+    pub(super) fn may_use(&self, name: &str) -> bool {
+        let now = Settings::at(&self.data).mcp_servers();
+        now.get(name).is_some_and(|e| parse_one(name, e).is_ok_and(|c| !c.off))
+            && entry(&now, name) == entry(&self.list, name)
+            && changes().1.get(&(self.data.clone(), name.to_owned())).is_none_or(|at| *at <= self.since)
+            && own(&self.data, &self.chat).is_none_or(|own| own.iter().any(|n| n == name))
     }
 
     pub(super) fn names(&self) -> Vec<String> {
@@ -948,11 +989,16 @@ mod tests {
             self.base.join(rel)
         }
         fn plan(&self, list: Value) -> Plan {
-            Plan { list, home: self.p("home"), data: self.p("data"), folder: self.p("work"), who: Default::default(), chat: "chat-1".into() }
+            let list = list.as_object().cloned().unwrap_or_default();
+            Settings::at(&self.p("data")).mcp_edit(|saved| { *saved = list; Ok(()) }).unwrap();
+            Plan { home: self.p("home"), data: self.p("data"), folder: self.p("work"), chat: "chat-1".into() }
         }
         /// The one server `fake`: the fake perl server, its own folder readable, the secret named
         fn fake(&self) -> Plan {
-            self.plan(json!({"fake": {"command": "/usr/bin/perl", "args": [self.p("srv/server.pl")], "env": ["SECRET_TOKEN"], "files": [self.p("srv")]}}))
+            self.plan(self.fake_list())
+        }
+        fn fake_list(&self) -> Value {
+            json!({"fake": {"command": "/usr/bin/perl", "args": [self.p("srv/server.pl")], "env": ["SECRET_TOKEN"], "files": [self.p("srv")]}})
         }
         fn secret(&self, name: &str, mode: u32) {
             let dir = self.p("data/mcp-secrets");
@@ -1054,7 +1100,7 @@ mod tests {
     fn a_server_that_is_off_is_not_started_nor_read_and_is_in_no_chats_set() {
         let t = Tree::new();
         t.secret("fake", 0o600);
-        let mut list = t.fake().list;
+        let mut list = t.fake_list();
         list["zz-off"] = json!({"command": "/usr/bin/perl", "args": [t.p("srv/server.pl")], "env": ["SECRET_TOKEN"], "files": [t.p("srv")], "off": true});
         // its secret file is one that would stop it if it were read: it is not read
         t.secret("zz-off", 0o644);
@@ -1068,7 +1114,7 @@ mod tests {
     #[test]
     fn the_board_says_running_while_a_chat_has_the_server_and_failed_when_it_could_not_start() {
         let t = Tree::new();
-        let mut list = t.fake().list;
+        let mut list = t.fake_list();
         let fake = list["fake"].take();
         list = json!({"zz-run": fake, "zz-fail": {"command": "/usr/bin/true"}, "zz-gone": {"command": "/usr/bin/no-such-program-s27"}});
         t.secret("zz-run", 0o600);
@@ -1144,7 +1190,7 @@ mod tests {
     #[test]
     fn nothing_starts_when_the_home_or_the_folder_is_not_known() {
         let t = Tree::new();
-        let (kept, _) = parse(&t.fake().list);
+        let (kept, _) = parse(&t.fake_list());
         assert!(prepare(&kept[0], &t.fake()).is_ok());
         for plan in [Plan { home: PathBuf::new(), ..t.fake() }, Plan { folder: PathBuf::new(), ..t.fake() }, Plan { data: PathBuf::new(), ..t.fake() }, Plan { home: "home".into(), ..t.fake() }] {
             assert!(prepare(&kept[0], &plan).is_err());
@@ -1154,7 +1200,7 @@ mod tests {
     #[test]
     fn the_secret_file_is_read_only_when_it_is_private_and_only_the_names_asked_for() {
         let t = Tree::new();
-        let (kept, _) = parse(&t.fake().list);
+        let (kept, _) = parse(&t.fake_list());
         let config = &kept[0];
         assert_eq!(read_secrets(&t.p("data"), config).unwrap(), [], "no file: none are set");
         t.secret("fake", 0o600);
@@ -1237,7 +1283,7 @@ mod tests {
     }
 
     fn bridge_of(tools: &[&str]) -> Bridge {
-        Bridge { servers: Vec::new(), tools: tools.iter().map(|t| (format!("mcp__srv__{t}"), (0, (*t).to_owned()))).collect() }
+        Bridge { servers: Vec::new(), tools: tools.iter().map(|t| (format!("mcp__srv__{t}"), (0, (*t).to_owned()))).collect(), list: Value::Null, since: 0, data: PathBuf::new(), chat: String::new() }
     }
 
     #[test]
@@ -1360,17 +1406,14 @@ mod tests {
         let (with, without) = (bot("fake"), bot("elsewhere"));
         bots.bind("chat-with", &with).unwrap();
         bots.bind("chat-without", &without).unwrap();
-        let started = |chat: &str, who: Who| {
-            let plan = Plan { chat: chat.into(), ..t.fake() };
-            plan.who.set(who);
-            Bridge::start(&plan, &AtomicBool::new(false)).names()
-        };
-        assert_eq!(started("chat-with", Who::Default), ["fake"], "Default is as before");
-        assert_eq!(started("chat-with", Who::Bot(with.clone())), ["fake"]);
-        assert!(started("chat-without", Who::Bot(without)).is_empty(), "a name that is not on the owner's list is skipped");
-        assert!(started("never-bound", Who::Bot(with.clone())).is_empty(), "a chat with no record has no server");
-        assert!(started("chat-with", Who::NoBot).is_empty(), "an unknown or deleting bot, or a refused store");
+        let started = |chat: &str| Bridge::start(&Plan { chat: chat.into(), ..t.fake() }, &AtomicBool::new(false)).names();
+        assert_eq!(started("never-bound"), ["fake"], "Default is as before");
+        assert_eq!(started("chat-with"), ["fake"]);
+        assert!(started("chat-without").is_empty(), "a name that is not on the owner's list is skipped");
+        bots.bind("chat-none", &without).unwrap();
+        std::fs::write(t.p("data/bots/assign.json"), json!({"version": 1, "chats": {"chat-with": with, "chat-none": "gone"}}).to_string()).unwrap();
+        assert!(started("chat-none").is_empty(), "an unknown or deleting bot: no bot right");
         std::fs::write(t.p("data/bots/mcp.json"), "{").unwrap();
-        assert!(started("chat-with", Who::Bot(with)).is_empty(), "a refused file is no server");
+        assert!(started("chat-with").is_empty(), "a refused file is no server");
     }
 }

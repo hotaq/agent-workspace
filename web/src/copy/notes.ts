@@ -73,13 +73,11 @@ export const N = {
     },
   } as Record<string, Record<string, string>>,
   /** A note made for the owner that was not made: it has no box to mark, so the banner says it. A refused [[link]] names the
-   *  field and never repeats what was typed; Undo of a delete checks no text, so it fails only on the disk or a full vault */
+   *  field and never repeats what was typed; Undo of a delete checks no text, so it fails only on the disk */
   notMade: {
     restored: "The note wasn’t restored. Try Undo again before you open anything else.",
     linked: "The linked note wasn’t created",
   },
-  /** Undo on a full vault. Not `error.note_too_big`: that one is about one note’s size. Opening another note takes the button away; another delete replaces the held note */
-  restoreFull: "The note wasn’t restored: the Notes folder is full. Opening or deleting another note now ends this Undo, and this note would be lost.",
   notMadeWhy: {
     note_secret_detected: {
       folder: "its Category looks like a key or token",

@@ -755,16 +755,35 @@ fn two_restores_at_once_make_one_note() {
 }
 
 #[test]
-fn a_full_vault_refuses_a_restore_as_it_does_a_new_note() {
-    let d = Data::new();
-    let v = d.vault().with_limits(NOTE_BYTES, VAULT_BYTES, 1);
-    let a = new(&v, "", "A", "first");
-    v.delete(&a.id).unwrap();
-    let b = new(&v, "", "B", "took its place");
-    assert_eq!(v.restore(&a.id), Err(VaultError::TooBig));
-    fs::remove_file(d.notes().join(format!("{}.md", b.id))).unwrap();
-    v.reindex().unwrap();
-    assert!(v.restore(&a.id).is_ok());
+fn an_undo_goes_past_a_full_vault_by_its_one_note_and_nothing_new_does() {
+    let text = format!("---\ntitle: Hand\n---\nsk-ant-api03-{}\n", "A1b2".repeat(20));
+    // full by the number of files, then full by the total size
+    for (total, files) in [(VAULT_BYTES, 1), (text.len() as u64, MAX_FILES)] {
+        let d = Data::new();
+        let v = d.vault().with_limits(NOTE_BYTES, total, files);
+        put(&d.notes().join("work"), ID_A, &text);
+        v.reindex().unwrap();
+        v.delete(ID_A).unwrap();
+        // another program takes the room the delete made
+        let other = put(&d.notes(), ID_B, &text);
+        v.reindex().unwrap();
+        assert!(!v.truncated());
+        let back = v.restore(ID_A).unwrap();
+        let file = d.notes().join("work").join(format!("{}.md", back.id));
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        assert!(v.secret_ids().contains(&back.id));
+        assert_eq!(v.create("", "New", &[], ""), Err(VaultError::TooBig));
+        // the next read finds more than it holds: the file stays on disk and no bot is given it
+        v.reindex().unwrap();
+        assert!(v.truncated() && file.exists());
+        let always = Rule { level: Level::Always, ..rule("a1", Kind::Folder, "work") };
+        assert!(v.list(&shared_in(&v, vec![always]), &BOT).is_empty());
+        assert_eq!(v.create("", "New", &[], ""), Err(VaultError::Truncated));
+        // room made again: it is listed, and still flagged
+        fs::remove_file(other).unwrap();
+        v.reindex().unwrap();
+        assert!(!v.truncated() && v.secret_ids().contains(&back.id));
+    }
 }
 
 #[test]

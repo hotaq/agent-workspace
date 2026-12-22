@@ -48,6 +48,8 @@ export const N = {
   textField: "Note text",
   hint: (size: string) => `${size} · Markdown · [[ links a note`,
   cancel: "Cancel",
+  /** Closes a banner that only says what happened */
+  dismiss: "Dismiss",
   /** #183 I5: the shelf holds `n` drafts, the most; the editor stays open until this draft is saved or discarded */
   shelfFull: (n: number) => `You have ${n} notes with unsaved changes, the most Thoth can keep. Save this one, or discard its changes, to leave.`,
   discardChanges: "Discard changes",
@@ -91,6 +93,11 @@ export const N = {
       text: "its Note text has a hidden control character",
     },
   } as Record<string, Record<string, string>>,
+  /** A linked note takes the Category of the note it was made from, so a refused one is that note's, not the new one's */
+  linkedFolderWhy: {
+    note_secret_detected: "it uses this note’s Category, which looks like a key or token",
+    note_invalid: "it uses this note’s Category, which can’t be used",
+  } as Record<string, string>,
   /** invoke error kinds (Dev 2, note_* commands): a field's words show under it; the rest in a banner that keeps the text */
   error: {
     note_secret_detected: "This looks like a key or token, so the note wasn’t saved. Bots read notes, so keep secrets out.",

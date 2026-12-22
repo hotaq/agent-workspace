@@ -71,7 +71,7 @@ const asError = (e: unknown): NoteError =>
 /** A refused Undo or [[link]] note: which one it was, and the field of it that was refused */
 type ActionError = NoteError & { made?: keyof typeof N.notMade };
 const actionWords = ({ kind, field, made }: ActionError) => {
-  const why = made && field && N.notMadeWhy[kind]?.[field];
+  const why = made && field && (made === "linked" && field === "folder" ? N.linkedFolderWhy[kind] : N.notMadeWhy[kind]?.[field]);
   return why ? `${N.notMade[made]}: ${why}.` : (N.error[kind] ?? N.error.note_io);
 };
 const bytesOf = (text: string) => encoder.encode(text).length;
@@ -264,8 +264,10 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     setActionError(null);
     focusSel(".nv h2", ring);
   };
+  // a banner is about what was just asked: going somewhere else puts it away (toList, beginNew, beginEdit, leaving)
   const toList = () => {
     nav.current++;
+    setActionError(null);
     setView({ t: "none" });
     setFull(null);
     setMenu(false);
@@ -277,6 +279,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const current: Item | undefined = view.t === "note" ? byId.get(view.id) ?? open ?? undefined : undefined;
 
   const beginNew = (ring: boolean, folder?: string, title = "") => {
+    setActionError(null);
     const first = folders[0] ?? N.defaultFolder;
     const where = folder ?? (view.t === "note" && current ? current.folder : first);
     setSaveError(null);
@@ -291,6 +294,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     focusSel(title ? "textarea" : ".ed-title", ring);
   };
   const beginEdit = (note: Full, ring: boolean) => {
+    setActionError(null);
     setSaveError(null);
     setPick(null);
     setMenu(false);
@@ -319,6 +323,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     setDraft(null);
     setPick(null);
     setSaveError(null);
+    setActionError(null);
     then();
   };
   /** The owner's own choice on a full shelf: this draft's changes go, and the way they were leaving goes on */
@@ -668,7 +673,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       {actionError && (
         <div className="note-banner bad" role="alert">
           <p>{actionWords(actionError)}</p>
-          <button type="button" className="act quiet" onClick={() => setActionError(null)}>{N.cancel}</button>
+          <button type="button" className="act quiet" onClick={() => setActionError(null)}>{N.dismiss}</button>
         </div>
       )}
       {body}

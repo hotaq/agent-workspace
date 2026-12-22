@@ -317,7 +317,8 @@ describe("writing", () => {
 
   test.each([
     ["note_secret_detected", "title", "its Title looks like a key or token"],
-    ["note_secret_detected", "folder", "its Category looks like a key or token"],
+    ["note_secret_detected", "folder", "it uses this note’s Category, which looks like a key or token"],
+    ["note_invalid", "folder", "it uses this note’s Category, which can’t be used"],
     ["note_invalid", "title", "its Title isn’t allowed"],
   ])("a [[ new note refused (%s, %s): the page banner says so, no box of the note being edited is marked", async (kind, why, said) => {
     const b = backend();
@@ -328,7 +329,7 @@ describe("writing", () => {
     b.st.fail.set("note_create", { kind, message: "SECRET english", why });
     await click($$("[role=option]").find((o) => o.textContent!.startsWith("New note"))!);
     await flush();
-    expect($(".note-banner.bad")!.textContent).toBe(`The linked note wasn’t created: ${said}.Cancel`);
+    expect($(".note-banner.bad")!.textContent).toBe(`The linked note wasn’t created: ${said}.Dismiss`);
     expect($$(".note-banner.bad")).toHaveLength(1);
     expect($$("[aria-invalid=true]")).toEqual([]);
     expect($(".field-err")).toBeNull();
@@ -349,7 +350,30 @@ describe("writing", () => {
     b.st.fail.set("note_create", { kind: "note_secret_detected", message: "SECRET english", why: "title" });
     await click(btn("Create"));
     await flush();
-    expect($(".note-banner.bad")!.textContent).toBe("The linked note wasn’t created: its Title looks like a key or token.Cancel");
+    expect($(".note-banner.bad")!.textContent).toBe("The linked note wasn’t created: its Title looks like a key or token.Dismiss");
+  });
+
+  test.each([
+    ["the editor’s Cancel", true, () => btn("Cancel")],
+    ["New note", false, () => btn("New note")],
+    ["Edit", false, () => btn("Edit")],
+    ["back to the list", false, () => btn(WORDS.back)],
+  ])("a refusal banner does not follow the owner: %s puts it away", async (_, editing, way) => {
+    const b = backend();
+    b.st.notes.find((n) => n.id === "d")!.body = "see [[sample-made-up-name]]";
+    await mount(b.api);
+    await open("Test commands");
+    b.st.fail.set("note_create", { kind: "note_secret_detected", message: "x", why: "title" });
+    if (editing) {
+      await click(btn("Edit"));
+      await type($<HTMLTextAreaElement>("textarea")!, "see [[sample-made-up-name");
+      await click($$("[role=option]").find((o) => o.textContent!.startsWith("New note"))!);
+    } else await click(btn("Create"));
+    await flush();
+    expect($(".note-banner.bad")).not.toBeNull();
+    await click(way());
+    await flush();
+    expect($(".note-banner.bad")).toBeNull();
   });
 
   test.each([
@@ -368,7 +392,7 @@ describe("writing", () => {
     b.st.fail.set("note_restore", { kind, message: "SECRET english", why });
     await click(btn("Undo"));
     await flush();
-    expect($(".note-banner.bad")!.textContent).toBe(`The note wasn’t restored: ${said}.Cancel`);
+    expect($(".note-banner.bad")!.textContent).toBe(`The note wasn’t restored: ${said}.Dismiss`);
     expect(btn("Undo")).not.toBeNull();
   });
 

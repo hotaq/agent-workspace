@@ -3624,19 +3624,31 @@ fn s33_chat_new_with_a_bot_is_refused_where_there_is_no_bot_store() {
 }
 
 #[test]
-fn s33_bot_list_has_default_first_and_shows_a_refused_store_as_an_error() {
+fn s33_bot_list_has_default_first_and_names_a_refused_store() {
     use crate::bots::{Bot, Bots};
     let fake = HubFake::new("ok", (0, 0), &[]);
     let t = TestApp::with_bots(&fake.program());
     let none = t.call("bot_list", json!({})).unwrap();
-    assert_eq!((none.as_array().unwrap().len(), none[0]["id"].as_str(), none[0]["color"].as_u64()), (1, Some("default"), Some(8)));
+    assert_eq!((none["bots"].as_array().unwrap().len(), none["bots"][0]["id"].as_str(), none["bots"][0]["color"].as_u64()), (1, Some("default"), Some(8)));
     assert!(!t.data.join("bots").exists(), "listing makes nothing");
     let made = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, mcp: vec!["notes".into()], ..Bot::default_bot() }).unwrap();
     let list = t.call("bot_list", json!({})).unwrap();
-    assert_eq!(list[1], json!({ "id": made.id, "name": "Scribe", "role": "Writer", "color": 3, "instructions": "", "mcp": ["notes"] }));
+    assert_eq!(list["bots"][1], json!({ "id": made.id, "name": "Scribe", "role": "Writer", "color": 3, "instructions": "", "mcp": ["notes"], "chats": 0, "unread": 0 }));
     std::fs::write(t.data.join("bots").join("bots.json"), "{\"version\":99}").unwrap();
-    let err = t.call("bot_list", json!({})).unwrap_err();
-    assert_eq!(err["kind"], "bot_unsafe");
+    let refused = t.call("bot_list", json!({})).unwrap();
+    assert_eq!((refused["unsafe"].as_str(), refused["bots"].as_array().unwrap().len()), (Some("bots.json"), 1));
+
+    // the screen's own commands take the names the screen sends; empty boxes are "not set"
+    std::fs::remove_file(t.data.join("bots").join("bots.json")).unwrap();
+    let new = t.call("bot_create", json!({ "name": "Coder", "role": "", "color": 2, "instructions": "", "engine": "", "model": "", "effort": "" })).unwrap();
+    assert_eq!((new["role"].as_str(), new["engine"].clone(), new["model"].clone()), (Some("General"), json!(null), json!(null)));
+    let id = new["id"].as_str().unwrap();
+    assert_eq!(t.call("bot_create", json!({ "name": "x", "color": 8 })).unwrap_err()["why"], "color");
+    assert_eq!(t.call("bot_pin", json!({ "bot": id, "pinned": true })).unwrap(), json!([id]));
+    assert_eq!(t.call("bot_list", json!({})).unwrap()["pins"], json!([id]));
+    assert_eq!(t.call("bot_chats", json!({ "bot": id, "archived": false })).unwrap()["total"], 0);
+    t.call("bot_seen", json!({ "chat": "chat-1" })).unwrap();
+    assert!(Bots::at(&t.data).seen().unwrap().contains_key("chat-1"));
 }
 
 /// S33 I2 and F1, Codex: a bot's new chats (the thread that stands in for the unsaved one included) are told its instructions

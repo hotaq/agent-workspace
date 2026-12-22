@@ -21,6 +21,16 @@ pub struct ModelList {
 pub struct ChatModel {
     pub pick: Option<Pick>,
     pub in_use: Option<InUse>,
+    /// S33: the chat's bot names a model and the chat does not use it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot: Option<BotModel>,
+}
+
+/// The model the bot names, and why another is in use: `engine`, `unavailable` or `chosen`
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct BotModel {
+    pub wanted: String,
+    pub why: &'static str,
 }
 
 pub(super) fn bad_model() -> ErrorPayload {

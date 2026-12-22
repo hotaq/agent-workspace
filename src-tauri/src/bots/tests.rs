@@ -642,3 +642,80 @@ fn s33_p3_a_chat_keeps_the_server_names_its_bot_had_when_it_was_made() {
     assert_eq!(b.chat_mcp("chat-2"), ["notes", "files"]);
     assert_eq!(mode(&t.0.join("bots/mcp.json")), 0o600);
 }
+
+// ---- PR 6a: what the sidebar writes
+
+#[test]
+fn s33_create_makes_an_empty_role_general_keeps_colour_8_for_default_and_names_the_field_it_refuses() {
+    let t = Tmp::new();
+    let bots = t.bots();
+    let made = bots.create(Bot { role: "  ".into(), ..bot("Scribe") }).unwrap();
+    assert_eq!((made.role.as_str(), made.color, hex_id(&made.id)), ("General", 3, true));
+    let key = format!("sk-proj-{}", "a1B2".repeat(12));
+    for (bad, field, error) in [
+        (Bot { color: 8, ..bot("x") }, "color", BotsError::BadValue),
+        (Bot { color: 0, ..bot("x") }, "color", BotsError::BadValue),
+        (bot(" "), "name", BotsError::Empty),
+        (bot(&"n".repeat(NAME_CHARS + 1)), "name", BotsError::TooLong),
+        (bot(&key[..NAME_CHARS]), "name", BotsError::SecretDetected),
+        (Bot { role: "r".repeat(ROLE_CHARS + 1), ..bot("x") }, "role", BotsError::TooLong),
+        (Bot { instructions: "i".repeat(INSTRUCTION_CHARS + 1), ..bot("x") }, "instructions", BotsError::TooLong),
+        (Bot { instructions: key.clone(), ..bot("x") }, "instructions", BotsError::SecretDetected),
+    ] {
+        assert_eq!(bots.create(bad).unwrap_err(), (error, Some(field)));
+    }
+    assert_eq!(bots.list().unwrap().len(), 1, "a refused bot is not written");
+    for n in 1..MAX_BOTS {
+        bots.create(bot(&format!("b{n}"))).unwrap();
+    }
+    assert_eq!(bots.create(bot("one too many")).unwrap_err(), (BotsError::TooMany, None));
+    // a refused assign.json: no bot is added while nobody's chats can be told apart
+    t.put("assign.json", "{}", 0o600);
+    assert!(matches!(bots.create(bot("x")).unwrap_err(), (BotsError::Unsafe(_), None)));
+}
+
+#[test]
+fn s33_pins_hold_three_with_default_drop_bots_that_are_gone_and_never_write_over_a_refused_layout() {
+    let t = Tmp::new();
+    let bots = t.bots();
+    let ids: Vec<String> = ["a", "b", "c"].iter().map(|n| bots.add(&bot(n)).unwrap().id).collect();
+    bots.pin(DEFAULT_ID, true).unwrap();
+    bots.pin(&ids[0], true).unwrap();
+    assert_eq!(bots.pin(&ids[0], true).unwrap(), [DEFAULT_ID, &ids[0]], "pinned twice is pinned once, in its place");
+    bots.pin(&ids[1], true).unwrap();
+    assert_eq!(bots.pin(&ids[2], true).unwrap_err(), BotsError::TooMany);
+    assert_eq!(bots.pin(B, true).unwrap_err(), BotsError::NotFound);
+    assert_eq!(bots.pin(&ids[0], false).unwrap(), [DEFAULT_ID, &ids[1]]);
+    assert_eq!(bots.layout().unwrap().pins, [DEFAULT_ID, &ids[1]], "what was written reads back");
+    // a pin of a bot that is gone does not take one of the three places
+    t.put("layout.json", &json!({ "version": 1, "pins": [B, A, DEFAULT_ID], "folders": [{ "id": A, "name": "Work", "bots": [DEFAULT_ID] }] }).to_string(), 0o600);
+    assert_eq!(bots.pin(&ids[2], true).unwrap(), [DEFAULT_ID, &ids[2]]);
+    assert_eq!(bots.layout().unwrap().folders[0].name, "Work", "sidebar folders are kept");
+    t.put("layout.json", "{}", 0o600);
+    assert!(matches!(bots.pin(&ids[0], true).unwrap_err(), BotsError::Unsafe(_)));
+    assert_eq!(std::fs::read_to_string(t.file("layout.json")).unwrap(), "{}");
+}
+
+#[test]
+fn s33_seen_keeps_the_last_time_and_a_refused_file_is_left_as_it_is() {
+    let t = Tmp::new();
+    let bots = t.bots();
+    bots.see("chat-1", 5).unwrap();
+    bots.see("chat-2", 6).unwrap();
+    bots.see("chat-1", 7).unwrap();
+    assert_eq!(bots.seen().unwrap(), BTreeMap::from([("chat-1".to_owned(), 7), ("chat-2".to_owned(), 6)]));
+    assert_eq!(mode(&t.file("seen.json")), 0o600);
+    assert_eq!(bots.see("has space", 1).unwrap_err(), BotsError::BadValue);
+    t.put("seen.json", "{}", 0o600);
+    assert!(matches!(bots.see("chat-3", 8).unwrap_err(), BotsError::Unsafe(_)));
+    assert_eq!(std::fs::read_to_string(t.file("seen.json")).unwrap(), "{}");
+}
+
+/// I9: what the screen gets names the file, never where it is
+#[test]
+fn s33_i9_a_refused_file_is_named_without_its_path() {
+    let t = Tmp::new();
+    t.put("bots.json", "{}", 0o600);
+    let e = payload(&t.bots().list().unwrap_err());
+    assert_eq!((e.kind, e.path.as_deref()), ("bot_unsafe", Some("bots.json")));
+}

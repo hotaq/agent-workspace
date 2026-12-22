@@ -53,9 +53,18 @@ pub(super) fn closed_emitter<R: Runtime>(app: &AppHandle<R>) -> impl Fn(ClosedPa
 
 /// A new chat. S33 B1: `bot` is the one place a caller names a bot. Rust checks it is `default` or in `bots.json` (an
 /// unknown id is refused, never turned into Default) before the chat is made, and writes `assign.json` before the id
-/// reaches the screen, so the chat cannot send before it is tied. `default`, or no `bot`, writes nothing (G1).
+/// reaches the screen, so the chat cannot send before it is tied. `default`, or no `bot`, writes nothing (G1). A chat
+/// made to `replace` one is its bot's (I14). `no_folder`: the owner chose no folder, so the bot's own is not used.
 #[tauri::command]
-pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>, engine: Option<String>, model: Option<String>, retry_sign_in: Option<bool>, replace: Option<String>, bot: Option<String>) -> Result<NewChat, ErrorPayload> {
+pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>, engine: Option<String>, model: Option<String>, retry_sign_in: Option<bool>, replace: Option<String>, bot: Option<String>, no_folder: Option<bool>) -> Result<NewChat, ErrorPayload> {
+    let bot = match replace.clone() {
+        Some(old) => {
+            let c = chats(&state);
+            let owner = work(move || Ok(c.bots().and_then(|b| b.assigned().remove(&old)))).await?;
+            replaced_bot(owner, bot)?
+        }
+        None => bot,
+    };
     let Some(bot) = bot.filter(|b| b != crate::bots::DEFAULT_ID) else {
         return chat_made(app, state, folder, last, engine, model, retry_sign_in, replace).await;
     };
@@ -78,7 +87,7 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
     let model = model.or_else(|| own_model.clone()).or_else(|| (claude && fresh).then(|| crate::engine::claude::protocol::MODELS[1].to_owned()));
     // F1: the owner's folder, else the bot's (same guard; refused or held elsewhere: none, and why), else none. A bot chat
     // never takes `last`, which is the newest folder of any chat
-    let own_folder = own.folder.clone().filter(|_| fresh && folder.is_none());
+    let own_folder = own.folder.clone().filter(|_| fresh && folder.is_none() && no_folder != Some(true));
     let from_bot = own_folder.is_some();
     let made = chat_made(app.clone(), state.clone(), folder.or(own_folder), None, engine.clone(), model.clone(), retry_sign_in, replace.clone()).await;
     let made = match made {
@@ -182,10 +191,7 @@ pub async fn chat_check_account(state: State<'_, Arc<Chats>>, chat: String) -> R
 pub async fn chat_folders(state: State<'_, Arc<Chats>>, archived: Option<bool>) -> Result<FolderList, ErrorPayload> {
     let chats = chats(&state);
     let since = chats.epoch();
-    work(move || {
-        if archived == Some(true) { chats.folder_list_filtered(since, FOLDER_LIST_BUDGET, true) }
-        else { chats.folder_list(since) }
-    }).await
+    work(move || chats.screen_folders(since, archived == Some(true))).await
 }
 
 /// "Choose folder…" (S10, owner: tauri-plugin-dialog from Rust only): the native folder dialog, then rule 3 on the
@@ -217,7 +223,7 @@ pub fn chat_approve(state: State<'_, Arc<Chats>>, chat: String, turn: u64, nonce
 pub async fn chat_list(state: State<'_, Arc<Chats>>, cursor: Option<String>, archived: Option<bool>) -> Result<ChatPage, ErrorPayload> {
     let chats = chats(&state);
     let since = chats.epoch();
-    work(move || if archived == Some(true) { chats.list_filtered(cursor.as_deref(), since, true) } else { chats.list(cursor.as_deref(), since) }).await
+    work(move || chats.screen_list(cursor.as_deref(), since, archived == Some(true))).await
 }
 
 pub(super) async fn manage(state: State<'_, Arc<Chats>>, chat: String, action: ChatCommand) -> Result<(), ErrorPayload> {
@@ -440,12 +446,16 @@ pub async fn chat_model(state: State<'_, Arc<Chats>>, chat: String) -> Result<Ch
     let chats = chats(&state);
     let entry = chats.entry(&chat).ok_or_else(|| not_open().in_chat(&chat))?;
     if entry.engine == EngineId::Claude {
-        return chats.claude_chat_model(&entry).map_err(|e| e.in_chat(&chat));
+        let mut model = chats.claude_chat_model(&entry).map_err(|e| e.in_chat(&chat))?;
+        model.bot = chats.bot_model(&chat, true, model.in_use.as_ref().map(|u| u.model.as_str()));
+        return Ok(model);
     }
     work(move || {
         let pick = chats.bot_level(&entry).or_else(|| chats.sendable_pick(&entry));
         let in_use = entry.live().and_then(|conv| conv.in_use(MODELS_TIMEOUT));
-        Ok(ChatModel { pick, in_use })
+        let used = pick.as_ref().map(|p| p.model.as_str()).or(in_use.as_ref().map(|u| u.model.as_str()));
+        let bot = chats.bot_model(&chat, false, used);
+        Ok(ChatModel { pick, in_use, bot })
     })
     .await
 }

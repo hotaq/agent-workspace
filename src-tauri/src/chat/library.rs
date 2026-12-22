@@ -105,13 +105,8 @@ impl Chats {
         Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()), folder_skipped: None })
     }
 
-    /// The app's saved folder chats, newest first: in the record, listed by Codex in their folder (so saved, with
-    /// that folder as `cwd`), and the folder passes rule 3 again
-    pub(super) fn folder_list(self: &Arc<Self>, since: u64) -> Result<FolderList, ErrorPayload> {
-        self.folder_list_within(since, FOLDER_LIST_BUDGET)
-    }
-
-    /// [`Chats::folder_list`] with paging allowed for `budget` in all
+    #[cfg(test)]
+    /// The app's saved folder chats that are not archived, newest first, with paging allowed for `budget` in all
     pub(super) fn folder_list_within(self: &Arc<Self>, since: u64, budget: Duration) -> Result<FolderList, ErrorPayload> {
         self.folder_list_filtered(since, budget, false)
     }
@@ -522,6 +517,7 @@ impl Chats {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn list(&self, cursor: Option<&str>, since: u64) -> Result<ChatPage, ErrorPayload> {
         self.list_filtered(cursor, since, false)
     }

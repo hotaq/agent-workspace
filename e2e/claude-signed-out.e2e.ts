@@ -46,6 +46,7 @@ for (const width of [1200, 420]) {
     await inside(pane.locator(".box"));
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await expect(pane.locator("header .status")).toHaveText("Claude · Not signed in");
+    expect((await pane.locator("header .status").boundingBox())!.width).toBeGreaterThan(1); // in sight: only Ready is hidden
     await shot("signed-out");
     await card.getByRole("button", { name: "Sign in with browser" }).click();
     await settle(page, "claude_download", true, "signed_out");

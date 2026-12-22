@@ -64,8 +64,8 @@ Badge size is `max(13px, avatar * 0.44)`. The glyph is 76% of the badge; the let
 
 ## 5. With the unread count
 
-- The unread count stays at the bottom right (as in D), the badge at the top right. They never
-  overlap, at any size.
+- The unread count stays at the bottom right (as in D), the badge at the top right. They do not
+  overlap at 28 px and up. The 24 px chat header shows no unread count.
 - "Needs you" shows in two places, as in D2 and the picked mock: the still blue door frame inside the
   mark, and the words in the row's preview text. The badge and the frame shape do not change.
 

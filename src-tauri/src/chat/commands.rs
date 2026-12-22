@@ -88,7 +88,8 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
     let (c, id) = (chats.clone(), made.chat.clone());
     if let Err(e) = work(move || c.bots().ok_or_else(crate::bots::unavailable)?.bind(&id, &bot).map_err(|e| crate::bots::payload(&e))).await {
         // never a chat left as Default: the new chat is let go, and its id is never returned. When its index row cannot be removed
-        // (I4), that is said: the chat stays in the list (it has no bot, so it is a plain chat), and the owner can delete it.
+        // (I4), that is said: the chat stays in the list and the owner can delete it. It has no bot then (a plain chat), except
+        // when `assign.json` was written and `mcp.json` was not: that one is the bot's chat with no server (I27).
         let id = made.chat;
         let gone = work(move || Ok(chats.discard_new(&id))).await.unwrap_or(false);
         return Err(if gone { e } else { crate::bots::payload_chat_left() });

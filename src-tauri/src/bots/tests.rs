@@ -526,6 +526,39 @@ fn a_write_that_fails_leaves_the_old_file_and_no_temp_file() {
     assert_eq!(b.list().unwrap().len(), 2);
 }
 
+/// S33 L2: a folder in the place of the next temp file of `mcp.json`, so that only that file cannot be written
+fn block_mcp(t: &Tmp) -> PathBuf {
+    let at = t.dir().join(format!("mcp.json.{}.tmp", std::process::id()));
+    std::fs::create_dir(&at).unwrap();
+    at
+}
+
+#[test]
+fn s33_l2_a_removed_name_leaves_the_bots_but_an_unwritable_mcp_json_is_an_error() {
+    let t = Tmp::new();
+    let b = t.bots();
+    let id = b.add(&Bot { mcp: vec!["notes".into()], ..bot("One") }).unwrap().id;
+    b.bind("chat-1", &id).unwrap();
+    let at = block_mcp(&t);
+    assert!(matches!(b.drop_mcp("notes"), Err(BotsError::Unsafe(_))), "the caller changes nothing of the list");
+    assert!(b.list().unwrap()[0].mcp.is_empty(), "bots.json was written first");
+    assert_eq!(b.chat_mcp("chat-1"), ["notes"], "the chat keeps its copy, of a server that was not removed");
+    std::fs::remove_dir(at).unwrap();
+    b.drop_mcp("notes").unwrap();
+    assert!(b.chat_mcp("chat-1").is_empty());
+}
+
+#[test]
+fn s33_l2_a_chat_bound_with_an_unwritable_mcp_json_is_the_bots_chat_with_no_server() {
+    let t = Tmp::new();
+    let b = t.bots();
+    let id = b.add(&Bot { mcp: vec!["notes".into()], ..bot("One") }).unwrap().id;
+    let _at = block_mcp(&t);
+    assert!(matches!(b.bind("chat-1", &id), Err(BotsError::Unsafe(_))));
+    assert_eq!(b.who("chat-1"), Who::Bot(id), "assign.json was written first");
+    assert!(b.chat_mcp("chat-1").is_empty(), "never more than the bot has: no server");
+}
+
 #[test]
 fn a_temp_file_a_crash_left_changes_nothing_and_does_not_block_the_next_write() {
     let t = Tmp::new();

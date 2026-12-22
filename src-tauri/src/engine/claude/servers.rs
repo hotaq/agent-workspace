@@ -15,6 +15,7 @@
 //! No secret is ever written to argv, a log, the screen or an IPC reply: a value is read from its file into the child's
 //! environment and nowhere else; `Debug` is not derived for anything that holds one.
 use super::mcp;
+use crate::bots::{Bots, Who, WhoCell};
 use crate::workspace::{Activity, plain};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -23,6 +24,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -233,6 +235,21 @@ pub(super) struct Plan {
     pub data: PathBuf,
     /// the chat's work folder: the model writes files there with no card, so no code of a server may be in it, or above it
     pub folder: PathBuf,
+    /// S33: the chat's bot, as the app read it from the chat's record before this message
+    pub who: Arc<WhoCell>,
+    pub chat: String,
+}
+
+impl Plan {
+    /// S33 P1 to P3: the names of the owner's list this chat may use. Default: all (`None`). A bot chat: what its bot had when
+    /// the chat was made. No bot right (an unknown or deleting bot, a refused store): none.
+    fn own(&self) -> Option<Vec<String>> {
+        match self.who.get() {
+            Who::Default => None,
+            Who::Bot(_) => Some(Bots::at(&self.data).chat_mcp(&self.chat)),
+            Who::NoBot => Some(Vec::new()),
+        }
+    }
 }
 
 fn euid() -> u32 {
@@ -691,9 +708,10 @@ impl Bridge {
     /// (the chat goes on without it); nothing of why is kept but the static reason, which is not shown with any value.
     pub(super) fn start(plan: &Plan, stop: &AtomicBool) -> Self {
         let (configs, _refused) = parse(&plan.list);
+        let own = plan.own(); // read now, at the first message: the chat's bot is known by then
         // a server the owner switched off is not prepared, its secrets are not read, and it is in no chat's server or tool set
         let started: Vec<Option<Server>> = std::thread::scope(|scope| {
-            let jobs: Vec<_> = configs.iter().filter(|config| !config.off).map(|config| scope.spawn(move || board::note(&config.name, prepare(config, plan).and_then(|p| Server::start(&p, stop)))))
+            let jobs: Vec<_> = configs.iter().filter(|config| !config.off && own.as_ref().is_none_or(|own| own.contains(&config.name))).map(|config| scope.spawn(move || board::note(&config.name, prepare(config, plan).and_then(|p| Server::start(&p, stop)))))
                 .collect();
             jobs.into_iter().map(|job| job.join().ok().flatten()).collect()
         });
@@ -930,7 +948,7 @@ mod tests {
             self.base.join(rel)
         }
         fn plan(&self, list: Value) -> Plan {
-            Plan { list, home: self.p("home"), data: self.p("data"), folder: self.p("work") }
+            Plan { list, home: self.p("home"), data: self.p("data"), folder: self.p("work"), who: Default::default(), chat: "chat-1".into() }
         }
         /// The one server `fake`: the fake perl server, its own folder readable, the secret named
         fn fake(&self) -> Plan {
@@ -1329,5 +1347,30 @@ mod tests {
         assert!(bridge.call("nobody", "echo", &json!({}), &AtomicBool::new(false)).1);
         // no list at all: a chat with no servers
         assert!(Bridge::start(&t.plan(Value::Null), &AtomicBool::new(false)).names().is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn s33_p1_a_bot_chat_starts_only_the_servers_its_bot_had_and_no_bot_starts_none() {
+        use crate::bots::Bot;
+        let t = Tree::new();
+        t.secret("fake", 0o600);
+        let bots = Bots::at(&t.p("data"));
+        let bot = |mcp: &str| bots.add(&Bot { name: "Maker".into(), mcp: vec![mcp.into()], ..Bot::default_bot() }).unwrap().id;
+        let (with, without) = (bot("fake"), bot("elsewhere"));
+        bots.bind("chat-with", &with).unwrap();
+        bots.bind("chat-without", &without).unwrap();
+        let started = |chat: &str, who: Who| {
+            let plan = Plan { chat: chat.into(), ..t.fake() };
+            plan.who.set(who);
+            Bridge::start(&plan, &AtomicBool::new(false)).names()
+        };
+        assert_eq!(started("chat-with", Who::Default), ["fake"], "Default is as before");
+        assert_eq!(started("chat-with", Who::Bot(with.clone())), ["fake"]);
+        assert!(started("chat-without", Who::Bot(without)).is_empty(), "a name that is not on the owner's list is skipped");
+        assert!(started("never-bound", Who::Bot(with.clone())).is_empty(), "a chat with no record has no server");
+        assert!(started("chat-with", Who::NoBot).is_empty(), "an unknown or deleting bot, or a refused store");
+        std::fs::write(t.p("data/bots/mcp.json"), "{").unwrap();
+        assert!(started("chat-with", Who::Bot(with)).is_empty(), "a refused file is no server");
     }
 }

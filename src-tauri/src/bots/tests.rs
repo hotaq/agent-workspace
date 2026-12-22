@@ -593,3 +593,19 @@ fn twenty_full_bots_read_fast() {
     println!("bots: 20 full bots, {size} bytes on disk, one strict read {each:?}");
     assert!(each < std::time::Duration::from_millis(100), "{each:?}");
 }
+
+#[test]
+fn s33_p3_a_chat_keeps_the_server_names_its_bot_had_when_it_was_made() {
+    let t = Tmp::new();
+    let b = Bots::at(&t.0);
+    let with = |mcp: &[&str]| Bot { mcp: mcp.iter().map(|n| (*n).into()).collect(), ..bot("Maker") };
+    let made = b.add(&with(&["notes"])).unwrap();
+    b.bind("chat-1", &made.id).unwrap();
+    let mut raw: Value = serde_json::from_slice(&std::fs::read(t.0.join("bots/bots.json")).unwrap()).unwrap();
+    raw["bots"][0]["mcp"] = json!(["notes", "files"]);
+    std::fs::write(t.0.join("bots/bots.json"), raw.to_string()).unwrap();
+    b.bind("chat-2", &made.id).unwrap();
+    assert_eq!(b.chat_mcp("chat-1"), ["notes"], "a later change is for new chats only");
+    assert_eq!(b.chat_mcp("chat-2"), ["notes", "files"]);
+    assert_eq!(mode(&t.0.join("bots/mcp.json")), 0o600);
+}

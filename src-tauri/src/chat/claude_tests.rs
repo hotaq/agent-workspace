@@ -1770,6 +1770,41 @@ fn s33_m3_a_new_bot_chat_is_told_its_bots_notes_after_the_tie_and_a_tagged_one_s
     t.chats.close();
 }
 
+/// S33 P1: from the chat's record to the servers its first turn tries: a bot chat tries its bot's only, Default every one
+#[cfg(target_os = "macos")]
+#[test]
+fn s33_p1_the_first_turn_of_a_bot_chat_tries_only_its_bots_servers() {
+    use crate::bots::{Bot, Bots};
+    use crate::engine::claude::admin::McpAdmin;
+    let t = FolderSetup::with_claude_memory("s33-mcp");
+    let settings = Arc::new(crate::settings::Settings::at(&t.data));
+    settings
+        .mcp_edit(|list| {
+            // a program that ends at once: a server that was tried shows as failed
+            for name in ["s33-own", "s33-other"] {
+                list.insert(name.into(), serde_json::json!({"command": "/usr/bin/true"}));
+            }
+            Ok(())
+        })
+        .unwrap();
+    let list = McpAdmin::new(settings, t.data.clone(), Arc::new(|_| true));
+    let status = || list.list().into_iter().map(|s| format!("{} {}", s.name, s.status)).collect::<Vec<_>>();
+    let bots = Bots::at(&t.data);
+    let bot = bots.add(&Bot { name: "Maker".into(), mcp: vec!["s33-own".into()], ..Bot::default_bot() }).unwrap().id;
+    let send = |chat: &str| {
+        let entry = t.chats.entry(chat).unwrap();
+        t.chats.serve(&entry.turn, &t.chats.bot_of(chat)); // as `chat_send` does
+        let _ = send_claude_sync(&t.chats, chat, "go");
+    };
+    let chat = t.new_chat().unwrap().chat;
+    bots.bind(&chat, &bot).unwrap();
+    send(&chat);
+    assert_eq!(status(), ["s33-other on", "s33-own failed"], "the other server was never tried");
+    send(&t.new_chat().unwrap().chat);
+    assert_eq!(status(), ["s33-other failed", "s33-own failed"], "Default is as before");
+    t.chats.close();
+}
+
 /// S33 I4: a chat let go whose index row cannot be removed (twice) is told to the caller, not ignored; once the folder works again
 /// the next call removes it
 #[test]

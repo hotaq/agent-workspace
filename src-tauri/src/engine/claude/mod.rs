@@ -552,7 +552,7 @@ impl ClaudeSession {
         let empty = !servers::any_on(&list);
         // no home to protect (Security L10): no server at all
         let home = crate::workspace::folder::account_home(crate::codex::user_id())?;
-        (!empty).then(|| servers::Plan { list, home, data: self.data.clone(), folder })
+        (!empty).then(|| servers::Plan { list, home, data: self.data.clone(), folder, who: self.turns.who_cell(), chat: self.id.clone() })
     }
 
     pub(crate) fn mark_saved(&self) {

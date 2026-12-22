@@ -1,3 +1,4 @@
+pub mod bots;
 pub mod chat;
 pub mod codex;
 pub mod engine;
@@ -77,6 +78,7 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             chat::chat_model,
             chat::chat_model_set,
             chat::chat_choose_folder,
+            bots::bot_list,
             memory::memory_list,
             memory::memory_add,
             memory::memory_edit,
@@ -127,7 +129,7 @@ pub fn app<R: Runtime>(builder: tauri::Builder<R>, codex: &str) -> tauri::Builde
         // S18 L3: the notes page; always managed, a vault that cannot open answers `notes_unavailable`. The chats read the
         // same vault and the same rules (L2): a chat is told of a note only as far as the page lets its bot see it.
         let notes = std::sync::Arc::new(notes::Notes::in_background(&data));
-        let mut chats = chat::Chats::with_workspace(&codex, folder, workspace).with_memory(memory::Memory::at(&data)).with_claude_home(memory::claude_home()).with_codex_home(memory::codex_home());
+        let mut chats = chat::Chats::with_workspace(&codex, folder, workspace).with_memory(memory::Memory::at(&data)).with_bots(bots::Bots::at(&data)).with_claude_home(memory::claude_home()).with_codex_home(memory::codex_home());
         // S28: model memory is behind one build switch (on since PR 4, which has its UI)
         if let Some(model) = memory::tools::model_store(&data) {
             chats = chats.with_model_memory(model);

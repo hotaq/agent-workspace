@@ -2817,7 +2817,7 @@ fn a_switched_chat_stops_before_reading_the_archived_list_when_the_active_list_f
     let home_archived = home.clone();
     let in_archived = FakeListEngine::new(move |archived, _, _| {
         if archived {
-            Ok((vec![crate::codex::ChatInfo { chat: home_archived.clone(), title: String::new(), created_at: 0, updated_at: 0, engine: EngineId::Codex, now: None }], None))
+            Ok((vec![crate::codex::ChatInfo { chat: home_archived.clone(), title: String::new(), created_at: 0, updated_at: 0, engine: EngineId::Codex, now: None, bot: None }], None))
         } else {
             Ok((Vec::new(), None))
         }
@@ -2828,7 +2828,7 @@ fn a_switched_chat_stops_before_reading_the_archived_list_when_the_active_list_f
     let home_active = home.clone();
     let in_active = FakeListEngine::new(move |archived, _, _| {
         if !archived {
-            Ok((vec![crate::codex::ChatInfo { chat: home_active.clone(), title: String::new(), created_at: 0, updated_at: 0, engine: EngineId::Codex, now: None }], None))
+            Ok((vec![crate::codex::ChatInfo { chat: home_active.clone(), title: String::new(), created_at: 0, updated_at: 0, engine: EngineId::Codex, now: None, bot: None }], None))
         } else {
             Ok((Vec::new(), None))
         }

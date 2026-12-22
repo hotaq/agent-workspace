@@ -18,6 +18,9 @@ pub struct ChatInfo {
     /// S18 L4: the engine the chat is in now, when it changed since it began (`engine` is the one it began in)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub now: Option<crate::engine::EngineId>,
+    /// S33: the bot the chat is tied to (`assign.json`); absent for a Default chat
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
 }
 
 /// One saved turn of a chat that was opened again
@@ -257,7 +260,7 @@ impl Hub {
                 let id = t["id"].as_str().filter(|id| valid_id(id))?;
                 let title = ["name", "preview"].into_iter().filter_map(|field| t[field].as_str())
                     .flat_map(str::lines).map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_owned();
-                Some(ChatInfo { chat: id.into(), title, created_at: t["createdAt"].as_i64().unwrap_or(0), updated_at: t["updatedAt"].as_i64().unwrap_or(0), engine: crate::engine::EngineId::Codex, now: None })
+                Some(ChatInfo { chat: id.into(), title, created_at: t["createdAt"].as_i64().unwrap_or(0), updated_at: t["updatedAt"].as_i64().unwrap_or(0), engine: crate::engine::EngineId::Codex, now: None, bot: None })
             })
             .collect::<Vec<ChatInfo>>();
         if folder == self.folder {

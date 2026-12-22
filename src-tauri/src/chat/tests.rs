@@ -68,6 +68,11 @@ impl TestApp {
         })
     }
 
+    /// S33: with the bot stores in `<data>/bots`
+    fn with_bots(program: &str) -> Self {
+        Self::build(|data| crate::app_with(mock_builder(), Chats::new(program, data.join("chats")).with_bots(crate::bots::Bots::at(data))))
+    }
+
     fn project(&self) -> PathBuf {
         std::fs::canonicalize(self.data.join("project")).unwrap()
     }
@@ -3491,4 +3496,76 @@ fn s32_a_folder_chat_that_nobody_wrote_in_is_told_the_new_notes_and_leaves_one_p
     assert_eq!(folder.running(), 1, "the released chat's process stopped: the stand-in has the only one");
     t.app.state::<Arc<Chats>>().close();
     folder.assert_none_running();
+}
+
+#[test]
+fn s33_chat_new_ties_the_chat_to_its_bot_and_only_to_a_bot_that_exists() {
+    use crate::bots::{Bot, Bots, Who};
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let t = TestApp::with_bots(&fake.program());
+    let bots = Bots::at(&t.data);
+    // an unknown id is refused before any chat is made, and makes no folder (B1)
+    let err = t.call("chat_new", json!({ "bot": "0123456789abcdef" })).unwrap_err();
+    assert_eq!(err["kind"], "bot_unknown");
+    assert!(!fake.methods().iter().any(|m| m == "thread/start"), "{:?}", fake.methods());
+    assert!(!t.data.join("bots").exists());
+    // no bot, or `default`: a chat as before, nothing written (G1)
+    let plain = t.new_chat();
+    let default = t.call("chat_new", json!({ "bot": "default" })).unwrap()["chat"].as_str().unwrap().to_owned();
+    assert!(!t.data.join("bots").exists());
+    assert_eq!((bots.who(&plain), bots.who(&default)), (Who::Default, Who::Default));
+    // a bot that exists: the entry is written before the id comes back
+    let made = bots.add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap();
+    let chat = t.call("chat_new", json!({ "bot": made.id })).unwrap()["chat"].as_str().unwrap().to_owned();
+    assert_eq!(bots.who(&chat), Who::Bot(made.id.clone()));
+    assert_eq!(t.call("chat_new", json!({ "bot": "Scribe" })).unwrap_err()["kind"], "bot_unknown", "a name is not an id");
+    // the chat list says which bot a chat is tied to, and says nothing for a Default chat
+    let seed = hub_seed_id(0);
+    assert!(t.call("chat_list", json!({})).unwrap()["chats"][0].get("bot").is_none());
+    bots.bind(&seed, &made.id).unwrap();
+    assert_eq!(t.call("chat_list", json!({})).unwrap()["chats"][0]["bot"], made.id.as_str());
+}
+
+#[test]
+fn s33_a_chat_whose_bot_cannot_be_tied_is_let_go_and_never_left_as_a_default_chat() {
+    use crate::bots::{Bot, Bots};
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let t = TestApp::with_bots(&fake.program());
+    let made = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap();
+    let chats = t.app.state::<Arc<Chats>>();
+    let (listed, open) = (t.call("chat_list", json!({})).unwrap(), chats.chats.lock().unwrap().len());
+    // the write of assign.json fails after the chat was made
+    chats.bots().unwrap().fail_write.store(true, std::sync::atomic::Ordering::Relaxed);
+    let err = t.call("chat_new", json!({ "bot": made.id })).unwrap_err();
+    assert_eq!(err["kind"], "bot_unsafe");
+    assert_eq!(t.call("chat_list", json!({})).unwrap(), listed, "no new chat is listed");
+    assert_eq!(chats.chats.lock().unwrap().len(), open, "no new chat is open");
+    assert!(!t.data.join("bots/assign.json").exists());
+    // the next one works
+    let chat = t.call("chat_new", json!({ "bot": made.id })).unwrap()["chat"].as_str().unwrap().to_owned();
+    assert_eq!(Bots::at(&t.data).who(&chat), crate::bots::Who::Bot(made.id));
+}
+
+#[test]
+fn s33_chat_new_with_a_bot_is_refused_where_there_is_no_bot_store() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    assert_eq!(t.call("chat_new", json!({ "bot": "0123456789abcdef" })).unwrap_err()["kind"], "bots_unavailable");
+    t.new_chat();
+}
+
+#[test]
+fn s33_bot_list_has_default_first_and_shows_a_refused_store_as_an_error() {
+    use crate::bots::{Bot, Bots};
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::with_bots(&fake.program());
+    let none = t.call("bot_list", json!({})).unwrap();
+    assert_eq!((none.as_array().unwrap().len(), none[0]["id"].as_str(), none[0]["color"].as_u64()), (1, Some("default"), Some(8)));
+    assert!(!t.data.join("bots").exists(), "listing makes nothing");
+    let made = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, mcp: vec!["notes".into()], ..Bot::default_bot() }).unwrap();
+    let list = t.call("bot_list", json!({})).unwrap();
+    assert_eq!(list[1], json!({ "id": made.id, "name": "Scribe", "role": "Writer", "color": 3, "instructions": "", "mcp": ["notes"] }));
+    std::fs::write(t.data.join("bots").join("bots.json"), "{\"version\":99}").unwrap();
+    let err = t.call("bot_list", json!({})).unwrap_err();
+    assert_eq!(err["kind"], "bot_unsafe");
 }

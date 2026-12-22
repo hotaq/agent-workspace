@@ -160,6 +160,9 @@ pub struct Chats {
     models_applied: Mutex<u64>,
     /// S14: the pick of an archived chat, kept (in memory) until it is opened again; a delete drops it
     parked_picks: Mutex<HashMap<String, Pick>>,
+    /// The thread of an archived chat whose screen id is not it (a new thread stood in): archive drops the chat's entry,
+    /// and the screen keeps that id (in memory, until a delete: after a restart the lists give the thread's own id)
+    stood: Mutex<HashMap<String, String>>,
     /// S18 L2: where chats find the vault and its rules; `None` gives no chat any note
     notes_from: Option<Arc<dyn NoteSource>>,
     /// S18 L2: the notes each chat has been sent
@@ -343,6 +346,7 @@ impl Chats {
             models_ticket: AtomicU64::new(0),
             models_applied: Mutex::new(0),
             parked_picks: Mutex::default(),
+            stood: Mutex::default(),
             notes_from: None,
             memo: Default::default(),
             gone: Mutex::default(),
@@ -635,6 +639,11 @@ impl Chats {
             return chat.to_owned();
         }
         map.iter().find(|(_, e)| *e.thread.lock().unwrap() == chat).map_or_else(|| chat.to_owned(), |(k, _)| k.clone())
+    }
+
+    /// The thread of chat `key` when this process knows it: its entry's, else the one it was archived with (`stood`)
+    fn thread_of(&self, key: &str) -> Option<String> {
+        self.entry(key).map(|e| e.thread.lock().unwrap().clone()).or_else(|| self.stood.lock().unwrap().get(key).cloned())
     }
 
     /// The running hub, or a new one (the folder is checked first; nothing starts if it is not safe). `since` is

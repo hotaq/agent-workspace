@@ -2371,6 +2371,92 @@ fn an_archived_chat_that_a_new_thread_stands_in_for_keeps_its_pick_under_codexs_
     assert!(b.chats.parked_picks.lock().unwrap().is_empty());
 }
 
+/// Archive drops the chat's entry, but the screen keeps the id a new thread stood in for: Unarchive, open and Delete from
+/// Archived still reach that thread in the same session, and each list shows the chat once, under that id
+#[test]
+fn an_archived_folder_chat_with_a_stand_in_thread_is_reached_by_the_screens_id() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("resume_missing"));
+    let t = TestApp::build(|data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)))
+    });
+    let project = t.project();
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    // a new chat, let go before its first message: the send makes a new thread stand in for it
+    let stand_in = || {
+        let chat = t.call("chat_new", json!({ "folder": project })).unwrap()["chat"].as_str().unwrap().to_owned();
+        chats.release(&chat);
+        t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+        let thread = chats.entry(&chat).unwrap().thread.lock().unwrap().clone();
+        assert_ne!(thread, chat);
+        chats.release(&chat);
+        (chat, thread)
+    };
+    let (back, gone) = (stand_in(), stand_in());
+    folder.set_mode("ok"); // the new threads are saved: they resume
+    // the list fake reads its saved threads when it starts, which is at the first command below
+    hub.set_store(&Value::Object([&back.1, &gone.1].into_iter().map(|id| (id.clone(), json!({ "id": id, "cwd": project,
+        "createdAt": 1_700_000_000, "updatedAt": 1_700_000_000, "preview": "say:ok", "missing": false, "turns": [] }))).collect()));
+    let rows = |archived: bool| {
+        let mut ids: Vec<String> = chats.screen_folders(chats.epoch(), archived).unwrap().chats.into_iter().map(|c| c.info.chat).collect();
+        ids.sort();
+        ids
+    };
+    let sorted = |mut ids: Vec<String>| {
+        ids.sort();
+        ids
+    };
+    for chat in [&back.0, &gone.0] {
+        t.call("chat_archive", json!({ "chat": chat })).unwrap();
+    }
+    assert_eq!((rows(false), rows(true)), (vec![], sorted(vec![back.0.clone(), gone.0.clone()])));
+
+    t.call("chat_unarchive", json!({ "chat": back.0 })).unwrap();
+    assert_eq!((rows(false), rows(true)), (vec![back.0.clone()], vec![gone.0.clone()]));
+    assert_eq!(t.call("chat_open", json!({ "chat": back.0 })).unwrap()["chat"], back.0);
+    assert_eq!(*chats.entry(&back.0).unwrap().thread.lock().unwrap(), back.1);
+
+    t.call("chat_delete", json!({ "chat": gone.0, "archived": true })).unwrap();
+    assert_eq!((rows(false), rows(true)), (vec![back.0.clone()], vec![]));
+}
+
+/// The same for a text chat, whose stand-in comes from a first message Codex never answered
+#[test]
+fn an_archived_text_chat_with_a_stand_in_thread_is_reached_by_the_screens_id() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let b = Bare::new(&fake);
+    let since = b.chats.epoch();
+    let stand_in = || {
+        let chat = b.chats.new_chat(since).unwrap().chat;
+        assert!(send_on(&b.chats, &chat, since, 1, "mute please", Duration::from_millis(600)).join().unwrap().is_err());
+        send_on(&b.chats, &chat, since, 2, "again", SHORT).join().unwrap().unwrap();
+        let thread = b.chats.entry(&chat).unwrap().thread.lock().unwrap().clone();
+        assert_ne!(thread, chat);
+        (chat, thread)
+    };
+    let rows = |archived: bool| {
+        let mut ids: Vec<String> = b.chats.screen_list(None, since, archived).unwrap().chats.into_iter().map(|c| c.chat).collect();
+        ids.sort();
+        ids
+    };
+    let (back, gone) = (stand_in(), stand_in());
+    for chat in [&back.0, &gone.0] {
+        b.chats.manage(chat, since, ChatCommand::Archive).unwrap();
+    }
+    let mut both = vec![back.0.clone(), gone.0.clone()];
+    both.sort();
+    assert_eq!((rows(false), rows(true)), (vec![], both));
+
+    b.chats.manage(&back.0, since, ChatCommand::Unarchive).unwrap();
+    assert_eq!((rows(false), rows(true)), (vec![back.0.clone()], vec![gone.0.clone()]));
+    assert_eq!(b.chats.open(&back.0, since).unwrap().chat, back.0);
+    assert_eq!(*b.chats.entry(&back.0).unwrap().thread.lock().unwrap(), back.1);
+
+    b.chats.manage(&gone.0, since, ChatCommand::Delete { archived: true }).unwrap();
+    assert_eq!((rows(false), rows(true)), (vec![back.0.clone()], vec![]));
+}
+
 #[test]
 fn the_parked_picks_stop_at_the_cap_and_a_taken_back_one_makes_room() {
     let b = Bare::new(&HubFake::new("ok", (0, 0), &[]));
@@ -3886,12 +3972,12 @@ fn s33_a_folder_chat_with_a_stand_in_thread_is_one_row_of_its_bot() {
     t.call("chat_delete", json!({ "chat": gone.0 })).unwrap();
     assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (of_desk(&[&kept.0]), vec![], 1));
 
-    // archive forgets the chat's entry, so from here the list has Codex's own id, as after a restart
+    // archive forgets the chat's entry, not the id the screen knows; after a restart the list has Codex's own id
     chats.release(&kept.0);
     t.call("chat_archive", json!({ "chat": kept.0 })).unwrap();
-    assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (vec![], of_desk(&[&kept.1]), 0));
-    t.call("chat_unarchive", json!({ "chat": kept.1 })).unwrap();
-    assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (of_desk(&[&kept.1]), vec![], 1));
+    assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (vec![], of_desk(&[&kept.0]), 0));
+    t.call("chat_unarchive", json!({ "chat": kept.0 })).unwrap();
+    assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (of_desk(&[&kept.0]), vec![], 1));
 
     chats.close();
     let ws = Workspace::for_tests(&folder.program(), &t.data);

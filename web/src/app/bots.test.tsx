@@ -36,13 +36,15 @@ const input = async (el: HTMLInputElement, value: string) => {
 };
 
 describe("bot rows (S33)", () => {
-  test("Default alone before the list and with no bot: no tabs, no pins, no row menu, and no bot_seen for a chat", async () => {
+  test("Default alone before the list and with no bot: no tabs, no pins, a row menu with Bot settings only, and no bot_seen for a chat", async () => {
     const w = await start(null);
     expect(names(w.rows())).toEqual(["Default"]);
     expect(w.$(".bot-first")).toBeNull(); // the owner may well have bots
     await w.hub.resolve("bot_list", undefined, listing([]));
     expect(w.$('[role="tablist"]')).toBeNull();
-    expect(w.$(".bot-more")).toBeNull();
+    await click(w.$(".bot-more"));
+    expect([...w.host.querySelectorAll('.bot-menu [role^="menuitem"]')].map((e) => e.textContent)).toEqual([B.settings]);
+    await key(w.$(".bot-menu [role^='menuitem']")!, { key: "Escape" });
     expect(w.$(".bot-first")!.textContent).toContain(B.first.title);
     await click(w.rowOf("Old chat"));
     await w.hub.resolve("chat_open", "a");
@@ -522,7 +524,9 @@ describe("sidebar folders (S33 PR 7)", () => {
     expect(w.$('nav .bot-fail[role="alert"]')!.textContent).toBe(B.folderFail.move("Old"));
     await w.hub.resolve("bot_list", undefined, list({ folders: [], pins: [], broken: ["layout.json"] }));
     expect(w.$(".bot-unsafe")!.textContent).toContain(B.broken["layout.json"]);
-    expect([w.$("nav .bot-new"), w.$("nav [data-folder]"), w.$("nav .bot-more")]).toEqual([null, null, null]);
+    expect([w.$("nav .bot-new"), w.$("nav [data-folder]")]).toEqual([null, null]);
+    await contextMenu(w.botRow("old"));
+    expect([...w.host.querySelectorAll('.bot-menu [role^="menuitem"]')].map((e) => e.textContent)).toEqual([B.settings]);
   });
 
   test("drag: a mouse drag onto a folder moves the bot and its click opens nothing; Esc and a small slip move nothing", async () => {

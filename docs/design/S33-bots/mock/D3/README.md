@@ -41,7 +41,9 @@ Shots (1200 and 420 wide): `~/OpenBot/Shared/thoth-qa/bots-avatar2/mock-<d>-<vie
 - Change the role and the mark follows. Set it back to General and the mark is plain again.
 - The unread count stays at the bottom right, so it never sits on the role badge.
 
-## Pick: C, with A as the fallback if the team wants fewer moving parts
+## Pick: C (owner's choice, 2026-12-22)
+
+The build spec is `../../avatars.md`. My reasons for proposing C:
 
 - **A** is the owner's idea as said and keeps the app silhouette. At 28 px the glyph is small, but
   it still reads (see the no-colour strip).
@@ -57,8 +59,8 @@ With reduced motion, everything is still (the sheet shows the still state).
 ## Checks (mock)
 
 - 20 shots, no horizontal overflow at 1200 or 420.
-- New controls are 32 px or larger; Role options are 44 px tall. The only control under 32 px is
-  the existing "Review PR 41 · 4 chats" header button from D.
+- Every button is 32 px or larger; Role options are 44 px tall. The "Review PR 41 · 4 chats"
+  header button from D is now 32 px tall too (it was 28).
 - Role is not shown by colour alone: the glyph or the shape carries it.
 
 ## Where the ideas come from

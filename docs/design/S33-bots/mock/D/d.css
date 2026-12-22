@@ -50,8 +50,7 @@
 .pane header .d-who { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
 .pane header .d-who .d-av { --s: 24px; }
 .pane header .d-who b { font: 600 var(--text-ui) / 1 var(--font-ui); color: var(--ink); white-space: nowrap; }
-.d-chats { height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0 var(--s2) 0 var(--s3); border-radius: var(--r-action); background: var(--sel); color: var(--ink); font: var(--text-small) / 1 var(--font-ui); position: relative; flex: none; }
-.d-chats::after { content: ""; position: absolute; inset: -2px 0; }
+.d-chats { height: var(--control); display: inline-flex; align-items: center; gap: 6px; padding: 0 var(--s2) 0 var(--s3); border-radius: var(--r-action); background: var(--sel); color: var(--ink); font: var(--text-small) / 1 var(--font-ui); position: relative; flex: none; }
 .d-chats:hover, .d-chats[aria-expanded="true"] { background: var(--soft); }
 .d-chats .chev { width: 12px; height: 12px; color: var(--ink-2); }
 .d-chats .nm { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -1339,6 +1339,66 @@ fn a_stop_for_a_turn_not_begun_closes_no_card() {
     send.join().unwrap().unwrap();
 }
 
+/// Security I49: a page load lets an idle chat go, and with it what its "Allow for this chat" allowed; a card still
+/// open there is declined
+#[test]
+fn a_page_load_ends_an_idle_chats_allows_and_declines_its_open_card() {
+    let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+    let chats = t.app.state::<Arc<Chats>>();
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let ask = format!("ask files {}", t.project().join("out.txt").display());
+    let send = t.send_in_background(&chat, &ask);
+    for n in 1..=2 {
+        approve(&t, &chat, &nth_card(&t, n), "chat").unwrap();
+    }
+    send.join().unwrap().unwrap();
+
+    // an idle chat has no card of its own (a turn's end declines them), so one is put there
+    let approvals = chats.entry(&chat).unwrap().approvals().unwrap().clone();
+    let (reply, answered) = crate::codex::Replier::kept();
+    let request = json!({ "id": 900, "method": "mcpServer/elicitation/request", "params": { "threadId": "t", "turnId": "u1", "serverName": "other", "mode": "form",
+        "message": "Allow?", "requestedSchema": {}, "_meta": { "codex_approval_kind": "mcp_tool_call", "tool_name": "other", "tool_params": {} } } });
+    let (request, responder) = crate::codex::server_request(&request, reply);
+    let cx = crate::workspace::approvals::Context { guard: chats.workspace.as_ref().unwrap().guard(), label: 99, items: &Default::default() };
+    approvals.request(&request, responder, cx, |_| {});
+    assert_eq!(approvals.waiting(), 1);
+
+    chats.page_loaded();
+    assert_eq!(approvals.waiting(), 0);
+    assert_eq!(answered.lock().unwrap()[0].1, json!({ "action": "decline" }));
+
+    t.call("chat_open", json!({ "chat": chat })).unwrap();
+    let send = t.send_in_background(&chat, &ask);
+    assert_eq!(nth_card(&t, 3)["kind"], "files", "asked again: the allow ended with the old page");
+    t.call("chat_stop", json!({ "chat": chat })).unwrap();
+    send.join().unwrap().unwrap();
+}
+
+/// Security I49: a page load approves nothing: the card of an answering chat keeps waiting, until the new page's Stop
+/// (without a turn) declines it and the chat opens
+#[test]
+fn a_page_load_approves_nothing_and_an_answering_chats_card_keeps_waiting() {
+    let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+    let chats = t.app.state::<Arc<Chats>>();
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let send = t.send_in_background(&chat, &format!("ask files {}", t.project().join("out.txt").display()));
+    nth_card(&t, 1);
+
+    chats.page_loaded();
+    assert_eq!(t.call("chat_open", json!({ "chat": chat })).unwrap_err()["kind"], "still_answering");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(chats.entry(&chat).unwrap().approvals().unwrap().waiting(), 1, "it still waits");
+    assert!(events_named(&t, APPROVAL_CLOSED).is_empty());
+    assert_eq!(events_named(&t, APPROVAL).len(), 1, "Codex got no answer, so it asked nothing more");
+
+    t.call("chat_stop", json!({ "chat": chat })).unwrap();
+    let answer = send.join().unwrap().unwrap();
+    let got: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
+    let (none, declined) = (json!({ "permissions": {}, "scope": "turn" }), json!({ "action": "decline" }));
+    assert_eq!(got, json!([none, none, declined, declined, no_card(), { "decision": "decline" }]));
+    assert_eq!(t.call("chat_open", json!({ "chat": chat })).unwrap()["loaded"], false);
+}
+
 /// Security #75: requests an ended turn left behind are declined before the next turn begins, and a request with
 /// no turn id is never this turn's, also an MCP prompt while the turn runs (Lead's ruling, PR 3 probe): no card
 #[test]

@@ -3167,3 +3167,71 @@ describe("S19 the / command menu (owner decision 2026-12-13, direction A)", () =
 test("still_answering on open: says why and offers Try again", () => {
   expect(errorCopy("still_answering", true)).toEqual({ title: T.error.openTitle, body: T.error.stillAnswering, action: "start", label: T.error.retry });
 });
+
+// Security L1 (#322): after the page loaded again, the running turn's Stop is in this box
+describe("still_answering: Stop", () => {
+  const stopButton = () => [...host.querySelectorAll<HTMLButtonElement>(".err button")].find((b) => b.textContent === T.error.stop) ?? null;
+  const saved = { chat: "c", loaded: false, lastTurn: 1, turns: [{ status: "interrupted", items: [{ kind: "user", text: "Seed" }, { kind: "answer", text: "Half an answer" }] }] };
+  async function refused() {
+    tauri = fakeTauri();
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    mounted = true;
+    await act(async () => root.render(<App api={tauri.api} opening="A saved chat" />));
+    await tauri.reject("chat_start", "still_answering");
+  }
+
+  test("click: stops without naming a turn, then opens the chat with its messages, also when the turn ends a moment later", async () => {
+    await refused();
+    expect(stopButton()!.className).toBe("act quiet label");
+    vi.useFakeTimers();
+    try {
+      await click(stopButton());
+      expect(tauri.calls.filter(([c]) => c === "chat_stop")).toEqual([["chat_stop", undefined]]);
+      expect(tauri.count("chat_start")).toBe(1); // not before the stop worked
+      await tauri.resolve("chat_stop");
+      await tauri.reject("chat_start", "still_answering"); // the stopped turn has not ended yet
+      expect(alerts()).toEqual([]);
+      await act(async () => vi.advanceTimersByTime(250));
+      await tauri.resolve("chat_start", saved);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(answers()).toEqual(["Codex: Half an answer"]);
+    expect(alerts()).toEqual([]);
+  });
+
+  test("a turn that never ends: the box comes back with both buttons", async () => {
+    await refused();
+    vi.useFakeTimers();
+    try {
+      await click(stopButton());
+      await tauri.resolve("chat_stop");
+      await act(async () => vi.advanceTimersByTime(10_000));
+      await tauri.reject("chat_start", "still_answering");
+    } finally {
+      vi.useRealTimers();
+    }
+    expect($(".err p")!.textContent).toBe(T.error.stillAnswering);
+    expect(stopButton()).not.toBeNull();
+  });
+
+  test("stop fails: an error box with Try again, never an empty chat, and the chat is not opened", async () => {
+    await refused();
+    await click(stopButton());
+    await tauri.reject("chat_stop", "not_open");
+    expect($(".err h2")!.textContent).toBe(T.error.openTitle);
+    expect($(".err p")!.textContent).toBe(T.error.openAgain);
+    expect($(".err button")!.textContent).toBe(T.error.retry);
+    expect(tauri.count("chat_start")).toBe(1);
+    expect($("main")!.textContent).not.toContain(T.emptyTitle);
+  });
+
+  test("no Stop on other open errors", async () => {
+    await refused();
+    await click($(".err button"));
+    await tauri.reject("chat_start", "timeout");
+    expect(stopButton()).toBeNull();
+  });
+});

@@ -32,7 +32,8 @@ export default defineConfig({
   reporter: process.env.CI ? [["list"], ["github"]] : "list",
   use: { baseURL: url, trace: "off", video: "retain-on-failure" },
   projects: [
-    { name: "webkit", grepInvert: /@motion/, use: { ...devices["Desktop Safari"] } },
+    // TEMPORARY (never merged): only the long-list drag test, 30 times
+    { name: "webkit", grep: /a long list scrolls by itself/, repeatEach: 30, grepInvert: /@motion/, use: { ...devices["Desktop Safari"] } },
     { name: "webkit-motion", grep: /@motion/, workers: 1, use: { ...devices["Desktop Safari"], video: { mode: "on", size: { width: 800, height: 460 } } } },
   ],
   webServer: {

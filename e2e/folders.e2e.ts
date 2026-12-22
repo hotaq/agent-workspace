@@ -190,35 +190,3 @@ test("248 px: a search row cuts the bot's name before the chat's title", async (
   expect(title).toBeGreaterThan(owner);
   expect(owner).toBeLessThanOrEqual(112);
 });
-
-// TEMPORARY probe (never merged): the long-list drag as the test does it, 30 times, with frame times.
-for (let n = 0; n < 30; n++) {
-  test(`PROBE ${n}: the long-list drag, timed`, async ({ page }) => {
-    const many = Array.from({ length: 20 }, (_, i) => bot(`b${i}`, `Bot ${i}`, "General", i % 8, chat(`b${i}`, `c${i}`, "Notes", 100 + i)));
-    await open(page, 1200, undefined, { bots: [BOTS[0], ...many], folders: [{ id: WORK, name: "Work", bots: [] }] });
-    const list = nav(page);
-    const top = () => list.evaluate((el) => el.scrollTop);
-    await list.evaluate((el) => el.scrollTo(0, el.scrollHeight));
-    const box = (await list.boundingBox())!;
-    const from = (await list.locator('[data-bot="b19"]').boundingBox())!;
-    await page.mouse.move(from.x + 40, from.y + 20);
-    await page.mouse.down();
-    await page.mouse.move(box.x + 60, box.y + 60, { steps: 8 });
-    await list.evaluate((el) => {
-      const w = window as unknown as { __f: [number, number][] };
-      w.__f = [];
-      const tick = (t: number) => { w.__f.push([t, el.scrollTop]); requestAnimationFrame(tick); };
-      requestAnimationFrame(tick);
-    });
-    let ok = true;
-    try { await expect.poll(top).toBe(0); } catch { ok = false; }
-    const at = [await top()];
-    await page.waitForTimeout(500);
-    at.push(await top());
-    const f = await page.evaluate(() => (window as unknown as { __f: [number, number][] }).__f);
-    const gaps = f.slice(1).map((x, i) => x[0] - f[i]![0]).sort((a, b) => a - b);
-    const ghost = await list.locator(".bot-ghost").count();
-    console.log(`PROBE ${n}: ${ok ? "ok" : "TIMEOUT"} at-timeout=${at[0]} 500ms-later=${at[1]} ghost=${ghost} from=${f[0]?.[1]} frames=${f.length} gap ms median=${Math.round(gaps[gaps.length >> 1]!)} max=${Math.round(gaps[gaps.length - 1]!)}`);
-    expect(ok).toBe(true);
-  });
-}

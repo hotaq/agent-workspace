@@ -864,6 +864,10 @@ impl Vault {
 
     /// Replaces a note's title, tags and text; `base_rev` must be the `rev` it was read at
     pub fn update(&self, id: &str, base_rev: &str, title: &str, tags: &[String], body: &str) -> Result<Summary, VaultError> {
+        self.look_again(|| self.update_listed(id, base_rev, title, tags, body))
+    }
+
+    fn update_listed(&self, id: &str, base_rev: &str, title: &str, tags: &[String], body: &str) -> Result<Summary, VaultError> {
         let (mut index, _lock) = self.hold()?;
         let old = index.notes.get(id).ok_or_else(|| Self::missing(&index, id))?;
         if self.read(old)?.1 != base_rev {
@@ -885,6 +889,10 @@ impl Vault {
     /// Removes a note: its file is unlinked, and its bytes are kept in memory for [`Vault::restore`] (the last delete
     /// only: the screen offers no older one). Allowed on a cut index: it makes room.
     pub fn delete(&self, id: &str) -> Result<Summary, VaultError> {
+        self.look_again(|| self.delete_listed(id))
+    }
+
+    fn delete_listed(&self, id: &str) -> Result<Summary, VaultError> {
         let (mut index, _lock) = self.hold()?;
         let e = index.notes.get(id).ok_or_else(|| Self::missing(&index, id))?;
         let bytes = self.read_bytes(&e.dirs, id)?;
@@ -934,6 +942,19 @@ impl Vault {
         index.notes.insert(g.next.clone(), Arc::new(e));
         *gone = None;
         Ok(summary)
+    }
+
+    /// The list may be behind the files (a note moved since it was read), so before a note is said to be deleted the
+    /// folder is read again and `ask` asked once more. `ask` takes the locks itself and has changed nothing when it
+    /// answers [`VaultError::NotFound`].
+    fn look_again<T>(&self, ask: impl Fn() -> Result<T, VaultError>) -> Result<T, VaultError> {
+        match ask() {
+            Err(VaultError::NotFound) => {
+                self.refresh();
+                ask()
+            }
+            answer => answer,
+        }
     }
 
     /// Why an id is not in the index: its file may have been left out, so it is only said to be deleted if no file for
@@ -1079,8 +1100,10 @@ impl Vault {
     }
 
     pub fn owner_get(&self, id: &str) -> Result<Note, VaultError> {
-        let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
-        self.note(index.notes.get(id).ok_or_else(|| Self::missing(&index, id))?)
+        self.look_again(|| {
+            let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+            self.note(index.notes.get(id).ok_or_else(|| Self::missing(&index, id))?)
+        })
     }
 
     /// The notes `bot` may see. A bot that may see none gets an empty list.

@@ -394,14 +394,14 @@ fn an_ordinary_long_folder_name_is_accepted_and_a_key_as_a_folder_name_is_refuse
     let d = Data::new();
     let v = d.vault();
     // 32 or more characters with a capital, a small letter and a digit, no space or dot: a name, not a random token
-    let names = ["ClientWorkWebsiteRedesignPhase2026", "Work/Quarterly_Report_Archive_For_Year_2026", "sk-learn-pipeline-experiments", "npm_packages_for_the_design_system"];
+    let names = ["ClientWorkWebsiteRedesignPhase2026", "Work/Quarterly_Report_Archive_For_Year_2026", "sk-learn-pipeline-experiments", "npm_packages_for_the_design_system", "งานลูกค้าปี2026WebsiteRedesignV2", "🚀LaunchPlanForTheNewWebsite2026"];
     for (i, name) in names.into_iter().enumerate() {
         assert_eq!(v.create(name, &format!("T{i}"), &[], "").map(|s| s.folder), Ok(name.to_owned()));
     }
     v.reindex().unwrap();
     assert!(v.secret_ids().is_empty(), "a note in such a folder stays visible to bots");
 
-    let keys = ["sk-proj-Abc123Def456Ghi789Jkl012Mno345".to_owned(), format!("ghp_{}", "Ab12".repeat(9)), format!("AKIA{}", "IOSFODNN7EXAMPLE"), "password=hunter2abcd".to_owned()];
+    let keys = ["sk-proj-Abc123Def456Ghi789Jkl012Mno345".to_owned(), format!("ghp_{}", "Ab12".repeat(9)), format!("AKIA{}", "IOSFODNN7EXAMPLE"), "password=hunter2abcd".to_owned(), format!("#ghp_{}", "Ab12".repeat(9)), format!("🔑ghp_{}", "Ab12".repeat(9)), format!("งานghp_{}", "Ab12".repeat(9))];
     for key in &keys {
         for folder in [key.clone(), format!("Work/{key}")] {
             assert_eq!(v.create(&folder, "Refused", &[], "").unwrap_err(), VaultError::SecretDetected, "{folder}");

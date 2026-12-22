@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, vi } from "vitest";
 import { App, MAX_PANES } from "../../app/Chats.tsx";
 import { type Api, type ChatRow, type HistoryTurn, PIECE } from "../../features/chat/chat.ts";
 import { type Step } from "./chat-schedule.ts";
+import { searchKey } from "../../features/chats/search.ts";
 import { T } from "../../copy/strings.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -19,7 +20,8 @@ export const RUNS = Number(process.env.S8_RUNS ?? 250);
 export type Call = { cmd: string; args: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: unknown) => void; turn?: number };
 
 /** Rust for many chats: every command waits until the test settles it; `chat_send` numbers turns per chat. */
-export function fakeHub() {
+/** `bots`: the test answers `bot_*` itself; without it they wait for ever (Default alone, as before the first bot) */
+export function fakeHub(bots = false) {
   const calls: [string, Record<string, unknown> | undefined][] = [];
   const pending: Call[] = [];
   const handlers = new Set<(e: { payload: unknown }) => void>();
@@ -36,6 +38,7 @@ export function fakeHub() {
       }
       if (cmd === "chat_capabilities") return Promise.resolve({ codex: "midturn", claude: "queue" } as T); // S24: what Rust says; not a call the tests count
       if (cmd === "models_list" || cmd === "chat_model") return Promise.reject({ kind: "internal" }); // S14: these tests have no model list (the picker has its own tests)
+      if (!bots && cmd.startsWith("bot_")) return new Promise<T>(() => {}); // S33: not a call the tests count
       calls.push([cmd, args]);
       if (cmd === "chat_release" || cmd === "chat_close") return Promise.resolve(undefined as T);
       let turn: number | undefined;
@@ -118,12 +121,35 @@ export async function shell(rows: ChatRow[] = [], folders: object | null = NO_FO
   return { hub, host, ...dom(host) };
 }
 
+/** S33: the New chat row of the bot's Chats panel (not the bot screen's `newChat` of the header) */
+export const NEW_ROW = T.list.newChat;
+/** S33: the shown chat's "Chats ▾" panel, opened if it is closed: the chats are there, not in the list */
+export function chatsPanel(host: HTMLElement) {
+  const pane = () => host.querySelector("section.pane:not([hidden])");
+  const open = () => pane()?.querySelector<HTMLElement>(".chats-of") ?? null;
+  if (!open()) {
+    const button = pane()?.querySelector<HTMLButtonElement>(".bot-chats-btn");
+    if (button) act(() => button.click());
+  }
+  return open();
+}
+/** The panel's "Show older chats" */
+export const moreOf = (host: HTMLElement) => chatsPanel(host)?.querySelector<HTMLButtonElement>("button.more") ?? null;
+/** Where chat rows are now: the list while it searches, else the panel */
+const rowsIn = (host: HTMLElement): HTMLElement | null =>
+  searchKey(host.querySelector<HTMLInputElement>("nav input[type=search]")?.value ?? "") !== "" ? host.querySelector("nav .bot-list") : chatsPanel(host);
+
 export function dom(host: HTMLElement) {
   const $ = <T extends Element = HTMLElement>(sel: string) => host.querySelector<T>(sel);
-  /** Saved chats' rows (not the bottom bar's ✎ New chat row) */
-  const rowsShown = () => [...host.querySelectorAll<HTMLButtonElement>("nav section button.row")];
-  /** Every row button, ✎ New chat included (NEW_ROW) */
-  const allRows = () => [...host.querySelectorAll<HTMLButtonElement>("nav button.row:not(.archived-row)")];
+  /** Saved chats' rows (not the New chat row) */
+  const rowsShown = () => [...(rowsIn(host)?.querySelectorAll<HTMLButtonElement>("section button.row") ?? [])];
+  /** The panel's New chat row: a new chat, or the one Codex has not saved yet. Not there while the list searches */
+  const newRow = () => {
+    const at = rowsIn(host);
+    return at?.querySelector<HTMLButtonElement>(":scope > button.row:not(.back):not(.archived-row)") ?? null;
+  };
+  /** Every row button, the New chat row included (NEW_ROW), last */
+  const allRows = () => [...rowsShown(), ...[newRow()].filter((b) => b !== null)];
   const rowOf = (title: string) => allRows().find((b) => b.querySelector(".title")?.textContent === title) ?? null;
   const pane = (chat?: string) => (chat === undefined ? $("section.pane:not([hidden])") : $(`section.pane[data-chat="${chat}"]`));
   const boxOf = (chat?: string) => pane(chat)!.querySelector("textarea")!;
@@ -132,8 +158,6 @@ export function dom(host: HTMLElement) {
     const m = b.querySelector(".row-mark.done, .row-mark.error");
     return m ? [`${b.querySelector(".title")!.textContent}:${m.classList.contains("done") ? "●" : "■"}`] : [];
   });
-  /** The bottom bar's ✎ New chat row: a new chat, or the one Codex has not saved yet */
-  const newRow = () => host.querySelector<HTMLButtonElement>("nav button.new-row");
   return { $, rowsShown, allRows, rowOf, newRow, pane, boxOf, marks };
 }
 
@@ -374,14 +398,16 @@ export async function typeIn(field: HTMLInputElement, value: string) {
 /** The start of the no-match line, before the search text */
 export const NO_MATCH = T.search.noMatch("\u0000").split("\u0000")[0];
 export const fieldOf = (host: HTMLElement) => host.querySelector<HTMLInputElement>("nav input[type=search]");
-/** The search field, opened from 🔍 in the bottom bar if it is not open (S9 direction 1) */
+/** The search field, at the top of the list (S33) */
 export async function field(host: HTMLElement) {
-  if (!fieldOf(host)) await click(host.querySelector("nav .chats-bottom .find"));
   return fieldOf(host)!;
 }
 /** Saved rows shown (not temporary rows), by title */
-export const savedShown = (host: HTMLElement) => [...host.querySelectorAll("nav section button.row .title")].map((t) => t.textContent);
-export const notes = (host: HTMLElement) => [...host.querySelectorAll("nav .list-note")].map((n) => n.textContent);
+export const savedShown = (host: HTMLElement) => dom(host).rowsShown().map((b) => b.querySelector(".title")!.textContent);
+export const notes = (host: HTMLElement) => {
+  const at = rowsIn(host); // the panel's notes, or (inside the list) none more than the list's
+  return [...(at?.closest("nav") ? [] : at?.querySelectorAll(".list-note") ?? []), ...host.querySelectorAll("nav .list-note")].map((n) => n.textContent);
+};
 export const statusOf = (host: HTMLElement) => host.querySelector("nav .sr[role=status]")!.textContent;
 /** `n` saved chats, newest first, 50 a page as Rust gives them: page i is asked with cursor `p{i}` */
 export const many = (n: number, title = (i: number) => `Chat ${i}`) => Array.from({ length: n }, (_, i) => row(`c${i}`, Math.min(i, 9), title(i)));

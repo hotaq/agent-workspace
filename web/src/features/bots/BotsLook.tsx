@@ -2,7 +2,7 @@
 // IPC and no rule lives here. The only state is which menu or panel is open. The app keeps its own <nav className="chats bots">
 // and <header>; these are what goes inside them.
 import "./bots.css";
-import { type KeyboardEvent, type KeyboardEventHandler, type ReactNode, type Ref, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { type Dispatch, type KeyboardEvent, type KeyboardEventHandler, type ReactNode, type Ref, type RefObject, type SetStateAction, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { DRAG } from "../../app/titlebar.ts";
 import { B } from "../../copy/bots.ts";
 import { T } from "../../copy/strings.ts";
@@ -29,8 +29,11 @@ export type BotFile = "bots.json" | "assign.json";
 export type CountAt = "avatar" | "end";
 
 /** One open menu (or panel, whose `items` are its rows): focus goes in, arrows, Home and End move, Esc or a press outside closes, focus returns to what opened it */
-function useMenu(sel = "[role^=menuitem]") {
-  const [open, setOpen] = useState(false);
+/** `control`: the app holds whether it is open (it stays open across a change of pane); `opener`: who gets focus back
+ *  when it was not opened by a press */
+function useMenu(sel = "[role^=menuitem]", control?: [boolean, Dispatch<SetStateAction<boolean>>], opener?: RefObject<HTMLElement | null>) {
+  const own = useState(false);
+  const [open, setOpen] = control ?? own;
   const menu = useRef<HTMLDivElement>(null);
   const from = useRef<HTMLElement | null>(null);
   const items = () => [...(menu.current?.querySelectorAll<HTMLElement>(sel) ?? [])];
@@ -40,7 +43,8 @@ function useMenu(sel = "[role^=menuitem]") {
   };
   const hide = (showRing = false) => {
     setOpen(false);
-    if (from.current?.isConnected) focusWithDeferredRing(from.current, { showRing });
+    const back = from.current ?? opener?.current;
+    if (back?.isConnected) focusWithDeferredRing(back, { showRing });
   };
   useLayoutEffect(() => {
     if (!open) return;
@@ -50,7 +54,7 @@ function useMenu(sel = "[role^=menuitem]") {
   useEffect(() => {
     if (!open) return;
     const outside = (e: PointerEvent) => {
-      if (e.target instanceof Node && !menu.current?.contains(e.target) && !from.current?.contains(e.target)) setOpen(false);
+      if (e.target instanceof Node && !menu.current?.contains(e.target) && !(from.current ?? opener?.current)?.contains(e.target)) setOpen(false);
     };
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
@@ -72,7 +76,7 @@ function useMenu(sel = "[role^=menuitem]") {
   };
   /** Tab went out: it closes, and focus stays where it went. Not for what opened it: its own click closes it */
   const leave = (to: Element) => {
-    if (to !== from.current) setOpen(false);
+    if (to !== (from.current ?? opener?.current)) setOpen(false);
   };
   return { open, show, hide, leave, menu, onKeyDown };
 }
@@ -116,8 +120,8 @@ const LONG_PRESS_MS = 500;
 
 /** One bot: a row, or a tile when `tile`. Right-click, a long press and the menu key open its menu; a row also has ⋯.
  *  `pinsFull`: the pin limit is reached, so Pin to top is off and says why. */
-export function BotItem({ bot, current, tile = false, countAt = "avatar", pinsFull, maxPins, onOpen, onPin }: {
-  bot: BotRowData; current: boolean; tile?: boolean; countAt?: CountAt; pinsFull: boolean; maxPins: number;
+export function BotItem({ bot, current, tile = false, countAt = "avatar", pinnable = true, pinsFull, maxPins, onOpen, onPin }: {
+  bot: BotRowData; current: boolean; tile?: boolean; countAt?: CountAt; pinnable?: boolean; pinsFull: boolean; maxPins: number;
   onOpen: () => void; onPin: (pinned: boolean) => void;
 }) {
   const m = useMenu();
@@ -132,19 +136,20 @@ export function BotItem({ bot, current, tile = false, countAt = "avatar", pinsFu
   return (
     <li className={tile ? "bot-pin" : "bot-item"} data-open={m.open || undefined}
       onContextMenu={(e) => {
+        if (!pinnable) return;
         e.preventDefault();
         endPress();
         m.show(main.current);
       }}>
       <button type="button" ref={main} className={tile ? "bot-tile" : "bot-row"} data-bot={bot.id} data-unread={n > 0 || undefined} aria-current={current ? "true" : undefined}
         onKeyDown={(e) => {
-          if (e.key !== "ContextMenu" && !(e.key === "F10" && e.shiftKey)) return;
+          if (!pinnable || (e.key !== "ContextMenu" && !(e.key === "F10" && e.shiftKey))) return;
           e.preventDefault();
           m.show(main.current);
         }}
         onPointerDown={(e) => {
           press.current.fired = false;
-          if (e.pointerType === "mouse") return;
+          if (!pinnable || e.pointerType === "mouse") return;
           press.current.timer = window.setTimeout(() => {
             press.current.fired = true;
             m.show(main.current);
@@ -163,7 +168,7 @@ export function BotItem({ bot, current, tile = false, countAt = "avatar", pinsFu
           </span>
         )}
       </button>
-      {!tile && (
+      {!tile && pinnable && (
         <button type="button" className="icon bot-more" aria-label={B.more(bot.name)} title={B.more(bot.name)} aria-haspopup="menu" aria-expanded={m.open}
           onClick={(e) => (m.open ? m.hide(e.detail === 0) : m.show(e.currentTarget))}><Glyph name="more" /></button>
       )}
@@ -208,7 +213,7 @@ export function BotList({ bots, current, tab, maxPins = 3, countAt, unsafe, hidd
   const waiting = bots.filter((b) => (b.unread ?? 0) > 0);
   const only = bots.length === 1;
   const item = (b: BotRowData, tile = false) => (
-    <BotItem key={b.id} bot={b} tile={tile} countAt={countAt} current={b.id === current} pinsFull={pins.length >= maxPins} maxPins={maxPins} onOpen={() => onOpen(b.id)}
+    <BotItem key={b.id} bot={b} tile={tile} countAt={countAt} pinnable={!only} current={b.id === current} pinsFull={pins.length >= maxPins} maxPins={maxPins} onOpen={() => onOpen(b.id)}
       onPin={(pinned) => {
         moved.current = { id: b.id, pinned };
         onPin(b.id, pinned);
@@ -238,14 +243,22 @@ export function BotList({ bots, current, tab, maxPins = 3, countAt, unsafe, hidd
 /** "Chats ▾" in the header: a panel with this bot's chats. `children` draws them: the app's own rows (ManagedChatRow, so each
  *  keeps its ⋯ with Rename, Archive and Delete), groups and notes; call `close` when a row opens its chat. `title` null: a
  *  chat with no message yet. `archived` true: the rows are the archived ones. `more`: older chats are left to load. */
-export function ChatsPanel({ bot, title, count, archived = false, archivedCount, more = false, busy = false, newEnd, children, onNew, onMore, onArchived }: {
+export function ChatsPanel({ bot, title, count, archived = false, archivedCount, more = false, busy = false, newEnd, shown, children, onNew, onMore, onArchived, onShow }: {
   bot: string; title: string | null; count: number; archived?: boolean; archivedCount?: number; more?: boolean; busy?: boolean;
   /** The mark of the new chat that is not saved yet (Working, Done, Failed), as the bottom bar's New chat had */
   newEnd?: ReactNode;
   children: (close: () => void) => ReactNode;
   onNew: () => void; onMore: () => void; onArchived: (archived: boolean) => void;
+  /** Whether it is open, when the app holds that */
+  shown?: [boolean, Dispatch<SetStateAction<boolean>>];
+  /** It opened: the app asks for the bot's chats */
+  onShow?: () => void;
 }) {
-  const m = useMenu(".row");
+  const btn = useRef<HTMLButtonElement>(null);
+  const m = useMenu(".row", shown, btn);
+  useEffect(() => {
+    if (m.open) onShow?.();
+  }, [m.open]); // eslint-disable-line react-hooks/exhaustive-deps -- once an opening
   const name = title ?? B.newChat;
   const turned = useRef(false);
   useLayoutEffect(() => {
@@ -260,7 +273,7 @@ export function ChatsPanel({ bot, title, count, archived = false, archivedCount,
   const close = () => m.hide();
   return (
     <span className="bot-chats">
-      <button type="button" className="bot-chats-btn" aria-haspopup="dialog" aria-expanded={m.open} aria-label={`${B.chats}: ${name}, ${B.count(count)}`} title={name}
+      <button ref={btn} type="button" className="bot-chats-btn" aria-haspopup="dialog" aria-expanded={m.open} aria-label={`${B.chats}: ${name}, ${B.count(count)}`} title={name}
         onClick={(e) => {
           if (m.open) return m.hide(e.detail === 0);
           if (archived) onArchived(false);

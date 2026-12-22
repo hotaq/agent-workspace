@@ -2,7 +2,8 @@
 // Its own file so the test runner runs it beside the other chat list tests (S9: the test time).
 import { act } from "react";
 import { describe, expect, test } from "vitest";
-import { MAX_PANES, NEW_ROW } from "./Chats.tsx";
+import { MAX_PANES } from "./Chats.tsx";
+import { NEW_ROW } from "../lib/test/chat-harness.tsx";
 import { marksAtEnd, project, random, round } from "../lib/test/chat-schedule.ts";
 import { T } from "../copy/strings.ts";
 import { RUNS, apply, at, click, dom, envFor, fakeHub, idleOnScreen, key, mountShell, quietOnScreen, roots, row, send, setNarrow, shell, type, view, withOpens, type Env, useHarness } from "../lib/test/chat-harness.tsx";
@@ -81,7 +82,9 @@ describe("a new chat Codex has not saved is never dropped by the cap (Security, 
       expect(dom(host).rowsShown().map((b) => b.querySelector(".title")!.textContent)).toEqual(["b"]);
       expect(tempRow(host)!.getAttribute("aria-current")).toBe("true");
       expect(pane()!.getAttribute("data-chat")).toBe("made-1");
-      expect(pane()!.innerHTML).toBe(before);
+      await key(tempRow(host)!, { key: "Escape" }); // the panel these checks opened closes, and stops nothing
+      expect(hub.count("chat_stop")).toBe(when === "after not_sent" ? 1 : 0);
+      expect(pane()!.innerHTML.replace(' data-ring="on"', "")).toBe(before); // focus came back to the Chats button
       expect(boxOf().value).toBe(when === "after not_sent" ? "first question" : "");
     });
   }

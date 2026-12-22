@@ -205,7 +205,7 @@ export type ChatRow = { chat: string; title: string; createdAt: number; updatedA
 /** S10: a saved folder chat's steps come back as `step` items, each the activity its live end sent */
 export type HistoryTurn = { status: string; items: ({ kind: "user" | "steer" | "answer"; text: string } | { kind: "step"; text: string; step: Omit<ActivityPayload, "chat" | "turn"> })[] };
 /** `folder`: a folder chat's folder (S10); `engine` and `model`: a saved Claude chat's */
-export type Opened = { chat: string; loaded: boolean; turns: HistoryTurn[]; lastTurn: number; folder?: string; engine?: "codex" | "claude"; model?: string; earlier?: { engine: "codex" | "claude"; turns: HistoryTurn[] }[] };
+export type Opened = { chat: string; loaded: boolean; turns: HistoryTurn[]; lastTurn: number; folder?: string; folderSkipped?: { kind?: string; why?: string }; engine?: "codex" | "claude"; model?: string; earlier?: { engine: "codex" | "claude"; turns: HistoryTurn[] }[] };
 /** S24 `chat_capabilities`: what a message sent in a running turn does. `midturn`: it joins the answer (Enter) and can also queue (Tab);
  *  `queue`: it waits and goes as the next turn (Tab only); `unavailable`: neither */
 export type SteerMode = "midturn" | "queue" | "unavailable";

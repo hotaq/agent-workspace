@@ -465,6 +465,9 @@ impl McpAdmin {
             })
             .map_err(|_| error("other"))?;
         board::clear(name);
+        if !on {
+            servers::changed(&self.data, name);
+        }
         Ok(self.list())
     }
 

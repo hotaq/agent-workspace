@@ -3049,11 +3049,11 @@ mod tests {
 
     /// The same program again, as the owner's screen saves it (`more` is one more argument)
     #[cfg(target_os = "macos")]
-    fn save_fake(admin: &admin::McpAdmin, data: &Path, edit: bool, more: &[&str]) {
+    fn save_fake(admin: &admin::McpAdmin, data: &Path, edit: bool, more: &[&str], secret: &str) {
         let base = data.parent().unwrap();
         let mut args = vec![base.join("srv/server.pl").to_string_lossy().into_owned()];
         args.extend(more.iter().map(|a| (*a).to_owned()));
-        let env = serde_json::from_value(json!([{"name": "SECRET_TOKEN", "value": FAKE_SECRET}])).unwrap();
+        let env = serde_json::from_value(json!([{"name": "SECRET_TOKEN", "value": secret}])).unwrap();
         let input = admin::SaveInput { name: "fake".into(), edit: edit.then(|| "fake".into()), program: Some("/usr/bin/perl".into()), args: Some(args), env };
         admin.save(input).unwrap();
     }
@@ -3073,9 +3073,15 @@ mod tests {
             });
             after_a_change(bot, false, |admin, data| {
                 admin.remove("fake").unwrap();
-                save_fake(admin, data, false, &[]);
+                save_fake(admin, data, false, &[], FAKE_SECRET);
             });
-            after_a_change(bot, false, |admin, data| save_fake(admin, data, true, &["more"]));
+            after_a_change(bot, false, |admin, data| save_fake(admin, data, true, &["more"], FAKE_SECRET));
+            // I30: only the secret's value is new, so the entry is the same and the save itself must be seen
+            after_a_change(bot, false, |admin, data| {
+                let before = crate::settings::Settings::at(data).mcp_servers()["fake"].clone();
+                save_fake(admin, data, true, &[], "another-secret-value");
+                assert_eq!(crate::settings::Settings::at(data).mcp_servers()["fake"], before);
+            });
             // by hand in the settings file: no save of the screen's, the entry itself differs
             after_a_change(bot, false, |_, data| {
                 let settings = crate::settings::Settings::at(data);
@@ -3086,8 +3092,8 @@ mod tests {
                 std::fs::DirBuilder::new().recursive(true).mode(0o700).create(data.join("bots")).unwrap();
                 std::fs::write(data.join("bots/bots.json"), "{").unwrap();
             });
-            // switched off and on again: the server is as it was
-            after_a_change(bot, true, |admin, _| {
+            // switched off and on again: its program was ended, so this chat does not call it again
+            after_a_change(bot, false, |admin, _| {
                 admin.toggle("fake", false).unwrap();
                 admin.toggle("fake", true).unwrap();
             });

@@ -13,7 +13,7 @@ impl Chats {
         entry.told.store(told, Ordering::SeqCst);
         self.inherit_pick(&entry);
         self.chats.lock().unwrap().insert(chat.clone(), entry);
-        Ok(NewChat { chat, folder: None })
+        Ok(NewChat { chat, folder: None, folder_skipped: None })
     }
 
     /// Starts a folder process with `start`, so a close that comes meanwhile stops it: after a close since `since`
@@ -101,7 +101,7 @@ impl Chats {
             return Err(ErrorPayload::from(&CodexError::Closed));
         }
         map.insert(chat.clone(), entry);
-        Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()) })
+        Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()), folder_skipped: None })
     }
 
     /// The app's saved folder chats, newest first: in the record, listed by Codex in their folder (so saved, with
@@ -231,7 +231,7 @@ impl Chats {
         let turn = known.as_ref().map_or_else(Arc::default, |e| e.turn.clone());
         // S33 I3: a thread that stands in for an unsaved chat is told what that chat's own bot may see, never Default's
         let who = self.bot_of(chat);
-        turn.who_cell().set(who.clone());
+        self.serve(&turn, &who);
         let thread = known.as_ref().map_or_else(|| chat.to_owned(), |e| e.thread.lock().unwrap().clone());
         let unsaved_folder = known.as_ref().filter(|e| !e.turn.saved()).and_then(|e| e.folder.as_ref().map(|(f, _)| f.clone()));
         let (conv, (folder, turns, new_thread)) = self

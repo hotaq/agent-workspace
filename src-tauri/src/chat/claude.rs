@@ -477,7 +477,7 @@ impl Chats {
         let entry = Entry::new_claude(&chat, session, turn);
         entry.told.store(told, Ordering::SeqCst);
         entries.insert(chat.clone(), entry);
-        Ok(NewChat { chat, folder: None })
+        Ok(NewChat { chat, folder: None, folder_skipped: None })
     }
 
     /// S17: a new read-only Claude chat in `folder`. The folder passes rule 3 first (`Guard::folder`: the real path is
@@ -530,7 +530,7 @@ impl Chats {
         let entry = Entry::new_claude_folder(&chat, session, turn, cards);
         entry.told.store(told, Ordering::SeqCst);
         entries.insert(chat.clone(), entry);
-        Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()) })
+        Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()), folder_skipped: None })
     }
 
     /// One provider holds a real folder (S17): a folder with a chat of Codex, or of a Claude chat not yet saved, is
@@ -688,7 +688,7 @@ impl Chats {
         let turn = Arc::new(Turns::default());
         // S33 I3: told what its own bot may see (a chat with no bot right sees no notes), text and taint from one read
         let who = self.bot_of(&row.chat);
-        turn.who_cell().set(who.clone());
+        self.serve(&turn, &who);
         let (told, told_tainted) = self.claude_told(None, &who);
         let session = engine.new_session(model, self.claude_start_effort(model).as_deref(), turn.clone(), told).map_err(|e| {
             self.invalidate_claude_status();
@@ -844,7 +844,7 @@ impl Chats {
                 turn.mark_saved();
                 // S33 I3: a reopened chat is told its own bot's notes (and no notes without a bot right), taint raised by what it is told
                 let who = self.bot_of(chat);
-                turn.who_cell().set(who.clone());
+                self.serve(&turn, &who);
                 let (told, told_tainted) = self.claude_told(folder.as_deref(), &who);
                 let session = engine
                     .open_lazy_session(&native, &saved.model, folder.as_deref(), turn.clone(), told, tainted || told_tainted)

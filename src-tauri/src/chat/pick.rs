@@ -76,6 +76,23 @@ impl Chats {
         *entry.pick.lock().unwrap() = models::sendable(list.as_deref().map(Vec::as_slice), last.as_ref());
     }
 
+    /// S33: a new bot chat starts with the bot's own model and thinking level instead of the last pick, which stays as it
+    /// is. Codex: checked against the list again when a message goes ([`models::sendable`]). Claude keeps its model, so only
+    /// the level is set, and one its model does not take is left out.
+    pub(super) fn bot_pick(&self, chat: &str, model: Option<&str>, effort: Option<&str>) {
+        let Some(entry) = self.entry(chat) else { return };
+        if let Some(claude) = &entry.claude {
+            if let Some(level) = effort {
+                let _ = claude.set_effort(level);
+            }
+        } else if let Some(model) = model {
+            // a pick names a level: without one of the bot's, the model's own start level
+            let start = || self.latest_models().and_then(|list| list.iter().find(|m| m.id == model).and_then(|m| m.start_effort().map(str::to_owned)));
+            let effort = effort.map(str::to_owned).or_else(start);
+            *entry.pick.lock().unwrap() = Some(Pick { model: model.to_owned(), effort });
+        }
+    }
+
     /// An archived chat's pick waits here for the chat to be opened again
     pub(super) fn park_pick(&self, key: &str, entry: &Entry) {
         if let Some(pick) = entry.pick.lock().unwrap().clone() {

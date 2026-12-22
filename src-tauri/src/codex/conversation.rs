@@ -79,7 +79,8 @@ impl Conversation {
     /// S28: `memory`: the chat has the three memory tools (declared with the thread), and is told their index in place of `notes` and the suggestion line
     pub(super) fn new_thread(proc: &Arc<Proc>, cwd: &Path, ephemeral: bool, deadline: Instant, turns: Arc<Turns>, notes: &str, memory: Option<&MemoryLink>) -> Result<Self, CodexError> {
         let index = memory.map(|m| m.index_text(None, turns.who_cell().get()));
-        let params = thread_start_params(cwd, ephemeral, index.as_deref().unwrap_or(notes), memory.is_some());
+        let told = crate::memory::after_bot(&turns.who_cell().instructions(), index.as_deref().unwrap_or(notes)); // S33
+        let params = thread_start_params(cwd, ephemeral, &told, memory.is_some());
         let started = proc.request("thread/start", params, deadline).map_err(|e| proc.open_error(e, deadline))?;
         check_effective(&started, cwd)?;
         let thread_id = started["thread"]["id"].as_str().ok_or(CodexError::Protocol("thread/start without thread.id"))?.to_owned();

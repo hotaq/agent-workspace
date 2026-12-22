@@ -549,8 +549,12 @@ impl Chats {
                 Ok(Scope::Folder(real))
             }
             (None, Some(id)) if id == crate::bots::DEFAULT_ID => Ok(Scope::All),
-            (None, Some(id)) if self.bots.as_ref().is_some_and(|b| b.usable(id)) => Ok(Scope::Bot(id.to_owned())),
-            (None, Some(_)) => Err(payload(&MemoryError::NotAllowed)),
+            (None, Some(id)) => {
+                let bots = self.bots.as_ref().ok_or_else(crate::bots::unavailable)?;
+                // a refused store is told as such (`bot_unsafe`), never as "no such bot": memory is off, and the screen says why
+                bots.check().map_err(|e| crate::bots::payload(&e))?;
+                if bots.usable(id) { Ok(Scope::Bot(id.to_owned())) } else { Err(payload(&MemoryError::NotAllowed)) }
+            }
             (Some(_), Some(_)) => Err(payload(&MemoryError::BadArguments)),
         }
     }

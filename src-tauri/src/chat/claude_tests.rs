@@ -1806,6 +1806,32 @@ fn s33_m2_a_command_names_a_bot_only_if_it_exists_and_never_together_with_a_fold
     t.chats.close();
 }
 
+/// S33 I3 (Lead): bot memory is never lost silently. A refused `bots.json` or `assign.json` is an error the screen can show
+/// (`bot_unsafe`), not "no such bot" and not an empty list
+#[test]
+fn s33_i3_a_refused_bot_store_is_an_error_the_screen_can_show_not_an_empty_answer() {
+    use crate::bots::{Bot, Bots};
+    use crate::memory::Scope;
+    let t = FolderSetup::with_memory_tools("s33-i3-err", serde_json::json!([]));
+    let made = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    assert_eq!(t.chats.memory_scope(None, Some(&made)).unwrap(), Scope::Bot(made.clone()));
+    assert!(t.chats.bots().unwrap().check().is_ok());
+    for name in ["assign.json", "bots.json"] {
+        let file = t.data.join("bots").join(name);
+        let before = std::fs::read(&file).ok();
+        std::fs::write(&file, "{\"version\":99}").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(t.chats.memory_scope(None, Some(&made)).unwrap_err().kind, "bot_unsafe", "{name}");
+        assert_eq!(t.chats.bots().unwrap().check().unwrap_err().kind(), "bot_unsafe", "{name}");
+        assert_eq!(t.chats.memory_scope(None, Some("default")).unwrap(), Scope::All, "Default's notes need no bot store");
+        match before {
+            Some(b) => std::fs::write(&file, b).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+    }
+    t.chats.close();
+}
+
 /// A saved session of a chat in `folder` (the folder's own project directory)
 fn write_folder_session(t: &FolderSetup, id: &str, first: &str) -> PathBuf {
     write_folder_session_saying(&t.data, &t.folder, id, first, "OK")

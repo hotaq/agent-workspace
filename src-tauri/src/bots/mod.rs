@@ -498,6 +498,13 @@ impl Bots {
         self.read_bots()
     }
 
+    /// Both files that decide a chat's rights, read strictly. A refused one is an error the screen shows ("bot settings can't
+    /// be read; memory is off until fixed"): the owner never loses bot memory silently (I3).
+    pub fn check(&self) -> Result<(), BotsError> {
+        self.read_bots().map(drop)?;
+        self.read_assign().map(drop)
+    }
+
     /// `layout.json`; a missing file is an empty layout. A refused file is an error: the caller shows it and uses an empty layout.
     pub fn layout(&self) -> Result<Layout, BotsError> {
         let path = self.dir.join("layout.json");
@@ -631,6 +638,7 @@ pub async fn bot_list(state: tauri::State<'_, std::sync::Arc<crate::chat::Chats>
     tauri::async_runtime::spawn_blocking(move || {
         let bots = chats.bots().ok_or_else(unavailable)?;
         let mut all = vec![Bot::default_bot()];
+        bots.check().map_err(|e| payload(&e))?;
         all.extend(bots.list().map_err(|e| payload(&e))?);
         Ok(all)
     })

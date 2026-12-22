@@ -3931,6 +3931,21 @@ fn s33_a_codex_bots_model_without_a_level_is_not_swapped_for_the_default() {
     assert_eq!(hub.turn_picks(), [json!({ "model": "fake-beta", "effort": "low" })]);
 }
 
+/// S33 (#316): the bot's model is named even before a model list came, when the chat already runs on another
+#[test]
+fn s33_a_codex_bots_model_is_named_before_a_list_came() {
+    use crate::bots::{Bot, Bots};
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::with_bots(&hub.program());
+    let a = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, model: Some("fake-gone".into()), ..Bot::default_bot() }).unwrap().id;
+    let chat = t.call("chat_new", json!({ "bot": a })).unwrap()["chat"].as_str().unwrap().to_owned();
+    t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+    let told = || t.call("chat_model", json!({ "chat": chat })).unwrap()["bot"].clone();
+    assert_eq!(told(), json!({ "wanted": "fake-gone", "why": "no_list" }));
+    t.call("models_list", json!({})).unwrap();
+    assert_eq!(told(), json!({ "wanted": "fake-gone", "why": "unavailable" }));
+}
+
 /// S33: a bot that names only a level puts it on the model the chat uses (its thread's, or the last pick's) when that model
 /// takes it; the owner's own pick replaces it
 #[test]

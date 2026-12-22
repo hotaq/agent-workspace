@@ -26,7 +26,7 @@ pub struct ChatModel {
     pub bot: Option<BotModel>,
 }
 
-/// The model the bot names, and why another is in use: `engine`, `unavailable` or `chosen`
+/// The model the bot names, and why another is in use: `engine`, `no_list`, `unavailable` or `chosen`
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct BotModel {
     pub wanted: String,

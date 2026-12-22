@@ -199,7 +199,7 @@ impl Chats {
     }
 
     /// S33: the chat's bot names a model and `used` is not it. `why`: `engine` (the chat is on another engine),
-    /// `unavailable` (the engine does not list the bot's model), `chosen` (another was picked for this chat)
+    /// `no_list` (no model list yet, so it is not sent), `unavailable` (the engine does not list the bot's model), `chosen` (another was picked for this chat)
     pub(super) fn bot_model(&self, chat: &str, claude: bool, used: Option<&str>) -> Option<BotModel> {
         let crate::bots::Who::Bot(id) = self.bot_of(chat) else { return None };
         let bot = self.bots()?.find(&id).ok()?;
@@ -207,12 +207,19 @@ impl Chats {
         if wanted == used {
             return None;
         }
+        // whether the engine lists the bot's model: not known for Codex before a list answered (and after one failed)
+        let listed = || match claude {
+            true => Some(crate::engine::claude::protocol::MODELS.contains(&wanted.as_str())),
+            false => self.latest_models().map(|list| list.iter().any(|m| m.id == wanted)),
+        };
         let why = if claude != (bot.engine.as_deref() == Some("claude")) {
             "engine"
-        } else if claude && !crate::engine::claude::protocol::MODELS.contains(&wanted.as_str()) || !claude && !self.latest_models()?.iter().any(|m| m.id == wanted) {
-            "unavailable"
         } else {
-            "chosen"
+            match listed() {
+                None => "no_list",
+                Some(false) => "unavailable",
+                Some(true) => "chosen",
+            }
         };
         Some(BotModel { wanted, why })
     }

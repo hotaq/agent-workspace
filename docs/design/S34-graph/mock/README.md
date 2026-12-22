@@ -2,7 +2,7 @@
 
 Design exploration only. No app code. Sample data only: the bots, memories and notes in the mock are made up.
 
-Open `index.html?v=<view>` from a checkout so `web/src/styles/tokens.css` and `app.css` load. Shots: `~/OpenBot/Shared/thoth-qa/graph/mock-<view>-<1200|420>.png` (all mock, none from the real app).
+Open `index.html?v=<view>` from a checkout so `web/src/styles/tokens.css` and `app.css` load. Shots were taken at 1200 and 420 wide (all mock, none from the real app).
 
 ## The idea
 
@@ -18,7 +18,7 @@ Codex (or Claude, whichever engine the owner picked) reads memories and notes an
 
 Rules the mock follows:
 
-- **The model suggests, the owner decides.** Links show at once, labelled "Suggested by Codex". Nothing changes until a click, and every change gets an Undo line.
+- **The model suggests, the owner decides.** Links show at once, labelled "Suggested by Codex". Nothing changes until a click, and every change gets an Undo line. Undo steps back one change at a time until the owner leaves the page.
 - **Each suggestion is a card** with both items (type, bot avatar or scope, pinned, "from file or web"), one sentence of why, and at most one primary button. × dismisses it.
 - **Find links** says what it costs ("Runs Codex once on your memories and notes") and when it last ran. Filters: Bot, Scope (memory, notes, both), and type tabs with counts.
 - **Line types differ by pattern and by word**, not only by colour.
@@ -46,6 +46,7 @@ Rules the mock follows:
 | View | What it shows |
 |---|---|
 | `b` | results; one undo line after a delete; the conflict card is picked and lit on the map |
+| `undo` | an undo that was blocked because the memory was edited later: the reason, then the earlier change with its own Undo |
 | `merge` | Merge… opened: editable merged text, Merge / Cancel |
 | `empty` | fewer than 4 items: Find links disabled with the reason |
 | `running` | "Finding links…" with stepping dots, Cancel, the map without lines |
@@ -53,7 +54,7 @@ Rules the mock follows:
 | `error` | the run timed out; nothing changed; last run's suggestions stay, marked as such; Try again |
 | `large` | 240 items: the map groups into clusters sized by count, unlinked items hidden with a count; each list section shows the first few with "Show N more" |
 
-Checks on all 19 shots: no horizontal overflow, no button under 32 px, the stepping dots stand still under reduced motion.
+Checks on all 21 shots: no horizontal overflow, no button under 32 px, the stepping dots stand still under reduced motion.
 
 ## Where the ideas come from (memorabl.es/explore/interface)
 
@@ -62,7 +63,7 @@ We took one idea from each item, wrote our own version with Thoth tokens, and co
 | Item on memorabl.es | What it is | What we take | What we change | Used in |
 |---|---|---|---|---|
 | Everything Connects Posters (Lorenzo Cabra) | posters of signals, nodes and edges with data labels | small rounded labels sitting on the lines | Thoth greys; red only for conflict; no poster palette | A, B map |
-| AI Day Planner (Noman Ijaz) | AI suggests a plan in a sheet, with an undo | suggestion applied by one click, then an undo line | one card per suggestion; undo per action; no sheet on desktop | B, C |
+| AI Day Planner (Noman Ijaz) | AI suggests a plan in a sheet, with an undo | suggestion applied by one click, then an undo line | one card per suggestion; undo steps back one change at a time; no sheet on desktop | B, C |
 | Stack Overflow Thinking Indicator (Koto) | quiet chip with stepping dots | stepping, not spinning, while waiting | three square dots inside the Find links button; opacity only; still under reduced motion | running |
 | Spatial / Planar Exploration (Royden) | a sphere flattens into overlapping groups | groups shown as overlapping circles | no morph and no 3D; static circles sized by item count | large |
 | Agentic Toasts (Phil Pitus) | agent alerts with a Retry | the failure says what happened and offers Retry | inline above the filters, not a toast; old results stay | error |

@@ -19,7 +19,7 @@ One row per idea we take. We write our own code for each; we do not copy.
 | 2026-12-02 | Status line with state, seconds and keys | Codex CLI footer, Warp | One line that says what is happening and which key works | Thai words; green only while working | proposed (S4 design round 2) |
 | 2026-12-02 | Enter sends, Shift+Enter new line, shown as a hint | Raycast AI Chat | Hint text under or beside the box | Changes to the stop hint while working | proposed (S4 design round 2) |
 | 2026-12-22 | Rounded labels on graph lines | Everything Connects Posters (memorabl.es) | Small labels sitting on the lines | Thoth greys; red only for conflict; no poster palette | proposed (S34 design) |
-| 2026-12-22 | One-click suggestion with an undo | AI Day Planner (memorabl.es) | Apply a suggestion by one click, then an undo line | One card per suggestion; undo per action; no sheet on desktop | proposed (S34 design) |
+| 2026-12-22 | One-click suggestion with an undo | AI Day Planner (memorabl.es) | Apply a suggestion by one click, then an undo line | One card per suggestion; undo steps back one change at a time; no sheet on desktop | proposed (S34 design) |
 | 2026-12-22 | Stepping dots while the engine runs | Stack Overflow Thinking Indicator (memorabl.es) | Stepping, not spinning | Three square dots inside the Find links button; still under reduced motion | proposed (S34 design) |
 | 2026-12-22 | Groups as overlapping circles | Spatial / Planar Exploration (memorabl.es) | Large sets shown as groups | No morph or 3D; static circles sized by item count | proposed (S34 design) |
 | 2026-12-22 | Agent failure with Retry | Agentic Toasts (memorabl.es) | Say what failed and offer Retry | Inline above the filters, not a toast; old results stay | proposed (S34 design) |

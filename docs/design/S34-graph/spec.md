@@ -1,17 +1,17 @@
 # S34 Links: spec (direction B, cards with a small map)
 
 The owner picked B on 2026-12-22 (mock `mock/?v=b`, `uxui/s34-graph-mocks` at 74c2ac72). This is the
-build spec for Dev. Values come from `mock/graph.css`; shots are in
-`~/OpenBot/Shared/thoth-qa/graph/mock-*.png` (all mock; the PR needs real-app shots).
+build spec for Dev. Values come from `mock/graph.css`; the views are
+listed in `mock/README.md` (all mock; the PR needs real-app shots).
 The engine name below is "Codex"; the page uses whichever engine runs the job.
 
 ## 1. Rules
 
 - The model suggests, the owner decides. A run changes nothing in memory or notes.
-- Every change is one click on a card and gets an Undo line.
+- Every change is one click on a card and gets an Undo line. Changes can be undone, newest first,
+  until the owner leaves the page.
 - Each suggestion is one card: at most one primary button, other buttons quiet, × to dismiss.
 - Link types differ by line pattern and by word. Red is used only for Conflict.
-- Points the mock does not show are marked (proposed); the Lead or owner can change them.
 
 ## 2. Entry and page
 
@@ -61,12 +61,34 @@ Under the cards one line: "5 related links need no action. They are on the map."
   or Notes · folder) · Pinned · a "from file or web" tag when the source was a file or the web.
   Then the full text. Two items sit side by side; one column at 420.
 - Merge... opens in the card: an editable field with the merged text, one hint line
-  ("Replaces both with one memory for Code review. It stays pinned. You can undo it."), Merge and
+  ("Replaces both with one memory for Code review. It stays pinned. You can undo it
+  until you leave this page."), Merge and
   Cancel. Nothing is saved until Merge.
-- After a change the card goes and an undo line takes its place at the top of the list:
-  "Deleted a stale memory: "..."" with a quiet Undo. (proposed) One undo line at a time; a new change replaces
-  it.
-- (proposed) Dismiss (×) hides the suggestion until the next run. No undo line for dismiss.
+- After a change the card goes and the undo line shows at the top of the list (section 5.1).
+- Dismiss (×) hides the suggestion until the next run. No undo line for dismiss.
+
+### 5.1 Undo
+
+A change is a delete, a merge, an edit or an added memory. Dismiss and Keep both change no memory or
+note, so they get no undo line.
+
+- One undo line on screen, showing the newest change: "Deleted a stale memory: "..."" with a quiet
+  Undo.
+- Undo puts that change back, its card returns to the list, and the line now shows the change before
+  it. The owner can step back like this through every change made since the page was opened. When none
+  is left, the line goes away.
+- A new change goes on top; the older ones stay under it and can still be undone. A new Find links run
+  keeps the history.
+- Leaving the page clears the history. The page lead says so: "You can undo changes until you leave
+  this page."
+- **Never overwrite.** Before it writes, Undo checks that every item in that change is still as the
+  change left it. If one was edited or deleted somewhere else, Undo writes nothing at all (a merge is
+  never half undone) and says why in one line: "Couldn't undo the merge: the memory was edited after
+  it." That change leaves the history, and the line moves on to the change before it, so one blocked
+  step never locks the rest. With nothing before it, the reason shows alone, without a button.
+- The same holds when the write itself is refused (for example, the memory is full): nothing changes
+  and the line gives the reason. That change stays in the history, so the owner can try again.
+- Mock: `?v=undo` shows the blocked step with the earlier change under it.
 
 ### Small map (right)
 
@@ -87,7 +109,7 @@ Under the cards one line: "5 related links need no action. They are on the map."
 | Idea | 1 px dashed 6 4, 80% |
 
 - A legend under the map: the four shapes, the four line types, "All links are Codex suggestions".
-- (proposed) Clicking a node picks the first card that has it and scrolls the list to it.
+- Clicking a node picks the first card that has it and scrolls the list to it.
 
 ## 6. Narrow (420)
 
@@ -113,7 +135,7 @@ badge would cover the mark, and the bot name is always written next to it.
 ## 9. Access
 
 - Cards are `article`s; the map is `role="group"` with the label "Map of suggested links".
-- Every control is 32 px or larger. (proposed) Keyboard: Tab through cards and their buttons; the map nodes
+- Every control is 32 px or larger. Keyboard: Tab through cards and their buttons; the map nodes
   are in the tab order after the list.
 - The type is never shown by colour alone (word plus line pattern).
 - Undo, running and error lines use `status` or `alert` so a screen reader hears them.

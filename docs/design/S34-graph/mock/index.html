@@ -4,7 +4,7 @@
 </head><body>
 <div id="root"></div>
 <script>
-// Mock, sample data only. ?v=a|b|bmap|c|empty|running|none|error|large|merge
+// Mock, sample data only. ?v=a|b|bmap|c|empty|running|none|error|large|merge|undo
 // A: the map is the page. B (pick): a queue of suggestions with a small map beside it. C: no map, a Related panel per memory.
 // The model suggests, the owner decides: every change to memory or notes is a click, and each one can be undone.
 const V = new URLSearchParams(location.search).get("v") || "b";
@@ -87,7 +87,7 @@ const runBar = (o = {}) => `<div class="g-run">${o.running
   : `<button class="act"${o.off ? " disabled" : ""}>${I.links}Find links</button><span class="meta"><b>${o.off ? "Needs at least 4 items" : "Runs Codex once on your memories and notes"}</b><span>${o.last || "Last run today 9:42 · 21 items"}</span></span>`}</div>`;
 const filters = (counts, sel = "all") => `<div class="g-filters"><button class="g-dd" aria-haspopup="menu"><i>Bot</i> All bots${I.chev}</button><button class="g-dd" aria-haspopup="menu"><i>Scope</i> Memory and notes${I.chev}</button>${counts ? `<span class="g-sep"></span><div class="g-tabs" role="tablist" aria-label="Type">${counts.map(([k, l, c]) => `<button class="g-tab" role="tab" aria-selected="${k === sel}">${l}<span class="c">${c}</span></button>`).join("")}</div>` : ""}</div>`;
 const COUNTS = [["all", "All", 4], ["con", "Conflict", 1], ["dup", "Duplicate", 1], ["old", "Stale", 1], ["idea", "Ideas", 1]];
-const intro = `<h2>Links</h2><p class="g-lead">Codex suggests which memories and notes belong together, which repeat or disagree, and what might be out of date. Nothing changes until you choose, and every change can be undone.</p>`;
+const intro = `<h2>Links</h2><p class="g-lead">Codex suggests which memories and notes belong together, which repeat or disagree, and what might be out of date. Nothing changes until you choose. You can undo changes until you leave this page.</p>`;
 const xBtn = (what) => `<button class="icon x" aria-label="Dismiss: ${what}" title="Dismiss">${I.x}</button>`;
 const by = '<span class="by">Suggested by Codex</span>';
 
@@ -95,7 +95,7 @@ const by = '<span class="by">Suggested by Codex</span>';
 const card = {
   con: (hl) => `<article class="g-card${hl ? " is-hl" : ""}"><header>${typeLabel("con")}${by}</header>${xBtn("conflict")}<div class="g-items">${itemHTML(N.m5)}${itemHTML(N.m6)}</div><p class="why">${E[1].why} Keep one; the other is deleted.</p><div class="g-acts"><button class="act quiet">Keep March 14</button><button class="act quiet">Keep March 21</button></div></article>`,
   dup: (hl, merge) => `<article class="g-card${hl ? " is-hl" : ""}"><header>${typeLabel("dup")}${by}</header>${xBtn("duplicate")}<div class="g-items">${itemHTML(N.m3)}${itemHTML(N.m4)}</div><p class="why">${E[0].why}</p>${merge
-    ? `<div class="field" role="textbox" aria-label="Merged memory">Run the tests before saying a fix works.<i></i></div><p class="hint">Replaces both with one memory for Code review. It stays pinned. You can undo it.</p><div class="g-acts"><button class="act">Merge</button><button class="act quiet">Cancel</button></div>`
+    ? `<div class="field" role="textbox" aria-label="Merged memory">Run the tests before saying a fix works.<i></i></div><p class="hint">Replaces both with one memory for Code review. It stays pinned. You can undo it until you leave this page.</p><div class="g-acts"><button class="act">Merge</button><button class="act quiet">Cancel</button></div>`
     : `<div class="g-acts"><button class="act">Merge…</button><button class="act quiet">Keep both</button></div>`}</article>`,
   old: (hl) => `<article class="g-card${hl ? " is-hl" : ""}"><header>${typeLabel("old")}${by}</header>${xBtn("stale")}<div class="g-items">${itemHTML(N.m8)}${itemHTML(N.n2)}</div><p class="why">${E[2].why} The memory may be out of date.</p><div class="g-acts"><button class="act danger">Delete memory</button><button class="act quiet">Edit…</button></div></article>`,
   idea: (hl) => `<article class="g-card draft${hl ? " is-hl" : ""}"><header>${typeLabel("idea")}<span class="by">Draft from 2 notes in Study</span></header>${xBtn("idea")}<div class="g-items" style="grid-template-columns:1fr"><div class="g-item"><div class="g-k"><span class="sh c"></span>New memory<span>·</span><span>${av(BOTS.THE)}Thesis helper</span></div><p>${esc(N.i1.text)}</p></div></div><p class="why">Thesis plan and Sample size papers both point at the Chapter 2 sources. Thesis helper would read this in new chats.</p><div class="g-acts"><button class="act">Add memory</button><button class="act quiet">Edit…</button></div></article>`,
@@ -104,7 +104,7 @@ const relNote = `<p class="g-relnote">5 related links need no action. They are o
 
 // ---- pages ----
 function bPage(o = {}) {
-  const cards = o.cards ?? `${o.hlDup ? "" : `<div class="g-done" role="status"><span>Deleted a stale memory: “Project demo-app uses Python 3.11.”</span><button class="act quiet">Undo</button></div>`}${card.con(!o.hlDup)}${card.dup(o.hlDup, o.merge)}${card.old()}${card.idea()}${relNote}`;
+  const cards = o.cards ?? `${o.hlDup ? "" : `<div class="g-done" role="status"><span>${o.blocked ? `<b>${o.blocked}</b>` : ""}Deleted a stale memory: “Project demo-app uses Python 3.11.”</span><button class="act quiet">Undo</button></div>`}${card.con(!o.hlDup)}${card.dup(o.hlDup, o.merge)}${card.old()}${card.idea()}${relNote}`;
   const hl = o.hlDup ? ["m3", "m4"] : ["m5", "m6"];
   const side = `<div class="side"><h3>${hl.length && !o.map ? "Map: the picked suggestion is lit" : "Map"}</h3>${o.map ?? map({ hl, dim: !!hl.length, labels: "hl", sel: false })}${o.legend === false ? "" : legend}</div>`;
   if (narrow) {
@@ -152,7 +152,7 @@ function largePage() {
 // ---- shell ----
 const NAVBOTS = [BOTS.DEF, BOTS.RES, BOTS.REV, BOTS.THE, BOTS.TRI];
 const nav = (cur) => `<nav class="g-nav" aria-label="Bots"><div class="top">${I.search}<span>Search bots and chats</span></div><ul>${NAVBOTS.map((b) => `<li><button>${av(b, 24)}<span>${esc(b.name)}</span></button></li>`).join("")}</ul><div class="bottom"><button class="icon" aria-label="Memory" title="Memory"${cur === "mem" ? ' aria-current="page"' : ""}>${I.mem}</button><button class="icon" aria-label="Notes" title="Notes">${I.notes}</button>${cur === "mem" ? "" : `<button class="icon" aria-label="Links" title="Links" aria-current="page">${I.links}</button>`}<button class="icon" aria-label="Settings" title="Settings">${I.cog}</button></div></nav>`;
-const PAGES = { a: aPage, b: () => bPage(), bmap: () => bPage(), c: cPage, empty: emptyPage, running: runningPage, none: nonePage, error: errorPage, large: largePage, merge: () => bPage({ hlDup: 1, merge: 1 }) };
+const PAGES = { a: aPage, b: () => bPage(), bmap: () => bPage(), c: cPage, empty: emptyPage, running: runningPage, none: nonePage, error: errorPage, large: largePage, merge: () => bPage({ hlDup: 1, merge: 1 }), undo: () => bPage({ blocked: "Couldn't undo the merge: the memory was edited after it." }) };
 const title = V === "c" ? "Memory" : "Links";
 const pane = `<section class="g-pane"><header class="g-head">${narrow ? `<button class="icon" aria-label="Back to bots" style="margin-left:calc(-1*var(--s2))">${I.back}</button>` : ""}<span>${title}</span>${narrow ? "" : `<button class="icon" aria-label="Close" style="margin-left:auto">${I.x}</button>`}</header><div class="g-body">${(PAGES[V] || PAGES.b)()}</div></section>`;
 document.getElementById("root").innerHTML = `<div class="shell" style="flex:1;min-height:0;display:flex">${narrow ? "" : nav(V === "c" ? "mem" : "links")}${pane}</div>`;

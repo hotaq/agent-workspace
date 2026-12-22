@@ -123,7 +123,7 @@
 @media (prefers-reduced-motion: reduce) { .g-busy i { animation: none; opacity: .6; } }
 /* the last change, with Undo (idea: AI Day Planner's undo) */
 .g-done { display: flex; align-items: center; gap: var(--s3); padding: var(--s1) var(--s1) var(--s1) var(--s3); border-radius: var(--r-box); box-shadow: inset 0 0 0 1px var(--rule); font: var(--text-ui) / 1.5 var(--font-ui); color: var(--ink-2); }
-.g-done span { flex: 1; min-width: 0; } .g-done .act { min-height: var(--control); font: var(--text-ui) / 1 var(--font-ui); }
+.g-done span { flex: 1; min-width: 0; } .g-done b { display: block; font-weight: 400; color: var(--ink); } .g-done .act { min-height: var(--control); font: var(--text-ui) / 1 var(--font-ui); }
 .g-old { opacity: .45; }
 
 /* B: the queue on the left, the small map on the right */

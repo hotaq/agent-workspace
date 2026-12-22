@@ -9,11 +9,13 @@ import { Chevron, Glyph } from "../../ui/icons.tsx";
 
 export type FolderPick = { path: string } | "choose" | null;
 
-export function FolderChip({ folder, known, fixed, busy, error, onPick, onMemory, after, provider = "Codex" }: {
+export function FolderChip({ folder, known, fixed, busy, error, onPick, onMemory, after, provider = "Codex", note = T.folder.lastUsed }: {
   /** S17: whose chat it is, for the menu label */
   provider?: string;
   /** The chat's folder (real path); null: text only */
   folder: string | null;
+  /** S33: what the offered folder is, after its path (a bot's chat: B.botFolder) */
+  note?: string;
   /** The folder the menu offers ("last used"): the chat's, or the one it had before No folder */
   known: string | null;
   /** The chat has a message: the folder can't change */
@@ -108,7 +110,7 @@ export function FolderChip({ folder, known, fixed, busy, error, onPick, onMemory
               <Glyph name="folder" />
               <span className="txt">
                 {baseName(offered)}
-                <small>{offered} · {F.lastUsed}</small>
+                <small>{offered} · {note}</small>
               </span>
               {on && folder === offered && <span className="ck"><Glyph name="ok" /></span>}
             </button>

@@ -4,8 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { B } from "../../copy/bots.ts";
 import { BotAvatar, roleMark } from "./BotAvatar.tsx";
-import { BotHead, BotList, type BotRowData } from "./BotsLook.tsx";
-import { type BotDraft, NewBot } from "./NewBot.tsx";
+import { BotHead, BotList, type BotRowData, BotsTop, ChatOwner } from "./BotsLook.tsx";
+import { type BotDraft, NewBot, nextColour } from "./NewBot.tsx";
 
 let root: Root;
 let host: HTMLDivElement;
@@ -115,24 +115,70 @@ test("only Default: no tabs, one hint; an unreadable bot file says memory is off
   expect($("[role=tablist]")).toBeNull();
   expect(host.textContent).toContain(B.first.title);
   const onRetry = vi.fn();
-  render(<BotList {...list} bots={[bot("Default")]} unsafe onRetry={onRetry} />);
-  expect($("[role=alert]").textContent).toContain("Bot settings can’t be read; memory is off until fixed");
+  render(<BotList {...list} bots={[bot("Default")]} unsafe="bots.json" hidden={2} onRetry={onRetry} />);
+  expect($("[role=alert] p").textContent).toBe("Bot settings can’t be read; memory is off until fixed. The file is bots.json. 2 bot chats are hidden until this is fixed.");
   expect(host.textContent).not.toContain(B.first.title);
   click($("[role=alert] button"));
   expect(onRetry).toHaveBeenCalled();
 });
 
-test("the Chats menu starts on the open chat; arrows wrap", () => {
-  const onOpen = vi.fn();
-  const chats = [{ id: "1", title: "One" }, { id: "2", title: "Two" }];
-  render(<BotHead bot={bot("a")} chats={chats} chat="2" onOpen={onOpen} onNew={no} />);
+const row = (id: string) => <li key={id}><button type="button" className="row" aria-current={id === "Two" ? "true" : undefined}>{id}</button><button type="button" className="row-more">⋯</button></li>;
+const panel = { title: "Two", count: 2, onNew: no, onMore: no, onArchived: no };
+
+test("the Chats panel: starts on the open chat, arrows move by row, Esc closes and focus goes back", () => {
+  render(<BotHead {...panel} bot={bot("a")}>{() => <ul>{["One", "Two"].map(row)}</ul>}</BotHead>);
   click($(".bot-chats-btn"));
+  expect($("[role=dialog]").getAttribute("aria-label")).toBe("Chats: a");
   expect(document.activeElement?.textContent).toBe("Two");
-  key("ArrowDown");
-  expect(document.activeElement?.textContent).toContain(B.newChat);
-  key("ArrowDown");
-  click(document.activeElement as HTMLElement);
-  expect(onOpen).toHaveBeenCalledWith("1");
+  $$(".row-more")[0].focus();
+  key("ArrowDown"); // from a row's ⋯: the next row
+  expect(document.activeElement?.textContent).toBe("Two");
+  key("Escape");
+  expect($("[role=dialog]")).toBeNull();
+  expect(document.activeElement).toBe($(".bot-chats-btn"));
+});
+
+test("the Chats panel: archived chats have a way back, and opening it again starts at the chats", () => {
+  function App() {
+    const [archived, setArchived] = useState(false);
+    return <BotHead {...panel} bot={bot("a")} archived={archived} archivedCount={3} more onArchived={setArchived}>{(close) => <button type="button" onClick={close}>{archived ? "old" : "new"}</button>}</BotHead>;
+  }
+  render(<App />);
+  click($(".bot-chats-btn"));
+  expect($(".archived-row").textContent).toBe("Archived · 3");
+  click($(".archived-row"));
+  expect(document.activeElement).toBe($(".back"));
+  expect($(".rows").textContent).toContain("old");
+  click($(".rows button")); // a row that opens its chat closes the panel
+  expect($("[role=dialog]")).toBeNull();
+  click($(".bot-chats-btn"));
+  expect($(".rows").textContent).toContain("new");
+});
+
+test("search shows matching bots, then the app's chat rows, in place of the tabs; × clears it", () => {
+  const onQuery = vi.fn();
+  render(<><BotsTop query="re" onQuery={onQuery} onNew={no} /><BotList {...list} bots={[bot("a"), bot("b")]} found={{ bots: [bot("b")], chats: <ChatOwner bot="b" /> }} /></>);
+  expect($("[role=tablist]")).toBeNull();
+  expect($$("[data-bot]").map((r) => r.dataset.bot)).toEqual(["b"]);
+  expect($(".bot-of").textContent).toBe(", in b");
+  click($(`[aria-label="${B.clear}"]`));
+  expect(onQuery).toHaveBeenCalledWith("");
+});
+
+test("the unread count sits on the avatar, or at the row's end", () => {
+  const at = () => [$(".bot-av .bot-count"), $(".l2 > .bot-count")].map((e) => e?.textContent);
+  render(<BotList {...list} bots={[bot("a", { unread: 120 }), bot("b")]} />);
+  expect(at()).toEqual(["99+", undefined]);
+  render(<BotList {...list} countAt="end" bots={[bot("a", { unread: 120 }), bot("b")]} />);
+  expect(at()).toEqual([undefined, "99+"]);
+});
+
+test("a new bot starts with a colour no bot has, never Default's sand", () => {
+  expect(nextColour([8])).toBe(1);
+  expect(nextColour([8, 1, 2, 4])).toBe(3);
+  expect(nextColour([1, 2, 3, 4, 5, 6, 7, 1, 8])).toBe(2);
+  render(<NewBot {...form} />);
+  expect($$(".swatches input")).toHaveLength(7);
 });
 
 const DRAFT: BotDraft = { name: "", role: "General", colour: 1, instructions: "", engine: "codex", model: "", effort: null };

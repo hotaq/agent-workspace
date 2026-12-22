@@ -1,14 +1,19 @@
 // The look of the bots sidebar and the bot's chat header (S33 PR 6b, direction D2; docs/design/S33-bots/). Props only: no
-// IPC and no rule lives here. The only state is which menu is open. The app keeps its own <nav className="chats bots">
+// IPC and no rule lives here. The only state is which menu or panel is open. The app keeps its own <nav className="chats bots">
 // and <header>; these are what goes inside them.
 import "./bots.css";
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type KeyboardEventHandler, type ReactNode, type Ref, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { DRAG } from "../../app/titlebar.ts";
 import { B } from "../../copy/bots.ts";
+import { T } from "../../copy/strings.ts";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
 import { Chevron, Glyph } from "../../ui/icons.tsx";
-import { BotAvatar, type BotColour } from "./BotAvatar.tsx";
+import { BotAvatar, type BotColour, shownCount } from "./BotAvatar.tsx";
+
+const CLEAR = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
 
 export type BotRowData = {
+  /** An empty `role` shows no tag: only the "All chats" row of a refused assign.json has none */
   id: string; name: string; role: string; colour: BotColour; pinned?: boolean;
   /** The newest chat's last line and its time, both ready to show */
   preview?: string; time?: string;
@@ -18,15 +23,17 @@ export type BotRowData = {
   needs?: boolean;
 };
 export type BotTab = "all" | "unread";
-export type BotChat = { id: string; title: string; time?: string; unread?: boolean };
+/** Which bot file was refused (`bot_unsafe`) */
+export type BotFile = "bots.json" | "assign.json";
+/** Where a row's unread count sits: on its avatar (A), or at the row's end under the time (B). The owner picks one. */
+export type CountAt = "avatar" | "end";
 
-/** One open menu: focus goes in, arrows, Home and End move, Esc or a press outside closes, focus returns to what opened it */
-function useMenu() {
+/** One open menu (or panel, whose `items` are its rows): focus goes in, arrows, Home and End move, Esc or a press outside closes, focus returns to what opened it */
+function useMenu(sel = "[role^=menuitem]") {
   const [open, setOpen] = useState(false);
-  const root = useRef<HTMLElement | null>(null);
   const menu = useRef<HTMLDivElement>(null);
   const from = useRef<HTMLElement | null>(null);
-  const items = () => [...(menu.current?.querySelectorAll<HTMLElement>("[role^=menuitem]") ?? [])];
+  const items = () => [...(menu.current?.querySelectorAll<HTMLElement>(sel) ?? [])];
   const show = (opener: HTMLElement | null) => {
     from.current = opener;
     setOpen(true);
@@ -38,7 +45,7 @@ function useMenu() {
   useLayoutEffect(() => {
     if (!open) return;
     menu.current?.scrollIntoView?.({ block: "nearest" });
-    (menu.current?.querySelector<HTMLElement>("[aria-checked=true]") ?? items()[0])?.focus();
+    (menu.current?.querySelector<HTMLElement>(".rows [aria-current=true]") ?? items()[0])?.focus();
   }, [open]);
   useEffect(() => {
     if (!open) return;
@@ -57,24 +64,34 @@ function useMenu() {
     else if (["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) {
       e.preventDefault();
       const all = items();
-      const at = all.indexOf(document.activeElement as HTMLElement);
+      const on = document.activeElement;
+      const at = all.findIndex((i) => i === on || (i.parentElement?.tagName === "LI" && i.parentElement.contains(on))); // on a row's ⋯: that row
       const to = e.key === "Home" ? 0 : e.key === "End" ? all.length - 1 : (at + (e.key === "ArrowUp" ? -1 : 1) + all.length) % all.length;
       all[to]?.focus();
     }
   };
-  return { open, show, hide, root, menu, onKeyDown };
+  /** Tab went out: it closes, and focus stays where it went. Not for what opened it: its own click closes it */
+  const leave = (to: Element) => {
+    if (to !== from.current) setOpen(false);
+  };
+  return { open, show, hide, leave, menu, onKeyDown };
 }
 
-/** The list's top row: search, then + for a new bot. `creating`: the New bot page is open. `canCreate` false: the bot file can't be read. */
-export const BotsTop = ({ query, onQuery, onNew, creating = false, canCreate = true }: {
+/** The list's top row: search, + for a new bot, then `children`: the app's own hide-list button. `field` and `onFieldKey`: ⌘F's
+ *  target and the app's fieldKey rules. `creating`: the New bot page is open. `canCreate` false: the bot file can't be read. */
+export const BotsTop = ({ query, onQuery, onNew, creating = false, canCreate = true, field, onFieldKey, children }: {
   query: string; onQuery: (text: string) => void; onNew: () => void; creating?: boolean; canCreate?: boolean;
+  field?: Ref<HTMLInputElement>; onFieldKey?: KeyboardEventHandler<HTMLInputElement>; children?: ReactNode;
 }) => (
-  <div className="chats-top bots-top">
+  <div className="chats-top bots-top" {...DRAG}>
     <label className="bot-search">
-      <Glyph name="search" />
-      <input type="search" value={query} placeholder={B.search} aria-label={B.search} autoComplete="off" spellCheck={false} onChange={(e) => onQuery(e.target.value)} />
+      {query === "" && <Glyph name="search" />}
+      <input ref={field} type="search" value={query} placeholder={B.searchShort} aria-label={B.search} title={B.searchTitle} autoComplete="off" spellCheck={false} onChange={(e) => onQuery(e.target.value)} onKeyDown={onFieldKey} />
+      {/* a press keeps focus in the field */}
+      {query !== "" && <button type="button" className="icon" aria-label={B.clear} title={B.clear} onMouseDown={(e) => e.preventDefault()} onClick={() => onQuery("")}>{CLEAR}</button>}
     </label>
     <button type="button" className="icon" aria-label={B.newBot} title={B.newBot} aria-current={creating ? "page" : undefined} disabled={!canCreate} onClick={onNew}><Glyph name="plus" /></button>
+    {children}
   </div>
 );
 
@@ -99,8 +116,8 @@ const LONG_PRESS_MS = 500;
 
 /** One bot: a row, or a tile when `tile`. Right-click, a long press and the menu key open its menu; a row also has ⋯.
  *  `pinsFull`: the pin limit is reached, so Pin to top is off and says why. */
-export function BotItem({ bot, current, tile = false, pinsFull, maxPins, onOpen, onPin }: {
-  bot: BotRowData; current: boolean; tile?: boolean; pinsFull: boolean; maxPins: number;
+export function BotItem({ bot, current, tile = false, countAt = "avatar", pinsFull, maxPins, onOpen, onPin }: {
+  bot: BotRowData; current: boolean; tile?: boolean; countAt?: CountAt; pinsFull: boolean; maxPins: number;
   onOpen: () => void; onPin: (pinned: boolean) => void;
 }) {
   const m = useMenu();
@@ -110,7 +127,7 @@ export function BotItem({ bot, current, tile = false, pinsFull, maxPins, onOpen,
   const n = bot.unread ?? 0;
   const off = !bot.pinned && pinsFull;
   const endPress = () => clearTimeout(press.current.timer);
-  const av = <BotAvatar role={bot.role} colour={bot.colour} size={tile ? 48 : 28} unread={n} needs={bot.needs} />;
+  const av = <BotAvatar role={bot.role} colour={bot.colour} size={tile ? 48 : 28} unread={tile || countAt === "avatar" ? n : 0} needs={bot.needs} />;
   const said = n > 0 && <span className="sr">, {B.replies(n)}</span>;
   return (
     <li className={tile ? "bot-pin" : "bot-item"} data-open={m.open || undefined}
@@ -141,8 +158,8 @@ export function BotItem({ bot, current, tile = false, pinsFull, maxPins, onOpen,
         {av}
         {tile ? <><b title={bot.name}>{bot.name}</b><span className="bot-tag">{bot.role}</span>{bot.needs && <span className="sr">, {B.needs}</span>}{said}</> : (
           <span className="t">
-            <span className="l1"><b title={bot.name}>{bot.name}</b><span className="bot-tag">{bot.role}</span>{bot.time && <time>{bot.time}</time>}</span>
-            <span className="l2">{bot.needs && <strong>{B.needs}</strong>}{bot.preview}{said}</span>
+            <span className="l1"><b title={bot.name}>{bot.name}</b>{bot.role && <span className="bot-tag">{bot.role}</span>}{bot.time && <time>{bot.time}</time>}</span>
+            {(bot.preview || bot.needs || n > 0) && <span className="l2"><span className="p">{bot.needs && <strong>{B.needs}</strong>}{bot.preview}{said}</span>{countAt === "end" && n > 0 && <span className="bot-count" aria-hidden="true">{shownCount(n)}</span>}</span>}
           </span>
         )}
       </button>
@@ -166,10 +183,13 @@ export function BotItem({ bot, current, tile = false, pinsFull, maxPins, onOpen,
   );
 }
 
-/** Everything between the top row and the bottom bar. `bots` come in list order. `children`: the search results, shown in
- *  place of the list. `unsafe`: `bot_unsafe`; the caller still passes the Default row, so every chat stays in reach. */
-export function BotList({ bots, current, tab, maxPins = 3, unsafe = false, children, onTab, onOpen, onPin, onRetry }: {
-  bots: BotRowData[]; current: string | null; tab: BotTab; maxPins?: number; unsafe?: boolean; children?: ReactNode;
+/** Everything between the top row and the bottom bar. `bots` come in list order. `found`: a search is
+ *  open: the bots whose name or role matches, then `chats`, the app's own rows (with ChatOwner) and notes. `unsafe`: the file
+ *  that was refused; the caller passes one row: Default with only its own chats (bots.json), or "All chats" (assign.json, no
+ *  one knows whose a chat is). `hidden`: how many bot chats Default's row leaves out. */
+export function BotList({ bots, current, tab, maxPins = 3, countAt, unsafe, hidden = 0, found, onTab, onOpen, onPin, onRetry }: {
+  bots: BotRowData[]; current: string | null; tab: BotTab; maxPins?: number; countAt?: CountAt; unsafe?: BotFile; hidden?: number;
+  found?: { bots: BotRowData[]; chats: ReactNode };
   onTab: (tab: BotTab) => void; onOpen: (id: string) => void; onPin: (id: string, pinned: boolean) => void; onRetry: () => void;
 }) {
   const panel = useId();
@@ -188,7 +208,7 @@ export function BotList({ bots, current, tab, maxPins = 3, unsafe = false, child
   const waiting = bots.filter((b) => (b.unread ?? 0) > 0);
   const only = bots.length === 1;
   const item = (b: BotRowData, tile = false) => (
-    <BotItem key={b.id} bot={b} tile={tile} current={b.id === current} pinsFull={pins.length >= maxPins} maxPins={maxPins} onOpen={() => onOpen(b.id)}
+    <BotItem key={b.id} bot={b} tile={tile} countAt={countAt} current={b.id === current} pinsFull={pins.length >= maxPins} maxPins={maxPins} onOpen={() => onOpen(b.id)}
       onPin={(pinned) => {
         moved.current = { id: b.id, pinned };
         onPin(b.id, pinned);
@@ -196,8 +216,11 @@ export function BotList({ bots, current, tab, maxPins = 3, unsafe = false, child
   );
   return (
     <div className="bot-list" ref={root}>
-      {unsafe && <div className="bot-unsafe" role="alert"><p>{B.unsafe}</p><button type="button" className="act quiet" onClick={onRetry}>{B.retry}</button></div>}
-      {children ?? <>
+      {unsafe && <div className="bot-unsafe" role="alert"><p>{B.unsafe} {B.unsafeFile(unsafe)}{hidden > 0 && ` ${B.hidden(hidden)}`}</p><button type="button" className="act quiet" onClick={onRetry}>{B.retry}</button></div>}
+      {found ? <>
+        {found.bots.length > 0 && <section aria-label={B.list}><h3 className="group label">{B.list}</h3><ul>{found.bots.map((b) => item(b))}</ul></section>}
+        {found.chats}
+      </> : <>
         {!only && <BotTabs tab={tab} unread={waiting.length} panel={panel} onTab={onTab} />}
         <div id={panel} {...(!only && { role: "tabpanel", "aria-label": B[tab] })}>
           {only || tab === "all" ? <>
@@ -212,53 +235,77 @@ export function BotList({ bots, current, tab, maxPins = 3, unsafe = false, child
   );
 }
 
-/** "Chats ▾" in the header: this bot's chats, newest first, then New chat. `chat` null: a chat with no message yet. */
-export function ChatsMenu({ bot, chats, chat, onOpen, onNew }: {
-  bot: string; chats: BotChat[]; chat: string | null; onOpen: (id: string) => void; onNew: () => void;
+/** "Chats ▾" in the header: a panel with this bot's chats. `children` draws them: the app's own rows (ManagedChatRow, so each
+ *  keeps its ⋯ with Rename, Archive and Delete), groups and notes; call `close` when a row opens its chat. `title` null: a
+ *  chat with no message yet. `archived` true: the rows are the archived ones. `more`: older chats are left to load. */
+export function ChatsPanel({ bot, title, count, archived = false, archivedCount, more = false, busy = false, newEnd, children, onNew, onMore, onArchived }: {
+  bot: string; title: string | null; count: number; archived?: boolean; archivedCount?: number; more?: boolean; busy?: boolean;
+  /** The mark of the new chat that is not saved yet (Working, Done, Failed), as the bottom bar's New chat had */
+  newEnd?: ReactNode;
+  children: (close: () => void) => ReactNode;
+  onNew: () => void; onMore: () => void; onArchived: (archived: boolean) => void;
 }) {
-  const m = useMenu();
-  const title = chats.find((c) => c.id === chat)?.title ?? B.newChat;
+  const m = useMenu(".row");
+  const name = title ?? B.newChat;
+  const turned = useRef(false);
+  useLayoutEffect(() => {
+    if (!turned.current) return;
+    turned.current = false;
+    m.menu.current?.querySelector<HTMLElement>("[data-turn]")?.focus();
+  }, [archived]);
+  const turn = (to: boolean) => {
+    turned.current = true;
+    onArchived(to);
+  };
+  const close = () => m.hide();
   return (
     <span className="bot-chats">
-      <button type="button" className="bot-chats-btn" aria-haspopup="menu" aria-expanded={m.open} aria-label={`${B.chats}: ${title}, ${B.count(chats.length)}`} title={title}
-        onClick={(e) => (m.open ? m.hide(e.detail === 0) : m.show(e.currentTarget))}>
-        <span className="nm wide">{title}</span><span className="wide n">· {B.count(chats.length)}</span><span className="narrow">{B.chats}</span><Chevron to="down" />
+      <button type="button" className="bot-chats-btn" aria-haspopup="dialog" aria-expanded={m.open} aria-label={`${B.chats}: ${name}, ${B.count(count)}`} title={name}
+        onClick={(e) => {
+          if (m.open) return m.hide(e.detail === 0);
+          if (archived) onArchived(false);
+          m.show(e.currentTarget);
+        }}>
+        <span className="nm wide">{name}</span><span className="wide n">· {B.count(count)}</span><span className="narrow">{B.chats}</span><Chevron to="down" />
       </button>
       {m.open && (
-        <div ref={m.menu} className="menu bot-menu chats-of" role="menu" aria-label={B.chatsOf(bot)} onKeyDown={m.onKeyDown}>
-          <div className="menu-label" aria-hidden="true">{B.chatsOf(bot)}</div>
-          <div className="rows" role="none">
-            {chats.map((c) => (
-              <button key={c.id} type="button" className="mi" role="menuitemradio" aria-checked={c.id === chat} tabIndex={-1} data-unread={c.unread || undefined} onClick={(e) => {
-                m.hide(e.detail === 0);
-                onOpen(c.id);
-              }}>
-                <span className="ck">{c.id === chat && <Glyph name="ok" />}</span>
-                <span className="tt">{c.title}</span>{c.unread && <span className="sr">{B.unreadMark}</span>}
-                {c.time && <time>{c.time}</time>}
-              </button>
-            ))}
+        <div ref={m.menu} className="menu bot-menu chats chats-of" role="dialog" aria-label={B.chatsOf(bot)}
+          onBlur={(e) => {
+            if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) m.leave(e.relatedTarget);
+          }}
+          // a row's own menu, rename field and Delete question answer their keys first
+          onKeyDown={(e) => {
+            if (e.key !== "Tab" && !e.defaultPrevented && !(e.target instanceof HTMLInputElement)) m.onKeyDown(e);
+          }}>
+          {archived ? <button type="button" className="row back" data-turn onClick={() => turn(false)}><Chevron to="right" /><span className="title">{T.manage.archived}</span></button>
+            : <button type="button" className="row" aria-current={title === null ? "true" : undefined} onClick={() => {
+              close();
+              onNew();
+            }}><Glyph name="plus" /><span className="title">{B.newChat}</span>{newEnd}<span className="key">{T.list.newChatKeys}</span></button>}
+          <div className="rows">
+            {children(close)}
+            {more && <button type="button" className="act quiet more" disabled={busy} onClick={onMore}>{T.list.more}</button>}
           </div>
-          {chats.length > 0 && <hr />}
-          <button type="button" className="mi" role="menuitem" tabIndex={-1} onClick={(e) => {
-            m.hide(e.detail === 0);
-            onNew();
-          }}><span className="ck"><Glyph name="plus" /></span><span className="tt">{B.newChat}</span><span className="key">⌘N</span></button>
+          {!archived && <button type="button" className="row archived-row" data-turn onClick={() => turn(true)}>
+            <span className="title">{T.manage.archived}</span>{archivedCount !== undefined && <span className="n"> · {archivedCount}</span>}
+          </button>}
         </div>
       )}
     </span>
   );
 }
 
-/** Inside the chat's <header>: whose chat this is and its Chats menu. `onBack`: the narrow window's way back to the list. */
-export const BotHead = ({ bot, onBack, ...menu }: {
+/** At the end of a found chat's row: whose chat it is. Give it to ManagedChatRow's `end`, before the row's own mark. */
+export const ChatOwner = ({ bot }: { bot: string }) => <span className="end bot-of"><span className="sr">, {B.inBot} </span><span title={bot}>{bot}</span></span>;
+
+/** Inside the chat's <header>: whose chat this is and its Chats panel. `onBack`: the narrow window's way back to the list. */
+export const BotHead = ({ bot, onBack, ...panel }: {
   bot: Pick<BotRowData, "name" | "role" | "colour" | "needs">; onBack?: () => void;
-  chats: BotChat[]; chat: string | null; onOpen: (id: string) => void; onNew: () => void;
-}) => (
+} & Omit<Parameters<typeof ChatsPanel>[0], "bot">) => (
   <>
     {onBack && <BackButton onBack={onBack} />}
-    <span className="bot-who"><BotAvatar role={bot.role} colour={bot.colour} size={24} needs={bot.needs} /><b>{bot.name}</b><span className="bot-tag">{bot.role}</span></span>
-    <ChatsMenu bot={bot.name} {...menu} />
+    <span className="bot-who"><BotAvatar role={bot.role} colour={bot.colour} size={24} needs={bot.needs} /><b>{bot.name}</b>{bot.role && <span className="bot-tag">{bot.role}</span>}</span>
+    <ChatsPanel bot={bot.name} {...panel} />
   </>
 );
 

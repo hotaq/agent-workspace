@@ -33,12 +33,14 @@
 
 /* the list: 312 px, the whole window when narrow */
 .chats.bots { width: 312px; padding: 0 var(--s2); }
-.bots .chats-top { gap: var(--s2); margin: 0 calc(-1 * var(--s2)); }
+.bots .chats-top { gap: var(--s1); margin: 0 calc(-1 * var(--s2)); }
 .bots .chats-bottom { margin-left: calc(-1 * var(--s2)); margin-right: calc(-1 * var(--s2)); }
 .bot-search { flex: 1; min-width: 0; height: var(--control); display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s2); border-radius: var(--r-action); background: var(--sel); color: var(--ink-2); }
 .bot-search .ico { width: 14px; height: 14px; }
 .bot-search input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: none; background: transparent; color: var(--ink); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); -webkit-appearance: none; appearance: none; }
 .bot-search input::placeholder { color: var(--ink-2); }
+.bot-search input::-webkit-search-cancel-button { display: none; }
+.bot-search .icon { margin-right: calc(-1 * var(--s2)); }
 .bot-search:focus-within { box-shadow: inset 0 0 0 1px var(--field-focus); }
 .bots-top .icon[aria-current] { background: var(--sel); color: var(--ink); }
 .bots-top .icon:disabled { background: transparent; color: var(--edge); }
@@ -58,7 +60,9 @@
 /* a long role is cut before the name is */
 .bot-row .l1 .bot-tag { flex: 0 99 auto; min-width: 40px; }
 .bot-row time { flex: none; margin-left: auto; padding-left: var(--s1); color: var(--ink-2); font: var(--w-regular) var(--text-small) / 1 var(--font-ui); }
-.bot-row .l2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); }
+.bot-row .l2 { display: flex; align-items: center; gap: var(--s2); min-height: 18px; color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); }
+.bot-row .l2 .p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-row .bot-count { background: var(--ink); color: var(--bg); }
 .bot-row .l2 strong { font-weight: 600; color: var(--ink); }
 .bot-row[data-unread] :is(time, .l2), .bot-tile[data-unread] b { color: var(--ink); }
 :is(.bot-row, .bot-tile)[data-unread] b { font-weight: 700; }
@@ -106,14 +110,29 @@
 .bot-chats-btn .n { color: var(--ink-2); }
 .bot-chats-btn .narrow { display: none; }
 .bot-back .chev { width: var(--icon); height: var(--icon); transform: rotate(180deg); color: inherit; }
-.chats-of { top: calc(100% + var(--s1)); left: var(--s4); width: 300px; max-height: calc(100vh - 2 * var(--bar)); }
-.chats-of .rows { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
-.chats-of .tt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chats-of .ck { flex: none; width: 14px; margin: 0; }
-.chats-of .ck .ico { width: 14px; height: 14px; }
-.chats-of time { flex: none; color: var(--ink-2); font: var(--w-regular) var(--text-small) / 1 var(--font-ui); }
-.chats-of [data-unread] .tt { font-weight: 700; }
-.chats-of [data-unread] time { color: var(--ink); }
+/* its panel: New chat above and Archived below stay put, the chats between them scroll. Rows, groups and row menus are the app's */
+.chats.chats-of { top: calc(100% + var(--s1)); left: var(--s4); width: 320px; max-height: min(520px, 100vh - var(--bar) - var(--s5)); padding: var(--s1); overflow: visible; border: 0; background: var(--surface); }
+.chats-of .rows { min-height: 0; padding: var(--s1) 0; overflow-y: auto; border: solid var(--rule); border-width: 1px 0; margin: var(--s1) 0; }
+.chats-of .rows:last-child { margin-bottom: 0; border-bottom: 0; }
+.chats-of .row { flex: none; }
+.chats-of .row.archived-row { margin: 0; }
+.chats-of > .row { color: var(--ink); }
+.chats-of .key { flex: none; color: var(--ink-2); font: var(--w-regular) var(--text-small) / 1 var(--font-ui); }
+.chats-of .back .chev { width: var(--icon); transform: rotate(180deg); }
+.chats-of .act.quiet { background: var(--soft); }
+.chats-of .row:is(:hover, :focus-visible, [data-ring="on"]:focus, [aria-current="true"]) { background: var(--soft); }
+.chats-of .row:is(:hover, :focus-visible, [aria-current="true"]) .key { color: var(--ink); }
+/* the menu of a row near the end scrolls into view whole, not only its first item */
+.chats-of .row-menu:not(.confirm) { background: var(--soft); box-shadow: 0 8px 24px rgb(0 0 0 / .35); }
+.chats-of .row-menu .mi:is(:hover, :focus-visible) { background: var(--sel); }
+.chats-of .row-menu .key { color: var(--ink); }
+.chats-of .rows:has(.row-menu:not(.confirm)) { min-height: 220px; } /* a short list still has room for it */
+.chats-of .row-menu .mi:first-child { scroll-margin-bottom: 96px; }
+
+/* search results: whose chat it is stays while the ⋯ shows beside it */
+.bots .row .bot-of { max-width: 112px; }
+.bots .bot-of > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bots.bots li .row .end.bot-of { visibility: visible; }
 
 .bot-note { max-width: var(--column); margin: 0 auto var(--s2); padding: 0 var(--s3); color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); overflow-wrap: anywhere; }
 
@@ -154,7 +173,7 @@
   .chats.bots { width: 100%; border-right: 0; }
   .bot-who .bot-tag, .bot-chats-btn .wide { display: none; }
   .bot-chats-btn .narrow { display: inline; }
-  .chats-of { left: var(--s3); right: var(--s3); width: auto; }
+  .chats.chats-of { left: var(--s3); right: var(--s3); width: auto; }
   .new-bot .fld { grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
   .settings .new-bot .fld > :is(label, .lb), .settings .new-bot .fld:has(.bot-look) > .lb { padding: 0; }
 }
@@ -164,7 +183,14 @@
   .bot-search, .bot-tabs button, .bot-chats-btn, .bots-top .icon, .bot-back { min-height: 44px; }
   .bots-top .icon, .bot-back, .swatches label { width: 44px; }
   .bot-menu .mi, .swatches label { min-height: 44px; }
+  .bot-tabs button { min-width: 44px; justify-content: center; }
+  :is(.bots, .chats-of) .row { height: 44px; }
+  :is(.bots, .chats-of) .row-more { top: 0; right: 0; width: 44px; height: 44px; opacity: 1; } /* no hover to wait for */
+  :is(.bots, .chats-of) .row-menu:not(.confirm) { top: 48px; }
+  .chats-of .row-menu .mi:first-child { scroll-margin-bottom: 112px; }
+  :is(.bots, .chats-of) li:has(.row-more) .row { padding-right: 48px; }
+  .bots .chats-bottom .memory-entry.memory-entry { width: 44px; height: 44px; }
   .settings .new-bot :is(input, select).field, .settings .new-bot .act { height: auto; min-height: 44px; }
   :is(.bot-role, .bot-select) > .chev { top: 16px; }
 }
-@media (pointer: coarse) and (max-width: 560px) { .swatches { max-width: 176px; } } /* two rows of four */
+@media (pointer: coarse) and (max-width: 560px) { .swatches { max-width: 176px; } } /* four, then three */

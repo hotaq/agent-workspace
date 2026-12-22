@@ -326,13 +326,13 @@ fn a_secret_is_refused_and_never_echoed() {
     let d = Data::new();
     let v = d.vault();
     let key = "sk-proj-Abc123Def456Ghi789Jkl012Mno345";
-    for (title, tags, body) in [(key, vec![], ""), ("T", vec!["password=hunter2abcd".to_string()], ""), ("T", vec![], &format!("see {key}")[..]), ("T", vec![], "-----BEGIN PRIVATE KEY-----\nabc")] {
+    for (title, tags, body, field) in [(key, vec![], "", Field::Title), ("T", vec!["password=hunter2abcd".to_string()], "", Field::Tags), ("T", vec![], &format!("see {key}")[..], Field::Text), ("T", vec![], "-----BEGIN PRIVATE KEY-----\nabc", Field::Text)] {
         let e = v.create("", title, &tags, body).unwrap_err();
-        assert_eq!(e, VaultError::SecretDetected);
+        assert_eq!(e, VaultError::SecretDetected(field));
         assert!(!e.to_string().contains("sk-"));
     }
     let a = new(&v, "", "Fine", "");
-    assert_eq!(v.update(&a.id, &a.rev, "Fine", &[], &format!("token: {key}")).unwrap_err(), VaultError::SecretDetected);
+    assert_eq!(v.update(&a.id, &a.rev, "Fine", &[], &format!("token: {key}")).unwrap_err(), VaultError::SecretDetected(Field::Text));
     assert_eq!(v.owner_list().len(), 1);
     // nothing was written for the refused ones
     assert_eq!(fs::read_dir(d.notes()).unwrap().filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().ends_with(".md")).count(), 1);
@@ -386,7 +386,7 @@ fn a_new_note_in_a_folder_named_in_another_case_keeps_the_name_on_disk() {
     assert_eq!(before.len(), 2);
     assert_eq!(v.owner_get(&typed.id).unwrap().summary.folder, "Work/Sub");
     // a secret in a folder name is refused, since the folder is shown to the bot (I3)
-    assert_eq!(v.create("sk-proj-Abc123Def456Ghi789Jkl012Mno345", "T", &[], "").unwrap_err(), VaultError::SecretDetected);
+    assert_eq!(v.create("sk-proj-Abc123Def456Ghi789Jkl012Mno345", "T", &[], "").unwrap_err(), VaultError::SecretDetected(Field::Folder));
 }
 
 #[test]
@@ -404,7 +404,7 @@ fn an_ordinary_long_folder_name_is_accepted_and_a_key_as_a_folder_name_is_refuse
     let keys = ["sk-proj-Abc123Def456Ghi789Jkl012Mno345".to_owned(), format!("ghp_{}", "Ab12".repeat(9)), format!("AKIA{}", "IOSFODNN7EXAMPLE"), "password=hunter2abcd".to_owned(), format!("#ghp_{}", "Ab12".repeat(9)), format!("🔑ghp_{}", "Ab12".repeat(9)), format!("งานghp_{}", "Ab12".repeat(9))];
     for key in &keys {
         for folder in [key.clone(), format!("Work/{key}")] {
-            assert_eq!(v.create(&folder, "Refused", &[], "").unwrap_err(), VaultError::SecretDetected, "{folder}");
+            assert_eq!(v.create(&folder, "Refused", &[], "").unwrap_err(), VaultError::SecretDetected(Field::Folder), "{folder}");
         }
     }
     // made on disk by another program: only the index can catch it
@@ -455,12 +455,12 @@ fn invisible_and_reversing_characters_are_refused_in_titles_tags_and_folders() {
     let v = d.vault();
     for c in ['\u{200b}', '\u{200c}', '\u{200d}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}', '\u{feff}', '\u{ad}', '\u{2028}', '\u{e0041}', '\u{7f}'] {
         let t = format!("a{c}b");
-        assert_eq!(v.create("", &t, &[], "").unwrap_err(), VaultError::Invalid, "title {c:?}");
-        assert_eq!(v.create("", "T", &[t.clone()], "").unwrap_err(), VaultError::Invalid, "tag {c:?}");
-        assert_eq!(v.create(&t, "T", &[], "").unwrap_err(), VaultError::Invalid, "folder {c:?}");
+        assert_eq!(v.create("", &t, &[], "").unwrap_err(), VaultError::Invalid(Field::Title), "title {c:?}");
+        assert_eq!(v.create("", "T", &[t.clone()], "").unwrap_err(), VaultError::Invalid(Field::Tags), "tag {c:?}");
+        assert_eq!(v.create(&t, "T", &[], "").unwrap_err(), VaultError::Invalid(Field::Folder), "folder {c:?}");
     }
     let n = new(&v, "", "Fine", "");
-    assert_eq!(v.update(&n.id, &n.rev, "a\u{202e}b", &[], "").unwrap_err(), VaultError::Invalid);
+    assert_eq!(v.update(&n.id, &n.rev, "a\u{202e}b", &[], "").unwrap_err(), VaultError::Invalid(Field::Title));
     // what people write is still accepted: Thai, accents, emoji with a skin tone, and these characters in the text
     v.create("", "\u{e01}\u{e32}\u{e41}\u{e1f}", &["caf\u{e9}".into(), "\u{1f44d}\u{1f3fd}".into()], "a\u{200b}b").unwrap();
     assert!(v.owner_list().len() == 2);
@@ -472,15 +472,15 @@ fn bad_text_and_folders_are_refused() {
     let v = d.vault();
     let long = "t".repeat(201);
     for title in ["", "   ", "two\nlines", "esc\u{1b}[31m", long.as_str()] {
-        assert_eq!(v.create("", title, &[], "").unwrap_err(), VaultError::Invalid, "{title:?}");
+        assert_eq!(v.create("", title, &[], "").unwrap_err(), VaultError::Invalid(Field::Title), "{title:?}");
     }
-    assert_eq!(v.create("", "T", &["a\nb".into()], "").unwrap_err(), VaultError::Invalid);
-    assert_eq!(v.create("", "T", &[" ".into()], "").unwrap_err(), VaultError::Invalid);
-    assert_eq!(v.create("", "T", &vec!["a".to_string(); 33], "").unwrap_err(), VaultError::Invalid);
-    assert_eq!(v.create("", "T", &["t".repeat(41)], "").unwrap_err(), VaultError::Invalid);
-    assert_eq!(v.create("", "T", &[], "bell\u{7}").unwrap_err(), VaultError::Invalid);
+    assert_eq!(v.create("", "T", &["a\nb".into()], "").unwrap_err(), VaultError::Invalid(Field::Tags));
+    assert_eq!(v.create("", "T", &[" ".into()], "").unwrap_err(), VaultError::Invalid(Field::Tags));
+    assert_eq!(v.create("", "T", &vec!["a".to_string(); 33], "").unwrap_err(), VaultError::Invalid(Field::Tags));
+    assert_eq!(v.create("", "T", &["t".repeat(41)], "").unwrap_err(), VaultError::Invalid(Field::Tags));
+    assert_eq!(v.create("", "T", &[], "bell\u{7}").unwrap_err(), VaultError::Invalid(Field::Text));
     for folder in ["..", "a/../b", "/abs", "a//b", ".hidden", "a/.git", "a:b", "a\\b", "x\ny", &"d/".repeat(9)] {
-        assert_eq!(v.create(folder, "T", &[], "").unwrap_err(), VaultError::Invalid, "{folder:?}");
+        assert_eq!(v.create(folder, "T", &[], "").unwrap_err(), VaultError::Invalid(Field::Folder), "{folder:?}");
     }
     // nothing was made on disk for any of them
     assert_eq!(fs::read_dir(d.notes()).unwrap().filter_map(Result::ok).filter(|e| e.file_name() != ".lock").count(), 0);

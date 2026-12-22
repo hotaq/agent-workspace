@@ -10,7 +10,7 @@ import { focusWithDeferredRing } from "../../ui/focus.ts";
 import { DRAG } from "../../app/titlebar.ts";
 import { foldTitle, NoteMarkdown, type NoteLinks } from "./NoteMarkdown.tsx";
 import {
-  AccessView, Backlinks, type Bot, type Hit, kb, LinkConfirm, LinkPicker, type Level, NoteBody, NoteCrumb, NoteDeleted, NoteEditor,
+  AccessView, Backlinks, type Bot, type Hit, kb, LinkConfirm, LinkPicker, type Level, NoteBody, NoteCrumb, NoteDeleted, NoteEditor, type NoteField,
   type NoteError, NoteHead, NoteList, NoteMenu, NotesEmpty, NotesLoadError, NotesSplit, type Seen, SeenBy, type Summary, UnsharedBanner,
 } from "./NotesLook.tsx";
 
@@ -63,8 +63,11 @@ export function orderedNotesApi(api: Api): Api {
   };
 }
 
+const FIELDS: NoteField[] = ["folder", "title", "tags", "text"];
 const asError = (e: unknown): NoteError =>
-  typeof e === "object" && e !== null && "kind" in e ? { kind: String((e as { kind: unknown }).kind), message: "" } : { kind: "note_io", message: "" };
+  typeof e === "object" && e !== null && "kind" in e
+    ? { kind: String((e as { kind: unknown }).kind), message: "", field: FIELDS.find((f) => f === (e as { why?: unknown }).why) }
+    : { kind: "note_io", message: "" };
 const bytesOf = (text: string) => encoder.encode(text).length;
 const inFolder = (folder: string, of: string) => folder === of || folder.startsWith(`${of}/`);
 /** What a [[link]] can't hold: such a title is typed by hand, never picked */

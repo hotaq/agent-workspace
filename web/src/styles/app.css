@@ -38,12 +38,10 @@ header h1 { display: flex; align-items: center; gap: var(--s2); font: var(--name
 .status[data-phase="start_error"]::before { background: var(--err); }
 /* The question of the turn you read, once it scrolled away: one line over the top of the text (it never pushes the text) */
 .ask { position: absolute; top: 100%; left: 0; right: 0; z-index: 1; padding: 4px var(--side); background: var(--you-bg); }
-.ask p { max-width: var(--column); margin: 0; font-size: var(--text-meta); color: var(--you-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ask p { margin: 0; font-size: var(--text-meta); color: var(--you-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* position: relative keeps absolute .sr text inside this scroll box (else it stretches the page, which then scrolls) */
 main { flex: 1; position: relative; overflow-y: auto; padding: var(--s5) var(--side) var(--s4); }
-/* the chat column starts at --side, under the bot's avatar, not in the middle of a wide window (owner, 2026-12-22) */
-.col { max-width: var(--column); }
 /* Empty and starting: the intro sits just above the text box */
 .col.blank { min-height: 100%; display: flex; flex-direction: column; justify-content: flex-end; padding-bottom: 8px; }
 .blank > h2 { font: var(--title-weight) var(--title-size) / var(--title-leading) var(--font-display); font-stretch: var(--title-stretch); margin: 0 0 12px; }
@@ -53,6 +51,10 @@ section.pane:has(.slash-pick) .col.blank > * { visibility: hidden; }
 
 .you { margin: 0 0 var(--gap-you) auto; width: fit-content; max-width: var(--you-width); background: var(--you-bg); color: var(--you-ink); padding: calc(var(--s2) + var(--nudge-text)) var(--s3) calc(var(--s2) - var(--nudge-text)); line-height: var(--lh-1); border-radius: var(--r-write); white-space: pre-wrap; overflow-wrap: anywhere; }
 .codex { margin: 0 0 var(--gap-answer); }
+/* text keeps a line you can read; code, tables, diffs and cards take the pane's width, like the box, in a list or a quote too */
+.codex .md :is(p, h3, h4, hr, :is(ul, ol, li):not(:has(.code, .table-wrap))) { max-width: var(--column); }
+.codex .md li:has(.code, .table-wrap) > span { display: block; max-width: var(--column); } /* an item's bare text, before or after its code */
+.codex .md li:has(.code, .table-wrap) > span:has(+ span) { float: left; white-space: pre; } /* a task's [x] stays on its text's line */
 .codex p { margin: 0 0 var(--gap-para); white-space: pre-wrap; overflow-wrap: anywhere; }
 .codex p:last-child { margin: 0; }
 
@@ -114,12 +116,12 @@ code { font: var(--w-bold) var(--text-meta) var(--font-text); background: var(--
 
 /* The jump button floats over the end of the text: it takes no space, so the text never moves when it shows */
 footer { position: relative; padding: 0 var(--side) var(--s3); }
-.jump-wrap { position: absolute; left: var(--side); right: var(--side); max-width: var(--column); bottom: 100%; margin-bottom: var(--s2); display: flex; justify-content: center; pointer-events: none; }
+.jump-wrap { position: absolute; left: var(--side); right: var(--side); bottom: 100%; margin-bottom: var(--s2); display: flex; justify-content: center; pointer-events: none; }
 .jump { pointer-events: auto; min-height: var(--control); padding: 0 var(--s3); border-radius: var(--r-control); background: var(--sel); color: var(--ink); box-shadow: none; }
 .jump:hover { background: var(--soft); }
 .jump:active { background: var(--outline-active); }
 /* One row: a capsule drawn with the line (B), with the text and round buttons; 4 + 28 + 4 = 36 px for one line; the label is for screen readers; the hint under the box shows warnings only */
-.box { display: flex; align-items: flex-end; gap: var(--s1); max-width: var(--column); border: 0; border-radius: var(--r-box); background: transparent; box-shadow: inset 0 0 0 1px var(--rule); padding: var(--s1); }
+.box { display: flex; align-items: flex-end; gap: var(--s1); border: 0; border-radius: var(--r-box); background: transparent; box-shadow: inset 0 0 0 1px var(--rule); padding: var(--s1); }
 .box.off { background: transparent; box-shadow: none; border: 1px dashed var(--edge); } /* starting or start error: you cannot type yet */
 /* text fields show focus with a lighter line, not the white line (owner disliked its weight); buttons and rows keep the focus fill + line */
 .box:focus-within { outline: none; box-shadow: inset 0 0 0 1px var(--field-focus); }
@@ -128,7 +130,7 @@ footer { position: relative; padding: 0 var(--side) var(--s3); }
 textarea { display: block; flex: 1; min-width: 0; font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); color: var(--ink); background: transparent; border: 0; padding: 4px var(--s1) 4px var(--s2); line-height: var(--lh-1); min-height: var(--round); max-height: var(--box-max); resize: none; outline: none; overflow-y: hidden; }
 textarea::placeholder { color: var(--ink-2); }
 textarea:disabled { cursor: not-allowed; }
-.hint { max-width: var(--column); margin: var(--s1) 0 0; font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); }
+.hint { margin: var(--s1) 0 0; font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); }
 .btn { width: var(--round); height: var(--round); border-radius: var(--r-round); display: inline-grid; place-items: center; flex: none; transition: background-color var(--t-fast) var(--ease-out); }
 .btn svg { width: var(--icon); height: var(--icon); }
 .send { background: var(--primary); color: var(--primary-ink); }
@@ -218,7 +220,7 @@ textarea:disabled { cursor: not-allowed; }
 }
 
 /* S7 queue / steer (docs/design/S7-queue-steer/spec.md, from its mock.css): working styles; UX/UI styles the rest */
-.queued { margin: 0 var(--s5); max-width: calc(var(--column) - 2 * var(--s5)); height: var(--control); padding: 0 0 0 var(--s1); display: flex; align-items: center; gap: 0; background: var(--sel); box-shadow: none; border-radius: var(--r-write) var(--r-write) 0 0; }
+.queued { margin: 0 var(--s5); height: var(--control); padding: 0 0 0 var(--s1); display: flex; align-items: center; gap: 0; background: var(--sel); box-shadow: none; border-radius: var(--r-write) var(--r-write) 0 0; }
 .q-edit { flex: 1; min-width: 0; height: var(--control); padding: calc(2 * var(--nudge)) var(--s3) 0; line-height: var(--lh-small); border-radius: var(--r-action); background: transparent; color: var(--ink); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .q-edit:hover { background: var(--hover); }
 .q-edit .q-label { color: var(--ink-2); }
@@ -345,7 +347,7 @@ code.path { display: block; width: fit-content; max-width: 100%; margin-top: 6px
 .status[data-phase="needs"]::before { background: var(--ink); }
 
 /* the folder chip above the text box; plain text after the first message; a refused folder's reason on its own line */
-.folder-row { position: relative; max-width: var(--column); margin: 0 0 var(--s3); display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); padding-left: calc(var(--s3) - var(--s2)); }
+.folder-row { position: relative; margin: 0 0 var(--s3); display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); padding-left: calc(var(--s3) - var(--s2)); }
 .folder { position: relative; height: var(--control-small); min-width: 0; max-width: 100%; display: inline-flex; align-items: center; gap: var(--s1); padding: 0 var(--s2); border-radius: var(--r-s); background: transparent; color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); }
 .folder .name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 button.folder { transition: background-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
@@ -542,7 +544,7 @@ pre.diff .d-at { color: var(--ink-2); }
 
 /* S11 Memory, direction 1. */
 /* the Memory page takes the chat pane's place, like a chat, in the app's 680 px column */
-.mem .col { margin: 0 auto; } /* Memory, Settings and New bot keep their place in the middle; only the chat moved left */
+.mem .col { max-width: var(--column); margin: 0 auto; } /* Memory, Settings and New bot: a column in the middle. The chat takes the pane's width, --side in from both edges (owner, 2026-12-22) */
 .mem .mem-head h2 { margin: 0; font: var(--title-weight) var(--title-size) / var(--title-leading) var(--font-display); font-stretch: var(--title-stretch); }
 .mem .mem-lead { margin: var(--s2) 0 var(--s4); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); color: var(--ink-2); }
 
@@ -711,7 +713,7 @@ pre.diff .d-at { color: var(--ink-2); }
 .edw { position: relative; }
 textarea.ed { display: block; width: 100%; min-height: 280px; margin: var(--s3) 0 0; padding: var(--s3); border: 0; border-radius: var(--r-m); background: var(--bg); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rule); font: var(--w-regular) var(--text-code) / 1.6 var(--font-mono); resize: vertical; outline: none; }
 textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
-:is(textarea.ed, .ed-title)[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--err); }
+:is(textarea.ed, .ed-title, .ed-folder)[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--err); }
 .nv .field-err { margin: var(--s2) 0 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--err); }
 .bar2 { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-top: var(--s3); }
 .bar2 .count { margin-right: auto; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
@@ -796,7 +798,7 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
 .settings .field { min-height: var(--control); }
 .settings .field.mono { font-family: var(--font-mono); font-size: var(--text-code); }
 .settings .field::placeholder { color: var(--ink-2); }
-.settings .srv-form .hint { max-width: none; margin: var(--s1) 0 0; }
+.settings .srv-form .hint { margin: var(--s1) 0 0; }
 .settings .scopes { margin: 0 0 var(--s2); }
 .settings .scope[aria-pressed="true"] { background: var(--sel); color: var(--ink); }
 .settings .kv { display: flex; align-items: center; gap: var(--s2); margin: 0 0 var(--s2); }

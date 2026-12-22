@@ -572,13 +572,51 @@ describe("sidebar folders (S33 PR 7)", () => {
     await vi.advanceTimersByTimeAsync(1); // the last drop's click eater leaves the window by a timer
   });
 
-  test("drag: the list scrolls to its edge even past a frame that did not move, and the frames stop there", async () => {
+  test("drag: the list scrolls by the clock, as fast at 60 Hz, 120 Hz and on slow frames; a late frame counts 100 ms", async () => {
+    const w = await start(list());
+    const nav = w.$("nav")!;
+    let top = 5000, now = 0;
+    Object.defineProperties(nav, {
+      scrollHeight: { value: 10_100 }, clientHeight: { value: 100 },
+      scrollTop: { get: () => top, set: (to: number) => { top = Math.max(0, Math.min(10_000, Math.trunc(to))); } },
+    });
+    const queued: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((f) => queued.push(f));
+    const frames = (gap: number, n: number) => {
+      for (let i = 0; i < n; i++) {
+        now += gap;
+        for (const f of queued.splice(0)) f(now);
+      }
+    };
+    /** How far the list goes up in `n` frames, `gap` ms apart, from rest */
+    const up = async (gap: number, n: number) => {
+      await pointer(nav, "pointermove", { clientX: 5, clientY: 10 }); // beside the list: it rests
+      frames(gap, 1);
+      const from = top;
+      await pointer(nav, "pointermove", { clientX: 0, clientY: 10 });
+      frames(gap, n);
+      return from - top;
+    };
+    await pointer(w.botRow("old"), "pointerdown", { clientX: 0, clientY: 100 });
+    // the first frame's 8 px, then one second: 480 px at any frame rate
+    for (const hz of [60, 120, 20]) expect(await up(1000 / hz, hz + 1), `${hz} Hz`).toBeCloseTo(488, -1);
+    expect(await up(1000, 2)).toBe(8 + 48);
+    top = 30;
+    expect(await up(1000 / 60, 10)).toBe(30);
+    expect(queued).toEqual([]); // at the edge the frames stop
+    raf.mockRestore();
+    await key(w.botRow("old"), { key: "Escape" });
+    await pointer(w.botRow("old"), "pointerup");
+    await vi.advanceTimersByTimeAsync(1);
+  });
+
+  test("drag: a frame that moves nothing does not end the list's scroll, and the frames stop at the edge", async () => {
     const w = await start(list());
     const nav = w.$("nav")!;
     let top = 24, writes = 0;
     Object.defineProperties(nav, {
       scrollHeight: { value: 124 }, clientHeight: { value: 100 },
-      // the third write is lost: what CI's WebKit did one step short of the top
+      // the third write moves nothing
       scrollTop: { get: () => top, set: (to: number) => { if (++writes !== 3) top = Math.max(0, Math.min(24, to)); } },
     });
     const still = async () => {

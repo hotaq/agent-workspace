@@ -235,7 +235,8 @@ pub struct ErrorPayload {
     /// `unsafe_folder`: the folder to clear
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// `folder_refused`: which rule refused it ([`FolderRefusal::code`]; the screen has the words)
+    /// `folder_refused`: which rule refused it ([`FolderRefusal::code`]; the screen has the words).
+    /// `note_secret_detected` / `note_invalid`: the name of the note's refused field
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<&'static str>,
     /// `engine_not_allowed`: the title of the note that keeps the chat from the other engine (B11)

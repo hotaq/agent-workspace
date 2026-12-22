@@ -249,12 +249,59 @@ describe("writing", () => {
     await open("Test commands");
     await click(btn("Edit"));
     await type($<HTMLTextAreaElement>("textarea")!, "token sample-not-a-real-token-0000");
-    b.st.fail.set("note_update", { kind: "note_secret_detected", message: "SECRET english" });
+    b.st.fail.set("note_update", { kind: "note_secret_detected", message: "SECRET english", why: "text" });
     await click(btn("Save"));
     await flush();
     expect($(".field-err")!.textContent).toContain("looks like a key or token");
     expect($(".field-err")!.textContent).not.toContain("SECRET english");
     expect($<HTMLTextAreaElement>("textarea")!.value).toBe("token sample-not-a-real-token-0000");
+  });
+
+  test.each([
+    ["note_secret_detected", "folder", ".ed-folder", "Category"],
+    ["note_secret_detected", "title", ".ed-title", "Title"],
+    ["note_secret_detected", "text", "textarea", "Note text"],
+    ["note_invalid", "folder", ".ed-folder", "Category"],
+    ["note_invalid", "title", ".ed-title", "Title"],
+    ["note_invalid", "text", "textarea", "Note text"],
+  ])("%s in the %s: that box alone is marked and focused, the words name it, everything typed stays", async (kind, why, sel, name) => {
+    const b = backend();
+    await mount(b.api);
+    await click(btn("New note"));
+    const key = `ghp_${"Ab12".repeat(9)}`;
+    await field($<HTMLInputElement>(".ed-folder")!, `Work/${key}`);
+    await field($<HTMLInputElement>(".ed-title")!, "Deploy steps");
+    await type($<HTMLTextAreaElement>("textarea")!, "Made-up text");
+    b.st.fail.set("note_create", { kind, message: "SECRET english", why });
+    await click(btn("Save"));
+    await flush();
+    expect($$("[aria-invalid=true]")).toEqual([$(sel)]);
+    expect(document.activeElement).toBe($(sel));
+    const said = $(".field-err")!;
+    expect($(sel)!.getAttribute("aria-describedby")).toBe(said.id);
+    expect(said.textContent).toContain(name);
+    expect(said.textContent).not.toContain("ghp_");
+    expect(said.textContent).not.toContain("SECRET english");
+    expect($(".note-banner.bad")).toBeNull();
+    expect([$<HTMLInputElement>(".ed-folder")!.value, $<HTMLInputElement>(".ed-title")!.value, $<HTMLTextAreaElement>("textarea")!.value]).toEqual([`Work/${key}`, "Deploy steps", "Made-up text"]);
+    // the next refused Save takes focus back to the box
+    $<HTMLButtonElement>(".bar2 .act:not(.quiet)")!.focus();
+    await click(btn("Save"));
+    await flush();
+    expect(document.activeElement).toBe($(sel));
+  });
+
+  test("a refused tag has no box to mark: the banner says the tags and what to do", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    await click(btn("Edit"));
+    b.st.fail.set("note_update", { kind: "note_secret_detected", message: "SECRET english", why: "tags" });
+    await click(btn("Save"));
+    await flush();
+    expect($$("[aria-invalid=true]")).toEqual([]);
+    expect($(".note-banner.bad")!.textContent).toContain("A tag on this note looks like a key or token");
+    expect($(".field-err")).toBeNull();
   });
 
   test("a save over a changed note says so and offers no Try again; an other failure offers it", async () => {

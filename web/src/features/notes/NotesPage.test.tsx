@@ -358,6 +358,7 @@ describe("writing", () => {
     ["New note", false, () => btn("New note")],
     ["Edit", false, () => btn("Edit")],
     ["back to the list", false, () => btn(WORDS.back)],
+    ["Delete note", false, async () => { await click(btn("More for this note")); return btn("Delete note"); }],
   ])("a refusal banner does not follow the owner: %s puts it away", async (_, editing, way) => {
     const b = backend();
     b.st.notes.find((n) => n.id === "d")!.body = "see [[sample-made-up-name]]";
@@ -371,7 +372,7 @@ describe("writing", () => {
     } else await click(btn("Create"));
     await flush();
     expect($(".note-banner.bad")).not.toBeNull();
-    await click(way());
+    await click(await way());
     await flush();
     expect($(".note-banner.bad")).toBeNull();
   });
@@ -818,6 +819,24 @@ describe("the shelf has a most (#183 I5)", () => {
     await click(btn("Edit")); // the notice did not stay behind
     expect($("textarea")).not.toBeNull();
     expect(alert()).toEqual([]);
+  });
+
+  test("Discard changes after a blocked Cancel puts a refusal banner away too", async () => {
+    const b = backend();
+    b.st.fail.set("note_create", { kind: "note_secret_detected", message: "x", why: "title" });
+    const shelf = newShelf();
+    fill(shelf, SHELF_MAX);
+    await mount(b.api, shelf);
+    await open("Test commands");
+    await click(btn("Edit"));
+    await type($<HTMLTextAreaElement>("textarea")!, "see [[sample-made-up-name");
+    await click($$("[role=option]").find((o) => o.textContent!.startsWith("New note"))!);
+    await flush();
+    await click(btn("Cancel")); // no place on the shelf: the editor stays
+    await click(btn(WORDS.discardChanges));
+    await flush();
+    expect($("textarea")).toBeNull();
+    expect($(".note-banner.bad")).toBeNull();
   });
 
   test("a refused draft whose changes are undone leaves, and the notice does not stay for the next editor", async () => {

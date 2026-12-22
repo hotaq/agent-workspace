@@ -264,7 +264,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     setActionError(null);
     focusSel(".nv h2", ring);
   };
-  // a banner is about what was just asked: going somewhere else puts it away (toList, beginNew, beginEdit, leaving)
+  // a banner is about what was just asked: going somewhere else puts it away (toList, beginNew, beginEdit, leaving, discardChanges, remove)
   const toList = () => {
     nav.current++;
     setActionError(null);
@@ -334,6 +334,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     setDraft(null);
     setPick(null);
     setSaveError(null);
+    setActionError(null); // a Cancel that was blocked has not put the banner away yet
     go?.();
   };
   const copyStale = async () => {
@@ -439,6 +440,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const remove = async (ring: boolean) => {
     if (view.t !== "note") return;
     setMenu(false);
+    setActionError(null);
     try {
       const gone = await api.invoke<Gone>("note_delete", { id: view.id });
       shelf.drafts.delete(view.id);

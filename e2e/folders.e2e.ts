@@ -155,7 +155,26 @@ test("a long list scrolls by itself while a bot is dragged to its edge, and stop
 
   await grab();
   await page.mouse.move(box.x + 60, box.y + 60, { steps: 8 }); // under the list's top row
-  await expect.poll(top).toBe(0);
+  // TEMPORARY (never merged): frame times of this first drag, and whether the list still moves when the wait ends
+  await list.evaluate((el) => {
+    const w = window as unknown as { __f: number[] };
+    w.__f = [];
+    const tick = (t: number) => { if (el.scrollTop > 0) { w.__f.push(t); requestAnimationFrame(tick); } };
+    requestAnimationFrame(tick);
+  });
+  let result = "ok";
+  try {
+    await expect.poll(top).toBe(0);
+  } catch (e) {
+    const before = await top();
+    await page.waitForTimeout(500);
+    result = `TIMEOUT at-timeout=${before} 500ms-later=${await top()}`;
+    throw e;
+  } finally {
+    const f = await page.evaluate(() => (window as unknown as { __f: number[] }).__f);
+    const gaps = f.slice(1).map((t, i) => t - f[i]).sort((a, b) => a - b);
+    console.log(`PROBE ${test.info().repeatEachIndex}: ${result} frames=${f.length} gap ms median=${gaps[gaps.length >> 1]?.toFixed(0)} max=${gaps.at(-1)?.toFixed(0)}`);
+  }
   const work = (await group(page, WORK).locator(".bot-fold-btn").boundingBox())!;
   await page.mouse.move(box.x + 60, work.y + work.height / 2);
   await expect(group(page, WORK)).toHaveAttribute("data-drop", "true");

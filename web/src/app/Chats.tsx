@@ -266,6 +266,8 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const openRef = useRef(open);
   openRef.current = open;
   const [phases, setPhases] = useState<Record<string, Phase>>({});
+  /** Panes with an approval card up (see PaneHooks.onAsking) */
+  const [asking, setAsking] = useState<Record<string, boolean>>({});
   /** Panes that may be dropped now (see PaneHooks.onQuiet) */
   const [quiet, setQuiet] = useState<Record<string, boolean>>({});
   /** Panes with nothing running or about to send (see PaneHooks.onIdle), and panes whose Stop waits for Codex */
@@ -1007,6 +1009,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     onQuiet: (q: boolean) => setQuiet((qs) => ({ ...qs, [key]: q })),
     onIdle: (q: boolean) => setIdle((qs) => ({ ...qs, [key]: q })),
     onStopping: (q: boolean) => setHalting((qs) => ({ ...qs, [key]: q })),
+    onAsking: (q: boolean) => setAsking((qs) => ({ ...qs, [key]: q })),
     onEnding: (kind: "done" | "error") => {
       const pane = paneOf(key);
       const id = pane ? idOf(pane) : key;
@@ -1137,7 +1140,12 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
 
   // the bots. Before the first one, Default's count is the screen's own marks (Rust is not told what was read, I35)
   const closedFolders = [{ id: "", closed: false }, ...(listing?.folders ?? [])].filter((f) => folded[f.id] ?? f.closed).map((f) => f.id);
-  const bots = botRows(listing, (bot) => chatsOf(bot)[0], now).map((b) => (hasBots ? b : { ...b, unread: marked.length }));
+  const bots = botRows(listing, (bot) => chatsOf(bot)[0], now).map((b) => {
+    const mine = panes.filter((p) => botFor(p) === b.id);
+    const needs = mine.some((p) => asking[p.key]);
+    const working = mine.some((p) => phases[p.key] === "working" && !asking[p.key]);
+    return { ...b, needs, working, ...(!hasBots && { unread: marked.length }) };
+  });
   // M1, I32: a bot not in the list is never called Default: no name until `bot_list` answers, then "Unknown bot"
   const rowOf = (id: string) => bots.find((b) => b.id === id)
     ?? (allChats ? bots[0]! : { id, name: listing || listFailed ? B.unknownBot : "", role: "", colour: 8 as BotColour });

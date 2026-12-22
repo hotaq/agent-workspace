@@ -3759,6 +3759,65 @@ fn s33_b3_a_stand_in_thread_that_cannot_be_recorded_is_never_used() {
     assert_eq!(bots.who(&thread), crate::bots::Who::Bot(a));
 }
 
+/// A new thread that stands in for an unsaved folder chat is that chat: listed once, under the id the screen knows, for its bot.
+/// After a restart, under the recorded (new) thread, still once
+#[test]
+fn s33_a_folder_chat_with_a_stand_in_thread_is_one_row_of_its_bot() {
+    use crate::bots::{Bot, Bots};
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("resume_missing"));
+    // a short path under /tmp: the bot's folder is kept in bots.json
+    let t = TestApp::build_in(PathBuf::from(format!("/tmp/aw-s33-rows-{}", std::process::id())), |data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_bots(Bots::at(data)))
+    });
+    let project = t.project();
+    let desk = Bots::at(&t.data).add(&Bot { name: "Desk".into(), role: "Writer".into(), color: 3, folder: Some(project.to_string_lossy().into_owned()), ..Bot::default_bot() }).unwrap().id;
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    // a new chat of the bot, let go before its first message: the send makes a new thread stand in for it
+    let stand_in = || {
+        let chat = t.call("chat_new", json!({ "bot": desk })).unwrap()["chat"].as_str().unwrap().to_owned();
+        chats.release(&chat);
+        t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+        let thread = chats.entry(&chat).unwrap().thread.lock().unwrap().clone();
+        assert_ne!(thread, chat);
+        (chat, thread)
+    };
+    let (kept, gone) = (stand_in(), stand_in());
+    // the list fake reads its saved threads when it starts, which is at the first list below
+    hub.set_store(&Value::Object([&kept.1, &gone.1].into_iter().enumerate().map(|(i, id)| (id.clone(), json!({ "id": id, "cwd": project,
+        "createdAt": 1_700_000_000 + i, "updatedAt": 1_700_000_000 + i, "preview": "say:ok", "missing": false, "turns": [] }))).collect()));
+    let rows = |chats: &Arc<Chats>, archived: bool| {
+        let mut ids: Vec<(String, Option<String>)> = chats.screen_folders(chats.epoch(), archived).unwrap().chats.into_iter().map(|c| (c.info.chat, c.info.bot)).collect();
+        ids.sort();
+        ids
+    };
+    let of_desk = |ids: &[&String]| {
+        let mut ids: Vec<(String, Option<String>)> = ids.iter().map(|id| ((*id).clone(), Some(desk.clone()))).collect();
+        ids.sort();
+        ids
+    };
+    let count = |chats: &Arc<Chats>| chats.bot_rows(chats.epoch()).unwrap().bots.into_iter().find(|r| r.bot.id == desk).unwrap().chats;
+    assert_eq!(rows(&chats, false), of_desk(&[&kept.0, &gone.0]));
+    assert_eq!(count(&chats), 2);
+
+    t.call("chat_delete", json!({ "chat": gone.0 })).unwrap();
+    assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (of_desk(&[&kept.0]), vec![], 1));
+
+    // archive forgets the chat's entry, so from here the list has Codex's own id, as after a restart
+    chats.release(&kept.0);
+    t.call("chat_archive", json!({ "chat": kept.0 })).unwrap();
+    assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (vec![], of_desk(&[&kept.1]), 0));
+    t.call("chat_unarchive", json!({ "chat": kept.1 })).unwrap();
+    assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (of_desk(&[&kept.1]), vec![], 1));
+
+    chats.close();
+    let ws = Workspace::for_tests(&folder.program(), &t.data);
+    let again = Arc::new(Chats::with_workspace(&hub.program(), t.data.join("chats"), Some(ws)).with_bots(Bots::at(&t.data)));
+    assert_eq!((rows(&again, false), count(&again)), (of_desk(&[&kept.1]), 1));
+    again.close();
+}
+
 /// S33 F1 and F2: a bot folder the guard refuses is not replaced by another one; the chat has none and says why. The owner's
 /// own choice of folder wins.
 #[test]

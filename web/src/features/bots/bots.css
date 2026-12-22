@@ -30,14 +30,16 @@
 .bot-av .bot-count { position: absolute; left: calc(100% - 18px); bottom: -4px; padding: 0 3px; /* "99+" grows out to the right, off the picture */ background: var(--ink); color: var(--bg); box-shadow: 0 0 0 2px var(--behind, var(--bg)); }
 /* motion (avatars.md §6): CSS only. Only the head, the eye and the glow move; frame and badge stay */
 .bot-av .av-head { transform-origin: 42px 50px; }
-.bot-av .av-eye { transform-box: fill-box; transform-origin: center; animation: av-blink 7s linear var(--blink, 0s) infinite; }
+/* held steps, not tweens: a smooth blink makes the idle app draw every frame, for as long as it is open */
+.bot-av .av-eye { transform-box: fill-box; transform-origin: center; animation: av-blink 7s step-end var(--blink, 0s) infinite; }
+.bot-av .needs ~ .av-hop .av-eye { animation: none; } /* waiting is still */
 /* ponytail: staggered by place in the list, so two folders' first bots blink together; a delay per bot id if it shows */
 .bot-list li:nth-child(3n + 2) { --blink: -2.3s; }
 .bot-list li:nth-child(3n) { --blink: -4.7s; }
 :is(.bot-row, .bot-tile):is(:hover, :focus-visible) .av-hop { animation: av-hop 450ms var(--ease-out); }
 .bot-av[data-working] .av-head { animation: av-nod 1.8s ease-in-out infinite alternate; }
 .bot-av[data-working]::before { content: ""; position: absolute; inset: -4px; z-index: -1; background: var(--bot); clip-path: var(--shape); opacity: .25; animation: av-glow 1.8s ease-in-out infinite alternate; }
-@keyframes av-blink { 0%, 95%, 100% { transform: scaleY(1); } 96.5% { transform: scaleY(.12); } }
+@keyframes av-blink { 0%, 100% { transform: scaleY(1); } 96.5% { transform: scaleY(.12); } 98.5% { transform: scaleY(.55); } }
 @keyframes av-hop { 40% { transform: translateY(-5px); } 100% { transform: none; } }
 @keyframes av-nod { from { transform: rotate(0deg); } to { transform: rotate(8deg); } }
 @keyframes av-glow { to { opacity: .75; } }

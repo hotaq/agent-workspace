@@ -22,6 +22,8 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
       row.locator(part).evaluate((e, [p, q]) => getComputedStyle(e, q).getPropertyValue(p!), [prop, pseudo] as const);
     const moves = async (name: string) => (reducedMotion === "reduce" ? "none" : name);
     expect(await css(".av-eye", "animation-name")).toBe(await moves("av-blink"));
+    // in held steps: a smooth blink redraws the idle app every frame
+    if (reducedMotion !== "reduce") expect(await css(".av-eye", "animation-timing-function")).toMatch(/^step/);
     expect(await css(".av-hop", "animation-name")).toBe("none");
     await row.hover();
     expect(await css(".av-hop", "animation-name")).toBe(await moves("av-hop"));
@@ -60,6 +62,7 @@ test("a waiting pin says Needs you where its role was, open or not", async ({ pa
   await box.press("Enter");
   await expect(tag).toHaveText("Code");
   await emit(page, "chat://approval", { chat: "r", turn: 1, nonce: "n1", expiresInMs: 300_000, kind: "mcp", server: "s", tool: "t", arguments: "{}" });
+  const blink = () => pin.locator(".av-eye").evaluate((e) => getComputedStyle(e).animationName);
   const lit = () => tag.evaluate((e) => {
     const s = getComputedStyle(e), root = getComputedStyle(document.body);
     return s.backgroundColor !== "rgba(0, 0, 0, 0)" && s.color === root.backgroundColor;
@@ -68,12 +71,14 @@ test("a waiting pin says Needs you where its role was, open or not", async ({ pa
     if (!open) await page.locator('nav [data-bot="default"]').click();
     await expect(tag).toBeVisible();
     await expect(tag).toHaveText("Needs you");
+    expect(await blink(), "waiting is still").toBe("none");
     await expect(pin).toHaveCount(1);
     expect(await pin.getAttribute("aria-current")).toBe(open ? "true" : null);
     expect(await lit(), open ? "open" : "not open").toBe(true);
   }
   await emit(page, "chat://approval-closed", { chat: "r", nonce: "n1", reason: "ended" });
   await expect(tag).toHaveText("Code");
+  expect(await blink()).toBe("av-blink");
   await emit(page, "chat://approval", { chat: "r", turn: 1, nonce: "n2", expiresInMs: 300_000, kind: "mcp", server: "s", tool: "t", arguments: "{}" });
   await expect(tag).toHaveText("Needs you");
   // the narrowest tiles (the 248 px list): the whole word, not "Needs y…"

@@ -440,11 +440,11 @@ impl McpAdmin {
             if !same_secret_file(&self.data, &from, &name) {
                 remove_secret_file(&self.data, &from);
             }
-            board::clear(&from);
             servers::changed(&self.data, &from);
+            board::clear(&from);
         }
-        board::clear(&name);
         servers::changed(&self.data, &name);
+        board::clear(&name);
         Ok(self.list())
     }
 
@@ -464,10 +464,10 @@ impl McpAdmin {
                 Ok(())
             })
             .map_err(|_| error("other"))?;
-        board::clear(name);
         if !on {
             servers::changed(&self.data, name);
         }
+        board::clear(name);
         Ok(self.list())
     }
 
@@ -481,8 +481,8 @@ impl McpAdmin {
             .mcp_edit(|list| list.remove(name).map(drop).ok_or("there is no such server"))
             .map_err(|_| error("other"))?;
         remove_secret_file(&self.data, name);
-        board::clear(name);
         servers::changed(&self.data, name);
+        board::clear(name);
         let mut all = self.stash();
         Self::drop_removed(all.insert(name.to_owned(), Removed { entry, secrets, at: Instant::now() }));
         drop(all);

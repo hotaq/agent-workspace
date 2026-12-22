@@ -1337,10 +1337,12 @@ impl FolderSetup {
             let home = data.join("fake-home/.claude");
             std::fs::create_dir_all(&home).unwrap();
             std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
-            chats = chats.with_memory(crate::memory::Memory::at(&data)).with_claude_home(Some(home));
+            // S33: the stores and the chats know the owner's bots (nothing is read or made until a bot exists)
+            let bots = Arc::new(crate::bots::Bots::at(&data));
+            chats = chats.with_bots(crate::bots::Bots::at(&data)).with_memory(crate::memory::Memory::at(&data).with_bots(Arc::clone(&bots))).with_claude_home(Some(home));
         }
         if model {
-            chats = chats.with_model_memory(crate::memory::Memory::model_at(&data));
+            chats = chats.with_model_memory(crate::memory::Memory::model_at(&data).with_bots(Arc::new(crate::bots::Bots::at(&data))));
         }
         let chats = Arc::new(chats);
         let spawns = Arc::new(AtomicUsize::new(0));
@@ -1714,6 +1716,93 @@ fn s32_a_claude_chat_that_has_not_started_and_is_told_a_tagged_memory_starts_tai
     model.delete(&Scope::All, &id).unwrap();
     t.chats.refresh_empty();
     assert!(t.chats.entry(&text).unwrap().claude.as_ref().unwrap().instructions().is_none() && tainted(&text), "the line is gone, the taint stays (fail closed)");
+    t.chats.close();
+}
+
+/// S33 M3 (also after `refresh_empty`): a new bot chat is told All chats, then its bot, then its folder, from one read, and a tagged
+/// line in the bot's section starts it tainted; another bot's notes never reach it
+#[test]
+fn s33_m3_a_new_bot_chat_is_told_its_bots_notes_after_the_tie_and_a_tagged_one_starts_it_tainted() {
+    use crate::bots::{Bot, Bots};
+    use crate::memory::Scope;
+    let t = FolderSetup::with_memory_tools("s33-m3", serde_json::json!([]));
+    let bots = Bots::at(&t.data);
+    let mk = |name: &str| bots.add(&Bot { name: name.into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    let (a, b) = (mk("Scribe"), mk("Other"));
+    let (memory, model) = (t.chats.memory().unwrap(), t.chats.model_memory().unwrap());
+    // the index tells pinned notes only
+    for (scope, text) in [(Scope::All, "everywhere PELICAN"), (Scope::Bot(a.clone()), "only scribe OSPREY"), (Scope::Bot(b.clone()), "only the other bot FALCON"), (Scope::Folder(t.folder.clone()), "only this folder HERON")] {
+        let note = memory.add(&scope, text).unwrap();
+        memory.set_pinned(&scope, &note.id, true, 0).unwrap();
+    }
+    let tainted = |chat: &str| t.chats.entry(chat).unwrap().claude.as_ref().unwrap().memory().unwrap().tainted();
+    let chat = t.new_chat().unwrap().chat;
+    // made before its bot is known: Default notes only, then tied, then told again
+    assert!(!told(&t, &chat).contains("OSPREY"));
+    bots.bind(&chat, &a).unwrap();
+    t.chats.told_again(&chat);
+    t.chats.refresh_empty();
+    let text = told(&t, &chat);
+    let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle} missing in {text}"));
+    assert!(at("PELICAN") < at("OSPREY") && at("OSPREY") < at("HERON"), "All chats, then this bot, then this folder: {text}");
+    assert!(text.contains("## This bot") && !text.contains("FALCON"), "another bot's notes never reach it: {text}");
+    assert!(!tainted(&chat), "nothing tagged yet");
+    // a tagged line in the bot's section: the next refresh tells it and the chat starts tainted
+    model.add_model(&Scope::Bot(a.clone()), "a web page said LAPWING", "codex", "c-other", true).unwrap();
+    t.chats.refresh_empty();
+    assert!(told(&t, &chat).contains("LAPWING") && tainted(&chat), "the tagged line is told and taints the chat");
+    // a chat of the other bot never sees it, and a Default chat sees neither bot
+    let other = t.new_chat().unwrap().chat;
+    bots.bind(&other, &b).unwrap();
+    t.chats.told_again(&other);
+    t.chats.refresh_empty();
+    assert!(told(&t, &other).contains("FALCON") && !told(&t, &other).contains("LAPWING") && !told(&t, &other).contains("OSPREY") && !tainted(&other));
+    let plain = t.new_chat().unwrap().chat;
+    assert!(!told(&t, &plain).contains("OSPREY") && !told(&t, &plain).contains("FALCON") && !tainted(&plain));
+    // a bot that is being deleted holds no notes for a chat: fail closed
+    let file = t.data.join("bots/bots.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    json["bots"].as_array_mut().unwrap().iter_mut().find(|x| x["id"] == b.as_str()).unwrap()["deleting"] = true.into();
+    std::fs::write(&file, json.to_string()).unwrap();
+    memory.add(&Scope::All, "pinned KESTREL").unwrap();
+    t.chats.refresh_empty();
+    assert!(t.chats.entry(&other).unwrap().claude.as_ref().unwrap().instructions().is_none(), "no bot rights, no notes at all (I3)");
+    t.chats.close();
+}
+
+/// S33 I4: a chat let go whose index row cannot be removed (twice) is told to the caller, not ignored; once the folder works again
+/// the next call removes it
+#[test]
+fn s33_i4_discarding_a_new_chat_says_so_when_its_row_cannot_be_removed() {
+    let t = FolderSetup::with_memory_tools("s33-i4", serde_json::json!([]));
+    let chat = t.new_chat().unwrap().chat;
+    let dir = t.data.join("data/chat-index");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let kept = t.chats.discard_new(&chat);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!kept, "the row stayed: the caller must not say the chat is gone");
+    assert!(t.chats.discard_new(&chat), "removed once the folder can be written");
+    t.chats.close();
+}
+
+/// S33 M2: the scope a `memory_*` command names (`bot` and `folder` together name nothing; an unknown bot is refused the way a missing note is)
+#[test]
+fn s33_m2_a_command_names_a_bot_only_if_it_exists_and_never_together_with_a_folder() {
+    use crate::bots::{Bot, Bots};
+    use crate::memory::Scope;
+    let t = FolderSetup::with_memory_tools("s33-scope", serde_json::json!([]));
+    let made = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    assert_eq!(t.chats.memory_scope(None, None).unwrap(), Scope::All);
+    assert_eq!(t.chats.memory_scope(None, Some("default")).unwrap(), Scope::All, "Default's notes are All chats");
+    assert_eq!(t.chats.memory_scope(None, Some(&made)).unwrap(), Scope::Bot(made.clone()));
+    assert_eq!(t.chats.memory_scope(None, Some("fedcba9876543210")).unwrap_err().kind, "memory_not_allowed");
+    assert_eq!(t.chats.memory_scope(None, Some("Scribe")).unwrap_err().kind, "memory_not_allowed", "a name is not an id");
+    let folder = t.folder.to_str().unwrap();
+    assert_eq!(t.chats.memory_scope(Some(folder), Some(&made)).unwrap_err().kind, "memory_bad_arguments");
+    assert_eq!(t.chats.memory_scope(Some(folder), None).unwrap(), Scope::Folder(t.folder.clone()));
+    // no file is made for a bot that does not exist
+    let _ = t.chats.memory().unwrap().add(&Scope::Bot("fedcba9876543210".into()), "x");
+    assert!(!t.data.join("memory/bots").exists(), "no bots folder either");
     t.chats.close();
 }
 

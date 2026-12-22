@@ -65,11 +65,14 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
     let made = chat_made(app, state, folder, last, engine, model, retry_sign_in, replace).await?;
     let (c, id) = (chats.clone(), made.chat.clone());
     if let Err(e) = work(move || c.bots().ok_or_else(crate::bots::unavailable)?.bind(&id, &bot).map_err(|e| crate::bots::payload(&e))).await {
-        // never a chat left as Default: the new chat is let go, and its id is never returned
+        // never a chat left as Default: the new chat is let go, and its id is never returned. When its index row cannot be removed
+        // (I4), that is said: the chat stays in the list (it has no bot, so it is a plain chat), and the owner can delete it.
         let id = made.chat;
-        drop(work(move || Ok(chats.discard_new(&id))).await);
-        return Err(e);
+        let gone = work(move || Ok(chats.discard_new(&id))).await.unwrap_or(false);
+        return Err(if gone { e } else { crate::bots::payload_chat_left() });
     }
+    // S33: the new chat was told its notes before its bot was known: it is told again, with the bot's own memories, before its first message
+    chats.told_again(&made.chat);
     Ok(made)
 }
 
@@ -247,6 +250,7 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
     let since = chats.epoch();
     let entry = chats.entry(&chat).ok_or_else(|| not_open().in_chat(&chat))?;
     chats.refresh_empty(); // S32: before this chat's first message, so it is told the notes as they are now
+    entry.turn.who_cell().set(chats.bot_of(&chat)); // S33: the bot the memory tools of this message serve (from the chat's own record)
     let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
     // reserved here, before the worker: a Stop that comes after this finds the turn (one before it is kept by number)
     let reserved = Chats::reserve(&entry, turn, &text);

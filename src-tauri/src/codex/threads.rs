@@ -361,7 +361,7 @@ impl Hub {
         }
         // S28: a chat with the memory tools gets them again, as its record says; a record with no flag (the chat has none) gets none. A chat
         // that already has them (the hub restarted) keeps its own, with the call ids it has seen
-        let host = self.memory.as_ref().and_then(|m| turns.memory().or_else(|| m.recorded(id).map(|tainted| m.host(id, None, Some(tainted)))));
+        let host = self.memory.as_ref().and_then(|m| turns.memory().or_else(|| m.recorded(id).map(|tainted| m.host(id, None, Some(tainted), turns.who_cell()))));
         let lane = self.proc.lane_with(id, host.clone())?; // before resume: its events come here
         let resumed = match self.proc.request("thread/resume", thread_resume_params(id, &self.folder), deadline).map_err(|e| self.proc.open_error(e, deadline)) {
             Err(CodexError::Rpc { code: -32600, .. }) => {

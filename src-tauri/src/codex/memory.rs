@@ -24,14 +24,14 @@ pub(crate) struct MemoryLink {
 
 impl MemoryLink {
     /// The index of the memories, for a new chat's instructions (the owner's section, then the lower-trust one); `folder`: a folder chat's
-    pub(crate) fn index_text(&self, folder: Option<&Path>) -> String {
-        Tools { owner: &self.owner, model: &self.model, folder, engine: "codex", chat_id: "" }.index().text
+    pub(crate) fn index_text(&self, folder: Option<&Path>, who: crate::bots::Who) -> String {
+        Tools { owner: &self.owner, model: &self.model, folder, engine: "codex", chat_id: "", who }.index().text
     }
 
     /// The tools of the chat whose thread is `thread` (in `folder` for a folder chat). `tainted`: what its record says; a new chat has none (`None`)
-    pub(crate) fn host(&self, thread: &str, folder: Option<&Path>, tainted: Option<bool>) -> Arc<MemoryHost> {
+    pub(crate) fn host(&self, thread: &str, folder: Option<&Path>, tainted: Option<bool>, who: Arc<crate::bots::WhoCell>) -> Arc<MemoryHost> {
         let (index, native) = (Arc::clone(&self.index), thread.to_owned());
-        let chat = Chat::new(Arc::clone(&self.owner), Arc::clone(&self.model), folder.map(Path::to_owned), "codex", thread, tainted, Box::new(move || index.set_tainted(EngineId::Codex, &native).is_ok()));
+        let chat = Chat::new(Arc::clone(&self.owner), Arc::clone(&self.model), folder.map(Path::to_owned), "codex", thread, tainted, who, Box::new(move || index.set_tainted(EngineId::Codex, &native).is_ok()));
         Arc::new(MemoryHost { chat: Arc::new(chat), calls: Mutex::default(), rows: Mutex::default() })
     }
 

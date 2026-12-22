@@ -432,6 +432,47 @@ fn i1_instructions_are_cleaned_and_a_secret_is_refused_without_echo() {
     assert_eq!(b.list().unwrap().len(), 1);
 }
 
+/// S33 I1 (Security on #309): a folder path, a model id, an effort and an MCP name are never a key either
+#[test]
+fn i1_a_folder_model_effort_or_mcp_name_that_looks_like_a_key_is_refused_without_echo() {
+    let t = Tmp::new();
+    let b = t.bots();
+    let secret = "ghp_aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6";
+    for bad in [
+        Bot { folder: Some(format!("/work/{secret}")), ..bot("x") },
+        Bot { model: Some(secret.into()), ..bot("x") },
+        Bot { effort: Some(secret.into()), ..bot("x") },
+        Bot { mcp: vec![secret.into()], ..bot("x") },
+    ] {
+        let err = b.add(&bad).unwrap_err();
+        assert_eq!(err, BotsError::SecretDetected);
+        assert!(!err.message().contains("ghp_") && !format!("{err:?}").contains("ghp_"), "the text is never echoed");
+    }
+    assert!(!t.dir().exists(), "a refused bot makes no folder");
+    let ok = b.add(&Bot { folder: Some("/work/project".into()), model: Some("claude-haiku-5-5".into()), effort: Some("high".into()), mcp: vec!["notes".into()], ..bot("x") }).unwrap();
+    assert_eq!((ok.folder.as_deref(), ok.model.as_deref()), (Some("/work/project"), Some("claude-haiku-5-5")));
+}
+
+/// S33 I5: the folder itself is opened without following a link, so a link put in its place is refused for a read and a write, and
+/// nothing is made through it
+#[test]
+fn i5_a_link_in_place_of_the_bots_folder_is_refused_for_reads_and_writes_and_nothing_is_made_through_it() {
+    let l = Tmp::new();
+    let real = l.0.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
+    symlink(&real, l.dir()).unwrap();
+    assert!(matches!(l.bots().list(), Err(BotsError::Unsafe(_))));
+    assert!(matches!(l.bots().add(&bot("N")), Err(BotsError::Unsafe(_))));
+    assert!(matches!(l.bots().bind("chat-1", A), Err(BotsError::Unsafe(_)) | Err(BotsError::NotFound)));
+    assert_eq!(std::fs::read_dir(&real).unwrap().count(), 0, "nothing was made in the folder the link points at");
+    assert_eq!(l.bots().who("chat-1"), Who::NoBot, "a refused store carries no rights");
+    // a file in place of the folder is refused the same way
+    let f = Tmp::new();
+    std::fs::write(f.dir(), "x").unwrap();
+    assert!(matches!(f.bots().list(), Err(BotsError::Unsafe(_))));
+}
+
 // ---- lock and crash
 
 #[test]

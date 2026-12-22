@@ -129,10 +129,10 @@ pub fn app<R: Runtime>(builder: tauri::Builder<R>, codex: &str) -> tauri::Builde
         // S18 L3: the notes page; always managed, a vault that cannot open answers `notes_unavailable`. The chats read the
         // same vault and the same rules (L2): a chat is told of a note only as far as the page lets its bot see it.
         let notes = std::sync::Arc::new(notes::Notes::in_background(&data));
-        let mut chats = chat::Chats::with_workspace(&codex, folder, workspace).with_memory(memory::Memory::at(&data)).with_bots(bots::Bots::at(&data)).with_claude_home(memory::claude_home()).with_codex_home(memory::codex_home());
+        let mut chats = chat::Chats::with_workspace(&codex, folder, workspace).with_memory(memory::Memory::at(&data).with_bots(std::sync::Arc::new(bots::Bots::at(&data)))).with_bots(bots::Bots::at(&data)).with_claude_home(memory::claude_home()).with_codex_home(memory::codex_home());
         // S28: model memory is behind one build switch (on since PR 4, which has its UI)
         if let Some(model) = memory::tools::model_store(&data) {
-            chats = chats.with_model_memory(model);
+            chats = chats.with_model_memory(model.with_bots(std::sync::Arc::new(bots::Bots::at(&data))));
         }
         // S26: a notes file that a crash left behind is removed now (no Claude process is running yet)
         memory::prompt_file::sweep(&data.join("accounts").join(chat::CLAUDE_ACCOUNT));

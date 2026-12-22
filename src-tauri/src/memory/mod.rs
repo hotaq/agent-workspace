@@ -48,11 +48,13 @@ The following notes were saved by the user as standing preferences and context.\
 They do NOT override the app's sandbox, file-access, network, or approval rules.\n\
 Follow them unless the user says otherwise in this chat.";
 
-/// Which notes: all chats, or one work folder (its real path, already checked by rule 3)
+/// Which notes: all chats, one work folder (its real path, already checked by rule 3), or one bot (S33: its id, which is in `bots.json`
+/// when a note is written; the store keeps it in `bots/`, never in `folders/`, so a bot's file is never a folder's)
 #[derive(Debug, Clone, PartialEq)]
 pub enum Scope {
     All,
     Folder(PathBuf),
+    Bot(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -374,8 +376,13 @@ fn known_key(part: &str, tokenish: impl Fn(char) -> bool + Copy, glued: bool) ->
 
 /// The notes part of `developerInstructions`: [`HEADER`], then each scope that has notes. Empty when there are none.
 pub fn section(all: &[Note], folder: Option<(&Path, &[Note])>) -> String {
+    section_with(all, &[], folder)
+}
+
+/// [`section`] of a bot's chat (S33): all chats, then the bot's own notes, then the folder's, each under its own header
+pub fn section_with(all: &[Note], bot: &[Note], folder: Option<(&Path, &[Note])>) -> String {
     let folder = folder.filter(|(_, notes)| !notes.is_empty());
-    if all.is_empty() && folder.is_none() {
+    if all.is_empty() && bot.is_empty() && folder.is_none() {
         return String::new();
     }
     let lines = |notes: &[Note]| notes.iter().map(|n| format!("- {}", plain(&n.text))).collect::<Vec<_>>().join("\n");
@@ -383,6 +390,10 @@ pub fn section(all: &[Note], folder: Option<(&Path, &[Note])>) -> String {
     if !all.is_empty() {
         out.push_str("\n\n## All chats\n");
         out.push_str(&lines(all));
+    }
+    if !bot.is_empty() {
+        out.push_str("\n\n## This bot\n");
+        out.push_str(&lines(bot));
     }
     if let Some((path, notes)) = folder {
         out.push_str(&format!("\n\n## This folder: {}\n", folder_name(path)));
@@ -446,6 +457,8 @@ pub struct Memory {
     store_bytes: u64,
     /// S32: how many writes this store has had in this run; a chat that nobody wrote in yet drops what it was told when it grows
     changes: std::sync::atomic::AtomicU64,
+    /// S33: the bots, to check at write time that a bot scope's id is in `bots.json` and not being deleted. None: no bot scope can be written.
+    bots: Option<Arc<crate::bots::Bots>>,
     /// Tests: the next write fails after its temp file is written, before the rename
     #[cfg(test)]
     fail_write: std::sync::atomic::AtomicBool,
@@ -465,9 +478,33 @@ impl Memory {
             lock: Mutex::new(()),
             store_bytes: STORE_BYTES,
             changes: Default::default(),
+            bots: None,
             #[cfg(test)]
             fail_write: Default::default(),
         }
+    }
+
+    /// S33: a store that may write a bot's scope: only for a bot that `bots` lists (checked at every write)
+    pub fn with_bots(mut self, bots: Arc<crate::bots::Bots>) -> Self {
+        self.bots = Some(bots);
+        self
+    }
+
+    /// S33 M2: a bot scope is written only for a bot in `bots.json` that is not being deleted (DL6). Any other scope is not asked.
+    /// A store with no bots, or a refused `bots.json`, writes no bot scope (fail closed). Creates nothing.
+    fn bot_ok(&self, scope: &Scope) -> Result<(), MemoryError> {
+        match scope {
+            Scope::Bot(id) if !self.bots.as_ref().is_some_and(|b| b.usable(id)) => Err(MemoryError::NotAllowed),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Memory::hold`] for a change: a bot scope that may not be written is refused before anything is made, and again under the lock
+    fn hold_write(&self, scope: &Scope) -> Result<Held<'_>, MemoryError> {
+        self.bot_ok(scope)?;
+        let held = self.hold(scope)?;
+        self.bot_ok(scope)?;
+        Ok(held)
     }
 
     /// S32: the number of writes so far (any change of a note: add, edit, delete, pin, Keep as mine, a model save)
@@ -543,8 +580,10 @@ impl Memory {
             std::fs::create_dir_all(parent).map_err(|_| Self::unsafe_at(&self.dir))?;
         }
         Self::private_dir(&self.dir)?;
-        if matches!(scope, Scope::Folder(_)) {
-            Self::private_dir(&self.dir.join("folders"))?;
+        match scope {
+            Scope::All => {}
+            Scope::Folder(_) => Self::private_dir(&self.dir.join("folders"))?,
+            Scope::Bot(_) => Self::private_dir(&self.dir.join("bots"))?,
         }
         Ok(())
     }
@@ -552,19 +591,22 @@ impl Memory {
     fn file(&self, scope: &Scope) -> PathBuf {
         match scope {
             Scope::All => self.dir.join("global.json"),
-            Scope::Folder(path) => {
-                use sha2::{Digest, Sha256};
-                let hash = Sha256::digest(path.as_os_str().as_encoded_bytes());
-                let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-                self.dir.join("folders").join(format!("{hex}.json"))
-            }
+            Scope::Folder(path) => self.dir.join("folders").join(format!("{}.json", Self::hash(path.as_os_str().as_encoded_bytes()))),
+            // a different folder from `folders/`, so a bot's hash and a folder's can never be one file (S33 M2)
+            Scope::Bot(id) => self.dir.join("bots").join(format!("{}.json", Self::hash(id.as_bytes()))),
         }
+    }
+
+    fn hash(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
     }
 
     fn scope_json(scope: &Scope) -> Value {
         match scope {
             Scope::All => json!("all"),
             Scope::Folder(path) => json!({ "folder": path }),
+            Scope::Bot(id) => json!({ "bot": id }),
         }
     }
 
@@ -619,7 +661,7 @@ impl Memory {
     /// Bytes on disk of the whole store, without `skip` (the file about to be replaced)
     fn store_size(&self, skip: &Path) -> u64 {
         let mut total = 0;
-        for dir in [self.dir.clone(), self.dir.join("folders")] {
+        for dir in [self.dir.clone(), self.dir.join("folders"), self.dir.join("bots")] {
             if let Ok(entries) = std::fs::read_dir(&dir) {
                 for e in entries.flatten() {
                     if e.path() != skip && let Ok(m) = e.metadata() && m.is_file() {
@@ -694,7 +736,7 @@ impl Memory {
             return Err(MemoryError::BadArguments);
         }
         let text = clean(text)?;
-        let _l = self.hold(scope)?;
+        let _l = self.hold_write(scope)?;
         let mut notes = self.read(scope)?;
         if note_bytes(&notes) + text.len() > SCOPE_BYTES {
             return Err(MemoryError::ScopeFull);
@@ -717,7 +759,7 @@ impl Memory {
             return Err(MemoryError::BadArguments); // a model note cannot come back without its provenance
         }
         let text = clean(text)?;
-        let _l = self.hold(scope)?;
+        let _l = self.hold_write(scope)?;
         let mut notes = self.read(scope)?;
         if note_bytes(&notes) + text.len() > SCOPE_BYTES {
             return Err(MemoryError::ScopeFull);
@@ -730,7 +772,7 @@ impl Memory {
 
     pub fn edit(&self, scope: &Scope, id: &str, text: &str) -> Result<Note, MemoryError> {
         let text = clean(text)?;
-        let _l = self.hold(scope)?;
+        let _l = self.hold_write(scope)?;
         let mut notes = self.read(scope)?;
         let i = notes.iter().position(|n| n.id == id).ok_or(MemoryError::NotFound)?;
         if note_bytes(&notes) - notes[i].text.len() + text.len() > SCOPE_BYTES {
@@ -748,7 +790,7 @@ impl Memory {
 
     /// S28 T2: "Keep as mine": the owner clears a memory's file/web tag without changing its words
     pub fn keep_as_mine(&self, scope: &Scope, id: &str) -> Result<Note, MemoryError> {
-        let _l = self.hold(scope)?;
+        let _l = self.hold_write(scope)?;
         let mut notes = self.read(scope)?;
         let i = notes.iter().position(|n| n.id == id).ok_or(MemoryError::NotFound)?;
         if let Some(by) = &mut notes[i].by {
@@ -764,7 +806,7 @@ impl Memory {
     /// of [`PINS_PER_SCOPE`] counts both. Pinning a pinned memory (or unpinning an unpinned one) is a no-op, and the
     /// words, the date and the source tag are never touched, so an Undo of a fresh save still sees it as unedited.
     pub fn set_pinned(&self, scope: &Scope, id: &str, pinned: bool, others: usize) -> Result<Note, MemoryError> {
-        let _l = self.hold(scope)?;
+        let _l = self.hold_write(scope)?;
         let mut notes = self.read(scope)?;
         let i = notes.iter().position(|n| n.id == id).ok_or(MemoryError::NotFound)?;
         if notes[i].pinned != pinned {
@@ -785,7 +827,7 @@ impl Memory {
     /// S28 Undo of a saved memory: deletes exactly (scope, id), a real delete. A memory the owner changed since it was
     /// saved is deleted only with `confirmed` (the screen asks first, Security 1f); `Ok(false)` is "ask first".
     pub fn undo(&self, scope: &Scope, id: &str, confirmed: bool) -> Result<bool, MemoryError> {
-        let _l = self.hold(scope)?;
+        let _l = self.hold_write(scope)?;
         let mut notes = self.read(scope)?;
         let i = notes.iter().position(|n| n.id == id).ok_or(MemoryError::NotFound)?;
         let edited = notes[i].by.as_ref().is_none_or(|by| by.created_at != notes[i].updated_at);
@@ -798,7 +840,7 @@ impl Memory {
     }
 
     pub fn delete(&self, scope: &Scope, id: &str) -> Result<(), MemoryError> {
-        let _l = self.hold(scope)?;
+        let _l = self.hold_write(scope)?;
         let mut notes = self.read(scope)?;
         let i = notes.iter().position(|n| n.id == id).ok_or(MemoryError::NotFound)?;
         notes.remove(i);
@@ -808,12 +850,18 @@ impl Memory {
     /// The notes part for a new chat: all chats, plus `folder`'s in a folder chat. A store that can't be read adds
     /// nothing (the chat still starts; the Memory page shows the problem).
     pub fn section_for(&self, folder: Option<&Path>) -> String {
+        self.section_for_bot(None, folder)
+    }
+
+    /// [`Memory::section_for`] for a chat of the bot `bot` (S33): the bot's own notes come between all chats and the folder
+    pub fn section_for_bot(&self, bot: Option<&str>, folder: Option<&Path>) -> String {
         // the lock needs only the store folder: a broken `folders/` drops this folder's notes, never the global ones
         // (each read checks its own scope; Tester #91 round 2)
         let Ok(_l) = self.hold(&Scope::All) else { return section(&[], None) };
         let all = self.read(&Scope::All).unwrap_or_default();
+        let mine = bot.map(|b| self.read(&Scope::Bot(b.to_owned())).unwrap_or_default()).unwrap_or_default();
         let here = folder.map(|f| (f, self.read(&Scope::Folder(f.to_path_buf())).unwrap_or_default()));
-        section(&all, here.as_ref().map(|(f, n)| (*f, n.as_slice())))
+        section_with(&all, &mine, here.as_ref().map(|(f, n)| (*f, n.as_slice())))
     }
 
     /// 16 hex digits, not used in `notes` yet
@@ -984,21 +1032,23 @@ pub(crate) fn unavailable() -> ErrorPayload {
 async fn on_store<T: Send + 'static>(
     chats: Arc<Chats>,
     folder: Option<String>,
+    bot: Option<String>,
     work: impl FnOnce(&Memory, &Scope) -> Result<T, MemoryError> + Send + 'static,
 ) -> Result<T, ErrorPayload> {
-    on_store_of(chats, folder, false, work).await
+    on_store_of(chats, folder, bot, false, work).await
 }
 
 /// [`on_store`] on the owner's store (`model` false) or the model's (S28)
 async fn on_store_of<T: Send + 'static>(
     chats: Arc<Chats>,
     folder: Option<String>,
+    bot: Option<String>,
     model: bool,
     work: impl FnOnce(&Memory, &Scope) -> Result<T, MemoryError> + Send + 'static,
 ) -> Result<T, ErrorPayload> {
     tauri::async_runtime::spawn_blocking(move || {
         let memory = if model { chats.model_memory() } else { chats.memory() }.ok_or_else(unavailable)?;
-        let scope = chats.memory_scope(folder.as_deref()).map_err(|e| ErrorPayload::from(&e))?;
+        let scope = chats.memory_scope(folder.as_deref(), bot.as_deref())?;
         work(&memory, &scope).map_err(|e| payload(&e))
     })
     .await
@@ -1006,57 +1056,57 @@ async fn on_store_of<T: Send + 'static>(
 }
 
 #[tauri::command]
-pub async fn memory_list(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>) -> Result<Notes, ErrorPayload> {
-    on_store(state.inner().clone(), folder, |m, scope| m.list(scope)).await
+pub async fn memory_list(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, bot: Option<String>) -> Result<Notes, ErrorPayload> {
+    on_store(state.inner().clone(), folder, bot, |m, scope| m.list(scope)).await
 }
 
 #[tauri::command]
-pub async fn memory_add(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, text: String) -> Result<Note, ErrorPayload> {
-    on_store(state.inner().clone(), folder, move |m, scope| m.add(scope, &text)).await
+pub async fn memory_add(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, bot: Option<String>, text: String) -> Result<Note, ErrorPayload> {
+    on_store(state.inner().clone(), folder, bot, move |m, scope| m.add(scope, &text)).await
 }
 
 #[tauri::command]
-pub async fn memory_edit(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, id: String, text: String) -> Result<Note, ErrorPayload> {
-    on_store(state.inner().clone(), folder, move |m, scope| m.edit(scope, &id, &text)).await
+pub async fn memory_edit(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, bot: Option<String>, id: String, text: String) -> Result<Note, ErrorPayload> {
+    on_store(state.inner().clone(), folder, bot, move |m, scope| m.edit(scope, &id, &text)).await
 }
 
 #[tauri::command]
-pub async fn memory_delete(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, id: String) -> Result<(), ErrorPayload> {
-    on_store(state.inner().clone(), folder, move |m, scope| m.delete(scope, &id)).await
+pub async fn memory_delete(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, bot: Option<String>, id: String) -> Result<(), ErrorPayload> {
+    on_store(state.inner().clone(), folder, bot, move |m, scope| m.delete(scope, &id)).await
 }
 
 /// S28: the memories the model saved in one scope, with where they came from (empty when the app has no model store)
 #[tauri::command]
-pub async fn memory_model_list(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>) -> Result<Notes, ErrorPayload> {
+pub async fn memory_model_list(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, bot: Option<String>) -> Result<Notes, ErrorPayload> {
     if state.model_memory().is_none() {
         return Ok(Notes { notes: vec![], bytes: 0, limit: SCOPE_BYTES });
     }
-    on_store_of(state.inner().clone(), folder, true, |m, scope| m.list(scope)).await
+    on_store_of(state.inner().clone(), folder, bot, true, |m, scope| m.list(scope)).await
 }
 
 /// S28: the owner deletes a model memory on the Memory page (a real delete)
 #[tauri::command]
-pub async fn memory_model_delete(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, id: String) -> Result<(), ErrorPayload> {
-    on_store_of(state.inner().clone(), folder, true, move |m, scope| m.delete(scope, &id)).await
+pub async fn memory_model_delete(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, bot: Option<String>, id: String) -> Result<(), ErrorPayload> {
+    on_store_of(state.inner().clone(), folder, bot, true, move |m, scope| m.delete(scope, &id)).await
 }
 
 /// S28: "Keep as mine": the owner clears the file/web tag of a model memory, its words unchanged
 #[tauri::command]
-pub async fn memory_keep_as_mine(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, id: String) -> Result<Note, ErrorPayload> {
-    on_store_of(state.inner().clone(), folder, true, move |m, scope| m.keep_as_mine(scope, &id)).await
+pub async fn memory_keep_as_mine(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, bot: Option<String>, id: String) -> Result<Note, ErrorPayload> {
+    on_store_of(state.inner().clone(), folder, bot, true, move |m, scope| m.keep_as_mine(scope, &id)).await
 }
 
 /// S32: the owner pins or unpins a memory on the Memory page. Rust finds `id` in the owner's store or the model's (the screen names no store),
 /// in the scope of `folder` (checked like every memory command). The cap counts both stores. The error is one of ours (fixed text).
 #[tauri::command]
-pub async fn memory_set_pinned(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, id: String, pinned: bool) -> Result<Note, ErrorPayload> {
+pub async fn memory_set_pinned(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, bot: Option<String>, id: String, pinned: bool) -> Result<Note, ErrorPayload> {
     let chats = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let (owner, model) = (chats.memory(), chats.model_memory());
         if owner.is_none() && model.is_none() {
             return Err(unavailable());
         }
-        let scope = chats.memory_scope(folder.as_deref()).map_err(|e| ErrorPayload::from(&e))?;
+        let scope = chats.memory_scope(folder.as_deref(), bot.as_deref())?;
         pin_note(owner.as_deref(), model.as_deref(), &scope, &id, pinned).map_err(|e| payload(&e))
     })
     .await
@@ -1081,21 +1131,21 @@ fn pin_note(owner: Option<&Memory>, model: Option<&Memory>, scope: &Scope, id: &
 
 /// S28: an edit of a model memory by the owner (clears the tag, T2)
 #[tauri::command]
-pub async fn memory_model_edit(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, id: String, text: String) -> Result<Note, ErrorPayload> {
-    on_store_of(state.inner().clone(), folder, true, move |m, scope| m.edit(scope, &id, &text)).await
+pub async fn memory_model_edit(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, bot: Option<String>, id: String, text: String) -> Result<Note, ErrorPayload> {
+    on_store_of(state.inner().clone(), folder, bot, true, move |m, scope| m.edit(scope, &id, &text)).await
 }
 
 /// S28: Undo of a memory the chat line shows: deletes it; `false` means the owner changed it since it was saved, so the screen asks and calls
 /// again with `confirmed` (a memory that is gone is `memory_not_found`)
 #[tauri::command]
-pub async fn memory_undo(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, id: String, confirmed: Option<bool>) -> Result<bool, ErrorPayload> {
-    on_store_of(state.inner().clone(), folder, true, move |m, scope| m.undo(scope, &id, confirmed == Some(true))).await
+pub async fn memory_undo(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, bot: Option<String>, id: String, confirmed: Option<bool>) -> Result<bool, ErrorPayload> {
+    on_store_of(state.inner().clone(), folder, bot, true, move |m, scope| m.undo(scope, &id, confirmed == Some(true))).await
 }
 
 /// Undo of a delete: the note back at `at`, through every check of an add
 #[tauri::command]
-pub async fn memory_restore(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, text: String, at: usize) -> Result<Note, ErrorPayload> {
-    on_store(state.inner().clone(), folder, move |m, scope| m.restore(scope, &text, at)).await
+pub async fn memory_restore(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, bot: Option<String>, text: String, at: usize) -> Result<Note, ErrorPayload> {
+    on_store(state.inner().clone(), folder, bot, move |m, scope| m.restore(scope, &text, at)).await
 }
 
 /// One owner file as the Memory page shows it (S26 PR 3): the same shape for both engines, and the state is decided here,
@@ -1164,14 +1214,15 @@ fn shown_dir(dir: &Path, home: Option<&Path>) -> String {
 }
 
 #[tauri::command]
-pub async fn memory_preview(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>) -> Result<Preview, ErrorPayload> {
+pub async fn memory_preview(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, bot: Option<String>) -> Result<Preview, ErrorPayload> {
     let (claude_dir, codex_dir) = (state.claude_home(), state.codex_home());
-    on_store(state.inner().clone(), folder, move |m, scope| {
-        let folder = match scope {
-            Scope::All => None,
-            Scope::Folder(real) => Some(real.as_path()),
+    on_store(state.inner().clone(), folder, bot, move |m, scope| {
+        let (bot, folder) = match scope {
+            Scope::All => (None, None),
+            Scope::Bot(id) => (Some(id.as_str()), None),
+            Scope::Folder(real) => (None, Some(real.as_path())),
         };
-        let notes = m.section_for(folder);
+        let notes = m.section_for_bot(bot, folder);
         let codex_file = codex_view(codex_dir.as_deref().and_then(codex_file).as_ref());
         let claude_file = claude_view(claude_dir.as_deref().and_then(claude_file).as_ref());
         let codex_dir = codex_dir.as_deref().map(|d| shown_dir(d, std::env::var_os("HOME").map(PathBuf::from).as_deref()));

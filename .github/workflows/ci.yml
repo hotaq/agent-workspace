@@ -45,6 +45,15 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --no-audit --no-fund
+      # The runner's first archive is slow at times: about 220 MB of system libraries then outlast this job's 10 minutes.
+      # Same change as in the rust job: the Ubuntu archive the runner already lists goes first, its other mirrors stay
+      - name: Prefer the Ubuntu archive
+        run: |
+          mirrors=/etc/apt/apt-mirrors.txt
+          if [[ -f "$mirrors" ]]; then
+            sudo sed -i -E 's#^(https://archive\.ubuntu\.com/ubuntu/[[:space:]]+)priority:2$#\1priority:0#' "$mirrors"
+            cat "$mirrors"
+          fi
       # no browser cache (Security, #43): a fresh WebKit and its system libraries every run, from Playwright's pinned version
       - run: npx playwright install --with-deps webkit ffmpeg
       - run: npm run e2e -- --project=webkit

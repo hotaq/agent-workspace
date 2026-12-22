@@ -240,13 +240,19 @@ async function softFocus(page: Page) {
   await expect.poll(() => t.evaluate((el) => getComputedStyle(el.closest(".box")!).boxShadow)).toContain("rgb(161, 161, 166)");
 }
 
-async function columnAtMost680(page: Page) {
-  const w = await box(page).evaluate((el) => el.getBoundingClientRect().width);
-  expect(w).toBeLessThanOrEqual(680.5);
-  expect(w).toBeGreaterThan(200);
+/** How far each part is from the pane's left and right edges */
+async function insets(page: Page, ...parts: string[]) {
+  const pane = page.locator("section.pane:not([hidden])");
+  const p = (await pane.boundingBox())!;
+  return Promise.all(parts.map(async (part) => {
+    const b = (await pane.locator(part).first().boundingBox())!;
+    return { part, left: Math.round(b.x - p.x), right: Math.round(p.x + p.width - b.x - b.width) };
+  }));
 }
+/** The parts take the pane's width, --side in from both edges (owner, 2026-12-22) */
+const fillPane = async (page: Page, ...parts: string[]) => expect(await insets(page, ...parts)).toEqual(parts.map((part) => ({ part, left: 16, right: 16 })));
 
-test("1200 px: the list beside the chat; rows ≥ 32 px; the column stays ≤ 680 px; ⌘\\ hides the list", async ({ page }) => {
+test("1200 px: the list beside the chat; rows ≥ 32 px; the text box takes the pane's width; ⌘\\ hides the list", async ({ page }) => {
   await open(page, 1200);
   const nav = page.locator("nav.chats");
   await expect(nav).toBeVisible();
@@ -269,7 +275,7 @@ test("1200 px: the list beside the chat; rows ≥ 32 px; the column stays ≤ 68
   await softFocus(page);
   const b = (await box(page).boundingBox())!;
   expect(b.x).toBeGreaterThanOrEqual(navBox.x + navBox.width);
-  await columnAtMost680(page);
+  await fillPane(page, ".box");
   // the saved chats are in the header's Chats panel (S33)
   await openChats(page);
   const panel = page.locator(".chats-of");
@@ -306,12 +312,12 @@ test("1200 px: the list beside the chat; rows ≥ 32 px; the column stays ≤ 68
   await expect.poll(() => current.evaluate((e) => getComputedStyle(e).backgroundColor)).toBe("rgb(58, 58, 60)"); // --soft on the panel's --surface, after its 120 ms fade
   await page.keyboard.press("Escape");
   await expect(panel).toHaveCount(0);
-  await columnAtMost680(page);
+  await fillPane(page, ".box");
   await page.keyboard.press("Meta+Backslash");
   await expect(nav).toHaveCount(0);
   await expect(name).toHaveText("อธิบาย Rust ownership");
   await expect(page.locator("section.pane:not([hidden]) header .new-chat")).toHaveCount(0); // no + in the header either
-  await columnAtMost680(page);
+  await fillPane(page, ".box");
   await ringsFit(page);
 });
 
@@ -349,20 +355,16 @@ test("two real bots, 420 to 1200 px: the bot's name, Send, the Chats panel and t
   expect(menu.right).toBeLessThanOrEqual(420);
 });
 
-for (const width of [1440, 420]) {
-  test(`${width} px: the chat starts at the pane's left edge, not in its middle; Working shows, Ready is only said (owner, 2026-12-22)`, async ({ page }) => {
+for (const width of [420, 700, 1200, 1600]) {
+  test(`${width} px: the chat and its text box take the pane's width; reply text keeps 680 px; Working shows, Ready is only said (owner, 2026-12-22)`, async ({ page }) => {
     await open(page, width);
     const pane = page.locator("section.pane:not([hidden])");
     const status = pane.locator("header .status");
-    const lefts = async (...parts: string[]) => {
-      const x = (await pane.boundingBox())!.x;
-      for (const part of parts) expect((await pane.locator(part).first().boundingBox())!.x - x, part).toBeCloseTo(16, 0); // --side
-    };
     const shown = async () => (await status.boundingBox())!.width > 1; // .sr is 1 px
     await expect(status).toHaveText("Codex · Ready");
     expect(await shown()).toBe(false);
-    await lefts(".col", ".folder-row", ".box");
-    if (width === 1440) await lefts("header .bot-who .bot-av"); // the list is open: the column is right under the avatar
+    await fillPane(page, ".col", ".folder-row", ".box");
+    if (width > 560) expect((await insets(page, "header .bot-who .bot-av"))[0].left).toBe(16); // the list is open: the column is right under the avatar
     await pane.locator("textarea").fill("Plan a reading list");
     await page.keyboard.press("Enter");
     await expect(status).toHaveText("Codex · Working");
@@ -370,9 +372,15 @@ for (const width of [1440, 420]) {
     await pane.locator("textarea").fill("Then sort it by length");
     await page.keyboard.press("Tab");
     await expect(pane.locator(".queued")).toBeVisible();
-    await lefts(".col", ".codex", ".box");
-    const [strip, input] = [(await pane.locator(".queued").boundingBox())!, (await box(page).boundingBox())!];
-    expect(strip.x - input.x).toBeCloseTo(input.x + input.width - strip.x - strip.width, 0); // the strip sits on the box's middle
+    await fillPane(page, ".col", ".codex", ".box");
+    const [strip] = await insets(page, ".queued");
+    expect(strip.left).toBe(strip.right); // the strip sits on the box's middle
+    const long = "Start with the short books and keep the long ones for the holidays. ".repeat(6);
+    await settle(page, "chat_send", true, { text: `${long}\n\n| Book | Pages |\n|---|---|\n| One | 90 |\n\n\`\`\`txt\n${long}\n\`\`\``, turn: 1 });
+    await fillPane(page, ".codex .code", ".codex .table-wrap");
+    expect((await insets(page, ".you"))[0].right).toBe(16); // your message ends where the box ends
+    const { width: room } = (await pane.locator(".codex .code").first().boundingBox())!;
+    expect((await pane.locator(".codex .md > p").first().boundingBox())!.width).toBeCloseTo(Math.min(680, room), 0);
   });
 }
 
@@ -387,7 +395,7 @@ test("420 px: the drawer covers the whole window; closed it covers nothing", asy
       return !!e && el.contains(e);
     });
   expect(await hitsBox()).toBe(true);
-  await columnAtMost680(page);
+  await fillPane(page, ".box");
   await expect(page.locator("section.pane:not([hidden]) header .bot-chats-btn .nm")).toBeHidden(); // no name at 420
   await softFocus(page);
   await ringsFit(page);

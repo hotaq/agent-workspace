@@ -177,7 +177,7 @@
 .bots .bot-of > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bots.bots li .row .end.bot-of { visibility: visible; }
 
-.bot-note { max-width: var(--column); margin: 0 0 var(--s2); padding: 0 var(--s3); color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); overflow-wrap: anywhere; }
+.bot-note { margin: 0 0 var(--s2); padding: 0 var(--s3); color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); overflow-wrap: anywhere; }
 
 /* New bot: inside .pane.mem.settings, whose .fld and .field it takes; here a field's label sits to its left */
 .new-bot h2 { margin: 0; font: var(--title-weight) var(--title-size) / var(--title-leading) var(--font-display); font-stretch: var(--title-stretch); }

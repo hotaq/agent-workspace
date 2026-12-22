@@ -6,13 +6,14 @@ import { fakeTauri, settle } from "./fake-tauri.ts";
 const SHOTS = process.env.NOTES_SHOTS; // a folder: the screenshots of each state are written there
 const LONG = "sample-long-word-".replaceAll("-", "").repeat(16);
 
-for (const width of [1200, 420]) {
-  test(`${width} px: long words in a note wrap, code and tables scroll, a banner's line is level with its button`, async ({ page }) => {
+// 700 px has the sidebar open, so the note is at its narrowest
+for (const width of [1200, 700, 420]) {
+  test(`${width} px: long words in a note wrap, code and tables scroll, a banner keeps room for its text`, async ({ page }) => {
     await fakeTauri(page);
     await page.addInitScript((long) => {
       const w = window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args: Record<string, unknown>) => Promise<unknown> }; __refuse: string };
       const bot = { agent: "default", label: "Default" };
-      const note = { id: "r", folder: "demo-app", title: "Release checklist", tags: [], size: 1, rev: "1", shared: false, flagged: false, seenBy: [] };
+      const note = { id: "r", folder: `demo-${long.slice(0, 55)}`, title: "Release checklist", tags: [], size: 1, rev: "1", shared: false, flagged: false, seenBy: [] };
       const body = [
         `The sample word is ${long} and the text goes on.`,
         `- In a list: ${long}\n- A link to a note: [[${long.slice(0, 112)}]]`,
@@ -30,7 +31,7 @@ for (const width of [1200, 420]) {
           case "note_list": return Promise.resolve({ notes: [note, { ...note, id: "l", title: long.slice(0, 112) }], bots: [bot], bytes: 1, limit: 1000, truncated: false, accessUnsafe: false });
           case "access_get": return Promise.resolve({ bots: [bot], rules: [], accessUnsafe: false });
           case "access_preview": return Promise.resolve({ always: [], relevant: [] });
-          case "note_backlinks": return Promise.resolve({ linked: [], mentions: [] });
+          case "note_backlinks": return Promise.resolve({ linked: [{ note: { ...note, id: "l", title: long.slice(0, 112) }, snippet: long }], mentions: [] });
           case "note_get": return Promise.resolve({ ...note, body });
           case "note_create": return Promise.reject({ kind: w.__refuse, message: "x" });
           default: return orig(cmd, args);
@@ -51,7 +52,8 @@ for (const width of [1200, 420]) {
 
     await expect(body.locator("button.wl")).toBeVisible(); // the long title is a link, not plain text
     const over = (loc: Locator) => loc.evaluate((e) => e.scrollWidth - e.clientWidth);
-    expect(await over(body)).toBeLessThanOrEqual(0); // nothing runs past the right edge
+    await expect(notes.locator(".bl")).toBeVisible();
+    for (const loc of [body, notes.locator(".crumb"), notes.locator(".bl"), notes.locator(".nv")]) expect(await over(loc)).toBeLessThanOrEqual(0); // nothing runs past the right edge
     expect(await over(body.locator(".code pre"))).toBeGreaterThan(0); // code and tables keep their own sideways scroll
     expect(await over(body.locator(".table-wrap"))).toBeGreaterThan(0);
 
@@ -62,6 +64,13 @@ for (const width of [1200, 420]) {
     await notes.locator(".nv h2").scrollIntoViewIfNeeded();
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/${width}-link.png` });
     expect(await over(ask)).toBeLessThanOrEqual(0);
+    for (const b of [ask, notes.locator(".nv .note-banner").filter({ hasText: "No bot sees" })]) {
+      const [box, text, btn] = [(await b.boundingBox())!, (await b.locator("p").boundingBox())!, (await b.locator(".act").first().boundingBox())!];
+      expect(btn.x + btn.width).toBeLessThanOrEqual(box.x + box.width - (text.x - box.x) + 1); // the same room on the right as on the left
+      expect(text.width).toBeGreaterThan(100); // the button never squeezes the text to a few letters a line
+      if (width === 1200) expect(Math.abs(text.y - btn.y)).toBeLessThanOrEqual(1); // more lines: the button stays at the top
+      else expect(btn.y).toBeGreaterThanOrEqual(text.y + text.height);
+    }
     await ask.getByRole("button", { name: "Cancel" }).click();
 
     // a refused action: one line is level with the button; more lines (or a narrow window) start at the top left
@@ -73,7 +82,8 @@ for (const width of [1200, 420]) {
       await notes.locator(".nv h2").scrollIntoViewIfNeeded();
       if (SHOTS) await page.screenshot({ path: `${SHOTS}/${width}-bar-${kind}.png` });
       const [text, btn] = [(await bar.locator("p").boundingBox())!, (await bar.locator(".act").boundingBox())!];
-      if (width === 1200) expect(Math.abs(text.y + text.height / 2 - (btn.y + btn.height / 2))).toBeLessThanOrEqual(1);
+      if (width === 700) expect(text.width).toBeGreaterThan(100);
+      else if (width === 1200) expect(Math.abs(text.y + text.height / 2 - (btn.y + btn.height / 2))).toBeLessThanOrEqual(1);
       else {
         expect(btn.y).toBeGreaterThanOrEqual(text.y + text.height);
         expect(Math.abs(text.x - btn.x)).toBeLessThanOrEqual(1);

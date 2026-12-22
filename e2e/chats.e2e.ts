@@ -377,16 +377,21 @@ for (const width of [420, 700, 1200, 1600]) {
     expect(strip.left).toBe(strip.right); // the strip sits on the box's middle
     const long = "Start with the short books and keep the long ones for the holidays. ".repeat(6);
     const code = `\`\`\`txt\n${long}\n\`\`\``;
-    const inItem = `1. ${long}\n   ${code.replaceAll("\n", "\n   ")}`;
+    const inItem = `1. ${long}\n   ${code.replaceAll("\n", "\n   ")}\n   ${long}`;
+    const inTask = `- [x] ${long}\n  ${code.replaceAll("\n", "\n  ")}`;
     const inQuote = `> ${code.replaceAll("\n", "\n> ")}`;
-    await settle(page, "chat_send", true, { text: `${long}\n\n| Book | Pages |\n|---|---|\n| One | 90 |\n\n${code}\n\n${inItem}\n\n${inQuote}\n\n- ${long}`, turn: 1 });
+    await settle(page, "chat_send", true, { text: `${long}\n\n| Book | Pages |\n|---|---|\n| One | 90 |\n\n${code}\n\n${inItem}\n\n${inQuote}\n\n${inTask}\n\nThen:\n\n* ${long}`, turn: 1 });
     await fillPane(page, ".codex .code", ".codex .table-wrap");
     expect((await insets(page, ".you"))[0].right).toBe(16); // your message ends where the box ends
     const { width: room } = (await pane.locator(".codex .code").first().boundingBox())!;
     expect((await pane.locator(".codex .md > p").first().boundingBox())!.width).toBeCloseTo(Math.min(680, room), 0);
-    // code in a list or a quote reaches the same right edge; the item's own text keeps 680 px
-    for (const part of [".codex li .code", ".codex blockquote .code"]) expect((await insets(page, part))[0].right, part).toBe(16);
-    for (const part of [".codex ol > li > span", ".codex ul > li"]) expect((await pane.locator(part).first().boundingBox())!.width, part).toBeLessThanOrEqual(680.5);
+    // code in a list, a task or a quote reaches the same right edge; the text around it keeps 680 px
+    for (const part of [".codex ol .code", ".codex ul .code", ".codex blockquote .code"]) expect((await insets(page, part))[0].right, part).toBe(16);
+    const texts = await pane.locator(".codex li > span, .codex ul:last-child > li").evaluateAll((all) => all.map((e) => e.getBoundingClientRect().width));
+    expect(texts).toHaveLength(6); // before and after the code; [x] and its text; the last item and its text
+    expect(Math.max(...texts)).toBeLessThanOrEqual(680.5);
+    const [check, task] = await pane.locator(".codex ul:has(.code) > li > span").evaluateAll((all) => all.map((e) => e.getBoundingClientRect().top));
+    expect(Math.abs(check - task)).toBeLessThanOrEqual(1); // the task's [x] sits on its text's first line
   });
 }
 

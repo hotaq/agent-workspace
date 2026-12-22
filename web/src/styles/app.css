@@ -52,8 +52,9 @@ section.pane:has(.slash-pick) .col.blank > * { visibility: hidden; }
 .you { margin: 0 0 var(--gap-you) auto; width: fit-content; max-width: var(--you-width); background: var(--you-bg); color: var(--you-ink); padding: calc(var(--s2) + var(--nudge-text)) var(--s3) calc(var(--s2) - var(--nudge-text)); line-height: var(--lh-1); border-radius: var(--r-write); white-space: pre-wrap; overflow-wrap: anywhere; }
 .codex { margin: 0 0 var(--gap-answer); }
 /* text keeps a line you can read; code, tables, diffs and cards take the pane's width, like the box, in a list or a quote too */
-.codex .md :is(p, h3, h4, hr, li:not(:has(.code, .table-wrap))) { max-width: var(--column); }
-.codex .md li:has(.code, .table-wrap) > span:only-of-type { display: block; max-width: var(--column); } /* an item's bare text; a task's checkbox stays on its line */
+.codex .md :is(p, h3, h4, hr, :is(ul, ol, li):not(:has(.code, .table-wrap))) { max-width: var(--column); }
+.codex .md li:has(.code, .table-wrap) > span { display: block; max-width: var(--column); } /* an item's bare text, before or after its code */
+.codex .md li:has(.code, .table-wrap) > span:has(+ span) { float: left; white-space: pre; } /* a task's [x] stays on its text's line */
 .codex p { margin: 0 0 var(--gap-para); white-space: pre-wrap; overflow-wrap: anywhere; }
 .codex p:last-child { margin: 0; }
 

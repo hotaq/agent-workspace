@@ -78,8 +78,8 @@ export const N = {
     restored: "The note wasn’t restored. Try Undo again before you open anything else.",
     linked: "The linked note wasn’t created",
   },
-  /** Undo on a full vault. Not `error.note_too_big`: that one is about one note’s size. Another delete replaces the held note */
-  restoreFull: "The note wasn’t restored: your notes storage is full. Deleting another note now would replace this Undo, and this note would be lost.",
+  /** Undo on a full vault. Not `error.note_too_big`: that one is about one note’s size. Opening another note takes the button away; another delete replaces the held note */
+  restoreFull: "The note wasn’t restored: the Notes folder is full. Opening or deleting another note now ends this Undo, and this note would be lost.",
   notMadeWhy: {
     note_secret_detected: {
       folder: "its Category looks like a key or token",

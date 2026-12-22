@@ -246,6 +246,8 @@ describe("writing", () => {
     await flush();
     const said = $(".note-banner.bad")!.textContent!;
     expect(said).toContain("too big, or a folder in it is nested more than 8 levels deep");
+    // the note that was left out of the list is not gone
+    expect(said).toContain("Their files are still on disk.");
     expect(said).not.toContain("SECRET english");
     expect(said).not.toContain("can’t be written right now"); // not the generic words
   });

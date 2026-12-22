@@ -2355,6 +2355,38 @@ fn a_chat_that_was_sent_a_note_only_codex_may_see_cannot_move_and_the_note_is_na
 }
 
 #[test]
+fn a_chat_sent_a_note_the_cut_index_left_out_cannot_move_and_the_note_is_not_called_deleted() {
+    let data = new_data_dir("switch-cut-index");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let fx = Fixture::new();
+    let note = fx.vault.create("", "Pasta plan", &[], "pasta pasta pasta").unwrap();
+    fx.grant(&note.id);
+    let chats = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).with_notes(fx.clone()));
+    chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let since = chats.epoch();
+    let (home, _) = open_tracked_codex_chat(&chats);
+    chats.index.remember_notes(&home, std::slice::from_ref(&note.id)).unwrap();
+    // the note's file goes below the depth limit: still on disk, no longer in the index
+    let notes = fx.dir.join("notes");
+    let deep = notes.join("1/2/3/4/5/6/7/8/9");
+    std::fs::create_dir_all(&deep).unwrap();
+    let name = format!("{}.md", note.id);
+    std::fs::rename(notes.join(&name), deep.join(&name)).unwrap();
+    fx.vault.reindex().unwrap();
+    assert!(fx.vault.truncated());
+    let options = chats.switch_options(&home);
+    let said = Some("a note that isn’t listed");
+    assert_eq!((options.claude, options.why, options.note.as_deref()), (false, Some("note"), said));
+    let refused = chats.switch_to_claude(&home, since, HAIKU).unwrap_err();
+    assert_eq!((refused.kind, refused.note.as_deref()), ("engine_not_allowed", said));
+    assert_eq!(chats.entry(&home).unwrap().engine, EngineId::Codex);
+    assert!(log.last().is_none(), "no Claude process was started");
+    chats.close();
+}
+
+#[test]
 fn restart_uses_stored_note_ids_and_current_permissions_even_after_eviction() {
     let data = new_data_dir("switch-restart");
     let _clean = DirCleanup(data.clone());

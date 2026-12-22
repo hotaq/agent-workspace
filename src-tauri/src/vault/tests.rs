@@ -897,6 +897,36 @@ fn first_hidden_names_the_first_note_a_bot_may_not_see_and_fails_closed() {
     assert_eq!(cold.first_hidden(&acc, &BOT, &set(&[&seen.id])), Some(seen.id.clone()));
 }
 
+/// Two notes in a vault that holds one: the second file is on disk, but the index is cut before it
+fn one_note_left_out(d: &Data) -> Vault {
+    let v = d.vault().with_limits(300, 10_000, 1);
+    put(&d.notes(), ID_A, &doc("Kept", "", ""));
+    put(&d.notes(), ID_B, &doc("Left out", "", ""));
+    v.reindex().unwrap();
+    assert_eq!((ids(&v.owner_list()), v.truncated()), ([ID_A].to_vec(), true));
+    v
+}
+
+#[test]
+fn a_note_a_cut_index_left_out_stays_hidden_from_a_bot() {
+    let d = Data::new();
+    let v = one_note_left_out(&d);
+    // it could be one no bot is given: its rules and its secret mark cannot be read
+    let sent = std::collections::BTreeSet::from([ID_B.to_string()]);
+    assert_eq!(v.first_hidden(&access(vec![]), &BOT, &sent), Some(ID_B.into()));
+}
+
+#[test]
+fn a_note_a_cut_index_left_out_is_not_called_deleted() {
+    let d = Data::new();
+    let v = one_note_left_out(&d);
+    assert_eq!(v.owner_get(ID_B).map(|_| ()), Err(VaultError::Truncated));
+    assert_eq!(v.update(ID_B, "x", "Left out", &[], "").map(|_| ()), Err(VaultError::Truncated));
+    assert_eq!(v.delete(ID_B).map(|_| ()), Err(VaultError::Truncated));
+    assert_eq!(v.owner_summary(ID_B).map(|_| ()), Err(VaultError::Truncated));
+    assert!(d.notes().join(format!("{ID_B}.md")).exists());
+}
+
 #[test]
 fn secret_ids_names_the_notes_no_bot_is_given() {
     let d = Data::new();

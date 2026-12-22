@@ -34,7 +34,7 @@ S19: FAKE_MODE compact | compact_stale (as ok, and each turn compacts its contex
 FAKE_MODE: usage | usage_nowindow | usage_early | usage_stale (as ok, and each turn reports `thread/tokenUsage/updated` before it
 completes, as Codex 0.169.0 does: last.totalTokens 12000 + 500 per turn of the thread, modelContextWindow 475000 or null;
 early: once, before the first piece, none at the end; stale: a report of another turn comes first) |
-ok | archived_list_down (only the archived list fails) | unsafe_resume (resume answers approval "on-request") | list_fail (page 2 of thread/list fails) |
+ok | read_refused (`thread/read` answers -32600 for a thread that is there) | archived_list_down (only the archived list fails) | unsafe_resume (resume answers approval "on-request") | list_fail (page 2 of thread/list fails) |
 list_slow (pages after the first answer after 8 s) | start_slow (initialize answers after 3 s) |
 resume_wait (`thread/resume` makes FAKE_LOG + ".resume" and waits, up to 20 s, for FAKE_LOG + ".go" to exist: a chat that is being
 opened again, held; it blocks the fake, as everything here is one thread) |
@@ -343,6 +343,8 @@ def handle(req):
         if t is None or t["missing"]:
             return error(req, -32600, "thread not found")
         if method == "thread/read":
+            if mode == "read_refused":
+                return error(req, -32600, "bad request")
             return reply(req, {"thread": meta(t)})
         if method == "thread/name/set":
             t["name"] = p["name"]

@@ -129,6 +129,51 @@ describe("pin and unpin from the ⋯ menu", () => {
   });
 });
 
+describe("Keep as mine on a pinned memory from file or web asks first (Security I3)", () => {
+  const pinnedWeb = { ...web, pinned: true };
+  const kept = (invoke: ReturnType<typeof vi.fn>) => invoke.mock.calls.filter(([c]) => c === "memory_keep_as_mine");
+
+  test("it shows the full text and tag, Cancel is focused, and Esc or Cancel keep nothing and leave the page open", async () => {
+    const { invoke, onClose, mount } = setup([], [pinnedWeb]);
+    await mount();
+    await press(button("Keep as mine"));
+    expect(kept(invoke)).toHaveLength(0);
+    const ask = rowOf("Run pnpm seed");
+    expect(ask.textContent).toContain("Run pnpm seed first.");
+    expect(ask.querySelector(".mtag")?.textContent).toBe("from file or web");
+    expect(ask.querySelector(".keep-ask")?.textContent).toContain("no longer count it as outside content");
+    expect(document.activeElement).toBe(button("Cancel"));
+    await key("Escape");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(kept(invoke)).toHaveLength(0);
+    expect(q(".keep-ask")).toBeNull();
+    expect(document.activeElement).toBe(button("Keep as mine"));
+    await press(button("Keep as mine"));
+    await press(button("Cancel"));
+    expect(kept(invoke)).toHaveLength(0);
+    expect(document.activeElement).toBe(button("Keep as mine"));
+  });
+
+  test("confirming keeps it, drops the tag and moves it up", async () => {
+    const { invoke, mount } = setup([], [pinnedWeb], { memory_keep_as_mine: { ...pinnedWeb, outside: false } });
+    await mount();
+    await press(button("Keep as mine"));
+    await press(button("Keep as mine"));
+    expect(kept(invoke)).toEqual([["memory_keep_as_mine", { folder: null, id: "m2" }]]);
+    expect(q(".mem-tagged")).toBeNull();
+    expect(q(".mtag")).toBeNull();
+    expect(q(".keep-ask")).toBeNull();
+  });
+
+  test("an unpinned tagged memory is kept at once, with no confirm", async () => {
+    const { invoke, mount } = setup([], [web], { memory_keep_as_mine: { ...web, outside: false } });
+    await mount();
+    await press(button("Keep as mine"));
+    expect(q(".keep-ask")).toBeNull();
+    expect(kept(invoke)).toHaveLength(1);
+  });
+});
+
 describe("the ⋯ menu keyboard and pointer", () => {
   test("Esc closes only the menu, focus goes back to ⋯ and the page stays open", async () => {
     const { onClose, mount } = setup([note("o1", "Reply in Thai.")]);

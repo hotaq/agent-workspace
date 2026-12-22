@@ -140,6 +140,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
   const [menu, setMenu] = useState<string | null>(null);
   /** S32: a tagged memory waits for "Pin this?" (Security: always asked, Cancel first) */
   const [pinAsk, setPinAsk] = useState<string | null>(null);
+  const [keepAsk, setKeepAsk] = useState<string | null>(null);
   /** S32: why the last pin or unpin did not happen (an error kind) */
   const [pinFail, setPinFail] = useState<string | null>(null);
   const menuRing = useRef(false);
@@ -190,6 +191,8 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
   const undoId = (n: NoteRow) => `${panelId}-undo-${n.id}`;
   const noId = (n: NoteRow) => `${panelId}-no-${n.id}`;
   const pinNoId = (n: NoteRow) => `${panelId}-pin-no-${n.id}`;
+  const keepNoId = (n: NoteRow) => `${panelId}-keep-no-${n.id}`;
+  const keepId = (n: NoteRow) => `${panelId}-keep-${n.id}`;
   const fieldId = `${panelId}-field`;
   const reasonId = `${panelId}-error`;
   const capacity = data?.limit ?? 8192;
@@ -403,6 +406,25 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
     <button type="button" className="act" disabled={saving}
       onClick={(e) => { setPinAsk(null); void setPinned(note, true, e.detail === 0); }}>Pin</button>
   </li>;
+  /** S32 (Security I3): Keep as mine on a pinned memory from file or web asks first: new chats stop counting it as outside content */
+  const keepConfirm = (note: NoteRow) => <li key={note.id} className="note confirm" data-chat-action
+    onKeyDown={(event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        move(keepId(note), true);
+        setKeepAsk(null);
+      }
+    }}>
+    <div className="body">
+      <span className="txt">{note.text}</span>
+      {sourceLine(note)}
+      <span className="src pin-ask keep-ask" role="alert">Keep this as yours? It is pinned and came from a file or web page. Once kept, new chats read it as your own note and no longer count it as outside content.</span>
+    </div>
+    <button type="button" className="act quiet" id={keepNoId(note)} disabled={saving}
+      onClick={(e) => { move(keepId(note), e.detail === 0); setKeepAsk(null); }}>Cancel</button>
+    <button type="button" className="act" disabled={saving}
+      onClick={(e) => { setKeepAsk(null); void keep(note, e.detail === 0); }}>Keep as mine</button>
+  </li>;
   const clean = model.filter((n) => !n.outside);
   const tagged = model.filter((n) => n.outside);
   /** The line under a memory: who saved it and when (`titleOf` names the chat when the app knows it) */
@@ -451,7 +473,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
         }}><span className="ico">{CloseIcon}</span>Delete</button>
     </div>;
   };
-  const line = (note: NoteRow) => edit?.note?.id === note.id ? editor() : ask === note.id ? confirm(note) : pinAsk === note.id ? pinConfirm(note) : note.deleted
+  const line = (note: NoteRow) => edit?.note?.id === note.id ? editor() : ask === note.id ? confirm(note) : pinAsk === note.id ? pinConfirm(note) : keepAsk === note.id ? keepConfirm(note) : note.deleted
     ? <li key={note.id} className="note gone">
       <span className="txt" role="status">Memory deleted.</span>
       <button type="button" className="undo" id={undoId(note)} disabled={saving || edit !== null}
@@ -470,8 +492,13 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
       <div className="body">
         <span className="txt">{note.text}</span>
         {sourceLine(note)}
-        {note.outside && <button type="button" className="mini keep" disabled={saving || edit !== null}
-          onClick={(e) => void keep(note, e.detail === 0)}>Keep as mine</button>}
+        {note.outside && <button type="button" className="mini keep" id={keepId(note)} disabled={saving || edit !== null}
+          onClick={(e) => {
+            // a pinned one asks first (Security I3); an unpinned one is kept at once, as before
+            if (!note.pinned) return void keep(note, e.detail === 0);
+            move(keepNoId(note), e.detail === 0);
+            setKeepAsk(note.id);
+          }}>Keep as mine</button>}
       </div>
       <button type="button" className="ib" id={moreId(note)} aria-label="More for this memory" title="More"
         aria-haspopup="menu" aria-expanded={menu === note.id} disabled={saving || edit !== null}

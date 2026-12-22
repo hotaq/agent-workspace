@@ -16,6 +16,8 @@ const BADGES: Record<string, ReactNode> = {
   study: <path d="M8 4.5C6.5 3.3 4.5 3 2.5 3.3v9c2-.3 4 0 5.5 1.2 1.5-1.2 3.5-1.5 5.5-1.2v-9C11.5 3 9.5 3.3 8 4.5zM8 4.5v9" />,
 };
 
+export const shownCount = (n: number) => (n > 99 ? "99+" : n);
+
 /** What a role draws: a preset's key, or the letter of a typed one. An empty role draws as General. */
 export function roleMark(role: string): { shape: string; letter: string | null } {
   const text = role.trim();
@@ -47,7 +49,7 @@ export function BotAvatar({ role, colour, size = 28, unread = 0, needs = false }
       {(letter || shape !== "general") && (
         <span className="badge">{letter ? <i>{letter}</i> : <svg viewBox="0 0 16 16" focusable="false">{BADGES[shape]}</svg>}</span>
       )}
-      {unread > 0 && <span className="bot-count">{unread > 99 ? "99+" : unread}</span>}
+      {unread > 0 && <span className="bot-count">{shownCount(unread)}</span>}
     </span>
   );
 }

@@ -4,6 +4,13 @@
 export const B = {
   list: "Bots",
   search: "Search bots and chats",
+  /** The field is short beside the traffic lights: its label and tooltip say the rest */
+  searchShort: "Search",
+  searchTitle: "Search bots and chats (⌘F)",
+  clear: "Clear search",
+  noMatch: (q: string) => `No bots or chats match “${q.trim()}”`,
+  /** Before a found chat's bot, for screen readers */
+  inBot: "in",
   newBot: "New bot",
   tabs: "Show",
   all: "All",
@@ -12,7 +19,12 @@ export const B = {
   /** Only Default exists: what the owner sees first after the update */
   first: { title: "Make a bot for each kind of work", body: "Use + above. A bot keeps its own instructions, model and memory. Your chats so far stay with Default." },
   /** `bot_unsafe`: bots.json or assign.json was refused */
-  unsafe: "Bot settings can’t be read; memory is off until fixed",
+  unsafe: "Bot settings can’t be read; memory is off until fixed.",
+  /** The file's name only, never its path */
+  unsafeFile: (file: string) => `The file is ${file}.`,
+  hidden: (n: number) => (n === 1 ? "1 bot chat is hidden until this is fixed." : `${n} bot chats are hidden until this is fixed.`),
+  /** The one row when assign.json is refused: no one knows whose a chat is, so it is not called Default */
+  allChats: "All chats",
   retry: "Try again",
   replies: (n: number) => (n === 1 ? "1 unread reply" : `${n} unread replies`),
   needs: "Needs you: ",
@@ -23,10 +35,9 @@ export const B = {
 
   back: "Back to bots",
   chats: "Chats",
-  chatsOf: (name: string) => `${name} chats`,
+  chatsOf: (name: string) => `Chats: ${name}`,
   count: (n: number) => (n === 1 ? "1 chat" : `${n} chats`),
   newChat: "New chat",
-  unreadMark: ", unread",
 
   /** One line above the text box. `why` is a fixed sentence from T.folder.why or T.folder.inUse, never a raw message */
   folderSkipped: (folder: string, why: string) => `Couldn’t open ${folder}, so this chat has no folder. ${why}`,
@@ -39,7 +50,7 @@ export const B = {
     full: (max: number) => `You have ${max} bots, the most Thoth can keep.`,
     close: "Close",
     colour: "Color",
-    colours: ["Green", "Blue", "Purple", "Orange", "Gold", "Teal", "Pink", "Sand"],
+    colours: ["Green", "Blue", "Purple", "Orange", "Gold", "Teal", "Pink"],
     name: "Name",
     role: "Role",
     roleHint: "Sets the mark’s shape. Pick one or type your own.",

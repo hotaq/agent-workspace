@@ -14,6 +14,12 @@ const C = B.create;
 export const INSTRUCTIONS_MAX = 2000;
 
 /** `model` "": the model of the owner's last chat. `effort` null: none chosen. */
+/** The colour a new bot starts with: the first of the 7 no bot has, else the least used one. Sand (8) is Default's alone. */
+export function nextColour(used: BotColour[]): BotColour {
+  const times = B.create.colours.map((_, i) => used.filter((c) => c === i + 1).length);
+  return (times.indexOf(Math.min(...times)) + 1) as BotColour;
+}
+
 export type BotDraft = { name: string; role: string; colour: BotColour; instructions: string; engine: Engine; model: string; effort: string | null };
 export type BotErrorKind = keyof typeof C.error;
 export type BotErrors = Partial<Record<"name" | "role" | "instructions" | "form", BotErrorKind>>;

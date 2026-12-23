@@ -7,6 +7,7 @@ import { type Api, copyText } from "../chat/chat.ts";
 import { T } from "../../copy/strings.ts";
 import { N } from "../../copy/notes.ts";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
+import { effectiveLevel } from "./level.ts";
 import { DRAG } from "../../app/titlebar.ts";
 import { foldTitle, NoteMarkdown, type NoteLinks } from "./NoteMarkdown.tsx";
 import {
@@ -21,7 +22,7 @@ const encoder = new TextEncoder();
 
 type Item = Summary & { shared: boolean; flagged: boolean; seenBy: Seen[] };
 type Full = Item & { body: string };
-type Listing = { notes: Item[]; bots: Bot[]; bytes: number; limit: number; truncated: boolean; accessUnsafe: boolean };
+type Listing = { notes: Item[]; bots: Bot[]; bytes: number; limit: number; truncated: boolean; unread?: boolean; accessUnsafe: boolean };
 type Rule = { agent: string; kind: "folder" | "note"; target: string; level: "always" | "relevant" };
 type AccessData = { bots: Bot[]; rules: Rule[]; accessUnsafe: boolean };
 type Preview = { always: Summary[]; relevant: Summary[] };
@@ -67,9 +68,13 @@ const asError = (e: unknown): NoteError =>
   typeof e === "object" && e !== null && "kind" in e
     ? { kind: String((e as { kind: unknown }).kind), message: "", field: FIELDS.find((f) => f === (e as { why?: unknown }).why) }
     : { kind: "note_io", message: "" };
-/** A refused Undo or [[link]] note: which one it was, and the field of it that was refused */
-type ActionError = NoteError & { made?: keyof typeof N.notMade };
-const actionWords = ({ kind, field, made }: ActionError) => {
+/** A refused Undo or [[link]] note: which one it was, and the field of it that was refused. `opened`: a note that was only being opened */
+type ActionError = NoteError & { made?: keyof typeof N.notMade; opened?: string };
+/** The note that could not be opened for its folder (worth trying again: nothing was being written) */
+const unopenedNote = (e: ActionError | null) => (e && (e.kind === "note_unsafe" || e.kind === "note_io") ? e.opened : undefined);
+const actionWords = (error: ActionError) => {
+  const { kind, field, made } = error;
+  if (unopenedNote(error)) return N.openFailed;
   if (made === "restored") return N.notMade.restored;
   const why = made && field && (made === "linked" && field === "folder" ? N.linkedFolderWhy[kind] : N.notMadeWhy[kind]?.[field]);
   return why ? `${N.notMade[made]}: ${why}.` : (N.error[kind] ?? N.error.note_io);
@@ -124,6 +129,8 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const nav = useRef(0);
   const loads = useRef(0);
   const busy = useRef(false);
+  /** the list on screen may lack notes (see `unread`) */
+  const short = useRef(false);
   const undoing = useRef(false);
   const caret = useRef<number | null>(null);
   const focus = useRef<{ find: () => HTMLElement | null; ring: boolean } | null>(null);
@@ -202,6 +209,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const loaded = list && list !== "failed" ? list : null;
   const notes = loaded?.notes ?? [];
   const bots = loaded?.bots ?? [];
+  short.current = !!loaded?.unread;
   const byId = useMemo(() => new Map(notes.map((n) => [n.id, n])), [notes]);
   const titles = useMemo(() => {
     const m = new Map<string, string[]>();
@@ -217,8 +225,11 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   }, [notes]);
   const folders = useMemo(() => [...new Set(notes.map((n) => n.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [notes]);
 
-  const levelsOf = (folder: string): Record<string, Level> =>
-    Object.fromEntries((access?.rules ?? []).filter((r) => r.kind === "folder" && r.target === folder).map((r) => [r.agent, r.level]));
+  /** what each bot really gets of a category: its own rule, or more from a category above */
+  const levelsOf = (folder: string) =>
+    Object.fromEntries(bots.map((b) => [b.agent, effectiveLevel(
+      Object.fromEntries((access?.rules ?? []).filter((r) => r.kind === "folder" && r.agent === b.agent).map((r) => [r.target, r.level])), folder,
+    )]));
 
   // what each bot is given from the open category (the exact text of a chat is L2's)
   const accessFolder = view.t === "access" ? view.folder : null;
@@ -249,10 +260,11 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       if (token !== nav.current || !alive.current) return;
       setFull(n);
       setLinks(b);
+      if (short.current) void refresh(); // what could not be seen may be there again
     } catch (e) {
       if (token !== nav.current || !alive.current) return;
       setView({ t: "none" });
-      setActionError(asError(e));
+      setActionError({ ...asError(e), opened: id });
       void refresh();
     }
   }, [api, refresh]);
@@ -266,7 +278,10 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     focusSel(".nv h2", ring);
   };
   // a banner is about what was just asked: going somewhere else puts it away (toList, beginNew, beginEdit, leaving, discardChanges, remove)
-  const toList = () => {
+  const toList = (ring: boolean) => {
+    // in a narrow window the control that was pressed goes away with its column: the focus goes to the open note's row
+    const id = view.t === "note" ? view.id : null;
+    focusOn(() => (id && root.current?.querySelector<HTMLElement>(`.nl [data-note="${CSS.escape(id)}"]`)) || (root.current?.querySelector<HTMLElement>(".nl input") ?? null), ring);
     nav.current++;
     setActionError(null);
     setView({ t: "none" });
@@ -564,10 +579,13 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   };
 
   // ---- the page
-  const empty = loaded !== null && notes.length === 0 && view.t === "none" && !draft;
+  /** no rows, but not because there are no notes: something could not be seen */
+  const unseen = !!loaded?.unread && notes.length === 0;
+  const retryId = unopenedNote(actionError);
+  const empty = loaded !== null && notes.length === 0 && !unseen && view.t === "none" && !draft;
   const sees = (folder: string) => {
     const levels = levelsOf(folder);
-    const names = bots.filter((b) => levels[b.agent]).map((b) => `${b.label} (${N.level[levels[b.agent]]})`);
+    const names = bots.filter((b) => levels[b.agent].level !== "never").map((b) => `${b.label} (${N.level[levels[b.agent].level]})`);
     return names.length ? N.whoFolder(folder, names.join(", ")) : undefined;
   };
 
@@ -584,8 +602,9 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     <>
       {loaded.accessUnsafe && <div className="note-banner bad" role="alert"><p>{N.accessUnsafe}</p></div>}
       {loaded.truncated && <div className="note-banner" role="status"><p>{N.truncated}</p></div>}
+      {unseen && !retryId && <div className="note-banner bad" role="alert"><p>{N.loadFailedBody}</p><button type="button" className="act quiet" onClick={() => void refresh(true)}>{N.tryAgain}</button></div>}
       <NoteList
-        folders={groups} total={notes.length} current={view.t === "note" ? view.id : undefined} query={query} hits={hits}
+        folders={groups} total={unseen ? undefined : notes.length} current={view.t === "note" ? view.id : undefined} query={query} hits={hits}
         plain={N.unsorted} onQuery={setQuery} onOpen={(id) => leaving(() => void openNote(id, false))} onNew={() => leaving(() => beginNew(false))}
         onFolder={(folder) => leaving(() => openAccess(folder, false))}
       />
@@ -613,9 +632,10 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     );
   } else if (view.t === "access") {
     const inside = notes.filter((n) => inFolder(n.folder, view.folder));
+    const levels = levelsOf(view.folder);
     detail = (
       <AccessView
-        folder={view.folder} count={inside.length} size={inside.reduce((sum, n) => sum + n.size, 0)} bots={bots} levels={levelsOf(view.folder)}
+        folder={view.folder} count={inside.length} size={inside.reduce((sum, n) => sum + n.size, 0)} bots={bots} levels={Object.fromEntries(bots.map((b) => [b.agent, levels[b.agent].level]))} above={levels}
         sent={sentFor(view.folder)} onLevel={(agent, level) => void setLevel(view.folder, agent, level)} onBack={toList}
       />
     );
@@ -680,6 +700,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       {actionError && (
         <div className="note-banner bad" role="alert">
           <p>{actionWords(actionError)}</p>
+          {retryId && <button type="button" className="act quiet" onClick={(e) => void openNote(retryId, e.detail === 0)}>{N.tryAgain}</button>}
           <button type="button" className="act quiet" onClick={() => setActionError(null)}>{N.dismiss}</button>
         </div>
       )}

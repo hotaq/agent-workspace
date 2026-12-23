@@ -4492,6 +4492,24 @@ fn i84_a_bots_codex_folder_chat_gets_no_mcp_server_however_it_starts() {
     off("NoBot new chat");
 }
 
+/// Tester on #351: a bot's chat opened by an app started again, which knows it only from the disk
+#[test]
+fn i84_a_bot_chat_opened_after_the_app_starts_again_gets_no_mcp_server() {
+    let (t, hub, folder, bot) = i84_app(CARD_TIMEOUT);
+    let chat = i84_new(&t, Some(&bot));
+    say(&t, &chat, "say:ok");
+    t.app.state::<Arc<Chats>>().close();
+    let again = TestApp::build_in(t.data.clone(), |data| {
+        let ws = Workspace::for_tests(&folder.program(), data);
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_bots(crate::bots::Bots::at(data)))
+    });
+    let resumed = folder.requests("thread/resume").len();
+    again.call("chat_open", json!({ "chat": chat })).unwrap();
+    assert!(folder.requests("thread/resume").len() > resumed);
+    assert!(folder.args().contains("mcp_servers.demo.enabled=false"), "{}", folder.args());
+    assert!(!folder.env().contains(&"CARGO_MANIFEST_DIR".to_owned()));
+}
+
 #[test]
 fn i84_a_server_call_outside_a_default_chat_is_declined_with_no_card() {
     // C5: a bot's chat, and a Default chat left open while the bot file breaks

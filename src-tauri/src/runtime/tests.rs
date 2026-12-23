@@ -1063,6 +1063,61 @@ fn s26_the_notes_go_in_one_private_file_that_goes_with_the_process() {
     }
 }
 
+/// S34 (L3): a one-shot run asks for no saved session and no slash commands, takes its instructions in the private file,
+/// and the app leaves no file of its own behind
+#[cfg(target_os = "macos")]
+#[test]
+fn s34_a_run_keeps_no_session_and_leaves_no_file_behind() {
+    fn files(dir: &std::path::Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                files(&path, out);
+            } else {
+                out.push((path.clone(), std::fs::read(&path).unwrap_or_default()));
+            }
+        }
+        out.sort();
+    }
+    let dir = TestDir::new();
+    let fake = fake_binary(
+        &dir,
+        r#"
+        char p[4096];
+        snprintf(p, sizeof(p), "%s/argv", getenv("CLAUDE_CONFIG_DIR"));
+        FILE *a = fopen(p, "w");
+        if (!a) return 3;
+        for (int i = 1; i < argc; i++) fprintf(a, "%s\n", argv[i]);
+        fclose(a);
+        return 0;
+        "#,
+    );
+    let expected = sha(&fake);
+    install_bytes(&dir.0, &fake, &expected).unwrap();
+    std::fs::write(dir.0.join("settings.json"), "{}").unwrap();
+    let argv = dir.0.join("accounts/first/argv");
+    let id = "01234567-89ab-cdef-0123-456789abcdef";
+    let mut before = Vec::new();
+    files(&dir.0, &mut before);
+    for once in [true, false] {
+        let mut rt = spawn_text_with_cache(
+            &dir.0, "first", "claude-haiku-5-5", id, false, None, Some("low"), Some("compare"), false, once, &expected, Some(&VERIFIED), false, verify_signature,
+        )
+        .unwrap();
+        assert!(rt.take_child().unwrap().wait().unwrap().success());
+        let args = std::fs::read_to_string(&argv).unwrap();
+        for flag in crate::engine::claude::once::FLAGS {
+            assert_eq!(args.lines().any(|a| a == flag), once, "{flag}");
+        }
+        assert!(args.lines().any(|a| a == "--append-system-prompt-file") && !args.lines().any(|a| a == "--resume"));
+        drop(rt);
+        std::fs::remove_file(&argv).unwrap();
+        let mut after = Vec::new();
+        files(&dir.0, &mut after);
+        assert_eq!(after, before, "once = {once}");
+    }
+}
+
 /// S26 (Tester M13): a read-only folder chat gets the notes file by the same rules as a text chat
 #[cfg(target_os = "macos")]
 #[test]
@@ -1590,6 +1645,7 @@ fn spawn_text_clears_cache_on_every_error_and_fails_closed() {
             None,
             None,
             None,
+            false,
             false,
             &expected,
             Some(&cache),

@@ -2,7 +2,7 @@
 """Fake `codex app-server` for the Rust tests: JSON-RPC lines on stdin/stdout, no network, no model.
 
 FAKE_MODE picks the behaviour: ok | not_signed_in | old_version | die | hang | noread | fail | secret_rpc |
-hooks_on | bad_config | dotted_mcp | no_mcp | chatty | start_hang | slow_start.
+hooks_on | bad_config | dotted_mcp | no_mcp | chatty | start_hang | slow_start | once_<case> (S34, see `once`).
 FAKE_PID_FILE gets this process id and its working folder appended, so tests can check nothing is left behind.
 """
 import json, os, queue, sys, threading, time
@@ -27,6 +27,8 @@ def disabled():
     off = {args[i + 1] for i, a in enumerate(args[:-1]) if a == "--disable"}
     if mode == "hooks_on":
         off.discard("hooks")
+    if mode == "once_goals_on":
+        off.discard("goals")
     features = {name: False for name in off}
     if "features.multi_agent_v2.max_concurrent_threads_per_session=1" in args:
         features["multi_agent_v2"] = {"enabled": False, "max_concurrent_threads_per_session": 1}
@@ -62,6 +64,7 @@ def read(timeout=None):
 
 
 history = []  # what the user said, turn by turn (one thread)
+thread_params = {}  # what thread/start was asked for
 
 
 def answer(tid, n, text):
@@ -151,7 +154,49 @@ def reply(req, result):
     send({"id": req["id"], "result": result})
 
 
+def once(req):
+    """S34: one run. The answer says what was sent; the case after `once_` adds what a run must refuse."""
+    case, p, tid = mode[len("once_"):], req["params"], "u1"
+    reply(req, {"turn": {"id": tid, "status": "inProgress", "items": []}})
+    if case == "hang":
+        time.sleep(3600)
+
+    def note(method, thread="t1", **params):
+        send({"method": method, "params": {"threadId": thread, "turnId": tid, **params}})
+
+    def item(kind, thread="t1", **fields):
+        note("item/completed", thread, completedAtMs=0, item={"type": kind, "id": "x1", **fields})
+
+    def usage(n):
+        note("thread/tokenUsage/updated", tokenUsage={"last": {"inputTokens": n}})
+
+    user_item(tid, "i1", p["input"][0]["text"], None)
+    item("reasoning")
+    if case == "tool":
+        note("item/started", startedAtMs=0, item={"type": "commandExecution", "id": "c1"})
+    if case == "other_thread":
+        item("agentMessage", "t2", text="hi")
+    if case == "new_thread":
+        send({"method": "thread/started", "params": {"thread": {"id": "t2"}}})
+    if case == "asks":
+        send({"id": 7, "method": "item/tool/call", "params": {"threadId": "t1", "turnId": tid, "tool": "x", "arguments": {}}})
+    sent = {"text": p["input"][0]["text"], "model": p.get("model"), "effort": p.get("effort"), "schema": p.get("outputSchema"),
+            "instructions": thread_params.get("developerInstructions")}
+    if case != "no_answer":
+        item("agentMessage", text=json.dumps(sent))
+    if case == "two_answers":
+        item("agentMessage", text="again")
+    if case != "no_usage":
+        usage(1234)
+    if case == "two_requests":
+        usage(99)
+    status = "failed" if case == "failed" else "completed"
+    send({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": tid, "status": status, "items": []}}})
+
+
 def turn(req):
+    if mode.startswith("once_"):
+        return once(req)
     history.append(req["params"]["input"][0]["text"])
     n = len(history)
     tid = f"u{n}"
@@ -224,6 +269,9 @@ while True:
         safe = p.get("sandbox") == "read-only" and p.get("approvalPolicy") == "never" and p.get("ephemeral") is True
         safe = safe and same_dir(p.get("cwd")) and "--disable" in args
         if safe:
+            thread_params.update(p)
+            if mode.startswith("once_"):  # like Codex: the thread's own notification, before the reply names it
+                send({"method": "thread/started", "params": {"thread": {"id": "t1"}}})
             # like Codex 0.169.0: the effective settings come back with the thread (the app checks them)
             reply(req, {"thread": {"id": "t1"}, "approvalPolicy": "never", "sandbox": {"type": "readOnly", "networkAccess": False}, "cwd": here})
             if mode == "noread":

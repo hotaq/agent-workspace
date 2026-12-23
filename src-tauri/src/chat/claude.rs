@@ -145,7 +145,7 @@ impl Chats {
             .set_after_spawn_hook(hook);
     }
 
-    fn claude_engine(&self, since: u64) -> Result<Arc<ClaudeEngine>, CodexError> {
+    pub(super) fn claude_engine(&self, since: u64) -> Result<Arc<ClaudeEngine>, CodexError> {
         let mut slot = self.claude.engine.lock().unwrap();
         if self.epoch() != since {
             return Err(CodexError::Closed);

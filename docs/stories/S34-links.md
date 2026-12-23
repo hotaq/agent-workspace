@@ -11,6 +11,7 @@ Code references below are to `src-tauri/src/` on main @ 7e38dbc5.
 
 ## What the run reads (question a)
 The run is one request to one engine: the engine and model a new Default chat would use.
+Today that is Codex, because Default has no engine of its own (`Chats::links_engine` is the one place that says it).
 
 | Source | Sent | Rule kept |
 |---|---|---|
@@ -28,7 +29,7 @@ The run is one request to one engine: the engine and model a new Default chat wo
   read again right before the send.
 - **Codex adds a file of its own:** the owner's global `AGENTS.md` (or `AGENTS.override.md`) in the Codex home goes with the request, as
   in every chat. `project_doc_max_bytes=0` does not stop it and no flag that does was found. It goes to the engine the owner wrote it
-  for, but it can change the reply's shape; the checks in question c still apply. Claude was not checked for this: PR 2 does, with a marker.
+  for, but it can change the reply's shape; the checks in question c still apply. Claude adds none (see the probe under Claude).
 
 ## The run has no tool that can act (question b)
 One new process per run, ended when the run ends. Never the shared chat process.
@@ -36,31 +37,36 @@ One new process per run, ended when the run ends. Never the shared chat process.
 ### Codex
 - `safe_args` with every user MCP server off (`codex/protocol.rs:109`, `FEATURES_OFF` `codex/mod.rs:67`), checked with
   `check_config` and `check_effective` (`codex/protocol.rs:129`, `:194`).
-- This run also sets: `--disable view_image --disable multi_agent --disable goals`,
-  `-c tools.experimental_request_user_input.enabled=false`,
-  `-c features.multi_agent_v2.max_concurrent_threads_per_session=1`.
-- `check_config` reads only the chat list, so this run also checks through `config/read` that `view_image`, `multi_agent` and `goals`
-  are false and the thread limit is 1.
+- `safe_args` already turns sub-agents off for every chat (`NO_SUB_AGENTS`: `agents.enabled=false` and a thread limit of 1) and
+  already disables `view_image`, `multi_agent` and `multi_agent_v2`. Both are needed: on Codex 0.169.0 the features flags alone leave
+  `collaboration.*` offered to most models, and `agents.enabled=false` takes it away.
+- This run adds only: `--disable goals` and `-c tools.experimental_request_user_input.enabled=false`.
+- `check_config` reads only the chat list, so this run also checks through `config/read` that `goals` is off.
 - An ephemeral thread in an empty private folder, its own developer instructions (not the chat preamble), `outputSchema` on the turn.
 - Every server request is declined (`codex/protocol.rs:163`).
 - **Fail closed:** any item other than the user message, reasoning and the reply ends the run and drops the result. So does any
   message from another thread, and a second `thread/tokenUsage/updated`: a refused tool call sends no item, but it costs another
   model request.
 
-What a probe saw (Codex 0.169.0, fake model API on loopback, fake home, 0 real calls, 9 model names from its bundled list):
-some tool names are **still offered** (`exec`, `wait`, `collaboration.*`, `clock.sleep`; `apply_patch` on gpt-5.5), but the calls tried did nothing:
-`exec` answers "code-mode host is disabled", `spawn_agent` is refused, `apply_patch` is rejected by the read-only sandbox,
-`view_image` is gone. A second probe (Security) tried `wait` and the other sub-agent calls: none could act. `clock.sleep` is not
-confirmed for a model that offers it. With an ephemeral thread the prompt text
-was in no file under the Codex home. The owner's own Codex config was not part of the probe.
-So the promise is "nothing it can call can act", not "no tool is offered". PR 2 commits this probe so a Codex update is re-checked.
+What `docs/probes/s34-links-codex-probe.py` saw (Codex 0.169.0, fake model API on loopback, fake home, 0 real calls, 9 model names from
+its bundled list; run it again after a Codex update): some tool names are **still offered** (`exec`, `wait`, `clock.sleep`;
+`apply_patch` on gpt-5.5), but calling every one of them did nothing: `exec` and `wait` answer "code-mode host is disabled" and
+`apply_patch` is rejected by the read-only sandbox. `clock.sleep` was called with wrong arguments only, so it is not confirmed; it has
+nothing to act on. Calling them cost a second model request and a second usage report, which drops the result. A plain answer is one
+request with one report, sent before the turn ends. With an ephemeral thread the prompt text was in no file under the Codex home (an
+earlier probe). The owner's own Codex config was not part of the probe.
+So the promise is "nothing it can call can act", not "no tool is offered".
 
 ### Claude
 - The text chat arguments (`engine/claude/protocol.rs:103`): `--safe-mode --setting-sources "" --strict-mcp-config`
   with an empty MCP config, `--tools ""`, `--permission-prompts none`, plus `--no-session-persistence --disable-slash-commands`.
 - The init gate (`engine/claude/protocol.rs:687`) already needs empty `tools`, `mcp_servers`, `plugins`, `agents`. Any tool use in the reply drops the result.
 - No `--json-schema` (not checked that it keeps the tool list empty); Thoth parses the reply itself.
-- The two added flags were seen in the help of CLI 2.1.332 only. PR 2 checks them on the version the app expects.
+- A second model request (a second `message_start`) drops the result.
+- Checked with `docs/probes/s34-links-claude-probe.py` on the pinned CLI (2.1.309, fake API, fake home, 0 real calls; run it again
+  after a runtime update): the two added flags are accepted, the init lists are empty, one model request, no session file, and no
+  `AGENTS.md` or `CLAUDE.md` file reaches the request (a control run without `--safe-mode` shows the marks would be seen). The CLI
+  writes its own settings file in the account folder, as for every chat.
 
 ## The reply is untrusted data (question c)
 - At most 64 KiB, one JSON object, unknown fields refused. Anything else: "Codex didn't finish."

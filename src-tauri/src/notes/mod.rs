@@ -301,8 +301,9 @@ impl Notes {
         Ok(self.v()?.update(id, base_rev, title, tags, body)?)
     }
 
-    /// Removes the note, then every rule, share, label, engine ceiling and chat narrowing that named it. If `access.json`
-    /// cannot be written the note is still gone (a rule for an id nobody has grants nothing).
+    /// Removes the note, then every rule, share, label and chat narrowing that named it. Its engine ceiling stays: a chat
+    /// that was sent the text must still not move to an engine that may not have it ([`Vault::first_hidden`]). If
+    /// `access.json` cannot be written the note is still gone (a rule for an id nobody has grants nothing).
     pub fn delete(&self, id: &str) -> Result<Summary, NotesError> {
         let note = self.v()?.delete(id)?;
         if !self.access_unsafe {
@@ -311,7 +312,6 @@ impl Notes {
             next.rules.retain(|r| !(r.kind == Kind::Note && r.target == id));
             next.shared.remove(id);
             next.labels.remove(id);
-            next.engines.remove(id);
             for ids in next.chat_narrow.values_mut() {
                 ids.retain(|i| i != id);
             }

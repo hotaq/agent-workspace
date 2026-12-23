@@ -3490,6 +3490,86 @@ fn i104_a_bots_own_folder_refused_for_a_name_says_which_reason() {
     }
 }
 
+/// S35: Default's own folder is made at its first send and not before; there, and only there among the bots' folders, a
+/// Default chat has the owner's MCP servers
+#[cfg(unix)]
+#[test]
+fn s35_default_gets_its_own_folder_at_the_first_send_and_keeps_its_servers_there() {
+    let (t, _hub, folder) = s35_app();
+    let log = Arc::new(claude_tests::SpawnLog::default());
+    t.app.state::<Arc<Chats>>().set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let own = std::fs::canonicalize(&t.data).unwrap().join("me/Thoth/Bots/Default");
+    // asking makes and starts nothing
+    assert_eq!(t.call("default_folder", json!({})).unwrap(), json!({}));
+    assert!(!t.data.join("me/Thoth").exists());
+    assert!(folder.requests("initialize").is_empty());
+
+    let made = t.call("chat_new", json!({ "ownFolder": true })).unwrap();
+    assert_eq!((made["folder"].as_str(), made["ownFolder"].as_bool()), (own.to_str(), Some(true)), "{made}");
+    let chat = made["chat"].as_str().unwrap().to_owned();
+    assert!(!folder.args().contains("mcp_servers.demo.enabled=false"), "{}", folder.args());
+    assert_ne!(t.call("chat_mcp_servers", json!({ "chat": chat })).unwrap(), json!([]));
+    say(&t, &chat, "say:ok");
+    assert_eq!(t.call("default_folder", json!({ "engine": "codex" })).unwrap(), json!({ "path": own }));
+    // never taken as the last used folder
+    assert_eq!(t.call("chat_new", json!({ "last": true })).unwrap().get("folder"), None);
+    // the other engine does not get it, and is told before it sends
+    let held = t.call("default_folder", json!({ "engine": "claude" })).unwrap();
+    assert_eq!((held["path"].as_str(), held["skipped"]["why"].as_str()), (own.to_str(), Some("in_use")), "{held}");
+    let error = t.call("chat_new", json!({ "ownFolder": true, "engine": "claude", "model": crate::engine::claude::protocol::MODELS[1] })).unwrap_err();
+    assert_eq!((error["kind"].as_str(), error["why"].as_str()), (Some("bot_folder"), Some("in_use")), "{error}");
+    // a bot's chat that the owner points there has no server
+    let bot = s35_bot(&t, None);
+    let chat = t.call("chat_new", json!({ "bot": bot, "folder": own })).unwrap()["chat"].as_str().unwrap().to_owned();
+    assert_eq!(t.call("chat_mcp_servers", json!({ "chat": chat })).unwrap(), json!([]));
+    s35_off(&folder);
+    t.app.state::<Arc<Chats>>().close();
+}
+
+#[cfg(unix)]
+#[test]
+fn s35_default_that_cannot_have_its_folder_gets_no_chat_and_says_why() {
+    let (t, _hub, folder) = s35_app();
+    std::fs::write(t.data.join("me/Thoth"), "").unwrap();
+    let error = t.call("chat_new", json!({ "ownFolder": true })).unwrap_err();
+    assert_eq!((error["kind"].as_str(), error["why"].as_str()), (Some("bot_folder"), Some("parent")), "{error}");
+    assert!(folder.requests("thread/start").is_empty());
+    std::fs::remove_file(t.data.join("me/Thoth")).unwrap();
+    std::fs::create_dir_all(t.data.join("bots")).unwrap();
+    std::fs::write(t.data.join("bots/homes.json"), "{").unwrap();
+    assert_eq!(t.call("default_folder", json!({})).unwrap()["skipped"]["why"], "record");
+    t.app.state::<Arc<Chats>>().close();
+}
+
+/// The provider changed in an empty chat: the bot's own folder goes with it, or the chat says why it has none
+#[cfg(unix)]
+#[test]
+fn s35_an_empty_chat_that_changes_engine_asks_for_the_bots_own_folder_again() {
+    let (t, _hub, _folder) = s35_app();
+    let log = Arc::new(claude_tests::SpawnLog::default());
+    t.app.state::<Arc<Chats>>().set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let bot = s35_bot(&t, None);
+    let own = std::fs::canonicalize(&t.data).unwrap().join("me/Thoth/Bots/Scribe");
+    let to_claude = |old: &Value| t.call("chat_new", json!({ "engine": "claude", "model": crate::engine::claude::protocol::MODELS[1], "replace": old["chat"], "ownFolder": true })).unwrap();
+    let first = t.call("chat_new", json!({ "bot": bot })).unwrap();
+    let moved = to_claude(&first);
+    assert_eq!((moved["folder"].as_str(), moved["ownFolder"].as_bool()), (own.to_str(), Some(true)), "{moved}");
+    // back to Codex in two steps, as the screen does it: a text chat in the pane, then one in the bot's folder
+    t.call("chat_new", json!({ "replace": moved["chat"] })).unwrap();
+    // a saved Codex chat holds it: a Claude chat without it, and why
+    let saved = t.call("chat_new", json!({ "bot": bot })).unwrap();
+    assert_eq!(saved["ownFolder"], true, "{saved}");
+    say(&t, saved["chat"].as_str().unwrap(), "say:ok");
+    let empty = t.call("chat_new", json!({ "bot": bot })).unwrap();
+    assert_eq!(empty["ownFolder"], true, "{empty}");
+    let held = to_claude(&empty);
+    assert_eq!((held.get("folder"), held["folderSkipped"]["why"].as_str()), (None, Some("in_use")), "{held}");
+    // the Codex chat that was replaced is gone, the saved one stays
+    let gone = t.call("chat_send", json!({ "chat": empty["chat"], "text": "say:ok" })).unwrap_err();
+    assert_eq!(gone["kind"], "not_open", "{gone}");
+    t.app.state::<Arc<Chats>>().close();
+}
+
 /// By where the folder is: also a chat there with no bot (the owner's pick, or one that could not be tied to its bot)
 #[test]
 fn s35_any_chat_in_a_bots_folder_gets_no_mcp_server() {

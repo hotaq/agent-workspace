@@ -2078,22 +2078,22 @@ fn an_empty_codex_folder_chat_becomes_a_claude_chat_in_its_folder_and_a_chat_wit
     assert_eq!(t.new_chat().unwrap_err().kind, "folder_in_use");
     // a refused folder leaves the old chat as it was
     let bad = t.data.join("missing");
-    assert_eq!(t.chats.replace_empty_with_claude_folder(&codex.chat, &bad, since, model, |_| {}).unwrap_err().kind, "folder_refused");
+    assert_eq!(t.chats.replace_empty_with_claude(&codex.chat, Some(&bad), since, model, |_| {}).unwrap_err().kind, "folder_refused");
     assert!(t.chats.entry(&codex.chat).is_some());
-    let made = t.chats.replace_empty_with_claude_folder(&codex.chat, &t.folder, since, model, |_| {}).unwrap();
+    let made = t.chats.replace_empty_with_claude(&codex.chat, Some(&t.folder), since, model, |_| {}).unwrap();
     assert_eq!(made.folder.as_deref(), Some(t.folder.to_str().unwrap()));
     assert!(t.chats.entry(&codex.chat).is_none() && t.chats.index.get(&codex.chat).unwrap().is_none(), "the empty Codex chat and its record are gone");
     t.folder_fake.assert_none_running();
     assert_eq!(t.chats.new_folder_chat(&t.folder, &crate::bots::Who::Default, since, |_| {}).unwrap_err().kind, "folder_in_use", "the folder is Claude's now");
     // a Claude folder chat with no message goes to another folder, the old one is let go
     let other = std::fs::canonicalize({ std::fs::create_dir_all(t.data.join("other")).unwrap(); t.data.join("other") }).unwrap();
-    let moved = t.chats.replace_empty_with_claude_folder(&made.chat, &other, since, model, |_| {}).unwrap();
+    let moved = t.chats.replace_empty_with_claude(&made.chat, Some(&other), since, model, |_| {}).unwrap();
     assert_eq!(moved.folder.as_deref(), Some(other.to_str().unwrap()));
     assert!(t.chats.entry(&made.chat).is_none());
     assert_eq!(t.chats.claude_live_processes(), 1);
     // once it has a message it can not be replaced
     send_claude_sync(&t.chats, &moved.chat, "hello").unwrap();
-    assert_eq!(t.chats.replace_empty_with_claude_folder(&moved.chat, &t.folder, since, model, |_| {}).unwrap_err().kind, "chat_not_empty");
+    assert_eq!(t.chats.replace_empty_with_claude(&moved.chat, Some(&t.folder), since, model, |_| {}).unwrap_err().kind, "chat_not_empty");
     assert!(t.chats.entry(&moved.chat).is_some());
 }
 

@@ -87,6 +87,7 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             chat::chat_model_set,
             chat::chat_choose_folder,
             chat::bot_list,
+            chat::default_folder,
             chat::bot_chats,
             chat::bot_create,
             chat::bot_save,

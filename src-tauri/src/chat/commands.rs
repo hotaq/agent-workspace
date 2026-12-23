@@ -56,7 +56,7 @@ pub(super) fn closed_emitter<R: Runtime>(app: &AppHandle<R>) -> impl Fn(ClosedPa
 /// reaches the screen, so the chat cannot send before it is tied. `default`, or no `bot`, writes nothing (G1). A chat
 /// made to `replace` one is its bot's (I14). `no_folder`: the owner chose no folder, so the bot's own is not used.
 #[tauri::command]
-pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>, engine: Option<String>, model: Option<String>, retry_sign_in: Option<bool>, replace: Option<String>, bot: Option<String>, no_folder: Option<bool>) -> Result<NewChat, ErrorPayload> {
+pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>, engine: Option<String>, model: Option<String>, retry_sign_in: Option<bool>, replace: Option<String>, bot: Option<String>, no_folder: Option<bool>, own_folder: Option<bool>) -> Result<NewChat, ErrorPayload> {
     let bot = match replace.clone() {
         Some(old) => {
             let c = chats(&state);
@@ -71,6 +71,9 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
         None => bot,
     };
     let Some(bot) = bot.filter(|b| b != crate::bots::DEFAULT_ID) else {
+        if own_folder == Some(true) {
+            return default_chat(app, state, engine, model, retry_sign_in, replace).await;
+        }
         return chat_made(app, state, folder, last, engine, model, retry_sign_in, replace, None).await;
     };
     let chats = chats(&state);
@@ -92,25 +95,25 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
     let model = model.or_else(|| own_model.clone()).or_else(|| (claude && fresh).then(|| crate::engine::claude::protocol::MODELS[1].to_owned()));
     // F1: the owner's folder, else the bot's project folder, else (S35) the bot's own, made now (same guard; refused or held
     // elsewhere: none, and why). A bot chat never takes `last`, which is the newest folder of any chat
-    let wants = fresh && folder.is_none() && no_folder != Some(true);
-    let mut own_folder = own.folder.clone().filter(|_| wants);
-    let project = own_folder.is_some();
+    // (`own_folder`: the empty chat that is replaced by another engine's had the bot's own, and asks for it again)
+    let wants = (fresh || own_folder == Some(true)) && folder.is_none() && no_folder != Some(true);
+    let mut theirs = own.folder.clone().filter(|_| wants);
+    let project = theirs.is_some();
     let mut skipped = None;
     if wants && !project {
         let (c, id) = (chats.clone(), bot.clone());
         match work(move || c.bots().ok_or_else(crate::bots::unavailable)?.home_folder(&id)).await {
-            Ok(home) => own_folder = home,
+            Ok(home) => theirs = home,
             Err(why) if why.kind == "bot_folder" => skipped = Some(why),
             Err(e) => return Err(e),
         }
     }
-    let from_bot = own_folder.is_some();
-    let made = chat_made(app.clone(), state.clone(), folder.or(own_folder), None, engine.clone(), model.clone(), retry_sign_in, replace.clone(), Some(bot.clone())).await;
+    let from_bot = theirs.is_some();
+    let made = chat_made(app.clone(), state.clone(), folder.or(theirs), None, engine.clone(), model.clone(), retry_sign_in, replace.clone(), Some(bot.clone())).await;
     let mut made = match made {
         Err(why) if from_bot && matches!(why.kind, "folder_refused" | "folder_in_use") => {
             // the screen has words for a project folder's own refusal; for the bot's own folder the reason is one of five
-            // I104: a refusal for a name keeps its own reason, which the screen has words for
-            let why = if project || matches!(why.why, Some("private_name" | "pattern_name")) { why } else { crate::bots::no_home(if why.kind == "folder_in_use" { "in_use" } else { "make" }, None) };
+            let why = if project { why } else { own_reason(why) };
             NewChat { folder_skipped: Some(why), ..chat_made(app, state, None, None, engine, model.clone(), retry_sign_in, replace, None).await? }
         }
         made => made?,
@@ -141,6 +144,55 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
     Ok(made)
 }
 
+/// The screen has words for a project folder's own refusal; for a bot's own folder the reason is one of five, or (I104)
+/// a refusal for a name, which keeps its own
+fn own_reason(why: ErrorPayload) -> ErrorPayload {
+    match (why.kind, why.why) {
+        (_, Some("private_name" | "pattern_name")) => why,
+        ("folder_in_use", _) => crate::bots::no_home("in_use", None),
+        ("folder_refused", _) => crate::bots::no_home("make", None),
+        _ => why,
+    }
+}
+
+/// S35: Default's first send. Its own folder is made now and the chat works in it; else there is no chat, the reason
+/// comes back and the message stays in the box.
+async fn default_chat<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, engine: Option<String>, model: Option<String>, retry_sign_in: Option<bool>, replace: Option<String>) -> Result<NewChat, ErrorPayload> {
+    let c = chats(&state);
+    let home = work(move || c.bots().ok_or_else(crate::bots::unavailable)?.home_folder(crate::bots::DEFAULT_ID)).await?;
+    let Some(home) = home else { return Err(crate::bots::no_home("make", None)) };
+    let made = chat_made(app, state, Some(home), None, engine, model, retry_sign_in, replace, None).await;
+    made.map(|made| NewChat { own_folder: true, ..made }).map_err(own_reason)
+}
+
+/// `default_folder`'s answer: the folder once it is made, and why this engine will not get it
+#[derive(serde::Serialize)]
+pub struct DefaultFolder {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skipped: Option<ErrorPayload>,
+}
+
+/// S35: what a Default chat with no message yet may say about its own folder; `null`: Default has none here. Asking makes
+/// and starts nothing.
+#[tauri::command]
+pub async fn default_folder(state: State<'_, Arc<Chats>>, engine: Option<String>) -> Result<Option<DefaultFolder>, ErrorPayload> {
+    let chats = chats(&state);
+    let engine = if engine.as_deref() == Some("claude") { EngineId::Claude } else { EngineId::Codex };
+    work(move || {
+        let Some(bots) = chats.bots().filter(|_| chats.workspace().is_ok()) else { return Ok(None) };
+        Ok(bots.default_home().map(|home| match home {
+            Err(why) => DefaultFolder { path: None, skipped: Some(why) },
+            Ok(path) => {
+                let held = path.as_deref().is_some_and(|p| chats.folder_provider(Path::new(p)).ok().flatten().is_some_and(|by| by != engine));
+                DefaultFolder { skipped: held.then(|| crate::bots::no_home("in_use", None)), path }
+            }
+        }))
+    })
+    .await
+}
+
 async fn chat_made<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>, engine: Option<String>, model: Option<String>, retry_sign_in: Option<bool>, replace: Option<String>, bot: Option<String>) -> Result<NewChat, ErrorPayload> {
     let chats = chats(&state);
     let since = chats.epoch();
@@ -148,8 +200,9 @@ async fn chat_made<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, 
         // S16: an empty Claude chat goes back to Codex, or to another Claude model (a text chat in the same pane)
         if let Some(old) = replace.as_deref() {
             // S17: the empty chat becomes a Claude chat in a folder (the folder is checked and the old chat let go there)
-            if let (Some(folder), None, Some("claude")) = (folder.as_deref(), last, engine.as_deref()) {
-                return chats.replace_empty_with_claude_folder(old, &PathBuf::from(folder), since, model.as_deref(), closed_emitter(&app));
+            // S35: also an empty Codex folder chat whose bot's folder Claude cannot have: a Claude chat without one
+            if last.is_none() && engine.as_deref() == Some("claude") && (folder.is_some() || chats.is_folder_chat(old)) {
+                return chats.replace_empty_with_claude(old, folder.as_deref().map(Path::new), since, model.as_deref(), closed_emitter(&app));
             }
             if folder.is_some() || last == Some(true) || engine.as_deref().is_some_and(|e| e != "codex" && e != "claude") {
                 return Err(claude::error("claude_text_only", "Only a text chat can replace an empty Claude chat"));

@@ -560,9 +560,9 @@ impl Chats {
     }
 
     /// S17: the pane's empty chat (a Codex folder chat or a Claude chat, no message, never saved) becomes a new Claude
-    /// chat in `folder`. As [`Chats::replace_empty_claude`]: the new chat is made first (a refused folder leaves the old
+    /// chat in `folder` (`None`: without one, S35). As [`Chats::replace_empty_claude`]: the new chat is made first (a refused folder leaves the old
     /// chat as it was), the old one is let go after, and the old one does not count as holding the folder.
-    pub(super) fn replace_empty_with_claude_folder(&self, old: &str, folder: &Path, since: u64, model: Option<&str>, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<NewChat, ErrorPayload> {
+    pub(super) fn replace_empty_with_claude(&self, old: &str, folder: Option<&Path>, since: u64, model: Option<&str>, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<NewChat, ErrorPayload> {
         let lock = self.open_lock(old);
         let _open = lock.lock().unwrap();
         let in_chat = |e: ErrorPayload| e.in_chat(old);
@@ -578,7 +578,10 @@ impl Chats {
             ClaimError::Busy => in_chat(ErrorPayload::from(&CodexError::Busy)),
             ClaimError::Gone => in_chat(not_open()),
         })?;
-        let made = self.new_claude_folder_chat_but(folder, since, model, emit, Some(old))?;
+        let made = match folder {
+            Some(folder) => self.new_claude_folder_chat_but(folder, since, model, emit, Some(old))?,
+            None => self.new_claude_chat(since, model)?,
+        };
         // the old record would keep holding the folder: if it cannot go, the new chat goes and the old one stays as it was
         if recorded.is_some() {
             if let Err(e) = self.index.remove(old) {
